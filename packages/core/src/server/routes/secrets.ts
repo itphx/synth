@@ -43,6 +43,20 @@
  * (`revoke`) → `restore` возвращает в строй. Значение в обоих направлениях не
  * отдаётся.
  *
+ * **service-key (ADR-052): проектная проекция `allowedProjects`.** Ключ — не
+ * участник проекта: роли, выданные ему (`ADMIN` в том числе), проектных прав не
+ * дают, поэтому проектная граница на этом контуре держится на проекции
+ * (`opts.serviceProjectProjection`, дефолт `checkServiceProjectProjection`).
+ * Она применяется **до** RBAC и до обращения к порту: сначала адрес записи
+ * (`scope`+`project_id` из query/тела, либо instance-операция) сверяется с
+ * `allowedProjects`, потом уже решается `canRead`/`canWrite`. Instance-скоуп и
+ * instance-операции (`status`, `rotate-master-key`) проекта не адресуют, поэтому
+ * для ключа с непустым `allowedProjects` это fail-closed отказ: инстансный
+ * секрет действует на весь инстанс. Интерактивные креды правило не сужает
+ * (проекция — не RBAC). Без этого шва ключ с `roles:['ADMIN']` и
+ * `allowedProjects:['p1']` управлял бы секретами любого проекта (находка аудита
+ * раунда 4 §7).
+ *
  * Право проверяется **на границе** (инвариант 16, ADR-105): до чтения/записи
  * слоя хранения и до любого ответа с данными. Скоуп — часть адреса
  * (`VaultSecretScopeRef`): `project` без `project_id` → 400 `PROJECT_REQUIRED`,
@@ -104,6 +118,8 @@ import type {
   SecretRenameResult,
 } from '../../security/secret-rename.js';
 import { paginate, parseBoundedInt } from '../pagination.js';
+import { checkServiceProjectProjection } from '../service-scope.js';
+import type { ServiceProjectProjectionGuard } from '../service-scope.js';
 
 /** Тип middleware, совпадающий с core/backend AuthKit (оба на createMiddleware). */
 type Middleware = ReturnType<typeof createMiddleware>;
@@ -279,6 +295,19 @@ export interface SecretsRoutesOptions {
     preview(request: SecretRenameRequest): Promise<SecretRenamePreview>;
     propagate(request: SecretRenameRequest): Promise<SecretRenameResult>;
   };
+  /**
+   * ADR-052 (этап I): гейт **проектной проекции service-key** (`allowedProjects`).
+   * По умолчанию — `checkServiceProjectProjection` из core (нет service-key либо
+   * пустого `allowedProjects` → пропускает). Это не RBAC: интерактивные креды не
+   * ограничиваются, роль пользователя проверяют `canRead`/`canWrite`.
+   *
+   * Зачем здесь: `service-key` — синтетический пользователь `service:<keyId>` с
+   * выданными ролями (может быть `ADMIN`), поэтому **ролевые** проверки vault его
+   * не сужают, а проектная граница целиком держится на `allowedProjects`. Без
+   * этого шва ключ с `roles:['ADMIN']` и `allowedProjects:['p1']` управлял бы
+   * секретами **любого** проекта (находка аудита раунда 4 §7).
+   */
+  serviceProjectProjection?: ServiceProjectProjectionGuard;
 }
 
 /**
@@ -374,6 +403,23 @@ export function createSecretsRoutes(
    */
   const isMetadataCrossProjectReader = (c: Context): boolean =>
     isAdmin(c) || userRoles(c).some((role) => VAULT_METADATA_CROSS_PROJECT_ROLES.includes(role));
+
+  /**
+   * ADR-052: проектная проекция service-key — **граница**, а не RBAC.
+   *
+   * Адрес секрета (`VaultSecretScopeRef`) решает, какой проект запрашивается:
+   * - `scope:'project'` → `projectId` записи (чужой для `allowedProjects` → 403);
+   * - `scope:'instance'` и instance-операции (`status`, `rotate-master-key`) —
+   *   проекта у адреса нет, поэтому для ключа с непустым `allowedProjects` это
+   *   **fail-closed отказ** (`isProjectAllowed`: без projectId — запрещено):
+   *   инстансный секрет действует на весь инстанс (его подхватывают все проекты),
+   *   значит ключ, ограниченный проектом `p1`, им не управляет.
+   *
+   * Для интерактивных кред и для ключа без `allowedProjects` — no-op.
+   */
+  const projectProjection = options.serviceProjectProjection ?? checkServiceProjectProjection;
+  const projectionDenied = (c: Context, projectId?: string | null): Response | undefined =>
+    projectProjection(c, projectId ?? undefined);
 
   const resolveActor = (c: Context): string => {
     if (options.resolveActor) return options.resolveActor(c);
@@ -574,6 +620,10 @@ export function createSecretsRoutes(
     // Сводка считает записи **всех** проектов — это тот же сквозной обзор
     // метаданных (`VAULT_METADATA_CROSS_PROJECT_ROLES`), значений в ней нет.
     if (!isMetadataCrossProjectReader(c)) return forbidden(c);
+    // ADR-052: instance-операция адресует весь инстанс — ключ с `allowedProjects`
+    // её не получает (fail-closed: сводка считается по всем проектам).
+    const deniedProject = projectionDenied(c);
+    if (deniedProject) return deniedProject;
     // Проверка `vault-secrets` — та же, что у `synth doctor` (doctor.ts):
     // правило «материал не зашифрован/не расшифровывается» живёт в одном месте.
     const inspection = await inspectVaultSecrets(secrets);
@@ -595,6 +645,11 @@ export function createSecretsRoutes(
   // ---------------------------------------------------------------------------
   app.post('/rotate-master-key', auth.requireAuth, async (c) => {
     if (!isAdmin(c)) return forbidden(c);
+    // ADR-052: перешифровка мастер-ключа — операция над **всем** инстансом
+    // (все проекты разом), поэтому ключ, ограниченный `allowedProjects`, её не
+    // получает: один проект не вправе перешифровать чужие.
+    const deniedProject = projectionDenied(c);
+    if (deniedProject) return deniedProject;
     const body = await c.req.json().catch(() => ({}));
     if ((body as { confirm?: unknown }).confirm !== true) {
       return c.json(
@@ -635,6 +690,9 @@ export function createSecretsRoutes(
     const parsed = parseScope(c);
     if (!parsed.ok) return scopeError(c, parsed);
     const ref = parsed.ref;
+    // ADR-052: проектная проекция service-key — до RBAC и до чтения порта.
+    const deniedProject = projectionDenied(c, ref.projectId);
+    if (deniedProject) return deniedProject;
     if (!(await canRead(c, ref))) return forbidden(c);
 
     const offset = parseBoundedInt(c.req.query('offset'), 0, Number.MAX_SAFE_INTEGER);
@@ -693,6 +751,10 @@ export function createSecretsRoutes(
       scope: input.scope,
       projectId: input.scope === 'project' ? projectId : null,
     };
+    // ADR-052: проектная проекция — проект из **тела** проверяется так же, как
+    // `:id`/query (инвариант 16): service-key не заводит секреты чужому проекту.
+    const deniedProject = projectionDenied(c, ref.projectId);
+    if (deniedProject) return deniedProject;
     if (!(await canWrite(c, ref))) return forbidden(c);
 
     // ADR-151 (виды `text`/`kv`): значение проверяется **той же** общей
@@ -742,6 +804,9 @@ export function createSecretsRoutes(
   app.get('/:id', auth.requireAuth, async (c) => {
     const parsed = parseScope(c);
     if (!parsed.ok) return scopeError(c, parsed);
+    // ADR-052: адрес записи (`scope`+`project_id`) — часть границы проекции.
+    const deniedProject = projectionDenied(c, parsed.ref.projectId);
+    if (deniedProject) return deniedProject;
     if (!(await canRead(c, parsed.ref))) return forbidden(c);
 
     const id = c.req.param('id');
@@ -756,6 +821,10 @@ export function createSecretsRoutes(
   app.get('/:id/refs', auth.requireAuth, async (c) => {
     const parsed = parseScope(c);
     if (!parsed.ok) return scopeError(c, parsed);
+    // ADR-052: адрес записи (`scope`+`project_id`) — часть границы проекции:
+    // индекс потребителей чужого проекта service-key не читает.
+    const deniedProject = projectionDenied(c, parsed.ref.projectId);
+    if (deniedProject) return deniedProject;
     if (!(await canRead(c, parsed.ref))) return forbidden(c);
 
     const id = c.req.param('id');
@@ -778,6 +847,9 @@ export function createSecretsRoutes(
   app.patch('/:id', auth.requireAuth, async (c) => {
     const parsed = parseScope(c);
     if (!parsed.ok) return scopeError(c, parsed);
+    // ADR-052: проектная проекция service-key — до RBAC и до записи в порт.
+    const deniedProject = projectionDenied(c, parsed.ref.projectId);
+    if (deniedProject) return deniedProject;
     if (!(await canWrite(c, parsed.ref))) return forbidden(c);
 
     const body = await c.req.json().catch(() => null);
@@ -889,6 +961,9 @@ export function createSecretsRoutes(
   app.post('/:id/rotate', auth.requireAuth, async (c) => {
     const parsed = parseScope(c);
     if (!parsed.ok) return scopeError(c, parsed);
+    // ADR-052: проектная проекция service-key — до RBAC и до записи в порт.
+    const deniedProject = projectionDenied(c, parsed.ref.projectId);
+    if (deniedProject) return deniedProject;
     if (!(await canWrite(c, parsed.ref))) return forbidden(c);
 
     const body = await c.req.json().catch(() => null);
@@ -939,6 +1014,9 @@ export function createSecretsRoutes(
   app.post('/:id/revoke', auth.requireAuth, async (c) => {
     const parsed = parseScope(c);
     if (!parsed.ok) return scopeError(c, parsed);
+    // ADR-052: проектная проекция service-key — до RBAC и до записи в порт.
+    const deniedProject = projectionDenied(c, parsed.ref.projectId);
+    if (deniedProject) return deniedProject;
     if (!(await canWrite(c, parsed.ref))) return forbidden(c);
 
     const id = c.req.param('id');
@@ -965,6 +1043,9 @@ export function createSecretsRoutes(
   app.post('/:id/restore', auth.requireAuth, async (c) => {
     const parsed = parseScope(c);
     if (!parsed.ok) return scopeError(c, parsed);
+    // ADR-052: проектная проекция service-key — до RBAC и до записи в порт.
+    const deniedProject = projectionDenied(c, parsed.ref.projectId);
+    if (deniedProject) return deniedProject;
     if (!(await canWrite(c, parsed.ref))) return forbidden(c);
 
     const id = c.req.param('id');
@@ -993,6 +1074,9 @@ export function createSecretsRoutes(
   app.delete('/:id', auth.requireAuth, async (c) => {
     const parsed = parseScope(c);
     if (!parsed.ok) return scopeError(c, parsed);
+    // ADR-052: проектная проекция service-key — до RBAC и до записи в порт.
+    const deniedProject = projectionDenied(c, parsed.ref.projectId);
+    if (deniedProject) return deniedProject;
     if (!(await canWrite(c, parsed.ref))) return forbidden(c);
 
     const id = c.req.param('id');

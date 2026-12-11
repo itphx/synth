@@ -7,6 +7,10 @@
  * instance-скоуп — `ADMIN` (чтение ещё `LEAD`/`AUDITOR`), проектный — право
  * чтения/редактирования проекта (`VIEWER` читает, но не мутирует, инвариант 21).
  *
+ * ADR-052: проекция `allowedProjects` передаётся managed-швом
+ * (`serviceProjectProjection`) — service-key не участник проекта, поэтому его
+ * граница держится на проекции, а не на ролевых проверках.
+ *
  * Значение секрета не отдаётся ни одним ответом фабрики — обфускация здесь не
  * нужна по конструкции: наружу идёт только `VaultSecretMeta`.
  */
@@ -18,6 +22,7 @@ import {
   type SecretsRoutesOptions,
 } from '@itphx/synth-core';
 import { createProjectAccess } from './projects.js';
+import { serviceProjectProjection } from '../auth/service-scope.js';
 import { t } from '../lib/i18n.js';
 
 export type { SecretsRoutesOptions } from '@itphx/synth-core';
@@ -32,7 +37,10 @@ export interface BackendSecretsRoutesDeps {
    * данных/ключ для ротации). RBAC-опции (`canReadProject`/`canEditProject`) и
    * `messages` перекрываются managed-правилом ниже.
    */
-  options?: Omit<SecretsRoutesOptions, 'canReadProject' | 'canEditProject' | 'messages'>;
+  options?: Omit<
+    SecretsRoutesOptions,
+    'canReadProject' | 'canEditProject' | 'messages' | 'serviceProjectProjection'
+  >;
 }
 
 /** Агрегатор `/api/v2/secrets`: RBAC + i18n вокруг общей core-фабрики. */
@@ -61,6 +69,10 @@ export function createSecretsRoutes(kit: AuthKit, deps: BackendSecretsRoutesDeps
         const project = await deps.projectStore.load(projectId);
         return project ? projectAccess.canEditProjectContent(c as Ctx, project, user.id) : false;
       },
+      // ADR-052: проектная проекция service-key (`allowedProjects`) — тот же
+      // managed-шов, что у sessions/schedules/timers (i18n `PROJECT_FORBIDDEN`).
+      // Без неё ключ с ролью ADMIN управлял бы секретами любого проекта.
+      serviceProjectProjection,
       // i18n (ADR-041): тексты отказов — через `t()`.
       messages: {
         forbidden: (c) => t('auth.forbidden', undefined, c),

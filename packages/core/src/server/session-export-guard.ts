@@ -7,12 +7,25 @@
 // отдельную привилегию — «карту обфускации LLM Gateway» (ADR-036):
 //
 // - **полный экспорт** (с `obfuscationMap` и `metadata.secrets`) — владелец
-//   сессии (`ownerId ?? userId`), `ADMIN` и `AUDITOR` (тот же набор привилегий,
-//   что у `GET /:id/secrets`);
+//   сессии (`ownerId ?? userId`) и `ADMIN`;
 // - **очищенный экспорт** (тот же разговор, но без карты) — остальным
 //   читателям сессии (участник проекта `VIEWER`/`EDITOR`, владелец проекта,
-//   `LEAD`): переносится разговор, который читатель и так видит в UI, но не
-//   чужие секреты.
+//   `LEAD`, `AUDITOR`): переносится разговор, который читатель и так видит в UI,
+//   но не чужие секреты.
+//
+// Правило — **одно** с `GET /:id/secrets` (ADR-151: `decideSessionSecretsAccess`
+// в `session-secrets.ts`): маски/состав карты видит ещё и `AUDITOR`, а
+// **материал** (реальные значения) — только владелец сессии и `ADMIN`.
+// Экспорт несёт именно материал (`obfuscationMap`: плейсхолдер → РЕАЛЬНОЕ
+// значение, `messages[].metadata.secrets` — то же), поэтому роль аудита на нём
+// получает **очищенный** ответ, как `LEAD` и участники проекта: наблюдение за
+// политикой ≠ доступ к материалу (ADR-151, аудит F-4).
+//
+// Обоснование прежнего поведения («`AUDITOR` — тот же набор привилегий, что у
+// `GET /:id/secrets`») **протухло** и противоречило ADR-151: у `/secrets`
+// привилегии давно разделены на «маски» и «значения», и аудиту достаются
+// маски. Экспорт масок не умеет (это payload переноса), поэтому единственное
+// корректное следствие — очищенный экспорт.
 //
 // Guard резолвит сессию, решает «полный или очищенный» и кладёт решение в
 // контекст Hono; обработчик только форматирует ответ по этому решению. Проверок
@@ -58,11 +71,6 @@ export interface SessionExportGuardOptions {
    * нет (fail-closed: только владелец получает полный экспорт).
    */
   isAdmin?: (c: Context) => boolean | Promise<boolean>;
-  /**
-   * Роль аудита инстанса (`AUDITOR`) — полный экспорт (тот же набор
-   * привилегий, что у `GET /:id/secrets`). Не задана — роли нет.
-   */
-  isAuditor?: (c: Context) => boolean | Promise<boolean>;
   messages: SessionExportMessages;
 }
 
@@ -71,9 +79,10 @@ export interface SessionExportGuardOptions {
  *
  * Нужен там, где «кто читает сессию» отличается от общего правила ресурса:
  * роль аудита инстанса (`AUDITOR`) — читатель сессии именно на маршруте
- * экспорта (карта обфускации ЛЮБОЙ сессии ему и так доступна через
- * `GET /:id/secrets`). Знание о маршруте живёт здесь, рядом с самим guard'ом,
- * чтобы backend и standalone не расходились в трактовке пути.
+ * экспорта (наблюдение за содержимым без доступа к другим `:id`-маршрутам;
+ * карту обфускации — материал — ему НЕ отдают, ответ очищен). Знание о
+ * маршруте живёт здесь, рядом с самим guard'ом, чтобы backend и standalone не
+ * расходились в трактовке пути.
  */
 export function isSessionExportPath(path: string): boolean {
   return /\/export\/?$/.test(path);
@@ -104,10 +113,12 @@ export function createSessionExportGuard(opts: SessionExportGuardOptions): Middl
     const owner = session.ownerId ?? session.userId;
     const isOwner = !!owner && owner === userId;
     const isAdmin = opts.isAdmin ? await opts.isAdmin(c) : false;
-    const isAuditor = opts.isAuditor ? await opts.isAuditor(c) : false;
+    // ADR-151: материал карты обфускации — только владелец сессии и `ADMIN`.
+    // `AUDITOR` в набор не входит осознанно (маски, не материал): он получает
+    // очищенный экспорт — тот же, что `LEAD`/участники проекта.
     const decision: SessionExportDecision = {
       session,
-      withSecrets: isOwner || isAdmin || isAuditor,
+      withSecrets: isOwner || isAdmin,
     };
     c.set(SESSION_EXPORT_CONTEXT_KEY as never, decision as never);
     await next();

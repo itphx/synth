@@ -455,8 +455,6 @@ export function createSessionRoutes(
     resolveUserId: async (c) => (await kit.getCurrentUser(c))?.id ?? '',
     isAdmin: (c) =>
       typeof kit.isAdmin === 'function' && kit.isAdmin(c as Parameters<typeof kit.isAdmin>[0]),
-    isAuditor: (c) =>
-      typeof kit.hasRole === 'function' && kit.hasRole(c as Parameters<typeof kit.hasRole>[0], 'AUDITOR'),
     messages: {
       sessionNotFound: (c) => t('errors.notFound.session', undefined, c),
     },
@@ -635,17 +633,18 @@ export function createSessionRoutes(
   // зависит от отдельной привилегии, которую решает route-level guard
   // (`sessionExportGuard`), а не обработчик:
   //
-  // - **владелец сессии** (`ownerId ?? userId` === текущий пользователь),
-  //   **ADMIN**, **AUDITOR** → полный экспорт с картой: это его собственные
-  //   секреты (ADMIN — тот же набор привилегий, что у раскрытия в
-  //   `GET /:id/secrets`; AUDITOR — осознанное исключение экспорта, см. выше
-  //   про долг ADR-151/аудит F-4);
+  // - **владелец сессии** (`ownerId ?? userId` === текущий пользователь) и
+  //   **ADMIN** → полный экспорт с картой (`ADMIN` — те же права на материал,
+  //   что у раскрытия в `GET /:id/secrets`);
   // - **прочие читатели сессии** (участник проекта VIEWER/EDITOR, владелец
-  //   проекта, который не владеет сессией, LEAD) → 200, но ответ **очищен**:
-  //   без `obfuscationMap` и без `metadata.secrets`. Переносится разговор,
-  //   который этот пользователь и так видит в UI, — но не чужие секреты (смысл
-  //   «выгрузки секретов» не теряется, а publish/fork не ломается: форк чужой
-  //   сессии в проекте остаётся рабочим);
+  //   проекта, который не владеет сессией, LEAD, **AUDITOR**) → 200, но ответ
+  //   **очищен**: без `obfuscationMap` и без `metadata.secrets`. Переносится
+  //   разговор, который этот пользователь и так видит в UI, — но не чужие
+  //   секреты (смысл «выгрузки секретов» не теряется, а publish/fork не
+  //   ломается: форк чужой сессии в проекте остаётся рабочим).
+  //   `AUDITOR` — в этом же наборе: ADR-151 (аудит F-4) даёт роли аудита
+  //   **маски**, а не материал, а экспорт несёт именно материал; маски аудит
+  //   по-прежнему видит на `GET /:id/secrets`;
   // - **нет доступа на чтение** (посторонний) → 403 FORBIDDEN (prefix-guard).
   //
   // Очистка — на КОПИИ: сохранённая сессия не мутируется. Формат ответа не

@@ -91,8 +91,33 @@ describe('Secrets API (PROP-145 шаг 2b)', () => {
   let registry: McpRegistryStore;
   let audit: MemorySecurityAuditRepository;
 
-  const makeApp = (repo: VaultSecretRepository = secrets, options: Record<string, unknown> = {}) => {
+  const makeApp = (
+    repo: VaultSecretRepository = secrets,
+    options: Record<string, unknown> = {},
+    /**
+     * ADR-052: контекст service-key (`c.set('serviceKey', …)`). Задан — запрос
+     * приходит от машинного ключа, и его проектная граница — проекция
+     * `allowedProjects` (роли ключа могут включать `ADMIN`).
+     */
+    credential?: { keyId: string; allowedProjects?: string[] },
+  ) => {
     const app = new Hono();
+    if (credential) {
+      app.use('*', async (c, next) => {
+        c.set('serviceKey' as never, {
+          keyId: credential.keyId,
+          label: credential.keyId,
+          // Роли ключа — как у `synth_svc_…` с выданным ADMIN: именно этот
+          // случай раньше открывал секреты любого проекта.
+          roles: ['ADMIN'],
+          scopes: [],
+          ...(credential.allowedProjects !== undefined
+            ? { allowedProjects: credential.allowedProjects }
+            : {}),
+        } as never);
+        await next();
+      });
+    }
     app.route('/api/v2/secrets', createSecretsRoutes(
       createMockAuth(),
       repo,
@@ -1553,5 +1578,132 @@ describe('Secrets API (PROP-145 шаг 2b)', () => {
     const body = await patched.json() as { name: string; rename?: unknown };
     expect(body.name).toBe('plain-2');
     expect(body.rename).toBeUndefined();
+  });
+
+  // -------------------------------------------------------------------------
+  // ADR-052: проектная проекция service-key (`allowedProjects`)
+  //
+  // Находка аудита раунда 4 §7: у `/api/v2/secrets*` проекция не применялась,
+  // поэтому ключ с ролями `['ADMIN']` и `allowedProjects:['p_own']` управлял
+  // секретами **любого** проекта. Проверяется шов фабрики (дефолт —
+  // `checkServiceProjectProjection`), а не условие в обработчике.
+  // -------------------------------------------------------------------------
+
+  it('service-key с allowedProjects: чужой проект → 403 на чтение и любую мутацию', async () => {
+    // Запись в чужом для ключа проекте заводит ADMIN (интерактивная кред).
+    const foreign = await (await postJson(makeApp(), '/api/v2/secrets', {
+      name: 'foreign-pat',
+      scope: 'project',
+      project_id: 'p_edit',
+      kind: 'token',
+      value: SECRET_VALUE,
+    })).json() as { id: string };
+
+    const app = makeApp(secrets, {}, { keyId: 'sk-p1', allowedProjects: ['p_own'] });
+    const foreignScope = 'scope=project&project_id=p_edit';
+
+    for (const [method, path, body] of [
+      ['GET', `/api/v2/secrets?${foreignScope}`, undefined],
+      ['GET', `/api/v2/secrets/${foreign.id}?${foreignScope}`, undefined],
+      ['GET', `/api/v2/secrets/${foreign.id}/refs?${foreignScope}`, undefined],
+      ['POST', '/api/v2/secrets', { name: 'intruder', scope: 'project', project_id: 'p_edit', kind: 'token', value: SECRET_VALUE }],
+      ['PATCH', `/api/v2/secrets/${foreign.id}?${foreignScope}`, { name: 'hijacked' }],
+      ['POST', `/api/v2/secrets/${foreign.id}/rotate?${foreignScope}`, { value: ROTATED_VALUE }],
+      ['POST', `/api/v2/secrets/${foreign.id}/revoke?${foreignScope}`, undefined],
+      ['POST', `/api/v2/secrets/${foreign.id}/restore?${foreignScope}`, undefined],
+      ['DELETE', `/api/v2/secrets/${foreign.id}?${foreignScope}`, undefined],
+    ] as const) {
+      const res = await req(app, path, {
+        method,
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+      expect(res.status, `service-key ${method} ${path}`).toBe(403);
+      expect((await res.json() as { error: { code: string } }).error.code, `${method} ${path}`)
+        .toBe('PROJECT_FORBIDDEN');
+    }
+
+    // Запись не изменилась и не удалена.
+    const meta = await secrets.get({ scope: 'project', projectId: 'p_edit' }, foreign.id);
+    expect(meta?.name).toBe('foreign-pat');
+  });
+
+  it('service-key с allowedProjects: свой проект → 201/200 (граница не шире проекции)', async () => {
+    const app = makeApp(secrets, {}, { keyId: 'sk-p1', allowedProjects: ['p_own'] });
+
+    const created = await postJson(app, '/api/v2/secrets', {
+      name: 'own-pat',
+      scope: 'project',
+      project_id: 'p_own',
+      kind: 'token',
+      value: SECRET_VALUE,
+    });
+    expect(created.status).toBe(201);
+    const meta = await created.json() as { id: string; projectId: string };
+
+    const ownScope = 'scope=project&project_id=p_own';
+    expect((await req(app, `/api/v2/secrets?${ownScope}`)).status).toBe(200);
+    expect((await req(app, `/api/v2/secrets/${meta.id}?${ownScope}`)).status).toBe(200);
+    expect((await req(app, `/api/v2/secrets/${meta.id}/refs?${ownScope}`)).status).toBe(200);
+    expect((await req(app, `/api/v2/secrets/${meta.id}/rotate?${ownScope}`, {
+      method: 'POST',
+      body: JSON.stringify({ value: ROTATED_VALUE }),
+    })).status).toBe(200);
+  });
+
+  it('service-key с allowedProjects: instance-скоуп и instance-операции → 403 (fail-closed)', async () => {
+    // Инстансный секрет действует на весь инстанс (его подхватывают все
+    // проекты), поэтому ключ, ограниченный проектом, им не управляет и не
+    // перешифровывает мастер-ключ. `status` считает записи всех проектов.
+    const app = makeApp(secrets, {}, { keyId: 'sk-p1', allowedProjects: ['p_own'] });
+    for (const [method, path, body] of [
+      ['GET', '/api/v2/secrets?scope=instance', undefined],
+      ['GET', '/api/v2/secrets/status', undefined],
+      ['POST', '/api/v2/secrets', { name: 'inst', scope: 'instance', kind: 'token', value: SECRET_VALUE }],
+      ['POST', '/api/v2/secrets/rotate-master-key', { confirm: true }],
+    ] as const) {
+      const res = await req(app, path, {
+        ...(method === 'GET' ? {} : { method }),
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+      expect(res.status, `service-key ${method} ${path}`).toBe(403);
+      expect((await res.json() as { error: { code: string } }).error.code, `${method} ${path}`)
+        .toBe('PROJECT_FORBIDDEN');
+    }
+  });
+
+  it('service-key без allowedProjects: проекция не сужает (прежнее поведение)', async () => {
+    const app = makeApp(secrets, {}, { keyId: 'sk-any' });
+    const created = await postJson(app, '/api/v2/secrets', {
+      name: 'any-pat',
+      scope: 'project',
+      project_id: 'p_edit',
+      kind: 'token',
+      value: SECRET_VALUE,
+    });
+    expect(created.status).toBe(201);
+    expect((await req(app, '/api/v2/secrets?scope=project&project_id=p_edit')).status).toBe(200);
+    expect((await req(app, '/api/v2/secrets/status')).status).toBe(200);
+  });
+
+  it('интерактивные креды: правило прежнее (EDITOR своего проекта — 201, чужой — 403)', async () => {
+    // Проекция — не RBAC: `developer` (editor в `p_edit`) заводит секрет, а
+    // посторонний в `p_foreign` — нет. Обычные пользователи не затронуты.
+    const editor = await postJson(makeApp(), '/api/v2/secrets', {
+      name: 'editor-pat',
+      scope: 'project',
+      project_id: 'p_edit',
+      kind: 'token',
+      value: SECRET_VALUE,
+    }, 'user-key');
+    expect(editor.status).toBe(201);
+
+    const stranger = await postJson(makeApp(), '/api/v2/secrets', {
+      name: 'stranger-pat',
+      scope: 'project',
+      project_id: 'p_foreign',
+      kind: 'token',
+      value: SECRET_VALUE,
+    }, 'user-key');
+    expect(stranger.status).toBe(403);
   });
 });

@@ -1,8 +1,9 @@
 // ADR-036 / security-фикс 0.11.3: route-level guard экспорта сессии.
 //
 // Guard решает ОДНУ привилегию — «карта обфускации LLM Gateway»: полный
-// экспорт (владелец сессии, `ADMIN`, `AUDITOR`) или очищенный (остальные
-// читатели сессии). Доступ к сессии (403/404) решает общий prefix-guard
+// экспорт (владелец сессии, `ADMIN`) или очищенный (остальные читатели сессии,
+// включая `LEAD` и `AUDITOR` — ADR-151: аудит видит маски, не материал).
+// Доступ к сессии (403/404) решает общий prefix-guard
 // (`session-access-guard.ts`) — в обработчике проверок доступа нет.
 import { describe, expect, it } from 'vitest';
 import { Hono } from 'hono';
@@ -102,7 +103,8 @@ function makeApp(): TestApp {
 
   // Единое правило доступа (как в backend): владелец | elevated | проектное чтение.
   // Плюс документированное исключение политики: `AUDITOR` — читатель сессии на
-  // маршруте экспорта (карта обфускации любой сессии ему доступна и так).
+  // маршруте экспорта (наблюдение за содержимым; карта обфускации — материал —
+  // остаётся вырезанной, см. ниже).
   const predicate = createSessionAccessPredicate({
     canAccess: (s, _c, userId) => (s.ownerId ?? s.userId) === userId,
     resolveCanAccessExtra: async (s, _c, userId) => s.projectId === 'p1' && userId === 'reader',
@@ -132,7 +134,6 @@ function makeApp(): TestApp {
     },
     resolveUserId,
     isAdmin: (c) => currentUser(c).roles.includes('ADMIN'),
-    isAuditor: (c) => currentUser(c).roles.includes('AUDITOR'),
     messages: { sessionNotFound: () => 'not found' },
   });
 
@@ -158,17 +159,34 @@ describe('createSessionExportGuard (привилегия карты обфуск
     expect(body.obfuscationMap).toEqual({ [PLACEHOLDER]: REAL_SECRET });
   });
 
-  it('ADMIN/AUDITOR → полный экспорт', async () => {
-    for (const actor of ['admin', 'auditor']) {
-      const { app } = makeApp();
-      const res = await request(app, actor);
-      expect(res.status, actor).toBe(200);
-      const body = (await res.json()) as { obfuscationMap?: Record<string, string> };
-      expect(body.obfuscationMap, actor).toEqual({ [PLACEHOLDER]: REAL_SECRET });
-    }
+  it('ADMIN → полный экспорт (карта обфускации на месте)', async () => {
+    const { app } = makeApp();
+    const res = await request(app, 'admin');
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { obfuscationMap?: Record<string, string> };
+    expect(body.obfuscationMap).toEqual({ [PLACEHOLDER]: REAL_SECRET });
   });
 
-  it('прочие читатели сессии (проектный участник, LEAD) → 200 с очищенным экспортом', async () => {
+  it('AUDITOR → 200 с ОЧИЩЕННЫМ экспортом (ADR-151: маски, не материал)', async () => {
+    // Регресс аудита раунда 4 §7: раньше `AUDITOR` попадал в набор «полный
+    // экспорт» по протухшему обоснованию («как у `GET /:id/secrets`»), хотя у
+    // `/secrets` аудиту оставлены только маски. Экспорт масок не умеет — значит
+    // очищенный ответ, как у `LEAD` и участников проекта.
+    const { app } = makeApp();
+    const res = await request(app, 'auditor');
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      obfuscationMap?: unknown;
+      messages?: Array<{ content?: string; metadata?: Record<string, unknown> }>;
+    };
+    expect(body.obfuscationMap).toBeUndefined();
+    expect(JSON.stringify(body)).not.toContain(REAL_SECRET);
+    // Разговор цел — роль остаётся читателем на маршруте экспорта.
+    expect(body.messages?.[0]?.content).toBe('ответ с секретом');
+    expect(body.messages?.[0]?.metadata?.secrets).toBeUndefined();
+  });
+
+  it('прочие читатели сессии (участник проекта, LEAD) → 200 с очищенным экспортом', async () => {
     for (const actor of ['reader', 'lead']) {
       const { app } = makeApp();
       const res = await request(app, actor);

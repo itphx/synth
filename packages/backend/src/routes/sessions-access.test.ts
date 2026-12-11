@@ -166,16 +166,30 @@ describe('Session access control для backend-only роутов (ADR-089, IDOR
       }
     });
 
-    it('security-фикс 0.11.3: владелец/ADMIN/AUDITOR → полный экспорт (с картой обфускации)', async () => {
+    it('security-фикс 0.11.3: владелец/ADMIN → полный экспорт (с картой обфускации)', async () => {
       const { app, id } = await seedOwnedSession();
 
-      for (const u of ['owner', 'admin', 'auditor']) {
+      for (const u of ['owner', 'admin']) {
         const res = await app.request(`/api/v2/sessions/${id}/export`, { headers: auth(u) });
         expect(res.status, u).toBe(ok);
         const body = (await res.json()) as { obfuscationMap?: Record<string, string> };
         // Карта обфускации — реальные значения плейсхолдеров.
         expect(body.obfuscationMap, u).toEqual({ [PLACEHOLDER]: REAL_SECRET });
       }
+    });
+
+    it('AUDITOR → 200 с ОЧИЩЕННЫМ экспортом (ADR-151: аудит видит маски, не материал)', async () => {
+      const { app, id } = await seedOwnedSession();
+
+      const res = await app.request(`/api/v2/sessions/${id}/export`, { headers: auth('auditor') });
+      expect(res.status).toBe(ok);
+      const body = (await res.json()) as {
+        obfuscationMap?: unknown;
+        messages?: Array<{ content?: string; metadata?: Record<string, unknown> }>;
+      };
+      expect(body.obfuscationMap).toBeUndefined();
+      expect(JSON.stringify(body)).not.toContain(REAL_SECRET);
+      expect(body.messages?.[0]?.metadata?.secrets).toBeUndefined();
     });
 
     it('security-фикс 0.11.3: LEAD (не владелец) → 200, но экспорт ОЧИЩЕН (без карты)', async () => {
@@ -274,8 +288,9 @@ describe('Session access control для backend-only роутов (ADR-089, IDOR
   describe('роль AUDITOR: область исключения (инвариант 16)', () => {
     it('AUDITOR — читатель сессии ТОЛЬКО на маршруте экспорта; остальные `:id`-маршруты → 403', async () => {
       // Исключение в prefix-guard'е — path-scoped: `AUDITOR` проходит как
-      // читатель только на `GET /:id/export` (где ему и так доступна карта
-      // обфускации любой сессии через `GET /:id/secrets`). На всех прочих
+      // читатель только на `GET /:id/export` (наблюдение за содержимым сессии),
+      // но карту обфускации — материал — на нём не получает (ADR-151: маски, не
+      // материал; маски остаются на `GET /:id/secrets`). На всех прочих
       // `:id`-маршрутах правило не меняется.
       const { app, id } = await seedOwnedSession();
 
@@ -292,11 +307,12 @@ describe('Session access control для backend-only роутов (ADR-089, IDOR
       const secrets = await app.request(`/api/v2/sessions/${id}/secrets`, { headers: auth('auditor') });
       expect(secrets.status).toBe(ok);
 
-      // `/:id/export` — единственный маршрут, где AUDITOR читает чужую сессию.
+      // `/:id/export` — единственный маршрут, где AUDITOR читает чужую сессию,
+      // и ответ на нём ОЧИЩЕН (без карты обфускации).
       const exportRes = await app.request(`/api/v2/sessions/${id}/export`, { headers: auth('auditor') });
       expect(exportRes.status).toBe(ok);
-      const body = (await exportRes.json()) as { obfuscationMap?: Record<string, string> };
-      expect(body.obfuscationMap).toEqual({ [PLACEHOLDER]: REAL_SECRET });
+      const body = (await exportRes.json()) as { obfuscationMap?: unknown };
+      expect(body.obfuscationMap).toBeUndefined();
     });
   });
 
