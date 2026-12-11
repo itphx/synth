@@ -230,17 +230,20 @@ export function ProjectLlmBlock({ project, canManage, sessionId, onUpdated }: Pr
   const agentsRevision = useAgentsRevision()
   useEffect(() => {
     let cancelled = false
-    synthApi
-      .getAllAgents()
-      .then((response) => {
+    // Вызов обёрнут в async-IIFE: синхронный бросок (например, отсутствующий
+    // метод API) не должен вылетать из эффекта и валить дерево — он попадает
+    // в тот же обработчик, что и отказ промиса.
+    void (async () => {
+      try {
+        const response = await synthApi.getAllAgents()
         if (cancelled) return
         setAgents(response.agents)
-      })
-      .catch(() => {
+      } catch {
         // Каталог недоступен — селект покажет сохранённое значение (id), списки
         // ограничений останутся с сохранёнными парами; панель не ломается.
         if (!cancelled) setAgents([])
-      })
+      }
+    })()
     return () => {
       cancelled = true
     }
