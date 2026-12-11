@@ -19,6 +19,9 @@ import type { ModelsChangedHook } from '../../events/models-events.js';
 // PROP-145 (шаг 3b): код ошибки резолвера ключа (без значений).
 import { providerApiKeyErrorCode } from '../../security/provider-api-key.js';
 import { paginate } from '../pagination.js';
+// ADR-052: проектная проекция service-key — тот же шов, что у сессий/ФС/проектов.
+import { checkServiceProjectProjection } from '../service-scope.js';
+import type { ServiceProjectProjectionGuard } from '../service-scope.js';
 
 /** Тип middleware, совпадающий с core/backend AuthKit (оба на createMiddleware). */
 type Middleware = ReturnType<typeof createMiddleware>;
@@ -476,6 +479,14 @@ export interface ModelRoutesOptions {
   getProjectLlm?: (
     projectId: string,
   ) => ProjectLlmSettings | null | undefined | Promise<ProjectLlmSettings | null | undefined>;
+  /**
+   * ADR-052 (**проектная проекция service-key**, `allowedProjects`; дефолт —
+   * `checkServiceProjectProjection`, managed — i18n-обёртка): `GET /?project_id=` —
+   * проектный адрес (403 вне `allowedProjects`), `GET /` — публичный каталог
+   * (доступен), мутации каталога — instance-политика (fail-closed). Подробности —
+   * `service-scope.ts` и перепись `service-projection-census.test.ts`.
+   */
+  serviceProjectProjection?: ServiceProjectProjectionGuard;
 }
 
 const DEFAULT_MESSAGES: ModelRouteMessages = {
@@ -698,6 +709,8 @@ export function createModelRoutes(
   const getPrincipal = opts?.getPrincipal;
   /** п.13: проектные ограничения моделей — источник для `?project_id=` в `GET /`. */
   const getProjectLlm = opts?.getProjectLlm;
+  // ADR-052: граница service-key — проекция `allowedProjects` до RBAC и до порта.
+  const projectProjection = opts?.serviceProjectProjection ?? checkServiceProjectProjection;
 
   // POST /fetch — синхронизировать модели с провайдеров (id конфигурируются
   // провайдером). Статический сегмент объявляем до параметрических (/:id).
@@ -709,6 +722,11 @@ export function createModelRoutes(
   }
 
   app.post('/fetch', async (c) => {
+    // ADR-052: синхронизация каталога — **instance-политика** (список моделей и
+    // их параметры действуют во всех проектах): для ограниченного ключа
+    // fail-closed, до внешних вызовов провайдеров и до записи.
+    const deniedFetch = projectProjection(c);
+    if (deniedFetch) return deniedFetch;
     const providerFilter = c.req.query('provider');
     const providers = await providerStore.list();
     const enabledProviders = providers.filter((p) =>
@@ -946,6 +964,10 @@ export function createModelRoutes(
    * селект модели в чате и админ-панель дёргались бы N раз (инвариант 27).
    */
   app.post('/bulk', writeGuard, async (c) => {
+    // ADR-052: массовая правка каталога — instance-политика: fail-closed до
+    // разбора тела (ACL/цены моделей действуют во всех проектах).
+    const deniedBulk = projectProjection(c);
+    if (deniedBulk) return deniedBulk;
     const body = await c.req.json().catch(() => ({})) as Record<string, unknown>;
     const rawIds = body.ids;
     if (!Array.isArray(rawIds) || rawIds.length === 0) {
@@ -1027,6 +1049,14 @@ export function createModelRoutes(
   });
 
   app.get('/', auth.requireAuth, async (c) => {
+    // ADR-052: `?project_id=` — **проектный** адрес (выдача сужается политикой
+    // проекта): проекция до чтения проекта и до порта каталога. Без `project_id`
+    // каталог публичный — доступ остаётся (решение, а не забытая дыра).
+    const projectIdAddress = (c.req.query('project_id') ?? '').trim() || undefined;
+    if (projectIdAddress) {
+      const deniedList = projectProjection(c, projectIdAddress);
+      if (deniedList) return deniedList;
+    }
     const filterProvider = c.req.query('provider');
     const onlyEnabled = c.req.query('enabled_only') === 'true' || c.req.query('enabled_only') === '1';
     // Фильтр `enabled`: `true` — только включённые, `false` — только выключенные;
@@ -1161,6 +1191,10 @@ export function createModelRoutes(
   });
 
   app.post('/', writeGuard, async (c) => {
+    // ADR-052: запись каталога — instance-политика (модель, её ACL и цены видны
+    // всем проектам): для ограниченного ключа fail-closed.
+    const deniedCreate = projectProjection(c);
+    if (deniedCreate) return deniedCreate;
     const body = await c.req.json().catch(() => ({}));
     const modelId = body.id?.trim() || body.name?.trim();
     if (!modelId) {
@@ -1335,6 +1369,9 @@ export function createModelRoutes(
    * без него селект модели в чате и админ-панели держат старую строку.
    */
   app.patch('/:id', writeGuard, async (c) => {
+    // ADR-052: правка модели — instance-политика: fail-closed до загрузки записи.
+    const deniedPatch = projectProjection(c);
+    if (deniedPatch) return deniedPatch;
     const id = c.req.param('id');
     const body = await c.req.json().catch(() => ({})) as Record<string, unknown>;
     const existing = await modelStore.load(id);
@@ -1367,6 +1404,10 @@ export function createModelRoutes(
   });
 
   app.delete('/:id', writeGuard, async (c) => {
+    // ADR-052: удаление модели + снятие ссылок у агентов/дефолтов — instance-
+    // политика: fail-closed до загрузки записи и до мутаций.
+    const deniedDelete = projectProjection(c);
+    if (deniedDelete) return deniedDelete;
     const id = c.req.param('id');
     const existing = await modelStore.load(id);
     if (!existing) {

@@ -22,7 +22,10 @@
  *    service-key с ролью `ADMIN` полный доступ **даёт**). Долг обязан иметь
  *    причину, обязан НЕ вызывать шов (иначе статус устарел) и обязан быть
  *    перечислен в замороженном `KNOWN_DEBT` — новый долг заводится осознанно
- *    (правкой списка в ревью), а не «сам собой».
+ *    (правкой списка в ревью), а не «сам собой». **Сейчас `KNOWN_DEBT` пуст**:
+ *    волна 5 закрыла класс целиком (`memory`/`model-groups`/`models`/`processes`/
+ *    `settings-budgets`), и пустой замороженный список — валидное состояние:
+ *    проверка «долг = KNOWN_DEBT» продолжает работать для будущих долгов.
  * 4. **`not-applicable`** — проектный id в файле не адрес ресурса (причина
  *    обязательна).
  * 5. **Файлы проектного пути** (`PROJECT_PATH`): адресуют проект через
@@ -37,8 +40,10 @@
  *
  * Матрица поведения (кто что видит) — `src/server/routes/secrets.test.ts`
  * (core), `packages/backend/src/routes/secrets-service-scope.test.ts`,
- * `fs-git-terminals-service-scope.test.ts`, `transfer-mcp-service-scope.test.ts`
- * и `project-state-service-scope.test.ts` (managed, реальный `createBackendApp`).
+ * `fs-git-terminals-service-scope.test.ts`, `transfer-mcp-service-scope.test.ts`,
+ * `project-state-service-scope.test.ts` и
+ * `model-memory-process-service-scope.test.ts` (managed, реальный
+ * `createBackendApp`).
  */
 import { describe, expect, it } from 'vitest';
 import { readFile, readdir } from 'node:fs/promises';
@@ -88,7 +93,10 @@ interface DeclaredRoute {
  * **`context`/`agents`/`skills`/`commands`/`snippets`** (волна 3: контент,
  * исполняемый в будущих ходах агента — инструкции, роли агентов, скиллы,
  * команды, сниппеты), **`projects`/`project-plan`/`project-log`** (волна 4:
- * состояние проекта — карточка, участники, worktrees, план, журнал и инварианты).
+ * состояние проекта — карточка, участники, worktrees, план, журнал и инварианты),
+ * **`models`/`model-groups`/`settings-budgets`/`memory`/`processes`** (волна 5:
+ * каталог моделей и группы, бюджеты проектов — снятие hard-stop, память проекта,
+ * фоновые прогоны — после неё `KNOWN_DEBT` пуст, долг класса закрыт целиком).
  * Волна 2 (`PROJECT_PATH`): **`project-portable`/`project-transfer`/
  * `mcp-registry`** — выгрузка/перенос проекта и MCP-скоуп чужого проекта;
  * волна 3 (`PROJECT_PATH`): **`skill-scope`** — проектный/сессионный hard-gate
@@ -207,26 +215,45 @@ const DECLARED: Record<string, DeclaredRoute> = {
       + 'проект = канал инъекции (волна 4).',
   },
 
-  // --- известный долг: проект адресуется, проекция НЕ применяется --------
-  'memory.ts': {
-    projection: 'debt',
-    reason: 'Память проекта (`?projectId=`): `authorizeProject`-колбэк, `allowedProjects` не читается.',
+  // --- волна 5: каталог моделей/группы, бюджеты, память, прогоны ----------
+  'models.ts': {
+    projection: 'applied',
+    reason:
+      'ADR-052: каталог моделей (`?project_id=`) — проекция до чтения проекта; '
+      + 'мутации каталога (ACL/цены/дефолт/tombstone) — instance-политика, '
+      + 'fail-closed; `GET /` без проекта — публичный каталог, оставлен доступным '
+      + '(проектных данных в нём нет, волна 5).',
   },
   'model-groups.ts': {
-    projection: 'debt',
-    reason: 'Группы моделей проекта (`?project_id=`): `writeGuard`, `allowedProjects` не читается.',
-  },
-  'models.ts': {
-    projection: 'debt',
-    reason: 'Каталог моделей с проектным доступом (`?project_id=`): `writeGuard`, `allowedProjects` не читается.',
-  },
-  'processes.ts': {
-    projection: 'debt',
-    reason: 'Фоновые прогоны проекта (`?projectId=`): `processGuard`, `allowedProjects` не читается.',
+    projection: 'applied',
+    reason:
+      'ADR-052 / ADR-156: группы моделей (`?project_id=` — пересечение с allowlist '
+      + 'проекта) — проекция до чтения проекта; список без проекта — каталог '
+      + 'инстанса (доступен), мутации (`POST`/`PATCH`/`DELETE`) — instance-'
+      + 'политика, fail-closed (волна 5).',
   },
   'settings-budgets.ts': {
-    projection: 'debt',
-    reason: 'Бюджеты проекта (`?projectId=`): `readGuard`/`writeGuard`, `allowedProjects` не читается.',
+    projection: 'applied',
+    reason:
+      'ADR-052 / ADR-157: бюджеты (`?projectId=`, расход) — проекция на адрес, '
+      + 'фильтрация выдачи по `allowedProjects` и проверка каждого фактически '
+      + 'изменяемого проекта (иначе ключ с p1 снимал бы hard-stop у p2); '
+      + '`DELETE` — instance-политика, fail-closed (волна 5).',
+  },
+  'memory.ts': {
+    projection: 'applied',
+    reason:
+      'ADR-052 / ADR-107: память проекта (`?projectId=`, проект факта/индекса, '
+      + 'источник корпуса instance-индекса `files`) — проекция до '
+      + '`authorizeProject`-колбэка, до порта памяти и до тула плагина (волна 5).',
+  },
+  'processes.ts': {
+    projection: 'applied',
+    reason:
+      'ADR-052 / PROP-096: фоновые прогоны проекта (`?projectId=`, проект '
+      + 'сессии-владельца) — проекция до RBAC-предиката и до сервисов '
+      + '(`stop`/логи); список и блокирующие прогоны фильтруются по '
+      + '`allowedProjects` (волна 5).',
   },
 };
 
@@ -276,14 +303,12 @@ const PROJECT_PATH: Record<string, DeclaredRoute> = {
  * Закрыл долг — удали файл отсюда **и** поменяй статус в `DECLARED` на
  * `applied`. Заводишь новый роут, адресующий проект, без проекции — добавь
  * сюда осознанно (и в отчёт/ADR), тест сам этого не разрешит.
+ *
+ * **Сейчас пуст**: волна 5 закрыла класс целиком (19 → 0). Пустой список —
+ * валидное состояние, а не отключённая проверка: тест «долг = KNOWN_DEBT»
+ * продолжает работать и падает на любом новом долге.
  */
-const KNOWN_DEBT: readonly string[] = [
-  'memory.ts',
-  'model-groups.ts',
-  'models.ts',
-  'processes.ts',
-  'settings-budgets.ts',
-];
+const KNOWN_DEBT: readonly string[] = [];
 
 /** Исходник роут-файла (без тестов). */
 async function readRouteSource(file: string): Promise<string> {
@@ -480,6 +505,47 @@ describe('перепись проектной проекции service-key (ADR-
     expect(logSource).toContain("app.use('/:id/invariants', projectionGuard)");
     expect(logSource.indexOf("app.use('/:id/invariants', projectionGuard)"))
       .toBeLessThan(logSource.indexOf("app.get('/:id/log'"));
+  });
+
+  it('models/model-groups/settings-budgets/memory/processes: волна 5 — проекция на каждом адресе', async () => {
+    /** Сколько раз файл вообще вызывает шов (`projectProjection(...)`). */
+    const calls = async (file: string): Promise<number> =>
+      ((await readRouteSource(file)).match(/projectProjection\(/g) ?? []).length;
+
+    // Каталог моделей: `GET /?project_id=` (проектный адрес) + пять instance-
+    // мутаций (`/fetch`, `/bulk`, `POST /`, `PATCH /:id`, `DELETE /:id`) —
+    // fail-closed, потому что каталог действует во всех проектах.
+    expect(DECLARED['models.ts']?.projection).toBe('applied');
+    expect(await calls('models.ts'), 'models.ts: адрес + все instance-мутации').toBe(6);
+
+    // Группы моделей: `GET /?project_id=` + три мутации (список без проекта и
+    // `GET /:id` — каталог инстанса, доступ остаётся).
+    expect(DECLARED['model-groups.ts']?.projection).toBe('applied');
+    expect(await calls('model-groups.ts'), 'model-groups.ts: адрес + три мутации').toBe(4);
+
+    // Бюджеты: адрес (`GET`/`usage`/`PUT`), фильтр выдачи, каждый изменяемый
+    // проект и instance-часть `PUT`, а также fail-closed `DELETE`.
+    expect(DECLARED['settings-budgets.ts']?.projection).toBe('applied');
+    expect(await calls('settings-budgets.ts'), 'settings-budgets.ts: адрес, изменяемые проекты, DELETE')
+      .toBeGreaterThanOrEqual(7);
+
+    // Память: общий хелпер `denyProjectAccess` (одна точка на все чтения — три
+    // вызова) + четыре проектных адреса в `denyProjectAccess`/мутациях
+    // (`resolveIndexProject`, `PATCH`-переключатель, создание индекса — две ветки:
+    // проектная и корпус `files` инстансного, консолидация, граф).
+    expect(DECLARED['memory.ts']?.projection).toBe('applied');
+    const memorySource = await readRouteSource('memory.ts');
+    expect(await calls('memory.ts'), 'memory.ts: адреса фактов/индексов/консолидации/графа')
+      .toBeGreaterThanOrEqual(7);
+    // Граница одна на чтение — копий «проекция, потом authorizeProject» нет,
+    // поэтому три чтения (`/facts`, `/facts/:id`, `/indexes`) идут через один хелпер.
+    expect(memorySource.match(/denyProjectAccess\(/g)?.length ?? 0).toBeGreaterThanOrEqual(3);
+
+    // Фоновые прогоны: guard (чтение/остановка/удаление/логи), список (адрес +
+    // фильтрация) и сессии блокирующих прогонов.
+    expect(DECLARED['processes.ts']?.projection).toBe('applied');
+    expect(await calls('processes.ts'), 'processes.ts: guard, список, блокирующие')
+      .toBeGreaterThanOrEqual(5);
   });
 
   it('project-portable/project-transfer/mcp-registry: проекция во всех точках адреса (волна 2)', async () => {

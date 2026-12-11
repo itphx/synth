@@ -7,6 +7,7 @@ import type { ModelAccessPrincipal } from '@itphx/synth-core';
 import type { AgentDefinition, ModelConfig, ProviderConfig, ProjectLlmSettings } from '@itphx/synth-shared';
 import { createModelRoutes as createCoreModelRoutes } from '@itphx/synth-core';
 import type { ModelsChangedHook } from '@itphx/synth-core';
+import type { ServiceProjectProjectionGuard } from '@itphx/synth-core';
 import { t } from '../lib/i18n.js';
 import { createRateLimiter } from '../middleware/rate-limiter.js';
 
@@ -49,6 +50,13 @@ export interface ModelRoutesDefaultOptions {
   getProjectLlm?: (
     projectId: string,
   ) => ProjectLlmSettings | null | undefined | Promise<ProjectLlmSettings | null | undefined>;
+  /**
+   * ADR-052: проектная проекция service-key (`allowedProjects`) — managed-
+   * обёртка с i18n (backend `serviceProjectProjection`). Точка сборки передаёт
+   * её явно, иначе core-фабрика взяла бы дефолтный `checkServiceProjectProjection`
+   * без локализации отказа.
+   */
+  serviceProjectProjection?: ServiceProjectProjectionGuard;
 }
 
 /**
@@ -91,6 +99,10 @@ export function createModelRoutes(
       // п.13: `GET /?project_id=…` — проектный allowlist моделей (тот же фильтр
       // «до пагинации», что и ACL).
       ...(defaults.getProjectLlm ? { getProjectLlm: defaults.getProjectLlm } : {}),
+      // ADR-052: проекция `allowedProjects` (managed — с i18n отказа).
+      ...(defaults.serviceProjectProjection
+        ? { serviceProjectProjection: defaults.serviceProjectProjection }
+        : {}),
       messages: {
         idRequired: (c) => t('errors.validation.idRequired', undefined, c),
         modelNotFound: (c) => t('errors.notFound.model', undefined, c),

@@ -724,6 +724,9 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
     // п.13: `GET /models?project_id=…` — пересечение с allowlist проекта
     // (`project.llm.allowedModels`), до пагинации.
     getProjectLlm: projectLlmOf,
+    // ADR-052: проекция `allowedProjects` — на `?project_id=` (проектный адрес) и
+    // fail-closed на мутации каталога (instance-политика).
+    serviceProjectProjection,
   }));
 
   // ADR-156: модель-группы (балансиры) — тот же каталог выбора модели, что у
@@ -749,6 +752,9 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
       getProjectLlm: projectLlmOf,
       onModelsChanged: modelsChangedPublisher(eventBus),
       writeGuard: auth.requireAdmin,
+      // ADR-052: проекция `allowedProjects` — на `?project_id=` (проектный адрес)
+      // и fail-closed на мутации каталога групп (instance-политика).
+      serviceProjectProjection,
     },
   ));
 
@@ -1076,6 +1082,9 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
           notStoppable: (c) => t('errors.conflict.backgroundRunNotStoppable', undefined, c),
           runActive: (c) => t('errors.conflict.backgroundRunActive', undefined, c),
         },
+        // ADR-052: проекция `allowedProjects` — до RBAC-предиката и до сервисов:
+        // прогон живёт в сессии проекта, чужой проект не читается и не убивается.
+        serviceProjectProjection,
       },
     ));
   }
@@ -1304,6 +1313,9 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
     {
       readGuard: auth.requirePermission('ADMIN', 'LEAD'),
       writeGuard: auth.requirePermission('ADMIN'),
+      // ADR-052: секция содержит лимиты всех проектов — проекция `allowedProjects`
+      // на адрес, фильтрация выдачи и проверка каждого изменяемого проекта.
+      serviceProjectProjection,
     },
   ));
 
@@ -1487,6 +1499,10 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
         indexes: deps.storageContext.memoryIndexes,
       },
       guard: auth.requirePermission('ADMIN'),
+      // ADR-052: проекция `allowedProjects` — до `authorizeProject` и до порта:
+      // память проекта (факты, индексы, консолидация, граф) не читается и не
+      // меняется машинным ключом вне его проектов.
+      serviceProjectProjection,
       // Проектная авторизация (инвариант 16, ADR-089 §5.8): проверка прав на
       // границе — до обращения к порту/тулу. `read` — право чтения проекта
       // (владелец/участник/`LEAD`/`ADMIN`), `write` — право изменения

@@ -28,6 +28,9 @@ import type { BudgetsConfig } from '@itphx/synth-shared';
 import type { SettingsRepository } from '../../storage/ports/settings-repository.js';
 import type { SecurityAuditRepository } from '../../storage/ports/security-audit-repository.js';
 import type { BudgetService } from '../../budgets/service.js';
+// ADR-052: проектная проекция service-key — тот же шов, что у projects/fs/models.
+import { checkServiceProjectProjection } from '../service-scope.js';
+import type { ServiceProjectProjectionGuard } from '../service-scope.js';
 
 type Middleware = ReturnType<typeof createMiddleware>;
 
@@ -48,6 +51,27 @@ export interface BudgetSettingsOptions {
   readGuard?: Middleware;
   writeGuard?: Middleware;
   messages?: BudgetSettingsMessages;
+  /**
+   * ADR-052 (**проектная проекция service-key**, `allowedProjects`; дефолт —
+   * `checkServiceProjectProjection`, managed — i18n-обёртка).
+   *
+   * Секция `budgets` — instance-настройка, но в ней лежат лимиты **всех**
+   * проектов, поэтому:
+   *
+   * - `GET /budgets?projectId=<id>` и `GET /budgets/usage?projectId=<id>` —
+   *   проектный адрес: проекция до чтения порта/роллапов, отказ
+   *   `403 PROJECT_FORBIDDEN`; без `projectId` ограниченный ключ получает отказ
+   *   (ответ был бы суммой по чужим проектам — fail-closed);
+   * - в ответе `GET /budgets` остаются только лимиты разрешённых проектов —
+   *   фильтрация по `allowedProjects`, а не 403 (панель должна жить);
+   * - `PUT /budgets` дополнительно проверяет **каждый фактически изменяемый**
+   *   проект: ключ, ограниченный p1, не снимет hard-stop у p2;
+   * - `DELETE /budgets` снимает лимиты всех проектов — instance-политика,
+   *   для ограниченного ключа fail-closed.
+   *
+   * Для интерактивных кред и ключей без `allowedProjects` — no-op.
+   */
+  serviceProjectProjection?: ServiceProjectProjectionGuard;
 }
 
 export interface BudgetSettingsView {
@@ -67,6 +91,36 @@ const DEFAULT_INVALID_VALUE = (detail: string) => `budgets: ${detail}`;
 /** Пустая секция: «лимитов нет». */
 const EMPTY: BudgetsConfig = {};
 
+/** Стабильная JSON-форма правила: порядок ключей не влияет на сравнение «было → стало». */
+function stableJson(value: unknown): string {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return JSON.stringify(value) ?? 'null';
+  const entries = Object.entries(value as Record<string, unknown>)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([key, raw]) => [key, stableJson(raw)] as const);
+  return JSON.stringify(entries);
+}
+
+/**
+ * Проекты, чьи лимиты запрос фактически меняет: появление, исчезновение или
+ * правка правила. Нужен для `PUT /budgets` (ADR-052): `PUT` — **полная замена**
+ * секции, поэтому «ключ ограничен p1» ещё не значит «он не тронул p2».
+ */
+function changedProjectIds(before: BudgetsConfig | null, next: BudgetsConfig): string[] {
+  const ids = new Set([
+    ...Object.keys(before?.projects ?? {}),
+    ...Object.keys(next.projects ?? {}),
+  ]);
+  return [...ids].filter(
+    (id) => stableJson(before?.projects?.[id] ?? null) !== stableJson(next.projects?.[id] ?? null),
+  );
+}
+
+/** Меняет ли запрос instance-часть секции (`defaults`/`users`) — политику вне проектов. */
+function instancePolicyChanged(before: BudgetsConfig | null, next: BudgetsConfig): boolean {
+  return stableJson(before?.defaults ?? null) !== stableJson(next.defaults ?? null)
+    || stableJson(before?.users ?? null) !== stableJson(next.users ?? null);
+}
+
 export function createBudgetSettingsRoutes(
   auth: { requireAuth: Middleware },
   deps: BudgetSettingsDeps,
@@ -75,6 +129,8 @@ export function createBudgetSettingsRoutes(
   const app = new Hono();
   const readGuard = opts.readGuard ?? auth.requireAuth;
   const writeGuard = opts.writeGuard ?? auth.requireAuth;
+  // ADR-052: граница service-key — проекция `allowedProjects` до RBAC и до порта.
+  const projectProjection = opts.serviceProjectProjection ?? checkServiceProjectProjection;
   const invalidValue = opts.messages?.invalidValue ?? ((_c: Context, detail: string) => DEFAULT_INVALID_VALUE(detail));
 
   const actorOf = (c: { get(key: 'user'): unknown }): string => {
@@ -127,9 +183,34 @@ export function createBudgetSettingsRoutes(
     };
   };
 
-  app.get('/budgets', readGuard, async (c) => c.json(await buildView()));
+  /**
+   * Секция без лимитов невидимых проектов (ADR-052): фильтрация, а не 403 —
+   * иначе ограниченный ключ не увидел бы и своего лимита.
+   */
+  const visibleProjectBudgets = (c: Context, view: BudgetSettingsView): BudgetSettingsView => {
+    const filter = (config: BudgetsConfig | null): BudgetsConfig | null => {
+      if (!config?.projects) return config;
+      const projects = Object.fromEntries(
+        Object.entries(config.projects).filter(([id]) => !projectProjection(c, id)),
+      );
+      return { ...config, projects };
+    };
+    return { ...view, value: filter(view.value) ?? EMPTY, saved: filter(view.saved) };
+  };
+
+  app.get('/budgets', readGuard, async (c) => {
+    // ADR-052: проекция на адрес проекта — до чтения порта настроек.
+    const denied = projectProjection(c, c.req.query('projectId')?.trim() || undefined);
+    if (denied) return denied;
+    return c.json(visibleProjectBudgets(c, await buildView()));
+  });
 
   app.put('/budgets', writeGuard, async (c) => {
+    // ADR-052: проекция — до разбора тела и до порта: адрес запроса (`?projectId=`)
+    // и каждый фактически изменяемый проект проверяются отдельно (`PUT` — полная
+    // замена секции, поэтому без этого ключ с p1 снял бы hard-stop у p2).
+    const deniedAddress = projectProjection(c, c.req.query('projectId')?.trim() || undefined);
+    if (deniedAddress) return deniedAddress;
     const body = await c.req.json().catch(() => undefined);
     if (body === undefined || body === null || typeof body !== 'object' || Array.isArray(body)) {
       return c.json({
@@ -155,6 +236,16 @@ export function createBudgetSettingsRoutes(
 
     const before = normalizeBudgetsConfig(await deps.settingsStore.getBudgets()) ?? null;
     const next = normalizeBudgetsConfig(parsed.data) ?? EMPTY;
+    for (const id of changedProjectIds(before, next)) {
+      const denied = projectProjection(c, id);
+      if (denied) return denied;
+    }
+    // `defaults`/`users` — политика инстанса (вне проекции): ограниченному
+    // ключу менять её нельзя.
+    if (instancePolicyChanged(before, next)) {
+      const denied = projectProjection(c);
+      if (denied) return denied;
+    }
     await deps.settingsStore.setBudgets(next);
     // Правила применяются сразу: кеш расхода/субъекта сбрасываем, иначе новый
     // лимит «не видит» старые цифры в пределах TTL.
@@ -166,6 +257,10 @@ export function createBudgetSettingsRoutes(
   });
 
   app.delete('/budgets', writeGuard, async (c) => {
+    // ADR-052: сброс секции снимает лимиты **всех** проектов (включая чужие) —
+    // instance-политика: для ограниченного ключа fail-closed.
+    const denied = projectProjection(c);
+    if (denied) return denied;
     const before = normalizeBudgetsConfig(await deps.settingsStore.getBudgets()) ?? null;
     await deps.settingsStore.clearBudgets();
     deps.budgets?.reset();
@@ -178,6 +273,10 @@ export function createBudgetSettingsRoutes(
   app.get('/budgets/usage', readGuard, async (c) => {
     const userId = c.req.query('userId')?.trim() || undefined;
     const projectId = c.req.query('projectId')?.trim() || undefined;
+    // ADR-052: расход адресован проекту; без `projectId` ответ — сумма по всем
+    // проектам (instance-срез) → для ограниченного ключа fail-closed.
+    const deniedUsage = projectProjection(c, projectId);
+    if (deniedUsage) return deniedUsage;
     if (!userId && !projectId) {
       return c.json({
         error: {

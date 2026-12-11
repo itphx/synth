@@ -58,6 +58,17 @@
  *   права проверяются после — по проекту найденной сущности. Единообразно для
  *   всех роутов.
  *
+ * ## service-key (ADR-052): проекция `allowedProjects`
+ *
+ * `service-key` резолвится в синтетического пользователя `service:<keyId>` с
+ * ролями ключа, а роль `ADMIN` проходит `canReadProject`/`canEditProjectContent`
+ * сквозь любой проект — единственная граница ключа — проекция (`opts.
+ * serviceProjectProjection`, вызов — `denyProjectAccess` / `projectProjection`).
+ * Она применяется **до** RBAC-колбэка и до порта на каждой точке проектного
+ * адреса (query, тело, проект факта/индекса, источник корпуса инстансного
+ * индекса) и отвечает `403 PROJECT_FORBIDDEN` — чтобы отказ машинному ключу не
+ * путали с отказом по роли.
+ *
  * | Роут | mode | id проекта |
  * |---|---|---|
  * | `GET /facts?projectId=` | `read` | query (нет — проверки нет) |
@@ -191,6 +202,9 @@ import {
 } from '../../remote/aggregate.js';
 import type { RemoteBackendClient } from '../../remote/client.js';
 import type { MemoryChangedHook } from '../../events/memory-events.js';
+// ADR-052: проектная проекция service-key — тот же шов, что у проектов/ФС/сессий.
+import { checkServiceProjectProjection } from '../service-scope.js';
+import type { ServiceProjectProjectionGuard } from '../service-scope.js';
 
 /** Тип middleware, совпадающий с core/backend AuthKit (оба на createMiddleware). */
 type Middleware = ReturnType<typeof createMiddleware>;
@@ -470,6 +484,20 @@ export interface MemoryRoutesOptions {
     projectId: string,
     mode: 'read' | 'write',
   ) => boolean | Promise<boolean>;
+  /**
+   * ADR-052 (**проектная проекция service-key**, `allowedProjects`; дефолт —
+   * `checkServiceProjectProjection`, managed — i18n-обёртка).
+   *
+   * Ключ — не участник проекта, а роль `ADMIN` даёт ему сквозной доступ, поэтому
+   * `authorizeProject` его не остановит: единственная граница — проекция. Каждая
+   * точка проектного адреса портала (query/тело — `projectId`, сам факт или
+   * индекс — в т.ч. источник корпуса инстансного индекса `files`) проверяется
+   * **до** чтения порта проекта и до вызова тула плагина: отказ —
+   * `403 PROJECT_FORBIDDEN`, а не `FORBIDDEN` (это не RBAC). `GET /status`
+   * проектного адреса не имеет (инстансный агрегат) — проекции там нечего
+   * проверять.
+   */
+  serviceProjectProjection?: ServiceProjectProjectionGuard;
   /**
    * Гибрид (ADR-042): клиент удалённого backend.
    *
@@ -910,6 +938,8 @@ export function createMemoryRoutes(
   const guard = opts.guard ?? auth.requireAuth;
   const messages: MemoryRouteMessages = { ...DEFAULT_MESSAGES, ...(opts.messages ?? {}) };
   const namespace = MEMORY_NAMESPACE;
+  // ADR-052: граница service-key — проекция `allowedProjects` до RBAC и до порта.
+  const projectProjection = opts.serviceProjectProjection ?? checkServiceProjectProjection;
 
   /** Гибрид (ADR-042): клиент удалённого backend (managed не передаёт). */
   const resolveRemoteClient = (): RemoteBackendClient | null => opts.getRemoteClient?.() ?? null;
@@ -984,6 +1014,22 @@ export function createMemoryRoutes(
   };
 
   /**
+   * Полная граничная проверка проектного адреса: сначала проекция service-key
+   * (`allowedProjects`, ADR-052 — `403 PROJECT_FORBIDDEN`), затем RBAC-колбэк
+   * фабрики (`403 FORBIDDEN`). Одна точка — иначе порядок двух проверок
+   * разошёлся бы по десятку обработчиков.
+   */
+  const denyProjectAccess = async (
+    c: Context,
+    projectId: string,
+    mode: 'read' | 'write',
+  ): Promise<Response | undefined> => {
+    const denied = projectProjection(c, projectId);
+    if (denied) return denied;
+    return (await authorizeProjectAccess(c, projectId, mode)) ? undefined : forbidden(c);
+  };
+
+  /**
    * Провайдер памяти доступен: инвокер задан **и** плагин активен.
    *
    * Без инвокера или без активного плагина мутации невозможны — портал
@@ -1053,6 +1099,11 @@ export function createMemoryRoutes(
     if (!projectId || (instanceScope && index.source.kind !== 'files')) {
       return { ok: true, project: null };
     }
+    // ADR-052: проекция `allowedProjects` — до чтения порта проекта и до RBAC.
+    // Инстансный индекс проектных прав не требует, но корпус `files` читается из
+    // workspace проекта — проекция применяется и к источнику корпуса.
+    const denied = projectProjection(c, projectId);
+    if (denied) return { ok: false, response: denied };
     const project = await resolvePortalProject(projectId);
     if (!project) {
       return {
@@ -1237,10 +1288,12 @@ export function createMemoryRoutes(
     const projectId = c.req.query('projectId')?.trim() || undefined;
     const query = c.req.query('query')?.trim() || undefined;
 
-    // Права на проект — до чтения из порта (инвариант 16). Без `projectId`
-    // скоуп — инстанс: проверять нечего (guard остаётся).
-    if (projectId && !(await authorizeProjectAccess(c, projectId, 'read'))) {
-      return forbidden(c);
+    // Права на проект — до чтения из порта (инвариант 16): проекция
+    // `allowedProjects` (ADR-052), затем RBAC-колбэк. Без `projectId` скоуп —
+    // инстанс: проектных данных в нём нет (guard остаётся).
+    if (projectId) {
+      const denied = await denyProjectAccess(c, projectId, 'read');
+      if (denied) return denied;
     }
 
     // Namespace подставляет сервер: клиент его не задаёт.
@@ -1291,8 +1344,9 @@ export function createMemoryRoutes(
     }
     // Права — по проекту **самого факта** (клиент его не подменяет). Факт без
     // проекта — запись инстанса: проверять нечего (guard остаётся).
-    if (fact.projectId && !(await authorizeProjectAccess(c, fact.projectId, 'read'))) {
-      return forbidden(c);
+    if (fact.projectId) {
+      const denied = await denyProjectAccess(c, fact.projectId, 'read');
+      if (denied) return denied;
     }
     return c.json(fact);
   });
@@ -1316,8 +1370,9 @@ export function createMemoryRoutes(
 
     const projectId = c.req.query('projectId')?.trim() || undefined;
     // Права на проект — до чтения из порта (инвариант 16).
-    if (projectId && !(await authorizeProjectAccess(c, projectId, 'read'))) {
-      return forbidden(c);
+    if (projectId) {
+      const denied = await denyProjectAccess(c, projectId, 'read');
+      if (denied) return denied;
     }
     // Область видимости (`project`/`instance`; `all`/пусто — без фильтра).
     const scopeFilter = parseScopeFilter(c.req.query('scope'));
@@ -1393,6 +1448,10 @@ export function createMemoryRoutes(
         409,
       );
     }
+    // ADR-052: переключатель пишет запись **проектного** индекса — проекция на
+    // проект индекса до записи в порт.
+    const deniedToggle = projectProjection(c, index.projectId);
+    if (deniedToggle) return deniedToggle;
 
     await indexes.saveIndex({
       ...index,
@@ -1499,6 +1558,10 @@ export function createMemoryRoutes(
         if (!projectId) {
           return apiError(c, 'MEMORY_PROJECT_REQUIRED', messages.projectRequired(c), 400);
         }
+        // ADR-052: корпус проекта читается из его workspace — проекция на
+        // источник корпуса до чтения порта проекта.
+        const deniedCorpus = projectProjection(c, projectId);
+        if (deniedCorpus) return deniedCorpus;
         project = await resolvePortalProject(projectId);
         if (!project) {
           return apiError(c, 'PROJECT_NOT_FOUND', messages.projectNotFound(c), 404);
@@ -1516,6 +1579,10 @@ export function createMemoryRoutes(
       if (!projectId) {
         return apiError(c, 'MEMORY_PROJECT_REQUIRED', messages.projectRequired(c), 400);
       }
+      // ADR-052: проекция `allowedProjects` — до чтения порта проекта и до вызова
+      // тула плагина (создание индекса пишет память проекта).
+      const deniedCreate = projectProjection(c, projectId);
+      if (deniedCreate) return deniedCreate;
       project = await resolvePortalProject(projectId);
       if (!project) {
         return apiError(c, 'PROJECT_NOT_FOUND', messages.projectNotFound(c), 404);
@@ -1710,6 +1777,10 @@ export function createMemoryRoutes(
     // конкретного проекта. Нет проекта — 404 (fail-closed).
     let project: MemoryPortalProject | null = null;
     if (projectId) {
+      // ADR-052: проекция `allowedProjects` — до чтения порта проекта и до
+      // вызова тула консолидации.
+      const deniedConsolidate = projectProjection(c, projectId);
+      if (deniedConsolidate) return deniedConsolidate;
       project = await resolvePortalProject(projectId);
       if (!project) {
         return apiError(c, 'PROJECT_NOT_FOUND', messages.projectNotFound(c), 404);
@@ -1794,6 +1865,10 @@ export function createMemoryRoutes(
     const projectId = c.req.query('projectId')?.trim() || undefined;
     let project: MemoryPortalProject | null = null;
     if (projectId) {
+      // ADR-052: проекция `allowedProjects` — до чтения порта проекта и до
+      // вызова тула графа.
+      const deniedGraph = projectProjection(c, projectId);
+      if (deniedGraph) return deniedGraph;
       project = await resolvePortalProject(projectId);
       if (!project) {
         return apiError(c, 'PROJECT_NOT_FOUND', messages.projectNotFound(c), 404);

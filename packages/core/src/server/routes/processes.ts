@@ -22,6 +22,16 @@
  * сессию не видно, в выдаче не появляется вовсе (сессии нет — запись тоже
  * скрыта). Сессии кэшируются на один запрос (`Map`), а не на процесс: права
  * меняются, кэш процесса раздавал бы устаревшие решения.
+ *
+ * ## service-key (ADR-052): проекция `allowedProjects`
+ *
+ * Ключ — не участник проекта, а роль `ADMIN` даёт ему сквозной доступ, поэтому
+ * единственная граница машинного ключа — проектная проекция. Прогон живёт в
+ * сессии проекта, поэтому проекция применяется **до** RBAC-предиката и до порта:
+ * `GET /?projectId=…` и `/:id`-мутации чужого проекта → `403 PROJECT_FORBIDDEN`,
+ * список фильтруется по `allowedProjects` (как список проектов), а сессии вне
+ * проекции не участвуют в блокирующих прогонах (чужой прогон неотличим от
+ * отсутствующего).
  */
 import { Hono } from 'hono';
 import type { Context } from 'hono';
@@ -42,6 +52,9 @@ import { accessKindOf, createSessionAccessPredicate } from '../session-access-gu
 import type { SessionAccessKind, SessionAccessPredicate } from '../session-access-guard.js';
 import type { LocalOwnerResolver } from '../local-owner.js';
 import { LOCAL_USER_ID } from '../local-owner.js';
+// ADR-052: проектная проекция service-key — тот же шов, что у сессий/ФС/проектов.
+import { checkServiceProjectProjection } from '../service-scope.js';
+import type { ServiceProjectProjectionGuard } from '../service-scope.js';
 
 /** Тип middleware, совпадающий с core/backend AuthKit (оба на `createMiddleware`). */
 type Middleware = ReturnType<typeof createMiddleware>;
@@ -205,6 +218,21 @@ export interface ProcessRoutesOptions {
    * Не путать с `background.logMaxBytes` — это потолок **записи** лога.
    */
   maxLogBytes?: number;
+  /**
+   * ADR-052 (**проектная проекция service-key**, `allowedProjects`; дефолт —
+   * `checkServiceProjectProjection`, managed — i18n-обёртка).
+   *
+   * Прогон живёт в сессии проекта, поэтому:
+   * - `/:id`-адреса (`GET /:id`, `/:id/logs`, `POST /:id/stop`, `DELETE /:id`,
+   *   `/blocking/*`) — проекция на проект сессии-владельца **до** RBAC-предиката
+   *   и до сервисов: чужой прогон не читается и не убивается;
+   * - `GET /?projectId=…` — проектный адрес списка (отказ для чужого);
+   * - `GET /` без фильтра — **фильтрация** по `allowedProjects`, а не 403
+   *   (вкладка «Процессы» должна остаться рабочей, как список проектов).
+   *
+   * Для интерактивных кред и ключей без `allowedProjects` — no-op.
+   */
+  serviceProjectProjection?: ServiceProjectProjectionGuard;
 }
 
 /** Статусы фонового прогона (валидация фильтра `status`). */
@@ -275,6 +303,8 @@ export function createProcessRoutes(
       ...(opts.localOwnerResolver ? { localOwnerResolver: opts.localOwnerResolver } : {}),
     });
   const resolveUserId = opts.resolveUserId ?? (() => LOCAL_USER_ID);
+  // ADR-052: граница service-key — проекция `allowedProjects` до RBAC и до порта.
+  const projectProjection = opts.serviceProjectProjection ?? checkServiceProjectProjection;
 
   /**
    * Сессия-владелец для правила доступа — **метаданные без истории**
@@ -327,6 +357,10 @@ export function createProcessRoutes(
       // Сессия-владелец — источник права на прогон. Её нет — прогон не виден.
       const session = await loadSessionForAccess(record.sessionId);
       if (!session) return notFoundSession(c);
+      // ADR-052: проекция — до RBAC-предиката и до сервисов: прогон живёт в сессии
+      // проекта, чужой проект не отдаётся (403 `PROJECT_FORBIDDEN`).
+      const denied = projectProjection(c, session.projectId);
+      if (denied) return denied;
       const userId = await resolveUserId(c);
       if (!(await isAllowed(session, c, userId, kind))) return forbidden(c);
       c.set(PROCESS_KEY as never, record as never);
@@ -355,12 +389,15 @@ export function createProcessRoutes(
     if (sessionId) {
       // ADR-148: список — только идентификаторы видимых сессий, история не нужна.
       const session = await loadSessionForAccess(sessionId);
-      return session ? [session] : [];
+      return session && !projectProjection(c, session.projectId) ? [session] : [];
     }
     const list = deps.sessionManager.listSessions;
     if (typeof list !== 'function') return [];
     const projectId = c.req.query('projectId')?.trim() || undefined;
-    return list.call(deps.sessionManager, projectId ? { projectId } : undefined);
+    const sessions = await list.call(deps.sessionManager, projectId ? { projectId } : undefined);
+    // ADR-052: сессии вне проекции не участвуют ни в списке блокирующих прогонов,
+    // ни в их guard'е — чужой прогон неотличим от отсутствующего.
+    return sessions.filter((session) => !projectProjection(c, session.projectId));
   };
 
   /** Видимые пользователю сессии (доступ `read`) — те же правила, что у списка. */
@@ -426,6 +463,12 @@ export function createProcessRoutes(
   app.get('/', auth.requireAuth, async (c) => {
     const sessionId = c.req.query('sessionId')?.trim() || undefined;
     const projectId = c.req.query('projectId')?.trim() || undefined;
+    // ADR-052: `?projectId=` — проектный адрес списка: проекция до порта реестра
+    // (без адреса — фильтрация по `allowedProjects` ниже, не 403).
+    if (projectId) {
+      const denied = projectProjection(c, projectId);
+      if (denied) return denied;
+    }
     const rawKind = c.req.query('kind')?.trim();
     const rawStatus = c.req.query('status')?.trim();
     // `include=blocking` — добавить блокирующие (foreground) прогоны. Другие
@@ -467,6 +510,8 @@ export function createProcessRoutes(
         sessions.set(record.sessionId, session);
       }
       if (!session) continue;
+      // ADR-052: прогон сессии чужого проекта в выдачу не попадает (фильтрация).
+      if (projectProjection(c, session.projectId)) continue;
       if (!(await isAllowed(session, c, userId, 'read'))) continue;
       visible.push(record);
     }
