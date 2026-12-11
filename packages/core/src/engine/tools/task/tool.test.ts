@@ -125,10 +125,11 @@ function makeScriptedProvider(contents: string[]) {
   };
 }
 
-function makeCtx(extra: Partial<TaskExtra>, sessionId = 'parent-1'): ToolContext {
+function makeCtx(extra: Partial<TaskExtra>, sessionId = 'parent-1', projectId?: string): ToolContext {
   return {
     sessionId,
     messageId: 'm1',
+    ...(projectId ? { projectId } : {}),
     abortSignal: new AbortController().signal,
     workingDir: '/tmp',
     extra: extra as unknown as Record<string, unknown>,
@@ -2104,6 +2105,72 @@ describe('task/tool.ts — выбор модели/провайдера саб-�
     // резолвнут — проверка стоит после резолва пары и до создания сессии).
     expect(parentProv.chatAsync).not.toHaveBeenCalled();
     expect(await sessionManager.listSessions()).toHaveLength(sessionsBefore.length);
+  });
+
+  // ─── п.13: агент вне project.llm.allowedAgents (дефект аудита 0.14.0, F-4) ───
+  // Список агентов проекта спрашивают ход (`orchestrator`) и HTTP-граница, но не
+  // тул `task`: саб-агента можно было запустить агентом, исключённым из проекта.
+  // Проверка стоит до создания ребёнка — иначе осталась бы «пустая» сессия.
+
+  it('агент вне project.llm.allowedAgents → отказ AGENT_FORBIDDEN до создания ребёнка', async () => {
+    const parent = await sessionManager.createSession({ title: 'P', projectId: 'proj-1' });
+    const parentProv = makeProvider();
+    const sessionsBefore = await sessionManager.listSessions();
+
+    const result = await taskTool.execute(
+      { description: 'd', prompt: 'go', subagent_type: 'explore' },
+      makeCtx({
+        provider: parentProv.provider,
+        agentRegistry: makeAgentRegistry(),
+        sessionManager,
+        sessionId: parent.id,
+        parentSessionSettings: parentSettings,
+        projectLlmConstraints: { allowedAgents: ['assistant'] },
+      }, parent.id, 'proj-1'),
+    );
+
+    expect(result.isError).toBe(true);
+    expect(result.metadata!.code).toBe('AGENT_FORBIDDEN');
+    // `details` отказа: какой агент и какой проект его исключили.
+    expect(result.metadata!.projectId).toBe('proj-1');
+    expect(result.metadata!.agent).toBe('explore');
+    expect(result.metadata!.i18n).toMatchObject({ key: 'router.agent_forbidden' });
+    expect(result.content).toContain('explore');
+    // Ни прогона, ни ребёнка: проверка до резолва провайдера и до создания сессии.
+    expect(parentProv.chatAsync).not.toHaveBeenCalled();
+    expect(await sessionManager.listSessions()).toHaveLength(sessionsBefore.length);
+  });
+
+  it('агент в списке проекта и без проекта → прогон идёт как раньше', async () => {
+    // Список задан и агент в нём — проверка пропускает.
+    const parent = await sessionManager.createSession({ title: 'P', projectId: 'proj-1' });
+    const parentProv = makeProvider();
+    const allowed = await taskTool.execute(
+      { description: 'd', prompt: 'go', subagent_type: 'explore' },
+      makeCtx({
+        provider: parentProv.provider,
+        agentRegistry: makeAgentRegistry(),
+        sessionManager,
+        sessionId: parent.id,
+        parentSessionSettings: parentSettings,
+        projectLlmConstraints: { allowedAgents: ['explore'] },
+      }, parent.id),
+    );
+    expect(allowed.isError).toBeFalsy();
+
+    // Ограничений нет (прогон без проекта/ограничения не заданы) — тоже пропускает.
+    const parent2 = await sessionManager.createSession({ title: 'P2' });
+    const noLimits = await taskTool.execute(
+      { description: 'd', prompt: 'go', subagent_type: 'explore' },
+      makeCtx({
+        provider: makeProvider().provider,
+        agentRegistry: makeAgentRegistry(),
+        sessionManager,
+        sessionId: parent2.id,
+        parentSessionSettings: parentSettings,
+      }, parent2.id),
+    );
+    expect(noLimits.isError).toBeFalsy();
   });
 
   it('ACL модели: пара доступна (undefined) → прогон идёт как раньше', async () => {

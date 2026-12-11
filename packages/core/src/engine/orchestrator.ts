@@ -5545,6 +5545,8 @@ export class ChatOrchestrator {
       planApproved,
       toolAbortController,
     } = params;
+    // п.13: ограничения проекта — один резолв на сборку extra (агент/модель).
+    const taskProjectLlm = resolveProjectConstraints(projectForState);
     return {
       sessionId: session.id,
       messageId: (message.metadata?.stream_id as string) || streamId,
@@ -5782,6 +5784,11 @@ export class ChatOrchestrator {
         // ADR-069 §7: уже резолвленные проектные инструкции — в extra,
         // чтобы `task`/`task-resume` не резолвили их повторно в ребёнке.
         projectInstructions: projectInstructions?.content,
+        // п.13: агент/модель вне списков проекта — тот же резолвер, что у хода и
+        // HTTP-границы. `task` спрашивает `allowedAgents` до создания ребёнка
+        // (дефект аудита 0.14.0: саб-агент запускался агентом, исключённым из
+        // проекта, — проверка жила только на ходе родителя).
+        ...(taskProjectLlm ? { projectLlmConstraints: taskProjectLlm } : {}),
         callerAgentRole: effectiveAgentRole,
         parentSessionSettings: session.settings,
         // ADR-071 §2.1: саб-агент наследует MCP-скоуп родителя.

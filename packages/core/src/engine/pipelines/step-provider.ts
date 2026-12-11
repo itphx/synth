@@ -26,6 +26,13 @@
  * чужой моделью. Ненастроенный провайдер/сбой сборки по-прежнему дают `null`
  * (шаг падает с `pipeline.provider_not_found`) — поведение прежнее.
  *
+ * Здесь же — **политика доступа** к паре и агенту шага (`enforcePipelineStepAccess`,
+ * `step-access.ts`): ACL каталога для владельца проекта прогона, проектный
+ * allowlist (`project.llm.allowedModels`/`allowedAgents`) и `MODEL_DISABLED`.
+ * Проверка стоит перед `createProvider`, поэтому её наследует **любой**
+ * потребитель резолвера, а не только исполнитель вида `agent` (дефекты аудита
+ * 0.14.0: шаг ходил в LLM мимо ACL и allowlist).
+ *
  * Sampling (`topP`/`topK`) и температура агента уходят **в создание**
  * провайдера (`ProviderFactory.create`), поэтому `applyStepTemperature` в
  * агентском шаге клон не делает: `provider.temperature` уже равен
@@ -42,6 +49,10 @@ import {
   resolveAgentModelPair,
   type AgentModelPairFailure,
 } from '../orchestrator/routing.js';
+import {
+  enforcePipelineStepAccess,
+  type PipelineStepAccessDeps,
+} from './step-access.js';
 import { PipelineStepProviderError, type PipelineLlmDefaults, type StepExecutionContext } from './types.js';
 
 /** Конфиг провайдера инстанса — минимум, который нужен резолверу шага. */
@@ -81,6 +92,14 @@ export interface PipelineStepProviderDeps<TSharedConfig extends PipelineStepProv
   ) => BaseProvider;
   /** Обёртка в `GatewayProvider` (ADR-036) — единственная точка LLM-вызова. */
   wrapProvider?: (provider: BaseProvider) => BaseProvider;
+  /**
+   * Политика доступа к паре/агенту шага (ACL моделей, allowlist проекта,
+   * `MODEL_DISABLED`). Проверяется **до** создания провайдера — в резолвере, а
+   * не в исполнителе шага, чтобы правило унаследовали все потребители этого
+   * резолвера (см. `step-access.ts`). Не задана — проверки нет (поведение
+   * прежних версий и герметичные тесты).
+   */
+  access?: PipelineStepAccessDeps;
 }
 
 /** `AgentDefinition`-поля, влияющие на провайдера шага (структурный тип). */
@@ -150,6 +169,21 @@ export async function resolvePipelineStepProvider<TSharedConfig extends Pipeline
 
     const sharedConfig = deps.loadProviderConfig(providerName);
     if (!sharedConfig) return null;
+
+    // ADR-101 §4: пара и агент шага проверяются **до** создания провайдера —
+    // ACL каталога (принципал — владелец проекта прогона), allowlist проекта и
+    // `MODEL_DISABLED`. Отказ — `PipelineStepProviderError` с кодом причины
+    // (`agent_forbidden`/`model_forbidden`/`model_disabled`): шаг падает, LLM не
+    // вызывается (дефекты аудита 0.14.0: шаг шёл в LLM мимо ACL/allowlist).
+    await enforcePipelineStepAccess(
+      {
+        provider: providerName,
+        model,
+        ...(ctx.step?.agent?.id ? { agentId: ctx.step.agent.id } : {}),
+        ...(ctx.step?.project ? { project: ctx.step.project } : {}),
+      },
+      deps.access,
+    );
 
     // Sampling агента: `0`/отрицательное — «не задано» (как у `task`).
     const topP = agent?.topP && agent.topP > 0 ? agent.topP : undefined;

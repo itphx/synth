@@ -40,6 +40,8 @@ import type { DoomLoopMode } from '../../llm-error.js';
 import type { ActiveRunRegistry } from '../../background/active-runs.js';
 // ACL модели: проверка пары саб-агента тем же резолвером, что у движка/HTTP.
 import type { ModelPairRef } from '../../../models/model-access.js';
+// п.13: проектные ограничения LLM (`allowedAgents`) — тот же резолвер, что у хода.
+import type { ProjectLlmConstraints } from '../../../models/project-llm.js';
 import type { CancellationToken } from '../../../providers/base.js';
 import type { PrepareRequestMedia } from '../../attachments/prepare.js';
 import type { PermissionAuditSink } from '../../permission/permission-audit.js';
@@ -129,6 +131,16 @@ export interface TaskExtra {
    * Не задан — проверки нет (поведение прежних версий, герметичные тесты).
    */
   canUseModel?: (pair: ModelPairRef) => Promise<ModelPairRef | undefined> | ModelPairRef | undefined;
+  /**
+   * п.13: ограничения проекта родителя (`project.llm` — нормализованный срез).
+   *
+   * `task` спрашивает из них `allowedAgents`: агент, исключённый из проекта,
+   * не должен быть запущен саб-агентом — **до** создания ребёнка (иначе
+   * осталась бы «пустая» сессия, а ход упал бы уже в движке). Резолвит
+   * оркестратор тем же `resolveProjectConstraints`, что у хода и HTTP-границы;
+   * не задано (нет проекта или он недоступен) — проверка не применяется.
+   */
+  projectLlmConstraints?: ProjectLlmConstraints;
   /**
    * Резервный резолв явной пары `task({provider, model})`: загрузчик конфига
    * провайдера из реестра инстанса (тот же, что у пула/оркестратора).

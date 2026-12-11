@@ -20,6 +20,8 @@ import { argErrorResult } from '../arg-error.js';
 // Пара агента авторитетна: половина пары резолвится по каталогу/реестру — та же
 // функция, что в основном ходе (`process-setup`/`routeProvider`).
 import { resolveAgentModelPair, type AgentModelPairFailure } from '../../orchestrator/routing.js';
+// п.13: агент/модель вне списков проекта — тот же резолвер, что у хода.
+import { isAgentAllowedInProject } from '../../../models/project-llm.js';
 // ACL модели: тип пары — общий с движком/HTTP (проверка идёт швом `TaskExtra`).
 import type { ModelPairRef } from '../../../models/model-access.js';
 import { isProfileAllowed } from '../../../execution/profile-binding.js';
@@ -118,6 +120,16 @@ export const taskTool: ToolDefinition = {
           content: sm('task.subagent_not_allowed', { type: subagentType, modes: String(agentDef.agentMode) }),
           isError: true,
         };
+      }
+
+      // ─── п.13: агент вне проектного allowlist ────────────────────
+      // `project.llm.allowedAgents` — тот же список, что у хода и HTTP-границы:
+      // агент, исключённый из проекта, не может быть запущен и саб-агентом.
+      // Проверка — до создания дочерней сессии (иначе остался бы «пустой»
+      // ребёнок), и до резолва провайдера: отказ не должен зависеть от того,
+      // какую пару выбрал бы ребёнок. Нет проекта/ограничений — не применяется.
+      if (!isAgentAllowedInProject(extra.projectLlmConstraints, agentDef.id)) {
+        return agentForbiddenResult(agentDef.id, ctx.projectId);
       }
     }
 
@@ -888,6 +900,26 @@ function modelForbiddenResult(pair: ModelPairRef): ToolResult {
     content: sm('router.model_forbidden', params),
     isError: true,
     metadata: { code: 'MODEL_FORBIDDEN', ...params, i18n: i18nMeta('router.model_forbidden', params) },
+  };
+}
+
+/**
+ * Отказ тула по проектному allowlist агентов (`project.llm.allowedAgents`, п.13).
+ *
+ * Код тот же, что у хода (`agent_forbidden`), а `details` — те же `projectId` и
+ * `agent`: по ним видно, **какой** проект исключил агента, без чтения конфига.
+ */
+function agentForbiddenResult(agent: string, projectId: string | undefined): ToolResult {
+  const params = { agent };
+  return {
+    content: sm('router.agent_forbidden', params),
+    isError: true,
+    metadata: {
+      code: 'AGENT_FORBIDDEN',
+      agent,
+      ...(projectId ? { projectId } : {}),
+      i18n: i18nMeta('router.agent_forbidden', params),
+    },
   };
 }
 

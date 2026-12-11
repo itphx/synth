@@ -2835,6 +2835,14 @@ export async function createBackendDeps(
       createProvider: (name, config, temperature, topP, topK) =>
         ProviderFactory.create(name, config, temperature, topP, topK),
       wrapProvider: (provider) => orchestrator.wrapProviderWithGateway(provider),
+      // ADR-101 §4 × (ACL/allowlist/`MODEL_DISABLED`): пара и агент шага
+      // проверяются **до** создания провайдера — теми же резолверами, что у хода
+      // (принципал — владелец проекта прогона). Иначе шаг ходил бы в LLM мимо
+      // запретов, которые ход соблюдает.
+      access: {
+        resolveModelEnabled,
+        modelAccess: modelAccessGate,
+      },
     });
   // ADR-101 §9 / ADR-116: артефакты прогонов — байты в общем blob-порте
   // (отдельного хранилища артефактов нет). Тот же инстанс получают выход `file`

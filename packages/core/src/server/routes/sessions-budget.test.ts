@@ -10,8 +10,9 @@
  *     `queue.state`) — иначе UI нарисовал бы реплику, которой нет;
  *   • soft-превышение приём не блокирует (ход доигрывается движком, `admit`
  *     возвращает `null`);
- *   • bypass (`metadata.resumed` — восстановление/ретрай) проходит при
- *     исчерпанном бюджете: это не новый запрос человека (ADR-155);
+ *   • bypass (`metadata.resumed` — восстановление/ретрай) работает на **шве
+ *     доставки** (флаг ставит `SessionManager`), но клиентский `resumed` в теле
+ *     `POST /:id/prompt` вычищается — иначе жёсткий лимит обходился бы запросом;
  *   • ошибка самого шва (а не отказ) не запрещает ввод.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -60,6 +61,7 @@ function createMockOrchestrator() {
     cancel: vi.fn(),
     interrupt: vi.fn().mockReturnValue(true),
     obfuscateUserMessageForHistory: vi.fn(async (_sid: string, message: unknown) => message),
+    compactSessionContext: vi.fn().mockResolvedValue({ compressed: true, before_tokens: 100, after_tokens: 10 }),
     getPromptInfo: vi.fn().mockResolvedValue({
       manifest: { totalChars: 0, estTokens: 0, stablePrefixChars: 0, entries: [] },
       history: {
@@ -74,6 +76,14 @@ function createMockOrchestrator() {
     }),
     getModelPricing: vi.fn().mockReturnValue(null),
     processMessage,
+  };
+}
+
+/** Мок оптимизатора контекста: сжимать есть что (гейт `canCompress`). */
+function createMockOptimizer() {
+  return {
+    canCompress: vi.fn().mockReturnValue(true),
+    canSummarize: vi.fn().mockReturnValue(true),
   };
 }
 
@@ -114,7 +124,14 @@ async function createApp(options: {
   const sessionManager = new SessionManager(new FileStore({ dataDir: tmpDir }));
   const eventBus = new EventBus();
   const orchestrator = createMockOrchestrator();
+  const optimizer = createMockOptimizer();
   const app = new Hono();
+
+  // Тот же шов, что в deps: bypass восстановления/ретрая — мимо лимита.
+  const admission = async (sessionId: string, message?: Message): Promise<Error | null> => {
+    if (message?.metadata?.resumed === true) return null;
+    return service.admit({ sessionId });
+  };
 
   app.route('/api/v2/sessions', createSessionRoutes(
     createMockAuth(),
@@ -124,17 +141,14 @@ async function createApp(options: {
       queueManager: createMockQueueManager() as unknown as QueueProcessorManager,
       processMessage: orchestrator.createProcessMessage(),
       orchestrator: orchestrator as unknown as ChatOrchestrator,
+      contextOptimizer: optimizer as never,
       projectStore: new ProjectStore({ dataDir: tmpDir }),
-      // Тот же шов, что в deps: bypass восстановления/ретрая — мимо лимита.
-      budgetAdmission: async (sessionId: string, message?: Message) => {
-        if (message?.metadata?.resumed === true) return null;
-        return service.admit({ sessionId });
-      },
+      budgetAdmission: admission,
     },
     { resolveUserId: () => 'u1', canAccess: () => true },
   ));
 
-  return { app, sessionManager, eventBus, service, tmpDir, orchestrator };
+  return { app, sessionManager, eventBus, service, tmpDir, orchestrator, optimizer, admission };
 }
 
 async function prompt(
@@ -260,7 +274,7 @@ describe('ADR-157: приём промпта при исчерпанном hard-
     expect(res.status).toBe(202);
   });
 
-  it('bypass: `metadata.resumed` (восстановление/ретрай) проходит при исчерпанном бюджете', async () => {
+  it('клиентский `metadata.resumed` не обходит лимит: серверные флаги вычищаются на входе', async () => {
     const created = await app({
       config: { users: { u1: { cost: { amount: 10, currency: 'USD' }, mode: 'hard' } } },
       usage: { costByCurrency: { USD: 100 } },
@@ -270,12 +284,31 @@ describe('ADR-157: приём промпта при исчерпанном hard-
     // Новый ввод человека — отказ.
     expect((await prompt(created.app, session.id)).status).toBe(429);
 
-    // Восстановление принятого хода (`resumed`) — не новый запрос: проходит.
-    const resumed = await prompt(created.app, session.id, {
+    // Дефект аудита 0.14.0: `metadata.resumed` приходил из тела запроса, и клиент
+    // обходил жёсткий бюджет (шов считал сообщение восстановлением, ADR-155).
+    // Теперь серверные ключи вычищаются (`stripServerOwnedMetadata`), поэтому
+    // даже с таким телом — отказ.
+    const forged = await prompt(created.app, session.id, {
       content: 'продолжай',
-      metadata: { resumed: true },
+      metadata: { resumed: true, keep_me: 'ok' },
     });
-    expect(resumed.status).toBe(202);
+    expect(forged.status).toBe(429);
+  });
+
+  it('серверный bypass восстановления работает: admission не спрашивается для `resumed` из менеджера', async () => {
+    // Bypass живёт на шве доставки (`deps.budgetAdmission`), а не в приёме HTTP:
+    // `resumed` ставит `SessionManager` при восстановлении in-flight сообщения.
+    const created = await app({
+      config: { users: { u1: { cost: { amount: 10, currency: 'USD' }, mode: 'hard' } } },
+      usage: { costByCurrency: { USD: 100 } },
+    });
+    const session = await created.sessionManager.createSession({ title: 'B2', userId: 'u1' });
+
+    // Восстановленное сообщение (флаг выставлен сервером) шов пропускает.
+    const resumedMessage = { id: 'm-resumed', metadata: { resumed: true } } as unknown as Message;
+    expect(await created.admission(session.id, resumedMessage)).toBeNull();
+    // Обычное сообщение — лимит действует.
+    expect(await created.admission(session.id, { id: 'm-new' } as unknown as Message)).not.toBeNull();
   });
 
   it('ошибка самого шва бюджета не запрещает ввод (лимит — ограничитель, не точка отказа)', async () => {
@@ -290,6 +323,107 @@ describe('ADR-157: приём промпта при исчерпанном hard-
       sessionMeta: async () => null,
     });
     expect(await broken.admit({ sessionId: 'any' })).toBeNull();
+  });
+
+  // ── ADR-157 × ручная суммаризация / компактизация (дефект аудита 0.14.0) ──
+  // Оба пути создают LLM-ход (движок зовёт модель в `handleSummarization`/
+  // `forceCompression`), поэтому шов бюджета спрашивается и там. Цена дефекта:
+  // при исчерпанном hard-лимите суммаризация продолжала жечь токены.
+
+  it('summarize при исчерпанном hard-бюджете → 429, в очередь ничего не попадает', async () => {
+    const created = await app({
+      config: { users: { u1: { cost: { amount: 10, currency: 'USD' }, mode: 'hard' } } },
+      usage: { costByCurrency: { USD: 12.5 } },
+    });
+    const session = await created.sessionManager.createSession({
+      title: 'S',
+      userId: 'u1',
+      settings: { provider: 'mock', model: 'mock-model' } as never,
+    });
+
+    const res = await created.app.request(`/api/v2/sessions/${session.id}/summarize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'summarization' }),
+    });
+    expect(res.status).toBe(429);
+    const body = await res.json() as { error: { code: string; details: unknown } };
+    expect(body.error.code).toBe('BUDGET_EXHAUSTED');
+    expect(body.error.details).toEqual({
+      scope: 'user',
+      period: 'day',
+      limit: 10,
+      used: 12.5,
+      currency: 'USD',
+    });
+
+    // Служебный запрос в очередь не попал — LLM-ход не начнётся.
+    const fresh = (await created.sessionManager.getSession(session.id))!;
+    expect(fresh.pendingMessages).toEqual([]);
+    expect(created.orchestrator.processMessage).not.toHaveBeenCalled();
+  });
+
+  it('summarize при soft-превышении принимается (200 enqueued)', async () => {
+    const created = await app({
+      config: { users: { u1: { cost: { amount: 10, currency: 'USD' }, mode: 'soft' } } },
+      usage: { costByCurrency: { USD: 100 } },
+    });
+    const session = await created.sessionManager.createSession({
+      title: 'S2',
+      userId: 'u1',
+      settings: { provider: 'mock', model: 'mock-model' } as never,
+    });
+
+    const res = await created.app.request(`/api/v2/sessions/${session.id}/summarize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'compaction' }),
+    });
+    expect(res.status).toBe(200);
+    expect((await res.json() as { status: string }).status).toBe('enqueued');
+    const fresh = (await created.sessionManager.getSession(session.id))!;
+    expect(fresh.pendingMessages.filter((m) => m.metadata?.type === 'summarization_request')).toHaveLength(1);
+  });
+
+  it('ручная компактизация контекста при hard-бюджете → 429, сжатие не запускается', async () => {
+    const created = await app({
+      config: { users: { u1: { tokens: 1000, mode: 'hard' } } },
+      usage: { tokens: 1500 },
+    });
+    const session = await created.sessionManager.createSession({
+      title: 'C',
+      userId: 'u1',
+      settings: { provider: 'mock', model: 'mock-model' } as never,
+    });
+
+    const res = await created.app.request(`/api/v2/sessions/${session.id}/context/compact`, {
+      method: 'POST',
+    });
+    expect(res.status).toBe(429);
+    const body = await res.json() as { error: { code: string; details: unknown } };
+    expect(body.error.code).toBe('BUDGET_EXHAUSTED');
+    expect(body.error.details).toEqual({ scope: 'user', period: 'day', limit: 1000, used: 1500 });
+    // Лишнего LLM-вызова нет — сжатие вообще не стартовало.
+    expect(created.orchestrator.compactSessionContext).not.toHaveBeenCalled();
+  });
+
+  it('ручная компактизация в пределах бюджета проходит (сжатие вызван один раз)', async () => {
+    const created = await app({
+      config: { users: { u1: { tokens: 1000, mode: 'hard' } } },
+      usage: { tokens: 10 },
+    });
+    const session = await created.sessionManager.createSession({
+      title: 'C2',
+      userId: 'u1',
+      settings: { provider: 'mock', model: 'mock-model' } as never,
+    });
+
+    const res = await created.app.request(`/api/v2/sessions/${session.id}/context/compact`, {
+      method: 'POST',
+    });
+    expect(res.status).toBe(200);
+    expect((await res.json() as { compressed: boolean }).compressed).toBe(true);
+    expect(created.orchestrator.compactSessionContext).toHaveBeenCalledTimes(1);
   });
 
   it('BudgetExhaustedError несёт код и details (контракт класса)', () => {

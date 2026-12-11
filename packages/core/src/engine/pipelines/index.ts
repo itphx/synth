@@ -29,6 +29,10 @@ export type {
   PipelineStepProviderConfigLike,
   PipelineStepProviderDeps,
 } from './step-provider.js';
+// ADR-101 §4: проверка пары/агента шага до создания провайдера (ACL моделей,
+// allowlist проекта, `MODEL_DISABLED`) — единая точка принуждения для шага.
+export { enforcePipelineStepAccess } from './step-access.js';
+export type { PipelineStepAccessDeps, PipelineStepAccessInput } from './step-access.js';
 export { evaluateCondition } from './condition.js';
 export { resolveSpecVars, resolveStepInput } from './mapping.js';
 export { nextNodeId, MAX_PIPELINE_TRANSITIONS } from './planner.js';

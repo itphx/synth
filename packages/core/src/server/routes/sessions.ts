@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
+import { stripServerOwnedMetadata } from '../message-metadata.js';
 import type { createMiddleware } from 'hono/factory';
 import type { SessionManager, EventBus, QueueProcessorManager, ChatOrchestrator, ContextOptimizer, RequestSessionService } from '../../index.js';
 import type { CompressionMode } from '../../engine/context/optimizer.js';
@@ -4836,7 +4837,7 @@ export function createSessionRoutes(
       provider: (body.provider as string | undefined) || session.settings.provider,
       model: (body.model as string | undefined) || session.settings.model,
       metadata: {
-        ...(body.metadata || {}),
+        ...stripServerOwnedMetadata(body.metadata),
         stream_id: streamId,
         // ADR-126 §4: какие сниппеты раскрылись (аддитивно, для диагностики).
         ...(snippetExpansions ? { snippetExpansions } : {}),
@@ -6077,11 +6078,30 @@ export function createSessionRoutes(
     // пользователя, а не системный ход).
     // ADR-140 Ф2: снимок групп пользователя — вместе с принципалом.
     const summarizerPrincipal = resolveUserPrincipal(await resolveUserId(c), [], resolveUserGroups(c));
-    const result = await enqueueUserMessage(
-      sessionManager, eventBus, session.id, sysMsg, queueManager, processMessage,
-      undefined,
-      summarizerPrincipal ? { principal: summarizerPrincipal } : undefined,
-    );
+    let result: Awaited<ReturnType<typeof enqueueUserMessage>>;
+    try {
+      result = await enqueueUserMessage(
+        sessionManager, eventBus, session.id, sysMsg, queueManager, processMessage,
+        undefined,
+        {
+          ...(summarizerPrincipal ? { principal: summarizerPrincipal } : {}),
+          // ADR-157: ручная суммаризация — **LLM-ход** (движок зовёт модель через
+          // `handleSummarization`), поэтому приём спрашивает тот же шов бюджета,
+          // что и `POST /:id/prompt` (дефект аудита 0.14.0: суммаризация жгла
+          // токены при исчерпанном hard-лимите). Отказ — до постановки в очередь.
+          ...(deps.budgetAdmission
+            ? { admission: (sid: string, msg: Message) => deps.budgetAdmission!(sid, msg) }
+            : {}),
+        },
+      );
+    } catch (err) {
+      if (err instanceof BudgetExhaustedError) {
+        return c.json({
+          error: { code: err.code, message: err.message, details: err.details },
+        }, 429);
+      }
+      throw err;
+    }
     if (!result) {
       return c.json({ error: { code: 'QUEUE_FULL', message: 'Queue is full' } }, 429);
     }
@@ -6114,6 +6134,25 @@ export function createSessionRoutes(
       ),
     );
     if (forwarded) return forwarded;
+
+    // ADR-157: ручная компактизация — тоже **LLM-ход** (`forceCompression`
+    // зовёт модель), хотя сообщения в очередь не кладёт. Значит, шов бюджета
+    // спрашивается здесь — до вызова сжатия: при исчерпанном hard-лимите
+    // токены не тратятся, ответ — `429 BUDGET_EXHAUSTED` с плоскими `details`
+    // (тот же отказ, что у `POST /:id/prompt`/`/:id/summarize`).
+    if (deps.budgetAdmission) {
+      const rejection = await deps.budgetAdmission(id);
+      if (rejection) {
+        const exhausted = rejection instanceof BudgetExhaustedError ? rejection : null;
+        return c.json({
+          error: {
+            code: exhausted?.code ?? 'BUDGET_EXHAUSTED',
+            message: rejection.message,
+            ...(exhausted ? { details: exhausted.details } : {}),
+          },
+        }, 429);
+      }
+    }
 
     if (typeof orchestrator.compactSessionContext !== 'function') {
       // Минимальный оркестратор (тесты/иная сборка) — сервис сжатия недоступен,

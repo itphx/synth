@@ -121,7 +121,7 @@
   `allowHttpError: true` — 4xx удалённой стороны возвращается `Response` (статус +
   `code`/`details` тела) и пробрасывается клиенту; 401 по-прежнему `UNAUTHORIZED`,
   legacy WS-кадр `send_message` (`server/app/ws-events.ts`) опцию **не** передаёт.
-- **ACL модели (`ModelConfig.access`) — один резолвер и пять точек принуждения.**
+- **ACL модели (`ModelConfig.access`) — один резолвер и шесть точек принуждения.**
   `models/model-access.ts` — единственная правда о «кому доступна модель»:
   `canUseModel` (ACL активен при непустом `allow*` **или** `denyRoles`; условия
   `allowRoles`/`allowUsers`/`allowGroups` складываются по **И**; `denyRoles`
@@ -139,12 +139,46 @@
   (`EventWebSocketDeps.modelAccess` — кадр `error` **до** постановки в очередь),
   `process-setup` (`resolveModelAccess` + `resolveModelAccessPrincipal` →
   `errorType:'model_forbidden'` до первого LLM-вызова: покрывает обычный ход,
-  cron/таймеры, фон и steering) и `task` (`TaskExtra.canUseModel` — отказ до создания
-  ребёнка). Новый путь, подменяющий пару или ставящий сообщение в очередь, обязан
+  cron/таймеры, фон и steering), `task` (`TaskExtra.canUseModel` — отказ до создания
+  ребёнка) и агентский шаг пайплайна (`engine/pipelines/step-access.ts` из
+  `resolvePipelineStepProvider` — до создания провайдера; см. ниже). Новый путь,
+  подменяющий пару или ставящий сообщение в очередь, обязан
   спрашивать этот же шов — своё правило = обход (гейты: `models/model-access.test.ts`,
   `server/routes/models.access.test.ts`, `server/routes/sessions-prompt-availability.test.ts`,
   `server/app/ws-events.test.ts`, `engine/orchestrator/phases/process-setup.test.ts`,
-  `engine/tools/task/tool.test.ts`).
+  `engine/tools/task/tool.test.ts`, `engine/pipelines/model-access.test.ts`).
+- **Ни один LLM-вызов не создаётся без проверки пары: ход, `task`, пайплайн-шаг.**
+  Проверка пары — это три вопроса в одном месте: доступна ли модель принципалу
+  (ACL `canUseModel`), разрешена ли она проектом (`isModelAllowedInProject`),
+  включена ли она (`resolveModelEnabled`); плюс `isAgentAllowedInProject` для
+  агента. Три шва, и все три обязательны: **(1) ход** — `process-setup`
+  (`resolveModelAccess` + `resolveModelAccessPrincipal` + `resolveModelEnabled`,
+  allowlist проекта там же); **(2) `task`** — `TaskExtra.canUseModel` (до создания
+  ребёнка) и новый `TaskExtra.projectLlmConstraints` (только `allowedAgents`:
+  агент вне списка проекта → `AGENT_FORBIDDEN`, `details {projectId, agent}` — до
+  создания ребёнка; нет проекта/ограничений — проверка не применяется);
+  **(3) шаг пайплайна** — `resolvePipelineStepProvider` зовёт
+  `enforcePipelineStepAccess` (`pipelines/step-access.ts`) **перед**
+  `createProvider`: отказ — `PipelineStepProviderError` с кодом
+  `agent_forbidden`/`model_forbidden`/`model_disabled`, шаг падает `failed(...)`,
+  LLM не вызывается. Почему шов именно там: резолвер — единственная точка
+  создания провайдера шага в обеих точках сборки, поэтому правило наследует
+  любой вид шага и любой будущий потребитель резолвера (свой резолв провайдера
+  в новом шаге = обход). Субъект ACL для шага — владелец **проекта** прогона
+  (`Project.ownerId`, тот же `resolveSessionModelAccessPrincipal`); прогон без
+  проекта субъекта не имеет — ACL не применяется, а `MODEL_DISABLED`
+  работает всегда. Подмены модели на дефолт проекта у шага нет (пара
+  агента авторитетна) — в отличие от хода. Гейт —
+  `engine/pipelines/provider-access-census.test.ts` (перепись точек создания
+  провайдера/`.chat` в контуре пайплайнов + сверка, что оба `deps.ts` передают
+  политику в резолвер).
+- **Бюджет спрашивают все пути, создающие LLM-ход.** Приём промпта
+  (`POST /:id/prompt`, WS, cron/таймеры), **ручная суммаризация**
+  (`POST /:id/summarize` — в очередь кладётся служебный `summarization_request`) и
+  **ручная компактизация** (`POST /:id/context/compact` — сообщения в очередь не
+  кладёт, но зовёт модель через `forceCompression`) проходят через
+  `deps.budgetAdmission` (ADR-157): при исчерпанном hard-лимите —
+  `429 BUDGET_EXHAUSTED` с плоскими `details`, и ни очередь, ни LLM не трогаются.
 - **Проектная LLM-политика (`Project.llm`) — дефолты и allowlist, один резолвер.**
   `models/project-llm.ts`: `resolveProjectConstraints`, `isAgentAllowedInProject`,
   `isModelAllowedInProject`, `projectDefaultAgentIfAllowed`,
@@ -161,7 +195,10 @@
   списка → `agent_forbidden`/`model_forbidden` (fail-closed). Списки каталога учитывают
   allowlist при явном `project_id` (`GET /models`, `GET /agents` — фильтр **до**
   пагинации; `GET /agents/all` намеренно не фильтруется — по нему настраивают сам
-  allowlist). Гейты: `server/routes/projects.llm.test.ts`,
+  allowlist). `allowedAgents` спрашивают ещё две точки: тул `task`
+  (`TaskExtra.projectLlmConstraints` — отказ `AGENT_FORBIDDEN` до создания ребёнка)
+  и шаг пайплайна (`enforcePipelineStepAccess` — `agent_forbidden` до создания
+  провайдера). Гейты: `server/routes/projects.llm.test.ts`,
   `server/routes/sessions.project-llm.test.ts`, `server/routes/agents.project-llm.test.ts`,
   `server/routes/models.project-llm.test.ts`, `process-setup.test.ts`.
 - **Модель-группы (балансиры) — вариант выбирается на границе хода, пара агента сильнее группы (ADR-156).**
