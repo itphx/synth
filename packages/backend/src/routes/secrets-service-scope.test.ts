@@ -143,6 +143,21 @@ describe('ADR-052: проекция service-key на секретах vault', ()
       expect(await errCode(res), `service-key ${method} ${path}`).toBe('PROJECT_FORBIDDEN');
     }
 
+    // Локализация отказа: текст ставит middleware `app.ts` (по `Accept-Language`),
+    // а шов только читает его из контекста — раньше это была i18n-обёртка,
+    // которую передавали в каждую фабрику опцией.
+    const enDenied = await req(`/api/v2/secrets?${foreignScope}`, {
+      headers: { 'Accept-Language': 'en' },
+    }, key);
+    expect(enDenied.status).toBe(403);
+    const enBody = await enDenied.json() as { error: { code: string; message: string } };
+    expect(enBody.error.code).toBe('PROJECT_FORBIDDEN');
+    expect(enBody.error.message).toBe('Project is not available for this service key');
+
+    const ruDenied = await req(`/api/v2/secrets?${foreignScope}`, {}, key);
+    const ruBody = await ruDenied.json() as { error: { message: string } };
+    expect(ruBody.error.message).toBe('Проект недоступен для этого service-key');
+
     // Запись чужого проекта не изменилась и не удалена (ADMIN видит метаданные).
     const after = await req(
       `/api/v2/secrets/${foreignSecretId}?scope=project&project_id=${foreignProject}`,

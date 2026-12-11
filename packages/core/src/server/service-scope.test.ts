@@ -7,6 +7,7 @@ import {
   checkProjectAccess,
   isProjectAllowed,
   getServiceCredential,
+  setProjectForbiddenMessage,
 } from './service-scope.js';
 import type { ServiceKeyCredential } from '../storage/service-api-key-store.js';
 
@@ -18,10 +19,12 @@ const baseCredential: ServiceKeyCredential = {
 };
 
 /** Приложение с guard'ом и опциональной установкой serviceKey в контекст. */
-function makeApp(cred?: ServiceKeyCredential) {
+function makeApp(cred?: ServiceKeyCredential, forbiddenMessage?: string) {
   const app = new Hono();
   app.use('*', async (c, next) => {
     if (cred) c.set('serviceKey' as never, cred as never);
+    // Managed-backend кладёт локализованный текст 403 тем же способом (app.ts).
+    if (forbiddenMessage) setProjectForbiddenMessage(c, forbiddenMessage);
     await next();
   });
   app.get('/ingest', requireScope('events:ingest'), (c) => c.json({ ok: true }));
@@ -131,6 +134,22 @@ describe('isProjectAllowed / checkProjectAccess (ADR-052)', () => {
     expect((await guarded.request('/project')).status).toBe(403);
     const body = await (await guarded.request('/project?p=p2')).json() as { error: { code: string } };
     expect(body.error.code).toBe('PROJECT_FORBIDDEN');
+  });
+
+  it('текст 403: из контекста (managed-i18n), иначе русский дефолт', async () => {
+    // Связка «managed кладёт строку в контекст → шов её читает»: без этого
+    // пина локализация держалась бы только на живом прогоне (рефакторинг
+    // убрал i18n-обёртку из роут-фабрик, текст теперь ставит middleware).
+    const cred = { ...baseCredential, allowedProjects: ['p1'] };
+    const localized = makeApp(cred, 'Project is not available for this service key');
+    const en = await (await localized.request('/project?p=p2')).json() as
+      { error: { message: string } };
+    expect(en.error.message).toBe('Project is not available for this service key');
+
+    const plain = makeApp(cred);
+    const ru = await (await plain.request('/project?p=p2')).json() as
+      { error: { message: string } };
+    expect(ru.error.message).toBe('Проект недоступен для этого service-key');
   });
 
   it('getServiceCredential: читает serviceKey из контекста', async () => {
