@@ -582,10 +582,20 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
   // FS routes (ADR-075): core-фабрика, managed поверх workspace проекта.
   // ADR-089 (P0): доступ к проекту обязателен — иначе любой USER читал/писал бы
   // файлы чужого проекта по id (IDOR). Чтение — canRead, мутации — canEditContent.
+  //
+  // ADR-052 (находка аудита раунда 4 §7): **сначала проекция `allowedProjects`,
+  // потом RBAC**. Для service-key роли (`ADMIN`) дают сквозной доступ ко всем
+  // проектам, а сам ключ — не участник проекта (инвариант 21), поэтому без
+  // проекции ключ с `allowedProjects:['p1']` читал и правил файлы любого
+  // проекта. Шов один (`serviceProjectProjection` — тот же, что у sessions/
+  // schedules/timers/secrets), фабрика применяет его до `authorizeProject` и до
+  // диска; RBAC-колбэк ниже — прежний (поведение интерактивных кред не меняется).
   app.route('/api/v2/fs', createFsRoutes(auth, config.workspacesRoot, undefined, {
     requireProjectId: true,
     getOutsideRootPolicy: () => 'deny',
     getProtectedPathsPolicy: () => protectedPathsStore.getPolicy(),
+    // ADR-052: проекция `allowedProjects` — до RBAC и до ФС.
+    serviceProjectProjection,
     // Лимит загрузки: config/env (resolveMaxUploadBytes), иначе дефолт фабрики.
     maxUploadBytes: config.maxUploadBytes,
     // Лимит чтения файла: config/env (resolveMaxReadBytes), иначе дефолт фабрики.
@@ -770,9 +780,15 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
   // чтения проекта (owner/участник/LEAD/ADMIN). Проверка — граничный guard
   // core-фабрики (ADR-089, инвариант 16): без неё любой аутентифицированный
   // читал бы git-данные чужого проекта по его id.
+  //
+  // ADR-052: в том же guard'е **сначала проекция `allowedProjects`**, потом RBAC:
+  // service-key не участник проекта, и его граница — проекция (роль `ADMIN` иначе
+  // дала бы сквозной доступ к репозиториям любого проекта).
   app.route('/api/v2/git', createGitRoutes(auth, projectStore, config.workspacesRoot, {
     sshKeyStore,
     execution: deps.executionPort,
+    // ADR-052: проекция `allowedProjects` — до RBAC и до git-команд.
+    serviceProjectProjection,
     // ADR-076: таймауты сетевых git-операций (`git.*` конфига; 0 — без таймаута).
     ...(config.synth.git?.cloneTimeoutMs !== undefined
       ? { cloneTimeoutMs: config.synth.git.cloneTimeoutMs }
@@ -1056,6 +1072,11 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
   // `canEditProjectContent` (`VIEWER` читает, но не мутирует — инвариант 21);
   // проверка — граничные guard'ы фабрики (инвариант 16), в обработчиках её нет.
   //
+  // ADR-052: до RBAC-колбэков фабрика применяет проекцию `allowedProjects`
+  // (service-key не участник проекта): терминал живёт в workspace проекта,
+  // поэтому чужой проект не открывается (`403 PROJECT_FORBIDDEN`), а список не
+  // показывает чужие PTY.
+  //
   // Сервис терминалов собирается в `deps.ts` (Ф3в): один экземпляр на
   // процесс, мастер-выключатель `terminal.enabled` (`/api/v2/settings/terminal`)
   // и остановка на graceful shutdown — там.
@@ -1073,6 +1094,8 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
       canEditProjectContent: async (c, project, userId) =>
         projectAccess.canEditProjectContent(c as never, project, userId),
       workspacesRoot: config.workspacesRoot,
+      // ADR-052: проекция `allowedProjects` — до RBAC-колбэков и до PTY.
+      serviceProjectProjection,
     },
   ));
 

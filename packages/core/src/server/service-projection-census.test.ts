@@ -82,7 +82,8 @@ interface DeclaredRoute {
  *
  * `applied` — шов проекции в файле: `sessions` (создание/перенос/чтение по
  * сессии), `schedules`, `timers`, `pipeline-project-routes`,
- * **`secrets`** (находка раунда 4 §7 — исправлена).
+ * **`secrets`** (находка раунда 4 §7 — исправлена), **`fs`/`git`/`terminals`**
+ * (та же находка: файлы, репозитории и PTY чужого проекта — волна 1).
  */
 const DECLARED: Record<string, DeclaredRoute> = {
   // --- проекция применена (шов `serviceProjectProjection`) ---------------
@@ -110,6 +111,28 @@ const DECLARED: Record<string, DeclaredRoute> = {
       'ADR-052 / ADR-151: адрес секрета (`scope`+`project_id`) и instance-операции — '
       + 'проекция до RBAC и до порта (находка аудита раунда 4 §7).',
   },
+  'fs.ts': {
+    projection: 'applied',
+    reason:
+      'ADR-052 / ADR-075: ФС проекта (`project_id` в query/теле/multipart, '
+      + '`targetProjectId` переноса, `/workspace-root*` без проекта) — проекция до RBAC '
+      + 'и до ФС (находка аудита раунда 4 §7: ключ с ролью ADMIN и `allowedProjects` '
+      + 'читал файлы любого проекта).',
+  },
+  'git.ts': {
+    projection: 'applied',
+    reason:
+      'ADR-052 / ADR-076: git проекта (`project_id` в query/теле) — проекция в '
+      + 'граничном `projectGuard` до `authorizeProject`/`authorizeRead` и до git-команд '
+      + '(находка аудита раунда 4 §7).',
+  },
+  'terminals.ts': {
+    projection: 'applied',
+    reason:
+      'ADR-052 / PROP-132: терминалы проекта (создание/снимок/список/фильтр) — '
+      + 'проекция до RBAC-колбэков и до порта проектов; PTY живёт в workspace проекта '
+      + '(находка аудита раунда 4 §7).',
+  },
 
   // --- известный долг: проект адресуется, проекция НЕ применяется --------
   'agents.ts': {
@@ -125,16 +148,6 @@ const DECLARED: Record<string, DeclaredRoute> = {
   'context.ts': {
     projection: 'debt',
     reason: 'Инструкции/контекст проекта (`?project_id=`): только `requireAuth`.',
-  },
-  'fs.ts': {
-    projection: 'debt',
-    reason:
-      'ФС проекта (`?project_id=`): `authorizeProject` (managed → `canReadProject`/'
-      + '`canEditProjectContent`), для service-key с ролью ADMIN он открыт — `allowedProjects` не учитывается.',
-  },
-  'git.ts': {
-    projection: 'debt',
-    reason: 'Git проекта (`?project_id=`/тело): `authorizeProject`/`writeGuard`, `allowedProjects` не читается.',
   },
   'memory.ts': {
     projection: 'debt',
@@ -176,10 +189,6 @@ const DECLARED: Record<string, DeclaredRoute> = {
     projection: 'debt',
     reason: 'Сниппеты проекта (`?projectId=`): `writeGuard`/`canEditProject`, `allowedProjects` не читается.',
   },
-  'terminals.ts': {
-    projection: 'debt',
-    reason: 'Терминалы проекта (`?project_id=`): `canEditProjectContent`, `allowedProjects` не читается.',
-  },
 };
 
 /**
@@ -217,8 +226,6 @@ const KNOWN_DEBT: readonly string[] = [
   'agents.ts',
   'commands.ts',
   'context.ts',
-  'fs.ts',
-  'git.ts',
   'memory.ts',
   'mcp-registry.ts',
   'model-groups.ts',
@@ -232,7 +239,6 @@ const KNOWN_DEBT: readonly string[] = [
   'settings-budgets.ts',
   'skills.ts',
   'snippets.ts',
-  'terminals.ts',
 ];
 
 /** Исходник роут-файла (без тестов). */
@@ -315,5 +321,27 @@ describe('перепись проектной проекции service-key (ADR-
     const calls = source.match(/projectionDenied\(c(?:, [^)]+)?\)/g) ?? [];
     expect(calls.length, 'ожидается ≥ 11 вызовов проекции (по точке адреса)')
       .toBeGreaterThanOrEqual(11);
+  });
+
+  it('fs/git/terminals: проекция во всех точках адреса (волна 1 раунда 4 §7)', async () => {
+    // ФС: список, чтение, запись, upload, download, raw, удаление, mkdir,
+    // перенос (источник + цель), три `/workspace-root*` — 12 точек.
+    const fsSource = await readRouteSource('fs.ts');
+    expect(DECLARED['fs.ts']?.projection).toBe('applied');
+    const fsCalls = fsSource.match(/projectionDenied\(c(?:, ?[^)]+)?\)/g) ?? [];
+    expect(fsCalls.length, 'fs.ts: ожидается ≥ 12 вызовов проекции')
+      .toBeGreaterThanOrEqual(12);
+
+    // Git: единственный шов — граничный `projectGuard` (все эндпоинты идут через него).
+    const gitSource = await readRouteSource('git.ts');
+    expect(DECLARED['git.ts']?.projection).toBe('applied');
+    expect(gitSource).toMatch(/projectProjection\(c, id\)/);
+
+    // Терминалы: создание, фильтр списка, видимость списка, снимок/ввод/размер/restart.
+    const terminalSource = await readRouteSource('terminals.ts');
+    expect(DECLARED['terminals.ts']?.projection).toBe('applied');
+    const terminalCalls = terminalSource.match(/projectionDenied\(c(?:, ?[^)]+)?\)/g) ?? [];
+    expect(terminalCalls.length, 'terminals.ts: ожидается ≥ 4 вызовов проекции')
+      .toBeGreaterThanOrEqual(4);
   });
 });

@@ -28,6 +28,8 @@ import type { ExecutionPort, ExecSecret } from '../../execution/ports/index.js';
 import { isSshUrl } from '../../git/ssh-env.js';
 import { resolveSshEnvById } from '../../engine/tools/git-ssh.js';
 import type { SSHKeyRepository } from '../../storage/ports/ssh-key-repository.js';
+import { checkServiceProjectProjection } from '../service-scope.js';
+import type { ServiceProjectProjectionGuard } from '../service-scope.js';
 
 /**
  * ADR-076 §T3: git-роуты ядра (`/api/v2/git`). Единая реализация для core
@@ -68,6 +70,17 @@ export interface GitRoutesOptions {
    * пользователь инстанса, доступ к проекту не разграничивается).
    */
   authorizeRead?: (c: Context, projectId: string) => Promise<boolean>;
+  /**
+   * ADR-052 (**проектная проекция service-key**, `allowedProjects`). Дефолт —
+   * core-`checkServiceProjectProjection` (managed подставляет backend-обёртку с
+   * i18n). Применяется в граничном guard'е **до** `authorizeProject`/
+   * `authorizeRead` и до загрузки проекта/гит-команды: ключ, ограниченный
+   * проектами, получает `403 PROJECT_FORBIDDEN` вне `allowedProjects`.
+   * Без шва роли ключа (`ADMIN`) давали сквозной доступ к репозиториям любого
+   * проекта (инвариант 21, находка аудита раунда 4 §7). Для интерактивных кред и
+   * для ключей без `allowedProjects` — no-op (это не RBAC).
+   */
+  serviceProjectProjection?: ServiceProjectProjectionGuard;
   /**
    * ADR-077: порт исполнения git-команд. В remote-режиме те же команды уходят
    * исполнителю (control plane без toolchain'а). Не задан — inline.
@@ -217,6 +230,8 @@ export function createGitRoutes(
   // он должен быть свежим.
   const statusCacheTtlMs = opts.statusCacheTtlMs ?? GIT_STATUS_CACHE_TTL_MS;
   const statusCache = new Map<string, { at: number; value: GitWorktreeStatusResponse }>();
+  // ADR-052: граница service-key — в том же граничном guard'е, но до RBAC.
+  const projectProjection = opts.serviceProjectProjection ?? checkServiceProjectProjection;
 
   function cachedStatus(key: string): GitWorktreeStatusResponse | undefined {
     if (statusCacheTtlMs <= 0) return undefined;
@@ -305,9 +320,13 @@ export function createGitRoutes(
    * ГРАНИЧНАЯ проверка доступа к проекту (ADR-089, инвариант 16): выполняется
    * ДО обработчика, правило — в одной точке (внутри обработчиков проверок нет).
    *
-   * `read` — эндпоинты чтения git-данных (`scan`/`log`/`commit`): право чтения
-   * проекта. `write` — эндпоинты изменения реестра/репозиториев: право на
-   * изменение контента проекта. Отказ — 403 `FORBIDDEN` (fail-closed).
+   * `read` — эндпоинты чтения git-данных (`scan`/`log`/`commit`/`status`/`diff`):
+   * право чтения проекта. `write` — эндпоинты изменения реестра/репозиториев:
+   * право на изменение контента проекта. Отказ — 403 `FORBIDDEN` (fail-closed).
+   *
+   * Первым шагом — **проектная проекция service-key** (ADR-052): ключ
+   * ограничен `allowedProjects`, поэтому отказ для него — `403
+   * PROJECT_FORBIDDEN` и до RBAC, и до любого обращения к хранилищу/гиту.
    *
    * Разрешённый id кладётся в контекст (`GIT_PROJECT_ID_CONTEXT_KEY`) —
    * обработчик работает только с ним (см. `authorizedProjectId`).
@@ -324,6 +343,9 @@ export function createGitRoutes(
       // (400/404), взять id из тела он больше не может.
       return next();
     }
+    // ADR-052: проекция `allowedProjects` — до RBAC и до порта.
+    const denied = projectProjection(c, id);
+    if (denied) return denied;
     c.set(GIT_PROJECT_ID_CONTEXT_KEY as never, id as never);
     const authorize = kind === 'read'
       ? (opts.authorizeRead ?? opts.authorizeProject)

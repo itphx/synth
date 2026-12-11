@@ -23,6 +23,8 @@ import { checkPath, loadProtectedPaths } from '../../engine/security/protected-p
 import type { ProtectedPathsPolicy } from '../../engine/security/protected-paths.js';
 import { isInsideReal } from '../../engine/tools/path-utils.js';
 import { isTextFile } from '../fs-workspace.js';
+import { checkServiceProjectProjection } from '../service-scope.js';
+import type { ServiceProjectProjectionGuard } from '../service-scope.js';
 import { isRemoteRef, toLocalId, remoteErrorToHttp } from '../../remote/aggregate.js';
 import type { RemoteBackendClient } from '../../remote/client.js';
 
@@ -71,6 +73,20 @@ export interface FsRoutesOptions {
    * Не задана (standalone) — поведение прежнее.
    */
   authorizeProject?: (c: Context, projectId: string) => Promise<boolean>;
+  /**
+   * ADR-052 (**проектная проекция service-key**, `allowedProjects`). Дефолт —
+   * core-`checkServiceProjectProjection` (managed подставляет backend-обёртку с
+   * i18n). Применяется **до** `authorizeProject` (RBAC) и **до** порта/ФС: на
+   * каждой точке, где запрос адресует проект (`?project_id=`, `project_id` в
+   * теле/multipart, `targetProjectId` переноса, `/workspace-root*` без проекта)
+   * ключ, ограниченный проектами, получает `403 PROJECT_FORBIDDEN` вне
+   * `allowedProjects`. Без шва ключ с ролями `['ADMIN']` и
+   * `allowedProjects:['p1']` читал и правил файлы **любого** проекта: проектный
+   * RBAC для `ADMIN` сквозной, а сервисный ключ — не участник проекта
+   * (инвариант 21, находка аудита раунда 4 §7). Для интерактивных кред и для
+   * ключей без `allowedProjects` — no-op (это не RBAC).
+   */
+  serviceProjectProjection?: ServiceProjectProjectionGuard;
   /**
    * Максимальный размер загружаемого файла (`POST /upload`), в байтах.
    * Не задан — `DEFAULT_MAX_UPLOAD_BYTES` (100 МиБ); точки монтирования
@@ -507,6 +523,8 @@ export function createFsRoutes(
   const getProjectWorkspace = opts.getProjectWorkspace;
   const requireProjectId = opts.requireProjectId === true;
   const authorizeProject = opts.authorizeProject;
+  // ADR-052: граница service-key — до RBAC и до любого обращения к ФС/порту.
+  const projectProjection = opts.serviceProjectProjection ?? checkServiceProjectProjection;
   const maxUploadBytes =
     opts.maxUploadBytes && opts.maxUploadBytes > 0
       ? Math.floor(opts.maxUploadBytes)
@@ -557,6 +575,15 @@ export function createFsRoutes(
     );
   };
 
+  /**
+   * ADR-052: проектная проекция service-key — `undefined` значит «проект
+   * разрешён» (или это не service-key), иначе готовый `403 PROJECT_FORBIDDEN`.
+   * Вызывается **первой** строкой обработчика: до `ensureProjectAccess` (RBAC),
+   * до `getProjectWorkspace` и до гибридной пересылки.
+   */
+  const projectionDenied = (c: Context, projectId?: string): Response | undefined =>
+    projectProjection(c, projectId);
+
   /** ADR-089 (P0): нет доступа к проекту → 403 `FORBIDDEN` (fail-closed). */
   const ensureProjectAccess = async (c: Context, projectId: string): Promise<void> => {
     if (!authorizeProject) return;
@@ -599,6 +626,9 @@ export function createFsRoutes(
   app.get('/', auth.requireAuth, async (c) => {
     const remoteClient = resolveClient();
     const projectId = c.req.query('project_id');
+    // ADR-052: проекция `allowedProjects` — до RBAC и до ФС/порта.
+    const denied = projectionDenied(c, projectId);
+    if (denied) return denied;
     if (projectId && isRemoteRef(projectId)) {
       if (!remoteClient) return remoteUnavailable(c);
       try {
@@ -650,6 +680,9 @@ export function createFsRoutes(
   app.get('/read', auth.requireAuth, async (c) => {
     const remoteClient = resolveClient();
     const projectId = c.req.query('project_id');
+    // ADR-052: проекция `allowedProjects` — до RBAC и до ФС/порта.
+    const denied = projectionDenied(c, projectId);
+    if (denied) return denied;
     if (projectId && isRemoteRef(projectId)) {
       if (!remoteClient) return remoteUnavailable(c);
       try {
@@ -715,6 +748,9 @@ export function createFsRoutes(
     const body = await c.req.json().catch(() => null);
     const projectIdRaw = body?.projectId || body?.project_id;
     const projectId = typeof projectIdRaw === 'string' ? projectIdRaw : undefined;
+    // ADR-052: проекция `allowedProjects` — до RBAC и до ФС/порта.
+    const denied = projectionDenied(c, projectId);
+    if (denied) return denied;
     if (projectId && isRemoteRef(projectId)) {
       if (!remoteClient) return remoteUnavailable(c);
       try {
@@ -766,6 +802,10 @@ export function createFsRoutes(
     const formData = await c.req.formData();
     const projectIdField = formData.get('project_id');
     const projectId = typeof projectIdField === 'string' ? projectIdField : undefined;
+    // ADR-052: проекция `allowedProjects` — до RBAC и до ФС/порта (тело уже
+    // прочитано: размер проверен выше, `project_id` берётся из multipart).
+    const denied = projectionDenied(c, projectId);
+    if (denied) return denied;
 
     // Ранняя проверка размера файла (`File.size`) — до `arrayBuffer()`.
     const rawUploadField = formData.get('file');
@@ -840,6 +880,9 @@ export function createFsRoutes(
   app.get('/download', auth.requireAuth, async (c) => {
     const remoteClient = resolveClient();
     const projectId = c.req.query('project_id');
+    // ADR-052: проекция `allowedProjects` — до RBAC и до ФС/порта.
+    const denied = projectionDenied(c, projectId);
+    if (denied) return denied;
     if (projectId && isRemoteRef(projectId)) {
       if (!remoteClient) return remoteUnavailable(c);
       try {
@@ -898,6 +941,9 @@ export function createFsRoutes(
   app.get('/raw', auth.requireAuth, async (c) => {
     const remoteClient = resolveClient();
     const projectId = c.req.query('project_id');
+    // ADR-052: проекция `allowedProjects` — до RBAC и до ФС/порта.
+    const denied = projectionDenied(c, projectId);
+    if (denied) return denied;
     if (projectId && isRemoteRef(projectId)) {
       if (!remoteClient) return remoteUnavailable(c);
       try {
@@ -1020,6 +1066,9 @@ export function createFsRoutes(
   app.delete('/', auth.requireAuth, async (c) => {
     const remoteClient = resolveClient();
     const projectId = c.req.query('project_id');
+    // ADR-052: проекция `allowedProjects` — до RBAC и до ФС/порта.
+    const denied = projectionDenied(c, projectId);
+    if (denied) return denied;
     if (projectId && isRemoteRef(projectId)) {
       if (!remoteClient) return remoteUnavailable(c);
       try {
@@ -1068,6 +1117,9 @@ export function createFsRoutes(
     const body = await c.req.json().catch(() => null);
     const projectIdRaw = body?.projectId || body?.project_id;
     const projectId = typeof projectIdRaw === 'string' ? projectIdRaw : undefined;
+    // ADR-052: проекция `allowedProjects` — до RBAC и до ФС/порта.
+    const denied = projectionDenied(c, projectId);
+    if (denied) return denied;
     if (projectId && isRemoteRef(projectId)) {
       if (!remoteClient) return remoteUnavailable(c);
       try {
@@ -1117,6 +1169,13 @@ export function createFsRoutes(
     const targetProjectIdRaw = body?.targetProjectId || body?.target_project_id;
     const targetProjectId =
       typeof targetProjectIdRaw === 'string' && targetProjectIdRaw ? targetProjectIdRaw : undefined;
+
+    // ADR-052: проекция `allowedProjects` — на **обе** адреса переноса (источник
+    // и цель): иначе ключ, ограниченный `p1`, копировал бы файлы в `p2`.
+    const sourceDenied = projectionDenied(c, projectId);
+    if (sourceDenied) return sourceDenied;
+    const targetDenied = projectionDenied(c, targetProjectId);
+    if (targetDenied) return targetDenied;
 
     const projectRemote = !!projectId && isRemoteRef(projectId);
     const targetRemote = !!targetProjectId && isRemoteRef(targetProjectId);
@@ -1217,6 +1276,12 @@ export function createFsRoutes(
     const disabled = managedWorkspaceRootDisabled(c);
     if (disabled) return disabled;
 
+    // ADR-052: корень workspace — общий для всех проектов, проектного адреса у
+    // запроса нет: для ключа с непустым `allowedProjects` это fail-closed
+    // (иначе ограниченный ключ видел бы каталоги чужих проектов).
+    const denied = projectionDenied(c);
+    if (denied) return denied;
+
     const wsRoot = workspacesRootOrError(c);
     if (wsRoot instanceof Response) return wsRoot;
 
@@ -1253,6 +1318,11 @@ export function createFsRoutes(
   app.get('/workspace-root/browse', auth.requireAuth, async (c) => {
     const disabled = managedWorkspaceRootDisabled(c);
     if (disabled) return disabled;
+
+    // ADR-052: корень workspace проекта не адресует — fail-closed для ключа с
+    // непустым `allowedProjects` (см. `GET /workspace-root`).
+    const denied = projectionDenied(c);
+    if (denied) return denied;
 
     const wsRoot = workspacesRootOrError(c);
     if (wsRoot instanceof Response) return wsRoot;
@@ -1311,6 +1381,11 @@ export function createFsRoutes(
   app.post('/workspace-root/mkdir', auth.requireAuth, async (c) => {
     const disabled = managedWorkspaceRootDisabled(c);
     if (disabled) return disabled;
+
+    // ADR-052: корень workspace проекта не адресует — fail-closed для ключа с
+    // непустым `allowedProjects` (см. `GET /workspace-root`).
+    const denied = projectionDenied(c);
+    if (denied) return denied;
 
     const wsRoot = workspacesRootOrError(c);
     if (wsRoot instanceof Response) return wsRoot;

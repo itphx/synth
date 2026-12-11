@@ -36,6 +36,17 @@
  * (PROP-133); core-фабрика получает его через `opts` (backend подставляет
  * `createProjectAccess`, standalone — один пользователь инстанса).
  *
+ * **service-key (ADR-052): проектная проекция `allowedProjects`.** Ключ — не
+ * участник проекта, поэтому созданные им PTY живут в workspace проекта, а
+ * единственная граница для него — проекция (роль `ADMIN` даёт сквозной
+ * проектный доступ). Проекция (`opts.serviceProjectProjection`, дефолт
+ * `checkServiceProjectProjection`) применяется в guard'ах **до** RBAC-колбэков и
+ * до порта проектов: снимок терминала, создание, список и фильтр по проекту
+ * проверяют `allowedProjects` раньше всего остального → `403 PROJECT_FORBIDDEN`;
+ * список не показывает терминалы вне проекции. Без шва ключ с ролью `ADMIN` и
+ * `allowedProjects:['p1']` открывал PTY в любом проекте (находка аудита раунда
+ * 4 §7).
+ *
  * ## Коды ошибок
  *
  * | Код                     | Статус | Когда                                        |
@@ -79,6 +90,8 @@ import {
 import { parseSinceParam } from '../../events/bus.js';
 import { EXECUTION_PTY_UNSUPPORTED_CODE, isExecutionError } from '../../execution/ports/index.js';
 import { paginate, parseBoundedInt } from '../pagination.js';
+import { checkServiceProjectProjection } from '../service-scope.js';
+import type { ServiceProjectProjectionGuard } from '../service-scope.js';
 
 /** Тип middleware, совпадающий с core/backend AuthKit (оба на `createMiddleware`). */
 type Middleware = ReturnType<typeof createMiddleware>;
@@ -171,6 +184,17 @@ export interface TerminalRoutesOptions {
    * (терминал не создаётся: `400`).
    */
   workspacesRoot?: string;
+  /**
+   * ADR-052 (**проектная проекция service-key**, `allowedProjects`). Дефолт —
+   * core-`checkServiceProjectProjection` (managed подставляет backend-обёртку с
+   * i18n). Применяется **до** RBAC-колбэков (`canReadProject`/
+   * `canEditProjectContent`) и до загрузки проекта: PTY живёт в workspace
+   * проекта, поэтому ключ, ограниченный проектами, получает `403
+   * PROJECT_FORBIDDEN` вне `allowedProjects`, а список не показывает чужие
+   * терминалы (инвариант 21). Для интерактивных кред и для ключей без
+   * `allowedProjects` — no-op (это не RBAC).
+   */
+  serviceProjectProjection?: ServiceProjectProjectionGuard;
 }
 
 /** Потолок выборки списка терминалов. */
@@ -233,6 +257,15 @@ export function createTerminalRoutes(
 ): Hono {
   const app = new Hono();
   const messages: TerminalRouteMessages = { ...DEFAULT_MESSAGES, ...opts.messages };
+  // ADR-052: граница service-key — до RBAC-колбэков и до порта проектов.
+  const projectProjection = opts.serviceProjectProjection ?? checkServiceProjectProjection;
+
+  /**
+   * `undefined` — проект входит в проекцию ключа (или это не service-key);
+   * иначе — готовый `403 PROJECT_FORBIDDEN`.
+   */
+  const projectionDenied = (c: Context, projectId?: string): Response | undefined =>
+    projectProjection(c, projectId);
 
   const currentUserId = async (c: Context): Promise<string> =>
     opts.getCurrentUserId ? await opts.getCurrentUserId(c) : 'local';
@@ -308,6 +341,10 @@ export function createTerminalRoutes(
       const id = c.req.param('id');
       const record = id ? deps.terminal.get(id) : null;
       if (!record) return terminalNotFound(c);
+      // ADR-052: проекция `allowedProjects` — по проекту терминала, ДО загрузки
+      // проекта и RBAC: чужой PTY (и его вывод) не открывается.
+      const denied = projectionDenied(c, record.projectId);
+      if (denied) return denied;
       const project = await deps.projects.load(record.projectId);
       if (!project) return terminalNotFound(c);
       const cache = new Map<string, ProjectAccess>();
@@ -469,6 +506,9 @@ export function createTerminalRoutes(
 
     // Явный фильтр по проекту: проект должен существовать и быть читаемым.
     if (projectId) {
+      // ADR-052: проекция `allowedProjects` — до загрузки проекта и RBAC.
+      const denied = projectionDenied(c, projectId);
+      if (denied) return denied;
       const project = await projectOf(projectId);
       if (!project) {
         return c.json({ error: { code: 'NOT_FOUND', message: messages.projectNotFound(c) } }, 404);
@@ -484,6 +524,9 @@ export function createTerminalRoutes(
       ...(sessionId ? { sessionId } : {}),
       ...(includeExited ? { includeExited: true } : {}),
     })) {
+      // ADR-052: без явного фильтра список тоже ограничен проекцией ключа —
+      // иначе ограниченный ключ видел бы PTY (и `cwd`) чужих проектов.
+      if (projectionDenied(c, record.projectId)) continue;
       const project = await projectOf(record.projectId);
       if (!project) continue;
       const { read } = await projectAccessOf(c, project, cache);
@@ -520,6 +563,10 @@ export function createTerminalRoutes(
 
     const projectId = typeof raw['project_id'] === 'string' ? raw['project_id'].trim() : '';
     if (!projectId) return invalidBody(c, 'Поле project_id обязательно');
+
+    // ADR-052: проекция `allowedProjects` — до загрузки проекта, RBAC и PTY.
+    const denied = projectionDenied(c, projectId);
+    if (denied) return denied;
 
     const project = await deps.projects.load(projectId);
     if (!project) {
