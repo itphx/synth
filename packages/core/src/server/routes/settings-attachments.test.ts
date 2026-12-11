@@ -157,6 +157,10 @@ describe('createAttachmentsSettingsRoutes (ADR-115)', () => {
       maxChunkBytes: 8 * 1024 * 1024,
       maxActiveUploadsPerSession: 16,
       maxActiveUploads: 256,
+      // Квота staging-загрузок на владельца: ключи есть в DTO (их видит UI), но
+      // меняются только config/env — runtime-патч их не принимает.
+      maxStagingBytesPerOwner: 1024 * 1024 * 1024,
+      maxStagingObjectsPerOwner: 500,
     });
     expect(body.defaults).toEqual(body.attachments);
     // ADR-115: сохранённого runtime-патча нет.

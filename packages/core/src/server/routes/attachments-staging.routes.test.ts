@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import type { AttachmentsConfig } from '@itphx/synth-shared';
 import { defaultConfig } from '@itphx/synth-shared';
 import { FileBlobStore } from '../../storage/file-blob-store.js';
+import { FileBlobRefRepository } from '../../storage/file-blob-ref-repository.js';
 import { AttachmentService } from '../../engine/attachments/service.js';
 import {
   createStagingAttachmentRoutes,
@@ -45,6 +46,8 @@ function attachmentsConfig(overrides: Partial<AttachmentsConfig> = {}): Attachme
     maxChunkBytes: defaultConfig.attachments.maxChunkBytes,
     maxActiveUploadsPerSession: defaultConfig.attachments.maxActiveUploadsPerSession,
     maxActiveUploads: defaultConfig.attachments.maxActiveUploads,
+    maxStagingBytesPerOwner: defaultConfig.attachments.maxStagingBytesPerOwner,
+    maxStagingObjectsPerOwner: defaultConfig.attachments.maxStagingObjectsPerOwner,
     ...overrides,
   };
 }
@@ -72,6 +75,13 @@ interface HarnessOptions {
   auth?: StagingAttachmentRoutesAuth;
   /** Дополнительный guard (backend — scope service-key). */
   guard?: StagingAttachmentRoutesAuth['requireAuth'];
+  /** Учёт ссылок — источник расхода квоты staging-загрузок. */
+  blobRefs?: FileBlobRefRepository;
+  /**
+   * Владелец staging-загрузки из «auth» текущего запроса (квота на владельца,
+   * находка аудита раунда 4 §7). Не задан — `local`.
+   */
+  ownerId?: (c: Context) => string;
 }
 
 describe('HTTP: staging-загрузка вложений (ADR-115)', () => {
@@ -88,18 +98,20 @@ describe('HTTP: staging-загрузка вложений (ADR-115)', () => {
   function createHarness(options: HarnessOptions = {}) {
     const app = new Hono();
     const blobs = new FileBlobStore({ root: join(tmpDir, 'blobs') });
+    const blobRefs = options.blobRefs ?? new FileBlobRefRepository({ dataDir: tmpDir });
     const config = options.configResolver ?? attachmentsConfig(options.config);
-    const service = new AttachmentService({ blobs, config });
+    const service = new AttachmentService({ blobs, config, blobRefs });
     app.route('/api/v2/attachments', createStagingAttachmentRoutes(
       options.auth ?? createMockAuth(),
       {
         service,
         config,
+        ...(options.ownerId ? { ownerId: options.ownerId } : {}),
         ...(options.audit ? { audit: options.audit } : {}),
       },
       options.guard ? { guard: options.guard } : {},
     ));
-    return { app, blobs, service };
+    return { app, blobs, blobRefs, service };
   }
 
   /** Загрузить файл через HTTP (multipart, поле `file`). */
@@ -251,6 +263,145 @@ describe('HTTP: staging-загрузка вложений (ADR-115)', () => {
     const res = await upload(app, pngBytes());
 
     expect(res.status).toBe(201);
+  });
+
+  /**
+   * Квота staging-загрузок на владельца (находка аудита раунда 4 §7):
+   * расход считается по учёту ссылок `blob_refs`, отказ — `429 QUOTA_EXCEEDED`
+   * с фактическими пределами и текущим расходом в `error.details`.
+   */
+  describe('квота staging-загрузок на владельца', () => {
+    const OWNER = 'user-1';
+    const OTHER = 'user-2';
+
+    /** Владелец загрузки — из заголовка (имитация auth-контекста). */
+    const ownerFromHeader = (c: Context): string => c.req.header('x-test-owner') ?? OWNER;
+
+    /** Multipart-загрузка от имени указанного владельца. */
+    async function uploadAs(
+      app: Hono,
+      owner: string,
+      bytes: Buffer,
+      name = 'photo.png',
+      type = 'image/png',
+    ): Promise<Response> {
+      const form = new FormData();
+      form.set('file', new File([new Uint8Array(bytes)], name, { type }));
+      form.set('name', name);
+      return app.request('/api/v2/attachments', {
+        method: 'POST',
+        headers: { 'x-test-owner': owner },
+        body: form,
+      });
+    }
+
+    it('429 QUOTA_EXCEEDED: N+1-й объект по количеству', async () => {
+      const { app, blobRefs } = createHarness({
+        config: { maxStagingObjectsPerOwner: 2 },
+        ownerId: ownerFromHeader,
+      });
+
+      expect((await uploadAs(app, OWNER, pngBytes(1))).status).toBe(201);
+      expect((await uploadAs(app, OWNER, pngBytes(2))).status).toBe(201);
+
+      const res = await uploadAs(app, OWNER, pngBytes(3));
+      expect(res.status).toBe(429);
+      const body = (await res.json()) as {
+        error: {
+          code: string;
+          message: string;
+          details?: {
+            reason: string;
+            stagingObjects: number;
+            maxStagingObjectsPerOwner: number;
+            stagingBytes: number;
+            maxStagingBytesPerOwner: number;
+          };
+        };
+      };
+      expect(body.error.code).toBe('QUOTA_EXCEEDED');
+      expect(body.error.message).toBe('Превышена квота staging-загрузок');
+      expect(body.error.details?.reason).toBe('staging_objects');
+      expect(body.error.details?.stagingObjects).toBe(2);
+      expect(body.error.details?.maxStagingObjectsPerOwner).toBe(2);
+      // Расход в `blob_refs` не вырос: отказанная загрузка объект не публикует.
+      expect((await blobRefs.stagingUsage(OWNER)).objects).toBe(2);
+    });
+
+    it('429 QUOTA_EXCEEDED: N+1-й объект по байтам', async () => {
+      const first = pngBytes(1);
+      const second = pngBytes(2);
+      const { app } = createHarness({
+        config: { maxStagingBytesPerOwner: first.length + second.length - 1 },
+        ownerId: ownerFromHeader,
+      });
+
+      expect((await uploadAs(app, OWNER, first)).status).toBe(201);
+
+      const res = await uploadAs(app, OWNER, second);
+      expect(res.status).toBe(429);
+      const body = (await res.json()) as {
+        error: { code: string; details?: { reason: string; stagingBytes: number } };
+      };
+      expect(body.error.code).toBe('QUOTA_EXCEEDED');
+      expect(body.error.details?.reason).toBe('staging_bytes');
+      expect(body.error.details?.stagingBytes).toBe(first.length);
+    });
+
+    it('чужая квота не видна', async () => {
+      const { app } = createHarness({
+        config: { maxStagingObjectsPerOwner: 1 },
+        ownerId: ownerFromHeader,
+      });
+
+      expect((await uploadAs(app, OWNER, pngBytes(1))).status).toBe(201);
+      expect((await uploadAs(app, OWNER, pngBytes(2))).status).toBe(429);
+      // Свой предел исчерпан — чужой владелец пишет свободно.
+      expect((await uploadAs(app, OTHER, pngBytes(3))).status).toBe(201);
+    });
+
+    it('`0` — без ограничения по обоим пределам', async () => {
+      const { app } = createHarness({
+        config: { maxStagingBytesPerOwner: 0, maxStagingObjectsPerOwner: 0 },
+        ownerId: ownerFromHeader,
+      });
+
+      for (let i = 1; i <= 3; i += 1) {
+        expect((await uploadAs(app, OWNER, pngBytes(i))).status).toBe(201);
+      }
+    });
+
+    it('chunked-контур: `complete` сверяет квоту и возвращает 429', async () => {
+      const { app } = createHarness({
+        config: { maxStagingObjectsPerOwner: 1 },
+        ownerId: ownerFromHeader,
+      });
+      expect((await uploadAs(app, OWNER, pngBytes(1))).status).toBe(201);
+
+      const initRes = await app.request('/api/v2/attachments/uploads', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-test-owner': OWNER },
+        body: JSON.stringify({ name: 'photo.png', mime: 'image/png' }),
+      });
+      expect(initRes.status).toBe(201);
+      const { uploadId } = (await initRes.json()) as { uploadId: string };
+
+      const bytes = pngBytes(2);
+      const put = await app.request(`/api/v2/attachments/uploads/${uploadId}?offset=0`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/octet-stream', 'x-test-owner': OWNER },
+        body: new Uint8Array(bytes),
+      });
+      expect(put.status).toBe(200);
+
+      const done = await app.request(`/api/v2/attachments/uploads/${uploadId}/complete`, {
+        method: 'POST',
+        headers: { 'x-test-owner': OWNER },
+      });
+      expect(done.status).toBe(429);
+      const body = (await done.json()) as { error: { code: string } };
+      expect(body.error.code).toBe('QUOTA_EXCEEDED');
+    });
   });
 
   describe('POST /api/v2/attachments — raw-body (ADR-115 этап B1)', () => {

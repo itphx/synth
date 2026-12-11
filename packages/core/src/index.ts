@@ -1662,6 +1662,7 @@ export type {
   // ADR-115/ADR-116: учёт ссылок на объекты blob-хранилища (дедуп/GC).
   BlobRefRepository,
   BlobRef,
+  BlobRefUsage,
   BlobOwnerKind,
   BlobStat,
   BlobReadRange,

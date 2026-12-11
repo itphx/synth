@@ -8,12 +8,22 @@
  * (content-addressed путь).
  *
  * Ссылка — тройка `(blobPath, ownerKind, ownerId)`: путь объекта + владелец
- * (сообщение, прогон пайплайна, скилл, фоновый процесс). Первичный ключ —
- * вся тройка, поэтому `add` идемпотентен.
+ * (сообщение, прогон пайплайна, скилл, фоновый процесс, staging-загрузка).
+ * Первичный ключ — вся тройка, поэтому `add` идемпотентен.
+ *
+ * ## Staging-квота (находка аудита раунда 4 §7)
+ *
+ * Staging-загрузка (`POST /api/v2/attachments`, объект ещё не стал вложением
+ * сообщения) пишет ссылку `ownerKind:'staging'`, `ownerId:<пользователь>`,
+ * `size:<байт>`. По этим записям считается расход владельца для квоты
+ * (`stagingUsage`) — без обхода blob-каталога. Как только объект становится
+ * обычным вложением (появляется ссылка `message`/`pipeline-run`/…), он
+ * перестаёт занимать квоту загрузчика: `stagingUsage` учитывает только те
+ * staging-ссылки, у объекта которых других ссылок нет.
  */
 
 /** Вид владельца объекта blob-хранилища. */
-export type BlobOwnerKind = 'message' | 'pipeline-run' | 'skill' | 'process';
+export type BlobOwnerKind = 'message' | 'pipeline-run' | 'skill' | 'process' | 'staging';
 
 /** Ссылка на объект blob-хранилища. */
 export interface BlobRef {
@@ -21,8 +31,25 @@ export interface BlobRef {
   blobPath: string;
   /** Вид владельца. */
   ownerKind: BlobOwnerKind;
-  /** Id владельца (id сообщения, прогона, скилла, процесса). */
+  /** Id владельца (id сообщения, прогона, скилла, процесса, пользователя). */
   ownerId: string;
+  /**
+   * Размер объекта в байтах (аддитивно; квота staging-загрузок, находка
+   * аудита раунда 4 §7).
+   *
+   * Пишется там, где размер уже известен (staging-загрузка) — по нему считается
+   * расход владельца. Не задан — размер неизвестен: ссылка учитывается в
+   * `stagingUsage` как объект с 0 байт (счётчик объектов при этом верный).
+   */
+  size?: number;
+}
+
+/** Расход владельца по квоте staging-загрузок. */
+export interface BlobRefUsage {
+  /** Число объектов, числящихся за владельцем. */
+  objects: number;
+  /** Суммарный размер этих объектов, байт. */
+  bytes: number;
 }
 
 export interface BlobRefRepository {
@@ -40,6 +67,30 @@ export interface BlobRefRepository {
   removeByOwner(ownerKind: BlobOwnerKind, ownerId: string): Promise<number>;
   /** Пути объектов, на которые ссылается владелец (детерминированный порядок). */
   listByOwner(ownerKind: BlobOwnerKind, ownerId: string): Promise<string[]>;
-  /** Число ссылок на объект (0 — объект можно удалять). */
-  countRefs(blobPath: string): Promise<number>;
+  /**
+   * Число ссылок на объект (0 — объект можно удалять).
+   *
+   * `opts.excludeKinds` исключает виды владельцев из подсчёта: GC вложений
+   * считает **устойчивые** ссылки (всё, кроме `staging`), иначе staging-объект
+   * никогда не стал бы сиротой, а снятая ссылка сообщения оставляла бы за собой
+   * вечно живой объект.
+   */
+  countRefs(blobPath: string, opts?: { excludeKinds?: readonly BlobOwnerKind[] }): Promise<number>;
+  /**
+   * Снять **все** ссылки указанного вида владельца на объект; возвращает число
+   * снятых ссылок.
+   *
+   * Нужно там, где владелец по пути объекта неизвестен: GC удалил осиротевший
+   * staging-объект (квоту загрузчиков надо освободить) и привязка объекта к
+   * сообщению (staging-ссылка больше не нужна).
+   */
+  removeByPath(blobPath: string, ownerKind: BlobOwnerKind): Promise<number>;
+  /**
+   * Расход владельца по квоте staging-загрузок: объекты и байты.
+   *
+   * Считаются ссылки `ownerKind:'staging'` этого владельца, у объектов которых
+   * **нет** других ссылок: объект, ставший вложением сообщения (или артефактом
+   * прогона), квоту не занимает.
+   */
+  stagingUsage(ownerId: string): Promise<BlobRefUsage>;
 }

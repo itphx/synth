@@ -685,6 +685,9 @@ describe('resolveAttachmentsSettings (ADR-115)', () => {
       maxChunkBytes: 8 * 1024 * 1024,
       maxActiveUploadsPerSession: 16,
       maxActiveUploads: 256,
+      // Квота staging-загрузок на владельца (находка аудита раунда 4 §7).
+      maxStagingBytesPerOwner: 1024 * 1024 * 1024,
+      maxStagingObjectsPerOwner: 500,
     });
   });
 
@@ -749,6 +752,34 @@ describe('resolveAttachmentsSettings (ADR-115)', () => {
     expect(resolved.effective.maxActiveUploadsPerSession).toBe(4);
     expect(resolved.effective.maxActiveUploads).toBe(32);
     expect(resolved.envLocked).toEqual(['maxActiveUploadsPerSession', 'maxActiveUploads']);
+  });
+
+  it('env: квота staging-загрузок — source=env, `0` = без ограничения', () => {
+    const resolved = resolveAttachmentsSettings({
+      config: { maxStagingObjectsPerOwner: 7 },
+      env: {
+        SYNTH_ATTACHMENTS_MAX_STAGING_BYTES_PER_OWNER: '0',
+        SYNTH_ATTACHMENTS_MAX_STAGING_OBJECTS_PER_OWNER: '20',
+      },
+    });
+    expect(resolved.source).toBe('env');
+    // `0` — валидное значение (без ограничения), а не «не задано».
+    expect(resolved.effective.maxStagingBytesPerOwner).toBe(0);
+    expect(resolved.effective.maxStagingObjectsPerOwner).toBe(20);
+    expect(resolved.envLocked).toEqual([
+      'maxStagingBytesPerOwner',
+      'maxStagingObjectsPerOwner',
+    ]);
+  });
+
+  it('config: квота staging-загрузок без env/runtime берётся из config.yaml', () => {
+    const resolved = resolveAttachmentsSettings({
+      config: { maxStagingBytesPerOwner: 4096, maxStagingObjectsPerOwner: 0 },
+      env: {},
+    });
+    expect(resolved.source).toBe('config');
+    expect(resolved.effective.maxStagingBytesPerOwner).toBe(4096);
+    expect(resolved.effective.maxStagingObjectsPerOwner).toBe(0);
   });
 
   it('env модульности: csv перечисляет включённые семейства', () => {

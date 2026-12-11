@@ -1402,16 +1402,19 @@ export function mountStandaloneRoutes(
   // ADR-115: staging-загрузка без сессии — `POST /api/v2/attachments`
   // (шлюзы/пайплайны). Core — `requireAuth` (single-user). Объект не привязан
   // к сессии: без ссылки `blob_refs` живёт `attachments.gcDays` до GC.
+  // Квота staging-загрузок на владельца (находка аудита раунда 4 §7) считается по
+  // учёту ссылок `blob_refs`; владелец — текущий пользователь или `local`.
   if (deps.storageContext) {
     const stagingAttachmentConfig = (): AttachmentsConfig =>
       deps.attachmentsSettings.getConfig();
     app.route('/api/v2/attachments', createStagingAttachmentRoutes(
-      { requireAuth: auth.requireAuth },
+      { requireAuth: auth.requireAuth, getCurrentUser: auth.getCurrentUser },
       {
         service: new AttachmentService({
           blobs: deps.storageContext.blobs,
           config: stagingAttachmentConfig,
           thumbnails: deps.attachmentThumbnails,
+          blobRefs: deps.storageContext.blobRefs,
         }),
         config: stagingAttachmentConfig,
       },

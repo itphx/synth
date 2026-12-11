@@ -581,6 +581,57 @@ describe('attachments chunked upload count env (ADR-115)', () => {
 });
 
 /**
+ * Квота staging-загрузок на владельца (находка аудита раунда 4 §7) —
+ * собственные env-ключи `SYNTH_ATTACHMENTS_MAX_STAGING_*_PER_OWNER`.
+ */
+describe('attachments staging quota env', () => {
+  it('SYNTH_ATTACHMENTS_MAX_STAGING_*_PER_OWNER применяются', () => {
+    const cfg = applyEnvOverrides(
+      { attachments: { enabled: true } },
+      {
+        SYNTH_ATTACHMENTS_MAX_STAGING_BYTES_PER_OWNER: '1048576',
+        SYNTH_ATTACHMENTS_MAX_STAGING_OBJECTS_PER_OWNER: '7',
+      },
+    );
+    expect(cfg.attachments).toMatchObject({
+      enabled: true,
+      maxStagingBytesPerOwner: 1048576,
+      maxStagingObjectsPerOwner: 7,
+    });
+  });
+
+  it('0 — валидное значение (без ограничения)', () => {
+    const cfg = applyEnvOverrides(
+      { attachments: { maxStagingBytesPerOwner: 1024, maxStagingObjectsPerOwner: 5 } },
+      {
+        SYNTH_ATTACHMENTS_MAX_STAGING_BYTES_PER_OWNER: '0',
+        SYNTH_ATTACHMENTS_MAX_STAGING_OBJECTS_PER_OWNER: '0',
+      },
+    );
+    expect(cfg.attachments).toEqual({
+      maxStagingBytesPerOwner: 0,
+      maxStagingObjectsPerOwner: 0,
+    });
+  });
+
+  it('нечисловое значение → warn + игнор', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const cfg = applyEnvOverrides(
+      { attachments: { maxStagingBytesPerOwner: 1024, maxStagingObjectsPerOwner: 5 } },
+      {
+        SYNTH_ATTACHMENTS_MAX_STAGING_BYTES_PER_OWNER: 'abc',
+        SYNTH_ATTACHMENTS_MAX_STAGING_OBJECTS_PER_OWNER: 'Infinity',
+      },
+    );
+    expect(cfg.attachments).toEqual({
+      maxStagingBytesPerOwner: 1024,
+      maxStagingObjectsPerOwner: 5,
+    });
+    expect(warn).toHaveBeenCalledTimes(2);
+  });
+});
+
+/**
  * ADR-052/O1: installer service-key'и из env (`SYNTH_BOOTSTRAP_SERVICE_KEYS`,
  * JSON). Секрет передаётся из env/Secret, а не из config.yaml.
  */

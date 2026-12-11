@@ -3,7 +3,7 @@
  *
  * Каталог:
  * - `synth_attachment_uploads_total{outcome,kind}` — попытки загрузки по исходу
- *   (`ok`/`too_large`/`unsupported`) и виду вложения;
+ *   (`ok`/`too_large`/`unsupported`/`quota`) и виду вложения;
  * - `synth_attachment_upload_bytes{kind}` — гистограмма размера **принятого**
  *   файла (после вычищения метаданных);
  * - `synth_attachment_downloads_total{outcome}` — раздача байтов по исходу
@@ -40,7 +40,7 @@ import type { MetricsRegistry } from '../registry.js';
 export type AttachmentMetricKind = 'image' | 'audio' | 'video' | 'file' | 'other';
 
 /** Исход загрузки вложения (конечный набор). */
-export type AttachmentUploadOutcome = 'ok' | 'too_large' | 'unsupported' | 'other';
+export type AttachmentUploadOutcome = 'ok' | 'too_large' | 'unsupported' | 'quota' | 'other';
 
 /** Исход раздачи вложения (конечный набор). */
 export type AttachmentDownloadOutcome = 'ok' | 'not_found' | 'other';
@@ -58,7 +58,7 @@ export const ATTACHMENT_UPLOAD_BYTES_BUCKETS: readonly number[] = [
 ];
 
 const KINDS: readonly string[] = ['image', 'audio', 'video', 'file'];
-const UPLOAD_OUTCOMES: readonly string[] = ['ok', 'too_large', 'unsupported'];
+const UPLOAD_OUTCOMES: readonly string[] = ['ok', 'too_large', 'unsupported', 'quota'];
 const DOWNLOAD_OUTCOMES: readonly string[] = ['ok', 'not_found'];
 
 /** Приведение значения к конечному набору: неизвестное → `other`. */

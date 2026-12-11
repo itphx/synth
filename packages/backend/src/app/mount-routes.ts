@@ -1481,6 +1481,9 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
         blobs: deps.storageContext.blobs,
         config: () => deps.attachmentsSettings.getConfig(),
         thumbnails: deps.attachmentThumbnails,
+        // Квота staging-загрузок на владельца (находка аудита раунда 4 §7):
+        // расход считается по учёту ссылок `blob_refs`.
+        blobRefs: deps.storageContext.blobRefs,
       }),
       config: () => deps.attachmentsSettings.getConfig(),
     },

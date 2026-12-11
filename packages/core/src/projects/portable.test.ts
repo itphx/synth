@@ -875,6 +875,8 @@ describe('portable: вложения сообщений (ADR-115)', () => {
       maxChunkBytes: defaultConfig.attachments.maxChunkBytes,
       maxActiveUploadsPerSession: defaultConfig.attachments.maxActiveUploadsPerSession,
       maxActiveUploads: defaultConfig.attachments.maxActiveUploads,
+      maxStagingBytesPerOwner: defaultConfig.attachments.maxStagingBytesPerOwner,
+      maxStagingObjectsPerOwner: defaultConfig.attachments.maxStagingObjectsPerOwner,
     };
   }
 

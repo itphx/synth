@@ -603,6 +603,9 @@ async function buildWorld(tmpDir: string): Promise<World> {
         maxChunkBytes: defaultConfig.attachments.maxChunkBytes,
         maxActiveUploadsPerSession: defaultConfig.attachments.maxActiveUploadsPerSession,
         maxActiveUploads: defaultConfig.attachments.maxActiveUploads,
+        // Квота staging-загрузок на владельца (находка аудита раунда 4 §7).
+        maxStagingBytesPerOwner: defaultConfig.attachments.maxStagingBytesPerOwner,
+        maxStagingObjectsPerOwner: defaultConfig.attachments.maxStagingObjectsPerOwner,
       },
     },
     // backgroundService / approvalRegistry / getStickyNoteLimits /

@@ -46,6 +46,8 @@ function testConfig(overrides: Partial<AttachmentsConfig> = {}): AttachmentsConf
     maxChunkBytes: 64,
     maxActiveUploadsPerSession: 16,
     maxActiveUploads: 256,
+    maxStagingBytesPerOwner: 1024 * 1024 * 1024,
+    maxStagingObjectsPerOwner: 500,
     ...overrides,
   };
 }

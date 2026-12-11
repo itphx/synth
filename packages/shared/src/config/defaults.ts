@@ -418,6 +418,10 @@ export const defaultConfig: SynthConfig = {
     // (включая staging-контур без привязки к сессии).
     maxActiveUploadsPerSession: 16,
     maxActiveUploads: 256,
+    // Квота staging-загрузок на владельца (находка аудита раунда 4 §7): объём и
+    // число объектов, ещё не ставших вложениями сообщения. 0 — без ограничения.
+    maxStagingBytesPerOwner: 1024 * 1024 * 1024,
+    maxStagingObjectsPerOwner: 500,
   },
   metrics: {
     // ADR-094: экспорт Prometheus-метрик выключен по умолчанию (`GET /metrics` → 404).

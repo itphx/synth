@@ -23,6 +23,19 @@
  * у staging нет. Оригинальные байты сохраняются: очистка метаданных выполняется
  * на границе отправки провайдеру, а не при загрузке.
  *
+ * ## Квота на владельца (находка аудита раунда 4 §7)
+ *
+ * До квоты любой аутентифицированный пользователь писал неограниченное число
+ * объектов (ограничение было только на файл и GC по возрасту). Теперь у
+ * владельца (id пользователя/сервис-ключа) есть квота `attachments.
+ * maxStagingBytesPerOwner`/`maxStagingObjectsPerOwner` (`0` — без ограничения):
+ * расход считается запросом к учёту ссылок (`blob_refs`, `ownerKind:'staging'`),
+ * нарушение → `429 QUOTA_EXCEEDED` с фактическими пределами в `error.details`.
+ * Проверка — **до** записи байтов (по заявленному размеру) и повторно по
+ * фактическому (защита от лжи в `content-length`). Квота освобождается, когда
+ * объект становится вложением сообщения/артефактом прогона (staging-ссылка
+ * перестаёт учитываться) и при GC (ссылка снимается).
+ *
  * Контур ограничен `attachments/` (`isAttachmentPath` в сервисе): раздавать
  * произвольные blob'ы через этот роут нельзя.
  *
@@ -51,6 +64,7 @@ import {
   registerUploadSessionRoutes,
   type AttachmentRouteMessages,
 } from './attachments.js';
+import { LOCAL_USER_ID } from '../local-owner.js';
 
 /** SHA-256 в шестнадцатеричном виде — единственная допустимая адресация раздачи. */
 const SHA256_PATTERN = /^[0-9a-f]{64}$/;
@@ -81,6 +95,11 @@ export interface StagingAttachmentRoutesDeps {
    * (ADR-115) — runtime-настройки из админки применяются на каждый запрос.
    */
   config: AttachmentsConfig | (() => AttachmentsConfig);
+  /**
+   * Владелец staging-объекта для квоты: id пользователя/сервис-ключа из
+   * auth-контракта, иначе fallback (standalone — `local`).
+   */
+  ownerId?: (c: Context) => string | Promise<string>;
   /** Аудит успешной загрузки (best-effort: ошибка не отменяет загрузку). */
   audit?: (info: StagingAttachmentAuditInfo) => void | Promise<void>;
   /** Лог предупреждений (по умолчанию `console.warn`). */
@@ -114,6 +133,19 @@ export function createStagingAttachmentRoutes(
   // B2a: chunked-загрузка (состояние сессий — на томе; см. `uploads.ts`).
   const uploads = new UploadSessionStore({ service: deps.service, config: deps.config });
 
+  /**
+   * Владелец staging-объекта (квота, находка аудита раунда 4 §7).
+   *
+   * Источник — auth-контракт (`getCurrentUser`), иначе `deps.ownerId`, иначе
+   * `local` (standalone-инстанс: человек один). Владелец нужен только для квоты:
+   * он не влияет на адресацию и доступ к объекту (content-addressed, общий).
+   */
+  const ownerIdOf = async (c: Context): Promise<string> => {
+    if (deps.ownerId) return deps.ownerId(c);
+    const user = (await auth.getCurrentUser?.(c)) ?? null;
+    return user?.id ?? LOCAL_USER_ID;
+  };
+
   // Гейт навешивается на `/*`: покрывает и `POST /` (загрузка), и
   // `GET /:sha256` (раздача) — `use('/')` матчил бы только корень.
   app.use('/*', auth.requireAuth);
@@ -139,12 +171,21 @@ export function createStagingAttachmentRoutes(
           bytes: form.bytes,
           ...(form.name ? { name: form.name } : {}),
           ...(form.declaredMime ? { declaredMime: form.declaredMime } : {}),
+          stagingOwnerId: await ownerIdOf(c),
         });
       } else {
         // Raw-body (ADR-115 этап B1): тело запроса — файл, байты идут потоком.
         const raw = openAttachmentRawUpload(c, config, messages);
         if (!raw.ok) return raw.response;
-        meta = await deps.service.ingestStream(raw.upload);
+        const declaredLength = Number.parseInt(c.req.header('content-length') ?? '', 10);
+        meta = await deps.service.ingestStream({
+          stream: raw.upload.stream,
+          ...(raw.upload.name ? { name: raw.upload.name } : {}),
+          ...(raw.upload.declaredMime ? { declaredMime: raw.upload.declaredMime } : {}),
+          // Заявленный размер — ранняя проверка квоты до чтения тела.
+          ...(Number.isFinite(declaredLength) ? { sizeHint: declaredLength } : {}),
+          stagingOwnerId: await ownerIdOf(c),
+        });
       }
     } catch (err) {
       if (err instanceof AttachmentError) {
@@ -254,6 +295,8 @@ export function createStagingAttachmentRoutes(
     resolveConfig,
     messages,
     basePath: '/uploads',
+    // Квота staging-загрузок: владелец — тот же, что у `POST /`.
+    resolveStagingOwnerId: (c) => ownerIdOf(c),
     onComplete: async (meta, c) => {
       if (!deps.audit) return;
       const user = (await auth.getCurrentUser?.(c)) ?? null;

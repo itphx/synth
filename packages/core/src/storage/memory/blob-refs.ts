@@ -5,9 +5,16 @@
  * Семантика повторяет файловую реализацию (`FileBlobRefRepository`):
  * первичный ключ — тройка `(blobPath, ownerKind, ownerId)`, поэтому `add`
  * идемпотентен; `remove` идемпотентен; `removeByOwner` возвращает число
- * снятых ссылок; `listByOwner` отдаёт пути в детерминированном порядке.
+ * снятых ссылок; `listByOwner` отдаёт пути в детерминированном порядке;
+ * `stagingUsage` считает квоту staging-загрузок владельца
+ * (`ownerKind:'staging'`, объект без ссылок других видов).
  */
-import type { BlobOwnerKind, BlobRef, BlobRefRepository } from '../ports/blob-ref-repository.js';
+import type {
+  BlobOwnerKind,
+  BlobRef,
+  BlobRefRepository,
+  BlobRefUsage,
+} from '../ports/blob-ref-repository.js';
 
 export class MemoryBlobRefRepository implements BlobRefRepository {
   /** Ключ ссылки — тройка (blobPath + владелец). */
@@ -45,11 +52,46 @@ export class MemoryBlobRefRepository implements BlobRefRepository {
       .sort((a, b) => a.localeCompare(b));
   }
 
-  async countRefs(blobPath: string): Promise<number> {
+  async countRefs(
+    blobPath: string,
+    opts?: { excludeKinds?: readonly BlobOwnerKind[] },
+  ): Promise<number> {
+    const excluded = opts?.excludeKinds;
     let count = 0;
     for (const ref of this._refs.values()) {
-      if (ref.blobPath === blobPath) count += 1;
+      if (ref.blobPath !== blobPath) continue;
+      if (excluded?.includes(ref.ownerKind)) continue;
+      count += 1;
     }
     return count;
+  }
+
+  async removeByPath(blobPath: string, ownerKind: BlobOwnerKind): Promise<number> {
+    let removed = 0;
+    for (const [key, ref] of [...this._refs]) {
+      if (ref.blobPath === blobPath && ref.ownerKind === ownerKind) {
+        this._refs.delete(key);
+        removed += 1;
+      }
+    }
+    return removed;
+  }
+
+  async stagingUsage(ownerId: string): Promise<BlobRefUsage> {
+    // «Занято» — staging-ссылка, у объекта которой нет ссылок других видов.
+    const attached = new Set(
+      [...this._refs.values()]
+        .filter((r) => r.ownerKind !== 'staging')
+        .map((r) => r.blobPath),
+    );
+    let objects = 0;
+    let bytes = 0;
+    for (const ref of this._refs.values()) {
+      if (ref.ownerKind !== 'staging' || ref.ownerId !== ownerId) continue;
+      if (attached.has(ref.blobPath)) continue;
+      objects += 1;
+      bytes += typeof ref.size === 'number' ? ref.size : 0;
+    }
+    return { objects, bytes };
   }
 }

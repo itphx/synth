@@ -133,6 +133,7 @@ export type {
   BlobOwnerKind,
   BlobRef,
   BlobRefRepository,
+  BlobRefUsage,
 } from './blob-ref-repository.js';
 export type { DefaultsRepository, AppearanceDefaults } from './defaults-repository.js';
 // ADR-051/ADR-100: пайплайны (определения + экземпляры).

@@ -27,6 +27,12 @@ import {
   type AttachmentMetricsHooks,
 } from '../../metrics/collectors/attachments.js';
 import type { BlobReadRange, BlobStore } from '../../storage/ports/blob-store.js';
+import type { BlobRefRepository } from '../../storage/ports/blob-ref-repository.js';
+import {
+  evaluateStagingQuota,
+  stagingQuotaRejection,
+  type StagingQuotaErrorDetails,
+} from './staging-quota.js';
 import { looksLikeSvg, normalizeMime, sniffMime } from './sniff-mime.js';
 
 /** Каталог вложений в blob-хранилище (относительный путь порта). */
@@ -59,13 +65,25 @@ export type AttachmentErrorCode =
    * VALIDATION_ERROR` (как «файл не передан» в multipart-ветке). У `upload`
    * пустой буфер остаётся `unsupported_mime` (поведение не меняем).
    */
-  | 'empty';
+  | 'empty'
+  /**
+   * Исчерпана квота **staging**-загрузок владельца (`attachments.
+   * maxStagingBytesPerOwner`/`maxStagingObjectsPerOwner`) → `429
+   * QUOTA_EXCEEDED`. Отдельный код от `too_large`: файл может быть маленьким,
+   * ограничение — на суммарный расход владельца.
+   */
+  | 'quota_exceeded';
 
-/** Отказ загрузки вложения (лимит размера / недопустимый тип). */
+/** Машинные подробности отказа по квоте staging-загрузок (`error.details`). */
+export type { StagingQuotaErrorDetails } from './staging-quota.js';
+
+/** Отказ загрузки вложения (лимит размера / недопустимый тип / квота). */
 export class AttachmentError extends Error {
   constructor(
     readonly code: AttachmentErrorCode,
     message: string,
+    /** Машинные подробности (сейчас — только `quota_exceeded`). */
+    readonly details?: StagingQuotaErrorDetails,
   ) {
     super(message);
     this.name = 'AttachmentError';
@@ -175,6 +193,12 @@ export interface AttachmentServiceDeps {
    * зависимостей при `metrics.enabled=true`; выключенные метрики — no-op.
    */
   metrics?: AttachmentMetricsHooks;
+  /**
+   * Учёт ссылок на blob-объекты — источник расхода для квоты **staging**-загрузок
+   * (находка аудита раунда 4 §7). Не задан — квота не действует (сервис без
+   * хранилища: тесты, вспомогательные контуры).
+   */
+  blobRefs?: BlobRefRepository;
 }
 
 export class AttachmentService {
@@ -183,6 +207,7 @@ export class AttachmentService {
   private readonly _log: (message: string) => void;
   private readonly _metrics?: AttachmentMetricsHooks;
   private readonly _thumbnails?: AttachmentThumbnailProvider;
+  private readonly _blobRefs?: BlobRefRepository;
 
   constructor(deps: AttachmentServiceDeps) {
     this._blobs = deps.blobs;
@@ -190,6 +215,7 @@ export class AttachmentService {
     this._log = deps.log ?? ((message) => console.warn(message));
     this._metrics = deps.metrics;
     this._thumbnails = deps.thumbnails;
+    this._blobRefs = deps.blobRefs;
   }
 
   /**
@@ -240,6 +266,12 @@ export class AttachmentService {
     bytes: Buffer;
     name?: string;
     declaredMime?: string;
+    /**
+     * Владелец staging-загрузки (id пользователя/сервис-ключа): включает квоту
+     * `attachments.maxStaging*PerOwner` и запись расхода в `blob_refs`
+     * (`ownerKind:'staging'`). Не задан — загрузка в сессию, квоты нет.
+     */
+    stagingOwnerId?: string;
   }): Promise<UploadedAttachmentMeta> {
     const raw = input.bytes;
     // ADR-115: конфигурация читается на каждый вызов — runtime-настройки
@@ -264,6 +296,8 @@ export class AttachmentService {
         `Размер вложения ${raw.length} Б превышает предел ${config.maxBytesPerFile} Б`,
       );
     }
+    // Квота владельца проверяется в `_finalize` по фактическому размеру — до
+    // публикации объекта (буфер уже в памяти, писать в blob ещё не начали).
 
     const mime = this._resolveMime(raw, input.declaredMime);
     try {
@@ -287,6 +321,7 @@ export class AttachmentService {
       mime,
       size: bytes.length,
       ...(name ? { name } : {}),
+      ...(input.stagingOwnerId ? { stagingOwnerId: input.stagingOwnerId } : {}),
       publish: () => this._blobs.write(blobPath, bytes),
     });
   }
@@ -310,6 +345,8 @@ export class AttachmentService {
     declaredMime?: string;
     /** Заявленный размер (`content-length`): ранний отказ без чтения потока. */
     sizeHint?: number;
+    /** Владелец staging-загрузки — включает квоту `attachments.maxStaging*PerOwner`. */
+    stagingOwnerId?: string;
   }): Promise<UploadedAttachmentMeta> {
     // ADR-115: конфигурация читается на каждый вызов (runtime без рестарта).
     const config = this._config;
@@ -325,6 +362,21 @@ export class AttachmentService {
         'too_large',
         `Размер вложения ${input.sizeHint} Б превышает предел ${config.maxBytesPerFile} Б`,
       );
+    }
+    // Квота владельца — по заявленному `content-length` до чтения тела.
+    // Повторная проверка — по фактическому размеру (ниже, до публикации).
+    if (typeof input.sizeHint === 'number' && input.sizeHint > 0) {
+      try {
+        await this._assertStagingQuota(
+          input.stagingOwnerId,
+          config,
+          input.sizeHint,
+          declaredKindHint(input.declaredMime),
+        );
+      } catch (err) {
+        input.stream.destroy();
+        throw err;
+      }
     }
 
     const tempPath = `${ATTACHMENT_UPLOAD_DIR}/${randomUUID()}`;
@@ -393,12 +445,15 @@ export class AttachmentService {
     }
 
     try {
+      // Квота владельца — в `_finalize` по **фактическому** размеру (ранняя
+      // проверка по `content-length` выше заявлению клиента не верит).
       return await this._finalize({
         blobPath,
         sha256,
         mime: finalMime,
         size,
         ...(name ? { name } : {}),
+        ...(input.stagingOwnerId ? { stagingOwnerId: input.stagingOwnerId } : {}),
         publish: () => this._blobs.move(tempPath, blobPath),
         discard: () => this._blobs.delete(tempPath),
       });
@@ -422,7 +477,7 @@ export class AttachmentService {
    */
   async ingestPath(
     path: string,
-    input: { name?: string; declaredMime?: string } = {},
+    input: { name?: string; declaredMime?: string; stagingOwnerId?: string } = {},
   ): Promise<UploadedAttachmentMeta> {
     const config = this._config;
     const metrics = this._metricsHooks;
@@ -448,6 +503,19 @@ export class AttachmentService {
         'too_large',
         `Размер вложения ${stat.size} Б превышает предел ${config.maxBytesPerFile} Б`,
       );
+    }
+    // Квота владельца — по уже принятому объёму (`_finalize` перепроверит по
+    // фактическому: объект мог дорасти между `stat` и чтением).
+    try {
+      await this._assertStagingQuota(
+        input.stagingOwnerId,
+        config,
+        stat.size,
+        declaredKindHint(input.declaredMime),
+      );
+    } catch (err) {
+      await discardTemp();
+      throw err;
     }
 
     const stream = await this._blobs.readStream(path);
@@ -511,6 +579,7 @@ export class AttachmentService {
         mime,
         size,
         ...(name ? { name } : {}),
+        ...(input.stagingOwnerId ? { stagingOwnerId: input.stagingOwnerId } : {}),
         publish: () => this._blobs.move(path, blobPath),
         discard: () => this._blobs.delete(path),
       });
@@ -522,8 +591,14 @@ export class AttachmentService {
   }
 
   /**
-   * Общий финал загрузки (`upload` и `ingestStream`): дедуп по content-addressed
-   * пути, sidecar, асинхронная миниатюра, метрики и метаданные ответа.
+   * Общий финал загрузки (`upload`, `ingestStream` и `ingestPath`): квота
+   * владельца по **фактическому** размеру, дедуп по content-addressed пути,
+   * sidecar, асинхронная миниатюра, метрики и метаданные ответа.
+   *
+   * Квота staging-загрузок проверяется здесь — в одной точке и **до**
+   * публикации объекта: ранние проверки в ingest-методах идут по заявленному
+   * размеру (`content-length`, `stat`) и служат только чтобы не читать тело
+   * впустую; фактический размер — единственный, которому можно верить.
    *
    * `publish` вызывается **только** когда объекта ещё нет (буфер — запись,
    * поток — перенос временного файла); `discard` — уборка временного объекта,
@@ -535,6 +610,8 @@ export class AttachmentService {
     mime: string;
     size: number;
     name?: string;
+    /** Владелец staging-загрузки: после публикации пишется учёт расхода. */
+    stagingOwnerId?: string;
     publish: () => Promise<void>;
     discard?: () => Promise<void>;
   }): Promise<UploadedAttachmentMeta> {
@@ -545,6 +622,16 @@ export class AttachmentService {
       sha256,
       ...(name ? { name } : {}),
     };
+
+    // Квота staging-загрузок на владельца: проверка по фактическому размеру до
+    // публикации (находка аудита раунда 4 §7). Без `stagingOwnerId` (загрузка в
+    // сессию) проверки нет — там своя квота `maxBytesPerSession`.
+    await this._assertStagingQuota(
+      input.stagingOwnerId,
+      this._config,
+      size,
+      partTypeOf(mime),
+    );
 
     const exists = await this._blobs.exists(blobPath);
     if (!exists) {
@@ -557,6 +644,14 @@ export class AttachmentService {
       if (!(await this._blobs.exists(this._sidecarPath(blobPath)))) {
         await this._writeSidecar(blobPath, sidecar);
       }
+    }
+
+    // Квота staging: расход владельца фиксируется в учёте ссылок
+    // (`ownerKind:'staging'`, `size`), иначе следующий upload увидел бы 0.
+    // Ошибка учёта — fail-closed для ответа: без записи квота обходится
+    // (объект без ссылки уберёт GC, данные не теряются).
+    if (input.stagingOwnerId) {
+      await this._recordStagingRef(input.stagingOwnerId, blobPath, size);
     }
 
     // ADR-115: миниатюра не задерживает ответ 201. Ошибка (нет ffmpeg,
@@ -724,6 +819,51 @@ export class AttachmentService {
 
   private _sidecarPath(blobPath: string): string {
     return `${blobPath}${ATTACHMENT_SIDECAR_SUFFIX}`;
+  }
+
+  /**
+   * Проверить квоту **staging**-загрузок владельца (находка аудита раунда 4 §7).
+   *
+   * Вся политика (пределы, чтение расхода, текст/детали отказа) — в
+   * `staging-quota.ts`; здесь только отказ и метрика исхода `quota`.
+   */
+  private async _assertStagingQuota(
+    ownerId: string | undefined,
+    config: AttachmentsConfig,
+    addBytes: number,
+    kind: AttachmentMetricKind,
+  ): Promise<void> {
+    const verdict = await evaluateStagingQuota({
+      blobRefs: this._blobRefs,
+      config,
+      ownerId,
+      addBytes,
+    });
+    if (verdict.ok) return;
+    this._metricsHooks?.onUpload({ outcome: 'quota', kind });
+    const { message, details } = stagingQuotaRejection(verdict);
+    throw new AttachmentError('quota_exceeded', message, details);
+  }
+
+  /** Зафиксировать расход staging-загрузки владельца (учёт ссылок `blob_refs`). */
+  private async _recordStagingRef(
+    ownerId: string,
+    blobPath: string,
+    size: number,
+  ): Promise<void> {
+    if (!this._blobRefs) return;
+    try {
+      await this._blobRefs.add({ blobPath, ownerKind: 'staging', ownerId, size });
+    } catch (err) {
+      // Без записи расхода квота обходится — отвечаем ошибкой (fail-closed).
+      // Объект уже записан и останется без ссылки: его уберёт GC по `gcDays`.
+      this._log(
+        `[attachments] учёт квоты staging не записан (${blobPath}): ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+      throw err;
+    }
   }
 
   private async _writeSidecar(blobPath: string, sidecar: AttachmentSidecar): Promise<void> {

@@ -1085,6 +1085,8 @@ content-addressed, поэтому повторная загрузка тех ж�
 | `attachments.maxChunkBytes` | chunked-загрузка (`PUT …/uploads/:id`) | 8 МиБ | `413 PAYLOAD_TOO_LARGE` (по `Content-Length` и по фактическому телу; `error.details.maxChunkBytes`) |
 | `attachments.maxActiveUploadsPerSession` | chunked-загрузка (`POST …/uploads`, контур сессии) | 16 | `413 PAYLOAD_TOO_LARGE` (`error.details.maxActiveUploadsPerSession`) |
 | `attachments.maxActiveUploads` | chunked-загрузка (`POST …/uploads`, все контуры, включая staging) | 256 | `413 PAYLOAD_TOO_LARGE` (`error.details.maxActiveUploads`) |
+| `attachments.maxStagingBytesPerOwner` | staging-загрузка (`POST /api/v2/attachments` и её chunked-подконтур) | 1 ГиБ | `429 QUOTA_EXCEEDED` (`error.details.maxStagingBytesPerOwner`, `stagingBytes`, `reason:'staging_bytes'`). Проверка — по фактическому размеру до публикации объекта, а у потоковой/chunked-загрузки ещё и раньше — по заявленному `content-length` |
+| `attachments.maxStagingObjectsPerOwner` | staging-загрузка (`POST /api/v2/attachments` и её chunked-подконтур) | 500 | `429 QUOTA_EXCEEDED` (`error.details.maxStagingObjectsPerOwner`, `stagingObjects`, `reason:'staging_objects'`) |
 | `attachments.gcDays` | GC (фон) | 30 дней | — (объект без ссылок старше срока удаляется) |
 
 Квота сессии при постановке сообщения считается по **сумме `size` медиа-частей в истории сессии**,
@@ -1138,12 +1140,23 @@ sidecar `attachments/.uploads/<uuid>.json` (`{version, sessionId?, name?, mime?,
 (`maxChunkBytes`/`maxBytesPerFile`/`maxBytesPerSession`/`maxActiveUploadsPerSession`/
 `maxActiveUploads`/`enabled`) читаются из live-резолвера на каждый вызов. Квота
 `maxBytesPerSession` для активных загрузок — это сумма временных объектов **этой** сессии плюс
-текущий файл; staging-контур (`sessionId` нет) квоты не имеет, но входит в общий лимит числа
-активных загрузок `maxActiveUploads`. **Байтовой квоты на staging нет**: его объём ограничен
-сверху произведением `maxActiveUploads × maxBytesPerFile` (при дефолтах 256 × 100 МиБ ≈ 25 ГиБ) —
-отдельная квота для staging не вводится. Протухшие сессии в подсчёт не попадают никогда: уборка
-троттлится (не чаще раза в минуту), но загрузки с истёкшим TTL игнорируются при подсчёте и квоту/лимиты
-числа не занимают.
+текущий файл; staging-контур (`sessionId` нет) этой квотой не ограничен, но входит в общий лимит
+числа активных загрузок `maxActiveUploads` и в квоту владельца (см. «Staging-квота» ниже). Протухшие
+сессии в подсчёт не попадают никогда: уборка троттлится (не чаще раза в минуту), но загрузки с
+истёкшим TTL игнорируются при подсчёте и квоту/лимиты числа не занимают.
+
+**Staging-квота на владельца (находка аудита раунда 4 §7).** До квоты staging-контур был ограничен
+только размером файла и GC по возрасту: любой аутентифицированный пользователь писал неограниченное
+число объектов до `maxBytesPerFile` каждый. Теперь у владельца (id пользователя/сервис-ключа запроса;
+в standalone без выделенного пользователя — `local`) есть два предела: `maxStagingBytesPerOwner`
+(по умолчанию 1 ГиБ) и `maxStagingObjectsPerOwner` (500); `0` в любом из них — «без ограничения».
+Расход считается **по учёту ссылок** (`blob_refs`, `ownerKind:'staging'`, поле `size`), а не обходом
+blob-каталога; чужая квота не видна. Превышение → `429 QUOTA_EXCEEDED` (а не `413`: файл сам по себе
+может быть маленьким, «уменьши файл» клиенту не поможет) с `error.details`:
+`{reason: 'staging_bytes'|'staging_objects', stagingBytes, stagingObjects,
+maxStagingBytesPerOwner, maxStagingObjectsPerOwner}`. Квота **освобождается**, когда staging-объект
+перестаёт быть staging: путь попал в сообщение (промпт, результат тула, шаг пайплайна) или в прогон,
+либо объект удалён GC (ссылка снимается).
 
 **Раздача (`GET`/`HEAD`).** `:partId` — id **медиа-части сообщения** (`image`/`audio`/`video`/`file`),
 а не `id` из ответа загрузки; путь объекта (`blobPath`) передаётся только в теле промпта. Доступ
@@ -1174,8 +1187,9 @@ JPEG** (`attachments/.thumbs/<sha256>-<width>.jpg`) — превью для UI, 
 те же (`400`, `413` — с `error.details.maxBytesPerFile`, `415`, включая `415 attachments_disabled`
 при выключенных вложениях). Крупные файлы — тем же chunked-протоколом на
 `/api/v2/attachments/uploads` (init/part/complete/cancel; база, коды и ограничения — §«Chunked-загрузка»;
-staging ограничен `maxActiveUploads` и `maxBytesPerFile`, **байтовой квоты у него нет** — верхняя
-граница объёма незавершённых staging-загрузок `maxActiveUploads × maxBytesPerFile`).
+staging ограничен `maxActiveUploads`, `maxBytesPerFile` и квотой владельца
+`maxStagingBytesPerOwner`/`maxStagingObjectsPerOwner` → `429 QUOTA_EXCEEDED` —
+см. §«Staging-квота на владельца»).
 Полученный `blobPath` дальше передаётся в `POST /sessions/:id/prompt`
 (`attachments: string[]`), в `POST /api/v2/events` (§5.26 — `attachments[]` со ссылками и
 метаданными) или используется как артефакт прогона.
@@ -2533,7 +2547,7 @@ instance без ADMIN), `404 NOT_FOUND`, `409 CONFLICT` (имя занято). �
 | GET | `/api/v2/settings/metrics/status` | ADMIN (managed) / auth (core) | Live-снимок: `{enabled, running, source, restartRequired, ready, storage:"ok"\|"degraded", storageBackend, version, uptimeSec, exposition:{series,bytes,droppedSeries}, token, endpoints}` |
 | PUT | `/api/v2/settings/metrics/token` | ADMIN (managed) / auth (core) | Bearer-токен `/metrics` (write-only): `{token}` (после trim ≥16 символов) → `{dataDir}/secrets/metrics-token` (`0600`, атомарно), применяется **сразу**; короткий/пустой → 400 `VALIDATION_ERROR`; токен из env → 409 `CONFLICT`; значение не возвращается |
 | DELETE | `/api/v2/settings/metrics/token` | ADMIN (managed) / auth (core) | Удалить файл токена (идемпотентно) → `{token:{configured,source}}`; токен из env → 409 `CONFLICT` |
-| GET | `/api/v2/settings/attachments` | ADMIN (managed) / auth (core) | Runtime-настройки вложений (ADR-115): `{attachments:{enabled, modalities:{image,pdf,audio,video}, maxBytesPerFile, maxFilesPerMessage, maxBytesPerSession, allowedMimePrefixes, workspaceFallback, modalityModels:{image?,pdf?,audio?,video?}, gcDays, compression:{enabled,image:{enabled,maxSidePx,quality,minBytes},video:{enabled,maxHeightPx,bitrateKbps,audioBitrateKbps,minBytes},audio:{enabled,bitrateKbps,channels,sampleRateHz,minBytes}}, thumbnail:{enabled,maxWidthPx}, maxChunkBytes, maxActiveUploadsPerSession, maxActiveUploads}, defaults, saved, isOverridden, source:"env"\|"runtime"\|"config"\|"default", envLocked:string[], restartRequired:false, running}`; `attachments` — эффективные значения (в `modalityModels` записи нет — обработка модальности не настроена), `defaults` — база без runtime/env, `saved` — сохранённый runtime-патч как есть (`{}` — runtime-значения нет); приоритет `SYNTH_ATTACHMENTS_*` > runtime > `config.yaml` `attachments` > defaults. `compression`/`thumbnail` — не секреты и не секретные поля; `envLocked` — поля, зафиксированные env; среди новых полей env-ключи есть у `maxChunkBytes` (`SYNTH_ATTACHMENTS_MAX_CHUNK_BYTES`), `maxActiveUploadsPerSession` (`SYNTH_ATTACHMENTS_MAX_ACTIVE_UPLOADS_PER_SESSION`) и `maxActiveUploads` (`SYNTH_ATTACHMENTS_MAX_ACTIVE_UPLOADS`) |
+| GET | `/api/v2/settings/attachments` | ADMIN (managed) / auth (core) | Runtime-настройки вложений (ADR-115): `{attachments:{enabled, modalities:{image,pdf,audio,video}, maxBytesPerFile, maxFilesPerMessage, maxBytesPerSession, allowedMimePrefixes, workspaceFallback, modalityModels:{image?,pdf?,audio?,video?}, gcDays, compression:{enabled,image:{enabled,maxSidePx,quality,minBytes},video:{enabled,maxHeightPx,bitrateKbps,audioBitrateKbps,minBytes},audio:{enabled,bitrateKbps,channels,sampleRateHz,minBytes}}, thumbnail:{enabled,maxWidthPx}, maxChunkBytes, maxActiveUploadsPerSession, maxActiveUploads, maxStagingBytesPerOwner, maxStagingObjectsPerOwner}, defaults, saved, isOverridden, source:"env"\|"runtime"\|"config"\|"default", envLocked:string[], restartRequired:false, running}`; `attachments` — эффективные значения (в `modalityModels` записи нет — обработка модальности не настроена), `defaults` — база без runtime/env, `saved` — сохранённый runtime-патч как есть (`{}` — runtime-значения нет); приоритет `SYNTH_ATTACHMENTS_*` > runtime > `config.yaml` `attachments` > defaults. `compression`/`thumbnail` — не секреты и не секретные поля; `envLocked` — поля, зафиксированные env; среди новых полей env-ключи есть у `maxChunkBytes` (`SYNTH_ATTACHMENTS_MAX_CHUNK_BYTES`), `maxActiveUploadsPerSession` (`SYNTH_ATTACHMENTS_MAX_ACTIVE_UPLOADS_PER_SESSION`) , `maxActiveUploads` (`SYNTH_ATTACHMENTS_MAX_ACTIVE_UPLOADS`), `maxStagingBytesPerOwner` (`SYNTH_ATTACHMENTS_MAX_STAGING_BYTES_PER_OWNER`) и `maxStagingObjectsPerOwner` (`SYNTH_ATTACHMENTS_MAX_STAGING_OBJECTS_PER_OWNER`); квота staging — **только config/env**, runtime-патч эти поля не принимает (неизвестные ключи PUT игнорируются) |
 | PUT | `/api/v2/settings/attachments` | ADMIN (managed) / auth (core) | Патч `{attachments:{…}}` — runtime-override (`settings.json`/PG), **применяется сразу** (`restartRequired:false`: сервис вложений, промпт и GC читают резолвер на каждый вызов); `modalities` мёржится вложенно; **`compression`/`thumbnail` мёржатся частично** (глубокий merge по путям: `{compression:{image:{maxSidePx}}}` меняет одно поле, остальные берутся из базы; невалидное значение → 400 с путём поля, напр. `compression.video.bitrateKbps`; неизвестные поля игнорируются) — но UI присылает объекты целиком; неизвестные ключи секции игнорируются; невалидное значение → 400 `VALIDATION_ERROR`; поле из env с другим значением → 409 `CONFLICT`; ответ как у `GET`. **`modalityModels` (ADR-115):** объект «семейство → `{provider, model}`»; `null` (или `{}`) снимает настройку семейства, отсутствие ключа — база (config.yaml) сохраняется; мёржится **по семействам** (runtime дополняет config, перекрывает одну модальность, не трогая остальные). До записи проверяется каталог: провайдер существует, модель `<provider>/<model>` существует, модальности модели **известны** и содержат нужное семейство; иначе 400 с причиной (`modalityModels.<семейство>: …`: какая модель, какие модальности у неё заявлены; для неизвестных модальностей — просьба выполнить `POST /api/v2/models/fetch`). Частичных сохранений нет. Патч заменяет runtime-значение секции **целиком** (как остальные `/settings/*`): незаданные поля возвращаются к config/default — UI-форма при сохранении присылает `modalityModels` вместе с остальными полями, иначе runtime-назначения aux-моделей снимаются. **`maxChunkBytes`** — целое ≥ 1024 (иначе 400); **`maxActiveUploadsPerSession`/`maxActiveUploads`** — целые > 0 |
 | DELETE | `/api/v2/settings/attachments` | ADMIN (managed) / auth (core) | Сброс runtime-значения к env/config/default (ответ как у `GET`); поле из env остаётся зафиксированным (`envLocked`) |
 | GET | `/api/v2/settings/context-window` | ADMIN (managed) / auth (core) | Политика ограничения контекстного окна: `{policy:"off"\|"warn"\|"enforce", saved:"off"\|"warn"\|"enforce"\|null, defaults, source:"env"\|"runtime"\|"config"\|"default", envLocked:boolean, restartRequired:false}`; приоритет `SYNTH_CONTEXT_WINDOW_POLICY` > runtime (`settings.json`/PG) > `config.yaml` `context.windowPolicy` > `warn` (дефолт). `enforce` блокирует **только** при окне **из каталога** (`ModelConfig.contextWindow > 0`) и реальном превышении `estimated > window − reserve` (резерв — `resolveMaxOutputTokens` с `requireReasoning`); по окну-«оценке» (справочник/`DEFAULT_CONTEXT_WINDOW`, `windowSource:'fallback'`) не блокирует **никогда**, при `warn`/`off` — тоже. Точки применения — pre-flight `POST /:id/prompt` (409 `CONTEXT_WINDOW_EXCEEDED`) и страховка старта хода (durable `context_budget`), см. §5.5 |

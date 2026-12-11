@@ -1022,6 +1022,8 @@ Limits (live resolver, read on every call):
 | `attachments.maxBytesPerSession` | session's **active** chunked uploads (temporary objects under `attachments/.uploads/` plus the current file); on `init` the declared `size` counts, on `append`/`complete` the actual size | 1 GiB | `413 PAYLOAD_TOO_LARGE` (`details.maxBytesPerSession`) |
 | `attachments.maxActiveUploadsPerSession` | number of concurrent chunked uploads of one session | 16 | `413 PAYLOAD_TOO_LARGE` (`details.maxActiveUploadsPerSession`) |
 | `attachments.maxActiveUploads` | number of active chunked uploads of the instance, including staging (no `sessionId`) | 256 | `413 PAYLOAD_TOO_LARGE` (`details.maxActiveUploads`) |
+| `attachments.maxStagingBytesPerOwner` | **staging** contour (`POST /api/v2/attachments` and its chunked sub-contour): bytes still held by objects that have not become message attachments yet | 1 GiB | `429 QUOTA_EXCEEDED` (`details.maxStagingBytesPerOwner`, `stagingBytes`, `reason:'staging_bytes'`); checked on the actual size before the object is published, and earlier on the declared `content-length` for streaming/chunked uploads |
+| `attachments.maxStagingObjectsPerOwner` | same staging quota in **object count** of one owner (user/service key of the request; `local` in standalone) | 500 | `429 QUOTA_EXCEEDED` (`details.maxStagingObjectsPerOwner`, `stagingObjects`, `reason:'staging_objects'`) |
 
 A `413 PAYLOAD_TOO_LARGE` in the chunked contour always carries `error.details` with the **actual**
 limit that fired: `maxChunkBytes` (one part), `maxBytesPerFile` (one file), `maxBytesPerSession` (the
@@ -1033,8 +1035,13 @@ full pass is throttled to at most once per minute), and the active-upload scan a
 whose TTL has elapsed — so stale uploads consume neither the quota nor the count limits even when the
 lazy cleanup is skipped by the throttle. The session quota covers only active (unfinished) uploads of
 that session; other sessions are unaffected. Staging has no session quota but counts towards the global
-`maxActiveUploads`. **There is no byte quota for staging**: its upper bound is
-`maxActiveUploads × maxBytesPerFile` (256 × 100 MiB ≈ 25 GiB at the defaults). Upload state is stored
+`maxActiveUploads`. **Staging is byte-quoted per owner** (round 4 audit finding §7):
+`attachments.maxStagingBytesPerOwner` (default 1 GiB) and `attachments.maxStagingObjectsPerOwner`
+(default 500), `0` — no limit. Usage is read from the reference store (`blob_refs`,
+`ownerKind:'staging'`, `size`), not by walking the blob tree; another owner's usage is invisible;
+exceeding it → `429 QUOTA_EXCEEDED` (not `413`: the file itself may be small). The quota is released
+as soon as the object stops being staging — its path landed in a message (prompt, tool result,
+pipeline step) or in a run — or when the pruner removes the object. Upload state is stored
 on the volume (temp object plus sidecar `attachments/.uploads/<uuid>.json`), so any control-plane
 replica can continue an upload — the `blobs` volume must be shared.
 

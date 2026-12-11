@@ -158,6 +158,47 @@ describe('startAttachmentPruner (ADR-115)', () => {
     stop();
   });
 
+  it('staging-ссылка не удерживает объект: сирота старше TTL удаляется', async () => {
+    // Квота staging-загрузок (находка аудита раунда 4 §7): staging-ссылка — не
+    // причина держать байты вечно, иначе объект жил бы бесконечно.
+    const blobPath = await seedObject('1'.repeat(64));
+    await blobRefs.add({ blobPath, ownerKind: 'staging', ownerId: 'user-1', size: 5 });
+
+    const stop = startAttachmentPruner({
+      blobs,
+      blobRefs,
+      gcDays: 30,
+      now: () => Date.now() + 40 * DAY,
+      intervalMs: 60 * 60_000,
+    });
+
+    await vi.waitFor(async () => {
+      expect(await blobs.exists(blobPath)).toBe(false);
+    });
+    stop();
+  });
+
+  it('GC освобождает квоту staging-загрузок владельца', async () => {
+    const blobPath = await seedObject('2'.repeat(64));
+    await blobRefs.add({ blobPath, ownerKind: 'staging', ownerId: 'user-1', size: 5 });
+    expect(await blobRefs.stagingUsage('user-1')).toEqual({ objects: 1, bytes: 5 });
+
+    const stop = startAttachmentPruner({
+      blobs,
+      blobRefs,
+      gcDays: 30,
+      now: () => Date.now() + 40 * DAY,
+      intervalMs: 60 * 60_000,
+    });
+
+    // Staging-ссылка удалённого объекта снимается — расход владельца обнуляется.
+    await vi.waitFor(async () => {
+      expect(await blobRefs.stagingUsage('user-1')).toEqual({ objects: 0, bytes: 0 });
+    });
+    expect(await blobRefs.listByOwner('staging', 'user-1')).toEqual([]);
+    stop();
+  });
+
   it('чистит кэш миниатюр (.thumbs): старый файл удаляется, свежий остаётся', async () => {
     const oldThumb = `attachments/.thumbs/${'a'.repeat(64)}-512.jpg`;
     const newThumb = `attachments/.thumbs/${'b'.repeat(64)}-512.jpg`;

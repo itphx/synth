@@ -1,6 +1,11 @@
 import { join } from 'node:path';
 import { AsyncLock } from '@itphx/synth-shared';
-import type { BlobOwnerKind, BlobRef, BlobRefRepository } from './ports/blob-ref-repository.js';
+import type {
+  BlobOwnerKind,
+  BlobRef,
+  BlobRefRepository,
+  BlobRefUsage,
+} from './ports/blob-ref-repository.js';
 import { readCollectionFile, writeCollectionFile } from './json-collection-file.js';
 
 export interface FileBlobRefRepositoryConfig {
@@ -84,9 +89,47 @@ export class FileBlobRefRepository implements BlobRefRepository {
       .sort((a, b) => a.localeCompare(b));
   }
 
-  async countRefs(blobPath: string): Promise<number> {
+  async countRefs(
+    blobPath: string,
+    opts?: { excludeKinds?: readonly BlobOwnerKind[] },
+  ): Promise<number> {
     const refs = await this._read();
-    return refs.filter((r) => r.blobPath === blobPath).length;
+    const excluded = opts?.excludeKinds;
+    return refs.filter(
+      (r) => r.blobPath === blobPath && !(excluded?.includes(r.ownerKind) ?? false),
+    ).length;
+  }
+
+  async removeByPath(blobPath: string, ownerKind: BlobOwnerKind): Promise<number> {
+    await this._lock.acquire();
+    try {
+      const refs = await this._read();
+      const kept = refs.filter((r) => !(r.blobPath === blobPath && r.ownerKind === ownerKind));
+      const removed = refs.length - kept.length;
+      if (removed === 0) return 0;
+      await this._write(kept);
+      return removed;
+    } finally {
+      this._lock.release();
+    }
+  }
+
+  async stagingUsage(ownerId: string): Promise<BlobRefUsage> {
+    const refs = await this._read();
+    // «Занято» — staging-ссылка, у объекта которой нет ссылок других видов
+    // (объект уже стал вложением сообщения/артефактом прогона).
+    const attached = new Set(
+      refs.filter((r) => r.ownerKind !== 'staging').map((r) => r.blobPath),
+    );
+    let objects = 0;
+    let bytes = 0;
+    for (const ref of refs) {
+      if (ref.ownerKind !== 'staging' || ref.ownerId !== ownerId) continue;
+      if (attached.has(ref.blobPath)) continue;
+      objects += 1;
+      bytes += typeof ref.size === 'number' ? ref.size : 0;
+    }
+    return { objects, bytes };
   }
 
   private async _read(): Promise<BlobRef[]> {

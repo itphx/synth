@@ -56,6 +56,11 @@ export interface AttachmentRouteMessages {
   uploadChunkTooLarge: (c: Context) => string;
   /** B2a: тело инициализации загрузки некорректно. */
   uploadInvalid: (c: Context) => string;
+  /**
+   * Квота **staging**-загрузок владельца исчерпана (`429 QUOTA_EXCEEDED`,
+   * находка аудита раунда 4 §7).
+   */
+  quotaExceeded: (c: Context) => string;
 }
 
 /** Сообщения по умолчанию (core: русские литералы; backend передаёт `t()`). */
@@ -70,6 +75,7 @@ export const DEFAULT_MESSAGES: AttachmentRouteMessages = {
   uploadOffsetMismatch: () => 'Смещение части не совпадает с принятым объёмом',
   uploadChunkTooLarge: () => 'Размер части превышает допустимый',
   uploadInvalid: () => 'Некорректные параметры загрузки',
+  quotaExceeded: () => 'Превышена квота staging-загрузок',
 };
 
 export interface AttachmentRoutesDeps {
@@ -511,6 +517,21 @@ export function attachmentErrorResponse(
   messages: AttachmentRouteMessages,
   maxBytesPerFile?: number,
 ): Response {
+  // Квота staging-загрузок владельца: файл сам по себе может быть маленьким,
+  // поэтому `413` здесь врал бы клиенту («уменьши файл» не поможет) — `429
+  // QUOTA_EXCEEDED` с фактическими пределами и текущим расходом в `details`.
+  if (err.code === 'quota_exceeded') {
+    return c.json(
+      {
+        error: {
+          code: 'QUOTA_EXCEEDED',
+          message: messages.quotaExceeded(c),
+          ...(err.details ? { details: err.details } : {}),
+        },
+      },
+      429,
+    );
+  }
   if (err.code === 'too_large') {
     return c.json(
       {
@@ -564,6 +585,12 @@ export interface UploadSessionRoutesOptions {
   sessionExists?: (c: Context) => Promise<boolean>;
   /** Хук после успешного `complete` (аудит staging-контура). */
   onComplete?: (meta: UploadedAttachmentMeta, c: Context) => void | Promise<void>;
+  /**
+   * Владелец staging-загрузки (id пользователя/сервис-ключа) на текущий запрос:
+   * включает квоту `attachments.maxStaging*PerOwner` при `complete`. Не задан —
+   * квоты нет (контур сессии: там своя квота `maxBytesPerSession`).
+   */
+  resolveStagingOwnerId?: (c: Context) => string | null | Promise<string | null>;
   /** База путей: сессия — `/:id/attachments/uploads`, staging — `/uploads`. */
   basePath?: string;
 }
@@ -709,7 +736,14 @@ export function registerUploadSessionRoutes(app: Hono, opts: UploadSessionRoutes
     if (!config.enabled) return disabled(c);
 
     try {
-      const meta = await uploads.complete(c.req.param('uploadId'), scopeOf(c));
+      const ownerId = opts.resolveStagingOwnerId
+        ? await opts.resolveStagingOwnerId(c)
+        : null;
+      const meta = await uploads.complete(
+        c.req.param('uploadId'),
+        scopeOf(c),
+        ownerId ? { stagingOwnerId: ownerId } : undefined,
+      );
       if (opts.onComplete) await opts.onComplete(meta, c);
       return c.json(meta, 201);
     } catch (err) {

@@ -162,6 +162,11 @@ export const ENV_OVERRIDES: readonly EnvOverrideDefinition[] = [
   // attachments: число одновременных chunked-загрузок — на сессию и глобально.
   { section: 'attachments', key: 'maxActiveUploadsPerSession', type: 'number' },
   { section: 'attachments', key: 'maxActiveUploads', type: 'number' },
+  // attachments: квота staging-загрузок на владельца — объём и число объектов
+  // (`SYNTH_ATTACHMENTS_MAX_STAGING_BYTES_PER_OWNER`/`..._OBJECTS_PER_OWNER`).
+  // `0` — без ограничения (схема допускает 0, см. `attachmentsConfigSchema`).
+  { section: 'attachments', key: 'maxStagingBytesPerOwner', type: 'number' },
+  { section: 'attachments', key: 'maxStagingObjectsPerOwner', type: 'number' },
   // metrics (ADR-094): Helm ставит `SYNTH_METRICS_ENABLED` — имя должно совпадать.
   { section: 'metrics', key: 'enabled', type: 'boolean' },
   // terminal (PROP-132): мастер-выключатель терминального контура.

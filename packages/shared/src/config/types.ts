@@ -1621,6 +1621,22 @@ export const attachmentsConfigSchema = z.object({
    * загрузки на томе `blobs`, включая staging-контур (без `sessionId`).
    */
   maxActiveUploads: z.number().int().min(1).default(256),
+  /**
+   * Квота **staging**-загрузок на владельца, байт: сколько объектов, ещё не
+   * ставших вложениями сообщения (staging-контур `POST /api/v2/attachments`),
+   * числится за пользователем/сервис-ключом. `0` — без ограничения.
+   *
+   * Расход считается по учёту ссылок (`blob_refs`, `ownerKind:'staging'`), а не
+   * обходом blob-каталога; привязка объекта к сообщению/прогону освобождает
+   * квоту (объект перестаёт быть staging). Превышение → `429 QUOTA_EXCEEDED`.
+   */
+  maxStagingBytesPerOwner: z.number().int().min(0).default(1024 * 1024 * 1024),
+  /**
+   * Квота staging-загрузок на владельца, **число объектов** (защита от потока
+   * мелких файлов, который байтовая квота почти не ограничивает). `0` — без
+   * ограничения. Превышение → `429 QUOTA_EXCEEDED`.
+   */
+  maxStagingObjectsPerOwner: z.number().int().min(0).default(500),
 });
 
 // --- Обновления пакета (ADR-133) ---

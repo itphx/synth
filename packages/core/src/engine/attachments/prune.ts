@@ -5,11 +5,17 @@
  *
  *  1. **Осиротевшие объекты** — content-addressed объекты делятся между
  *     сообщениями (`дедуп`), поэтому удалять их по «возрасту» нельзя: живой
- *     объект может быть старым. Критерий — **нет ссылок** (`blob_refs`,
- *     `countRefs === 0`) **и** объект старше `gcDays`. Ссылки снимаются при
- *     удалении сообщения/сессии; у объекта, чьё сообщение удалено, ссылок не
- *     остаётся — он уходит после TTL. Sidecar (`<sha>.json`) удаляется вместе
- *     с объектом.
+ *     объект может быть старым. Критерий — **нет устойчивых ссылок**
+ *     (`blob_refs`: всё, кроме `staging`) **и** объект старше `gcDays`. Ссылки
+ *     снимаются при удалении сообщения/сессии; у объекта, чьё сообщение удалено,
+ *     ссылок не остаётся — он уходит после TTL. Sidecar (`<sha>.json`) удаляется
+ *     вместе с объектом.
+ *
+ *     `staging`-ссылки (владелец-загрузчик, квота staging-загрузок, находка аудита
+ *     раунда 4 §7) устойчивой ссылкой **не считаются**: иначе staging-объект
+ *     навсегда остался бы в хранилище (квота — не причина держать байты).
+ *     При удалении такого объекта его staging-ссылки снимаются (`removeByPath`) —
+ *     квота загрузчика освобождается.
  *  2. **Кэши обработки** — `attachments/.thumbs/` (миниатюры) и
  *     `attachments/.derived/` (производные объекты/кэш aux-вызовов, включая
  *     сжатые копии). Это **регенерируемые** производные: ссылок `blob_refs` у
@@ -122,14 +128,25 @@ export function startAttachmentPruner(opts: AttachmentPrunerOptions): () => void
           }
           // 3. Sidecar — не объект: удаляется вместе со своим объектом.
           if (entry.path.endsWith(ATTACHMENT_SIDECAR_SUFFIX)) continue;
-          // 4. Обычный объект: сирота (нет ссылок) И старше `gcDays`.
+          // 4. Обычный объект: сирота (нет устойчивых ссылок) И старше `gcDays`.
           if (gcCutoff === null) continue;
-          const refs = await opts.blobRefs.countRefs(entry.path);
+          const refs = await opts.blobRefs.countRefs(entry.path, {
+            excludeKinds: ['staging'],
+          });
           if (refs > 0) continue;
           const stat = await opts.blobs.stat(entry.path);
           if (!stat || stat.mtimeMs >= gcCutoff) continue;
           await opts.blobs.delete(entry.path);
           await opts.blobs.delete(`${entry.path}${ATTACHMENT_SIDECAR_SUFFIX}`);
+          // Staging-ссылки удалённого объекта снимаются: они больше не занимают
+          // квоту загрузчиков (находка аудита раунда 4 §7).
+          await opts.blobRefs.removeByPath(entry.path, 'staging').catch((err: unknown) => {
+            log(
+              `[AttachmentPruner] staging-ссылки не сняты (${entry.path}): ${
+                err instanceof Error ? err.message : String(err)
+              }`,
+            );
+          });
           removed++;
         } catch (err) {
           // Один битый объект не должен останавливать уборку остальных.

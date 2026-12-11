@@ -1592,7 +1592,7 @@ ADMIN, core — `requireAuth`); changes are written to the audit `{dataDir}/audi
 format and validator; only project (`origin:'project'`) HTTP/SSE servers are checked — when writing to the
 registry and when connecting; `origin:'instance'` and `stdio` servers are not checked, and there is no
 per-project policy. The resolved address is not pinned (TOCTOU/DNS-rebinding —
-[PROP-100](../arch_decisions/prop-100-ssrf-dns-rebinding.md)).
+[PROP-100](../arch_decisions/adr-158-egress-pinned-address.md)).
 Example: an HTTP MCP add-on in K3s (`synth-gateway-telegram.synth.svc.cluster.local`) — the name ends with
 `.local`, so it is blocked by the local-name check; allow it with the hostname exception
 `exceptions: ["*.svc.cluster.local"]` (not a CIDR — a hostname exception matches before resolution).
@@ -3315,6 +3315,8 @@ API contract — [API_V2.md](./API_V2.md) §5.6.1). Bytes live on the volume in 
 | `attachments.maxChunkBytes` | Size of one **chunked upload** part, bytes (minimum `1024`): parts are appended as a stream, so the whole file is never buffered in memory. Env — `SYNTH_ATTACHMENTS_MAX_CHUNK_BYTES` | `8388608` (8 MiB) |
 | `attachments.maxActiveUploadsPerSession` | Maximum number of **concurrent chunked uploads of one session** (unfinished upload sessions under `attachments/.uploads/`): prevents unfinished uploads from filling the disk. Exceeding it on `init` → `413 PAYLOAD_TOO_LARGE` (`error.details.maxActiveUploadsPerSession`). Env — `SYNTH_ATTACHMENTS_MAX_ACTIVE_UPLOADS_PER_SESSION` | `16` |
 | `attachments.maxActiveUploads` | Global maximum of **active chunked uploads of the instance** — every upload session on the `blobs` volume counts, including the staging contour without a session binding. Exceeding it on `init` → `413 PAYLOAD_TOO_LARGE` (`error.details.maxActiveUploads`). Env — `SYNTH_ATTACHMENTS_MAX_ACTIVE_UPLOADS` | `256` |
+| `attachments.maxStagingBytesPerOwner` | **Staging quota per owner**, bytes: how much is held by objects that have not become message attachments yet (staging `POST /api/v2/attachments` and its chunked sub-contour). Usage comes from the reference store (`blob_refs`, `ownerKind:'staging'`, `size`), not from walking the blob tree; another owner's usage is invisible. `0` — no limit. Exceeding it → `429 QUOTA_EXCEEDED` (`error.details.maxStagingBytesPerOwner`, `stagingBytes`, `reason:'staging_bytes'`). Env — `SYNTH_ATTACHMENTS_MAX_STAGING_BYTES_PER_OWNER` | `1073741824` (1 GiB) |
+| `attachments.maxStagingObjectsPerOwner` | The same quota as an **object count** of one owner: protects against a stream of small files that the byte quota barely constrains. `0` — no limit. Exceeding it → `429 QUOTA_EXCEEDED` (`error.details.maxStagingObjectsPerOwner`, `stagingObjects`, `reason:'staging_objects'`). Env — `SYNTH_ATTACHMENTS_MAX_STAGING_OBJECTS_PER_OWNER` | `500` |
 
 `attachments.maxBytesPerSession` **also applies to active chunked uploads**: the total of the session's
 temporary objects under `attachments/.uploads/` plus the current file must stay within the limit (on
@@ -3322,11 +3324,29 @@ temporary objects under `attachments/.uploads/` plus the current file must stay 
 **never count**: the cleanup is throttled (a full pass at most once per minute), but the active-upload
 scan skips expired sessions, so they consume neither the quota nor the count limits.
 
-**The staging contour (no session binding) is limited by `maxActiveUploads` and `maxBytesPerFile`;
-there is no byte quota for staging.** The upper bound of unfinished staging uploads is
-`maxActiveUploads × maxBytesPerFile` (256 × 100 MiB ≈ 25 GiB at the defaults): every upload is capped by
-`maxBytesPerFile` and their number by the instance-wide limit. No separate staging quota is introduced —
-lower `maxActiveUploads` or `maxBytesPerFile` if needed.
+**The staging contour (no session binding) is limited by `maxActiveUploads`, `maxBytesPerFile` and the
+per-owner quota** (see below). The upper bound of '*in-flight*' staging uploads is
+`maxActiveUploads × maxBytesPerFile` (256 × 100 MiB ≈ 25 GiB at the defaults), but that is an estimate
+of concurrent traffic, not accumulated garbage: finished objects that never reach a message are
+bounded by the owner quota.
+
+**Staging quota per owner (`maxStagingBytesPerOwner`/`maxStagingObjectsPerOwner`).** Before the quota
+any authenticated user could write an unlimited number of objects, each up to `maxBytesPerFile`
+(round 4 audit finding §7): the only limits were the per-file cap and age-based GC. The owner is the
+user/service-key id of the request (`local` in standalone without a dedicated user). Usage is **one
+query to the reference store**: a staging upload writes a `blob_refs` row with `ownerKind:'staging'`,
+`ownerId:<owner>`, `size:<bytes>` (the `blobs` volume is never walked — invariant 2; the PG column
+`blob_refs.size` comes from migration `058_blob_refs_size`). The check runs on the **actual** size
+before the object is published (written to the blob); the streaming and chunked paths check earlier
+too — on the declared size (`content-length`/`size`/`stat`) — so the body is not read in vain: a
+client's claim is never trusted, so the early check does not replace the final one. Exceeding it →
+`429 QUOTA_EXCEEDED` (the file itself may be small, so `413` would
+lie to the client with "shrink the file"). The quota is **released** when the staging object stops
+being staging: its path landed in a message (prompt, tool result, pipeline step) or in a run —
+`stagingUsage` counts only those `staging` refs whose object has no refs of other kinds; the object was
+removed by GC or its ref was dropped (`removeByPath`) — usage drops immediately. Different owners
+never see each other's usage; `0` in either limit disables that check (and `0` in both disables the
+quota entirely).
 
 - **Compression happens on send, the original is preserved.** The compressed copy is cached under
   `attachments/.derived/compress` and used only for the LLM call (and the aux call): the blob, API
@@ -3341,8 +3361,10 @@ lower `maxActiveUploads` or `maxBytesPerFile` if needed.
 - **Runtime settings.** Settings → "Multimodal input" (API — `GET/PUT/DELETE /api/v2/settings/attachments`,
   [API_V2.md](./API_V2.md) §5.21) changes `enabled`/`modalities`/limits/`workspaceFallback`/`modalityModels`/`gcDays`
   plus `compression`/`thumbnail`/`maxChunkBytes` **without a restart** (deep partial merge for
-  `compression`/`thumbnail`; among these fields `maxChunkBytes`, `maxActiveUploadsPerSession` and
-  `maxActiveUploads` have env overrides). The full field table is in the RU version of this document.
+  `compression`/`thumbnail`; among these fields `maxChunkBytes`, `maxActiveUploadsPerSession`,
+  `maxActiveUploads`, `maxStagingBytesPerOwner` and `maxStagingObjectsPerOwner` have env overrides).
+  The staging-quota fields are **config/env only** (the runtime patch ignores them).
+  The full field table is in the RU version of this document.
 
 #### Upload limits and the reverse proxy
 

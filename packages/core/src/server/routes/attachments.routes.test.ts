@@ -80,6 +80,8 @@ function attachmentsConfig(overrides: Partial<AttachmentsConfig> = {}): Attachme
     maxChunkBytes: defaultConfig.attachments.maxChunkBytes,
     maxActiveUploadsPerSession: defaultConfig.attachments.maxActiveUploadsPerSession,
     maxActiveUploads: defaultConfig.attachments.maxActiveUploads,
+    maxStagingBytesPerOwner: defaultConfig.attachments.maxStagingBytesPerOwner,
+    maxStagingObjectsPerOwner: defaultConfig.attachments.maxStagingObjectsPerOwner,
     ...overrides,
   };
 }

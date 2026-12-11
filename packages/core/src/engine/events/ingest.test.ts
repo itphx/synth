@@ -155,6 +155,8 @@ describe('EventIngress: вложения события (ADR-115 × ADR-089)', (
     maxChunkBytes: defaultConfig.attachments.maxChunkBytes,
     maxActiveUploadsPerSession: defaultConfig.attachments.maxActiveUploadsPerSession,
     maxActiveUploads: defaultConfig.attachments.maxActiveUploads,
+    maxStagingBytesPerOwner: defaultConfig.attachments.maxStagingBytesPerOwner,
+    maxStagingObjectsPerOwner: defaultConfig.attachments.maxStagingObjectsPerOwner,
     ...overrides,
   });
 

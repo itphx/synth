@@ -518,6 +518,13 @@ export class UploadSessionStore {
   async complete(
     uploadId: string,
     scope?: UploadSessionScope,
+    opts?: {
+      /**
+       * Владелец staging-загрузки (staging-контур без сессии): включает квоту
+       * `attachments.maxStaging*PerOwner` и учёт расхода в `blob_refs`.
+       */
+      stagingOwnerId?: string;
+    },
   ): Promise<UploadedAttachmentMeta> {
     const config = this._config;
     this._requireEnabled(config);
@@ -543,6 +550,7 @@ export class UploadSessionStore {
       return await this._service.ingestPath(tempPath, {
         ...(sidecar.name ? { name: sidecar.name } : {}),
         ...(sidecar.mime ? { declaredMime: sidecar.mime } : {}),
+        ...(opts?.stagingOwnerId ? { stagingOwnerId: opts.stagingOwnerId } : {}),
       });
     } finally {
       // `ingestPath` переносит или удаляет объект сам; повторное удаление

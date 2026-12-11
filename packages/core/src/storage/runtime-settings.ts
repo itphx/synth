@@ -2390,6 +2390,10 @@ function normalizeAttachments(config?: AttachmentsConfigInput): AttachmentsSetti
     maxActiveUploadsPerSession:
       config?.maxActiveUploadsPerSession ?? defaults.maxActiveUploadsPerSession,
     maxActiveUploads: config?.maxActiveUploads ?? defaults.maxActiveUploads,
+    maxStagingBytesPerOwner:
+      config?.maxStagingBytesPerOwner ?? defaults.maxStagingBytesPerOwner,
+    maxStagingObjectsPerOwner:
+      config?.maxStagingObjectsPerOwner ?? defaults.maxStagingObjectsPerOwner,
   };
 }
 
@@ -2437,6 +2441,9 @@ const ATTACHMENTS_ENV_SCALARS: ReadonlyArray<{
   // ADR-115: пределы числа одновременных chunked-загрузок (на сессию и глобально).
   { key: 'maxActiveUploadsPerSession', env: 'SYNTH_ATTACHMENTS_MAX_ACTIVE_UPLOADS_PER_SESSION', type: 'number' },
   { key: 'maxActiveUploads', env: 'SYNTH_ATTACHMENTS_MAX_ACTIVE_UPLOADS', type: 'number' },
+  // Квота staging-загрузок на владельца: `0` — без ограничения (как `gcDays`).
+  { key: 'maxStagingBytesPerOwner', env: 'SYNTH_ATTACHMENTS_MAX_STAGING_BYTES_PER_OWNER', type: 'number', allowZero: true },
+  { key: 'maxStagingObjectsPerOwner', env: 'SYNTH_ATTACHMENTS_MAX_STAGING_OBJECTS_PER_OWNER', type: 'number', allowZero: true },
 ];
 
 /**
@@ -2570,6 +2577,15 @@ export function resolveAttachmentsSettings(params: {
       ?? patch.maxActiveUploadsPerSession
       ?? base.maxActiveUploadsPerSession,
     maxActiveUploads: envValues.maxActiveUploads ?? patch.maxActiveUploads ?? base.maxActiveUploads,
+    // Квота staging-загрузок: env-скаляр приоритетнее runtime-патча.
+    maxStagingBytesPerOwner:
+      envValues.maxStagingBytesPerOwner
+      ?? patch.maxStagingBytesPerOwner
+      ?? base.maxStagingBytesPerOwner,
+    maxStagingObjectsPerOwner:
+      envValues.maxStagingObjectsPerOwner
+      ?? patch.maxStagingObjectsPerOwner
+      ?? base.maxStagingObjectsPerOwner,
   };
 
   let source: AttachmentsSource;

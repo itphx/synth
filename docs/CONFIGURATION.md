@@ -3433,6 +3433,8 @@ per-call `timeout` — переопределяет его.
 | `attachments.maxChunkBytes` | Размер одной части **chunked-загрузки**, байт (минимум `1024`): части декодируются и складываются потоком, поэтому целый файл в память не поднимается. Env — `SYNTH_ATTACHMENTS_MAX_CHUNK_BYTES` | `8388608` (8 МиБ) |
 | `attachments.maxActiveUploadsPerSession` | Предел числа **одновременных chunked-загрузок одной сессии** (незавершённые сессии в `attachments/.uploads/`): защита от занятия диска загрузками, которые не довели до `complete`. Превышение на `init` → `413 PAYLOAD_TOO_LARGE` (`error.details.maxActiveUploadsPerSession`). Env — `SYNTH_ATTACHMENTS_MAX_ACTIVE_UPLOADS_PER_SESSION` | `16` |
 | `attachments.maxActiveUploads` | Общий предел **активных chunked-загрузок инстанса** — считаются все сессии загрузки на томе `blobs`, включая staging-контур без привязки к сессии. Превышение на `init` → `413 PAYLOAD_TOO_LARGE` (`error.details.maxActiveUploads`). Env — `SYNTH_ATTACHMENTS_MAX_ACTIVE_UPLOADS` | `256` |
+| `attachments.maxStagingBytesPerOwner` | **Квота staging-загрузок на владельца**, байт: сколько занимают объекты, ещё не ставшие вложениями сообщения (staging-контур `POST /api/v2/attachments` и его chunked-подконтур). Расход считается по учёту ссылок `blob_refs` (`ownerKind:'staging'`, поле `size`), а не обходом blob-каталога; чужой расход не виден. `0` — без ограничения. Превышение → `429 QUOTA_EXCEEDED` (`error.details.maxStagingBytesPerOwner`, `stagingBytes`, `reason:'staging_bytes'`). Env — `SYNTH_ATTACHMENTS_MAX_STAGING_BYTES_PER_OWNER` | `1073741824` (1 ГиБ) |
+| `attachments.maxStagingObjectsPerOwner` | Та же квота в **числе объектов** владельца: защита от потока мелких файлов, который байтовая квота почти не ограничивает. `0` — без ограничения. Превышение → `429 QUOTA_EXCEEDED` (`error.details.maxStagingObjectsPerOwner`, `stagingObjects`, `reason:'staging_objects'`). Env — `SYNTH_ATTACHMENTS_MAX_STAGING_OBJECTS_PER_OWNER` | `500` |
 
 `attachments.maxBytesPerSession` применяется также к **активным chunked-загрузкам**: сумма временных
 объектов сессии в `attachments/.uploads/` плюс текущий файл не должна превышать лимит (на `init`
@@ -3440,11 +3442,28 @@ per-call `timeout` — переопределяет его.
 1 ч) в подсчёт не попадают никогда: уборка троттлится (полный проход — не чаще раза в минуту), но
 загрузки с истёкшим TTL игнорируются при подсчёте, поэтому не занимают ни квоту, ни лимиты числа.
 
-**Staging-контур (без привязки к сессии) ограничен `maxActiveUploads` и `maxBytesPerFile`; байтовой
-квоты на staging нет.** Верхняя граница объёма незавершённых staging-загрузок —
-`maxActiveUploads × maxBytesPerFile` (при дефолтах 256 × 100 МиБ ≈ 25 ГиБ): каждая загрузка не больше
-`maxBytesPerFile`, а их число ограничено общим лимитом инстанса. Отдельная квота для staging не
-вводится — при необходимости снижайте `maxActiveUploads` или `maxBytesPerFile`.
+**Staging-контур (без привязки к сессии) ограничен `maxActiveUploads`, `maxBytesPerFile` и
+квотой на владельца** (см. ниже). Верхняя граница объёма *незавершённых* staging-загрузок —
+`maxActiveUploads × maxBytesPerFile` (при дефолтах 256 × 100 МиБ ≈ 25 ГиБ), но это оценка «в полёте»,
+а не накопленного мусора: завершённые объекты без привязки к сообщению ограничивает квота владельца.
+
+**Квота staging-загрузок на владельца (`maxStagingBytesPerOwner`/`maxStagingObjectsPerOwner`).**
+До неё любой аутентифицированный пользователь мог записать неограниченное число объектов до
+`maxBytesPerFile` каждый (находка аудита раунда 4 §7): ограничение было только на файл и GC по
+возрасту. Владелец — id пользователя/сервис-ключа запроса (в standalone без выделенного
+пользователя — `local`). Расход — **один запрос к порту учёта ссылок**: staging-загрузка пишет
+ссылку `blob_refs` с `ownerKind:'staging'`, `ownerId:<владелец>`, `size:<байт>` (том `blobs`
+напрямую не обходится — инвариант 2; PG-колонка `blob_refs.size` — миграция `058_blob_refs_size`).
+Проверка идёт по **фактическому** размеру до публикации объекта (записи в blob), а у потоковой и
+chunked-загрузки — ещё и раньше, по заявленному размеру (`content-length`/`size`/`stat`), чтобы не
+читать тело впустую: заявлению клиента верить нельзя, поэтому ранняя проверка его не заменяет.
+Превышение → `429 QUOTA_EXCEEDED`
+(файл сам по себе может быть маленьким, поэтому `413` врал бы клиенту «уменьши файл»).
+Квота **освобождается**, когда staging-объект перестаёт быть staging: путь попал в сообщение
+(промпт, результат тула, шаг пайплайна) или в прогон — `stagingUsage` учитывает только те
+`staging`-ссылки, у объекта которых нет ссылок других видов; объект удалён GC или снят
+(`removeByPath`) — расход уменьшается сразу. Загрузки разных владельцев не видят друг друга;
+`0` в любом из пределов выключает соответствующую проверку (а `0` в обоих — квоту целиком).
 
 ```yaml
 attachments:
@@ -3477,6 +3496,10 @@ attachments:
   # Пределы числа незавершённых chunked-загрузок: на сессию и глобально.
   maxActiveUploadsPerSession: 16
   maxActiveUploads: 256
+  # Квота staging-загрузок на владельца (объекты, ещё не ставшие вложениями
+  # сообщения): объём и число объектов; 0 — без ограничения.
+  maxStagingBytesPerOwner: 1073741824
+  maxStagingObjectsPerOwner: 500
 ```
 
 - **Приоритет источников.** `SYNTH_ATTACHMENTS_*` (env) > runtime (UI, `settings.json`/PG) >
@@ -3489,8 +3512,12 @@ attachments:
   миниатюры, сжатие и GC читают резолвер на каждый вызов (`restartRequired: false`).
   `compression`/`thumbnail` — частичный merge по путям; среди этих полей env-ключи есть у
   `maxChunkBytes` (`SYNTH_ATTACHMENTS_MAX_CHUNK_BYTES`), `maxActiveUploadsPerSession`
-  (`SYNTH_ATTACHMENTS_MAX_ACTIVE_UPLOADS_PER_SESSION`) и `maxActiveUploads`
-  (`SYNTH_ATTACHMENTS_MAX_ACTIVE_UPLOADS`), у `compression`/`thumbnail` env нет.
+  (`SYNTH_ATTACHMENTS_MAX_ACTIVE_UPLOADS_PER_SESSION`), `maxActiveUploads`
+  (`SYNTH_ATTACHMENTS_MAX_ACTIVE_UPLOADS`), `maxStagingBytesPerOwner`
+  (`SYNTH_ATTACHMENTS_MAX_STAGING_BYTES_PER_OWNER`) и `maxStagingObjectsPerOwner`
+  (`SYNTH_ATTACHMENTS_MAX_STAGING_OBJECTS_PER_OWNER`), у `compression`/`thumbnail` env нет.
+  Квота staging-загрузок (`maxStagingBytesPerOwner`/`maxStagingObjectsPerOwner`) — **только
+  config/env**: runtime-патч эти поля не принимает.
   Изменения пишутся в аудит политик (`scope: "attachments"`).
 - **Модели обработки по модальностям (`attachments.modalityModels`, ADR-115).** Модель сессии
   **не меняется**: aux-модель получает только вложение (описание/извлечённый текст), а диалог

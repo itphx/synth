@@ -80,6 +80,9 @@ describe('defaultConfig', () => {
       // ADR-115: пределы числа незавершённых chunked-загрузок.
       maxActiveUploadsPerSession: 16,
       maxActiveUploads: 256,
+      // Квота staging-загрузок на владельца (находка аудита раунда 4 §7).
+      maxStagingBytesPerOwner: 1024 * 1024 * 1024,
+      maxStagingObjectsPerOwner: 500,
     });
   });
 

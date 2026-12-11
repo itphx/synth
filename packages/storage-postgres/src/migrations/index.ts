@@ -84,6 +84,7 @@ import {
   MIGRATION_056_NAME,
 } from './056-pending-approval-call-session.js';
 import { MIGRATION_057_PROJECT_LLM, MIGRATION_057_NAME } from './057-project-llm.js';
+import { MIGRATION_058_BLOB_REFS_SIZE, MIGRATION_058_NAME } from './058-blob-refs-size.js';
 
 /** Одна версионированная SQL-миграция. */
 export interface PostgresMigration {
@@ -187,6 +188,10 @@ export const MIGRATIONS: readonly PostgresMigration[] = [
   // п.13: дефолтный агент/модель проекта и allowlist агентов/моделей
   // (`projects.llm`) — паритет с файловым backend (секция проекта).
   { version: 57, id: MIGRATION_057_NAME, sql: MIGRATION_057_PROJECT_LLM },
+  // Квота staging-загрузок на владельца (находка аудита раунда 4 §7): размер
+  // объекта в учёте ссылок (`blob_refs.size`) — расход владельца считается
+  // запросом к порту, а не обходом blob-каталога.
+  { version: 58, id: MIGRATION_058_NAME, sql: MIGRATION_058_BLOB_REFS_SIZE },
 ];
 
 /** Последняя (ожидаемая) версия схемы. */

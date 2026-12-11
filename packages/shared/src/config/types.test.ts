@@ -643,7 +643,23 @@ describe('attachmentsConfigSchema (ADR-115)', () => {
       // ADR-115: пределы числа незавершённых chunked-загрузок.
       maxActiveUploadsPerSession: 16,
       maxActiveUploads: 256,
+      // Квота staging-загрузок на владельца (находка аудита раунда 4 §7).
+      maxStagingBytesPerOwner: 1_073_741_824,
+      maxStagingObjectsPerOwner: 500,
     });
+  });
+
+  it('квота staging: 0 — без ограничения, отрицательное/дробное отклоняется', () => {
+    expect(attachmentsConfigSchema.parse({ maxStagingBytesPerOwner: 0 })).toMatchObject({
+      maxStagingBytesPerOwner: 0,
+      maxStagingObjectsPerOwner: 500,
+    });
+    expect(attachmentsConfigSchema.parse({ maxStagingObjectsPerOwner: 0 })).toMatchObject({
+      maxStagingObjectsPerOwner: 0,
+    });
+    expect(attachmentsConfigSchema.safeParse({ maxStagingBytesPerOwner: -1 }).success).toBe(false);
+    expect(attachmentsConfigSchema.safeParse({ maxStagingObjectsPerOwner: 1.5 }).success).toBe(false);
+    expect(attachmentsConfigSchema.safeParse({ maxStagingObjectsPerOwner: -1 }).success).toBe(false);
   });
 
   it('частичный compression дополняется дефолтами по семействам (prefault)', () => {
