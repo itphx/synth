@@ -46,7 +46,9 @@ import {
   type ModelGroupResolution,
   type ModelGroupStrategy,
 } from '@/lib/api/synthApi'
-import { MODEL_GROUP_MAX_VARIANTS, MODEL_GROUP_STRATEGIES } from '@itphx/synth-shared'
+// Subpath `/types`, не корень: корень пакета реэкспортирует `config/`
+// (`node:os`/`node:fs`) — в браузерном бандле это валит UI.
+import { MODEL_GROUP_MAX_VARIANTS, MODEL_GROUP_STRATEGIES } from '@itphx/synth-shared/types'
 import { useI18n } from '@/lib/i18n'
 import { useDevice } from '@/hooks/useDevice'
 import { useGroupsCatalog } from '@/hooks/useGroupsCatalog'

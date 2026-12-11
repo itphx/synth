@@ -25,10 +25,12 @@
 // ## Валидация формы — на клиенте, но правила **не копируются**
 //
 // Слаг, лимит 16 вариантов, уникальность пар и границы priority/weight
-// приходят из контракта `@itphx/synth-shared` (`isModelGroupId`,
+// приходят из контракта `@itphx/synth-shared/types` (`isModelGroupId`,
 // `MODEL_GROUP_MAX_VARIANTS`, `modelGroupVariantKey`, …). Локальная копия
 // разошлась бы с сервером молча — а цена расхождения «отправил и получил 400».
-
+//
+// ВАЖНО: именно subpath `/types`, а не корень пакета — корень реэкспортирует
+// `config/` (там `node:os`/`node:fs`), и в браузерном бандле это валит UI.
 import {
   MODEL_GROUP_MAX_VARIANTS,
   MODEL_GROUP_PRIORITY_MAX,
@@ -38,7 +40,7 @@ import {
   MODEL_GROUP_WEIGHT_MIN,
   isModelGroupId,
   modelGroupVariantKey,
-} from '@itphx/synth-shared'
+} from '@itphx/synth-shared/types'
 import type {
   ModelAccess,
   ModelGroup as ModelGroupDoc,
