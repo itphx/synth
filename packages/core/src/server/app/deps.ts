@@ -6,11 +6,10 @@ import { mkdir } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type {
-  ProviderConfig, ModelConfig, ModelCompatibility, ToolsPolicy, ToolsDisabledConfig,
-  WorkspaceOutsideRootPolicy, WebhooksConfig, SummarizationConfig, Session, Message,
+  ToolsPolicy, ToolsDisabledConfig, WorkspaceOutsideRootPolicy, WebhooksConfig, Session, Message,
   PluginServerPolicy, BackgroundRunRecord,
 } from '@itphx/synth-shared';
-import { ensureDataDir, mergeModelCompatibility, parsePrincipalId, readTlsRuntimeSettings, resolveStorageRecovery, SYNTH_VERSION } from '@itphx/synth-shared';
+import { ensureDataDir, parsePrincipalId, readTlsRuntimeSettings, resolveStorageRecovery, SYNTH_VERSION } from '@itphx/synth-shared';
 import { DEFAULT_TOOL_OUTPUT_MAX_BYTES, DEFAULT_TOOL_OUTPUT_MAX_LINES } from '@itphx/synth-shared/config';
 // ADR-135: применение runtime-каталога профилей исполнения (runtime > config,
 // env/CLI выше — их разрешает `resolveExecutionConfig`, ADR-023).
@@ -147,8 +146,6 @@ import {
   createSecretTransferService,
 } from '../../index.js';
 import { syncProvidersFromEnv } from '../../providers/sync-from-env.js';
-// PROP-145 (шаг 3b): ключи провайдеров — единый резолвер (env > vault > legacy).
-import { ProviderApiKeyCache } from '../../security/provider-api-key.js';
 import { attachExecutorMcpSource } from '../../engine/mcp/executor-mcp-source.js';
 import {
   mergeLlmGatewayConfig, mergeSecurityConfig,
@@ -202,26 +199,15 @@ import { createExecutionServices } from './execution-services.js';
 // отдельный доменный сборщик (`app/telemetry.ts`), чтобы контейнер
 // зависимостей не разрастался.
 import { createTelemetry } from './telemetry.js';
-// ACL моделей: единый резолвер доступа (роли/пользователи/группы) и его шов для
-// точек входа — HTTP, WS и движок спрашивают один и тот же объект.
-import { resolveSessionModelAccessPrincipal, type ModelAccessGate, type ModelAccessPrincipal } from '../../models/model-access.js';
+// ADR-095 (шаг 4): каталог провайдеров/моделей и резолверы доступа (ACL
+// моделей и ADR-156 — модель-группы) — отдельный доменный сборщик
+// (`app/provider-catalog.ts`), чтобы контейнер зависимостей не разрастался.
+import { createProviderCatalog } from './provider-catalog.js';
 // ADR-157: бюджеты — оценщик расхода (роллапы + дельта) и служба-шов.
 import { BudgetEvaluator } from '../../budgets/evaluator.js';
 import { BudgetService } from '../../budgets/service.js';
 import { BudgetExhaustedError } from '../../budgets/types.js';
 import { createAdmissionMetrics } from '../../metrics/collectors/admission.js';
-// ADR-156: модель-группы (балансиры) — сервис резолва варианта, проба загрузки
-// (реестр планировщика), окно здоровья вариантов и реестр опробованных в ходу
-// пар (failover на повторе шага).
-import {
-  createModelGroupAttempts,
-  createModelGroupHealth,
-  createModelGroupLoadProbe,
-  createModelGroupService,
-  type ModelGroupPairKey,
-  type ModelGroupResolution,
-} from '../../models/model-groups.js';
-import { resolveProjectConstraints } from '../../models/project-llm.js';
 import type { MetricsRegistry } from '../../metrics/registry.js';
 import { ProviderLoadRegistry, createBootStartGate } from '../../engine/llm/concurrency.js';
 import type { StandaloneConfig } from '../app.js';
@@ -1323,90 +1309,47 @@ export async function createStandaloneDeps(
   };
   budgetAdmissionRef = budgetAdmission;
 
-  const providerCache = new Map<string, ProviderConfig>();
-  (await providerStore.list()).forEach((p) => {
-    providerCache.set(p.name, p);
+  // ADR-095 (шаг 4): каталог провайдеров/моделей и резолверы доступа —
+  // отдельный доменный сборщик (`app/provider-catalog.ts`): снимки реестров
+  // (`providerCache`/`modelCache`), заранее разрешённые ключи провайдеров
+  // (PROP-145), загрузчики движка и все резолверы по паре «провайдер/модель»
+  // (модальности, совместимость, лимит вывода, доступность/включённость, ACL,
+  // ADR-156 — резолв варианта модель-группы). Порядок прежний: `refreshAll()`
+  // ключей идёт здесь, до первого потребителя (`contextOptimizer` ниже), а
+  // `resolveModelGroupForSession` читает проект лениво, в момент вызова.
+  const {
+    providerCache, providerApiKeys, modelCache,
+    providerLoader, modelWindowLoader, summarizationConfig, modelPriceLoader,
+    resolveModelModalities, resolveModelCompatibility, resolveModelMaxOutputTokens,
+    providerAvailability, resolveModelEnabled, resolveModelAccess,
+    resolveModelAccessPrincipal, modelAccessGate,
+    modelGroupHealth, modelGroupAttempts, modelGroupService, resolveModelGroupForSession,
+  } = await createProviderCatalog({
+    storage: {
+      providers: providerStore,
+      models: modelStore,
+      modelGroups: storageContext.modelGroups,
+      projects: projectStore,
+      profiles: profilesStore,
+      secrets: storageContext.secrets,
+    },
+    // Политика зеркал гибрида читается `providerLoader` в момент вызова.
+    accessors,
+    // Планировщик обращений к провайдерам (п.9) собран выше — проба загрузки
+    // модель-групп берёт его снимок лениво.
+    providerLoadRegistry,
+    localOwnerResolver,
   });
 
-  // PROP-145 (шаг 3b): ключи провайдеров живут в vault (или в env), а не
-  // plaintext в `providers/<name>.json`. Движок получает провайдера
-  // **синхронно** (`providerLoader` → `toCoreProviderConfig`), поэтому ключи
-  // разрешаются заранее единым резолвером (`resolveProviderApiKey`:
-  // env > vault > legacy > none), а провайдеры с неразрешимой ссылкой
-  // отказывают fail-closed при первой попытке вызова (машинный код, не пустой
-  // ключ). Пересборка — после мутаций каталога (`onApiKeysChanged`).
-  const providerApiKeys = new ProviderApiKeyCache({
-    load: (name) => providerCache.get(name) ?? null,
-    names: () => [...providerCache.keys()],
-    secrets: storageContext.secrets,
-    env: process.env,
-  });
-  await providerApiKeys.refreshAll();
-
-  const modelCache = new Map<string, ModelConfig>();
-  (await modelStore.list()).forEach((m) => {
-    modelCache.set(m.id, m);
-  });
-
-  // Гибрид: remote-провайдер/модели инъектируются в кэши в applyConnected()
-  // (после успешного runtime-подключения), а не при создании приложения.
-
-  // Загрузчик провайдеров для движка: при политике remoteLlm=server разрешены
-  // ТОЛЬКО зеркала серверных провайдеров (blockLocalProviders ставится в
-  // applyConnected); при remote.llm=local локальные провайдеры остаются доступны.
-  const providerLoader = (name: string): ProviderConfig | null => {
-    if (accessors.isBlockLocalProviders() && accessors.getActiveRemoteProviderNames().size > 0
-      && !accessors.getActiveRemoteProviderNames().has(name)) return null;
-    const provider = providerCache.get(name);
-    // Fail-closed: отключённый администратором провайдер не создаётся ни в чате,
-    // ни в ретраях, ни в пайплайнах/эмбеддингах/суммаризации.
-    if (!provider || provider.enabled === false) return null;
-    // PROP-145 (шаг 3b): `apiKey` в отдаваемом конфиге — уже разрешённое
-    // значение (env > vault > legacy); при неразрешимой ссылке — ошибка с
-    // машинным кодом (fail-closed вместо вызова API без ключа).
-    return providerApiKeys.apply(provider);
-  };
-
-  // Загрузчик сохранённого контекстного окна модели (ModelConfig.contextWindow)
-  const modelWindowLoader = (modelName: string): number => {
-    for (const m of modelCache.values()) {
-      if (m.name === modelName || m.id === modelName) {
-        return m.contextWindow && m.contextWindow > 0 ? m.contextWindow : 0;
-      }
-    }
-    return 0;
-  };
-
-  const summarizationConfig: SummarizationConfig = {
-    provider: '',
-    model: '',
-    temperature: 0.3,
-    promptFile: 'SUMMARIZER',
-  };
   const contextOptimizer = new ContextOptimizer(contextConfig, providerLoader, summarizationConfig, modelWindowLoader, {
     // Вызов сжатия создаётся мимо `getProvider` — лимит вывода проводим сюда
     // же (та же политика, что у шага агента): каталог модели → `llm.maxTokens`.
-    // Резолвер определён ниже; вызов ленивый (на момент сжатия он готов).
+    // Резолвер пришёл из сборщика каталога (выше); вызов ленивый (на момент
+    // сжатия он готов).
     resolveModelMaxOutputTokens: (providerName, modelId) => resolveModelMaxOutputTokens(providerName, modelId),
     ...(config.llmMaxTokens !== undefined ? { defaultMaxOutputTokens: config.llmMaxTokens } : {}),
   });
   queueManager.setContextOptimizer(contextOptimizer);
-
-  const modelPriceLoader = (modelName: string) => {
-    for (const m of modelCache.values()) {
-      if (m.name === modelName || m.id === modelName) {
-        return {
-          inputPrice: m.inputPrice,
-          outputPrice: m.outputPrice,
-          cacheReadPrice: m.cacheReadPrice,
-          cacheWritePrice: m.cacheWritePrice,
-          // Валюта: модель → провайдер → USD (обратная совместимость).
-          currency: m.currency ?? providerCache.get(m.provider)?.currency ?? 'USD',
-        };
-      }
-    }
-    return null;
-  };
 
   const toolRegistry = createToolRegistry();
   const agentRegistry = createAgentRegistry(toolRegistry, join(dataDir, 'agents'));
@@ -1668,205 +1611,6 @@ export async function createStandaloneDeps(
         }),
       })
     : undefined;
-
-  /**
-   * ADR-115: модальности модели — только из её конфига (каталог провайдера при
-   * синхронизации моделей либо ручной override). Справочника модальностей в
-   * ядре нет (решение 2026-10-27): не нашли — `undefined`, и гидратация
-   * вложений их не фильтрует (ошибку модальности вернёт провайдер).
-   *
-   * Один резолвер на инстанс: тот же нужен шагам пайплайна (ADR-115 × ADR-101),
-   * иначе сессии и прогоны разошлись бы по фильтру модальностей.
-   */
-  const resolveModelModalities = (
-    providerName: string,
-    modelId: string,
-  ): ModelConfig['modalities'] => {
-    const direct = modelCache.get(`${providerName}/${modelId}`) ?? modelCache.get(modelId);
-    if (direct?.modalities?.length) return direct.modalities;
-    let prefixMatch: ModelConfig['modalities'];
-    for (const model of modelCache.values()) {
-      if (model.provider !== providerName || !model.modalities?.length) continue;
-      if (model.name === modelId) return model.modalities;
-      // В сессии имя может нести суффикс (например, `-1017`).
-      if (!prefixMatch && modelId.startsWith(model.name)) prefixMatch = model.modalities;
-    }
-    return prefixMatch;
-  };
-
-  /**
-   * Совместимость протокола по каталогу: `provider.compatibility` (JSON
-   * провайдера) + shorthand `ModelConfig.requiresReasoning` +
-   * `model.compatibility` (каталог/ручной override). Порядок слоёв —
-   * provider → shorthand → модель (модель перекрывает).
-   * `undefined` — явных значений нет, работают эвристики провайдера.
-   */
-  const resolveModelCompatibility = (
-    providerName: string,
-    modelId: string,
-  ): ModelCompatibility | undefined => {
-    const providerCompat = providerCache.get(providerName)?.compatibility;
-    let model = modelCache.get(`${providerName}/${modelId}`) ?? modelCache.get(modelId);
-    if (!model) {
-      for (const candidate of modelCache.values()) {
-        if (candidate.provider !== providerName) continue;
-        if (candidate.name === modelId) {
-          model = candidate;
-          break;
-        }
-      }
-    }
-    const shorthand: ModelCompatibility | undefined = model?.requiresReasoning !== undefined
-      ? { requireReasoning: model.requiresReasoning }
-      : undefined;
-    if (!providerCompat && !shorthand && !model?.compatibility) return undefined;
-    return mergeModelCompatibility(providerCompat, shorthand, model?.compatibility);
-  };
-
-  /**
-   * Лимит вывода модели из каталога (`ModelConfig.maxOutputTokens`): кап для
-   * резолва `max_tokens` и источник значения при авто-лимите сессии.
-   * `undefined` — у модели лимит неизвестен (или не положителен).
-   */
-  const resolveModelMaxOutputTokens = (
-    providerName: string,
-    modelId: string,
-  ): number | undefined => {
-    let model = modelCache.get(`${providerName}/${modelId}`) ?? modelCache.get(modelId);
-    if (!model) {
-      for (const candidate of modelCache.values()) {
-        if (candidate.provider !== providerName) continue;
-        if (candidate.name === modelId) {
-          model = candidate;
-          break;
-        }
-      }
-    }
-    return typeof model?.maxOutputTokens === 'number' && model.maxOutputTokens > 0
-      ? model.maxOutputTokens
-      : undefined;
-  };
-
-  /** Доступность провайдера для понятной ошибки хода (`provider_disabled`). */
-  const providerAvailability = (name: string): 'ok' | 'missing' | 'disabled' => {
-    const provider = providerCache.get(name);
-    if (!provider) return 'missing';
-    return provider.enabled === false ? 'disabled' : 'ok';
-  };
-
-  /** Включена ли модель (`false` — отключена); нет записи — `undefined`. */
-  const resolveModelEnabled = (providerName: string, modelId: string): boolean | undefined => {
-    let model = modelCache.get(`${providerName}/${modelId}`) ?? modelCache.get(modelId);
-    if (!model) {
-      for (const candidate of modelCache.values()) {
-        if (candidate.provider !== providerName) continue;
-        if (candidate.name === modelId) {
-          model = candidate;
-          break;
-        }
-      }
-    }
-    return model ? model.enabled !== false : undefined;
-  };
-
-  /**
-   * Запись каталога по паре — тот же поиск, что у `resolveModelEnabled` (один
-   * разбор пары на все проверки).
-   */
-  const findCatalogModel = (providerName: string, modelId: string): ModelConfig | undefined => {
-    const direct = modelCache.get(`${providerName}/${modelId}`) ?? modelCache.get(modelId);
-    if (direct) return direct;
-    for (const candidate of modelCache.values()) {
-      if (candidate.provider !== providerName) continue;
-      if (candidate.name === modelId) return candidate;
-    }
-    return undefined;
-  };
-
-  /**
-   * ACL модели по каталогу (`ModelConfig.access`): `undefined` — записи нет,
-   * не блокируем (как и у `resolveModelEnabled`).
-   */
-  const resolveModelAccess: (
-    providerName: string,
-    modelId: string,
-  ) => Pick<ModelConfig, 'access'> | undefined = (providerName, modelId) => findCatalogModel(providerName, modelId);
-
-  /**
-   * Принципал владельца сессии для ACL моделей (`resolveSessionModelAccessPrincipal`).
-   *
-   * Источники: снимок ролей/групп сообщения (ADR-140 Ф2 — зафиксирован при приёме
-   * ввода), иначе роли профиля владельца, а для локального владельца standalone —
-   * `ADMIN` (инвариант 19). Групп вне снимка нет — для автоматизаций
-   * (cron/таймеры/фон) ограничение «только по группам» fail-closed (осознанно).
-   */
-  const resolveModelAccessPrincipal = async (
-    session: { ownerId?: string; userId?: string },
-    message?: Message,
-  ): Promise<ModelAccessPrincipal | null> => resolveSessionModelAccessPrincipal({
-    session,
-    ...(message?.principal ? { snapshot: message.principal } : {}),
-    gate: {
-      ownerRoles: async (ownerId) => (await profilesStore.loadProfile(ownerId))?.roles,
-      isLocalOwner: (ownerId) => localOwnerResolver.isLocalOwner(ownerId),
-    },
-  });
-
-  /**
-   * Шов ACL моделей для точек входа (HTTP-фабрики, WS, движок): каталог по паре
-   * + принципал владельца — один объект, чтобы правила не разъехались.
-   */
-  const modelAccessGate: ModelAccessGate = {
-    lookup: resolveModelAccess,
-    ownerRoles: async (ownerId) => (await profilesStore.loadProfile(ownerId))?.roles,
-    isLocalOwner: (ownerId) => localOwnerResolver.isLocalOwner(ownerId),
-  };
-
-  // ADR-156: модель-группы (балансиры «одна логическая модель — несколько пар»).
-  //
-  // Резолв варианта — один шов на все пути (граница хода в движке и приём
-  // сообщения в HTTP): тот же сервис, тот же каталог (`providerCache`/
-  // `modelCache`), тот же ACL (принципал владельца) и те же проектные
-  // ограничения — иначе UI показал бы одну модель, а ход пошёл бы другой.
-  const modelGroupHealth = createModelGroupHealth();
-  // ADR-156: реестр опробованных в ходу вариантов — топливо failover на повторе
-  // шага (первый вызов упал retryable-ошибкой → повтор идёт следующим живым
-  // вариантом, а не в тот же лимит). Состояние процесса, ключ — сессия + ход,
-  // поэтому рестарт/новая реплика начинают список заново.
-  const modelGroupAttempts = createModelGroupAttempts();
-  const modelGroupService = createModelGroupService({
-    groups: storageContext.modelGroups,
-    // `undefined` — провайдера нет в кэше каталога (не отбраковываем: каталог
-    // может быть не догружен); `null` — его нет вовсе.
-    provider: (name) => {
-      const provider = providerCache.get(name);
-      return provider ? { enabled: provider.enabled !== false, concurrency: provider.concurrency } : undefined;
-    },
-    model: (providerName, modelId) => findCatalogModel(providerName, modelId),
-    load: createModelGroupLoadProbe(
-      () => providerLoadRegistry.snapshot(),
-      { concurrencyOf: (name) => providerCache.get(name)?.concurrency },
-    ),
-    health: modelGroupHealth,
-  });
-  /**
-   * ADR-156: разрешить вариант группы для сессии — принципал владельца и
-   * проектные ограничения считаются здесь, а не у каждого вызывающего.
-   */
-  const resolveModelGroupForSession = async (args: {
-    groupId: string;
-    session: { ownerId?: string; userId?: string; projectId?: string };
-    exclude?: readonly ModelGroupPairKey[];
-  }): Promise<ModelGroupResolution> => {
-    const project = args.session.projectId
-      ? await projectStore.load(args.session.projectId).catch(() => null)
-      : null;
-    return await modelGroupService.resolve(args.groupId, {
-      principal: await resolveModelAccessPrincipal(args.session),
-      projectConstraints: resolveProjectConstraints(project),
-      ...(args.exclude && args.exclude.length > 0 ? { exclude: args.exclude } : {}),
-    });
-  };
 
   // Workstream A1: снимок метаданных инстанса для read-only тула `synth_info`.
   // Секретов нет: `localKeyPresent` — только факт существования файла (не
