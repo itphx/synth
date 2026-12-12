@@ -468,7 +468,7 @@ export async function createStandaloneDeps(
     // ADR-148: актор записи журнала решений — владелец сессии. `sessionManager`
     // собирается ниже по файлу, поэтому замыкание late-bound: вызов происходит
     // уже после его создания (сейчас — так же).
-    getSessionOwnerId: async (sessionId) => (await sessionManager.getSessionMeta(sessionId))?.ownerId ?? 'local',
+    getSessionOwnerId: async (sessionId) => (await sessionManager.getSessionMeta(sessionId))?.ownerId,
   });
 
   // Runtime-настройки (ADR-005): workspace из {dataDir}/settings.json приоритетнее config/env
