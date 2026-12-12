@@ -82,7 +82,7 @@
 Метрики-гейт этих файлов (потолки — в `scripts/size-budget.json`, сверка — `scripts/adr-check.mjs`):
 
 <!-- code-metrics: packages/core/src/engine/orchestrator.ts = 12522 -->
-<!-- code-metrics: packages/core/src/server/routes/sessions.ts = 6352 -->
+<!-- code-metrics: packages/core/src/server/routes/sessions.ts = 6148 -->
 <!-- code-metrics: packages/ui/src/stores/transportStore.ts = 5564 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/run-cycle.ts = 4186 -->
 <!-- code-metrics: packages/core/src/server/app/deps.ts = 1824 -->
@@ -771,7 +771,28 @@ VALIDATION_ERROR`, `404 NOT_FOUND`, `204`), события
 снижен тем же диффом; перепись публикаций переведена на новый файл и имя
 фабрики.
 
-### Исторический итог решения (2026-10-15)
+**Декомпозиция (сессии, шаг S4):** жизненный цикл сессии (`POST /:id/fork`,
+`POST /:id/archive`, `POST /:id/unarchive`, `POST /:id/complete`,
+`POST /:id/pin`) вынесен в под-фабрику `routes/sessions-lifecycle.ts`
+(`createSessionLifecycleRoutes`) — тем же способом (монтирование внутрь на
+прежнем месте): пути, коды (`409 ARCHIVE_BLOCKED`, `409 SESSION_NOT_COMPLETABLE`,
+`409 PROJECT_ARCHIVED`, `503`), цепочка `forkMiddleware`, форвард гибрида и
+события не менялись. Инварианты ADR-154 держатся дословно: служебные метки
+(архив/разархивация/«завершена») не двигают `updated_at` (`touchUpdatedAt:false`),
+закреп публикуется в **личный** канал (`user_settings.updated`), сводка —
+через `publishSessionSummary`. Вместе с роутами уехали их единственные швы —
+«право на управление» (`requireSessionManage`: владелец сессии или сквозной
+`ADMIN`/`LEAD` через `resolveElevated`) и запрет форка/разархивации в архивном
+проекте (`ensureSessionProjectNotArchived` → `409 PROJECT_ARCHIVED`). Узкий
+интерфейс `SessionLifecycleRoutesDeps` (`requireAuth`, `chainMiddleware`,
+`forkMiddleware`, `forwardRemoteSession`, `sessionManager`, `eventBus`,
+`agentRegistry`, тексты группы `SessionLifecycleRouteMessages`,
+`resolveUserId`, `resolveElevated`, `archivePreflight`, `userSettings`,
+`forkWithOwner`, `resolveOwner`, `onSessionForked`, `contextOptimizer`,
+`registerAttachmentRefs`/`blobRefs` — ADR-115, `hasRemoteGetter`, `projectStore`).
+6 148 строк вместо 6 352 (новый модуль — 367), `sessions.ts` впервые ниже
+исторического минимума S1; потолок снижен тем же диффом; перепись публикаций
+переведена на новый файл и имя фабрики.
 
 ✅ Реализовано (2026-10-15). Итог по объектам (было → стало) и состояние на 2026-12-11:
 
@@ -807,9 +828,10 @@ VALIDATION_ERROR`, `404 NOT_FOUND`, `204`), события
    `plugin-services`, `event-ingress`, `orchestrator-services`). В `deps.ts` остались швы
    композиционного корня: хранилище, `processMessage`, `resumeAfterQuestion`, отложенное
    boot-восстановление, Authority-слой, `live`-аксессоры и `return {…}`.
-2. `core/src/server/routes/sessions.ts` (6 783 → **6 352**, волна S идёт: шаг S1 —
+2. `core/src/server/routes/sessions.ts` (6 783 → **6 148**, волна S идёт: шаг S1 —
    вопросы сессии `routes/sessions-questions.ts`, шаг S2 — заметки `routes/sessions-notes.ts`,
-   шаг S3 — ссылки/merge `routes/sessions-references.ts`) —
+   шаг S3 — ссылки/merge `routes/sessions-references.ts`, шаг S4 — жизненный цикл
+   `routes/sessions-lifecycle.ts`) —
    по группам роутов (CRUD, сообщения/очередь, архив,
    перенос, экспорт); риск ниже среднего (есть матрица доступа `session-idor-matrix.test.ts`) (~2 д).
 3. `ui/src/stores/transportStore.ts` (5 564) — по осям состояния (сообщения/сокет/очередь/индикаторы);

@@ -869,9 +869,12 @@
   шаг S2), ссылки и merge (`references*`, `messages/merge`) —
   `routes/sessions-references.ts` (`createSessionReferencesRoutes`, шаг S3;
   проверка доступа к **источнику** — `ensureSourceSessionAccess` — остаётся в
-  фабрике сессий и передаётся модулю явно, инвариант 32): монтируются **внутрь**
-  `createSessionRoutes` на прежних местах, шов форварда передаётся им явно — тип
-  один (`SessionRemoteForward` в `routes/remote-forward.ts`).
+  фабрике сессий и передаётся модулю явно, инвариант 32), жизненный цикл
+  (`fork`/`archive`/`unarchive`/`complete`/`pin`) — `routes/sessions-lifecycle.ts`
+  (`createSessionLifecycleRoutes`, шаг S4; вместе с роутами уехали их швы
+  `requireSessionManage` и `ensureSessionProjectNotArchived` — ADR-154):
+  монтируются **внутрь** `createSessionRoutes` на прежних местах, шов форварда
+  передаётся им явно — тип один (`SessionRemoteForward` в `routes/remote-forward.ts`).
 - LLM локальных сессий в гибриде — через `RemoteProvider` →
   `POST /api/v2/llm/chat/completions` (`providers/remote.ts`); режим — `remote.llm`
   (`server` | `local` | `auto`). Токен берётся у `RemoteSession.getToken()`

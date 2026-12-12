@@ -58,13 +58,9 @@ import {
 import type { ScopeGuardFactory } from '../service-scope.js';
 import { createSessionAccessGuard, createSessionAccessPredicate } from '../session-access-guard.js';
 import type { ArchiveBlocker } from '../../sessions/archive-preflight.js';
-import { UserSettingsService } from '../../sessions/user-settings-service.js';
 // Инвариант 27 / ADR-148: единая публикация сводки сессии (`session.updated` без
 // истории) — вместо копий `getSessionMeta → serializeSession → publish` по роутам.
 import { publishSessionSummary } from '../../sessions/session-events.js';
-// Per-user закреп (`/:id/pin`): общий публикатор личного канала и wire-форма
-// документа настроек — тот же контракт, что у `GET/PUT /user-settings`.
-import { docToWire, userSettingsEventPublisher } from './user-settings.js';
 import type { UserSettingsRepository } from '../../storage/ports/user-settings-repository.js';
 import type { SessionAccessKind } from '../session-access-guard.js';
 import { createSessionModeGuard, getSessionModeDecision } from '../session-mode-guard.js';
@@ -147,6 +143,7 @@ import { createSessionTodoRoutes } from './session-todos.js';
 import { createSessionQuestionsRoutes } from './sessions-questions.js';
 import { createSessionNotesRoutes } from './sessions-notes.js';
 import { createSessionReferencesRoutes } from './sessions-references.js';
+import { createSessionLifecycleRoutes } from './sessions-lifecycle.js';
 // ADR-126 §5: реестр скриптов проекта (`!`-запуск) — HTTP-контур в контуре сессии.
 import { createSessionScriptRoutes } from './session-scripts.js';
 import type { SessionScriptRouteMessages } from './session-scripts.js';
@@ -2028,36 +2025,6 @@ export function createSessionRoutes(
       );
     }
     return null;
-  };
-
-  /**
-   * PROP-154 (Ф4): проект сессии в архиве → `409 PROJECT_ARCHIVED`.
-   *
-   * Каскад архивации проекта гасит все его сессии, поэтому «активная сессия в
-   * архивном проекте» — состояние, которого быть не должно. Оно возникает двумя
-   * путями: форк (`POST /:id/fork` создал бы активного ребёнка в замороженном
-   * дереве) и разархивация отдельной сессии (подняла бы одну запись из
-   * замороженного проекта). Оба пути закрываются на границе — до мутации.
-   *
-   * Это проверка **состояния**, а не прав: доступ к сессии уже проверил
-   * prefix-guard (инвариант 16), поэтому `canEditProject` здесь не запрашивается
-   * (иначе владелец сессии без прав редактора проекта получал бы 403 вместо
-   * честного 409). `remote:` — проверяет удалённая сторона.
-   */
-  const ensureSessionProjectNotArchived = async (
-    c: Context,
-    session: Session,
-  ): Promise<Response | null> => {
-    if (!session.projectId || !deps.projectStore) return null;
-    if (hasRemoteGetter && isRemoteRef(session.projectId)) return null;
-    // Проект мог исчезнуть (окружение/миграция) — «нет проекта» не архив:
-    // сессия без проекта живёт по общим правилам (ADR-040).
-    const project = await deps.projectStore.load(session.projectId).catch(() => null);
-    if (!project?.archivedAt) return null;
-    return c.json(
-      { error: { code: 'PROJECT_ARCHIVED', message: 'Проект в архиве — изменения запрещены' } },
-      409,
-    );
   };
 
   /**
@@ -6087,215 +6054,44 @@ export function createSessionRoutes(
     return c.json(await redactNode(tree));
   });
 
-  app.post('/:id/fork', chainMiddleware([auth.requireAuth, ...forkMiddleware]), async (c) => {
-    const id = c.req.param('id');
-    const body = await c.req.json().catch(() => ({}));
-    // Гибрид: форк — копия истории удалённого мира; ответ получает `remote:`.
-    const forkedRemote = await forwardRemoteSession(
-      c, id, (client, localId) => client.forkSession(localId, body as Record<string, unknown>),
-      (result) => toRemote(result as Record<string, unknown>), 201,
-    );
-    if (forkedRemote) return forkedRemote;
-    // PROP-154 (Ф4): в архивном проекте форк запрещён — ребёнок родился бы
-    // активным в замороженном дереве (его file/shell/git-тулы писали бы в
-    // архивный workspace). Проверка только для локального пути: `remote:`-ветка
-    // выше — правила удалённого мира его же и проверяют.
-    const forkSource = await sessionManager.getSessionMeta(id);
-    if (forkSource) {
-      const projectArchived = await ensureSessionProjectNotArchived(c, forkSource);
-      if (projectArchived) return projectArchived;
-    }
-    const forkOptions: { messageId?: string; messageIndex?: number; title?: string; userId?: string; ownerId?: string } = {
-      messageId: body.message_id ?? body.messageId,
-      messageIndex: body.message_index ?? body.messageIndex,
-      title: body.title,
-    };
-    if (forkWithOwner) {
-      const owner = await resolveOwner(c);
-      forkOptions.userId = owner;
-      forkOptions.ownerId = owner;
-    }
-    const fork = await sessionManager.forkSession(id, forkOptions);
-    // ADR-115: форк копирует сообщения (с вложениями) под новыми id — копия тоже
-    // владелец объектов (`blob_refs`), иначе после удаления исходного сообщения
-    // GC счёл бы объект сиротой, а форк показывал бы битую картинку.
-    if (deps.attachments?.blobRefs) {
-      const blobRefs = deps.attachments.blobRefs;
-      for (const message of fork.messages) {
-        await registerAttachmentRefs(blobRefs, message.id, message.parts);
-      }
-    }
-    // См. POST /: подписка EventHub до publish (иначе session.fork.created теряется).
-    await opts.onSessionForked?.(await resolveUserId(c), fork.id);
-    eventBus.publish(fork.id, 'session.fork.created', serializeSession(fork, { agentRegistry }));
-    // Точечный ответ — сводка без истории.
-    // ADR-119: `context_usage` — занятость контекста «прямо сейчас».
-    return c.json(
-      serializeSession(fork, {
-        agentRegistry,
-        ...SUMMARY_SERIALIZE_OPTS,
-        contextOptimizer: deps.contextOptimizer,
-      }),
-      201,
-    );
-  });
-
-  /**
-   * PROP-154 (Ф1–Ф3): право на **управление** сессией (архив, снятие архива,
-   * отметка «завершена») — владелец сессии или сквозной доступ (ADMIN/LEAD).
-   *
-   * Один шов вместо копий проверки в каждом хендлере: копии уже начинали
-   * расходиться, а пятый путь снова развёл бы правило (инвариант 16 — правило
-   * на границе, но там только «доступ к ресурсу»; управление — его надстройка).
-   * Возвращает готовый отказ 403 либо `null` — «можно».
-   */
-  const requireSessionManage = async (c: Context, session: Session): Promise<Response | null> => {
-    const uid = await resolveUserId(c);
-    if ((await opts.resolveElevated?.(c)) ?? false) return null;
-    if (session.ownerId === uid || session.userId === uid) return null;
-    return c.json({ error: { code: 'FORBIDDEN', message: messages.forbidden(c) } }, 403);
-  };
-
-  // POST /api/v2/sessions/:id/archive — PROP-154 (Ф1): архив (read-only). Владелец/ADMIN/LEAD.
-  // PROP-154 (Ф4): ручной архив — маркер каскада (`archivedByProject`) не ставится:
-  // разархивация проекта не должна поднимать сессию, которую погасил человек.
-  // `updated_at` при этом не двигается (менеджер: `touchUpdatedAt: false`).
-  app.post('/:id/archive', auth.requireAuth, async (c) => {
-    const id = c.req.param('id');
-    const session = await sessionManager.getSessionMeta(id);
-    if (!session) {
-      return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
-    }
-    const denied = await requireSessionManage(c, session);
-    if (denied) return denied;
-    const body = (await c.req.json().catch(() => ({}))) as { force?: boolean };
-    if (!body.force) {
-      const blockers = await opts.archivePreflight?.(id) ?? [];
-      if (blockers.length > 0) {
-        return c.json(
-          {
-            error: {
-              code: 'ARCHIVE_BLOCKED',
-              message: messages.archiveBlocked(c, blockers.map((b) => b.reason)),
-              details: { reasons: blockers.map((b) => b.reason), blockers },
-            },
-          },
-          409,
-        );
-      }
-    }
-    await sessionManager.archiveSession(id);
-    // Инвариант 27: мутация видна другому клиенту — `session.updated` (сводка).
-    // Хелпер сам читает свежие метаданные и публикует сводку (`SUMMARY_SERIALIZE_OPTS`,
-    // без истории); DTO ответа — те же метаданные (нет — предварительное чтение).
-    const meta = await publishSessionSummary(eventBus, sessionManager, id, { agentRegistry }) ?? session;
-    return c.json(serializeSession(meta, { agentRegistry, ...SUMMARY_SERIALIZE_OPTS }), 200);
-  });
-
-  // POST /api/v2/sessions/:id/unarchive — PROP-154 (Ф1): выход из архива (без preflight).
-  // PROP-154 (Ф4): сессия архивного проекта не поднимается (`409 PROJECT_ARCHIVED`) —
-  // каскад архивации проекта гасит его сессии целиком, и «одна активная запись в
-  // замороженном проекте» — состояние, которого быть не должно. Сначала выход из
-  // архива проекта, потом сессия.
-  app.post('/:id/unarchive', auth.requireAuth, async (c) => {
-    const id = c.req.param('id');
-    const session = await sessionManager.getSessionMeta(id);
-    if (!session) {
-      return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
-    }
-    const denied = await requireSessionManage(c, session);
-    if (denied) return denied;
-    const projectArchived = await ensureSessionProjectNotArchived(c, session);
-    if (projectArchived) return projectArchived;
-    // Идемпотентно: уже активная сессия остаётся активной (ответ — свежий DTO).
-    // Мутация — в менеджере (`touchUpdatedAt: false`: служебная метка не двигает
-    // сессию в дереве; маркер каскада снимается вместе с `archivedAt`).
-    await sessionManager.unarchiveSession(id);
-    const meta = await publishSessionSummary(eventBus, sessionManager, id, { agentRegistry }) ?? session;
-    return c.json(serializeSession(meta, { agentRegistry, ...SUMMARY_SERIALIZE_OPTS }), 200);
-  });
-
-  // POST /api/v2/sessions/:id/complete — PROP-154 (Ф3): отметка «сессия завершена».
-  // Владелец/ADMIN/LEAD. Тело обязано нести boolean `completed` (нет ключа или
-  // не boolean — 400: пустое тело не снимает отметку молча). `completed:true` —
-  // только если все ToDo `completed` (пустой список — можно), иначе 409
-  // `SESSION_NOT_COMPLETABLE`; снятие (`completed:false`) — всегда. Архивная
-  // сессия — read-only (guard: `/:id/complete` не в whitelist → 409).
-  app.post('/:id/complete', auth.requireAuth, async (c) => {
-    const id = c.req.param('id');
-    const rawBody = await c.req.json().catch(() => undefined);
-    const completedRaw = typeof rawBody === 'object' && rawBody !== null && !Array.isArray(rawBody)
-      ? (rawBody as { completed?: unknown }).completed
-      : undefined;
-    if (typeof completedRaw !== 'boolean') {
-      return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Поле completed должно быть boolean' } }, 400);
-    }
-    const completed = completedRaw;
-    const session = await sessionManager.getSessionMeta(id);
-    if (!session) {
-      return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
-    }
-    const denied = await requireSessionManage(c, session);
-    if (denied) return denied;
-    const uid = await resolveUserId(c);
-    // `touchUpdatedAt: false` — отметка «завершена» служебная: она не должна
-    // переставлять запись в дереве (сортировка по `updatedAt`), иначе снятие
-    // галочки «оживляло» бы давно закрытую сессию наверху списка (PROP-154 Ф4).
-    const result = await sessionManager.mutateMeta(id, (meta) => {
-      if (completed) {
-        const todos = meta.todos ?? [];
-        const allDone = todos.length === 0 || todos.every((t) => t.status === 'completed');
-        if (!allDone) return 'NOT_ALL_COMPLETED' as const;
-        meta.completedAt = nowISO();
-        meta.completedBy = uid;
-      } else {
-        meta.completedAt = undefined;
-        meta.completedBy = undefined;
-      }
-      return 'OK' as const;
-    }, { touchUpdatedAt: false, shouldWrite: (ok) => ok !== 'NOT_ALL_COMPLETED' });
-    // Сессия исчезла между чтением и мутацией (TOCTOU) — для клиента это 404,
-    // а не «не все ToDo выполнены» (409 — только про незакрытые пункты).
-    if (!result.found) {
-      return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
-    }
-    if (result.value === 'NOT_ALL_COMPLETED') {
-      return c.json(
-        { error: { code: 'SESSION_NOT_COMPLETABLE', message: 'Не все пункты ToDo выполнены' } },
-        409,
-      );
-    }
-    const meta = await publishSessionSummary(eventBus, sessionManager, id, { agentRegistry }) ?? session;
-    return c.json(serializeSession(meta, { agentRegistry, ...SUMMARY_SERIALIZE_OPTS }), 200);
-  });
-
-  // POST /api/v2/sessions/:id/pin — PROP-154 (Ф2): закреп сессии у текущего пользователя.
+  // ===========================================================================
+  // ADR-095 шаг S4: жизненный цикл сессии — `POST /:id/fork|archive|unarchive|
+  // complete|pin` — под-фабрика `routes/sessions-lifecycle.ts`.
   //
-  // Публикация — **личный** канал (`user_settings.updated`), а не `session.updated`:
-  // закреп — per-user факт, сама сессия не меняется (и сводка сессии чужим не нужна).
-  // Общий публикатор — `userSettingsEventPublisher` (wire snake_case — ту же форму
-  // читает UI); хелпер `publishSessionSummary` здесь не применим.
-  app.post('/:id/pin', auth.requireAuth, async (c) => {
-    let body: unknown;
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Невалидное тело pin-запроса' } }, 400);
-    }
-    if (typeof body !== 'object' || body === null || Array.isArray(body) || typeof (body as Record<string, unknown>).pinned !== 'boolean') {
-      return c.json({ error: { code: 'VALIDATION_ERROR', message: 'Невалидное тело pin-запроса' } }, 400);
-    }
-    const userId = await resolveUserId(c);
-    if (!userId) return c.json({ error: { code: 'FORBIDDEN', message: messages.forbidden(c) } }, 403);
-    if (!opts.userSettings) return c.json({ error: { code: 'SERVICE_UNAVAILABLE', message: 'Per-user настройки недоступны' } }, 503);
-    const service = new UserSettingsService({
-      userSettings: opts.userSettings,
-      publishUserEvent: userSettingsEventPublisher(deps.eventBus),
-    });
-    const settings = await service.togglePinnedSession(userId, c.req.param('id'), (body as Record<string, unknown>).pinned as boolean);
-    // Ответ — wire-форма (snake_case), как у `GET/PUT /user-settings` и favorite.
-    return c.json({ settings: docToWire(settings) }, 200);
-  });
+  // Монтируется **внутрь** приложения сессий на прежнем месте (порядок
+  // регистрации роутов не менялся), то есть под тем же prefix-guard'ом доступа
+  // (инвариант 16: проверок доступа к ресурсу в обработчиках нет). Надстройка
+  // «право на управление» (`requireSessionManage`), запрет форка/разархивации в
+  // архивном проекте (`409 PROJECT_ARCHIVED`), «служебные метки не двигают
+  // `updated_at`» и публикация (сводка `session.updated` / личный канал
+  // `user_settings.updated` для закрепа) уехали вместе с роутами — дословно
+  // (ADR-154).
+  // ===========================================================================
+  app.route(
+    '/',
+    createSessionLifecycleRoutes({
+      requireAuth: auth.requireAuth,
+      chainMiddleware,
+      forkMiddleware,
+      forwardRemoteSession,
+      sessionManager,
+      eventBus,
+      agentRegistry,
+      messages,
+      resolveUserId,
+      ...(opts.resolveElevated ? { resolveElevated: opts.resolveElevated } : {}),
+      ...(opts.archivePreflight ? { archivePreflight: opts.archivePreflight } : {}),
+      ...(opts.userSettings ? { userSettings: opts.userSettings } : {}),
+      forkWithOwner,
+      resolveOwner,
+      ...(opts.onSessionForked ? { onSessionForked: opts.onSessionForked } : {}),
+      ...(deps.contextOptimizer ? { contextOptimizer: deps.contextOptimizer } : {}),
+      registerAttachmentRefs,
+      ...(deps.attachments?.blobRefs ? { blobRefs: deps.attachments.blobRefs } : {}),
+      hasRemoteGetter,
+      ...(deps.projectStore ? { projectStore: deps.projectStore } : {}),
+    }),
+  );
 
   // ===========================================================================
   // ADR-095 шаг S3: ссылки на сессии (`references*`) и слияние истории
