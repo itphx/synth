@@ -71,7 +71,7 @@
 | `backend/src/app/deps.ts` | 286 (`backend/src/app.ts` после выноса) | 3 516 | то же в backend |
 | `core/src/server/routes/sessions.ts` | — (в таблицу решения не входил) | 6 783 | роут-фабрика сессий: новый объект |
 | `ui/src/stores/transportStore.ts` | — (в таблицу решения не входил) | 5 564 | стор транспорта: новый объект |
-| `core/src/engine/tools/task/run-cycle.ts` | 29 (`engine/tools/task.ts` после выноса) | 4 186 | вынесенный цикл саб-агента вырос сам; волна R: 1 998 после K2e |
+| `core/src/engine/tools/task/run-cycle.ts` | 29 (`engine/tools/task.ts` после выноса) | 4 186 | вынесенный цикл саб-агента вырос сам; волна R: 1 998 после K2e; фазы разложены по модулям (K3a/K3b), сам остаток цикла (1 998) — потолок бюджета |
 
 Пути сокращены: `core/…` = `packages/core/src/…`, `backend/…` = `packages/backend/src/…`,
 `ui/…` = `packages/ui/src/…`, `shared/…` = `packages/shared/src/…`.
@@ -100,7 +100,11 @@
 <!-- code-metrics: packages/ui/src/stores/transport/live-turn.ts = 761 -->
 <!-- code-metrics: packages/ui/src/stores/transport/queue.ts = 432 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/run-cycle.ts = 1998 -->
-<!-- code-metrics: packages/core/src/engine/tools/task/phases/execute-tools.ts = 1003 -->
+<!-- code-metrics: packages/core/src/engine/tools/task/phases/execute-tools.ts = 99 -->
+<!-- code-metrics: packages/core/src/engine/tools/task/phases/tools/input.ts = 87 -->
+<!-- code-metrics: packages/core/src/engine/tools/task/phases/tools/prepare.ts = 439 -->
+<!-- code-metrics: packages/core/src/engine/tools/task/phases/tools/run.ts = 208 -->
+<!-- code-metrics: packages/core/src/engine/tools/task/phases/tools/commit.ts = 285 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/phases/finalize/env.ts = 76 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/phases/finalize/stop-record.ts = 72 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/phases/finalize/terminal.ts = 599 -->
@@ -1470,6 +1474,46 @@ single-flight загрузка (`mergeHistory`/`fetchHistory`/`runHistoryMergeLo
 `run-cycle.ts` снижен `4186 → 4144` тем же диффом; новые модули (110 и 66 строк) ниже порога
 800, их потолок держит общий порог `pnpm size`, обязательные строки `code-metrics` — выше.
 
+**Декомпозиция (run-cycle, шаг K3b):** фаза «батч тулов» разложена по трём шагам —
+`task/phases/execute-tools.ts` (**1 003**, K2d) стал тонким оркестратором (**99**) поверх
+`task/phases/tools/`; все модули ниже нормы 800, строка бюджета `execute-tools.ts` и его
+`code-metrics` сняты (сейчас 99 строк).
+
+- `tools/input.ts` (**87**) — входы фазы `ExecuteToolsInput` (перенесено дословно).
+  Отдельный модуль, потому что тип читают все три шага; `execute-tools.ts` его
+  реэкспортирует — поверхность прежняя.
+- `tools/prepare.ts` (**439**) — **шаг 1**, последовательный в порядке вызовов модели:
+  разбор аргументов (вкл. оборванный лимитом вывода JSON — ADR-041 × opencode
+  `tool.input-incomplete`), doom-loop, проверка прав ребёнка (ADR-029), `ask`-ожидание
+  (PROP-127 T5), сборка `ToolContext` вызова и IPI-обёртка исполнения (ADR-146);
+  `tool_call.started` публикует `instrumentRun` — в момент реального старта (ADR-118).
+- `tools/run.ts` (**208**) — **шаг 2**, approvals ADR-106 (все `ask` сегмента разом,
+  каскад отказов), таймауты инструментов ADR-143 (исход на слот, а не падение батча),
+  параллельный `runToolBatch` и **барьер** гранта «Разрешить в сессии» (исполнение идёт
+  группами; следующие вызовы готовятся после фиксации барьерного).
+- `tools/commit.ts` (**285**) — **шаг 3**, последовательный в порядке вызовов модели:
+  `tool_call.result`, `st.allSubagentToolCalls`/`st.stepToolResults`, парные `tool`-сообщения
+  (ADR-117/ADR-155), `metadata.tool_results` сообщения шага (ADR-118 §1 / ADR-144 — точечно,
+  под локом), IPI-обёртка для неисполнявшихся вызовов и сбоя батча.
+- `execute-tools.ts` (**99**) — оркестратор: подготовка вызовов → исполнение сегмента →
+  запись `metadata.tool_results` шага.
+
+**Дословность** (программная сверка переноса, обратная нормализация): тела семи
+объявлений (интерфейс входов, `runSubagentTool`, `prepareSubagentToolCall`,
+`runSubagentToolSegment`, `persistChildStepToolResults`, `persistSubagentToolMessage`,
+`commitSubagentToolCall`) совпадают с исходником **построчно** — расхождений 0 после снятия
+документированных добавок (строка параметра `input`, пролог destructuring, префикс
+`input, ` у внутренних вызовов, отступ замыкания). Сверка оркестратора: три
+содержательные строки (вызовы `prepareSubagentToolCall`/`runSubagentToolSegment`/
+`persistChildStepToolResults`) + сужение destructuring `{ st, toolCalls }` — больше одной
+строки не изменено (порядок фаз, порядок публикации событий и комментарии сохранены).
+
+**Поверхность не изменилась.** `run-cycle.ts` зовёт тот же `executeToolBatch(input)`
+(сменился только путь импорта — K2d путь и остался), `ExecuteToolsInput` реэкспортирован
+из `phases/execute-tools.js`; публичная перепись `run-cycle.ts` по AST пустая (8 имён),
+тесты `src/engine/tools/task/` не правились (419 зелёных), перепись вызовов провайдера — 7/7
+(эта фаза провайдера не зовёт, запись allowlist не менялась).
+
 **Декомпозиция (run-cycle, шаг K3a):** фаза финализации разложена по исходам —
 `task/phases/finalize-turn.ts` (**1 081**, K2e) стал каталогом `task/phases/finalize/`:
 все модули ниже нормы 800, строка бюджета `finalize-turn.ts` и его `code-metrics` сняты.
@@ -1872,8 +1916,11 @@ chunk.model` → `setSubagentModel(chunk.model)` и чтение `getSubagentMod
    `task/phases/call-provider.ts`; шаг K2d — фаза батча тулов
    `task/phases/execute-tools.ts`; шаг K2e — финализация хода
    `task/phases/finalize-turn.ts`; шаг K3a — раскладка финализации по исходам
-   `task/phases/finalize/`) — цикл
-   саб-агента на фазы; риск средний (~1–2 д).
+   `task/phases/finalize/`; шаг K3b — раскладка батча тулов по шагам `task/phases/tools/`).
+   После K3b все модули волны в норме 800, кроме самого `run-cycle.ts` (1 998) — его
+   остаток (скелет цикла: связка cancel-токена, режимная фильтрация тулов, retry-цикл
+   провайдера, решения по исходу шага) держит потолок бюджета и разбирается отдельным шагом
+   (K4 — следующий); риск средний (~1–2 д).
 5. `core/src/engine/orchestrator.ts` (12 522) — **последним**, фазами под тестами, начиная с остатка 6b-2;
    риск высокий (~3–5 д).
 

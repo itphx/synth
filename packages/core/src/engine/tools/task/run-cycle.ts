@@ -31,7 +31,7 @@ import { messageToLLMMessage } from './prompt.js';
 import { applySteerInjections, dropSteerInjections } from '../../steering/apply.js';
 // ADR-118 §5 (addendum «живость хода»): heartbeat вызова (ход ребёнка — в
 // `phases/prepare-turn.ts`, вместе с остальной подготовкой шага, K2b;
-// `tool_call.progress` инструмента — в `phases/execute-tools.ts`, K2d).
+// `tool_call.progress` инструмента — в `phases/tools/prepare.ts`, K2d/K3b).
 import { makeReasoningParts, toLlmReasoningBlocks, type ReasoningBlockLike } from '../../reasoning-blocks.js';
 import { hasVisibleStepContent } from '../../orchestrator/persistence.js';
 // ADR-155 (аддендум): у ребёнка тоже могут остаться открытые tool-вызовы после
@@ -92,9 +92,9 @@ import {
   createSubagentProgress,
   createSubagentStream,
 } from './phases/call-provider.js';
-// ADR-095 (K2d): батч тулов шага (подготовка → исполнение → фиксация) —
-// `phases/execute-tools.ts`: approvals, таймауты, doom-loop и парные
-// `tool`-результаты живут там, цикл решает, что делать с их исходом.
+// ADR-095 (K2d, K3b): батч тулов шага (подготовка → исполнение → фиксация) —
+// `phases/execute-tools.ts` + шаги в `phases/tools/`: approvals, таймауты,
+// doom-loop и парные `tool`-результаты живут там, цикл решает по их исходу.
 import { executeToolBatch } from './phases/execute-tools.js';
 // ADR-095 (K2e, K3a): финализация хода — отчёты исходов, QA-эскалация (ADR-034),
 // сборка `task`-результата и durable-запись остановки (ADR-150) —
@@ -1850,7 +1850,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
       // Подготовка вызовов (в порядке модели), approvals (ADR-106), исполнение
       // батча, таймауты инструментов (ADR-143), doom-loop (ADR-041) и фиксация
       // парных `tool`-результатов (ADR-155) — `executeToolBatch`
-      // (`phases/execute-tools.ts`). Порядок вызовов и порядок публикации
+      // (`phases/execute-tools.ts`, шаги — в `phases/tools/`). Порядок вызовов и порядок публикации
       // событий прежние: подготовка и фиксация последовательны, исполнение
       // параллельно; результаты вызовов шага фаза пишет в сообщение шага сама.
       await executeToolBatch({
