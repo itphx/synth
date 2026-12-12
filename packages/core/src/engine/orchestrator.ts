@@ -1,5 +1,5 @@
-import type { Message, Project, Session, ProviderConfig as SharedProviderConfig, TokenUsage, AgentDefinition, PromptMeta, PromptManifest, PromptState, PromptHistoryInfo, PromptToolDetail, ToolsPolicy, ToolsDisabledConfig, McpServerEffective, McpToolDetail, McpNetworkPolicy, SkillsDisabledRequest, ProfileStore, SessionWorktree, AttachmentModality, AttachmentFamily, AttachmentsConfig, ModelConfig, MediaPartData, Part, ToolAttachmentRef, ModelCompatibility, LLMReasoningBlock, LlmFinishReason, ContextWindowPolicy, ToolContext, ToolDefinition, CommandAuditEntry, CommandAuditTool, AuthorityPrincipal } from '@itphx/synth-shared';
-import { MessageRole, nowISO, generateId, makeMediaPart, makeTextPart, generateStreamId, stripNullBytes, stripNullBytesDeep, STEER_INTERRUPTED_METADATA_KEY, appendReasoningBlock, attachmentsConfigSchema, appendMediaPlaceholders, mediaTypeOfMime, effortForReasoningLevel, nativeAudioFormatForMime } from '@itphx/synth-shared';
+import type { Message, Project, Session, ProviderConfig as SharedProviderConfig, TokenUsage, AgentDefinition, PromptMeta, PromptManifest, PromptState, PromptHistoryInfo, PromptToolDetail, ToolsPolicy, ToolsDisabledConfig, McpServerEffective, McpToolDetail, McpNetworkPolicy, SkillsDisabledRequest, ProfileStore, SessionWorktree, AttachmentModality, AttachmentFamily, AttachmentsConfig, ModelConfig, MediaPartData, Part, ToolAttachmentRef, ModelCompatibility, ContextWindowPolicy, ToolContext, ToolDefinition, CommandAuditEntry, CommandAuditTool, AuthorityPrincipal } from '@itphx/synth-shared';
+import { MessageRole, nowISO, generateId, makeMediaPart, makeTextPart, generateStreamId, stripNullBytesDeep, STEER_INTERRUPTED_METADATA_KEY, attachmentsConfigSchema, appendMediaPlaceholders, mediaTypeOfMime, nativeAudioFormatForMime } from '@itphx/synth-shared';
 import type { RouterConfig, PermissionConfig, PermissionRule, PlanMode, SessionMode, SecurityConfig, LLMGatewayConfig, ReasoningLevel, PermissionDecision, PermissionPreview, Currency, InstructionsConfig, WorkspaceOutsideRootPolicy, DecisionConfig, SshMode } from '@itphx/synth-shared';
 import type { AutoTitleConfig } from '@itphx/synth-shared/config';
 import type { ResolvedExecutionConfig } from '@itphx/synth-shared';
@@ -22,7 +22,7 @@ import { computeUsageCost } from '../providers/usage.js';
 import type { UsageCostBreakdown } from '../providers/usage.js';
 
 import type { LLMMessage, LLMAttachment, CancellationToken, BaseProvider, SystemPromptPayload, CachePolicy } from '../providers/base.js';
-import { ProviderFactory, resolveProviderCompatibility, buildChatOptions } from '../providers/base.js';
+import { ProviderFactory, resolveProviderCompatibility } from '../providers/base.js';
 import { ContextBuilder } from './context/builder.js';
 import { ContextOptimizer } from './context/optimizer.js';
 import type { ContextOptimizerGatewayHooks, CompressionMode } from './context/optimizer.js';
@@ -236,7 +236,6 @@ import {
 } from './output-limit-notice.js';
 import { appendStopRecord } from './stop-record.js';
 import type { BudgetGate, BudgetStepVerdict } from '../budgets/types.js';
-import { usageTokens } from '../budgets/evaluator.js';
 // ADR-041 × opencode `tool.input-incomplete`: аргументы tool-call'а, оборванные
 // лимитом вывода, не исполняются — модели возвращается причина с подсказкой.
 import { inputIncompleteResult, isIncompleteToolCall } from './tools/incomplete-call.js';
@@ -254,7 +253,6 @@ import { applySteerInjections } from './steering/apply.js';
 import type { SteerRequeueResult } from './steering/apply.js';
 import { saveAssistantMessage, getAssistantSecrets, resolveAssistantStatus, hasVisibleStepContent, type SaveAssistantMessageDeps, type AssistantMessageStatus, type AssistantMessageStep, type ExistingMessageRef } from './orchestrator/persistence.js';
 import { StreamMessageDraft } from './orchestrator/stream-persistence.js';
-import { StreamTiming } from './orchestrator/stream-stats.js';
 // ADR-095 (шаг O1): единственная сборка `ToolContext` вызова тула — вынесена
 // вместе со своими входами (`ToolContextDeps`). `resolveWorkspaceSubPath` —
 // публичная точка входа фасада, реализация переехала туда же.
@@ -262,21 +260,15 @@ import { buildToolContext, resolveWorkspaceSubPath as workspaceSubPathOf, type T
 // ADR-118 §1/§4: единая точка публикации `turn.*`/`step.*`/`part.*` и
 // детерминированных идентификаторов частей (`msg:text:N`, `callId`).
 import {
-  publishPartDelta,
   publishPartUpdated,
   publishStepFinished,
-  publishStepStarted,
   publishStepToolsFinished,
   publishStepToolsStarted,
   publishTurnFinished,
   publishTurnStarted,
-  reasoningPartId,
-  textPartId,
   toolCallPart,
   toolCallPartId,
-  liveStepParts,
 } from './orchestrator/turn-events.js';
-import { setLiveStreamSnapshot } from './live-stream-snapshot.js';
 import { formatLlmError, errorTypeI18n, handleLlmFailure, type LlmFailureContext } from './orchestrator/errors.js';
 import {
   compressionFailureReason,
@@ -286,14 +278,12 @@ import {
   type ForceCompressionResult,
 } from './orchestrator/compression.js';
 import { buildOverflowRetryMessages } from './orchestrator/overflow.js';
-import { classifyLlmError } from './llm-error.js';
 import { resolveModelContextWindow, getEffectiveModel, wrapWithGateway, getProvider, routeProvider, modelGroupTurnKey, resolveAgentModelPair, type ProviderOverrides, type RouteProviderDeps, type RouteProviderOptions, type RouteProviderResult } from './orchestrator/routing.js';
 // ACL модели: тот же резолвер доступа, что у HTTP-приёма, WS-канала и тула `task`.
 import { findForbiddenModelPair, type ModelAccessHolder, type ModelAccessPrincipal, type ModelPairRef } from '../models/model-access.js';
 // ADR-156: модель-группы (балансиры) — резолв варианта на границе хода.
 import type { ModelGroupAttemptsTracker, ModelGroupPairKey, ModelGroupResolution } from '../models/model-groups.js';
 import { DEFAULT_MAX_OUTPUT_TOKENS, resolveMaxOutputTokens } from './orchestrator/max-output.js';
-import { ContextLengthExceededError } from '../providers/exceptions.js';
 import { sessionMessagesToLlm as sessionMessagesToLlmFn, buildPromptHistoryInfo as buildPromptHistoryInfoFn, lastPromptMeta as lastPromptMetaFn, instructionsMemoKey as instructionsMemoKeyFn, resolveTurnQuery as resolveTurnQueryFn, type CurrentModelPair, type LlmHistoryOptions } from './orchestrator/prompt-info.js';
 import { resolveHistoryNormalization } from './orchestrator/history-normalize.js';
 import { publishLocalCompletion as publishLocalCompletionFn, finishLocalCommand as finishLocalCommandFn, type FinishLocalCommandDeps, type LocalCommandDescriptor } from './orchestrator/commands.js';
@@ -308,6 +298,9 @@ import { runToolLoopPrepare, MAX_MID_TURN_COMPRESSIONS as LOOP_MAX_MID_TURN_COMP
 import { runToolLoopStart, type ToolLoopStartDeps } from './orchestrator/phases/tool-loop-start.js';
 // ADR-095 (шаг O4a): состояние хода — единый объект накоплений (`st`).
 import { createToolLoopState } from './orchestrator/tool-loop/cycle-state.js';
+// ADR-095 (шаг O4b): вызов провайдера и стрим шага — ресурсы шага, окно
+// контекста, накопление ответа и классификация исхода вызова.
+import { runToolLoopCall, type ToolLoopCallDeps } from './orchestrator/phases/tool-loop-call.js';
 import type { AnalyticsRecorder } from '../analytics/recorder.js';
 import { toCoreProviderConfig } from './router/index.js';
 
@@ -7026,6 +7019,30 @@ export class ChatOrchestrator {
   }
 
   /**
+   * ADR-095 (шаг O4b): зависимости фазы вызова провайдера
+   * (`orchestrator/phases/tool-loop-call.ts`).
+   *
+   * Тот же приём, что у прочих фаз: снимки читаются в момент вызова (порт
+   * сессий, период персиста черновика, проба окна, бюджеты), функции-швы
+   * приходят замыканиями — фаза не знает класса и не держит ссылки на него.
+   */
+  private _toolLoopCallDeps(): ToolLoopCallDeps {
+    return {
+      sessionManager: this._sessionManager,
+      streamPersistIntervalMs: this._streamPersistIntervalMs,
+      estimatePromptChars: (messages, systemPrompt, tools) =>
+        this._estimatePromptChars(messages, systemPrompt, tools),
+      resolveMessageModel: (chunkModel, finalModel, p, targetSession) =>
+        this._resolveMessageModel(chunkModel, finalModel, p, targetSession),
+      computeMessageCost: (model, usage) => this._computeMessageCost(model, usage),
+      contextWindowPolicy: this._contextWindowPolicy,
+      optimizer: this._optimizer,
+      resolveContextFitReserve: (args) => this._resolveContextFitReserve(args),
+      budgets: this._budgets,
+    };
+  }
+
+  /**
    * ADR-070 §2.6: авто-именование сессии после **раннего** ответа хода
    * (микро-слой/локальная команда): провайдера хода ещё нет — резолвим его из
    * сессии для авто-имени. Гарды `shouldAutoTitle` отсекают приветствие,
@@ -7316,266 +7333,36 @@ export class ChatOrchestrator {
         const stepLimitStep = prepared.stepLimitStep;
         const stepMessages: LLMMessage[] = prepared.stepMessages;
 
-        let accumulatedContent = '';
-        let accumulatedReasoning = '';
-        // Anthropic: подпись thinking-блока и opaque `redacted_thinking` этой
-        // итерации. Подпись валидна ровно для своего текста, поэтому копится
-        // вместе с `accumulatedReasoning` и персистится тем же сообщением.
-        let accumulatedReasoningSignature: string | undefined;
-        let accumulatedReasoningRedacted: string[] | undefined;
-        /** Anthropic: блоки reasoning этой итерации (каждый со своей подписью). */
-        let iterationReasoningBlocks: LLMReasoningBlock[] | undefined;
-        let toolCalls: Record<string, unknown>[] | undefined = [];
-        let chunkModel: string | undefined;
-        // ADR-118 §4: последний опубликованный текст рассуждений шага —
-        // чтобы не публиковать `part.updated` на каждый кумулятивный чанк.
-        let publishedReasoning: string | undefined;
-        // ADR-070: usage текущей итерации (running total от провайдера) для live.
-        let iterationUsage: TokenUsage | undefined;
-        /**
-         * ADR-041 × continuation: причина завершения **этого** шага.
-         *
-         * `finalFinishReason` живёт весь ход (его читает эпилог), поэтому
-         * решение «продолжать или финализировать» берёт собственную причину
-         * шага: иначе шаг без `finish_reason` унаследовал бы `length` прошлого
-         * шага и ход «продолжался» бы по чужой причине.
-         */
-        let stepFinishReason: LlmFinishReason | undefined;
+        // ADR-095 (шаг O4b): вызов провайдера и стрим шага (ресурсы шага —
+        // идентификатор сообщения, тайминги, черновик; предохранитель
+        // контекстного окна; сам вызов и накопление ответа) вынесены в
+        // `orchestrator/phases/tool-loop-call.ts`; порядок прежний.
+        const called = await runToolLoopCall({
+          st, session, provider, providerName, modelName, streamId, turnId,
+          streamStartedAt, effectiveAgentRole, agentDef, loadedTokenRatio,
+          finalSystemPrompt, debugCollector, cancelToken, publishChunk,
+          stepLimitStep, stepMessages, turnContextOverride,
+        }, this._toolLoopCallDeps());
+        // Накопления шага — те же имена, что были локальными переменными цикла.
+        const {
+          stepIndex, stepMessageId, stepTiming, stepStartedAt, iterationPromptChars, draft,
+          content: accumulatedContent,
+          reasoning: accumulatedReasoning,
+          reasoningSignature: accumulatedReasoningSignature,
+          reasoningRedacted: accumulatedReasoningRedacted,
+          reasoningBlocks: iterationReasoningBlocks,
+          iterationBlocks,
+          toolCalls,
+          chunkModel,
+          usage: iterationUsage,
+          finishReason: stepFinishReason,
+        } = called.step;
 
-        // Размер промпта этой итерации (символы) — считаем один раз и
-        // переиспользуем для best-effort оценки input, пока нет точных токенов.
-        // Для первой итерации берём стартовое значение (сообщения не менялись).
-        const iterationPromptChars = st.toolIteration === 0
-          ? st.lastIterationPromptChars
-          : this._estimatePromptChars(
-            stepMessages, finalSystemPrompt, st.tools as Record<string, unknown>[] | undefined,
-          );
-        st.lastIterationPromptChars = iterationPromptChars;
-
-        // ADR-118 §1: шаг = один вызов LLM = одно assistant-сообщение.
-        // Идентификатор сообщения шага известен ДО первого чанка — по нему
-        // публикуются `step.started`, `part.delta` и `part.updated`.
-        const stepIndex = st.toolIteration;
-        const stepMessageId = generateId();
-        // Тайминги шага (число чанков, моменты первого/последнего) — в
-        // `step.finished.timings` (ADR-118 §4).
-        const stepTiming = new StreamTiming(streamStartedAt);
-        st.lastStepTiming = stepTiming;
-        st.lastStepMessageId = stepMessageId;
-        // ADR-102: начало вызова LLM — для `metadata.step_duration_ms`
-        // (длительность **своего** шага; `duration_ms` остаётся длительностью хода).
-        const stepStartedAt = Date.now();
-        st.lastStepStartedAt = stepStartedAt;
-        // Шаг 2б: черновик частичного стрима этой итерации. Запись создаётся
-        // при первом непустом контенте/рассуждении и далее обновляется с
-        // троттлингом — стрим не блокируется.
-        const draft = new StreamMessageDraft({
-          sessionManager: this._sessionManager,
-          sessionId: session.id,
-          id: stepMessageId,
-          base: {
-            role: MessageRole.ASSISTANT,
-            origin: 'local',
-            disabled: false,
-            pinned: false,
-            hidden: false,
-            provider: providerName,
-            agentRole: effectiveAgentRole,
-            usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
-            model: this._resolveMessageModel(undefined, st.finalModel, provider, session),
-            // ADR-118 §1/§5: сообщение шага несёт ход и индекс шага; статус
-            // `streaming` меняется на терминальный в финале шага.
-            turnId,
-            stepIndex,
-            status: 'streaming',
-            metadata: { stream_id: streamId },
-          },
-          intervalMs: this._streamPersistIntervalMs,
-        });
-        publishStepStarted(publishChunk, { turnId, stepIndex, messageId: stepMessageId });
-        // ADR-118 §5: серверный снимок живого шага. По нему открытая посреди
-        // хода сессия рисует содержимое до текущего момента, не дожидаясь
-        // следующего чанка (`current_stream.live` в DTO).
-        setLiveStreamSnapshot(session.id, {
-          streamId,
-          turnId,
-          messageId: stepMessageId,
-          stepIndex,
-          content: '',
-          parts: [],
-          updatedAt: nowISO(),
-        });
-
-        // ADR-117: effort считается на каждый LLM-вызов из **актуальных**
-        // настроек: `agent.effort` → `session.settings.effort` → тир уровня
-        // размышлений (`agent.reasoningLevel` → `session.settings.reasoningLevel`).
-        // Смена настройки между шагами/ходами подхватывается без пересоздания
-        // провайдера (effort едет в опциях).
-        const llmEffort = agentDef?.effort
-          ?? session.settings.effort
-          ?? effortForReasoningLevel(
-            agentDef?.reasoningLevel ?? session.settings.reasoningLevel,
-          );
-
-        try {
-          // Политика `enforce`: не отправляем LLM-вызов, если оценка промпта не
-          // влезает в окно модели за вычетом резерва на вывод. `warn`/`off` не
-          // блокируют, «примерное» окно (справочник/фоллбэк) — тоже: блокировка
-          // возможна только по окну ИЗ КАТАЛОГА (`assertContextFits`). Ошибка уходит
-          // общим путём (`_handleLlmFailure` → `error_type: 'context_length'`,
-          // ключ `router.context_length_exceeded`).
-          const windowPolicy = this._contextWindowPolicy?.() ?? 'warn';
-          if (windowPolicy !== 'off') {
-            const windowInfo = resolveContextWindowInfo(this._optimizer, modelName);
-            const windowTokens = windowInfo.windowTokens;
-            const estimatedTokens = estimateTokens(iterationPromptChars, loadedTokenRatio);
-            // Резерв на вывод — адаптивный: лимит ужимается до свободного места
-            // в окне (паритет с лимитом, который реально уходит провайдеру).
-            // `requireReasoning` обязателен: reasoning-пол входит в фактический
-            // `max_tokens` запроса, и `allowLimit` без него завышается.
-            // `measured` здесь нет: точный usage прошлого вызова — забота
-            // провайдера, а предохранитель работает по оценке текущего промпта.
-            const reserveTokens = this._resolveContextFitReserve({
-              session,
-              providerName,
-              modelName,
-              windowTokens,
-              estimatedTokens,
-            });
-            const decision = assertContextFits({
-              policy: windowPolicy,
-              estimatedTokens,
-              windowTokens,
-              reserveTokens,
-              windowSource: windowInfo.windowSource,
-              ...(modelName ? { model: modelName } : {}),
-            });
-            // Решение пользователя `allowOverContext`: ход идёт вопреки
-            // превышению (он принял риск осознанно), авторетраи у такого хода
-            // отключены (`QueueProcessor` + `retry_suppressed` в §записи).
-            if (!decision.ok && turnContextOverride) {
-              warning(
-                'ORCHESTRATOR',
-                `Контекстное окно превышено, но продолжение разрешено пользователем `
-                  + `(context_override): оценка ${decision.details.estimatedTokens} > лимит ${decision.details.allowLimit} `
-                  + `(окно ${decision.details.windowTokens})`,
-              );
-            }
-            if (!decision.ok && !turnContextOverride) {
-              const details = decision.details;
-              warning(
-                'ORCHESTRATOR',
-                `Контекстное окно превышено (policy=enforce, окно из каталога): оценка ${details.estimatedTokens} > лимит ${details.allowLimit} `
-                  + `(окно ${details.windowTokens}, резерв ${reserveTokens}, превышение ${details.overBy}) — LLM-вызов не отправлен`,
-              );
-              throw new ContextLengthExceededError();
-            }
-          }
-          for await (const chunk of provider.chatAsync(
-            stepMessages,
-            finalSystemPrompt,
-            st.tools as Record<string, unknown>[] | undefined,
-            debugCollector,
-            cancelToken,
-            buildChatOptions(llmEffort, stepLimitStep ? 'none' : undefined),
-          )) {
-            if (cancelToken.cancelled) break;
-            // ADR-104 (этап 2): прерывание генерации (`interrupt`) — стрим
-            // обрывается, ход НЕ завершается: выходим из цикла чанков,
-            // частичный текст сохраняется, сообщение вплетается на границе.
-            if (cancelToken.interrupted) break;
-
-            // U+0000 в ответе модели/стрима ломает запись в PostgreSQL
-            // (`text`/`jsonb`), поэтому чистим чанк до накопления и публикации.
-            if (typeof chunk.content === 'string') chunk.content = stripNullBytes(chunk.content);
-            if (typeof chunk.reasoning === 'string') chunk.reasoning = stripNullBytes(chunk.reasoning);
-            if (chunk.toolCalls) chunk.toolCalls = stripNullBytesDeep(chunk.toolCalls);
-
-            if (chunk.isFinal) {
-              accumulatedContent = chunk.content || accumulatedContent;
-            } else {
-              accumulatedContent += chunk.content;
-            }
-            if (chunk.reasoning) accumulatedReasoning = chunk.reasoning;
-            if (chunk.reasoningSignature !== undefined) {
-              accumulatedReasoningSignature = chunk.reasoningSignature;
-            }
-            if (chunk.reasoningRedacted?.length) {
-              accumulatedReasoningRedacted = chunk.reasoningRedacted;
-            }
-            if (chunk.reasoningBlocks?.length) {
-              iterationReasoningBlocks = chunk.reasoningBlocks;
-            }
-            if (chunk.usage) {
-              st.finalUsage = chunk.usage;
-              iterationUsage = chunk.usage;
-            }
-            if (chunk.model) chunkModel = chunk.model;
-            // Причина завершения (финальный чанк): `max_tokens` — ответ срезан
-            // лимитом вывода, даже если текст пуст.
-            if (chunk.finishReason) {
-              st.finalFinishReason = chunk.finishReason;
-              stepFinishReason = chunk.finishReason;
-            }
-
-            // Шаг 2б: частичный стрим в историю (не блокирует цикл чанков).
-            draft.push(accumulatedContent, accumulatedReasoning, chunkModel, {
-              signature: accumulatedReasoningSignature,
-              redacted: accumulatedReasoningRedacted,
-            });
-
-            // ADR-118 §4: live-статистика расхода удалена вместе с
-            // `stream.usage` — расход шага публикуется в `step.finished`
-            // (usage/модель/стоимость шага).
-
-            if (chunk.toolCalls && chunk.toolCalls.length > 0) {
-              toolCalls = chunk.toolCalls;
-            }
-
-            // ADR-118 §1/§4: текст шага — дельтами (`part.delta`) с
-            // детерминированным `partId` (`msg:text:N`); полный текст шага не
-            // публикуется (его несёт финальное сообщение).
-            stepTiming.next();
-            if (!chunk.isFinal && chunk.content) {
-              publishPartDelta(publishChunk, {
-                messageId: stepMessageId,
-                partId: textPartId(0),
-                field: 'text',
-                delta: chunk.content,
-              });
-            }
-            // Рассуждения — целой частью (`part.updated`): провайдер шлёт их
-            // кумулятивно, дельта здесь бессмысленна.
-            if (chunk.reasoning && chunk.reasoning !== publishedReasoning) {
-              publishedReasoning = chunk.reasoning;
-              publishPartUpdated(publishChunk, {
-                messageId: stepMessageId,
-                partId: reasoningPartId(0),
-                part: { id: reasoningPartId(0), type: 'reasoning', data: chunk.reasoning },
-              });
-            }
-
-            // ADR-118 §5: обновляем серверный снимок шага (in-memory). Снимок
-            // читает `GET /sessions/:id` — открытие сессии не зависит от того,
-            // успел ли клиент получить дельты.
-            setLiveStreamSnapshot(session.id, {
-              streamId,
-              turnId,
-              messageId: stepMessageId,
-              stepIndex,
-              content: accumulatedContent,
-              ...(accumulatedReasoning ? { reasoning: accumulatedReasoning } : {}),
-              parts: liveStepParts(accumulatedContent, accumulatedReasoning, toolCalls),
-              updatedAt: nowISO(),
-            });
-          }
-        } catch (e) {
-          const rawErrorText = e instanceof Error ? e.message : String(e);
-          // Переполнение контекста: один принудительный повтор после сжатия.
-          // System prompt не пересобираем — чекпоинт и хвост идут в `stepMessages`.
-          const isOverflow = e instanceof ContextLengthExceededError
-            || classifyLlmError(rawErrorText) === 'context_length';
-          if (isOverflow && !st.overflowRecoveryAttempted) {
+        if (called.kind === 'error') {
+          const e = called.error;
+          // `rawErrorText`/`isOverflow` посчитаны фазой вызова (объявленная
+          // замена): классификация — единственный шов `engine/llm-error.ts`.
+          if (called.overflow && !st.overflowRecoveryAttempted) {
             st.overflowRecoveryAttempted = true;
             // Частичный текст уже записан — порядок не восстановить безопасно.
             if (draft.ref() === null) {
@@ -7658,16 +7445,6 @@ export class ChatOrchestrator {
             promptChars: iterationPromptChars,
           });
         }
-
-        // Стрим итерации завершён — фиксируем модель до возможной отмены
-        // (в т.ч. во время исполнения тулов ниже).
-        st.lastChunkModel = chunkModel;
-        // ADR-102: длительность **своего** вызова (без инструментов/QA/эскалации).
-        st.lastStepDurationMs = Math.max(0, Date.now() - stepStartedAt);
-        // ADR-102: `finalUsage` — расход **текущей** итерации. Если провайдер
-        // не прислал usage, не оставляем значение прошлого шага (иначе
-        // сообщение шага получило бы чужой расход).
-        st.finalUsage = iterationUsage ?? { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
 
         if (cancelToken.cancelled) {
           // Bug 2: модель для cost — провайдеры отдают `model` только в финале,
@@ -7846,77 +7623,6 @@ export class ChatOrchestrator {
             publishChunk,
           });
           continue;
-        }
-
-        // ADR-102: расход текущей итерации (шага) — в расход хода. Ровно один
-        // раз за итерацию: `iterationUsage` — последний usage, присланный
-        // провайдером в этой итерации (суммировать по чанкам нельзя —
-        // провайдеры шлют usage в разных чанках).
-        //
-        // Прерванная генерация (`cancelToken.interrupted` выше) сюда не
-        // доходит: её расход уже записан в сообщение прерванного шага —
-        // иначе двойной счёт (и в счётчиках сессии, и в аналитике).
-        if (iterationUsage) {
-          st.turnUsage = addTokenUsage(st.turnUsage, iterationUsage);
-          // ADR-102: стоимость шага — по модели **этого** вызова (не финальной).
-          const stepCost = this._computeMessageCost(chunkModel ?? st.finalModel, iterationUsage);
-          if (stepCost) {
-            st.turnCostByCurrency[stepCost.currency] =
-              (st.turnCostByCurrency[stepCost.currency] ?? 0) + stepCost.costUsd;
-            st.turnCostBreakdown.input += stepCost.breakdown.input;
-            st.turnCostBreakdown.output += stepCost.breakdown.output;
-            st.turnCostBreakdown.cacheRead += stepCost.breakdown.cacheRead;
-            st.turnCostBreakdown.cacheWrite += stepCost.breakdown.cacheWrite;
-          }
-          // ADR-157: дельта-учёт бюджета — расход шага учитывается **сразу**, не
-          // дожидаясь записи роллапа аналитики (иначе лимит не видит расход
-          // текущего хода и один длинный ход перерасходует порог). Значения —
-          // инкремент шага, не кумулятив хода.
-          if (this._budgets) {
-            try {
-              this._budgets.recordStepUsage({
-                sessionId: session.id,
-                tokens: usageTokens(iterationUsage),
-                ...(stepCost ? { costByCurrency: { [stepCost.currency]: stepCost.costUsd } } : {}),
-              });
-            } catch {
-              // учёт — производная: ошибка не должна ломать шаг
-            }
-          }
-        }
-
-        st.finalModel = chunkModel ?? st.finalModel;
-
-        // Блоки reasoning итерации: провайдер отдаёт их со своими подписями
-        // (мульти-блочный ответ Anthropic), иначе — legacy fallback на одно поле
-        // подписи (OpenAI-совместимые провайдеры, старые чанки).
-        const iterationBlocks: Array<{ text: string; signature?: string; redacted?: string }> =
-          iterationReasoningBlocks && iterationReasoningBlocks.length > 0
-            ? iterationReasoningBlocks.map((block) => ({
-              text: block.text,
-              ...(block.signature !== undefined ? { signature: block.signature } : {}),
-              ...(block.redactedData ? { redacted: block.redactedData } : {}),
-            }))
-            : [
-              ...(accumulatedReasoningRedacted ?? []).map((data) => ({ text: '', redacted: data })),
-              ...(accumulatedReasoning || accumulatedReasoningSignature !== undefined
-                ? [{
-                  text: accumulatedReasoning,
-                  ...(accumulatedReasoningSignature !== undefined
-                    ? { signature: accumulatedReasoningSignature }
-                    : {}),
-                }]
-                : []),
-            ];
-        if (iterationBlocks.length > 0) {
-          for (const block of iterationBlocks) {
-            // Накопление через общий с UI хелпер: провайдер шлёт reasoning
-            // кумулятивно, повтор в новой итерации не должен дать дубль.
-            st.allReasoning = appendReasoningBlock(st.allReasoning, block.text, st.toolIteration, {
-              ...(block.signature !== undefined ? { signature: block.signature } : {}),
-              ...(block.redacted !== undefined ? { redacted: block.redacted } : {}),
-            });
-          }
         }
 
         // Шаг-лимит: ответ мог прийти нестандартным — с `toolCalls`, хотя

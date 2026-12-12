@@ -81,10 +81,11 @@
 
 Метрики-гейт этих файлов (потолки — в `scripts/size-budget.json`, сверка — `scripts/adr-check.mjs`):
 
-<!-- code-metrics: packages/core/src/engine/orchestrator.ts = 11761 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator.ts = 11467 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/tool-loop/cycle-state.ts = 298 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-start.ts = 484 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-prepare.ts = 411 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-call.ts = 630 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/tool-context.ts = 678 -->
 <!-- code-metrics: packages/core/src/server/routes/sessions.ts = 2129 -->
 <!-- code-metrics: packages/ui/src/stores/transportStore.ts = 387 -->
@@ -1983,6 +1984,31 @@ AST), тексты комментариев-доков переехали в м�
 перепись `events/publish-census`/`session-updated-census` не тронута (пути
 публикаций не двигались); тесты не правились; гейты 0/OK.
 
+**Декомпозиция (orchestrator, шаг O4b):** вызов провайдера и стрим шага вынесены в
+`orchestrator/phases/tool-loop-call.ts` (**630**; `orchestrator.ts` `11 761` → **`11 467`**).
+Фаза — всё, что шаг делает между собранным запросом и решением об исходе: ресурсы шага
+(индекс шага и идентификатор его сообщения, `StreamTiming`, черновик частичного стрима,
+`step.started`, серверный снимок живого шага), effort вызова (ADR-117), предохранитель
+контекстного окна (`assertContextFits`, блокировка — только по окну ИЗ КАТАЛОГА), сам
+`provider.chatAsync` и обработка чанков (текст/размышления/блоки reasoning, `part.delta`/
+`part.updated`, usage шага, `finish_reason`, живой снимок), накопление расхода **хода**
+(ADR-102: `turnUsage`, стоимость по валютам, компонентная развязка, дельта-учёт бюджета
+ADR-157) и нормализация блоков reasoning (`iterationBlocks`, `allReasoning`).
+Результат — union (`ToolLoopCallResult`): `ok` с накоплениями шага, `cancelled` («Стоп»),
+`interrupted` (прерывание генерации, ADR-104), `error{error,errorType,overflow}`
+(тип — единственным классификатором `engine/llm-error.ts`, своего разбора нет).
+Среда едет явно (`ToolLoopCallDeps`): порт сессий, период персиста черновика, оценки
+промпта/модели/цены, политика окна, проба окна, резерв вывода, бюджеты.
+Дословность: построчный `diff` (нормализация — снятие комментариев/отступов и
+квалификации `deps.`) — расхождения только объявленные: `this._X` → `deps.X` (9 имён),
+каркас фазы (`let iterationBlocks`, `makeStep`, `try`/`catch`, возвраты union'а) и подъём
+объявления `const iterationBlocks: Array<…> =` → `iterationBlocks =` (переменная нужна
+снимку шага на любом исходе). Логика байт-в-байт. Поверхность фасада (AST) — без
+изменений; `provider-call-census` (инвариант 39) переписан **без ослабления**: запись
+`orchestrator.ts` (seam) заменена на `phases/tool-loop-call.ts` (`delegated`, шов —
+`phases/tool-loop-prepare.ts`), а `orchestrator.ts` остался в переписи как `service`
+для aux-вызова обработчика вложения (`_deriveAttachment`).
+
 ### Что осталось (волна декомпозиции)
 
 Гейт и честный статус — сделано; сама декомпозиция идёт волной. Порядок (риск × польза, по
@@ -2032,13 +2058,16 @@ AST), тексты комментариев-доков переехали в м�
    K2c `call-provider`; K2d `execute-tools`; K2e `finalize-turn`; K3a `phases/finalize/` по исходам;
    K3b `phases/tools/` по шагам). Все модули в норме 800 (макс. 599); сам `run-cycle.ts` остался
    скелетом (1 998, потолок бюджета) — кандидаты K4 перечислены в шапке модуля.
-5. `core/src/engine/orchestrator.ts` (12 522 → **11 761**, волна O идёт: шаг O1 — `ToolContext`
+5. `core/src/engine/orchestrator.ts` (12 522 → **11 467**, волна O идёт: шаг O1 — `ToolContext`
    вынесен в `orchestrator/tool-context.ts` (678); шаг O2 — подготовка шага вынесена в
    `orchestrator/phases/tool-loop-prepare.ts` (411). Шаг O3 — пролог хода вынесен в
    `orchestrator/phases/tool-loop-start.ts` (484); шаг O4a — объект состояния хода —
-   `orchestrator/tool-loop/cycle-state.ts` (298). Следующие: O4b — вызов провайдера,
-   O5 — батч тулов, O6 — исход шага и финал) — **последним**,
-   фазами под тестами; риск высокий (~3–5 д).
+   `orchestrator/tool-loop/cycle-state.ts` (298); шаг O4b — вызов провайдера и стрим шага —
+   `orchestrator/phases/tool-loop-call.ts` (630). Следующие: O6 — исход шага,
+   O5 — батч тулов (~1 515 строк тела `while`: подготовка/исполнение/фиксация вызовов,
+   `step.tools.*`, doom-loop, медиа тулов, смена режима/проекта) и эпилог метода
+   (`runProcessFinalize` + `catch`/`finally`)) — **последним**, фазами под тестами;
+   риск высокий (~3–5 д).
 
 Каждый файл держит свой потолок в `scripts/size-budget.json`; потолок снижается в том же коммите,
 который уменьшает файл (ратчет виден в диффе).

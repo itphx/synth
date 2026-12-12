@@ -596,7 +596,10 @@
 (пролог хода: принципал/проект/разрешённые агенты, каталог-worktree и периметр, режимы, хук
 `message_received`, права, профили исполнения/браузера, `refreshRuntimeDeps`, ранние выходы),
 `tool-loop-prepare`
-(начало шага цикла Tool Use: отмена/сжатие/steering/бюджет/медиа-шов). Состояние хода
+(начало шага цикла Tool Use: отмена/сжатие/steering/бюджет/медиа-шов), `tool-loop-call`
+(вызов провайдера и стрим шага: ресурсы шага, предохранитель контекстного окна,
+`provider.chatAsync` и чанки, `part.delta`/`part.updated`, usage/стоимость шага, блоки
+reasoning; исход — union `ok`/`cancelled`/`interrupted`/`error`). Состояние хода
 (43 накопителя прогона/шага: usage/стоимость, аккумуляторы шага, флаги исхода, счётчики) —
 `engine/orchestrator/tool-loop/cycle-state.ts` (`ToolLoopState`/`createToolLoopState`, ADR-095 шаг
 O4a): в `_processMessage` один `const st = ...`, обращения — `st.foo`. Сборка

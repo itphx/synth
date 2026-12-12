@@ -82,9 +82,14 @@ interface CallSiteRule {
 
 /** Allowlist: путь от корня репозитория → правило. */
 const ALLOWED_CALL_SITES: Readonly<Record<string, CallSiteRule>> = {
+  'packages/core/src/engine/orchestrator/phases/tool-loop-call.ts': {
+    kind: 'delegated',
+    reason: 'вызов шага основного цикла (ADR-095 O4b): контекст и медиа собраны фазой подготовки шага `phases/tool-loop-prepare.ts` (шов `deps.prepareRequestMedia`), своей сборки контекста здесь нет',
+    seamFile: 'packages/core/src/engine/orchestrator/phases/tool-loop-prepare.ts',
+  },
   'packages/core/src/engine/orchestrator.ts': {
-    kind: 'seam',
-    reason: 'основной цикл: `_prepareRequestMedia` перед каждым `chatAsync`',
+    kind: 'service',
+    reason: 'aux-вызов модели-обработчика вложения (`_deriveAttachment`): байты собираются здесь же из blob, контекста диалога нет (цикл хода вынесен в `phases/tool-loop-call.ts`)',
   },
   'packages/core/src/engine/tools/task/phases/call-provider.ts': {
     kind: 'delegated',
