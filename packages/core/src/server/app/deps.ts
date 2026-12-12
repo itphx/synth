@@ -88,47 +88,15 @@ import {
   // PROP-097 × ADR-150: добивание осиротевших фоновых процессов по pid
   // (реестр пометил прогон `orphaned`, но сам процесс остался жить в ОС).
   killOrphanProcesses,
-  // ADR-115: GC осиротевших вложений сообщений (blob-хранилище + `blob_refs`).
-  startAttachmentPruner,
   // ADR-115 × ADR-077: медиа-раннер (ffmpeg inline/remote) и серверные миниатюры.
   createMediaRunner,
   ThumbnailService,
-  // ADR-115 × ADR-077: уборка временных каталогов медиа-раннера
-  // (`{workspacesRoot}/.synth-media/*`) — после жёсткого kill они остаются.
-  startMediaTempPruner,
   attachAnalyticsActivityHooks,
   startAnalyticsRollupPruner,
   sessionAxes,
   createStorageContextAsync,
-  attachBusMetrics,
-  startSessionMetrics,
-  startStorageMetrics,
-  // ADR-094/PROP-047: метрики памяти (`synth_memory_*`).
-  startMemoryMetrics,
-  // ADR-107: телеметрия контекста памяти и recall (`synth_memory_context_*`,
-  // `synth_memory_recall_*`).
-  createMemoryTelemetry,
-  registerDecisionMetrics,
-  createSchedulerMetrics,
-  createWebhookMetrics,
-  createEventMetrics,
   // PROP-141 (Часть B): метрики таймеров (`synth_timer_*`, ADR-094).
   createTimerMetrics,
-  // ADR-094/ADR-115: метрики вложений (`synth_attachment_*`) + установка их
-  // sink'а (сервис вложений собирается внутри фабрики роутов сессий).
-  createAttachmentMetrics,
-  setAttachmentMetricsHook,
-  // ADR-106 Ф1: счётчик решений Authority-слоя (`synth_authority_decisions_total`).
-  createAuthorityMetrics,
-  // PROP-136 (слайс 136a): метрики журнала исполнений команд (`synth_command_audit_*`).
-  createCommandAuditMetrics,
-  // PROP-136: append-only журнал исполнений `execute_shell`/`sandbox_exec`.
-  createCommandAuditLog,
-  // PROP-136b (слайс 136b-2a): метрики зеркального чекера команд
-  // (`synth_command_policy_*`) и сам провайдер.
-  createCommandPolicyMetrics,
-  createCommandPolicyProvider,
-  startEventJournalMetrics,
   // ADR-036: общий AuditLogger LLM Gateway (оркестратор + HTTP-роут аудита).
   AuditLogger,
   // ADR-105 (Ф3): источник access-токена для MCP-коннекторов + OAuth-сервис.
@@ -230,6 +198,10 @@ import { createRuntimePolicies } from './runtime-policies.js';
 // фоновые процессы, скрипты, worktrees) — отдельный доменный сборщик
 // (`app/execution-services.ts`), чтобы контейнер зависимостей не разрастался.
 import { createExecutionServices } from './execution-services.js';
+// ADR-095 (шаг 3): телеметрия, метрики и журналы исполнений/политик —
+// отдельный доменный сборщик (`app/telemetry.ts`), чтобы контейнер
+// зависимостей не разрастался.
+import { createTelemetry } from './telemetry.js';
 // ACL моделей: единый резолвер доступа (роли/пользователи/группы) и его шов для
 // точек входа — HTTP, WS и движок спрашивают один и тот же объект.
 import { resolveSessionModelAccessPrincipal, type ModelAccessGate, type ModelAccessPrincipal } from '../../models/model-access.js';
@@ -1224,105 +1196,29 @@ export async function createStandaloneDeps(
         // Живой резолвер: retention-настройка применяется на каждом тике.
         getRetentionDays: () => backgroundSettings.getRetentionDays(),
       });
-  // ADR-094/ADR-115: метрики вложений (`synth_attachment_*`) — создаются до GC,
-  // чтобы счётчик удалённых объектов был доступен при первом прогоне.
-  // `metrics` приходит только при `metrics.enabled=true`.
-  const attachmentMetrics = metrics ? createAttachmentMetrics(metrics) : undefined;
-  // ADR-115: GC осиротевших вложений. Критерий — нет ссылок (`blob_refs`) И
-  // объект старше `attachments.gcDays` (живой объект может быть старым —
-  // удалять по возрасту нельзя). `gcDays <= 0` — без ограничения. Значение
-  // читается на каждом прогоне (runtime-настройка применяется без рестарта).
-  const stopAttachmentPruner = storageDegraded
-    ? () => {}
-    : startAttachmentPruner({
-        blobs: storageContext.blobs,
-        blobRefs: storageContext.blobRefs,
-        gcDays: () => attachmentsSettings.getConfig().gcDays,
-        ...(attachmentMetrics ? { metrics: attachmentMetrics } : {}),
-      });
-
-  // ADR-115 × ADR-077: уборка временных каталогов медиа-раннера
-  // (`{workspacesRoot}/.synth-media/<uuid>`). После жёсткого kill раннер не
-  // успевает убрать каталог (`finally` не выполняется) — такие каталоги
-  // копятся на общем томе. TTL 1 ч, интервал 6 ч, best-effort: каталога нет —
-  // нечего убирать (создавать его не надо). В деградированном режиме
-  // хранилища уборка не нужна (медиа не обрабатывается).
-  const stopMediaTempPruner = storageDegraded
-    ? () => {}
-    : startMediaTempPruner({
-        workspacesRoot: config.workspacesRoot ?? join(dataDir, 'workspaces'),
-      });
-
-  // ADR-094: доменные коллекторы. `metrics` приходит только при
-  // `metrics.enabled=true` — иначе реестр остается пустым (`/metrics` → 404).
-  // Фоновые таймеры `unref`-ятся; остановка — `stopMetricsCollectors` на
-  // graceful shutdown (`app.ts` / `main.ts`).
-  const stopMetricsCollectors: Array<() => void> = [];
-  // ADR-094: доменные хуки (колбэки сервисов) — создаются только при включённых метриках.
-  const schedulerJobMetrics = metrics ? createSchedulerMetrics(metrics) : undefined;
-  const webhookDeliveryMetrics = metrics ? createWebhookMetrics(metrics) : undefined;
-  const eventMetrics = metrics ? createEventMetrics(metrics) : undefined;
-  // ADR-106 Ф1: решения Authority-слоя (`synth_authority_decisions_total`) —
-  // лейблы только `action`/`effect`/`source`, без id (ADR-094).
-  const authorityMetrics = metrics ? createAuthorityMetrics(metrics) : undefined;
-  if (metrics) {
-    // ADR-115: сервис вложений собирается внутри фабрики роутов сессий, куда
-    // метрики не прокинуть — ставим хуки в sink коллектора (снимается на stop).
-    stopMetricsCollectors.push(setAttachmentMetricsHook(attachmentMetrics ?? null));
-    stopMetricsCollectors.push(attachBusMetrics(metrics, eventBus));
-    stopMetricsCollectors.push(startSessionMetrics(metrics, sessionManager));
-    stopMetricsCollectors.push(
-      startStorageMetrics(metrics, {
-        sessions: fileStore,
-        projects: projectStore,
-        providers: providerStore,
-        models: modelStore,
-        agents: agentStore,
-        webhooks: webhookStore,
-        schedules: scheduleStore,
-        eventBindings: eventBindingStore,
-        eventRoutes: routeRuleStore,
-        dataDir,
-        backend: storageContext.kind,
-        degraded: () => Boolean(storageContext.degraded),
-      }),
-    );
-    stopMetricsCollectors.push(registerDecisionMetrics(metrics));
-    // ADR-094: размер журнала внешних событий (фон, раз в 5 минут).
-    stopMetricsCollectors.push(startEventJournalMetrics(metrics, eventJournal));
-    // ADR-094/PROP-047: метрики памяти (`synth_memory_*`) — пересчёт на скрейпе.
-    stopMetricsCollectors.push(startMemoryMetrics(metrics, {
-      facts: storageContext.memoryFacts,
-      indexes: storageContext.memoryIndexes,
-    }));
-  }
-
-  // ADR-107: телеметрия памяти — блоки памяти в промпте хода и recall-запросы
-  // плагина памяти. Метрики выключены — телеметрии нет (плагин и ход работают
-  // как раньше).
-  const memoryTelemetry = metrics ? createMemoryTelemetry(metrics) : undefined;
-
-  // PROP-136 (слайс 136a): append-only журнал исполнений `execute_shell`/
-  // `sandbox_exec`. Один экземпляр на инстанс: его пишет оркестратор и читает
-  // `GET /api/v2/audit/commands`. `enabled` — `security.commandAudit`
-  // (`SYNTH_COMMAND_AUDIT_ENABLED`); standalone по умолчанию выключен.
-  const commandAuditMetrics = metrics ? createCommandAuditMetrics(metrics) : undefined;
-  const commandAuditLog = createCommandAuditLog({
+  // ADR-095 (шаг 3): телеметрия, метрики и журналы — отдельный доменный
+  // сборщик (`app/telemetry.ts`): доменные коллекторы ADR-094 и их хуки, GC
+  // осиротевших вложений и временных каталогов медиа (ADR-115), телеметрия
+  // памяти (ADR-107), журнал исполнений команд (PROP-136) и зеркальный чекер
+  // политик (PROP-136b). Собирается **до** оркестратора и контура исполнения:
+  // и тот и другой получают `commandAuditLog`/`commandPolicyProvider` и
+  // метрики-хуки отсюда. Порядок инициализации и порядок отписок в
+  // `stopMetricsCollectors` — прежние (поведение не меняется).
+  const {
+    stopAttachmentPruner, stopMediaTempPruner, stopMetricsCollectors,
+    schedulerJobMetrics, webhookDeliveryMetrics, eventMetrics, authorityMetrics,
+    memoryTelemetry, commandAuditLog, commandPolicyProvider,
+  } = await createTelemetry({
+    config,
     dataDir,
-    ...(config.securityConfig?.commandAudit ? { config: config.securityConfig.commandAudit } : {}),
-    ...(commandAuditMetrics ? { metrics: commandAuditMetrics } : {}),
+    storage: storageContext,
+    storageDegraded,
+    metrics,
+    eventBus,
+    sessionManager,
+    attachmentsSettings,
+    effectiveSecurityConfig,
   });
-
-  // PROP-136b (слайс 136b-2a): зеркальный чекер команд. Провайдер строится при
-  // старте из `security.commandPolicy` (как у исполнителя: `enabled: true` без
-  // адреса — ошибка старта, fail-closed). `enabled: false` → `null` — поведение
-  // прежнее. Метрики — `synth_command_policy_*`.
-  const commandPolicyMetrics = metrics ? createCommandPolicyMetrics(metrics) : undefined;
-  const commandPolicyProvider = effectiveSecurityConfig?.commandPolicy
-    ? createCommandPolicyProvider(effectiveSecurityConfig.commandPolicy, {
-        ...(commandPolicyMetrics ? { metrics: commandPolicyMetrics } : {}),
-      })
-    : null;
 
   // ADR-052 (этап II): исходящие webhooks — реестр подписок (signing-секрет
   // шифруется at-rest мастер-ключом), журнал доставок и движок над EventBus.
