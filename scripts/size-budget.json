@@ -45,7 +45,6 @@
     "packages/core/src/engine/tools/patch.ts": 905,
     "packages/core/src/engine/tools/project-manage.ts": 1279,
     "packages/core/src/engine/tools/task/phases/execute-tools.ts": 1003,
-    "packages/core/src/engine/tools/task/phases/finalize-turn.ts": 1081,
     "packages/core/src/engine/tools/task/run-cycle.ts": 1998,
     "packages/core/src/engine/tools/task/tool.ts": 2423,
     "packages/core/src/engine/tools/terminals.ts": 1523,

@@ -96,9 +96,9 @@ import {
 // `phases/execute-tools.ts`: approvals, таймауты, doom-loop и парные
 // `tool`-результаты живут там, цикл решает, что делать с их исходом.
 import { executeToolBatch } from './phases/execute-tools.js';
-// ADR-095 (K2e): финализация хода — отчёты исходов, QA-эскалация (ADR-034),
+// ADR-095 (K2e, K3a): финализация хода — отчёты исходов, QA-эскалация (ADR-034),
 // сборка `task`-результата и durable-запись остановки (ADR-150) —
-// `phases/finalize-turn.ts`.
+// `phases/finalize/` (поверхность раскладки по исходам — её `index.ts`).
 import {
   finalizeAbortedTurn,
   finalizeCompletedTurn,
@@ -109,7 +109,7 @@ import {
   finalizeProviderErrorTurn,
   writeSubagentStopRecord,
   type FinalizeEnv,
-} from './phases/finalize-turn.js';
+} from './phases/finalize/index.js';
 
 /**
  * runSubagent — цикл выполнения саб-агента, общий для тула `task` и для
@@ -120,7 +120,7 @@ import {
  * прогресса родителю, retry-цикл LLM-вызова (recoverable → backoff, аналог
  * QueueProcessor), обработку отмены (`finalizeAbortedTurn`), quality
  * check/эскалацию (ADR-034) и формирование tool_result — фазы финализации
- * живут в `phases/finalize-turn.ts` (ADR-095, шаг K2e).
+ * живут в `phases/finalize/` (ADR-095, шаги K2e/K3a).
  */
 export interface SubagentRunConfig {
   /** Тип саб-агента (id в реестре агентов). */
@@ -271,8 +271,8 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
   /**
    * ADR-150: durable-запись причины остановки прогона саб-агента.
    *
-   * Сам писатель — в фазе финализации (`phases/finalize-turn.ts`,
-   * `writeSubagentStopRecord`, K2e): там же, где все терминальные исходы.
+   * Сам писатель — в фазе финализации (`phases/finalize/stop-record.ts`,
+   * `writeSubagentStopRecord`, K2e/K3a): там же, где все терминальные исходы.
    * Здесь остаётся привязка прогона (дочерняя сессия, роль, провайдер, модель и
    * ключ идемпотентности), потому что запись зовут и нетерминальные ветки
    * (отчёт по лимиту шагов) и подготовка хода (`prepareTurn`).
@@ -1231,7 +1231,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
     /**
      * ADR-095 (K2e): ресурсы фазы финализации — собираются **один раз** на
      * прогон. Отчёты исходов, QA-эскалация и сборка `<task_result>` живут в
-     * `phases/finalize-turn.ts`: они пишут в историю **дочерней** сессии
+     * `phases/finalize/`: они пишут в историю **дочерней** сессии
      * (ADR-149 — результат ребёнка возвращается вызывающему), снимают очередь
      * инъекций (ADR-104) и фиксируют расход.
      *
@@ -1358,7 +1358,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
         }
         // Прерывание пользователем во время стрима (провайдер бросил
         // AbortError) — не ошибка, обработается через `finalizeAbortedTurn`
-        // (`phases/finalize-turn.ts`) ниже.
+        // (`phases/finalize/terminal.ts`) ниже.
         if (isAborted()) break;
         const err = call.error;
         const rawError = err instanceof Error ? err.message : String(err);
@@ -1940,7 +1940,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
     // Фоллбек причины отказа прав, метка лимита шагов, Quality check и
     // эскалация (ADR-034), финализация дочерней сессии (ADR-104/ADR-149) и
     // сборка `<task_result>` — `finalizeCompletedTurn`
-    // (`phases/finalize-turn.ts`). Порядок шагов и порядок публикации
+    // (`phases/finalize/completed.ts`). Порядок шагов и порядок публикации
     // событий прежние.
     return await finalizeCompletedTurn(finalizeEnv, {
       iteration,

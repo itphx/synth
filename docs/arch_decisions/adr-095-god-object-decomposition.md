@@ -101,7 +101,12 @@
 <!-- code-metrics: packages/ui/src/stores/transport/queue.ts = 432 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/run-cycle.ts = 1998 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/phases/execute-tools.ts = 1003 -->
-<!-- code-metrics: packages/core/src/engine/tools/task/phases/finalize-turn.ts = 1081 -->
+<!-- code-metrics: packages/core/src/engine/tools/task/phases/finalize/env.ts = 76 -->
+<!-- code-metrics: packages/core/src/engine/tools/task/phases/finalize/stop-record.ts = 72 -->
+<!-- code-metrics: packages/core/src/engine/tools/task/phases/finalize/terminal.ts = 599 -->
+<!-- code-metrics: packages/core/src/engine/tools/task/phases/finalize/completed.ts = 291 -->
+<!-- code-metrics: packages/core/src/engine/tools/task/phases/finalize/crashed.ts = 96 -->
+<!-- code-metrics: packages/core/src/engine/tools/task/phases/finalize/index.ts = 31 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/cycle-state.ts = 177 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/phases/context.ts = 172 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/phases/tool-plan.ts = 93 -->
@@ -1465,6 +1470,44 @@ single-flight загрузка (`mergeHistory`/`fetchHistory`/`runHistoryMergeLo
 `run-cycle.ts` снижен `4186 → 4144` тем же диффом; новые модули (110 и 66 строк) ниже порога
 800, их потолок держит общий порог `pnpm size`, обязательные строки `code-metrics` — выше.
 
+**Декомпозиция (run-cycle, шаг K3a):** фаза финализации разложена по исходам —
+`task/phases/finalize-turn.ts` (**1 081**, K2e) стал каталогом `task/phases/finalize/`:
+все модули ниже нормы 800, строка бюджета `finalize-turn.ts` и его `code-metrics` сняты.
+
+- `finalize/env.ts` (**76**) — `FinalizeEnv` и типы записей в историю дочерней сессии
+  (перенесено дословно из K2e). Отдельный модуль, а не `stop-record.ts` и не баррель: env
+  читают **все** исходы, поэтому он живёт на нейтральном месте; баррель — поверхность, а не
+  объявления.
+- `finalize/stop-record.ts` (**72**) — durable-запись причины остановки (ADR-150),
+  единственный писатель фазы. Шов, а не часть одного исхода: запись зовут терминальные
+  исходы, цикл (через привязку `writeStopRecord` в env) и подготовка хода.
+- `finalize/terminal.ts` (**599**) — провальные/прерванные исходы: отмена
+  (`stopped_by_user`), ошибка провайдера после ретраев (`provider_error`), исчерпанная серия
+  обрезок (`output_limit`), пустой финал (`empty`), hard-остановка doom-loop (`internal`).
+  Общий контракт группы выписан в шапке модуля (отчёт → durable-запись → снятие инъекций
+  ADR-104 → расход → статус → `agent_failed` → `<task_result>`).
+- `finalize/completed.ts` (**291**) — успех: фоллбек отказа прав, лимит шагов, QA-эскалация
+  ADR-034 (единственный вызов провайдера в фазе), финализация дочерней сессии и сборка
+  `<task_result>`.
+- `finalize/crashed.ts` (**96**) — жёсткий сбой: финальные события, снятие маркера,
+  `agent_failed`, результат. Своего `FinalizeEnv` у пути нет (сбой бывает до сборки env) —
+  поэтому тоже отдельный модуль, а не ветка `terminal.ts`.
+- `finalize/index.ts` (**31**) — поверхность: те же имена и типы, что у `finalize-turn.ts`.
+
+**Дословность** (программная сверка переноса): все 17 блоков старого файла входят в новые
+модули **непрерывными подпоследовательностями строк** без единой правки — расхождений 0
+(включая тела восьми исходов, `FinalizeEnv`, три типа записей и все входы).Шапки модулей,
+импорты и `index.ts` — новое; тела, комментарии внутри них, порядок шагов и порядок
+публикации событий не менялись.
+
+**Перепись вызовов провайдера.** QA-эскалация переехала в `finalize/completed.ts` — запись
+allowlist переставлена (`delegated`, `seamFile: phases/prepare-turn.ts`), проверка не
+ослаблена: 7 из 7 зелёных.
+
+**Поверхность не изменилась.** `run-cycle.ts` импортирует те же **8 имён** и
+`type FinalizeEnv` из `phases/finalize/index.js` (сменился только путь); публичная
+перепись по AST пустая (8 имён), тесты `src/engine/tools/task/` не правились (419 зелёных).
+
 **Декомпозиция (run-cycle, шаг K2e):** фаза «финализация хода» вынесена из
 `core/src/engine/tools/task/run-cycle.ts` (`2 582` → **1 998** строк). Волна R на этом
 закрыта: `run-cycle.ts` — тонкий оркестратор прогона (скелет `try`/`while`, ресурсы,
@@ -1533,7 +1576,8 @@ K2c (QA-эскалация), переехал в `finalize-turn.ts` — запи
 `run-cycle.test.ts` — 147), полный core зелёный (15 747 без пропущенных); гейты
 `typecheck`/`lint`/`warnings`/`size`/`layers`/`adr-check` — 0/OK. Потолок `run-cycle.ts`
 снижен `2 582 → 1 998` тем же диффом; `finalize-turn.ts` (1 081) выше порога 800 —
-закреплён строкой в `scripts/size-budget.json` и `code-metrics`.
+был закреплён строкой в `scripts/size-budget.json` и `code-metrics` и разложен на шаге K3a
+(`task/phases/finalize/`, все модули ≤ 800).
 
 **Декомпозиция (run-cycle, шаг K2d):** фаза «батч тулов» вынесена из
 `core/src/engine/tools/task/run-cycle.ts` (`3 448` → **2 582** строк):
@@ -1827,7 +1871,8 @@ chunk.model` → `setSubagentModel(chunk.model)` и чтение `getSubagentMod
    фаза подготовки хода `task/phases/prepare-turn.ts`; шаг K2c — фаза вызова провайдера
    `task/phases/call-provider.ts`; шаг K2d — фаза батча тулов
    `task/phases/execute-tools.ts`; шаг K2e — финализация хода
-   `task/phases/finalize-turn.ts`) — цикл
+   `task/phases/finalize-turn.ts`; шаг K3a — раскладка финализации по исходам
+   `task/phases/finalize/`) — цикл
    саб-агента на фазы; риск средний (~1–2 д).
 5. `core/src/engine/orchestrator.ts` (12 522) — **последним**, фазами под тестами, начиная с остатка 6b-2;
    риск высокий (~3–5 д).
