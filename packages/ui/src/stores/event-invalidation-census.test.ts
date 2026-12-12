@@ -12,7 +12,8 @@
  *
  * ## Что проверяем (статически, по исходникам)
  *
- * 1. **Ветка диспетчера.** В `stores/transportStore.ts` есть ветка на каждый
+ * 1. **Ветка диспетчера.** В слое диспетчера (`stores/transportStore.ts` +
+ *    `stores/transport/dispatcher/*`, ADR-095 шаг T4) есть ветка на каждый
  *    объявленный тип события и она вызывает **свой** метод стора
  *    (`agents.updated` → `agentsStore.applyEvent`). Проверяется вызов в теле
  *    ветки, а не наличие строки в файле.
@@ -52,6 +53,29 @@ function stripComments(text: string): string {
 
 const readStore = (file: string): string =>
   stripComments(readFileSync(join(STORES_DIR, file), 'utf8'));
+
+/**
+ * Исходники диспетчера событий: конверт кадра и группы обработчиков разложены
+ * по `src/stores/transport/dispatcher/*` (ADR-095, шаг T4).
+ *
+ * Перепись читает **весь слой**, а не один файл: ветка, уехавшая в группу
+ * (`messages`/`turn`/`stream`/`approvals`/`session`/`tools`), обязана остаться
+ * найденной — иначе перепись зеленела бы на пустом фасаде и дыра «событие
+ * публикуется, UI не инвалидируется» вернулась бы молча.
+ */
+function readDispatcherSources(): { file: string; text: string }[] {
+  const dir = join(STORES_DIR, 'transport/dispatcher');
+  return readdirSync(dir, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name.endsWith('.ts'))
+    .map((entry) => entry.name)
+    .sort()
+    .map((name) => ({
+      file: `transport/dispatcher/${name}`,
+      text: stripComments(readFileSync(join(dir, name), 'utf8')),
+    }));
+}
+
+const DISPATCHER_SOURCES = readDispatcherSources();
 
 /** Ранний выход диспетчера: события без `session_id` отбрасываются ниже него. */
 const SESSION_GUARD = 'if (!sid) return';
@@ -282,23 +306,34 @@ function discoverGuardCaches(): string[] {
 // Разбор ветки диспетчера
 // ---------------------------------------------------------------------------
 
-/** Тело ветки `type === '<type>'` или `case '<type>':` в `transportStore`. */
-function branchOf(dispatch: string, type: string): { text: string; line: number } | null {
+/**
+ * Тело ветки `type === '<type>'` (инстансный канал) или `case '<type>':`
+ * (события сессии/проекта) — ищется по всем файлам слоя диспетчера.
+ */
+function branchOf(type: string): { text: string; file: string; line: number } | null {
   const checks = [`type === '${type}'`, `case '${type}':`];
-  for (const check of checks) {
-    const index = dispatch.indexOf(check);
-    if (index < 0) continue;
-    const isCase = check.startsWith('case');
-    // Границы ветки: следующий `if (`/`case`/`default:` того же уровня или
-    // конец файла. Тело обработчика всегда содержит вызов — режем по маркеру.
-    const stopMarkers = isCase ? ['\n      case ', '\n      default:'] : ['\n    if (', '\n    const '];
-    let end = dispatch.length;
-    for (const marker of stopMarkers) {
-      const next = dispatch.indexOf(marker, index + check.length);
-      if (next >= 0 && next < end) end = next;
+  for (const { file, text: dispatch } of DISPATCHER_SOURCES) {
+    for (const check of checks) {
+      const index = dispatch.indexOf(check);
+      if (index < 0) continue;
+      const isCase = check.startsWith('case');
+      // Границы ветки: следующий `if (`/`case`/`default:` того же уровня или
+      // конец файла. Тело обработчика всегда содержит вызов — режем по маркеру.
+      const stopMarkers = isCase ? ['\n      case ', '\n      default:'] : ['\n    if (', '\n    const '];
+      let end = dispatch.length;
+      for (const marker of stopMarkers) {
+        const next = dispatch.indexOf(marker, index + check.length);
+        if (next >= 0 && next < end) end = next;
+      }
+      return { text: dispatch.slice(index, end), file, line: dispatch.slice(0, index).split('\n').length };
     }
-    return { text: dispatch.slice(index, end), line: dispatch.slice(0, index).split('\n').length };
   }
+  return null;
+}
+
+/** Файл слоя диспетчера, в котором лежит якорь (для отчёта о расхождении). */
+function anchorFile(snippet: string): string | null {
+  for (const { file, text } of DISPATCHER_SOURCES) if (text.includes(snippet)) return file;
   return null;
 }
 
@@ -307,19 +342,19 @@ function branchOf(dispatch: string, type: string): { text: string; line: number 
 // ---------------------------------------------------------------------------
 
 describe('перепись UI-обработки событий: событие доходит до стора', () => {
-  const dispatch = readStore('transportStore.ts');
+  const dispatch = DISPATCHER_SOURCES.map((source) => source.text).join('\n');
 
   it('на каждый объявленный тип события есть ветка диспетчера с вызовом стора', () => {
     const problems: string[] = [];
     for (const handler of EVENT_HANDLERS) {
-      const branch = branchOf(dispatch, handler.type);
+      const branch = branchOf(handler.type);
       if (!branch) {
-        problems.push(`${handler.type}: нет ветки в stores/transportStore.ts`);
+        problems.push(`${handler.type}: нет ветки в stores/transport/dispatcher`);
         continue;
       }
       if (!branch.text.includes(handler.call)) {
         problems.push(
-          `stores/transportStore.ts:${branch.line} ${handler.type}: ветка не вызывает `
+          `stores/${branch.file}:${branch.line} ${handler.type}: ветка не вызывает `
           + `«${handler.call}» — событие публикуется, но UI не инвалидируется`,
         );
       }
@@ -329,7 +364,7 @@ describe('перепись UI-обработки событий: событие 
 
   it('инстансные события разбираются до `if (!sid) return`', () => {
     const guardIndex = dispatch.indexOf(SESSION_GUARD);
-    expect(guardIndex, `в stores/transportStore.ts нет «${SESSION_GUARD}»`).toBeGreaterThan(0);
+    expect(guardIndex, `в stores/transport/dispatcher нет «${SESSION_GUARD}»`).toBeGreaterThan(0);
     const late: string[] = [];
     for (const handler of EVENT_HANDLERS) {
       if (handler.channel !== 'instance') continue;
@@ -387,11 +422,19 @@ describe('перепись UI-обработки событий: событие 
     const problems: string[] = [];
     for (const cache of GUARD_CACHES) {
       for (const anchor of cache.anchors) {
-        const text = readStore(`${anchor.file}.ts`);
-        if (!text.includes(anchor.snippet)) {
+        // `transportStore` — слой диспетчера (фасад + `transport/dispatcher/*`):
+        // после шага T4 якорь инвалидации живёт в группе событий, а не в фасаде.
+        const found =
+          anchor.file === 'transportStore'
+            ? anchorFile(anchor.snippet)
+            : readStore(`${anchor.file}.ts`).includes(anchor.snippet)
+              ? `${anchor.file}.ts`
+              : null;
+        if (!found) {
           problems.push(
             `${cache.store}.${cache.field} (${cache.invalidatedBy}): в `
-            + `stores/${anchor.file}.ts нет якоря «${anchor.snippet}»`,
+            + `stores/${anchor.file === 'transportStore' ? 'transport/dispatcher' : `${anchor.file}.ts`}`
+            + ` нет якоря «${anchor.snippet}»`,
           );
         }
       }

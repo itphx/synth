@@ -36,7 +36,7 @@ import { useRecoveryRetry } from '@/components/chat/recoveryRetry'
  * - нет ни проекта, ни сессии → пустое состояние «Выберите сессию или проект».
  *
  * Источник истины — серверный реестр (`GET /api/v2/processes`), live-обновление
- * — события `process.*`/`child.*` (диспетчер `stores/transportStore.ts`).
+ * — события `process.*`/`child.*` (диспетчер `stores/transport/dispatcher/`).
  * Периодическое перечитывание списка (5 с) — только пока вкладка активна:
  * компонент смонтирован ровно тогда, когда вкладка открыта.
  */

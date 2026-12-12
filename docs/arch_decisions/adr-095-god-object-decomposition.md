@@ -83,7 +83,18 @@
 
 <!-- code-metrics: packages/core/src/engine/orchestrator.ts = 12522 -->
 <!-- code-metrics: packages/core/src/server/routes/sessions.ts = 2129 -->
-<!-- code-metrics: packages/ui/src/stores/transportStore.ts = 3855 -->
+<!-- code-metrics: packages/ui/src/stores/transportStore.ts = 751 -->
+<!-- code-metrics: packages/ui/src/stores/transport/event-seq.ts = 34 -->
+<!-- code-metrics: packages/ui/src/stores/transport/dispatcher/index.ts = 394 -->
+<!-- code-metrics: packages/ui/src/stores/transport/dispatcher/context.ts = 365 -->
+<!-- code-metrics: packages/ui/src/stores/transport/dispatcher/support.ts = 371 -->
+<!-- code-metrics: packages/ui/src/stores/transport/dispatcher/background.ts = 240 -->
+<!-- code-metrics: packages/ui/src/stores/transport/dispatcher/messages.ts = 297 -->
+<!-- code-metrics: packages/ui/src/stores/transport/dispatcher/turn.ts = 374 -->
+<!-- code-metrics: packages/ui/src/stores/transport/dispatcher/stream.ts = 373 -->
+<!-- code-metrics: packages/ui/src/stores/transport/dispatcher/approvals.ts = 181 -->
+<!-- code-metrics: packages/ui/src/stores/transport/dispatcher/session.ts = 445 -->
+<!-- code-metrics: packages/ui/src/stores/transport/dispatcher/tools.ts = 359 -->
 <!-- code-metrics: packages/ui/src/stores/transport/history.ts = 728 -->
 <!-- code-metrics: packages/ui/src/stores/transport/live-turn.ts = 761 -->
 <!-- code-metrics: packages/ui/src/stores/transport/queue.ts = 432 -->
@@ -1268,6 +1279,86 @@ single-flight загрузка (`mergeHistory`/`fetchHistory`/`runHistoryMergeLo
 остались приватными), новый `forgetQueueReconcile` и шапка модуля + блок импорта в
 фасаде. Потолок фасада снижен `4204 → 3855` тем же диффом, новый модуль закреплён
 строкой бюджета (`432`).
+
+**Декомпозиция (transportStore, шаг T4):** **диспетчер событий шины** вынесен из
+`ui/src/stores/transportStore.ts` в `ui/src/stores/transport/dispatcher/` (3 855 → **751**
+строка у фасада; `index` 394, `context` 365, `support` 371, `background` 240, `messages` 297,
+`turn` 374, `stream` 373, `approvals` 181, `session` 445, `tools` 359) плюс точка догона в
+`ui/src/stores/transport/event-seq.ts` (34). Разрез — по предметам, а не по строкам:
+
+- **`dispatcher/index.ts` — конверт кадра и инстансный канал.** Точка догона обновляется на
+  **каждом** применённом событии до любых ранних `return` (ADR-118 §6, дедуп по
+  `lastEventSeqBySession` — карта переехала в `event-seq.ts` вместе с `INSTANCE_CHANNEL_ID`,
+  `resetEventSeqTracking` и `maxEventSeq` для `since` при реконнекте); там же — метки живости
+  хода (ADR-118 §5) и события без сессии: `pipeline.run.*`/`pipeline.completed`,
+  `process.*`/`child.*`, `background.auto_detached`, `terminal.*`, `timer.*`,
+  `worktree.updated`, семейство `*.updated` (`agents`/`mcp`/`skills`/`models`/`execution`/
+  `credentials`/`memory`/`users`/`webhooks`/`dictionaries`/`packs`/`plugins`/`snippets`/
+  `events`/`identities` — только `revision` своего стора, без содержимого и секретов).
+  Порядок веток **не изменился**: инстансные события по-прежнему разбираются до
+  `if (!sid) return`.
+- **Группы событий сессии** — по семействам: `messages` (`message.accepted`/`enqueued`/
+  `delivered`/`added`/`deleted`/`updated`/`mentioned`, `queue.state`, `steer.dropped`,
+  `message.quality_check`), `turn` (`turn.*`, `step.*`, `part.*`), `stream` (`stream.*`),
+  `approvals` (`question.*`, `permission.*`, `user_question.*`), `session` (сводка
+  `session.updated` **без истории**, ADR-148; перенос/архив/удаление сессии, план и ToDo,
+  контекст, `fs.changed`, авторство пайплайна, проектные события, `user_settings.updated`),
+  `tools` (`tool_call.*`, `subagent.*`, сжатие контекста, `skill.invoked`/`command.invoked`,
+  `storage.state`). Контракт группы — кадр своего семейства обработан → `true`, чужой →
+  `false`; семейства не пересекаются, поэтому порядок групп на поведение не влияет.
+- **`dispatcher/context.ts`** — «прицел» на кадр: `sid`, `payload`, `prevTurnEventAt`, снимок
+  действий `useChatStore` (ровно один `getState()` на событие, как было) и общие швы хода
+  (`liveMessageId`, `liveToolMessageId`, `ensureLiveMessage`, `finalizeStreamingSegments`,
+  `discardLiveMessage`, `closeTurnOnTerminal`). Замыкания стали методами одного объекта —
+  тела перенесены дословно.
+- **`dispatcher/support.ts`** — швы обработчиков: адресация сообщений по `id`
+  (`messageIdByIndex`, ADR-118 §7), сведение live-данных в форму стора (`mapUsage`,
+  `mapCostBreakdown`, `progressDelta`, `appendDeltaBlock`), предикаты снимка сервера
+  (`isServerIdleSnapshot`/`serverSaysTurnRunning`/`isQueueStopped*`/`lastTurnOutcomeOfPatch`),
+  закрытие зависшего хода (`closeHungTurn`/`closeTurnIfServerIdle`), коалесинг обновлений
+  (`scheduleGitRefresh`/`scheduleTreeRefresh` + `TREE_REFRESH_DEBOUNCE_MS`), `isSessionActive`,
+  `updatedEventScope`, `refreshSessionFromApi`.
+- **`dispatcher/background.ts`** — фоновая работа и уведомления (ADR-111/ADR-113):
+  терминальные состояния прогонов, тосты старта/финиша, подписи вопросов и подтверждений,
+  снимки блокирующих/фоновых списков.
+
+**Дроссель и догон — те же вызовы.** `mergeHistory`/`requestHistoryRefresh`/
+`applyHistoryPage`/`restoreLiveTurnFromHistory` группы импортируют из осей напрямую
+(`transport/history.ts`), очередь — из `transport/queue.ts`; ни один вызов не переписан и не
+продублирован, окно коалесинга и single-flight остались в осях (T1–T3). Дедуп `eventSeq` и
+«догон» после реконнекта работают на той же карте (`event-seq.ts`), формула `since` не
+менялась.
+
+**Состояние — без циклов.** Свой модуль диспетчера ничего не держит: лента, ход, очередь и
+метки живут в `useChatStore`/`useUIStore`, диспетчер пишет в них аксессорами сторов.
+Обратного импорта `dispatcher → transportStore` нет — фасад импортирует
+`createDispatcher` из `transport/dispatcher`, а публичные швы (`closeHungTurn`,
+`closeTurnIfServerIdle`, `scheduleTreeRefresh`, `TREE_REFRESH_DEBOUNCE_MS`,
+`__resetTreeRefreshForTests`, `resetEventSeqTracking`) реэкспортирует из `support.ts`/
+`event-seq.ts`.
+
+**Публичная поверхность не изменилась** — **31 имя до и после, набор совпадает** (`diff`
+переписи поверхностей по AST пуст). 73 тест-файла `transportStore.*.test.ts` (595 тестов) не
+правились; потребители (`Header`, `ChatTab`, `ProjectsTab`, `MessageList`,
+`useStaleTurnGuard`) — тоже. Правился один **структурный гейт** — `event-invalidation-census
+.test.ts`: перепись «событие → стор → метод» читала `stores/transportStore.ts` целиком, а
+после разреза ветки живут в `transport/dispatcher/*`; теперь она читает **весь слой**
+диспетчера (фасад + `dispatcher/*`), якоря инвалидации guard-кэшей ищутся там же. Это
+перепись (как `route-access-census`), а не тест поведения: ослаблений нет — ветка,
+уехавшая в группу, обязана остаться найденной, иначе тест краснеет.
+
+**Дословность** (сверка построчным `diff`): перенесённые 2 855 непустых строк совпадают с
+исходными строка-в-строку (проверка — последовательный поиск каждой строки диапазона в
+целевом модуле). Расхождения перечислимы: `break` → `return true` в 109 местах (`case`
+стал группой-функцией: `break` ≡ конец кадра), добавленные `export` у швов, которые
+вызывают другие модули (`export` у `closeHungTurn`/`closeTurnIfServerIdle`/
+`scheduleTreeRefresh`/`TREE_REFRESH_DEBOUNCE_MS`/`__resetTreeRefreshForTests` /
+`resetEventSeqTracking` уже стоял — публичная поверхность), шапки модулей, блоки импортов,
+`chat: {…}` в контексте, вызовы групп в `index.ts`, а также перенос одного комментария
+(`ADR-126 §12` — уехал вместе с `case 'skill.invoked'`). Потолок фасада снижен
+`3855 → 751` тем же диффом; новые модули (34…445 строк) ниже порога 800, поэтому записей
+бюджета не требуют — их потолок держит общий порог `pnpm size`, а обязательные строки
+`code-metrics` закреплены выше.
 
 ✅ Реализовано (2026-10-15). Итог по объектам (было → стало) и состояние на 2026-12-11:
 
