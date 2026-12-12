@@ -75,8 +75,15 @@ import { createSessionCompactRoutes } from './sessions-compact.js';
 import { createSessionRecoveryRoutes } from './sessions-recovery.js';
 import { createSessionMessagesRoutes, createSessionViewStateRoutes } from './sessions-messages.js';
 import { createSessionPromptRoutes } from './sessions-prompt.js';
-// ADR-095 шаг S13: CRUD сессии — под-фабрика `routes/sessions-crud.ts`.
-import { createSessionCrudRoutes } from './sessions-crud.js';
+// ADR-095 шаг S14: CRUD сессии разделён по нормам размера на четыре под-фабрики
+// (`routes/sessions-list.ts` — список, `routes/sessions-create.ts` — создание,
+// `routes/sessions-item.ts` — сводка и удаление, `routes/sessions-update.ts` —
+// правка). Монтируются **подряд** на месте прежнего блока: одна под-фабрика =
+// один файл, а последовательность «метод + путь» обязана совпасть с прежней.
+import { createSessionListRoutes } from './sessions-list.js';
+import { createSessionCreateRoutes } from './sessions-create.js';
+import { createSessionDeleteRoutes, createSessionItemRoutes } from './sessions-item.js';
+import { createSessionUpdateRoutes } from './sessions-update.js';
 // ADR-095 шаг S13: сводки сессии (`status`/`prompt`/`memory`) и статистика —
 // под-фабрика `routes/sessions-summary.ts`.
 import { createSessionStatsRoutes, createSessionSummaryRoutes } from './sessions-summary.js';
@@ -88,16 +95,20 @@ import { createSessionAbortRoutes } from './sessions-abort.js';
 // `routes/sessions-scope.ts` (два монтирования: группы разделены под-фабриками).
 import { createSessionScopeRoutes, createSessionTreeRoutes } from './sessions-scope.js';
 // Таблицы allow-правил (журнал решений) и константы пагинации списка уехали
-// вместе с роутами в модуль шага S11; реэкспорт сохраняет прежние точки импорта
-// (константы фабрики и тест `sessions-permission-audit.test.ts`).
+// вместе с роутами в модули шага S11, на шаге S14 — в модули своих потребителей
+// (`sessions-permission-rules.ts` — правила правки, `sessions-list.ts` —
+// константы списка); реэкспорт сохраняет прежние точки импорта (константы
+// фабрики и тест `sessions-permission-audit.test.ts`).
 export {
   addedAllowRules,
+  revokedAllowRules,
+} from './sessions-permission-rules.js';
+export type { AddedAllowRule, AllowRuleDelta, RevokedAllowRule } from './sessions-permission-rules.js';
+export {
   DEFAULT_SESSIONS_LIMIT,
   MAX_SESSIONS_LIMIT,
   NO_PROJECT_FILTER,
-  revokedAllowRules,
-} from './sessions-crud.js';
-export type { AddedAllowRule, AllowRuleDelta, RevokedAllowRule } from './sessions-crud.js';
+} from './sessions-list.js';
 // PROP-132: откат контекста терминала из истории — живёт в модуле приёма
 // сообщения (шаг S10); реэкспорт сохраняет прежнюю точку импорта для тестов.
 export { dropTerminalContextFromHistory } from './sessions-prompt.js';
@@ -1521,8 +1532,8 @@ export function createSessionRoutes(
   };
 
   // ===========================================================================
-  // ADR-095 шаги S11/S13: CRUD сессии — под-фабрика
-  // `routes/sessions-crud.ts` (`createSessionCrudRoutes`).
+  // ADR-095 шаги S11/S13/S14: CRUD сессии — группа под-фабрик
+  // `routes/sessions-{list,create,item,update}.ts`.
   //
   // Монтируется **внутрь** приложения сессий на прежнем месте (порядок
   // регистрации роутов не менялся), то есть под тем же prefix-guard'ом доступа
@@ -1536,52 +1547,57 @@ export function createSessionRoutes(
   // через `SessionMoveService` (ADR-142), сводки без истории (`SUMMARY_SERIALIZE_OPTS`,
   // ADR-148) и порядок публикаций `renamed → updated → moved → worktree.updated`.
   //
-  // Четыре монтирования группы (crud/summary/stats/abort) вместо одного — потому
-  // что группы роутов были разделены другими монтированиями (`optimization`,
-  // `notes`, `prompt`, `messages`): порядок регистрации обязан совпасть.
+  // **Пять монтирований подряд** — следствие нормы размера (ADR-095, шаг S14):
+  // одна под-фабрика = один файл, как у других групп; последовательность
+  // «метод + путь» прежняя — `GET /` → `POST /` → `GET /:id` → `PATCH /:id` →
+  // `DELETE /:id` (проверено разворотом `app.route('/', …)` в маршруты), поэтому
+  // `GET /:id` и `DELETE /:id` одного файла монтируются раздельно: между ними
+  // стоит `PATCH`.
   // ===========================================================================
-  app.route(
-    '/',
-    createSessionCrudRoutes({
-      requireAuth: auth.requireAuth,
-      scoped,
-      sessionManager,
-      eventBus,
-      queueManager,
-      orchestrator,
-      messages,
-      agentRegistry,
-      serializeForReader,
-      hasRemoteGetter,
-      resolveClient,
-      mapRemoteError,
-      resolveUserId,
-      resolveOwner,
-      resolveDefaultAgent,
-      publishRenamed,
-      publishDeletedBefore,
-      ensureParentAccess,
-      ensureProjectEditAccess,
-      ensureModelAccess,
-      ensureProjectLlmConstraints,
-      sessionSecurityFieldsGuard,
-      sessionModeGuard,
-      ...(deps.contextOptimizer ? { contextOptimizer: deps.contextOptimizer } : {}),
-      ...(deps.requestSessionService ? { requestSessionService: deps.requestSessionService } : {}),
-      ...(deps.attachments ? { attachments: deps.attachments } : {}),
-      ...(deps.projectStore ? { projectStore: deps.projectStore } : {}),
-      ...(deps.worktreeService ? { worktreeService: deps.worktreeService } : {}),
-      ...(deps.moveService ? { moveService: deps.moveService } : {}),
-      ...(deps.securityAudit ? { securityAudit: deps.securityAudit } : {}),
-      ...(deps.executionProfileCatalog ? { executionProfileCatalog: deps.executionProfileCatalog } : {}),
-      ...(deps.browserProfileCatalog ? { browserProfileCatalog: deps.browserProfileCatalog } : {}),
-      ...(opts.resolveElevated ? { resolveElevated: opts.resolveElevated } : {}),
-      ...(opts.resolveMemberProjectIds ? { resolveMemberProjectIds: opts.resolveMemberProjectIds } : {}),
-      ...(opts.localOwnerResolver ? { localOwnerResolver: opts.localOwnerResolver } : {}),
-      ...(opts.onSessionCreated ? { onSessionCreated: opts.onSessionCreated } : {}),
-      ...(opts.onSessionDeleted ? { onSessionDeleted: opts.onSessionDeleted } : {}),
-    }),
-  );
+  const crudRoutes = {
+    requireAuth: auth.requireAuth,
+    scoped,
+    sessionManager,
+    eventBus,
+    queueManager,
+    orchestrator,
+    messages,
+    agentRegistry,
+    serializeForReader,
+    hasRemoteGetter,
+    resolveClient,
+    mapRemoteError,
+    resolveUserId,
+    resolveOwner,
+    resolveDefaultAgent,
+    publishRenamed,
+    publishDeletedBefore,
+    ensureParentAccess,
+    ensureProjectEditAccess,
+    ensureModelAccess,
+    ensureProjectLlmConstraints,
+    sessionSecurityFieldsGuard,
+    sessionModeGuard,
+    ...(deps.contextOptimizer ? { contextOptimizer: deps.contextOptimizer } : {}),
+    ...(deps.requestSessionService ? { requestSessionService: deps.requestSessionService } : {}),
+    ...(deps.attachments ? { attachments: deps.attachments } : {}),
+    ...(deps.projectStore ? { projectStore: deps.projectStore } : {}),
+    ...(deps.worktreeService ? { worktreeService: deps.worktreeService } : {}),
+    ...(deps.moveService ? { moveService: deps.moveService } : {}),
+    ...(deps.securityAudit ? { securityAudit: deps.securityAudit } : {}),
+    ...(deps.executionProfileCatalog ? { executionProfileCatalog: deps.executionProfileCatalog } : {}),
+    ...(deps.browserProfileCatalog ? { browserProfileCatalog: deps.browserProfileCatalog } : {}),
+    ...(opts.resolveElevated ? { resolveElevated: opts.resolveElevated } : {}),
+    ...(opts.resolveMemberProjectIds ? { resolveMemberProjectIds: opts.resolveMemberProjectIds } : {}),
+    ...(opts.localOwnerResolver ? { localOwnerResolver: opts.localOwnerResolver } : {}),
+    ...(opts.onSessionCreated ? { onSessionCreated: opts.onSessionCreated } : {}),
+    ...(opts.onSessionDeleted ? { onSessionDeleted: opts.onSessionDeleted } : {}),
+  };
+  app.route('/', createSessionListRoutes(crudRoutes));
+  app.route('/', createSessionCreateRoutes(crudRoutes));
+  app.route('/', createSessionItemRoutes(crudRoutes));
+  app.route('/', createSessionUpdateRoutes(crudRoutes));
+  app.route('/', createSessionDeleteRoutes(crudRoutes));
 
   // ===========================================================================
   // ADR-095 шаги S11/S13: сводки сессии — `GET /:id/status|prompt|memory` —

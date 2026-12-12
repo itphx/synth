@@ -68,10 +68,11 @@ const KNOWN_PUBLISHERS: readonly string[] = [
   // SUMMARY_SERIALIZE_OPTS)`); в самой фабрике сессий публикаций документа
   // больше нет (только под-фабрики), поэтому `routes/sessions.ts` из списка снят.
   'packages/core/src/server/routes/sessions-scope.ts',
-  // ADR-095 шаг S11: CRUD сессии уехал в под-фабрику — тот же сайт публикации
-  // сводки (`PATCH /:id` → `serializeSession(resultSession,
-  // SUMMARY_SERIALIZE_OPTS)`), сменился только файл и имя фабрики.
-  'packages/core/src/server/routes/sessions-crud.ts',
+  // ADR-095 шаг S11: CRUD сессии уехал в под-фабрику; шаг S14 разделил её по
+  // нормам размера — тот же сайт публикации сводки (`PATCH /:id` →
+  // `serializeSession(resultSession, SUMMARY_SERIALIZE_OPTS)`) теперь живёт в
+  // `routes/sessions-update.ts`, сменился только файл и имя фабрики.
+  'packages/core/src/server/routes/sessions-update.ts',
   // ADR-095 шаг S5: оптимизация контекста уехала в под-фабрику — тот же сайт
   // публикации (`PATCH /:id/optimization` — сводка с `SUMMARY_SERIALIZE_OPTS`),
   // сменился только файл и имя фабрики. Поведение не менялось.

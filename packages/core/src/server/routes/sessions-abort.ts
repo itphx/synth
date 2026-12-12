@@ -26,7 +26,7 @@ import { sessionAxes } from '../../analytics/recorder.js';
 import { abortSessionTurn } from '../../sessions/turn-abort.js';
 // Общий минимум зависимостей под-фабрик группы — только тип (значения не
 // берём: цикла «фабрика ↔ под-фабрика» нет).
-import type { SessionRoutesCommonDeps } from './sessions-crud.js';
+import type { SessionRoutesCommonDeps } from './sessions-common.js';
 
 /** Зависимости «Стопа» (`POST /:id/abort`). */
 export interface SessionAbortRoutesDeps extends SessionRoutesCommonDeps {

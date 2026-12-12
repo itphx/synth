@@ -644,9 +644,9 @@ const OUT_OF_SCOPE_WRITE_PATHS: readonly SkippedWritePath[] = [
   // `message.*`, `context.*`, `permission.*`, `session.reference.*`).
   // `POST /:id/pin` — личный канал `user_settings.updated` (per-user закреп),
   // не контур session.updated; секции user-settings в переписи нет.
-  { file: 'server/routes/sessions-crud.ts', key: 'createSessionCrudRoutes POST /', why: 'контур `session.updated` (создание сессии; сводка после записи, шаги S11/S13)' },
-  { file: 'server/routes/sessions-crud.ts', key: 'createSessionCrudRoutes PATCH /:id', why: 'контур `session.updated` (правка метаданных сессии, шаги S11/S13)' },
-  { file: 'server/routes/sessions-crud.ts', key: 'createSessionCrudRoutes DELETE /:id', why: 'контур `session.deleted` (удаление; не реестр инстанса, шаги S11/S13)' },
+  { file: 'server/routes/sessions-create.ts', key: 'createSessionCreateRoutes POST /', why: 'контур `session.updated` (создание сессии; сводка после записи, шаги S11/S14: файл — `sessions-create.ts`)' },
+  { file: 'server/routes/sessions-update.ts', key: 'createSessionUpdateRoutes PATCH /:id', why: 'контур `session.updated` (правка метаданных сессии, шаги S11/S14: файл — `sessions-update.ts`)' },
+  { file: 'server/routes/sessions-item.ts', key: 'createSessionDeleteRoutes DELETE /:id', why: 'контур `session.deleted` (удаление; не реестр инстанса, шаги S11/S14: файл — `sessions-item.ts`)' },
   { file: 'server/routes/sessions-optimization.ts', key: 'createSessionOptimizationRoutes PATCH /:id/optimization', why: 'настройки оптимизации сессии (не реестр инстанса)' },
   { file: 'server/routes/sessions-optimization.ts', key: 'createSessionOptimizationRoutes POST /:id/optimization/check', why: 'контур `session.updated` (проверка оптимизации меняет метаданные)' },
   { file: 'server/routes/sessions-optimization.ts', key: 'createSessionOptimizationRoutes POST /:id/optimization/cancel-summarization', why: 'контур `session.updated` (отмена суммаризации меняет метаданные)' },

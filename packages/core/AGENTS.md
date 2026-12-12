@@ -896,7 +896,17 @@
   `chainMiddleware([requireAuth, scope('sessions:prompt'), ...promptMiddleware])`
   не менялась; уехали его единственные хелперы — `@user`/`@file`-разбор,
   идемпотентность по `messageId`, нормализация `attachments` и откат контекста
-  терминала, `dropTerminalContextFromHistory` реэкспортируется):
+  терминала, `dropTerminalContextFromHistory` реэкспортируется), CRUD сессии
+  (`GET /`, `POST /`, `GET/PATCH/DELETE /:id`) — `routes/sessions-list.ts`,
+  `routes/sessions-create.ts`, `routes/sessions-item.ts` (сводка + удаление) и
+  `routes/sessions-update.ts` (шаги S11/S14: пять монтирований **подряд**
+  сохраняют прежний порядок «метод + путь»; общий контракт зависимостей группы и
+  счётчики подтверждений — `routes/sessions-common.ts`, шаги `PATCH` (архив,
+  проект-цель, профили, кэш контекста, журнал правил, перенос/worktree) —
+  `routes/sessions-update-steps.ts`, таблицы allow-правил —
+  `routes/sessions-permission-rules.ts`), сводки (`status`/`prompt`/`memory`) и
+  статистика (`stats`) — `routes/sessions-summary.ts`, «Стоп» (`abort`) —
+  `routes/sessions-abort.ts` (шаг S13):
   монтируются **внутрь** `createSessionRoutes` на прежних местах, шов форварда
   передаётся им явно — тип один (`SessionRemoteForward` в `routes/remote-forward.ts`).
 - LLM локальных сессий в гибриде — через `RemoteProvider` →

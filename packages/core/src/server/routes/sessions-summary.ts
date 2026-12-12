@@ -42,7 +42,7 @@ import type { MemoryIndexRepository } from '../../storage/ports/memory-index-rep
 import type { SessionRemoteForward } from './remote-forward.js';
 // Общий минимум зависимостей под-фабрик группы — только тип (значения не
 // берём: цикла «фабрика ↔ под-фабрика» нет).
-import type { SessionRoutesCommonDeps } from './sessions-crud.js';
+import type { SessionRoutesCommonDeps } from './sessions-common.js';
 
 /** Зависимости сводок сессии (`GET /:id/status|prompt|memory`). */
 export interface SessionSummaryRoutesDeps extends SessionRoutesCommonDeps {

@@ -82,7 +82,7 @@
 Метрики-гейт этих файлов (потолки — в `scripts/size-budget.json`, сверка — `scripts/adr-check.mjs`):
 
 <!-- code-metrics: packages/core/src/engine/orchestrator.ts = 12522 -->
-<!-- code-metrics: packages/core/src/server/routes/sessions.ts = 2113 -->
+<!-- code-metrics: packages/core/src/server/routes/sessions.ts = 2129 -->
 <!-- code-metrics: packages/ui/src/stores/transportStore.ts = 5564 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/run-cycle.ts = 4186 -->
 <!-- code-metrics: packages/core/src/server/app/deps.ts = 1824 -->
@@ -1065,6 +1065,74 @@ CRUD-маршруты, поэтому они остались там; ни од�
 `service-projection-census` не менялись (публикация сводки осталась в
 `sessions-crud.ts`; новые файлы проектный id из query не читают).
 
+**Декомпозиция (сессии, шаг S14):** модуль шага S11 `routes/sessions-crud.ts`
+(1 736 строк — выше порога бюджета) разделён по нормам размера на под-фабрики по
+фактическим размерам блоков: `routes/sessions-list.ts` (`createSessionListRoutes`:
+`GET /`, константы пагинации, `filterByProject`/`listPage`/`LIST_SERIALIZE_OPTS` — 308),
+`routes/sessions-create.ts` (`createSessionCreateRoutes`: `POST /`, `invalidMetaMessage` — 271),
+`routes/sessions-item.ts` (`createSessionItemRoutes`: `GET /:id` + `createSessionDeleteRoutes`:
+`DELETE /:id` — 195; две фабрики в одном файле: вместе заметно ниже порога, а монтируются
+они раздельно) и `routes/sessions-update.ts` (`createSessionUpdateRoutes`:
+`PATCH /:id` — 687). Обработчик `PATCH /:id` (708 строк тела) сам по себе больше порога,
+поэтому его шаги вынесены в `routes/sessions-update-steps.ts` (478): «архив — read-only,
+кроме переноса» (PROP-154), проект-цель переноса (инвариант 32), каталоги и потолки
+профилей (PROP-135/ADR-135), пересчёт кэша занятости контекста (ADR-119/ADR-148), журнал
+allow-правил (инвариант 34), плюс разбор `move_consent` и резолв привязки к worktree
+(ADR-114). Таблицы allow-правил — `routes/sessions-permission-rules.ts` (116; их читают
+тесты через реэкспорт `sessions.ts`), общий минимум зависимостей группы и счётчики
+подтверждений (`pendingApprovalCounts`/`pendingApprovalCount` — два потребителя: список и
+`GET /:id`) — `routes/sessions-common.ts` (103; туда же переехали `SessionRoutesCommonDeps`/
+`SessionCrudRouteMessages`/`SerializeSessionForReader`, которые сводки и «Стоп» импортировали
+из `sessions-crud.ts`). **Ни один файл группы не выше 800**; `sessions-crud.ts` удалён, его
+строка из бюджета снята.
+
+**Монтирования.** В `sessions.ts` — пять `app.route('/', …)` **подряд** на месте прежнего
+блока (группа не разделена другими монтированиями), в порядке
+`GET /` → `POST /` → `GET /:id` → `PATCH /:id` → `DELETE /:id`; один объект зависимостей
+`crudRoutes` передаётся всем пяти фабрикам. Порядок проверен разворотом `app.route('/', …)`
+в список «метод + путь» на собранном приложении сессий — **133 позиции совпали с baseline
+`60cce4a5` построчно** (`diff` пуст).
+
+**Дословность** (сверка построчным `diff`): 20 перенесённых блоков (consts 16, тексты
+ответов и типы 45, общий контракт 17, счётчики 28, `invalidMetaMessage`, `parseMoveConsent`,
+allow-правила 99, `filterByProject`/`listPage`/`LIST_SERIALIZE_OPTS` 57, `GET /` 155,
+`POST /` 159, `GET /:id` 52, `DELETE /:id` 42, потолки профилей 60, резолв worktree 57,
+журнал 31, кэш 20, профили 79, проект-цель 29, архив 5) проверены машинно: каждый
+присутствует в новом файле посимвольно. Тело `PATCH /:id` после обратной подстановки
+вынесенных шагов совпало с исходником **побайтно** (единственное «расхождение» — снятые
+шапки/импорты). Дельты перечислены целиком: (1) шапки семи модулей и импорты, разложенные
+по потребителям (у каждого файла — только то, что он использует); (2) закрытые хелперы
+фабрики стали модульными функциями с явными входами — `resolveWorktreeBinding` получил
+параметр `worktreeService` (был захват `deps.worktreeService`), `resolveSessionProfileCeilings`
+— узкий тип `SessionProfileCeilingSources` вместо `Pick<SessionCrudRoutesDeps, …>`;
+(3) `Middleware`, `LOCAL_USER_ID`, `parseMoveConsent` стали `export` (переехали в общие
+модули); (4) у вынесенных шагов сохранены условия-стражи: `securityAudit` проверяется
+внутри `recordSessionAllowRuleAudit`, пустой набор правил — ранний выход, проверка архива
+возвращает `Boolean(...)` вместо truthy-строки (тот же результат); (5) `applySessionProfilePatch`
+сохраняет **идентичность объекта** `parsed.data.settings` (сброс профиля виден downstream-
+мутации) и получает значения профилей до сброса.
+
+**Переписи** (проверки не ослаблены): `publish-census` — три write-пути переехали с
+именем фабрики и файлом (`createSessionCreateRoutes POST /` в `sessions-create.ts`,
+`createSessionUpdateRoutes PATCH /:id` в `sessions-update.ts`,
+`createSessionDeleteRoutes DELETE /:id` в `sessions-item.ts`); `session-updated-census` —
+публикатор сводки `sessions-crud.ts` → `sessions-update.ts`; `service-projection-census` —
+список (`sessions-list.ts`) объявлен `not-applicable` (он читает `?project_id=` как
+**фильтр выдачи** и проектных данных не читает — раньше это был тот же код внутри
+`applied`-файла), а адресующие проект телом/записью файлы (`sessions-create.ts`,
+`sessions-item.ts`, `sessions-update.ts`) добавлены в `PROJECT_PATH` со статусом `applied`
+— реестр шире, чем был; `session-idor-matrix`, `route-access-census`, `session-write-census`
+не менялись (проверяют смонтированное приложение и порт, а не пути файлов) и зелёные.
+
+**Реэкспорты сохранены** (`revokedAllowRules`/`addedAllowRules` + типы — из
+`sessions-permission-rules.ts`, `DEFAULT_SESSIONS_LIMIT`/`MAX_SESSIONS_LIMIT`/
+`NO_PROJECT_FILTER` — из `sessions-list.ts`, `dropTerminalContextFromHistory` — как было),
+`index.ts` не расширялся. Бюджет: строка `sessions-crud.ts` (1 736) снята, потолок
+`sessions.ts` поднят 2 113 → 2 129 (+16 — пять монтирований вместо одного и реэкспорты
+двух модулей; подъём виден в диффе). Суммарный объём группы вырос (3 849 → 2 129 + 2 158
+модулей): цена шапок и импортов семи файлов — но каждый файл теперь под нормой 800, и
+правка одного роута читается отдельно от остальных.
+
 ✅ Реализовано (2026-10-15). Итог по объектам (было → стало) и состояние на 2026-12-11:
 
 | Объект | Было | Стало | Сегодня | Результат |
@@ -1112,7 +1180,12 @@ CRUD-маршруты, поэтому они остались там; ни од�
    `routes/sessions-crud.ts`, шаг S12 — MCP-скоуп/секреты/дерево
    `routes/sessions-scope.ts`, шаг S13 — CRUD/сводки/«Стоп» разнесены по нормам
    размера (`routes/sessions-crud.ts` 1 736, `routes/sessions-summary.ts` 323,
-   `routes/sessions-abort.ts` 123)) —
+   `routes/sessions-abort.ts` 123), шаг S14 — CRUD разнесён до нормы: все файлы
+   группы ≤ 800 (`sessions.ts` 2 129, `sessions-list.ts` 308,
+   `sessions-create.ts` 271, `sessions-item.ts` 195, `sessions-update.ts` 687,
+   `sessions-update-steps.ts` 478, `sessions-permission-rules.ts` 116,
+   `sessions-common.ts` 103; `sessions-crud.ts` удалён) — объект 2 **закрыт**:
+   ни один файл волны S не выше порога) —
    по группам роутов (CRUD, сообщения/очередь, архив,
    перенос, экспорт); риск ниже среднего (есть матрица доступа `session-idor-matrix.test.ts`) (~2 д).
 3. `ui/src/stores/transportStore.ts` (5 564) — по осям состояния (сообщения/сокет/очередь/индикаторы);

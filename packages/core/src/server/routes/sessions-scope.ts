@@ -39,7 +39,7 @@ import { buildSessionSecretsPayload, wantsSessionSecretValues } from '../session
 import { isRemoteRef, toLocalId, toRemote, toRemoteRef } from '../../remote/aggregate.js';
 import type { RemoteBackendClient } from '../../remote/client.js';
 import type { SessionRemoteForward } from './remote-forward.js';
-import type { SerializeSessionForReader } from './sessions-crud.js';
+import type { SerializeSessionForReader } from './sessions-common.js';
 
 /** Тип middleware, совпадающий с core/backend AuthKit (оба на createMiddleware). */
 type Middleware = ReturnType<typeof createMiddleware>;

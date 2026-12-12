@@ -105,12 +105,19 @@ interface DeclaredRoute {
  */
 const DECLARED: Record<string, DeclaredRoute> = {
   // --- проекция применена (шов `checkServiceProjectProjection`) -----------
-  'sessions-crud.ts': {
-    projection: 'applied',
+  // ADR-095 шаг S14: CRUD сессии разделён по нормам размера, и проектный адрес
+  // сам разъехался по файлам. Здесь остался только **список** — он читает
+  // `?project_id=`, но ресурса не адресует (см. `not-applicable` ниже); роуты,
+  // адресующие проект телом/путём, объявлены в `PROJECT_PATH`.
+  'sessions-list.ts': {
+    projection: 'not-applicable',
     reason:
-      'ADR-052: сессия адресует проект (создание, перенос, чтение) — проекция '
-      + 'применяется до RBAC (`checkServiceProjectProjection`). ADR-095 шаг S11: '
-      + 'CRUD/сводки вынесены из `sessions.ts` в под-фабрику, правило не менялось.',
+      'ADR-052/ADR-089: `?project_id=` в списке — **фильтр выдачи**, а не адрес '
+      + 'ресурса: видимость уже сужена менеджером (владение, проекты-участия, '
+      + 'elevated), а проектных данных (файлы/контекст/план) список не читает и '
+      + 'мутаций не делает. Проверка проекции здесь дала бы 403 на фильтр '
+      + 'собственного дерева — поведение осознанно прежнее (ADR-095 шаг S14: '
+      + 'код переехал из `sessions-crud.ts` без изменений, адрес тот же).',
   },
   'schedules.ts': {
     projection: 'applied',
@@ -286,6 +293,31 @@ const PROJECT_PATH: Record<string, DeclaredRoute> = {
       'ADR-052 / ADR-042: публикация/форк проекта (`/:id/publish*`, `/:id/fork-local`) — '
       + 'проекция на `:id` до хранилища и до удалённого backend (без неё ключ выгружал '
       + 'чужой проект на другой инстанс).',
+  },
+  // ADR-095 шаг S14: CRUD сессии разделён по нормам размера; ниже — файлы,
+  // которые адресуют проект телом/записью сессии (в автоперепись они не
+  // попадают: `project_id` из query там не читается). Проекция в каждом —
+  // до RBAC и до порта, правило одно и то же с шагом S11.
+  'sessions-create.ts': {
+    projection: 'applied',
+    reason:
+      'ADR-052: `POST /sessions` адресует проект **телом** (`projectId`) — '
+      + 'проекция `allowedProjects` до RBAC и до порта, затем право '
+      + 'редактирования проекта и `409 PROJECT_ARCHIVED` для архивного.',
+  },
+  'sessions-item.ts': {
+    projection: 'applied',
+    reason:
+      'ADR-052: `GET /:id` и `DELETE /:id` адресуют проект **через запись '
+      + 'сессии** (`session.projectId`) — проекция до порта: ключ с '
+      + '`allowedProjects` не читает и не удаляет сессию чужого проекта.',
+  },
+  'sessions-update.ts': {
+    projection: 'applied',
+    reason:
+      'ADR-052: `PATCH /:id` адресует и текущий проект сессии, и **цель '
+      + 'переноса** — проекция на обе стороны до порта и до `SessionMoveService` '
+      + '(иначе ограниченный ключ переносил бы сессию в чужой проект).',
   },
   'skill-scope.ts': {
     projection: 'applied',
