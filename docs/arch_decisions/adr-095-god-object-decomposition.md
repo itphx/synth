@@ -67,7 +67,7 @@
 | Файл сегодня | В решении (2026-10-15) | Факт (2026-12-11) | Что произошло |
 |---|---|---|---|
 | `core/src/engine/orchestrator.ts` | 3 777 | 12 522 | +8 745 — тот же файл; `_processMessage` снова 1 404 строки (было ~980) |
-| `core/src/server/app/deps.ts` | 380 (`core/server/app.ts` после выноса) | 2 828 | «центр тяжести» переехал в контейнер зависимостей |
+| `core/src/server/app/deps.ts` | 380 (`core/server/app.ts` после выноса) | 2 796 | «центр тяжести» переехал в контейнер зависимостей |
 | `backend/src/app/deps.ts` | 286 (`backend/src/app.ts` после выноса) | 3 516 | то же в backend |
 | `core/src/server/routes/sessions.ts` | — (в таблицу решения не входил) | 6 783 | роут-фабрика сессий: новый объект |
 | `ui/src/stores/transportStore.ts` | — (в таблицу решения не входил) | 5 564 | стор транспорта: новый объект |
@@ -82,7 +82,7 @@
 <!-- code-metrics: packages/core/src/server/routes/sessions.ts = 6783 -->
 <!-- code-metrics: packages/ui/src/stores/transportStore.ts = 5564 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/run-cycle.ts = 4186 -->
-<!-- code-metrics: packages/core/src/server/app/deps.ts = 2828 -->
+<!-- code-metrics: packages/core/src/server/app/deps.ts = 2796 -->
 <!-- code-metrics: packages/backend/src/app/deps.ts = 3516 -->
 
 **Правило с 2026-12-11:** рост этих файлов выше потолка запрещён (`pnpm size`), а заявленная здесь
@@ -155,6 +155,25 @@ PROP-097; доставка завершения родителю ADR-111/ADR-113
 `eventBus`/`queueManager`/`questionService`/MCP-контур и домены шагов 1–6
 остались в `deps.ts`.
 
+**Декомпозиция (шаг 8):** шина событий, очередь сообщений и сервис вопросов
+(транспорт хода) вынесены в доменный сборщик `app/queue-services.ts`
+(`createQueueServices`): шина событий инстанса ADR-024/ADR-118; менеджер
+процессоров очереди с тремя швами сборки — точка персиста `activity` ADR-102,
+допуск по бюджету на захвате сообщения ADR-157 и резолвер числа попыток хода
+(запись провайдера `retry.maxAttempts` → `llm.maxRetries` → `LLM_MAX_ATTEMPTS`,
+`0` — без ретраев); сервис «вопрос пользователю» `ask_user` (один инстанс на
+процесс — его получают и оркестратор, и HTTP-роуты сессий) и retention его
+терминальных записей — 2 796 строк вместо 2 828 (новый модуль — 181), потолок
+снижен тем же диффом. Порядок остался прежним: сборщик вызывается в том же
+месте, `sessionDeleteEventBusRef.bus = eventBus` (F-P4) по-прежнему
+устанавливается в `deps.ts` — сразу после вызова и **до** первого потребителя
+шины; допуск по бюджету — late-bound: `budgetAdmissionRef` объявляется и
+заполняется в `deps.ts` на прежнем месте, а сборщик получает геттер
+`getAdmission` (до заполнения — `async () => null`, как прежде).
+`createQuestionAnswerContinuation`, boot-восстановление вопросов
+(`recoverOnStart` в `runBootRecovery`), служба бюджета ADR-157 и потребители
+шины/очереди остались в `deps.ts`.
+
 ### Исторический итог решения (2026-10-15)
 
 ✅ Реализовано (2026-10-15). Итог по объектам (было → стало) и состояние на 2026-12-11:
@@ -164,7 +183,7 @@ PROP-097; доставка завершения родителю ADR-111/ADR-113
 | `ui/lib/api/synthApi.ts` | 2 596 | 161 | 865 | `lib/api/*` (32 домена) + barrel; контрактный тест; фасад подрос, но под порогом |
 | `shared/types/index.ts` | 1 452 | 51 | 149 | `types/*` (12 модулей) + barrel; экспорты идентичны |
 | `ui/panels/LeftPanel.tsx` | 2 230 | 59 | 63 | `panels/left-panel/*` — шов держится |
-| `core/server/app.ts` | 2 014 | 380 | 951 | `server/app/*` (7 модулей); основная масса переехала в `app/deps.ts` (2 828) |
+| `core/server/app.ts` | 2 014 | 380 | 951 | `server/app/*` (7 модулей); основная масса переехала в `app/deps.ts` (2 796) |
 | `backend/app.ts` | 1 738 | 286 | 615 | `backend/src/app/*` (5 модулей); то же — `app/deps.ts` (3 516) |
 | `core/engine/tools/task.ts` | 1 926 | 29 | 32 | `engine/tools/task/*` (7 модулей); вынесенное стало `task/run-cycle.ts` (4 186) |
 | `core/engine/orchestrator.ts` | 5 393 | 3 777 | 12 522 | `engine/orchestrator/*` (9 модулей) + `phases/*`; `_processMessage` 1 668 → ~980 → 1 404 |

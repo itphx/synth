@@ -31,7 +31,6 @@ import type { InstanceRuntimeMeta } from '../../engine/instance/meta.js';
 import type { RemoteBackendClient } from '../../remote/client.js';
 
 import {
-  EventBus, QueueProcessorManager,
   ContextBuilder, ContextOptimizer, ChatOrchestrator,
   enqueueUserMessage, createToolRegistry, createAgentRegistry,
   DEFAULT_AGENT_ID, registerStoredAgents, migrateLegacyStoredAgents,
@@ -50,9 +49,6 @@ import {
   createExternalIdentityResolver,
   startEventJournalPruner,
   startWebhookDeliveryPruner,
-  // Этап 1 roadmap 0.13 (блок 3): сервис вопросов пользователю + retention.
-  QuestionService,
-  startQuestionPruner,
   // ADR-155 (аддендум B1): boot-восстановление вопросов (снять «осиротевшие»,
   // перевзвести ожидание возобновляемых сессий) и шов «ответ → продолжение хода».
   recoverQuestionsOnBoot,
@@ -191,6 +187,11 @@ import { createBackgroundRuns } from './background-runs.js';
 // отдельный доменный сборщик (`app/session-lifecycle.ts`), чтобы контейнер
 // зависимостей не разрастался.
 import { createSessionLifecycle } from './session-lifecycle.js';
+// ADR-095 (шаг 8): шина событий, менеджер процессоров очереди и сервис вопросов
+// (транспорт хода: события наружу, сообщения внутрь, вопрос → ответ) — отдельный
+// доменный сборщик (`app/queue-services.ts`), чтобы контейнер зависимостей не
+// разрастался.
+import { createQueueServices } from './queue-services.js';
 // ADR-157: бюджеты — оценщик расхода (роллапы + дельта) и служба-шов.
 import { BudgetEvaluator } from '../../budgets/evaluator.js';
 import { BudgetService } from '../../budgets/service.js';
@@ -534,60 +535,27 @@ export async function createStandaloneDeps(
   // Парсим провайдеров из переменных окружения (в деградации — не пишем в фоллбек).
   if (!storageDegraded) await syncProvidersFromEnv(providerStore, modelStore);
 
-  const eventBus = new EventBus();
-  // F-P4: хук удаления сессии опубликует `session.updated` детям (ссылка
-  // late-bound — шина создаётся после менеджера сессий).
-  sessionDeleteEventBusRef.bus = eventBus;
-  const queueManager = new QueueProcessorManager();
-  // ADR-102: процессор очереди персистит пользовательские сообщения — его
-  // точка записи инкрементирует `activity.messages_user`.
-  queueManager.setAnalytics(analytics);
   // ADR-157: второй слой принуждения — на захвате сообщения (пути, которые
   // кладут в очередь мимо `enqueueUserMessage`). Late-bound: служба бюджета
   // создаётся ниже (ей нужны `sessionManager`/профили).
   let budgetAdmissionRef: (sessionId: string, message?: Message) => Promise<Error | null> = async () => null;
-  queueManager.setAdmission((sessionId, message) => budgetAdmissionRef(sessionId, message));
-  // Пакет «индивидуальные параметры провайдера»: эффективное число попыток
-  // хода — запись провайдера сессии (`retry.maxAttempts`) → глобальный
-  // `llm.maxRetries` → `LLM_MAX_ATTEMPTS` (0 — без ретраев). Каталог читается
-  // на каждый ход (правка записи применяется со следующего хода без рестарта).
-  queueManager.setMaxAttemptsResolver(
-    async (providerName) => {
-      if (!providerName) return undefined;
-      try {
-        const record = await providerStore.load(providerName);
-        return record?.retry?.maxAttempts;
-      } catch {
-        return undefined;
-      }
-    },
-    config.llmMaxRetries,
-  );
-
-  // Этап 1 roadmap 0.13 (блок 3): сервис «вопрос пользователю» (`ask_user`).
-  //
-  // Один инстанс на процесс: его получают и оркестратор (тул `question`), и
-  // HTTP-роуты сессий (`GET /:id/questions`, `POST .../answer|cancel`).
-  // Порт записи — из контекста хранения (ADR-096); срок ожидания ответа — из
-  // конфигурации `questions.timeoutMs` (`0` — без таймаута).
-  const questionService = storageDegraded
-    ? undefined
-    : new QuestionService({
-        repository: storageContext.questions,
-        eventBus,
-        timeoutMs: config.questionsConfig?.timeoutMs ?? 0,
-      });
-  // Старт: открытые вопросы прошлого процесса не пережили рестарт (ожидание
-  // в памяти) — их судьбу решает **boot-восстановление** (ADR-155, аддендум B1):
-  // вопросы возобновляемых сессий снять нельзя, иначе агент продолжит работу
-  // без ответа человека. Поэтому `recoverOnStart` вызывается не здесь, а в
-  // `runBootRecovery` — после `planBootRecovery`, с `keepSessionIds` (см. ниже).
-  // Retention-очистка терминальных записей вопросов (сразу + каждые 6 ч).
-  const stopQuestionPruner = storageDegraded
-    ? () => {}
-    : startQuestionPruner(storageContext.questions, {
-        getRetentionDays: () => config.questionsConfig?.retentionDays ?? 14,
-      });
+  // ADR-095 (шаг 8): шина событий → очередь → вопросы — отдельный доменный
+  // сборщик (`app/queue-services.ts`). Порядок «шина → процессоры (аналитика →
+  // допуск по бюджету → резолвер попыток) → вопросы → retention вопросов» —
+  // прежний (поведение не меняется); допуск по бюджету приходит геттером
+  // (late-bound — ровно как прежняя замыкающая ссылка `budgetAdmissionRef`).
+  const { eventBus, queueManager, questionService, stopQuestionPruner } = createQueueServices({
+    config,
+    storageDegraded,
+    // Порты слоя хранения (ADR-096): каталог провайдеров (резолвер числа
+    // попыток хода) и порт вопросов (запись `pending` → `answered`/`cancelled`).
+    storage: { providers: providerStore, questions: storageContext.questions },
+    analytics,
+    getAdmission: (sessionId, message) => budgetAdmissionRef(sessionId, message),
+  });
+  // F-P4: хук удаления сессии опубликует `session.updated` детям (ссылка
+  // late-bound — шина создаётся после менеджера сессий).
+  sessionDeleteEventBusRef.bus = eventBus;
 
   // ADR-095 (шаг 6): фоновые прогоны и уведомления — отдельный доменный
   // сборщик (`app/background-runs.ts`): доставка завершения фонового прогона
