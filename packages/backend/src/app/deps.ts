@@ -14,7 +14,6 @@ import {
   resolveStorageRecovery,
   resolveExecutionConfig,
   readTlsRuntimeSettings,
-  SYNTH_VERSION,
 } from '@itphx/synth-shared';
 // ADR-135: применение runtime-каталога профилей исполнения (runtime > config;
 // env/CLI выше — их разрешает `resolveExecutionConfig`, ADR-023).
@@ -116,8 +115,6 @@ import {
   // ADR-101: реестр активных прогонов (soft-lock + отмена) — общий экземпляр
   // для HTTP-роута пайплайнов и встроенных тулов агента.
   PipelineRunControl,
-  toCoreProviderConfig,
-  ProviderFactory,
   // PROP-135 Ф4b-1: instance-порт (при `provider: http` — ленивый, на пул).
   createInstanceExecutionPort,
   // PROP-135 Ф4a: роутер портов исполнения (пулы/профили).
@@ -135,13 +132,11 @@ import {
   // терминале (точка сборки — тот же нотификатор, что у фоновых процессов).
   buildTerminalRunNotification,
   // ADR-090 (Ф3а) / §5, §10 (Ф5б-1): общий реестр
-  // блоков промпта (композер + фасад плагинов) и рантайм плагинов.
+  // блоков промпта (композер + фасад плагинов); рантайм плагинов и его
+  // зависимости собираются в `app/plugin-services.ts` (шаг B12).
   PromptBlockRegistry,
-  PluginRuntime,
-  PluginProcessManager,
-  PluginFacadeError,
-  createInlinePluginLoader,
-  createRemotePluginLoader,
+  // ADR-090: раскладка слоя плагинов — путь lock-файла для порта
+  // (`PluginRuntime` собирается в `app/plugin-services.ts`, шаг B12).
   resolvePluginLayout,
   // ADR-149: бюджет автовосстановления + планировщик boot-восстановления.
   recordRecoveryAttempt,
@@ -171,7 +166,6 @@ import type {
   MetricsRegistry,
   StorageContext,
   AutomationRuntime,
-  PluginEmbedFn,
 } from '@itphx/synth-core';
 import type { BackendConfig } from '../lib/app-config.js';
 import { EventHub } from '../events/hub.js';
@@ -209,6 +203,9 @@ import { createBudgetServices } from './budget-services.js';
 // ADR-095 (шаг B11): перенос сессии и источники preflight-а архивации —
 // доменный сборщик (`app/move-archive-services.ts`).
 import { createMoveArchiveServices } from './move-archive-services.js';
+// ADR-095 (шаг B12): контур плагинов (менеджер процессов, эмбеддинги фасада,
+// рантайм активации) — доменный сборщик (`app/plugin-services.ts`).
+import { createPluginServices } from './plugin-services.js';
 
 /**
  * ADR-096 (W2.4): единая точка сборки слоя хранения backend — `app.ts` строит
@@ -1687,93 +1684,31 @@ export async function createBackendDeps(
     await settingsStore.getPlugins(),
   );
 
-  // ADR-090 (Ф5б-1): рантайм плагинов — старт-активация установленного
-  // (`plugins.lock.json` — источник истины), список со статусом активации и
-  // точки `activate`/`deactivate` для HTTP API/CLI (Ф5б-2/3). Реестры — **те же**
-  // экземпляры, что у оркестратора (`promptBlocks`, `getLlmFilters()`, `toolRegistry`).
-  // `plugins.executionEnabled=false` (дефолт) → `activateInstalled()` — no-op.
-  // Ф4б-2: транспорты исполнения плагина (`inline` — в процессе core,
-  // `remote` — отдельный процесс на loopback). Менеджер процессов гасится в
-  // `PluginRuntime.dispose()` при остановке инстанса.
-  const pluginProcessManager = new PluginProcessManager({
-    secretsDir: join(dataDir, 'secrets'),
-    // PROP-145 (фаза 5c): токен плагинов — в vault (источник истины), файл
-    // `secrets/plugin-token` — материализация для реплик на общем PVC.
-    secrets: storageContext.secrets,
-    logger: { warn: (message: string) => console.warn(`[plugin-process] ${message}`) },
-  });
-
-  // ADR-090 (WP-F): сервис эмбеддингов фасада (`facade.embed`).
-  //
-  // Эмбеддинги плагина идут **тем же** путём, что и остальные LLM-вызовы:
-  // провайдер создаётся `ProviderFactory`, оборачивается в `GatewayProvider`
-  // (`orchestrator.wrapProviderWithGateway`) — значит, работают guard'ы,
-  // обфускация, rate-limit, аудит и embedding-фаза фильтров `llmFilters`
-  // (инвариант 3, ADR-036). Плагин провайдера напрямую не достаёт.
-  //
-  // Провайдер/модель приходят из фасада: конфиг инстанса
-  // (`plugins.embeddingProvider`/`plugins.embeddingModel`) с перекрытием
-  // аргументом вызова. `GatewayProvider.embed` принимает **одну** строку —
-  // батча в v1 нет, поэтому цикл по текстам.
-  const pluginEmbed: PluginEmbedFn = async (texts, opts) => {
-    const providerName = opts?.provider?.trim() ?? '';
-    if (!providerName) {
-      throw new PluginFacadeError(
-        'plugin.embedding_not_configured',
-        'Эмбеддинги не сконфигурированы: задайте plugins.embeddingProvider ' +
-          '(или передайте провайдера в вызове facade.embed).',
-      );
-    }
-    const sharedConfig = providerLoader(providerName);
-    if (!sharedConfig) {
-      throw new PluginFacadeError(
-        'plugin.embedding_not_configured',
-        `Провайдер «${providerName}» не найден в инстансе — эмбеддинги недоступны.`,
-      );
-    }
-    const model = opts?.model?.trim() || sharedConfig.defaultModel || '';
-    const provider = orchestrator.wrapProviderWithGateway(
-      ProviderFactory.create(
-        providerName,
-        toCoreProviderConfig(sharedConfig, model, undefined, resolveModelCompatibility(providerName, model)),
-      ),
-    );
-    const vectors: number[][] = [];
-    for (const text of texts) {
-      vectors.push(await provider.embed(text));
-    }
-    return vectors;
-  };
-
-  const pluginRuntime = new PluginRuntime({
-    layout: resolvePluginLayout({ dataDir, env: process.env }),
-    config: effectivePluginsConfig,
-    hostVersion: SYNTH_VERSION,
-    audit: storageContext.pluginAudit,
-    lock: storageContext.pluginLock,
-    promptBlocks,
-    llmFilters: orchestrator.getLlmFilters(),
-    tools: toolRegistry,
-    // PROP-047 §2.1: порты памяти инстанса — фасад плагина отдаёт **scoped**
-    // доступ (namespace навязывает хост). Порты обязательны в
-    // `StorageContext`, поэтому сервис доступен всегда.
-    memory: {
+  // ADR-095 (шаг B12): контур плагинов — менеджер процессов удалённых плагинов
+  // (транспорты `inline`/`remote`), сервис эмбеддингов фасада (только через
+  // Gateway, инвариант 3) и рантайм установки/активации — доменный сборщик
+  // `app/plugin-services.ts`. Эффективный конфиг слоя собран выше (его бюджеты
+  // нужны композеру и реестру фильтров ещё при сборке оркестратора) и приходит
+  // снимком; реестры — те же экземпляры, что у оркестратора.
+  const { pluginRuntime } = createPluginServices({
+    dataDir,
+    pluginsConfig: effectivePluginsConfig,
+    // Порты слоя хранения (ADR-096): аудит/lock слоя (источник истины
+    // «что установлено»), vault-секреты (токен плагинов) и память инстанса.
+    storage: {
+      pluginAudit: storageContext.pluginAudit,
+      pluginLock: storageContext.pluginLock,
+      secrets: storageContext.secrets,
       memoryFacts: storageContext.memoryFacts,
       memoryIndexes: storageContext.memoryIndexes,
     },
-    loaders: {
-      inline: createInlinePluginLoader(),
-      remote: createRemotePluginLoader({ processManager: pluginProcessManager }),
-    },
-    processManager: pluginProcessManager,
-    // ADR-090 (WP-F): сервис эмбеддингов фасада — через Gateway (инвариант 3).
-    embed: pluginEmbed,
-    // ADR-107: телеметрия recall/search-запросов памяти
-    // (`synth_memory_recall_*`).
-    ...(memoryTelemetry ? { memoryTelemetry: memoryTelemetry.recordRecall } : {}),
-    // Инвариант 27: мутации памяти плагином публикуют `memory.updated`
-    // (chokepoint — scoped-обёртка портов, `engine/plugins/scoped-memory.ts`).
-    memoryEvents: eventBus,
+    orchestrator,
+    promptBlocks,
+    toolRegistry,
+    providerLoader,
+    resolveModelCompatibility,
+    eventBus,
+    memoryTelemetry,
   });
 
   const processMessage = orchestrator.createProcessMessage();
