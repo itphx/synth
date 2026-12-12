@@ -76,6 +76,9 @@
 Пути сокращены: `core/…` = `packages/core/src/…`, `backend/…` = `packages/backend/src/…`,
 `ui/…` = `packages/ui/src/…`, `shared/…` = `packages/shared/src/…`.
 
+Таблица выше — снимок регрессии на 2026-12-11; текущие фактические размеры двух контейнеров
+зависимостей после волны декомпозиции — `core` 1 824 и `backend` 3 428 (шаги 1–15 и B1 ниже).
+
 Метрики-гейт этих файлов (потолки — в `scripts/size-budget.json`, сверка — `scripts/adr-check.mjs`):
 
 <!-- code-metrics: packages/core/src/engine/orchestrator.ts = 12522 -->
@@ -83,7 +86,7 @@
 <!-- code-metrics: packages/ui/src/stores/transportStore.ts = 5564 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/run-cycle.ts = 4186 -->
 <!-- code-metrics: packages/core/src/server/app/deps.ts = 1824 -->
-<!-- code-metrics: packages/backend/src/app/deps.ts = 3516 -->
+<!-- code-metrics: packages/backend/src/app/deps.ts = 3428 -->
 
 **Правило с 2026-12-11:** рост этих файлов выше потолка запрещён (`pnpm size`), а заявленная здесь
 цифра обязана совпадать с фактом (`pnpm adr:check`). Поднял потолок — обнови цифру здесь тем же PR.
@@ -397,6 +400,33 @@ ingress), проверки и комментарии прежние; динам�
 осталось (`processMessage`, `resumeAfterQuestion`, заполнение late-bound ссылок и
 возвращаемый объект), — швы композиционного корня, а не домены.
 
+**Декомпозиция (backend, шаг B1):** первый домен managed-контейнера — живые
+runtime-политики и egress — вынесен из `backend/src/app/deps.ts` в доменный
+сборщик `app/runtime-policies.ts` (`createRuntimePolicies` + `createEgressPolicies`):
+живые резолверы секций `settings.json`/PG (`context.defaults`,
+`context.stickyNotes`, `ssh.mode`, `background`, `audit`, `permission`,
+`attachments`, `context.windowPolicy`, `agents.subagentMaxInputTokens`,
+`limits.sessionOpsPerMinute` — приоритет env > runtime > config.yaml > default),
+их стартовые `refresh()`, retention-прогон журнала решений (best-effort:
+старт инстанса не падает из-за уборки, ADR-092), шов журнала решений
+(`scope:'permission'`) и сборщик роллапов аналитики (ADR-102 write-path), а
+также egress-контур: живой резолвер политики (ADR-071 §2.3.1), журнал внешних
+запросов, глобальная установка `configureEgressRuntime` и его retention-прунер
+— 3 428 строк вместо 3 516 (новый модуль — 262), потолок
+(`scripts/size-budget.json`) снижен тем же диффом. Порядок остался прежним:
+`createRuntimePolicies` вызывается на месте прежнего блока (сразу после
+`HookBus`, до сборки `sessionManager` — её опции читают живые дефолты
+`context.defaults` и точка персиста `activity` берёт `analytics`), а
+`createEgressPolicies` — тоже на прежнем месте (после сида реестра MCP, до
+`setNetworkPolicyResolver`); актор записи журнала решений приходит late-bound
+замыканием `getSessionOwnerId` (`sessionManager` собирается ниже, ADR-148 —
+только метаданные сессии). Четыре живых резолвера вложений, окна контекста и
+лимитов ушли во второй сборщик осознанно: они объявлены **между** установкой
+egress-рантайма и стартом прунера, и отдельный вынос либо порвал бы блок, либо
+сдвинул старт прунера. Проверки `storageDegraded`, `typeof prune`, строки
+логов и комментарии — прежние; `BackendDeps`
+(`Awaited<ReturnType<typeof createBackendDeps>>`) не менялся.
+
 ### Исторический итог решения (2026-10-15)
 
 ✅ Реализовано (2026-10-15). Итог по объектам (было → стало) и состояние на 2026-12-11:
@@ -426,7 +456,8 @@ ingress), проверки и комментарии прежние; динам�
    менеджер сессий, шина/очередь/вопросы, пайплайны, автоматизации, бюджеты/контекст,
    перенос/архив, плагины, событийный контур, сборка оркестратора) — по одному коммиту на
    домен, каждый с построчной сверкой переноса и полным прогоном core+backend. Осталось:
-   `backend/src/app/deps.ts` (3 516) — тем же приёмом.
+   `backend/src/app/deps.ts` — тем же приёмом, волна начата: шаг B1 (runtime-политики и
+   egress) закрыт — 3 428 строк вместо 3 516.
 2. `core/src/server/routes/sessions.ts` (6 783) — по группам роутов (CRUD, сообщения/очередь, архив,
    перенос, экспорт); риск ниже среднего (есть матрица доступа `session-idor-matrix.test.ts`) (~2 д).
 3. `ui/src/stores/transportStore.ts` (5 564) — по осям состояния (сообщения/сокет/очередь/индикаторы);

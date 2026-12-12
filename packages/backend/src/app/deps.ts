@@ -42,29 +42,8 @@ import {
   DEFAULT_AGENT_ID, registerStoredAgents, migrateLegacyStoredAgents,
   AuditLogger, mergeLlmGatewayConfig, mergeSecurityConfig,
   mergeEventsConfig, mergeDecisionConfig, mergePluginsConfig,
-  // ADR-115: живое состояние runtime-настроек вложений (`/settings/attachments`).
-  createLiveAttachmentsSettings,
-  // Политика контекстного окна (`/settings/context-window`).
-  createLiveContextWindowPolicy,
-  // Бюджет промпта саб-агента (`/settings/agents-limits`).
-  createLiveSubagentMaxInputTokens,
-  // Лимит тяжёлых операций с сессиями (`/settings/limits`).
-  createLiveSessionOpsPerMinute,
-  // Дефолты оптимизации контекста новых сессий (`/settings/context-defaults`).
-  createLiveContextDefaults,
-  // Instance-wide лимиты заметок сессии (`/settings/sticky-notes`).
-  createLiveStickyNotesLimits,
-  // PROP-124: режим инстанса для SSH-ключей (`/settings/ssh`).
-  createLiveSshMode,
-  // Этап 1 roadmap 0.13 (блок 4): секция `background` (`/settings/background`).
-  createLiveBackgroundSettings,
-  createLiveAuditSettings,
-  // Правила подтверждений по умолчанию (`/settings/permissions`).
-  createLivePermissionSettings,
   // ADR-135: чтение runtime-каталога профилей исполнения (`/settings/execution`).
   readExecutionRuntimeSettings,
-  createEgressPolicyResolver, createEgressLogSink,
-  configureEgressRuntime, startEgressLogPruner,
   // ADR-105 (Ф3): источник access-токена для MCP-коннекторов + OAuth-сервис.
   OAuthCredentialService, OAuthProviderRegistry, registerOAuthProvidersFromConfig,
   createRepositoryCredentialSource,
@@ -147,7 +126,7 @@ import {
   publishWorktreeUpdated,
   startWorktreeSweeper,
   WebhookService, startWebhookDeliveryPruner,
-  AnalyticsRecorder, attachAnalyticsActivityHooks, startAnalyticsRollupPruner, sessionAxes,
+  attachAnalyticsActivityHooks, startAnalyticsRollupPruner, sessionAxes,
   createStorageContextAsync,
   initTlsTrust,
   applyStartupProxyConfig,
@@ -190,8 +169,6 @@ import {
   createSecretAuthorityGate,
   // ADR-106 Ф3: реестр подтверждений + покрытие (носитель покрывающего гранта).
   ApprovalRegistry,
-  // Журнал решений по подтверждениям прав (`scope:'permission'`): шов записи.
-  createPermissionAuditSink,
   // F-P5 (REPORT.md): запись мутации правил в тот же журнал (best-effort).
   recordPermissionAudit,
   // F-P4 (REPORT.md): при удалении сессии её унаследованные правила
@@ -294,6 +271,9 @@ import type {
 import type { BackendConfig } from '../lib/app-config.js';
 import { EventHub } from '../events/hub.js';
 import { seedDebugTestUsers } from './bootstrap.js';
+// ADR-095 (шаг B1): живые runtime-политики, шов журнала решений, аналитика и
+// egress — доменные сборщики (`app/runtime-policies.ts`).
+import { createEgressPolicies, createRuntimePolicies } from './runtime-policies.js';
 
 /**
  * ADR-096 (W2.4): единая точка сборки слоя хранения backend — `app.ts` строит
@@ -450,73 +430,29 @@ export async function createBackendDeps(
 
   // ADR-030: ядровая шина хуков — общий инстанс для SessionManager и оркестратора.
   const hooks = new HookBus();
-  // Дефолты оптимизации контекста для новых сессий (`context.defaults`):
-  // runtime-патч поверх config.yaml; применяются без рестарта.
-  const contextDefaultsSettings = createLiveContextDefaults({
-    config: config.synth.context?.defaults,
-    runtime: await settingsStore.getContextDefaults(),
+  // ADR-095 (шаг B1): живые runtime-политики (дефолты `context.defaults`,
+  // лимиты заметок, режим SSH, секции `background`/`audit`/`permission`), шов
+  // журнала решений и сборщик роллапов аналитики — доменный сборщик
+  // `app/runtime-policies.ts`. Собирается на прежнем месте: ниже `sessionManager`
+  // получает живые дефолты контекста, а `analytics` — точка персиста `activity`.
+  const {
+    contextDefaultsSettings,
+    stickyNotesLimitsSettings,
+    sshModeSettings,
+    backgroundSettings,
+    auditSettings,
+    permissionSettings,
+    permissionAuditSink,
+    analytics,
+  } = await createRuntimePolicies({
+    config: config.synth,
+    storage: storageContext,
+    storageDegraded,
+    // Актор записи журнала решений — владелец сессии; late-bound: менеджер
+    // сессий собирается ниже (ADR-148: аудиту нужны только метаданные).
+    getSessionOwnerId: async (sessionId) =>
+      (await sessionManager.getSessionMeta(sessionId))?.ownerId,
   });
-  // Instance-wide лимиты заметок сессии (`context.stickyNotes`): runtime-патч
-  // поверх config.yaml; применятся без рестарта (резолвер читается на операцию).
-  const stickyNotesLimitsSettings = createLiveStickyNotesLimits({
-    config: config.synth.context?.stickyNotes,
-    runtime: await settingsStore.getStickyNotesLimits(),
-  });
-  // PROP-124: режим инстанса для SSH-ключей (`ssh.mode`): приоритет
-  // env > runtime > config.yaml > `tools`; применяется без рестарта.
-  const sshModeSettings = createLiveSshMode({
-    config: config.synth.ssh?.mode,
-    runtime: await settingsStore.getSshMode(),
-  });
-  // Этап 1 roadmap 0.13 (блок 4): секция `background` (реестр фоновых
-  // прогонов) — приоритет env > runtime > config.yaml > default. Один
-  // экземпляр на процесс: сервисы/прунеры/оркестратор читают его на каждый
-  // запуск/тик, поэтому runtime-настройка применяется без рестарта.
-  const backgroundSettings = createLiveBackgroundSettings({
-    store: settingsStore,
-    config: config.synth.background,
-  });
-  await backgroundSettings.refresh();
-  // Журнал **решений по подтверждениям прав** (`scope:'permission'`):
-  // runtime-секция `audit` (режим + retention), env > runtime > default.
-  const auditSettings = createLiveAuditSettings({ store: settingsStore });
-  await auditSettings.refresh();
-  // Правила подтверждений **по умолчанию** (`settings.json`/PG → `permission`):
-  // runtime > `config.synth.permission.rules` > пустая карта, runtime заменяет
-  // карту целиком. Один экземпляр на процесс: оркестратор получает правила
-  // дефолтом (и на `PUT`/`DELETE` `/api/v2/settings/permissions` —
-  // `setDefaultPermissionRules`), поэтому правка из админки live.
-  // `askTimeoutMs` секцией не управляется (`/settings/security`).
-  const permissionSettings = createLivePermissionSettings({
-    store: settingsStore,
-    config: config.synth.permission,
-  });
-  await permissionSettings.refresh();
-  // Retention-прогон на старте — best-effort (см. core-сборку).
-  if (!storageDegraded && typeof securityAudit.prune === 'function') {
-    try {
-      const removed = await securityAudit.prune(auditSettings.getRetentionDays());
-      if (removed > 0) {
-        console.info(`[permission] retention журнала решений: удалено ${removed} записей`);
-      }
-    } catch (err) {
-      console.warn(
-        `[permission] retention журнала решений не выполнен: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-  }
-  // Шов журнала решений: один на процесс — оркестратор (`permissionAudit`) и
-  // его менеджер ожиданий (`onDecision`).
-  const permissionAuditSink = createPermissionAuditSink({
-    ...(storageDegraded ? {} : { repository: securityAudit }),
-    // ADR-148: аудиту решения нужен только владелец сессии — метаданные.
-    actorOf: async (sessionId) =>
-      (await sessionManager.getSessionMeta(sessionId))?.ownerId ?? 'local',
-    mode: () => auditSettings.getMode(),
-  });
-  // ADR-102: сборщик роллапов аналитики (write-path) — только через порт слоя
-  // хранения; в деградации выключен (не пишем домен в файловый фоллбек).
-  const analytics = storageDegraded ? undefined : new AnalyticsRecorder({ repo: analyticsRollups });
   // PROP-141 (Часть B): каскад удаления сессии — снятие её таймеров/будильников.
   // Сервис таймеров собирается ниже (после ingress'а), поэтому ссылка
   // late-bound: шов один — `SessionManager.deleteSession` (инвариант 16).
@@ -634,48 +570,24 @@ export async function createBackendDeps(
   mcpManager.setDefaultServers(mcpMaps.defaults);
   // ADR-071 §2.4: системный мастер-флаг серверов (реестр `enabled`).
   mcpManager.setServerSystemEnabled(mcpMaps.systemEnabled);
-  // Egress: живой резолвер политики (settings.json → config.yaml → дефолт) и
-  // журнал внешних запросов. Резолвер читает стор на каждый запрос (live).
-  const egressResolver = createEgressPolicyResolver(settingsStore, {
-    tools: config.synth.egress.tools,
-    webhooks: config.synth.egress.webhooks,
-    mcp: config.synth.mcp.networkPolicy,
+  // ADR-095 (шаг B1): egress-контур (живой резолвер политики, журнал внешних
+  // запросов, глобальная установка `configureEgressRuntime`, retention-прунер) и
+  // живые резолверы вложений/окна контекста/лимитов, лежащие в том же диапазоне —
+  // доменный сборщик `app/runtime-policies.ts`. Порядок прежний: установка
+  // egress-рантайма, затем резолверы, затем старт прунера.
+  const {
+    egressResolver,
+    egressLogConfig,
+    stopEgressLogPruner,
+    attachmentsSettings,
+    contextWindowSettings,
+    subagentMaxInputTokensSettings,
+    sessionOpsPerMinuteSettings,
+  } = await createEgressPolicies({
+    config: config.synth,
+    storage: storageContext,
+    storageDegraded,
   });
-  const egressLogConfig = config.synth.egress.log;
-  const egressLog = createEgressLogSink(egressRequests, { enabled: () => egressLogConfig.enabled });
-  configureEgressRuntime({ resolver: egressResolver, log: egressLog });
-  // ADR-115: живое состояние настроек вложений. Приоритет env > runtime
-  // (`settings.json`/PG) > config.yaml > defaults; мутации — админ-API
-  // `/api/v2/settings/attachments`. Резолвер синхронный: сервис вложений,
-  // промпт и GC читают его на каждый вызов (применение без рестарта).
-  const attachmentsSettings = createLiveAttachmentsSettings({
-    config: config.synth.attachments,
-    runtime: await settingsStore.getAttachments(),
-  });
-
-  // Политика ограничения контекстного окна (`context.windowPolicy`):
-  // приоритет env > runtime > config.yaml > default; применяется сразу.
-  const contextWindowSettings = createLiveContextWindowPolicy({
-    config: config.synth.context?.windowPolicy,
-    runtime: await settingsStore.getContextWindowPolicy(),
-  });
-
-  // Предохранитель объёма промпта саб-агента (`agents.subagentMaxInputTokens`):
-  // приоритет env > runtime > config.yaml > 0; читается при сборке `task` extra.
-  const subagentMaxInputTokensSettings = createLiveSubagentMaxInputTokens({
-    config: config.synth.agents.subagentMaxInputTokens,
-    runtime: await settingsStore.getSubagentMaxInputTokens(),
-  });
-  // Лимит тяжёлых операций ресурса сессий (`limits.sessionOpsPerMinute`):
-  // приоритет env > runtime > config.yaml > 10; `0` — без лимита. Лимитеры
-  // читают значение на каждый запрос — runtime-настройка применяется без рестарта.
-  const sessionOpsPerMinuteSettings = createLiveSessionOpsPerMinute({
-    config: config.synth.limits.sessionOpsPerMinute,
-    runtime: await settingsStore.getSessionOpsPerMinute(),
-  });
-  const stopEgressLogPruner = storageDegraded || !egressLogConfig.enabled
-    ? () => {}
-    : startEgressLogPruner(egressRequests, { getRetentionDays: () => egressLogConfig.retentionDays });
 
   // ADR-071 §2.3.1: политика сетевого доступа HTTP-серверов (SSRF/egress)
   // резолвится при каждом connect/probe (live; без стартового снимка).
