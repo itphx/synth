@@ -68,8 +68,8 @@ import {
   // PROP-141 (Часть B): правило маршрутизации срабатываний таймеров (сам движок
   // собирается в `app/automation-services.ts`, шаг B9).
   TimerRuleProvider, TIMER_EVENT_SOURCE,
-  // PROP-141 (Часть D): сервис переноса сессии между проектами.
-  SessionMoveService,
+  // PROP-141 (Часть D): сервис переноса сессии между проектами собирается в
+  // `app/move-archive-services.ts` (шаг B11).
   // ADR-092: «Стоп» сессии — единая семантика (`POST /:id/abort` и инстансный
   // тул `synth_session_stop`): прокладка тулов сессий собирается здесь же.
   abortSessionTurn,
@@ -152,11 +152,10 @@ import {
   // ADR-149 × ADR-150: единый шов авто-возобновления прерванного хода
   // (info-блок `restart_resumed` + метка `superseded_by_resume`) — общий с core.
   resumeInterruptedTurn,
-  // ADR-153 §6: перенос использованных проектных секретов при смене проекта сессии.
-  createSecretTransferService,
+  // ADR-153 §6 / PROP-154 (Ф1): перенос проектных секретов и источники
+  // preflight-а архивации собираются в `app/move-archive-services.ts` (шаг B11),
+  // а сама проверка блокеров и гашение привязок остаются здесь.
   // PROP-154 (Ф1): preflight архивации (сессия/проект) + отключение привязок проекта.
-  createArchiveLookups,
-  createProjectArchiveLookups,
   sessionArchiveBlockers,
   projectArchiveBlockers,
   disableProjectBindings,
@@ -165,7 +164,6 @@ import {
   // Резолв пары агента: поиск провайдеров по имени модели (каталог инстанса).
   modelProvidersOf,
 } from '@itphx/synth-core';
-import type { ArchiveLookupDeps } from '@itphx/synth-core';
 import type { BootRecoveryPlan } from '@itphx/synth-core';
 import type {
   DecisionAgentCandidate,
@@ -208,6 +206,9 @@ import { createSchedulerServices, createWebhookServices } from './automation-ser
 // ADR-095 (шаг B10): контекст сессии и бюджеты — доменный сборщик
 // (`app/budget-services.ts`).
 import { createBudgetServices } from './budget-services.js';
+// ADR-095 (шаг B11): перенос сессии и источники preflight-а архивации —
+// доменный сборщик (`app/move-archive-services.ts`).
+import { createMoveArchiveServices } from './move-archive-services.js';
 
 /**
  * ADR-096 (W2.4): единая точка сборки слоя хранения backend — `app.ts` строит
@@ -2145,36 +2146,33 @@ export async function createBackendDeps(
   // заполняется здесь же — шов между доменами (`app/session-lifecycle.ts`).
   timerServiceRef.service = timerService;
 
-  // PROP-141 (Часть D): сервис переноса сессии между проектами — единый шов
-  // для HTTP-роута `PATCH /sessions/:id { project_id }` и агентских
-  // `project_attach`/`project_create`.
-  const moveService = storageDegraded
-    ? undefined
-    : new SessionMoveService({
-        sessionManager,
-        backgroundRuns: storageContext.backgroundRuns,
-        ...(backgroundService ? { backgroundService } : {}),
-        ...(processService ? { processService } : {}),
-        terminalService,
-        ...(timerService ? { timerService } : {}),
-        timers: storageContext.timers,
-        scheduleStore,
-        isTurnActive: isBackgroundTurnActive,
-        eventBus,
-        // ADR-155: служебная запись `session_moved` — INFO-сообщение в корне
-        // (видна человеку, не идёт в LLM-контекст и не поднимает ход).
-        ...(securityAudit ? { audit: securityAudit } : {}),
-        // ADR-153 §6: использованные проектные секреты переезжают в целевой
-        // проект (эффекты `secret.{copied|reused|renamed}` в `effects[]`).
-        ...(storageDegraded ? {} : {
-          secretTransfer: createSecretTransferService({
-            secrets: storageContext.secrets,
-            sessions: sessionManager,
-            eventBus,
-            ...(securityAudit ? { audit: securityAudit } : {}),
-          }),
-        }),
-      });
+  // ADR-095 (шаг B11): перенос сессии между проектами (PROP-141 Часть D) и
+  // источники preflight-а архивации (PROP-154 Ф1) — доменный сборщик
+  // `app/move-archive-services.ts`. Порядок прежний (перенос → источники
+  // preflight-а); обе части читают один набор живых ресурсов, поэтому собраны
+  // одним вызовом. Ссылка `moveServiceRef.service` заполняется здесь же — шов
+  // жизненного цикла сессий (шаг B5).
+  const { moveService, archiveLookups, archiveProjectLookups } = createMoveArchiveServices({
+    storageDegraded,
+    // Порты слоя хранения (ADR-096): фоновые прогоны (блокер/переатрибуция),
+    // таймеры и расписания (блокеры/отмена/гашение), vault-секреты (ADR-153 §6).
+    storage: {
+      backgroundRuns: storageContext.backgroundRuns,
+      timers: storageContext.timers,
+      schedules: storageContext.schedules,
+      secrets: storageContext.secrets,
+    },
+    sessionManager,
+    terminalService,
+    backgroundService,
+    processService,
+    timerService,
+    // Блокер «идёт ход» — тот же признак, что у фоновых прогонов (шаг B6).
+    isTurnActive: isBackgroundTurnActive,
+    eventBus,
+    securityAudit,
+  });
+  moveServiceRef.service = moveService;
   moveServiceRef.service = moveService;
 
   // ADR-101/ADR-051: шедулер появился — отдаём его тулам `schedule_*`
@@ -2241,23 +2239,9 @@ export async function createBackendDeps(
     });
   }
 
-  // PROP-154 (Ф1): источники preflight'а архивации — один набор для сессии и
-  // проекта (фабрика `sessions/archive-preflight.ts`), чтобы четыре замыкания
-  // не расползались копиями по точкам сборки.
-  const archiveDeps = {
-    timers: storageContext.timers,
-    schedules: storageContext.schedules,
-    backgroundRuns: storageContext.backgroundRuns,
-    countSessionTerminals: (id: string) => terminalService.countLiveTerminalsForSession(id),
-  } satisfies ArchiveLookupDeps;
-  const archiveLookups = createArchiveLookups(archiveDeps);
-  const archiveProjectLookups = createProjectArchiveLookups({
-    ...archiveDeps,
-    // Второй параметр пробрасывается как есть: `disableProjectBindings` просит
-    // `includeArchived: true` (привязки гасятся по всем сессиям проекта).
-    listSessions: (filter, options) => sessionManager.listSessions(filter, options),
-    listSchedules: () => storageContext.schedules.list(),
-  });
+  // PROP-154 (Ф1): источники preflight-а архивации собраны выше — сборщиком
+  // шага B11 (`app/move-archive-services.ts`: один набор замыканий для сессии
+  // и проекта, чтобы четыре проверки не расползались копиями по точкам сборки).
 
   return {
     dataDir,
