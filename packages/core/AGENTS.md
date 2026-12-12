@@ -866,8 +866,12 @@
   Вопросы сессии (`questions*`) вынесены под-фабрикой
   `routes/sessions-questions.ts` (`createSessionQuestionsRoutes`, ADR-095 шаг S1),
   заметки (`notes*`) — `routes/sessions-notes.ts` (`createSessionNotesRoutes`,
-  шаг S2): монтируются **внутрь** `createSessionRoutes` на прежних местах, шов
-  форварда передаётся им явно — тип один (`SessionRemoteForward` в `routes/remote-forward.ts`).
+  шаг S2), ссылки и merge (`references*`, `messages/merge`) —
+  `routes/sessions-references.ts` (`createSessionReferencesRoutes`, шаг S3;
+  проверка доступа к **источнику** — `ensureSourceSessionAccess` — остаётся в
+  фабрике сессий и передаётся модулю явно, инвариант 32): монтируются **внутрь**
+  `createSessionRoutes` на прежних местах, шов форварда передаётся им явно — тип
+  один (`SessionRemoteForward` в `routes/remote-forward.ts`).
 - LLM локальных сессий в гибриде — через `RemoteProvider` →
   `POST /api/v2/llm/chat/completions` (`providers/remote.ts`); режим — `remote.llm`
   (`server` | `local` | `auto`). Токен берётся у `RemoteSession.getToken()`

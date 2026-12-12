@@ -82,7 +82,7 @@
 Метрики-гейт этих файлов (потолки — в `scripts/size-budget.json`, сверка — `scripts/adr-check.mjs`):
 
 <!-- code-metrics: packages/core/src/engine/orchestrator.ts = 12522 -->
-<!-- code-metrics: packages/core/src/server/routes/sessions.ts = 6473 -->
+<!-- code-metrics: packages/core/src/server/routes/sessions.ts = 6352 -->
 <!-- code-metrics: packages/ui/src/stores/transportStore.ts = 5564 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/run-cycle.ts = 4186 -->
 <!-- code-metrics: packages/core/src/server/app/deps.ts = 1824 -->
@@ -751,6 +751,26 @@ ADR-084) и boot-восстановление ожиданий подтверж�
 6 596 (новый модуль — 222), потолок снижен тем же диффом; перепись публикаций
 переведена на новый файл и имя фабрики.
 
+**Декомпозиция (сессии, шаг S3):** ссылки на сессии (`GET /:id/references`,
+`POST /:id/references`, `DELETE /:id/references/:refSid`) и слияние истории
+(`POST /:id/messages/merge`) вынесены в под-фабрику
+`routes/sessions-references.ts` (`createSessionReferencesRoutes`) — тем же
+способом (монтирование внутрь на прежнем месте): пути, коды (`400
+VALIDATION_ERROR`, `404 NOT_FOUND`, `204`), события
+`session.reference.added|removed`/`session.messages.merged`, форвард гибрида и
+цепочка `mergeMiddleware` не менялись. Ключевое: проверка доступа к
+**источнику** копирования (`source_session_id` в теле, инвариант 32) осталась
+на прежнем месте — шов `ensureSourceSessionAccess` собран фабрикой сессий
+(там живут `canAccessSession`, `resolveElevated`, `messages.forbidden`) и
+передан в модуль явным параметром, поэтому правило чтения источника не
+разъехалось с `GET /:id`. Узкий интерфейс `SessionReferencesRoutesDeps`
+(`requireAuth`, `chainMiddleware`, `mergeMiddleware`, `forwardRemoteSession`,
+`sessionManager`, `eventBus`, тексты группы `SessionReferencesRouteMessages`,
+`ensureSourceSessionAccess`, `resolveUserId`, `registerAttachmentRefs`,
+`blobRefs` — ADR-115). 6 352 строки вместо 6 473 (новый модуль — 261), потолок
+снижен тем же диффом; перепись публикаций переведена на новый файл и имя
+фабрики.
+
 ### Исторический итог решения (2026-10-15)
 
 ✅ Реализовано (2026-10-15). Итог по объектам (было → стало) и состояние на 2026-12-11:
@@ -787,8 +807,9 @@ ADR-084) и boot-восстановление ожиданий подтверж�
    `plugin-services`, `event-ingress`, `orchestrator-services`). В `deps.ts` остались швы
    композиционного корня: хранилище, `processMessage`, `resumeAfterQuestion`, отложенное
    boot-восстановление, Authority-слой, `live`-аксессоры и `return {…}`.
-2. `core/src/server/routes/sessions.ts` (6 783 → **6 473**, волна S идёт: шаг S1 —
-   вопросы сессии `routes/sessions-questions.ts`, шаг S2 — заметки `routes/sessions-notes.ts`) —
+2. `core/src/server/routes/sessions.ts` (6 783 → **6 352**, волна S идёт: шаг S1 —
+   вопросы сессии `routes/sessions-questions.ts`, шаг S2 — заметки `routes/sessions-notes.ts`,
+   шаг S3 — ссылки/merge `routes/sessions-references.ts`) —
    по группам роутов (CRUD, сообщения/очередь, архив,
    перенос, экспорт); риск ниже среднего (есть матрица доступа `session-idor-matrix.test.ts`) (~2 д).
 3. `ui/src/stores/transportStore.ts` (5 564) — по осям состояния (сообщения/сокет/очередь/индикаторы);

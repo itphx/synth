@@ -678,9 +678,9 @@ const OUT_OF_SCOPE_WRITE_PATHS: readonly SkippedWritePath[] = [
   { file: 'server/routes/sessions.ts', key: 'createSessionRoutes POST /:id/unarchive', why: 'контур `session.updated` (снятие архива; публикация в хендлере после записи)' },
   { file: 'server/routes/sessions.ts', key: 'createSessionRoutes POST /:id/complete', why: 'контур `session.updated` (отметка «завершена»; публикация в хендлере после записи)' },
   { file: 'server/routes/sessions.ts', key: 'createSessionRoutes POST /:id/pin', why: 'личный канал `user_settings.updated` (per-user закреп сессии; не контур session.updated и не реестр инстанса)' },
-  { file: 'server/routes/sessions.ts', key: 'createSessionRoutes POST /:id/references', why: 'контур `session.reference.added` (ссылка; не реестр инстанса)' },
-  { file: 'server/routes/sessions.ts', key: 'createSessionRoutes DELETE /:id/references/:refSid', why: 'контур `session.reference.removed` (ссылка; не реестр инстанса)' },
-  { file: 'server/routes/sessions.ts', key: 'createSessionRoutes POST /:id/messages/merge', why: 'контур `session.messages.merged` (слияние истории; не реестр инстанса)' },
+  { file: 'server/routes/sessions-references.ts', key: 'createSessionReferencesRoutes POST /:id/references', why: 'контур `session.reference.added` (ссылка; не реестр инстанса)' },
+  { file: 'server/routes/sessions-references.ts', key: 'createSessionReferencesRoutes DELETE /:id/references/:refSid', why: 'контур `session.reference.removed` (ссылка; не реестр инстанса)' },
+  { file: 'server/routes/sessions-references.ts', key: 'createSessionReferencesRoutes POST /:id/messages/merge', why: 'контур `session.messages.merged` (слияние истории; не реестр инстанса)' },
   { file: 'server/routes/sessions-questions.ts', key: 'createSessionQuestionsRoutes POST /:id/questions/:qid/answer', why: 'ответ на вопрос хода (`message.added`; не реестр инстанса)' },
   { file: 'server/routes/sessions-questions.ts', key: 'createSessionQuestionsRoutes POST /:id/questions/:qid/cancel', why: 'отмена вопроса хода (без мутации реестра; не реестр инстанса)' },
 

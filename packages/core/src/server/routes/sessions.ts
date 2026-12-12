@@ -146,6 +146,7 @@ import { createAttachmentRoutes } from './attachments.js';
 import { createSessionTodoRoutes } from './session-todos.js';
 import { createSessionQuestionsRoutes } from './sessions-questions.js';
 import { createSessionNotesRoutes } from './sessions-notes.js';
+import { createSessionReferencesRoutes } from './sessions-references.js';
 // ADR-126 §5: реестр скриптов проекта (`!`-запуск) — HTTP-контур в контуре сессии.
 import { createSessionScriptRoutes } from './session-scripts.js';
 import type { SessionScriptRouteMessages } from './session-scripts.js';
@@ -6296,156 +6297,34 @@ export function createSessionRoutes(
     return c.json({ settings: docToWire(settings) }, 200);
   });
 
-  /** Ссылка удалённой сессии: `sessionId`/`session_id` переписываются в `remote:`. */
-  const toRemoteReference = (ref: unknown): unknown => {
-    if (!ref || typeof ref !== 'object' || Array.isArray(ref)) return ref;
-    const out = { ...(ref as Record<string, unknown>) };
-    if (typeof out.sessionId === 'string') out.sessionId = toRemoteRef(out.sessionId);
-    if (typeof out.session_id === 'string') out.session_id = toRemoteRef(out.session_id);
-    return out;
-  };
-
-  // GET /api/v2/sessions/:id/references — список ссылок
-  app.get('/:id/references', auth.requireAuth, async (c) => {
-    const id = c.req.param('id');
-    // Гибрид: ссылки — сущности своего мира; id сессий-источников → `remote:`.
-    const forwarded = await forwardRemoteSession(
-      c, id, (client, localId) => client.getSessionReferences(localId),
-      (result) => {
-        const dto = (result ?? {}) as Record<string, unknown>;
-        return {
-          ...dto,
-          references: Array.isArray(dto.references) ? dto.references.map(toRemoteReference) : [],
-        };
-      },
-    );
-    if (forwarded) return forwarded;
-    // ADR-148: существование сессии — метаданные; список ссылок берётся
-    // отдельным чтением (`getReferences`).
-    const session = await sessionManager.getSessionMeta(id);
-    if (!session) {
-      return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
-    }
-    const refs = await sessionManager.getReferences(id);
-    return c.json({ references: refs });
-  });
-
-  // POST /api/v2/sessions/:id/references — добавить ссылку
-  app.post('/:id/references', auth.requireAuth, async (c) => {
-    const id = c.req.param('id');
-    const body = await c.req.json().catch(() => ({}));
-    // Гибрид: `remote:`-сессия-источник уходит на её backend без префикса.
-    const forwarded = await forwardRemoteSession(
-      c, id, (client, localId) => {
-        const outgoing = { ...(body as Record<string, unknown>) };
-        if (typeof outgoing.source_session_id === 'string') outgoing.source_session_id = toLocalId(outgoing.source_session_id);
-        if (typeof outgoing.sourceSessionId === 'string') outgoing.sourceSessionId = toLocalId(outgoing.sourceSessionId);
-        return client.addSessionReference(localId, outgoing);
-      },
-      (result) => {
-        const dto = (result ?? {}) as Record<string, unknown>;
-        return { ...dto, ...(dto.reference ? { reference: toRemoteReference(dto.reference) } : {}) };
-      },
-      201,
-    );
-    if (forwarded) return forwarded;
-    const sourceSessionId = body.source_session_id || body.sourceSessionId;
-    if (!sourceSessionId) {
-      return c.json({ error: { code: 'VALIDATION_ERROR', message: 'source_session_id is required' } }, 400);
-    }
-    // F-P1c: источник — чужой ресурс из ТЕЛА: доступ на чтение проверяется до
-    // копирования (иначе merge читал бы любую сессию по id).
-    const sourceDenied = await ensureSourceSessionAccess(
-      c,
-      sourceSessionId,
-      (await resolveUserId(c)) || LOCAL_USER_ID,
-    );
-    if (sourceDenied) return sourceDenied;
-    const ref = await sessionManager.addReference(id, sourceSessionId, {
-      label: body.label,
-      messageRange: body.message_range || body.messageRange,
-      autoSummarize: body.auto_summarize ?? body.autoSummarize ?? false,
-      position: body.position,
-    });
-    eventBus.publish(id, 'session.reference.added', { reference: ref });
-    return c.json({ reference: ref }, 201);
-  });
-
-  // DELETE /api/v2/sessions/:id/references/:refSid — удалить ссылку
-  app.delete('/:id/references/:refSid', auth.requireAuth, async (c) => {
-    const id = c.req.param('id');
-    const refSid = c.req.param('refSid');
-    // Гибрид: id сессии-источника — удалённый, префикс снимается.
-    const forwarded = await forwardRemoteSession(
-      c, id, (client, localId) => client.removeSessionReference(localId, toLocalId(refSid)),
-      undefined,
-      204,
-    );
-    if (forwarded) return forwarded;
-    await sessionManager.removeReference(id, refSid);
-    eventBus.publish(id, 'session.reference.removed', { session_id: refSid });
-    return c.body(null, 204);
-  });
-
-  // POST /api/v2/sessions/:id/messages/merge — копировать сообщения из другой сессии
-  app.post('/:id/messages/merge', chainMiddleware([auth.requireAuth, ...mergeMiddleware]), async (c) => {
-    const id = c.req.param('id');
-    const body = await c.req.json().catch(() => ({}));
-    // Гибрид: копирование идёт внутри мира целевой сессии; `remote:`-источник
-    // передаётся без префикса.
-    const forwarded = await forwardRemoteSession(
-      c, id, (client, localId) => {
-        const outgoing = { ...(body as Record<string, unknown>) };
-        if (typeof outgoing.source_session_id === 'string') outgoing.source_session_id = toLocalId(outgoing.source_session_id);
-        if (typeof outgoing.sourceSessionId === 'string') outgoing.sourceSessionId = toLocalId(outgoing.sourceSessionId);
-        return client.mergeSessionMessages(localId, outgoing);
-      },
-      undefined,
-      201,
-    );
-    if (forwarded) return forwarded;
-    const sourceSessionId = body.source_session_id || body.sourceSessionId;
-    const sourceRange = body.source_range || body.sourceRange;
-    const position = body.position || 'after';
-    const anchorMessageId = body.anchor_message_id || body.anchorMessageId;
-    const summarize = body.summarize || false;
-
-    if (!sourceSessionId || !sourceRange || !Array.isArray(sourceRange) || sourceRange.length !== 2) {
-      return c.json({ error: { code: 'VALIDATION_ERROR', message: 'source_session_id and source_range are required' } }, 400);
-    }
-
-    // F-P1c: копирование идёт из чужой сессии по id из ТЕЛА — доступ на чтение
-    // источника проверяется до копирования.
-    const sourceDenied = await ensureSourceSessionAccess(
-      c,
-      sourceSessionId as string,
-      (await resolveUserId(c)) || LOCAL_USER_ID,
-    );
-    if (sourceDenied) return sourceDenied;
-
-    const merged = await sessionManager.mergeMessages(id, sourceSessionId, {
-      sourceRange: sourceRange as [number, number],
-      position: position as 'after' | 'before',
-      anchorMessageId,
-      summarize,
-    });
-
-    // ADR-115: скопированные сообщения получают собственные ссылки на объекты
-    // вложений (иначе GC мог бы удалить объект, на который смотрит копия).
-    if (deps.attachments?.blobRefs) {
-      const blobRefs = deps.attachments.blobRefs;
-      for (const message of merged) {
-        await registerAttachmentRefs(blobRefs, message.id, message.parts);
-      }
-    }
-
-    eventBus.publish(id, 'session.messages.merged', {
-      messages: merged.map((m, i) => serializeMessage(m, i)),
-      source_session_id: sourceSessionId,
-    });
-
-    return c.json({ messages: merged.map((m, i) => serializeMessage(m, i)) }, 201);
-  });
+  // ===========================================================================
+  // ADR-095 шаг S3: ссылки на сессии (`references*`) и слияние истории
+  // (`POST /:id/messages/merge`) — под-фабрика
+  // `routes/sessions-references.ts`.
+  //
+  // Монтируется **внутрь** приложения сессий на прежнем месте (порядок
+  // регистрации роутов не менялся), то есть под тем же prefix-guard'ом доступа
+  // (инвариант 16: проверок доступа к целевой сессии в обработчиках нет).
+  // Проверка доступа к **источнику** копирования (`source_session_id` в теле,
+  // инвариант 32) осталась на прежнем месте — шов `ensureSourceSessionAccess`
+  // собран здесь (правило одно с `GET /:id`) и передан под-фабрике явно.
+  // ===========================================================================
+  app.route(
+    '/',
+    createSessionReferencesRoutes({
+      requireAuth: auth.requireAuth,
+      chainMiddleware,
+      mergeMiddleware,
+      forwardRemoteSession,
+      sessionManager,
+      eventBus,
+      messages,
+      ensureSourceSessionAccess,
+      resolveUserId,
+      registerAttachmentRefs,
+      ...(deps.attachments?.blobRefs ? { blobRefs: deps.attachments.blobRefs } : {}),
+    }),
+  );
 
   // ===========================================================================
   // Этап 1 roadmap 0.13 (блок 3) / ADR-095 шаг S1: вопросы пользователю
