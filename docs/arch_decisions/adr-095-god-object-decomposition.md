@@ -81,10 +81,11 @@
 
 Метрики-гейт этих файлов (потолки — в `scripts/size-budget.json`, сверка — `scripts/adr-check.mjs`):
 
-<!-- code-metrics: packages/core/src/engine/orchestrator.ts = 11467 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator.ts = 11032 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/tool-loop/cycle-state.ts = 298 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-start.ts = 484 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-prepare.ts = 411 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-outcome.ts = 729 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-call.ts = 630 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/tool-context.ts = 678 -->
 <!-- code-metrics: packages/core/src/server/routes/sessions.ts = 2129 -->
@@ -1985,7 +1986,7 @@ AST), тексты комментариев-доков переехали в м�
 публикаций не двигались); тесты не правились; гейты 0/OK.
 
 **Декомпозиция (orchestrator, шаг O4b):** вызов провайдера и стрим шага вынесены в
-`orchestrator/phases/tool-loop-call.ts` (**630**; `orchestrator.ts` `11 761` → **`11 467`**).
+`orchestrator/phases/tool-loop-call.ts` (**630**; `orchestrator.ts` `11 761` → **`11 513`**).
 Фаза — всё, что шаг делает между собранным запросом и решением об исходе: ресурсы шага
 (индекс шага и идентификатор его сообщения, `StreamTiming`, черновик частичного стрима,
 `step.started`, серверный снимок живого шага), effort вызова (ADR-117), предохранитель
@@ -2008,6 +2009,35 @@ ADR-157) и нормализация блоков reasoning (`iterationBlocks`, 
 `orchestrator.ts` (seam) заменена на `phases/tool-loop-call.ts` (`delegated`, шов —
 `phases/tool-loop-prepare.ts`), а `orchestrator.ts` остался в переписи как `service`
 для aux-вызова обработчика вложения (`_deriveAttachment`).
+
+**Декомпозиция (orchestrator, шаг O6):** исход шага вынесен в
+`orchestrator/phases/tool-loop-outcome.ts` (**729**; `orchestrator.ts` `11 513` → **`11 032`**).
+Фаза получает исход вызова (O4b) и решает/фиксирует ровно то, что раньше решалось в теле
+цикла: прерывание генерации (ADR-104: сообщение шага + `step.finished`, ход продолжается),
+«Стоп» (ADR-005: persist сообщения отмены, `stream.cancelled`, `step.finished`,
+`turn.finished`), сбой вызова (один повтор после сжатия контекста — `retry`; иначе черновик
+закрывается ошибкой, шаг и ход получают `error`-статус), лимит вывода (ADR-041 ×
+continuation: инструкция продолжить обрезанный ответ, «reasoning-only» обрезка и
+исчерпанная серия — терминальный `output_limit` с фоллбек-текстом), финальный ответ
+(`st.finalContent`, черновик → сообщение хода) и шаг с вызовами (`draft.finalize`,
+`part.updated` вызовов, `step.finished` с `ord`/таймингами, запись шага-лимита).
+Результат — решение (`ToolLoopOutcomeResult`): `terminal{result,turnFinished}`,
+`retry`, `next-step`, `final`, `step-done`, `failed{error}`. Исполнение решений осталось
+в теле цикла (`continue`/`break`), а **эпилог метода** (`runProcessFinalize`, `catch`/
+`finally`) — в фасаде **осознанно**: он работает с ресурсами прогона (`turnStarted`,
+`_streamSessions`, `_cancellationTokens`) и его результат — `ProcessMessageResult` самого
+`_processMessage`; вынос потянул бы за собой смену владельца ресурсов, а не шов.
+Терминальные возвраты фасада (`{}` при отмене, `_handleLlmFailure` при сбое) собираются там
+же, где и раньше: фаза отдаёт решение и ошибку, фасад снимает флаг/токен и возвращает
+результат — порядок прежний (`turn.finished` → `turnStarted=false` → токен → возврат).
+Дословность: построчный `diff` — расхождения только объявленные: `this._X` → `deps.X`
+(9 имён), каркас ветвей по `called.kind`, `continue`/`break` → `return { kind: … }`,
+`turnStarted = false`/`_cancellationTokens.delete` (переехали в фасад по флагу
+`turnFinished`), и перенос классификации ошибки в O4b (`isOverflow`/`rawErrorText` → поля
+`overflow`/`errorType`). Поверхность фасада (AST) — без изменений: `git diff` переписи
+экспортов и публичных членов пуст, приватные члены — надмножество (добавлены только
+`_toolLoopCallDeps`/`_toolLoopOutcomeDeps`). Тесты `src/engine/orchestrator*`,
+`src/engine/permission`, `events/*-census` не правились; гейты 0/OK.
 
 ### Что осталось (волна декомпозиции)
 
@@ -2058,16 +2088,16 @@ ADR-157) и нормализация блоков reasoning (`iterationBlocks`, 
    K2c `call-provider`; K2d `execute-tools`; K2e `finalize-turn`; K3a `phases/finalize/` по исходам;
    K3b `phases/tools/` по шагам). Все модули в норме 800 (макс. 599); сам `run-cycle.ts` остался
    скелетом (1 998, потолок бюджета) — кандидаты K4 перечислены в шапке модуля.
-5. `core/src/engine/orchestrator.ts` (12 522 → **11 467**, волна O идёт: шаг O1 — `ToolContext`
+5. `core/src/engine/orchestrator.ts` (12 522 → **11 032**, волна O идёт: шаг O1 — `ToolContext`
    вынесен в `orchestrator/tool-context.ts` (678); шаг O2 — подготовка шага вынесена в
    `orchestrator/phases/tool-loop-prepare.ts` (411). Шаг O3 — пролог хода вынесен в
    `orchestrator/phases/tool-loop-start.ts` (484); шаг O4a — объект состояния хода —
    `orchestrator/tool-loop/cycle-state.ts` (298); шаг O4b — вызов провайдера и стрим шага —
-   `orchestrator/phases/tool-loop-call.ts` (630). Следующие: O6 — исход шага,
-   O5 — батч тулов (~1 515 строк тела `while`: подготовка/исполнение/фиксация вызовов,
-   `step.tools.*`, doom-loop, медиа тулов, смена режима/проекта) и эпилог метода
-   (`runProcessFinalize` + `catch`/`finally`)) — **последним**, фазами под тестами;
-   риск высокий (~3–5 д).
+   `orchestrator/phases/tool-loop-call.ts` (630); шаг O6 — исход шага —
+   `orchestrator/phases/tool-loop-outcome.ts` (729). Остался O5 — батч тулов (~1 515 строк
+   тела `while`: подготовка/исполнение/фиксация вызовов, `step.tools.*`, doom-loop, медиа
+   тулов, смена режима/проекта) и эпилог метода (`runProcessFinalize` + `catch`/`finally`)) —
+   **последним**, фазами под тестами; риск высокий (~3–5 д).
 
 Каждый файл держит свой потолок в `scripts/size-budget.json`; потолок снижается в том же коммите,
 который уменьшает файл (ратчет виден в диффе).
