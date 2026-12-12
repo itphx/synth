@@ -82,7 +82,7 @@
 Метрики-гейт этих файлов (потолки — в `scripts/size-budget.json`, сверка — `scripts/adr-check.mjs`):
 
 <!-- code-metrics: packages/core/src/engine/orchestrator.ts = 12522 -->
-<!-- code-metrics: packages/core/src/server/routes/sessions.ts = 5981 -->
+<!-- code-metrics: packages/core/src/server/routes/sessions.ts = 5674 -->
 <!-- code-metrics: packages/ui/src/stores/transportStore.ts = 5564 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/run-cycle.ts = 4186 -->
 <!-- code-metrics: packages/core/src/server/app/deps.ts = 1824 -->
@@ -815,6 +815,30 @@ REMOTE_UNAVAILABLE`, `404 NOT_FOUND`), DTO вкладки
 модуль — 292), потолок снижен тем же диффом; перепись публикаций переведена на
 новый файл и имя фабрики.
 
+**Декомпозиция (сессии, шаг S6):** подтверждения прав в сессии (ADR-029,
+ADR-106 Ф3, ADR-155 аддендум B2: `POST /:id/permissions/:approvalId`,
+`GET /:id/permissions`) вынесены в под-фабрику `routes/sessions-permissions.ts`
+(`createSessionPermissionsRoutes`) — тем же способом (монтирование внутрь на
+прежнем месте): пути, коды (`400 VALIDATION_ERROR`, `403 APPROVAL_DENIED`,
+`409 APPROVAL_NOT_REPLAYABLE`, `500 APPROVAL_NOT_RECORDED`, `502
+REMOTE_UNAVAILABLE`), payload'ы `permission.replied`/`permission.hold` и DTO
+ожиданий (`toPendingPermissionDto` уехал с роутами — его единственный
+потребитель) не менялись. Инвариант решения сохранён: ответ пользователя
+принимает **только** реестр (`ApprovalRegistry.claim`) — повторный ответ
+отклоняется реестром, `hold` его не трогает; реестр не задан (Authority
+выключен/в shadow) — прежнее поведение по факту доступа к сессии. Узкий
+интерфейс `SessionPermissionsRoutesDeps` (`requireAuth`, `scope`,
+`forwardRemoteSession`, `sessionManager`, `eventBus`, `orchestrator`, тексты
+группы `SessionPermissionsRouteMessages`, `resolvePermissionResponder`,
+`approvalRegistry`, `getRemoteClient` — у `POST` свой провод: ответ удалённой
+стороны возвращается как есть). Тексты `permissionNotReplayable`/
+`permissionNotRecorded` разрешаются при проводке (`opts.messages` уже слит с
+`DEFAULT_MESSAGES`), поэтому в модуле они обязательны — фоллбек переехал в одну
+точку, поведение то же. 5 674 строки вместо 5 981 (новый модуль — 476),
+потолок снижен тем же диффом; переписи переведены на новый файл и имя фабрики:
+публикаций (`publish-census`) и мест принятия решений
+(`backend/src/app/approval-ws.test.ts`, `DECISION_POINTS`).
+
 ✅ Реализовано (2026-10-15). Итог по объектам (было → стало) и состояние на 2026-12-11:
 
 | Объект | Было | Стало | Сегодня | Результат |
@@ -849,11 +873,12 @@ REMOTE_UNAVAILABLE`, `404 NOT_FOUND`), DTO вкладки
    `plugin-services`, `event-ingress`, `orchestrator-services`). В `deps.ts` остались швы
    композиционного корня: хранилище, `processMessage`, `resumeAfterQuestion`, отложенное
    boot-восстановление, Authority-слой, `live`-аксессоры и `return {…}`.
-2. `core/src/server/routes/sessions.ts` (6 783 → **5 981**, волна S идёт: шаг S1 —
+2. `core/src/server/routes/sessions.ts` (6 783 → **5 674**, волна S идёт: шаг S1 —
    вопросы сессии `routes/sessions-questions.ts`, шаг S2 — заметки `routes/sessions-notes.ts`,
    шаг S3 — ссылки/merge `routes/sessions-references.ts`, шаг S4 — жизненный цикл
    `routes/sessions-lifecycle.ts`, шаг S5 — оптимизация контекста
-   `routes/sessions-optimization.ts`) —
+   `routes/sessions-optimization.ts`, шаг S6 — подтверждения прав
+   `routes/sessions-permissions.ts`) —
    по группам роутов (CRUD, сообщения/очередь, архив,
    перенос, экспорт); риск ниже среднего (есть матрица доступа `session-idor-matrix.test.ts`) (~2 д).
 3. `ui/src/stores/transportStore.ts` (5 564) — по осям состояния (сообщения/сокет/очередь/индикаторы);

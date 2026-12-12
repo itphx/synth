@@ -667,7 +667,7 @@ const OUT_OF_SCOPE_WRITE_PATHS: readonly SkippedWritePath[] = [
   // регистрации блока 4779–5530 с тех пор, как stripComments обходит строковые
   // литералы посимвольно: несбалансированный `/*` внутри литерала `sessions.ts`
   // больше не глотает блок до ближайшего `*/` (перепись проходила вакуумно).
-  { file: 'server/routes/sessions.ts', key: 'createSessionRoutes POST /:id/permissions/:approvalId', why: 'ответ на разрешение: контур `permission.replied`/`permission.hold` (не реестр инстанса)' },
+  { file: 'server/routes/sessions-permissions.ts', key: 'createSessionPermissionsRoutes POST /:id/permissions/:approvalId', why: 'ответ на разрешение (под-фабрика, шаг S6): контур `permission.replied`/`permission.hold` (не реестр инстанса)' },
   { file: 'server/routes/sessions.ts', key: 'createSessionRoutes POST /:id/background', why: 'detach прогона в фон (без публикации в хендлере; не реестр инстанса)' },
   { file: 'server/routes/sessions.ts', key: 'createSessionRoutes POST /:id/resume-subagent', why: 'возобновление саб-агента (без публикации в хендлере; не реестр инстанса)' },
   { file: 'server/routes/sessions.ts', key: 'createSessionRoutes POST /:id/recovery/retry', why: 'повтор recovery-хода (без публикации в хендлере; не реестр инстанса)' },

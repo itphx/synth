@@ -875,7 +875,10 @@
   `requireSessionManage` и `ensureSessionProjectNotArchived` — ADR-154),
   оптимизация контекста (`optimization*`) — `routes/sessions-optimization.ts`
   (`createSessionOptimizationRoutes`, шаг S5; гибрид у неё свой: `getRemoteClient`
-  напрямую, а не `SessionRemoteForward`):
+  напрямую, а не `SessionRemoteForward`), подтверждения прав (`permissions*`) —
+  `routes/sessions-permissions.ts` (`createSessionPermissionsRoutes`, шаг S6;
+  ответ пользователя принимает только реестр — `ApprovalRegistry.claim`, ADR-106 Ф3;
+  шаг реестра и публикации `permission.replied`/`permission.hold` уехали с роутами):
   монтируются **внутрь** `createSessionRoutes` на прежних местах, шов форварда
   передаётся им явно — тип один (`SessionRemoteForward` в `routes/remote-forward.ts`).
 - LLM локальных сессий в гибриде — через `RemoteProvider` →

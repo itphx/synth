@@ -272,7 +272,10 @@ const DECISION_POINTS = [
   'packages/backend/src/app/listen.ts',
   'packages/core/src/server/app/ws-events.ts',
   // HTTP-ответ на подтверждение (SSE/не-WS клиенты) — тот же реестр.
-  'packages/core/src/server/routes/sessions.ts',
+  // ADR-095 шаг S6: HTTP-контур подтверждений вынесен в под-фабрику
+  // (`createSessionPermissionsRoutes`) — сменился только файл, решение
+  // по-прежнему принимает `ApprovalRegistry.claim`.
+  'packages/core/src/server/routes/sessions-permissions.ts',
 ];
 
 /**
