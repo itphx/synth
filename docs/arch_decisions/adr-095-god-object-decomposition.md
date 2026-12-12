@@ -67,7 +67,7 @@
 | Файл сегодня | В решении (2026-10-15) | Факт (2026-12-11) | Что произошло |
 |---|---|---|---|
 | `core/src/engine/orchestrator.ts` | 3 777 | 12 522 | +8 745 — тот же файл; `_processMessage` снова 1 404 строки (было ~980) |
-| `core/src/server/app/deps.ts` | 380 (`core/server/app.ts` после выноса) | 2 486 | «центр тяжести» переехал в контейнер зависимостей |
+| `core/src/server/app/deps.ts` | 380 (`core/server/app.ts` после выноса) | 2 461 | «центр тяжести» переехал в контейнер зависимостей |
 | `backend/src/app/deps.ts` | 286 (`backend/src/app.ts` после выноса) | 3 516 | то же в backend |
 | `core/src/server/routes/sessions.ts` | — (в таблицу решения не входил) | 6 783 | роут-фабрика сессий: новый объект |
 | `ui/src/stores/transportStore.ts` | — (в таблицу решения не входил) | 5 564 | стор транспорта: новый объект |
@@ -82,7 +82,7 @@
 <!-- code-metrics: packages/core/src/server/routes/sessions.ts = 6783 -->
 <!-- code-metrics: packages/ui/src/stores/transportStore.ts = 5564 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/run-cycle.ts = 4186 -->
-<!-- code-metrics: packages/core/src/server/app/deps.ts = 2486 -->
+<!-- code-metrics: packages/core/src/server/app/deps.ts = 2461 -->
 <!-- code-metrics: packages/backend/src/app/deps.ts = 3516 -->
 
 **Правило с 2026-12-11:** рост этих файлов выше потолка запрещён (`pnpm size`), а заявленная здесь
@@ -254,6 +254,35 @@ ADR-113/ADR-104, аудит `scope:'timer'`, live-события в канале
 `contextBuilder`, `budgetService` и `budgetAdmission` тоже остаются в `deps.ts`.
 `ContextOptimizer` (ему нужен каталог провайдеров), роуты бюджета и потребители
 шва не переезжали. Перенос сессий (шаг 12) остался в `deps.ts`.
+
+**Декомпозиция (шаг 12):** перенос сессии между проектами и источники
+preflight'а архивации вынесены в доменный сборщик `app/move-archive-services.ts`
+(`createMoveArchiveServices`). Тема одна: обе операции — про «дом» сессии (проект
+и её активное состояние) и обе отвечают на один вопрос «что к этому дому привязано
+и что с этим станет», читая **один** набор источников живых ресурсов — реестр
+фоновых прогонов, таймеры, расписания и терминалы. Что вынесено: сервис переноса
+`SessionMoveService` PROP-141 Часть D (единый шов HTTP-роута
+`PATCH /sessions/:id { project_id }` и агентских `project_attach`/
+`project_create`; зависимости — реестр фоновых прогонов, сервис фоновых прогонов,
+сервис шелл-процессов, сервис терминалов, движок и порт таймеров, реестр
+расписаний, признак активного хода, шина событий и журнал аудита; перенос
+проектных секретов ADR-153 §6 — `createSecretTransferService` над vault-портом,
+сессиями и шиной) и источники preflight'а архивации PROP-154 Ф1/ADR-154 —
+`archiveDeps`, `archiveLookups` (`createArchiveLookups`) и `archiveProjectLookups`
+(`createProjectArchiveLookups`) из фабрики `sessions/archive-preflight.ts`: один
+набор для сессии и проекта вместо четырёх замыканий копиями по точкам сборки;
+`listSessions` пробрасывается **как есть** — `disableProjectBindings` просит
+`includeArchived: true` (привязки гасятся по всем сессиям проекта, инвариант 37) —
+2 461 строка вместо 2 486 (новый модуль — 198), потолок снижен тем же диффом.
+Порядок остался прежним: сборщик вызывается на месте прежнего блока переноса,
+проверки (`storageDegraded` → `moveService === undefined` — в деградированном
+хранилище сервиса переноса нет, ADR-098; `securityAudit ? … : undefined`.
+`isTurnActive`-гейт и `effects[]` переноса) — внутри него, заполнение late-bound
+ссылки `moveServiceRef` (она живёт в `app/session-lifecycle.ts`, шаг 7) —
+по-прежнему в `deps.ts` сразу после вызова, `automationRuntime.scheduler`,
+каскад архивации проекта, HTTP-роуты и объект зависимостей не переезжали.
+Оркестратор, плагины, событийный контур и возвращаемый объект (шаг 13) остались
+в `deps.ts`.
 
 ### Исторический итог решения (2026-10-15)
 

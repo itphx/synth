@@ -14,16 +14,11 @@ import { DEFAULT_TOOL_OUTPUT_MAX_BYTES, DEFAULT_TOOL_OUTPUT_MAX_LINES } from '@i
 // ADR-135: применение runtime-каталога профилей исполнения (runtime > config,
 // env/CLI выше — их разрешает `resolveExecutionConfig`, ADR-023).
 import { applyExecutionRuntimeSettings, resolvePromptInjection } from '@itphx/synth-shared/config';
-// PROP-141 (Часть D): сервис переноса сессии между проектами (единый шов).
-import { SessionMoveService } from '../../sessions/move-service.js';
 import {
-  createArchiveLookups,
-  createProjectArchiveLookups,
   disableProjectBindings,
   projectArchiveBlockers,
   sessionArchiveBlockers,
 } from '../../sessions/archive-preflight.js';
-import type { ArchiveLookupDeps } from '../../sessions/archive-preflight.js';
 // ADR-092: «Стоп» сессии — единая семантика (`POST /:id/abort` и инстансный тул
 // `synth_session_stop`), поэтому прокладка тулов собирается здесь же.
 import { abortSessionTurn } from '../../sessions/turn-abort.js';
@@ -93,8 +88,6 @@ import {
   type AutomationRuntime,
   type PluginEmbedFn,
   type StorageContext,
-  // ADR-153 §6: перенос проектных секретов вместе с сессией.
-  createSecretTransferService,
 } from '../../index.js';
 import { syncProvidersFromEnv } from '../../providers/sync-from-env.js';
 import {
@@ -186,6 +179,11 @@ import { createSchedulerServices, createWebhookServices } from './automation-ser
 // сборщик (`app/budget-services.ts`), чтобы контейнер зависимостей не
 // разрастался.
 import { createBudgetServices } from './budget-services.js';
+// ADR-095 (шаг 12): перенос сессии между проектами (PROP-141 Часть D) и источники
+// preflight'а архивации сессии/проекта (PROP-154 Ф1, ADR-154) — отдельный
+// доменный сборщик (`app/move-archive-services.ts`), чтобы контейнер
+// зависимостей не разрастался.
+import { createMoveArchiveServices } from './move-archive-services.js';
 // ADR-157: отказ по hard-бюджету пробрасывается как `429 BUDGET_EXHAUSTED`.
 import { BudgetExhaustedError } from '../../budgets/types.js';
 import type { MetricsRegistry } from '../../metrics/registry.js';
@@ -2180,62 +2178,39 @@ export async function createStandaloneDeps(
   // (её читают хуки удаления сессии и тулы `timer_*`).
   timerServiceRef.service = timerService;
 
-  // PROP-141 (Часть D): сервис переноса сессии между проектами — единый шов
-  // для HTTP-роута `PATCH /sessions/:id { project_id }` и агентских
-  // `project_attach`/`project_create`.
-  //
-  // Зависимости — те же инстансы, что у остального контура: реестр фоновых
-  // прогонов (порт), сервис фоновых прогонов, сервис шелл-процессов, сервис
-  // терминалов, движок таймеров, реестр таймеров, реестр расписаний, признак
-  // активного хода, шина событий и журнал аудита.
-  const moveService = storageDegraded
-    ? undefined
-    : new SessionMoveService({
-        sessionManager,
-        backgroundRuns: storageContext.backgroundRuns,
-        ...(backgroundService ? { backgroundService } : {}),
-        ...(processService ? { processService } : {}),
-        terminalService,
-        ...(timerService ? { timerService } : {}),
-        timers: storageContext.timers,
-        scheduleStore,
-        isTurnActive: isBackgroundTurnActive,
-        eventBus,
-        // ADR-155: служебная запись `session_moved` — INFO-сообщение в корне
-        // (видна человеку, не идёт в LLM-контекст и не поднимает ход).
-        ...(securityAudit ? { audit: securityAudit } : {}),
-        // ADR-153 §6: использованные проектные секреты переезжают в целевой
-        // проект (эффекты `secret.{copied|reused|renamed}` в `effects[]`).
-        secretTransfer: createSecretTransferService({
-          secrets: storageContext.secrets,
-          sessions: sessionManager,
-          eventBus,
-          ...(securityAudit ? { audit: securityAudit } : {}),
-        }),
-      });
+  // ADR-095 (шаг 12): перенос сессии между проектами (PROP-141 Часть D) и
+  // источники preflight'а архивации сессии/проекта (PROP-154 Ф1, ADR-154) —
+  // отдельный доменный сборщик (`app/move-archive-services.ts`). Порядок
+  // «перенос (с проверкой деградации) → источники сессии → проектный набор»,
+  // проверки (`storageDegraded` → `moveService === undefined`) и комментарии —
+  // прежние (поведение не меняется). Заполнение late-bound ссылки
+  // `moveServiceRef` (ссылка живёт в `app/session-lifecycle.ts`) — сразу после
+  // сборщика, на прежнем месте.
+  const { moveService, archiveLookups, archiveProjectLookups } = createMoveArchiveServices({
+    storageDegraded,
+    // Порты слоя хранения (ADR-096): реестр фоновых прогонов (блокер архива и
+    // переатрибуция при переносе), реестры таймеров и расписаний
+    // (блокеры/отмена/гашение привязок) и vault-секреты (ADR-153 §6).
+    storage: {
+      backgroundRuns: storageContext.backgroundRuns,
+      timers: storageContext.timers,
+      schedules: scheduleStore,
+      secrets: storageContext.secrets,
+    },
+    sessionManager,
+    terminalService,
+    backgroundService,
+    processService,
+    timerService,
+    isTurnActive: isBackgroundTurnActive,
+    eventBus,
+    securityAudit,
+  });
   moveServiceRef.service = moveService;
 
   // ADR-101/ADR-051: шедулер появился — отдаём его тулам `schedule_*`
   // через рантайм автоматизации (late-bound).
   automationRuntime.scheduler = schedulerService;
-
-  // PROP-154 (Ф1): источники preflight'а архивации — один набор для сессии и
-  // проекта (фабрика `sessions/archive-preflight.ts`), чтобы четыре замыкания
-  // не расползались копиями по точкам сборки.
-  const archiveDeps = {
-    timers: storageContext.timers,
-    schedules: storageContext.schedules,
-    backgroundRuns: storageContext.backgroundRuns,
-    countSessionTerminals: (id: string) => terminalService.countLiveTerminalsForSession(id),
-  } satisfies ArchiveLookupDeps;
-  const archiveLookups = createArchiveLookups(archiveDeps);
-  const archiveProjectLookups = createProjectArchiveLookups({
-    ...archiveDeps,
-    // Второй параметр пробрасывается как есть: `disableProjectBindings` просит
-    // `includeArchived: true` (привязки гасятся по всем сессиям проекта).
-    listSessions: (filter, options) => sessionManager.listSessions(filter, options),
-    listSchedules: () => storageContext.schedules.list(),
-  });
 
   return {
     dataDir,
