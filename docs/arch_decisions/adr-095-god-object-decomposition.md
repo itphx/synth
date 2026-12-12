@@ -1022,6 +1022,49 @@ backend собственный `/:id/mcp` регистрируется рань�
 `routes/sessions.ts` из списка публикующих снят: в самой фабрике публикаций
 документа больше нет).
 
+**Декомпозиция (сессии, шаг S13):** модуль шага S11 `routes/sessions-crud.ts`
+(2 130 строк — выше порога бюджета) разделён по нормам размера на три файла по
+уже сложившимся под-фабрикам: `routes/sessions-crud.ts` (`createSessionCrudRoutes`:
+`GET /`, `POST /`, `GET /:id`, `PATCH /:id`, `DELETE /:id` — 1 736),
+`routes/sessions-summary.ts` (`createSessionSummaryRoutes`:
+`GET /:id/status|prompt|memory` + `createSessionStatsRoutes`: `GET /:id/stats` —
+323; две фабрики в одном файле: суммарно заметно ниже порога) и
+`routes/sessions-abort.ts` (`createSessionAbortRoutes`: `POST /:id/abort` — 123).
+**Монтирования не сдвинуты:** в `sessions.ts` те же четыре `app.route('/', …)` на
+tех же местах (группы разделены `optimization`/`scope`/`notes`/`prompt`/`messages`),
+сам `sessions.ts` остался 2 113; проверено разворотом `app.route('/', …)` в список
+«метод + путь» — 133 позиции совпали с baseline построчно (`diff` пуст).
+**Дословность** (сверка построчным `diff`): тела всех четырёх фабрик (1 276 + 214
++ 36 + 84) и блок хелперов (217) перенесены **посимвольно**; расхождения только
+механические и перечислены целиком: (1) шапка модуля переписана на три; (2)
+импорты переразложены по потребителям (у `sessions-crud.ts` сняты
+`createResolveAuthorName`/`ProfileStore`/`computeSessionStats`/
+`toRemoteSessionMemory`/`MEMORY_NAMESPACE`/`MemoryFactRepository`/
+`MemoryIndexRepository`/`abortSessionTurn`/`AnalyticsRecorder`/`sessionAxes` —
+их потребители уехали); (3) `interface SessionRoutesCommonDeps` →
+`export interface` (общий минимум зависимостей группы, его импортируют сводки и
+«Стоп» **как тип** — значения не берут, цикла нет); (4) две одинаковые инлайн-
+сигнатуры `forwardRemoteSession` в `SessionSummaryRoutesDeps`/
+`SessionStatsRoutesDeps` заменены каноническим типом-швом `SessionRemoteForward`
+(`routes/remote-forward.ts`, объявлен именно как «один шов на все группы роутов
+сессий») — копии правила больше нет. Общие хелперы не дублируются: у
+`pendingApprovalCounts`/`pendingApprovalCount`, `filterByProject`, `listPage`,
+`LIST_SERIALIZE_OPTS`, `invalidMetaMessage`, `parseMoveConsent`,
+`revokedAllowRules`/`addedAllowRules` (+типы), `resolveWorktreeBinding`,
+`resolveSessionProfileCeilings`/`intersectCeilings` единственные потребители —
+CRUD-маршруты, поэтому они остались там; ни один хелпер не понадобился сводкам
+или «Стопу» (у них свои швы: `checkServiceProjectProjection`,
+`createResolveAuthorName`, `abortSessionTurn`, `sessionAxes`), так что в
+`sessions.ts` ничего не переехало. Реэкспорты (`revokedAllowRules`/
+`addedAllowRules`, `DEFAULT_SESSIONS_LIMIT`/`MAX_SESSIONS_LIMIT`/
+`NO_PROJECT_FILTER`, `dropTerminalContextFromHistory`) сохранены — импорты
+тестов и фабрики не менялись; `index.ts` не расширялся. Потолок
+`sessions-crud.ts` снижен тем же диффом (2 130 → 1 736), новые файлы под порогом
+(800) и в бюджет не вносились; перепись публикаций переведена на новый файл и
+имя фабрики для «Стопа» (`publish-census`), `session-updated-census` и
+`service-projection-census` не менялись (публикация сводки осталась в
+`sessions-crud.ts`; новые файлы проектный id из query не читают).
+
 ✅ Реализовано (2026-10-15). Итог по объектам (было → стало) и состояние на 2026-12-11:
 
 | Объект | Было | Стало | Сегодня | Результат |
@@ -1067,7 +1110,9 @@ backend собственный `/:id/mcp` регистрируется рань�
    просмотра `routes/sessions-messages.ts`, шаг S10 — приём сообщения
    `routes/sessions-prompt.ts`, шаг S11 — CRUD/сводки/«Стоп»
    `routes/sessions-crud.ts`, шаг S12 — MCP-скоуп/секреты/дерево
-   `routes/sessions-scope.ts`) —
+   `routes/sessions-scope.ts`, шаг S13 — CRUD/сводки/«Стоп» разнесены по нормам
+   размера (`routes/sessions-crud.ts` 1 736, `routes/sessions-summary.ts` 323,
+   `routes/sessions-abort.ts` 123)) —
    по группам роутов (CRUD, сообщения/очередь, архив,
    перенос, экспорт); риск ниже среднего (есть матрица доступа `session-idor-matrix.test.ts`) (~2 д).
 3. `ui/src/stores/transportStore.ts` (5 564) — по осям состояния (сообщения/сокет/очередь/индикаторы);

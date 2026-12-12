@@ -87,7 +87,7 @@
     "packages/core/src/server/routes/queue.ts": 894,
     "packages/core/src/server/routes/secrets.ts": 1106,
     "packages/core/src/server/routes/sessions.ts": 2113,
-    "packages/core/src/server/routes/sessions-crud.ts": 2130,
+    "packages/core/src/server/routes/sessions-crud.ts": 1736,
     "packages/core/src/server/routes/sessions-prompt.ts": 1524,
     "packages/core/src/server/routes/settings.ts": 2547,
     "packages/core/src/server/routes/terminals.ts": 945,

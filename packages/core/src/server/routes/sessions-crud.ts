@@ -1,41 +1,39 @@
 /**
- * HTTP-контур CRUD сессии, её сводок и «Стопа» — `GET /`, `POST /`, `GET /:id`,
- * `PATCH /:id`, `DELETE /:id`, `GET /:id/status|prompt|memory|stats`,
- * `POST /:id/abort`.
+ * HTTP-контур CRUD сессии — `GET /`, `POST /`, `GET /:id`, `PATCH /:id`,
+ * `DELETE /:id`.
  *
  * Вынесен из `routes/sessions.ts` (ADR-095, объект 2 — декомпозиция
- * роут-фабрики сессий, шаг S11). Под-фабрики **монтируются внутрь** приложения
- * сессий (`app.route('/', …)`) ровно на месте вырезанных блоков, поэтому порядок
+ * роут-фабрики сессий, шаг S11) и разделён по нормам размера на шаге S13:
+ * сводки и статистика уехали в `routes/sessions-summary.ts`, «Стоп» — в
+ * `routes/sessions-abort.ts`. Под-фабрика **монтируется внутрь** приложения
+ * сессий (`app.route('/', …)`) ровно на месте вырезанного блока, поэтому порядок
  * регистрации маршрутов не менялся, а поведение дословно прежнее:
- * - `POST /` — проекция `allowedProjects` до RBAC и до порта
+ * - `POST /`: проекция `allowedProjects` до RBAC и до порта
  *   (`checkServiceProjectProjection`, ADR-052) и проверки `parentId`/`projectId`
  *   из тела (инвариант 32: родитель — доступ на запись, проект — право
  *   редактирования; архивный проект — `409 PROJECT_ARCHIVED`), создание через
  *   funnel `RequestSessionService` (ADR-089) и `session.created` в шину
  *   (инвариант 18) — прежними вызовами;
- * - `PATCH /:id` — security-поля (`settings.permission`/`mcpToolSettings`/
+ * - `PATCH /:id`: security-поля (`settings.permission`/`mcpToolSettings`/
  *   `executorProfile`/`browserProfile`) блокирует route-level guard
  *   `session-security-fields-guard.ts` (инвариант 33; «эхо» неизменённого
  *   значения не 403), перенос между проектами идёт через `SessionMoveService`
  *   (ADR-142: `409` на живые ресурсы, согласие даёт только человек), а
  *   `projectId`-цель проверяется правом редактирования проекта (инвариант 32);
- * - `POST /:id/abort` — `Perf P3`: ответ `202 {status:'aborting'}` уходит сразу,
- *   побочные записи «после»-фазы доезжают вне ответа (`?wait=1` — прежний
- *   контракт); сама семантика «Стоп» — общий шов `sessions/turn-abort.ts`
- *   (тот же путь у инстансного тула `synth_session_stop`);
- * - `GET /:id`, `status`, `stats`, `prompt`, `memory` — **сводки без истории**
- *   (ADR-148): `SUMMARY_SERIALIZE_OPTS`, `getSessionMeta`/`getSessionExtras`,
- *   значения секретов — по праву раскрытия (ADR-036).
+ * - `GET /:id`: **сводка без истории** (ADR-148) — `SUMMARY_SERIALIZE_OPTS`,
+ *   `getSessionMeta`/`getSessionExtras`, значения секретов по праву раскрытия
+ *   (ADR-036).
  *
  * Зависимости переданы явным объектом (`…RoutesDeps`). Хелперы поделены по
  * потребителям:
- * - **уехали вместе с роутами** (единственные потребители — эти маршруты):
+ * - **живут здесь** (единственные потребители — эти маршруты, копий нет):
  *   `invalidMetaMessage`, `parseMoveConsent`, `revokedAllowRules`/
  *   `addedAllowRules` (+ типы и `rulesOfPermission`), `resolveWorktreeBinding`,
  *   `resolveSessionProfileCeilings`/`intersectCeilings`/`SessionProfileCeilings`,
  *   `filterByProject`, `listPage`, `pendingApprovalCounts`/`pendingApprovalCount`,
- *   `LIST_SERIALIZE_OPTS`; `revokedAllowRules`/`addedAllowRules` реэкспортируются
- *   из `routes/sessions.ts` — импорты тестов не менялись;
+ *   `LIST_SERIALIZE_OPTS`; `revokedAllowRules`/`addedAllowRules` и константы
+ *   пагинации реэкспортируются из `routes/sessions.ts` — импорты тестов и
+ *   константы фабрики не менялись;
  * - **переданы явно** (у них есть другие потребители в фабрике сессий либо они
  *   замыкаются на её локальное состояние): `serializeForReader` (право раскрытия
  *   секретов одно на чтение сессии и приём), `ensureParentAccess`/
@@ -44,12 +42,15 @@
  *   `ensureProjectLlmConstraints` (allowlist проекта — общий с приёмом
  *   изменения настроек), `sessionSecurityFieldsGuard`/`sessionModeGuard`
  *   (route-level guard'ы фабрики: правило вторых привилегий живёт на границе).
+ *
+ * `SessionRoutesCommonDeps` — общий минимум зависимостей под-фабрик группы;
+ * объявлен здесь, потому что модуль — их общий предок. Сводки и «Стоп»
+ * импортируют его **как тип** (значения не берут — цикла нет).
  */
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import type { createMiddleware } from 'hono/factory';
 import {
-  createResolveAuthorName,
   isProjectColorKey,
   isProjectIconKey,
   PROJECT_COLOR_KEYS,
@@ -57,8 +58,7 @@ import {
   SESSION_MODES,
   sessionUpdateSchema,
 } from '@itphx/synth-shared';
-import type { PermissionRule, ProfileStore, Session, SessionWorktree } from '@itphx/synth-shared';
-import { computeSessionStats } from '../../index.js';
+import type { PermissionRule, Session, SessionWorktree } from '@itphx/synth-shared';
 import type {
   ChatOrchestrator,
   ContextOptimizer,
@@ -75,13 +75,7 @@ import type { EventBus } from '../../events/bus.js';
 import type { ProjectStoreLike } from '../../storage/project-store.js';
 import type { ExecutionProfileCatalog } from '../../execution/profile-binding.js';
 import type { RemoteBackendClient } from '../../remote/client.js';
-import {
-  isRemoteRef,
-  mergeItems,
-  toLocalId,
-  toRemote,
-  toRemoteSessionMemory,
-} from '../../remote/aggregate.js';
+import { isRemoteRef, mergeItems, toLocalId, toRemote } from '../../remote/aggregate.js';
 // Гибридный merge списков: общий порядок миров + нарезка страницы после merge.
 import { localEntries, remoteEntries, sortHybridList } from './hybrid-list.js';
 import type { HybridListEntry } from './hybrid-list.js';
@@ -96,14 +90,6 @@ import type { ModelAccessOwnerSubject, ModelPairRef } from '../../models/model-a
 import { SessionMoveError } from '../../sessions/move-service.js';
 import type { SessionMoveConsent, SessionMoveResult, SessionMoveService } from '../../sessions/move-service.js';
 import type { LocalOwnerResolver } from '../local-owner.js';
-import type { AnalyticsRecorder } from '../../analytics/recorder.js';
-import { sessionAxes } from '../../analytics/recorder.js';
-import { MEMORY_NAMESPACE } from '../../engine/plugins/memory-namespace.js';
-// Семантика «Стоп» (`POST /:id/abort`) — единая реализация: тот же путь
-// использует инстансный тул `synth_session_stop` (ADR-092).
-import { abortSessionTurn } from '../../sessions/turn-abort.js';
-import type { MemoryFactRepository } from '../../storage/ports/memory-fact-repository.js';
-import type { MemoryIndexRepository } from '../../storage/ports/memory-index-repository.js';
 import type { WorktreeService } from '../../engine/worktree/service.js';
 import { publishWorktreeUpdated, type WorktreeUpdatedInput } from '../../engine/worktree/events.js';
 // P3.2: окно модели и его источник для пересчёта кэша занятости контекста.
@@ -137,7 +123,11 @@ export const MAX_SESSIONS_LIMIT = 500;
  */
 export const NO_PROJECT_FILTER = 'none';
 
-/** Тексты ответов группы CRUD/сводок (i18n инстанса, `SessionRouteMessages`). */
+/**
+ * Тексты ответов под-фабрик группы — CRUD, сводки и «Стоп» (i18n инстанса,
+ * `SessionRouteMessages`); входит в общий минимум зависимостей, поэтому
+ * сводки и «Стоп» получают их через `SessionRoutesCommonDeps`.
+ */
 export interface SessionCrudRouteMessages {
   sessionNotFound: (c: Context) => string;
   forbidden: (c: Context) => string;
@@ -159,7 +149,7 @@ export type SerializeSessionForReader = (
 ) => Promise<ReturnType<typeof serializeSession>>;
 
 /** Общий минимум зависимостей всех под-фабрик группы (доступ, менеджер, гибрид). */
-interface SessionRoutesCommonDeps {
+export interface SessionRoutesCommonDeps {
   /** Auth-middleware фабрики сессий (core и backend — общий контракт). */
   requireAuth: Middleware;
   /** Scope-гейт service-key (`opts.scopeGuard ?? requireScope`). */
@@ -248,53 +238,6 @@ export interface SessionCrudRoutesDeps extends SessionRoutesCommonDeps {
   ) => Promise<Response | null>;
   /** Ответ сессии с очисткой значений секретов по праву раскрытия. */
   serializeForReader: SerializeSessionForReader;
-}
-
-/** Зависимости сводок сессии (`GET /:id/status|prompt|memory`). */
-export interface SessionSummaryRoutesDeps extends SessionRoutesCommonDeps {
-  orchestrator: ChatOrchestrator;
-  /** Живой процессор сессии (`processor_running` в ответе `GET /:id/status`). */
-  queueManager: QueueProcessorManager;
-  contextOptimizer?: ContextOptimizer;
-  /** ADR-107: память сессии (вкладка «Память»); не задан — `provider.active:false`. */
-  memory?: {
-    facts: MemoryFactRepository;
-    indexes: MemoryIndexRepository;
-    isPluginActive: () => boolean;
-  };
-  projectStore?: ProjectStoreLike;
-  /** Гибридный форвард к `remote:`-сессии (ADR-042) — общий шов фабрики сессий. */
-  forwardRemoteSession: (
-    c: Context,
-    id: string,
-    run: (client: RemoteBackendClient, localId: string) => Promise<unknown>,
-    map?: (result: unknown) => unknown,
-    status?: 200 | 201 | 202 | 204,
-  ) => Promise<Response | null>;
-}
-
-/** Зависимости статистики сессии (`GET /:id/stats`). */
-export interface SessionStatsRoutesDeps extends SessionRoutesCommonDeps {
-  orchestrator: ChatOrchestrator;
-  /** Профили (имена авторов в статистике). */
-  profilesStore?: ProfileStore;
-  /** Гибридный форвард к `remote:`-сессии — общий шов фабрики сессий. */
-  forwardRemoteSession: (
-    c: Context,
-    id: string,
-    run: (client: RemoteBackendClient, localId: string) => Promise<unknown>,
-    map?: (result: unknown) => unknown,
-    status?: 200 | 201 | 202 | 204,
-  ) => Promise<Response | null>;
-}
-
-/** Зависимости «Стопа» (`POST /:id/abort`). */
-export interface SessionAbortRoutesDeps extends SessionRoutesCommonDeps {
-  eventBus: EventBus;
-  queueManager: QueueProcessorManager;
-  orchestrator: ChatOrchestrator;
-  /** ADR-102: сборщик `activity` (aborts); не задан → no-op. */
-  analytics?: AnalyticsRecorder;
 }
 
 /**
@@ -1788,343 +1731,6 @@ export function createSessionCrudRoutes(deps: SessionCrudRoutesDeps): Hono {
     }
     await onSessionDeleted?.(userId, session.id);
     return c.body(null, 204);
-  });
-  return app;
-}
-
-/**
- * Сводки сессии (`GET /:id/status|prompt|memory`). Монтируется **внутрь**
- * приложения сессий — доступ решает единый prefix-guard (инвариант 16).
- */
-export function createSessionSummaryRoutes(deps: SessionSummaryRoutesDeps): Hono {
-  const app = new Hono();
-  const {
-    sessionManager,
-    orchestrator,
-    queueManager,
-    messages,
-    forwardRemoteSession,
-    hasRemoteGetter,
-    resolveClient,
-    mapRemoteError,
-    requireAuth,
-    scoped,
-  } = deps;
-
-  app.get('/:id/status', requireAuth, scoped('sessions:read'), async (c) => {
-    const id = c.req.param('id');
-    // Гибрид: состояние удалённой сессии (очередь/ход) знает только её backend.
-    const forwarded = await forwardRemoteSession(c, id, (client, localId) => client.getSessionStatus(localId));
-    if (forwarded) return forwarded;
-    // ADR-148 этап 2: состояние хода/очереди — атрибуты записи сессии:
-    // метаданные с очередью вместо полного документа (история не нужна).
-    const session = await sessionManager.getSessionMeta(id);
-    if (!session) {
-      return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
-    }
-    const statusDenied = checkServiceProjectProjection(c, session.projectId);
-    if (statusDenied) return statusDenied;
-    // Доступ к сессии — единственная точка истины: prefix-guard выше. Повторная
-    // проверка здесь недопустима (давала разные правила: guard учитывает elevated
-    // ADMIN/LEAD, а handler — нет → ложный 403 для LEAD).
-    return c.json({
-      blocked: !!session.status.blocked,
-      pending_count: session.pendingMessages.length,
-      processor_running: queueManager.isRunning(session.id),
-    });
-  });
-
-  // GET /api/v2/sessions/:id/prompt — состав системного промпта (ADR-070 §2.5):
-  // манифест источников + состояние промпта активного агента + последний promptMeta.
-  app.get('/:id/prompt', requireAuth, scoped('sessions:read'), async (c) => {
-    const id = c.req.param('id');
-    // Гибрид: состав промпта собирается на стороне сессии (её история/модель).
-    const forwarded = await forwardRemoteSession(c, id, (client, localId) => client.getSessionPrompt(localId));
-    if (forwarded) return forwarded;
-    const session = await sessionManager.getSession(id);
-    if (!session) {
-      return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
-    }
-    const accessDenied = checkServiceProjectProjection(c, session.projectId);
-    if (accessDenied) return accessDenied;
-    // Доступ — у prefix-guard (единая точка истины); здесь не дублируем.
-    const info = await orchestrator.getPromptInfo(session);
-    return c.json(info);
-  });
-
-  /**
-   * GET /api/v2/sessions/:id/memory — память сессии (ADR-107, вкладка «Память»).
-   *
-   * Только агрегаты: блоки памяти из **последнего** хода (`promptMeta.memory`),
-   * число активных фактов в скоупе и индексы в скоупе. Текстов фактов/чанков
-   * нет — доступ к содержимому остаётся у портала (ADMIN).
-   *
-   * Доступ — у prefix-guard (инвариант 16); здесь не дублируем.
-   */
-  app.get('/:id/memory', requireAuth, scoped('sessions:read'), async (c) => {
-    const memoryId = c.req.param('id');
-    // Гибрид (ADR-042): память удалённой сессии живёт на сервере — проксируем
-    // запрос целиком (локальных портов памяти у неё нет). id в ответе
-    // переписываются в `remote:` (индексы адресуются на сервере).
-    if (hasRemoteGetter && isRemoteRef(memoryId)) {
-      const remoteClient = resolveClient();
-      if (!remoteClient) {
-        return c.json({ error: { code: 'REMOTE_UNAVAILABLE', message: 'Гибридный режим не настроен' } }, 502);
-      }
-      try {
-        const remote = (await remoteClient.getSessionMemory(toLocalId(memoryId))) as Record<string, unknown>;
-        return c.json(toRemoteSessionMemory(remote));
-      } catch (err) {
-        const mapped = mapRemoteError(c, err);
-        if (mapped) return mapped;
-        throw err;
-      }
-    }
-    const session = await sessionManager.getSession(memoryId);
-    if (!session) {
-      return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
-    }
-    const accessDenied = checkServiceProjectProjection(c, session.projectId);
-    if (accessDenied) return accessDenied;
-
-    const memory = deps.memory;
-    const providerActive = memory ? memory.isPluginActive() : false;
-
-    // ADR-107: эффективная политика памяти проекта. Поле не задано/проект не
-    // загружен — память включена (не блокируем). Сессия без проекта — `null`.
-    let projectMemoryEnabled = true;
-    if (session.projectId && deps.projectStore) {
-      try {
-        const project = await deps.projectStore.load(session.projectId);
-        projectMemoryEnabled = project?.memory?.enabled !== false;
-      } catch {
-        projectMemoryEnabled = true;
-      }
-    }
-    const projectMemory = session.projectId
-      ? { enabled: projectMemoryEnabled }
-      : null;
-
-    const lastContext = (() => {
-      for (let i = session.messages.length - 1; i >= 0; i -= 1) {
-        const meta = session.messages[i]?.promptMeta?.memory;
-        if (meta) return meta;
-      }
-      return null;
-    })();
-
-    if (!memory || !providerActive) {
-      return c.json({
-        provider: { active: providerActive },
-        scope: { ...(session.projectId ? { projectId: session.projectId } : {}) },
-        projectMemory,
-        lastContext,
-        facts: { active: 0 },
-        indexes: {
-          total: 0, project: 0, instance: 0, ready: 0, building: 0, failed: 0,
-          items: [],
-        },
-        readiness: 'unavailable',
-      });
-    }
-
-    let activeFacts = 0;
-    try {
-      const facts = await memory.facts.list({
-        namespace: MEMORY_NAMESPACE,
-        status: 'active',
-        limit: 1000,
-      });
-      activeFacts = facts.filter((fact) =>
-        session.projectId
-          ? fact.projectId === undefined || fact.projectId === session.projectId
-          : fact.projectId === undefined,
-      ).length;
-    } catch {
-      // Порт недоступен — показываем 0, но readiness не притворяется healthy.
-    }
-
-    /** Индекс в скоупе сессии для вкладки «Память». */
-    type SessionMemoryIndexItem = {
-      id: string;
-      name: string;
-      scope: 'project' | 'instance';
-      state: string;
-      enabled: boolean;
-      projectId?: string;
-    };
-    const items: SessionMemoryIndexItem[] = [];
-    try {
-      const records = await memory.indexes.listIndexes({ namespace: MEMORY_NAMESPACE, limit: 1000 });
-      for (const index of records) {
-        const inScope = index.scope === 'instance'
-          || (session.projectId ? index.projectId === session.projectId : index.projectId === undefined);
-        if (!inScope) continue;
-        items.push({
-          id: index.id,
-          name: index.name,
-          scope: index.scope,
-          state: index.state,
-          // Инстансный индекс отключить нельзя — он всегда включён.
-          enabled: index.scope === 'instance' ? true : index.enabled !== false,
-          ...(index.projectId ? { projectId: index.projectId } : {}),
-        });
-      }
-    } catch {
-      // см. выше — агрегаты деградируют, ответ остаётся валидным.
-    }
-    // Детерминированный порядок — по имени, тайбрейкер — id.
-    items.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
-
-    // Агрегаты считаются из `items` (один проход, не два).
-    const indexes = {
-      total: items.length,
-      project: 0,
-      instance: 0,
-      ready: 0,
-      building: 0,
-      failed: 0,
-      items,
-    };
-    for (const index of items) {
-      if (index.scope === 'instance') indexes.instance += 1;
-      else indexes.project += 1;
-      if (index.state === 'ready') indexes.ready += 1;
-      else if (index.state === 'building') indexes.building += 1;
-      else if (index.state === 'failed') indexes.failed += 1;
-    }
-
-    return c.json({
-      provider: { active: true },
-      scope: { ...(session.projectId ? { projectId: session.projectId } : {}) },
-      projectMemory,
-      lastContext,
-      facts: { active: activeFacts },
-      indexes,
-      readiness: indexes.failed > 0 ? 'degraded' : 'ready',
-    });
-  });
-  return app;
-}
-
-/**
- * Статистика сессии (`GET /:id/stats`, ADR-070 §2.6). Монтируется **внутрь**
- * приложения сессий — доступ решает единый prefix-guard (инвариант 16).
- */
-export function createSessionStatsRoutes(deps: SessionStatsRoutesDeps): Hono {
-  const app = new Hono();
-  const { sessionManager, orchestrator, messages, forwardRemoteSession, requireAuth, scoped } = deps;
-  /**
-   * Имя автора сообщения для статистики: тот же резолвер, что у приёма
-   * сообщения (`createResolveAuthorName` по стора профилей инстанса).
-   */
-  const resolveAuthorName = createResolveAuthorName(deps.profilesStore);
-
-  // GET /api/v2/sessions/:id/stats — статистика по агентам/пользователям
-  // (ADR-070 §2.6): usage сообщений + рекурсивный usage саб-агентов (tool `task`).
-  app.get('/:id/stats', requireAuth, scoped('sessions:read'), async (c) => {
-    const id = c.req.param('id');
-    // Гибрид: usage считается по истории сессии на её стороне.
-    const forwarded = await forwardRemoteSession(c, id, (client, localId) => client.getSessionStats(localId));
-    if (forwarded) return forwarded;
-    const session = await sessionManager.getSession(id);
-    if (!session) {
-      return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
-    }
-    const accessDenied = checkServiceProjectProjection(c, session.projectId);
-    if (accessDenied) return accessDenied;
-    // Доступ — у prefix-guard (единая точка истины); здесь не дублируем.
-    const stats = await computeSessionStats(session, {
-      getSession: (id) => sessionManager.getSession(id),
-      getModelPricing: (model) => orchestrator.getModelPricing(model),
-      resolveAuthorName,
-    });
-    return c.json(stats);
-  });
-  return app;
-}
-
-/**
- * «Стоп» сессии (`POST /:id/abort`). Монтируется **внутрь** приложения сессий —
- * доступ решает единый prefix-guard (инвариант 16).
- */
-export function createSessionAbortRoutes(deps: SessionAbortRoutesDeps): Hono {
-  const app = new Hono();
-  const {
-    sessionManager,
-    eventBus,
-    queueManager,
-    orchestrator,
-    messages,
-    hasRemoteGetter,
-    resolveClient,
-    mapRemoteError,
-    requireAuth,
-    analytics,
-  } = deps;
-
-  // POST /api/v2/sessions/:id/abort — «Стоп».
-  //
-  // Перф длинных сессий: ответ уходит **сразу** после «начала» остановки
-  // (`202 {status:'aborting'}`) — флаг отмены, отмена стрима и `requestStop`
-  // дешёвые, а «после»-фаза (снятие флага/`queueStopped`, возврат steer-инъекций
-  // в очередь) — записи в документ сессии, на истории в тысячи сообщений это
-  // секунды. Побочные записи доезжают событиями (`stream.cancelled`,
-  // `queue.stalled`/`queue.state`/`steer.dropped`, следующий `session.updated`).
-  // `?wait=1` — прежнее поведение: дождаться всего и вернуть итог
-  // (`200 {status:'aborted', …}`); им пользуются те, кому нужен полный результат.
-  app.post('/:id/abort', requireAuth, async (c) => {
-    const id = c.req.param('id');
-    // `?wait=1` — дождаться «после»-фазы (прежний контракт ответа).
-    const wait = c.req.query('wait') === '1';
-    if (hasRemoteGetter && isRemoteRef(id)) {
-      const remoteClient = resolveClient();
-      if (!remoteClient) {
-        return c.json({ error: { code: 'REMOTE_UNAVAILABLE', message: 'Гибридный режим не настроен' } }, 502);
-      }
-      try {
-        const result = await remoteClient.abortSession(toLocalId(id));
-        // Удалённая сторона отвечает тем же контрактом: новое ядро —
-        // `{status:'aborting'}` (ответ до «после»-фазы), старое — `{status:'aborted'}`.
-        const aborting = (result as { status?: unknown } | null)?.status === 'aborting';
-        return c.json(result, aborting ? 202 : 200);
-      } catch (err) {
-        const mapped = mapRemoteError(c, err);
-        if (mapped) return mapped;
-        throw err;
-      }
-    }
-    const session = await sessionManager.getSessionMeta(id);
-    if (!session) {
-      return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
-    }
-    // Семантика «Стоп» (флаг отмены, отмена стрима, остановка процессора, снятие
-    // инъекций) — единая реализация `sessions/turn-abort.ts`: тот же путь
-    // использует инстансный тул `synth_session_stop` (ADR-092), чтобы правила
-    // не разошлись между HTTP и чатом.
-    const result = await abortSessionTurn({
-      sessionManager,
-      orchestrator,
-      queueManager,
-      eventBus: eventBus,
-    }, id, session, wait ? undefined : {
-      // «После»-фаза — вне ответа и вне запроса: `setTimeout(…, 0)` гарантирует,
-      // что ответ уже сформирован и отдан, а сбой записи (уже перехваченный
-      // внутри) не может превратиться в 500.
-      defer: (run) => { setTimeout(() => { void run(); }, 0); },
-    });
-
-    // ADR-102: мера `activity.aborts` — на осях `user`/`project` сессии.
-    void analytics?.recordActivity('aborts', sessionAxes(session));
-
-    if (!wait) return c.json({ status: 'aborting' }, 202);
-    return c.json({
-      status: 'aborted',
-      was_running: result?.wasRunning ?? false,
-      processor_stopped: result?.processorStopped ?? false,
-      queue_stopped: result?.queueStopped ?? false,
-      pending: result?.pending ?? 0,
-    });
   });
   return app;
 }

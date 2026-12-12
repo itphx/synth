@@ -644,9 +644,9 @@ const OUT_OF_SCOPE_WRITE_PATHS: readonly SkippedWritePath[] = [
   // `message.*`, `context.*`, `permission.*`, `session.reference.*`).
   // `POST /:id/pin` — личный канал `user_settings.updated` (per-user закреп),
   // не контур session.updated; секции user-settings в переписи нет.
-  { file: 'server/routes/sessions-crud.ts', key: 'createSessionCrudRoutes POST /', why: 'контур `session.updated` (создание сессии; сводка после записи, шаг S11)' },
-  { file: 'server/routes/sessions-crud.ts', key: 'createSessionCrudRoutes PATCH /:id', why: 'контур `session.updated` (правка метаданных сессии, шаг S11)' },
-  { file: 'server/routes/sessions-crud.ts', key: 'createSessionCrudRoutes DELETE /:id', why: 'контур `session.deleted` (удаление; не реестр инстанса, шаг S11)' },
+  { file: 'server/routes/sessions-crud.ts', key: 'createSessionCrudRoutes POST /', why: 'контур `session.updated` (создание сессии; сводка после записи, шаги S11/S13)' },
+  { file: 'server/routes/sessions-crud.ts', key: 'createSessionCrudRoutes PATCH /:id', why: 'контур `session.updated` (правка метаданных сессии, шаги S11/S13)' },
+  { file: 'server/routes/sessions-crud.ts', key: 'createSessionCrudRoutes DELETE /:id', why: 'контур `session.deleted` (удаление; не реестр инстанса, шаги S11/S13)' },
   { file: 'server/routes/sessions-optimization.ts', key: 'createSessionOptimizationRoutes PATCH /:id/optimization', why: 'настройки оптимизации сессии (не реестр инстанса)' },
   { file: 'server/routes/sessions-optimization.ts', key: 'createSessionOptimizationRoutes POST /:id/optimization/check', why: 'контур `session.updated` (проверка оптимизации меняет метаданные)' },
   { file: 'server/routes/sessions-optimization.ts', key: 'createSessionOptimizationRoutes POST /:id/optimization/cancel-summarization', why: 'контур `session.updated` (отмена суммаризации меняет метаданные)' },
@@ -656,7 +656,7 @@ const OUT_OF_SCOPE_WRITE_PATHS: readonly SkippedWritePath[] = [
   { file: 'server/routes/sessions-notes.ts', key: 'createSessionNotesRoutes DELETE /:id/notes/:noteId', why: 'контур `context.sticky_note_deleted` (заметка; не реестр инстанса)' },
   { file: 'server/routes/sessions-prompt.ts', key: 'createSessionPromptRoutes POST /:id/prompt', why: 'ход сессии (шаг S10: `message.added`/`steer.dropped`; не реестр инстанса)' },
   { file: 'server/routes/sessions-messages.ts', key: 'createSessionMessagesRoutes POST /:id/clear', why: 'контур `session.messages.cleared` (очистка истории, шаг S9; не реестр инстанса)' },
-  { file: 'server/routes/sessions-crud.ts', key: 'createSessionAbortRoutes POST /:id/abort', why: 'прерывание хода, шаг S11 (без мутации реестра; не реестр инстанса)' },
+  { file: 'server/routes/sessions-abort.ts', key: 'createSessionAbortRoutes POST /:id/abort', why: 'прерывание хода, шаги S11/S13 (без мутации реестра; не реестр инстанса)' },
   { file: 'server/routes/sessions-messages.ts', key: 'createSessionViewStateRoutes POST /:id/view', why: 'отметка просмотра (шаг S9; без мутации реестра — не реестр инстанса)' },
   // Снятие плашки финальной ошибки: пишет `status.dismissedErrorTurnKey` и
   // публикует `session.updated` **сводкой** (инвариант 27) — контур канала

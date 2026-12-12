@@ -75,15 +75,15 @@ import { createSessionCompactRoutes } from './sessions-compact.js';
 import { createSessionRecoveryRoutes } from './sessions-recovery.js';
 import { createSessionMessagesRoutes, createSessionViewStateRoutes } from './sessions-messages.js';
 import { createSessionPromptRoutes } from './sessions-prompt.js';
-// ADR-095 шаг S11: CRUD сессии, сводки и «Стоп» — под-фабрики
-// `routes/sessions-crud.ts` (четыре монтирования: группы роутов были разделены
-// другими под-фабриками, порядок регистрации сохранён).
-import {
-  createSessionAbortRoutes,
-  createSessionCrudRoutes,
-  createSessionStatsRoutes,
-  createSessionSummaryRoutes,
-} from './sessions-crud.js';
+// ADR-095 шаг S13: CRUD сессии — под-фабрика `routes/sessions-crud.ts`.
+import { createSessionCrudRoutes } from './sessions-crud.js';
+// ADR-095 шаг S13: сводки сессии (`status`/`prompt`/`memory`) и статистика —
+// под-фабрика `routes/sessions-summary.ts`.
+import { createSessionStatsRoutes, createSessionSummaryRoutes } from './sessions-summary.js';
+// ADR-095 шаг S13: «Стоп» сессии (`abort`) — под-фабрика `routes/sessions-abort.ts`
+// (монтируется на своём месте: группы роутов разделены другими под-фабриками,
+// порядок регистрации сохранён).
+import { createSessionAbortRoutes } from './sessions-abort.js';
 // ADR-095 шаг S12: MCP-скоуп сессии, карта обфускации и дерево — под-фабрики
 // `routes/sessions-scope.ts` (два монтирования: группы разделены под-фабриками).
 import { createSessionScopeRoutes, createSessionTreeRoutes } from './sessions-scope.js';
@@ -1521,10 +1521,10 @@ export function createSessionRoutes(
   };
 
   // ===========================================================================
-  // ADR-095 шаг S11: CRUD сессии и «Стоп» — под-фабрики
+  // ADR-095 шаги S11/S13: CRUD сессии — под-фабрика
   // `routes/sessions-crud.ts` (`createSessionCrudRoutes`).
   //
-  // Монтируются **внутрь** приложения сессий на прежнем месте (порядок
+  // Монтируется **внутрь** приложения сессий на прежнем месте (порядок
   // регистрации роутов не менялся), то есть под тем же prefix-guard'ом доступа
   // (инвариант 16: проверок доступа к ресурсу в обработчиках нет). Дословно
   // прежними остались: проекция `allowedProjects` до RBAC и до порта
@@ -1536,9 +1536,9 @@ export function createSessionRoutes(
   // через `SessionMoveService` (ADR-142), сводки без истории (`SUMMARY_SERIALIZE_OPTS`,
   // ADR-148) и порядок публикаций `renamed → updated → moved → worktree.updated`.
   //
-  // Четыре под-фабрики вместо одной — потому что группы роутов в файле были
-  // разделены другими монтированиями (`optimization`, `notes`, `prompt`,
-  // `messages`): порядок регистрации обязан совпасть с прежним.
+  // Четыре монтирования группы (crud/summary/stats/abort) вместо одного — потому
+  // что группы роутов были разделены другими монтированиями (`optimization`,
+  // `notes`, `prompt`, `messages`): порядок регистрации обязан совпасть.
   // ===========================================================================
   app.route(
     '/',
@@ -1584,8 +1584,8 @@ export function createSessionRoutes(
   );
 
   // ===========================================================================
-  // ADR-095 шаг S11: сводки сессии — `GET /:id/status|prompt|memory` —
-  // под-фабрика `routes/sessions-crud.ts` (`createSessionSummaryRoutes`).
+  // ADR-095 шаги S11/S13: сводки сессии — `GET /:id/status|prompt|memory` —
+  // под-фабрика `routes/sessions-summary.ts` (`createSessionSummaryRoutes`).
   //
   // Монтируется **внутрь** приложения сессий на прежнем месте (порядок
   // регистрации роутов не менялся), то есть под тем же prefix-guard'ом доступа
@@ -1696,7 +1696,7 @@ export function createSessionRoutes(
   // GET /api/v2/sessions/:id/stats — статистика по агентам/пользователям
   // (ADR-070 §2.6): usage сообщений + рекурсивный usage саб-агентов (tool `task`).
   //
-  // ADR-095 шаг S11: реализация — под-фабрика `routes/sessions-crud.ts`
+  // ADR-095 шаги S11/S13: реализация — под-фабрика `routes/sessions-summary.ts`
   // (`createSessionStatsRoutes`), монтируется **внутрь** приложения сессий на
   // прежнем месте — доступ решает тот же prefix-guard (инвариант 16), а гибрид
   // форвардится на сторону сессии (usage считается по её истории).
@@ -1840,7 +1840,7 @@ export function createSessionRoutes(
   // `?wait=1` — прежнее поведение: дождаться всего и вернуть итог
   // (`200 {status:'aborted', …}`); им пользуются те, кому нужен полный результат.
   //
-  // ADR-095 шаг S11: реализация — под-фабрика `routes/sessions-crud.ts`
+  // ADR-095 шаги S11/S13: реализация — под-фабрика `routes/sessions-abort.ts`
   // (`createSessionAbortRoutes`), монтируется **внутрь** приложения сессий на
   // прежнем месте — доступ решает тот же prefix-guard (инвариант 16), а
   // семантика «Стоп» осталась единым швом `sessions/turn-abort.ts` (тот же путь
