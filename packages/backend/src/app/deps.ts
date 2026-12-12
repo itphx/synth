@@ -23,7 +23,6 @@ import type { ResolvedExecutionConfig } from '@itphx/synth-shared';
 import { DEFAULT_TOOL_OUTPUT_MAX_BYTES, DEFAULT_TOOL_OUTPUT_MAX_LINES } from '@itphx/synth-shared/config';
 import type { InstanceRuntimeMeta } from '@itphx/synth-core';
 import {
-  EventBus, QueueProcessorManager,
   ContextBuilder, ContextOptimizer, ChatOrchestrator,
   enqueueUserMessage,
   // ADR-157: бюджеты — оценщик расхода (роллапы + дельта) и служба-шов.
@@ -80,9 +79,6 @@ import {
   abortSessionTurn,
   createExternalIdentityResolver,
   startEventJournalPruner,
-  // Этап 1 roadmap 0.13 (блок 3): сервис вопросов пользователю + retention.
-  QuestionService,
-  startQuestionPruner,
   // ADR-155 (аддендум B1): boot-восстановление вопросов (снять «осиротевшие»,
   // перевзвести ожидание возобновляемых сессий) и шов «ответ → продолжение хода».
   recoverQuestionsOnBoot,
@@ -225,6 +221,9 @@ import { createSessionLifecycle } from './session-lifecycle.js';
 // ADR-095 (шаг B6): фоновые прогоны и уведомления — доменный сборщик
 // (`app/background-runs.ts`).
 import { createBackgroundRuns } from './background-runs.js';
+// ADR-095 (шаг B7): шина событий, очередь и вопросы — доменный сборщик
+// (`app/queue-services.ts`).
+import { createQueueServices } from './queue-services.js';
 
 /**
  * ADR-096 (W2.4): единая точка сборки слоя хранения backend — `app.ts` строит
@@ -491,13 +490,24 @@ export async function createBackendDeps(
   // (паритет с прежним `app.ts`: сид стоял между хранилищами и рантаймом).
   seedDebugTestUsers(profilesStore, config.auth);
 
-  const eventBus = new EventBus();
+  // ADR-095 (шаг B7): шина событий, очередь сообщений и сервис вопросов
+  // («транспорт хода») — отдельный доменный сборщик (`app/queue-services.ts`).
+  // Порядок «шина → процессоры (аналитика → допуск по бюджету) → вопросы →
+  // retention вопросов» — прежний (поведение не меняется); допуск по бюджету
+  // приходит геттером (late-bound — ровно как прежняя замыкающая ссылка на
+  // `budgetAdmission`: служба бюджета собирается ниже).
+  const { eventBus, queueManager, questionService, stopQuestionPruner } = createQueueServices({
+    config: config.synth,
+    storageDegraded,
+    // Порты слоя хранения (ADR-096): порт вопросов (запись `pending` →
+    // `answered`/`cancelled` и retention терминальных записей).
+    storage: { questions: storageContext.questions },
+    analytics,
+    getAdmission: (sessionId, message) => budgetAdmission(sessionId, message),
+  });
   // F-P4: хук удаления сессии опубликует `session.updated` детям (ссылка
   // late-bound — шина создаётся после менеджера сессий).
   sessionDeleteEventBusRef.bus = eventBus;
-  const queueManager = new QueueProcessorManager();
-  // ADR-102: пользовательские сообщения персистит процессор — мера `messages_user`.
-  queueManager.setAnalytics(analytics);
 
   // ADR-157: бюджеты (лимиты по стоимости/токенам) — один оценщик и одна служба
   // на процесс (кеш расхода 30 с + дельта текущих ходов общие для HTTP, WS,
@@ -544,32 +554,6 @@ export async function createBackendDeps(
       return null;
     }
   };
-  queueManager.setAdmission((sessionId, message) => budgetAdmission(sessionId, message));
-
-  // Этап 1 roadmap 0.13 (блок 3): сервис «вопрос пользователю» (`ask_user`).
-  //
-  // Паритет с standalone-core: тот же порт записи (ADR-096), тот же срок
-  // ожидания ответа из конфигурации `questions.timeoutMs` (`0` — без
-  // таймаута). Один инстанс на процесс: его получают и оркестратор (тул
-  // `question`), и HTTP-роуты сессий.
-  const questionService = storageDegraded
-    ? undefined
-    : new QuestionService({
-        repository: storageContext.questions,
-        eventBus,
-        timeoutMs: config.synth.questions.timeoutMs,
-      });
-  // Старт: открытые вопросы прошлого процесса не пережили рестарт (ожидание
-  // в памяти) — их судьбу решает **boot-восстановление** (ADR-155, аддендум B1):
-  // вопросы возобновляемых сессий снимать нельзя — иначе агент продолжит работу
-  // без ответа человека. Поэтому `recoverOnStart` вызывается не здесь, а вместе
-  // с boot-планом (ниже), с `keepSessionIds`.
-  // Retention-очистка терминальных записей вопросов (сразу + каждые 6 ч).
-  const stopQuestionPruner = storageDegraded
-    ? () => {}
-    : startQuestionPruner(storageContext.questions, {
-        getRetentionDays: () => config.synth.questions.retentionDays,
-      });
 
   // ADR-095 (шаг B6): фоновые прогоны и уведомления — отдельный доменный
   // сборщик (`app/background-runs.ts`): доставка завершения фонового прогона
