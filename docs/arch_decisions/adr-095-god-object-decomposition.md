@@ -83,9 +83,10 @@
 
 <!-- code-metrics: packages/core/src/engine/orchestrator.ts = 12522 -->
 <!-- code-metrics: packages/core/src/server/routes/sessions.ts = 2129 -->
-<!-- code-metrics: packages/ui/src/stores/transportStore.ts = 4204 -->
+<!-- code-metrics: packages/ui/src/stores/transportStore.ts = 3855 -->
 <!-- code-metrics: packages/ui/src/stores/transport/history.ts = 728 -->
 <!-- code-metrics: packages/ui/src/stores/transport/live-turn.ts = 761 -->
+<!-- code-metrics: packages/ui/src/stores/transport/queue.ts = 432 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/run-cycle.ts = 4186 -->
 <!-- code-metrics: packages/core/src/server/app/deps.ts = 1824 -->
 <!-- code-metrics: packages/backend/src/app/deps.ts = 1875 -->
@@ -1227,6 +1228,47 @@ single-flight загрузка (`mergeHistory`/`fetchHistory`/`runHistoryMergeLo
 блок импортов/реэкспорта в фасаде. Потолок фасада снижен `4877 → 4204` тем же диффом,
 новый модуль закреплён строкой бюджета (`761`).
 
+**Декомпозиция (transportStore, шаг T3):** ось **«очередь клиента»** вынесена из
+`ui/src/stores/transportStore.ts` в `ui/src/stores/transport/queue.ts` (4 204 → **3 856**
+строк у фасада, 432 у модуля) — клиентская сторона очереди и вмешательств в ход
+(ADR-118 §4, D5–D9): состав панели `QueuePanel` (`extractQueueItems` по адресу
+`id`/`streamId`, сверка состава `reconcileQueueFromApi` с single-flight на сессию),
+снятие строки **по адресу, а не по индексу** (`dropQueueRowById`: `stream.start`
+называет поток `currentStream.streamId`, строка адресуется `Message.id` — снимаем
+по любому из двух), вклинивание в ленту (`messageFromSnapshot`, маркер
+`steerPending` только для `delivery: 'steer'`; строки `queue` живут только в панели),
+снятие неразрешённых вклиниваний по явным сигналам
+(`steerPendingIds`/`removeSteerPendingMessages`), терминал хода
+(`finishTurnAndRefreshQueue`: сначала сверка состава, потом снятие), возврат в
+очередь (`extractDroppedMessageIds`/`notifySteerDropped` с дедупом окном) и
+материализация доставки (`loadDeliveredMessage`/`extractMessageDto` — событие
+`message.delivered` не несёт содержания).
+
+**Состояние — без циклов.** Состояние очереди живёт в `useChatStore`
+(`pendingBySession`, `queueBySession`, маркер `steerPending` в ленте) — модуль
+пишет в него только аксессорами стора; своё у оси ровно одно — карта single-flight
+сверки, закрытая швом `forgetQueueReconcile(sid)` (вместо прямого `Map.delete` из
+фасада). Обратного импорта `queue → transportStore` нет; смежные оси —
+`transport/history.ts` (фоллбек `mergeHistory`) и `transport/live-turn.ts`
+(терминал хода решает, когда снимать вклинивания).
+
+**Публичная поверхность не изменилась** — **31 имя до и после** (`diff` переписи
+по AST пуст): у оси нет публичных имён (все её хелперы — внутренние швы фасада),
+поэтому реэкспорта нет — только импорт. Диспетчер (`queue.state`, `stream.start`,
+`message.enqueued`, `message.delivered`, `steer.dropped`) остаётся в фасаде, как и
+действия стора (`sendMessage` и пр.) — они видны потребителям. 73 тест-файла
+`transportStore.*.test.ts` не правились.
+
+**Дословность** (сверка построчным `diff`): удалённые из фасада 350 непустых строк
+совпадают с телом модуля строка-в-строку; расхождения — девять ключевых слов
+`export` у швов, которые вызывает фасад (`extractQueueItems`,
+`reconcileQueueFromApi`, `dropQueueRowById`, `messageFromSnapshot`,
+`removeSteerPendingMessages`, `finishTurnAndRefreshQueue`, `extractDroppedMessageIds`,
+`loadDeliveredMessage`, `notifySteerDropped`; `steerPendingIds`/`extractMessageDto`
+остались приватными), новый `forgetQueueReconcile` и шапка модуля + блок импорта в
+фасаде. Потолок фасада снижен `4204 → 3855` тем же диффом, новый модуль закреплён
+строкой бюджета (`432`).
+
 ✅ Реализовано (2026-10-15). Итог по объектам (было → стало) и состояние на 2026-12-11:
 
 | Объект | Было | Стало | Сегодня | Результат |
@@ -1282,9 +1324,10 @@ single-flight загрузка (`mergeHistory`/`fetchHistory`/`runHistoryMergeLo
    ни один файл волны S не выше порога) —
    по группам роутов (CRUD, сообщения/очередь, архив,
    перенос, экспорт); риск ниже среднего (есть матрица доступа `session-idor-matrix.test.ts`) (~2 д).
-3. `ui/src/stores/transportStore.ts` (5 564 → **4 204**, волна T идёт: шаг T1 — ось истории
+3. `ui/src/stores/transportStore.ts` (5 564 → **3 855**, волна T идёт: шаг T1 — ось истории
    сообщений `stores/transport/history.ts`, 728; шаг T2 — ось «живой ход»
-   `stores/transport/live-turn.ts`, 761) — по осям состояния (сообщения/сокет/очередь/индикаторы);
+   `stores/transport/live-turn.ts`, 761; шаг T3 — ось «очередь клиента»
+   `stores/transport/queue.ts`, 432) — по осям состояния (сообщения/сокет/очередь/индикаторы);
    риск средний (UI-состояние, e2e тонкое) (~1.5–2 д).
 4. `core/src/engine/tools/task/run-cycle.ts` (4 186) — цикл саб-агента на фазы; риск средний (~1–2 д).
 5. `core/src/engine/orchestrator.ts` (12 522) — **последним**, фазами под тестами, начиная с остатка 6b-2;

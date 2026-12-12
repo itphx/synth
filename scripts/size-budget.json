@@ -169,7 +169,8 @@
     "packages/ui/src/stores/chatStore.ts": 1870,
     "packages/ui/src/stores/transport/history.ts": 728,
     "packages/ui/src/stores/transport/live-turn.ts": 761,
-    "packages/ui/src/stores/transportStore.ts": 4204,
+    "packages/ui/src/stores/transport/queue.ts": 432,
+    "packages/ui/src/stores/transportStore.ts": 3855,
     "packages/ui/src/stores/useUIStore.ts": 1012,
     "scripts/offline-bundle.mjs": 1062,
     "scripts/security-gate.mjs": 927
