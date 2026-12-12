@@ -654,7 +654,7 @@ const OUT_OF_SCOPE_WRITE_PATHS: readonly SkippedWritePath[] = [
   { file: 'server/routes/sessions-notes.ts', key: 'createSessionNotesRoutes POST /:id/notes', why: 'контур `context.sticky_note_added` (заметка; не реестр инстанса)' },
   { file: 'server/routes/sessions-notes.ts', key: 'createSessionNotesRoutes PATCH /:id/notes/:noteId', why: 'контур `context.sticky_note_updated` (заметка; не реестр инстанса)' },
   { file: 'server/routes/sessions-notes.ts', key: 'createSessionNotesRoutes DELETE /:id/notes/:noteId', why: 'контур `context.sticky_note_deleted` (заметка; не реестр инстанса)' },
-  { file: 'server/routes/sessions.ts', key: 'createSessionRoutes POST /:id/prompt', why: 'ход сессии (`message.added`/`steer.dropped`; не реестр инстанса)' },
+  { file: 'server/routes/sessions-prompt.ts', key: 'createSessionPromptRoutes POST /:id/prompt', why: 'ход сессии (шаг S10: `message.added`/`steer.dropped`; не реестр инстанса)' },
   { file: 'server/routes/sessions-messages.ts', key: 'createSessionMessagesRoutes POST /:id/clear', why: 'контур `session.messages.cleared` (очистка истории, шаг S9; не реестр инстанса)' },
   { file: 'server/routes/sessions.ts', key: 'createSessionRoutes POST /:id/abort', why: 'прерывание хода (без мутации реестра; не реестр инстанса)' },
   { file: 'server/routes/sessions-messages.ts', key: 'createSessionViewStateRoutes POST /:id/view', why: 'отметка просмотра (шаг S9; без мутации реестра — не реестр инстанса)' },

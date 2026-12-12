@@ -890,7 +890,13 @@
   (`createSessionMessagesRoutes` и `createSessionViewStateRoutes`, шаг S9; две
   под-фабрики в одном модуле — между группами стоит `POST /:id/abort`, поэтому
   два монтирования сохраняют порядок регистрации; пагинация — порт
-  `getMessagesPage` ADR-148, view-state-метки — `touchUpdatedAt:false`, PROP-154):
+  `getMessagesPage` ADR-148, view-state-метки — `touchUpdatedAt:false`, PROP-154),
+  приём сообщения (`prompt`) — `routes/sessions-prompt.ts`
+  (`createSessionPromptRoutes`, шаг S10; цепочка
+  `chainMiddleware([requireAuth, scope('sessions:prompt'), ...promptMiddleware])`
+  не менялась; уехали его единственные хелперы — `@user`/`@file`-разбор,
+  идемпотентность по `messageId`, нормализация `attachments` и откат контекста
+  терминала, `dropTerminalContextFromHistory` реэкспортируется):
   монтируются **внутрь** `createSessionRoutes` на прежних местах, шов форварда
   передаётся им явно — тип один (`SessionRemoteForward` в `routes/remote-forward.ts`).
 - LLM локальных сессий в гибриде — через `RemoteProvider` →

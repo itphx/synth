@@ -72,6 +72,9 @@ const KNOWN_PUBLISHERS: readonly string[] = [
   // публикации сводки (`POST /:id/view` → `serializeSession(fresh,
   // SUMMARY_SERIALIZE_OPTS)`), сменился только файл и имя фабрики.
   'packages/core/src/server/routes/sessions-messages.ts',
+  // ADR-095 шаг S10: приём сообщения уехал в под-фабрику — тот же сайт
+  // (`POST /:id/prompt` → `session.updated` сводкой после контекста терминала).
+  'packages/core/src/server/routes/sessions-prompt.ts',
   // Единая публикация сводки (`publishSessionSummary`): один сайт на все
   // контуры, которым нужен `session.updated` документом (архив/отметка
   // «завершена», ToDo-хук, очередь). Появился при разборе PROP-154 вместо

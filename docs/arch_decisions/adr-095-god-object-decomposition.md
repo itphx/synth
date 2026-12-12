@@ -82,7 +82,7 @@
 Метрики-гейт этих файлов (потолки — в `scripts/size-budget.json`, сверка — `scripts/adr-check.mjs`):
 
 <!-- code-metrics: packages/core/src/engine/orchestrator.ts = 12522 -->
-<!-- code-metrics: packages/core/src/server/routes/sessions.ts = 5012 -->
+<!-- code-metrics: packages/core/src/server/routes/sessions.ts = 3899 -->
 <!-- code-metrics: packages/ui/src/stores/transportStore.ts = 5564 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/run-cycle.ts = 4186 -->
 <!-- code-metrics: packages/core/src/server/app/deps.ts = 1824 -->
@@ -923,6 +923,40 @@ NOT_FOUND`/`MESSAGE_NOT_FOUND`, `502 REMOTE_UNAVAILABLE`), DTO и гибридн
 файл и имена фабрик: публикаций (`publish-census` — `clear`/`view`/
 `dismiss-error`) и `session.updated` (`session-updated-census`).
 
+**Декомпозиция (сессии, шаг S10):** приём сообщения сессии (`POST /:id/prompt`,
+~975 строк тела) вынесен в под-фабрику `routes/sessions-prompt.ts`
+(`createSessionPromptRoutes`) — тем же способом (монтирование внутрь на прежнем
+месте). **Дословность** (сверка построчным `diff`): единственные три
+расхождения — обращение к обёрткам в цепочке
+(`chainMiddleware([deps.requireAuth, deps.scope('sessions:prompt'),
+...promptMiddleware])` вместо имён локальных переменных фабрики: состав и
+порядок те же) и две ссылки `opts.resolveSecretRoles`/`opts.canEditProject` →
+`deps.resolveSecretRoles`/`deps.canEditProject` (те же значения, другое имя
+поля). Поведение дословно: контракт приёма `202 {messageId, mode, position}`
+(+ снимок `message`), гибридные ветки (202/4xx/старый сервер), идемпотентность
+по клиентскому `messageId` (`isMessageAccepted`), проверки
+`PROVIDER_DISABLED`/`MODEL_DISABLED`/`MODEL_NOT_IN_CATALOG`/ACL
+(`ensureModelAccess`)/`MODEL_GROUP_EXHAUSTED`, `@user`-граница (ADR-126 §2),
+`@file`, `#`-сниппеты, ссылки на секреты `&имя` (ADR-126 §6/ADR-153 §2),
+контекст терминала (PROP-132), предохранитель окна и `allowOverContext`,
+вложения с квотами и учётом `blob_refs`, очередь (`enqueueUserMessage` с
+автостартом процессора, `enqueueSteerMessage` для steer/interrupt, бюджет
+ADR-157) и авто-detach ADR-111. Хелперы поделены по потребителям: **уехали** —
+`resolveSessionAgentDefinition`, `resolveSessionUserMentions` (тип параметра
+сужен до двух сторов), `normalizeClientMessageId`, `isMessageAccepted`,
+`normalizeAttachmentPaths`, `dropTerminalContextFromSteer`,
+`dropTerminalContextFromHistory` (реэкспорт из `routes/sessions.ts` — импорт
+тестов не менялся); **переданы через `...RoutesDeps`** — `chainMiddleware`,
+`resolveCanRevealSecrets`, `ensureModelAccess`, `isTurnActive`,
+`detachBlockingRuns`, `resolveSessionWorkspace`/`resolveProjectWorkspaceOnly`,
+`resolveAttachmentConfig`/`attachmentService`, `registerAttachmentRefs`
+(у каждого есть другие потребители в фабрике либо замыкание на её локальное
+состояние; копий правил не заводилось). 3 899 строк вместо 5 012 (новый
+модуль — 1 524: тело роута, его тексты и узкий контракт зависимостей; внесён
+в бюджет `scripts/size-budget.json`), потолок `sessions.ts` снижен тем же
+диффом; переписи переведены на новый файл и имя фабрики (публикаций и
+`session.updated`).
+
 ✅ Реализовано (2026-10-15). Итог по объектам (было → стало) и состояние на 2026-12-11:
 
 | Объект | Было | Стало | Сегодня | Результат |
@@ -957,7 +991,7 @@ NOT_FOUND`/`MESSAGE_NOT_FOUND`, `502 REMOTE_UNAVAILABLE`), DTO и гибридн
    `plugin-services`, `event-ingress`, `orchestrator-services`). В `deps.ts` остались швы
    композиционного корня: хранилище, `processMessage`, `resumeAfterQuestion`, отложенное
    boot-восстановление, Authority-слой, `live`-аксессоры и `return {…}`.
-2. `core/src/server/routes/sessions.ts` (6 783 → **5 012**, волна S идёт: шаг S1 —
+2. `core/src/server/routes/sessions.ts` (6 783 → **3 899**, волна S идёт: шаг S1 —
    вопросы сессии `routes/sessions-questions.ts`, шаг S2 — заметки `routes/sessions-notes.ts`,
    шаг S3 — ссылки/merge `routes/sessions-references.ts`, шаг S4 — жизненный цикл
    `routes/sessions-lifecycle.ts`, шаг S5 — оптимизация контекста
@@ -965,7 +999,8 @@ NOT_FOUND`/`MESSAGE_NOT_FOUND`, `502 REMOTE_UNAVAILABLE`), DTO и гибридн
    `routes/sessions-permissions.ts`, шаг S7 — сжатие контекста
    `routes/sessions-compact.ts`, шаг S8 — фоновые действия и восстановление
    `routes/sessions-recovery.ts`, шаг S9 — история сообщений и durable-метки
-   просмотра `routes/sessions-messages.ts`) —
+   просмотра `routes/sessions-messages.ts`, шаг S10 — приём сообщения
+   `routes/sessions-prompt.ts`) —
    по группам роутов (CRUD, сообщения/очередь, архив,
    перенос, экспорт); риск ниже среднего (есть матрица доступа `session-idor-matrix.test.ts`) (~2 д).
 3. `ui/src/stores/transportStore.ts` (5 564) — по осям состояния (сообщения/сокет/очередь/индикаторы);
