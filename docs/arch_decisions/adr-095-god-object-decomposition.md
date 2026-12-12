@@ -67,7 +67,7 @@
 | Файл сегодня | В решении (2026-10-15) | Факт (2026-12-11) | Что произошло |
 |---|---|---|---|
 | `core/src/engine/orchestrator.ts` | 3 777 | 12 522 | +8 745 — тот же файл; `_processMessage` снова 1 404 строки (было ~980) |
-| `core/src/server/app/deps.ts` | 380 (`core/server/app.ts` после выноса) | 2 663 | «центр тяжести» переехал в контейнер зависимостей |
+| `core/src/server/app/deps.ts` | 380 (`core/server/app.ts` после выноса) | 2 535 | «центр тяжести» переехал в контейнер зависимостей |
 | `backend/src/app/deps.ts` | 286 (`backend/src/app.ts` после выноса) | 3 516 | то же в backend |
 | `core/src/server/routes/sessions.ts` | — (в таблицу решения не входил) | 6 783 | роут-фабрика сессий: новый объект |
 | `ui/src/stores/transportStore.ts` | — (в таблицу решения не входил) | 5 564 | стор транспорта: новый объект |
@@ -82,7 +82,7 @@
 <!-- code-metrics: packages/core/src/server/routes/sessions.ts = 6783 -->
 <!-- code-metrics: packages/ui/src/stores/transportStore.ts = 5564 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/run-cycle.ts = 4186 -->
-<!-- code-metrics: packages/core/src/server/app/deps.ts = 2663 -->
+<!-- code-metrics: packages/core/src/server/app/deps.ts = 2535 -->
 <!-- code-metrics: packages/backend/src/app/deps.ts = 3516 -->
 
 **Правило с 2026-12-11:** рост этих файлов выше потолка запрещён (`pnpm size`), а заявленная здесь
@@ -197,6 +197,39 @@ blob-порте ADR-116; сам движок — исполнители шаго
 геттеров не потребовалось. Шедулер, таймеры и перенос сессий (шаги 10–11)
 остались в `deps.ts`.
 
+**Декомпозиция (шаг 10):** автоматизации инстанса — то, что инстанс делает сам,
+без человека, — вынесены в доменный сборщик `app/automation-services.ts`. Тема
+одна (у каждой сущности свой тикер, свой журнал и свои метрики, и все три живут
+один экземпляр на процесс; шедулер и таймеры вдобавок делят **один** лок лидера,
+PROP-141), но сборщиков **два** — блоки стоят в разных местах `deps.ts`:
+`createWebhookServices` — исходящие вебхуки ADR-052 этап II (секция
+`WebhooksConfig` с прежними дефолтами `enabled:false`/`maxAttempts:5`/
+`timeoutMs:10_000`/`deliveryRetentionDays:30`, движок `WebhookService` над
+`EventBus` с реестром подписок и журналом доставок из контекста хранения
+ADR-096, метриками доставок ADR-094 и **отдельным** экземпляром egress-политики
+`resolveWebhooks` ADR-099 — граница доверия не смешивается с tools; старт строго
+вне деградации хранилища ADR-098; retention журнала доставок);
+`createSchedulerServices` — планировщик ADR-051 и движок таймеров PROP-141
+(тик `scheduler.tickSec` с дефолтом 60 с; предупреждение ADR-097 о
+`leaderElection=postgres` без advisory-локов; `LeaderCoordinator` с ретраем и
+heartbeat поверх `SharedLeader` — один лок на оба тикера; `SchedulerService` с
+Job-историей, catch-up, хуком `schedule_fired` ADR-030/ADR-090, метриками Job
+ADR-094 и прямым запуском прогона для `mode:'pipeline'` ADR-101; бэкфилл
+`projectId` легаси-расписаний — до старта, best-effort; `timerMetrics` и
+`TimerService` с гибридной доставкой — журнал и дедуп через `EventIngress` →
+Router → `TimerRuleProvider`, доставка в сессию как завершение фонового прогона
+ADR-113/ADR-104, аудит `scope:'timer'`, live-события в канале сессии) — 2 535
+строк вместо 2 663 (новый модуль — 448), потолок снижен тем же диффом. Порядок
+остался прежним: сборщики вызываются в тех же местах, проверки
+(`!storageDegraded`, `scheduler.enabled !== false`) и `console`-предупреждения —
+внутри них, а заполнение late-bound ссылки `timerServiceRef.service` (шов между
+доменами: ссылка живёт в `app/session-lifecycle.ts`) по-прежнему делается в
+`deps.ts` сразу после вызова сборщика; `automationRuntime.scheduler` и
+`stopLeader` (`leader` возвращается наружу — он единственный владелец лока)
+тоже остаются в `deps.ts`. `defaultEphemeralTtl` передаётся **значением**
+(снимок `events.ephemeralTtl`), как прежде: живой геттер был бы сменой
+поведения. Перенос сессий (шаг 11) остался в `deps.ts`.
+
 ### Исторический итог решения (2026-10-15)
 
 ✅ Реализовано (2026-10-15). Итог по объектам (было → стало) и состояние на 2026-12-11:
@@ -206,7 +239,7 @@ blob-порте ADR-116; сам движок — исполнители шаго
 | `ui/lib/api/synthApi.ts` | 2 596 | 161 | 865 | `lib/api/*` (32 домена) + barrel; контрактный тест; фасад подрос, но под порогом |
 | `shared/types/index.ts` | 1 452 | 51 | 149 | `types/*` (12 модулей) + barrel; экспорты идентичны |
 | `ui/panels/LeftPanel.tsx` | 2 230 | 59 | 63 | `panels/left-panel/*` — шов держится |
-| `core/server/app.ts` | 2 014 | 380 | 951 | `server/app/*` (7 модулей); основная масса переехала в `app/deps.ts` (2 663) |
+| `core/server/app.ts` | 2 014 | 380 | 951 | `server/app/*` (7 модулей); основная масса переехала в `app/deps.ts` (2 535) |
 | `backend/app.ts` | 1 738 | 286 | 615 | `backend/src/app/*` (5 модулей); то же — `app/deps.ts` (3 516) |
 | `core/engine/tools/task.ts` | 1 926 | 29 | 32 | `engine/tools/task/*` (7 модулей); вынесенное стало `task/run-cycle.ts` (4 186) |
 | `core/engine/orchestrator.ts` | 5 393 | 3 777 | 12 522 | `engine/orchestrator/*` (9 модулей) + `phases/*`; `_processMessage` 1 668 → ~980 → 1 404 |

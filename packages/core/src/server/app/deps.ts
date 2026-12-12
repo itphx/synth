@@ -6,7 +6,7 @@ import { mkdir } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type {
-  ToolsPolicy, ToolsDisabledConfig, WorkspaceOutsideRootPolicy, WebhooksConfig, Session, Message,
+  ToolsPolicy, ToolsDisabledConfig, WorkspaceOutsideRootPolicy, Session, Message,
   PluginServerPolicy,
 } from '@itphx/synth-shared';
 import { ensureDataDir, parsePrincipalId, readTlsRuntimeSettings, resolveStorageRecovery, SYNTH_VERSION } from '@itphx/synth-shared';
@@ -40,14 +40,13 @@ import {
   ProjectRuleProvider, DecisionRuleProvider,
   type DecisionAgentCandidate,
   PipelineTracker,
-  SchedulerRuleProvider, SchedulerService, AlwaysLeader, FileLeader, SharedLeader,
-  LeaderCoordinator,
-  // PROP-141 (Часть B): движок таймеров/будильников + правило маршрутизации.
-  TimerService, TimerRuleProvider, TIMER_EVENT_SOURCE, TIMER_EVENT_TYPE,
-  WebhookService,
+  SchedulerRuleProvider,
+  // PROP-141 (Часть B): правило маршрутизации таймеров и константа источника
+  // события (сам движок таймеров собирается в `app/automation-services.ts`,
+  // шаг 10).
+  TimerRuleProvider, TIMER_EVENT_SOURCE,
   createExternalIdentityResolver,
   startEventJournalPruner,
-  startWebhookDeliveryPruner,
   // ADR-155 (аддендум B1): boot-восстановление вопросов (снять «осиротевшие»,
   // перевзвести ожидание возобновляемых сессий) и шов «ответ → продолжение хода».
   recoverQuestionsOnBoot,
@@ -72,8 +71,6 @@ import {
   createMediaRunner,
   ThumbnailService,
   createStorageContextAsync,
-  // PROP-141 (Часть B): метрики таймеров (`synth_timer_*`, ADR-094).
-  createTimerMetrics,
   // ADR-036: общий AuditLogger LLM Gateway (оркестратор + HTTP-роут аудита).
   AuditLogger,
   // ADR-101: реестр активных прогонов (soft-lock + отмена) — общий экземпляр
@@ -94,7 +91,6 @@ import {
   createRemotePluginLoader,
   resolvePluginLayout,
   type AutomationRuntime,
-  type PipelineRunRecord,
   type PluginEmbedFn,
   type StorageContext,
   // ADR-153 §6: перенос проектных секретов вместе с сессией.
@@ -180,6 +176,12 @@ import { createQueueServices } from './queue-services.js';
 // встроенных шаблонов) — отдельный доменный сборщик (`app/pipeline-services.ts`),
 // чтобы контейнер зависимостей не разрастался.
 import { createPipelineServices } from './pipeline-services.js';
+// ADR-095 (шаг 10): автоматизации инстанса — исходящие вебхуки (ADR-052 этап II),
+// планировщик расписаний (ADR-051) и движок таймеров/будильников (PROP-141) —
+// отдельный доменный сборщик (`app/automation-services.ts`), чтобы контейнер
+// зависимостей не разрастался. Два сборщика: блоки стоят в разных местах файла
+// (вебхуки нужны раньше, шедулер — после движка пайплайнов).
+import { createSchedulerServices, createWebhookServices } from './automation-services.js';
 // ADR-157: бюджеты — оценщик расхода (роллапы + дельта) и служба-шов.
 import { BudgetEvaluator } from '../../budgets/evaluator.js';
 import { BudgetService } from '../../budgets/service.js';
@@ -861,32 +863,26 @@ export async function createStandaloneDeps(
     effectiveSecurityConfig,
   });
 
-  // ADR-052 (этап II): исходящие webhooks — реестр подписок (signing-секрет
-  // шифруется at-rest мастер-ключом), журнал доставок и движок над EventBus.
-  const webhooksConfig: WebhooksConfig = {
-    enabled: config.webhooksConfig?.enabled ?? false,
-    maxAttempts: config.webhooksConfig?.maxAttempts ?? 5,
-    timeoutMs: config.webhooksConfig?.timeoutMs ?? 10_000,
-    deliveryRetentionDays: config.webhooksConfig?.deliveryRetentionDays ?? 30,
-  };
-  const webhookService = new WebhookService({
-    store: webhookStore,
-    deliveryStore: webhookDeliveryStore,
+  // ADR-095 (шаг 10): вебхуки (секция конфига с дефолтами, движок доставок над
+  // `EventBus`, метрики доставок и retention журнала) — отдельный доменный
+  // сборщик (`app/automation-services.ts`). Порядок «конфиг → сервис → старт вне
+  // деградации → pruner», дефолты и проверки — прежние (поведение не меняется).
+  const { webhooksConfig, webhookService, stopWebhookDeliveryPruner } = createWebhookServices({
+    config,
+    // Порты слоя хранения (ADR-096): реестр подписок (signing-секрет шифруется
+    // at-rest мастер-ключом) и журнал доставок.
+    storage: {
+      webhooks: webhookStore,
+      webhookDeliveries: webhookDeliveryStore,
+    },
+    storageDegraded,
     eventBus,
     // ADR-094: исходящие доставки (ok/error/blocked + retries/duration).
-    onDelivery: webhookDeliveryMetrics,
-    config: {
-      ...webhooksConfig,
-      // Отдельный экземпляр политики (граница доверия не смешивается с tools).
-      resolvePolicy: () => egressResolver.resolveWebhooks(),
-    },
+    webhookDeliveryMetrics,
+    // ADR-099: резолвер отдаёт **отдельный** экземпляр политики egress для
+    // webhooks (граница доверия не смешивается с tools).
+    egressResolver,
   });
-  if (!storageDegraded) webhookService.start();
-  const stopWebhookDeliveryPruner = storageDegraded
-    ? () => {}
-    : startWebhookDeliveryPruner(webhookDeliveryStore, {
-        getRetentionDays: () => webhooksConfig.deliveryRetentionDays,
-      });
 
   // ADR-089 (standalone): единая нормализация legacy-владельца при чтении — id
   // профиля `local` (UUID, созданный до фикса резолвера внешней идентичности)
@@ -2196,166 +2192,42 @@ export async function createStandaloneDeps(
   // `pipeline_*` через рантайм автоматизации (late-bound).
   automationRuntime.engine = pipelineEngine;
 
-  // ADR-051 (срез) / ADR-089: планировщик публикует cron-события через ingress.
-  // `start()` гейтится конфигом; остановка — на shutdown (`stopScheduler`).
-  const schedulerTickMs = (config.schedulerConfig?.tickSec ?? 60) * 1000;
-  // ADR-097: `leaderElection=postgres` требует advisory-локов backend'а
-  // (`storage.backend=postgres`); иначе — предупреждение и AlwaysLeader.
-  if (config.schedulerConfig?.leaderElection === 'postgres' && !storageContext.locks) {
-    console.warn(
-      '[scheduler] leaderElection=postgres, но backend не предоставляет advisory-локи ' +
-        '(нужен storage.backend=postgres) — используется AlwaysLeader',
-    );
-  }
-  // ADR-051/ADR-089 + PROP-141: **общий** лидер-выбор для шедулера и движка
-  // таймеров. Второй лок означал бы двух владельцев (тик расписаний в одной
-  // реплике, таймеров — в другой), а `FileMutex` повторно не захватывается тем
-  // же экземпляром. `SharedLeader` — один лок на оба тикера.
-  //
-  // ADR-051 (дополнение): выбор лидера — **периодический** процесс с ретраем и
-  // heartbeat (`LeaderCoordinator`), а не однократный `acquire()` на старте.
-  // Иначе под, проигравший гонку за advisory-лок при rolling update, оставался
-  // не-лидером навсегда: тикеров нет, ретрая нет — хотя лок уже свободен.
-  const leaderElection = config.schedulerConfig?.leaderElection;
-  const leaderName =
-    leaderElection === 'postgres' && storageContext.locks
-      ? 'postgres'
-      : leaderElection === 'file'
-        ? 'file'
-        : 'always';
-  const leader = new LeaderCoordinator({
-    inner: new SharedLeader(
-      leaderElection === 'file'
-        ? new FileLeader({ dataDir, tickMs: schedulerTickMs })
-        : leaderElection === 'postgres' && storageContext.locks
-          ? storageContext.locks.createLeader({ name: 'scheduler/leader', tickMs: schedulerTickMs })
-          : new AlwaysLeader(),
-    ),
-    tickMs: schedulerTickMs,
-    name: leaderName,
-  });
-  // Старт цикла не роняет процесс: ошибка попытки — warn, дальше цикл ретраит.
-  void leader.start().catch((err) => {
-    console.warn(
-      `[leader] не удалось запустить выбор лидера: ${err instanceof Error ? err.message : String(err)}`,
-    );
-  });
-  const schedulerService = new SchedulerService({
-    scheduleStore,
-    ingress: eventIngress,
-    jobStore,
-    tickMs: schedulerTickMs,
-    defaultEphemeralTtl: effectiveEvents.ephemeralTtl,
-    catchUp: config.schedulerConfig?.catchUp ?? 'skip',
-    jobRetentionDays: config.schedulerConfig?.jobRetentionDays ?? 30,
-    // ADR-030 (Ф0 ADR-090): хук `schedule_fired` (async, метаданные расписания).
-    hooks,
-    // ADR-094: завершённые Job (outcome + дрейф cron).
-    onJob: schedulerJobMetrics,
-    // ADR-101: цель расписания `mode:'pipeline'` — прямой запуск прогона.
-    // Прогон идёт в фоне: ждём только `onStarted` (id прогона), не конца.
-    runPipeline: async ({ projectId, pipelineId, version, payload, dedupKey }) => {
-      const started = new Promise<PipelineRunRecord>((resolve, reject) => {
-        const p = pipelineEngine.run({
-          projectId,
-          pipelineId,
-          ...(version !== undefined ? { version } : {}),
-          trigger: { kind: 'schedule', source: 'cron', type: 'schedule_fired', payload, dedupKey },
-          onStarted: resolve,
-        });
-        // Ошибка до старта — reject (Job → error). Ошибка после старта — в журнале
-        // прогона; обработчик снимает unhandled rejection, `reject` уже не сработает.
-        p.catch(reject);
-      });
-      const run = await started;
-      return { runId: run.id };
+  // ADR-095 (шаг 10): планировщик и движок таймеров/будильников (тик
+  // расписаний, общий лидер-выбор, Job-история и бэкфилл проектов, метрики
+  // таймеров и доставка срабатываний через ingress) — отдельный доменный
+  // сборщик (`app/automation-services.ts`). Порядок «тик → лидер → шедулер →
+  // бэкфилл → старт шедулера → метрики таймеров → движок → старт», проверки и
+  // комментарии — прежние (поведение не меняется).
+  const { leader, schedulerService, timerService } = await createSchedulerServices({
+    config,
+    dataDir,
+    storageDegraded,
+    // Порты слоя хранения (ADR-096): реестр расписаний и Job-история, реестр
+    // таймеров и append-only история срабатываний, advisory-локи backend'а
+    // (ADR-097: `leaderElection=postgres`) и security-аудит (`scope:'timer'`).
+    storage: {
+      schedules: scheduleStore,
+      jobs: jobStore,
+      timers: storageContext.timers,
+      timerFirings: storageContext.timerFirings,
+      locks: storageContext.locks,
+      securityAudit,
     },
-    // ADR-051/ADR-089/ADR-096: лидер-выбор — `LeaderCoordinator` (ретрай +
-    // heartbeat; `file` — файловый лок на общем dataDir, `postgres` —
-    // session-level advisory-lock драйвера, доступен только при PG-backend).
-    // PROP-141: тот же лидер-выбор — и у шедулера, и у таймеров (второго
-    // тикера нет): один `SharedLeader` поверх одного экземпляра лока.
-    leader,
+    metrics,
+    eventBus,
+    eventIngress,
+    hooks,
+    // PROP-141: TTL ephemeral-сессий по умолчанию — снимок `events.ephemeralTtl`
+    // (шедулер читает его при сборке, живой геттер был бы сменой поведения).
+    defaultEphemeralTtl: effectiveEvents.ephemeralTtl,
+    // ADR-094: завершённые Job (outcome + дрейф cron).
+    schedulerJobMetrics,
+    // ADR-101: цель расписания `mode:'pipeline'` — прямой запуск прогона.
+    pipelineEngine,
   });
-  // PROP-141: бэкфилл `projectId` у легаси-расписаний (идемпотентно).
-  //
-  // Выполняется **до** старта шедулера: инстансных автоматизаций нет, каждое
-  // расписание принадлежит проекту. Проект выводится из цели (`pipeline`/
-  // `ephemeral` — из самой цели, `bound`/`queue` — у сессии-цели); вывести
-  // нельзя — запись остаётся в реестре, но отключается (`project_required`)
-  // и не срабатывает. Ошибка бэкфилла не роняет старт (запись не теряется).
-  try {
-    const backfill = await storageContext.schedules.backfillProjectIds?.();
-    if (backfill && (backfill.backfilled > 0 || backfill.disabled > 0)) {
-      console.warn(
-        `[scheduler] бэкфилл проектов расписаний: проект проставлен у ${backfill.backfilled}, `
-          + `отключено ${backfill.disabled}`,
-      );
-    }
-  } catch (err) {
-    console.warn(
-      `[scheduler] бэкфилл проектов расписаний не удался: ${err instanceof Error ? err.message : String(err)}`,
-    );
-  }
-  if (config.schedulerConfig?.enabled !== false && !storageDegraded) {
-    void schedulerService.start().catch((err) => {
-      console.warn(`[scheduler] не удалось запустить: ${err instanceof Error ? err.message : String(err)}`);
-    });
-  }
-
-  // PROP-141 (Часть B, «Доставка»): движок таймеров/будильников.
-  //
-  // Доставка — **гибрид** (PROP-141, «Доставка»): журнал и дедуп — через
-  // событийный контур (`EventIngress` → Router → `TimerRuleProvider`), сама
-  // доставка в сессию — как завершение фонового процесса (ADR-113/ADR-104):
-  // вклинивание в текущий ход, иначе очередь, иначе запись в историю.
-  const timerMetrics = metrics ? createTimerMetrics(metrics) : undefined;
-  const timerService = storageDegraded
-    ? undefined
-    : new TimerService({
-        // ADR-096: порты реестра таймеров и истории срабатываний.
-        timers: storageContext.timers,
-        firings: storageContext.timerFirings,
-        // Ошибка доставки пробрасывается наружу — движок ставит `outcome:'error'`.
-        deliver: async (timer, firing, meta) => {
-          const result = await eventIngress.ingest({
-            source: TIMER_EVENT_SOURCE,
-            type: TIMER_EVENT_TYPE,
-            payload: {
-              sessionId: timer.sessionId,
-              timerId: timer.id,
-              kind: timer.kind,
-              repeat: timer.repeat.mode,
-              comment: timer.comment,
-              ...(timer.name ? { name: timer.name } : {}),
-              scheduledFor: firing.scheduledFor,
-              firedAt: firing.firedAt,
-              catchup: meta.catchup,
-            },
-            // Дедуп по (таймер, плановое время) — повторный тик и смена лидера
-            // не дают двух сообщений.
-            dedupKey: `timer:${timer.id}:${firing.scheduledFor}`,
-            identity: { principalId: timer.ownerId },
-          });
-          if (result.error) throw new Error(result.error);
-        },
-        // PROP-141: лидер тот же, что у шедулера (второго тикера нет).
-        leader,
-        // ADR-094: метрики `synth_timer_*`.
-        metrics: timerMetrics,
-        // Аудит `scope:'timer'` (создание/правка/срабатывание/отмена).
-        audit: securityAudit,
-        // Live-события в канале сессии (ADR-009/ADR-024; новых каналов нет).
-        onEvent: (sessionId, type, data) => {
-          eventBus.publish(sessionId, type, data);
-        },
-      });
+  // PROP-141: движок таймеров — в late-bound ссылку жизненного цикла сессий
+  // (её читают хуки удаления сессии и тулы `timer_*`).
   timerServiceRef.service = timerService;
-  if (timerService) {
-    void timerService.start().catch((err) => {
-      console.warn(`[timers] не удалось запустить: ${err instanceof Error ? err.message : String(err)}`);
-    });
-  }
 
   // PROP-141 (Часть D): сервис переноса сессии между проектами — единый шов
   // для HTTP-роута `PATCH /sessions/:id { project_id }` и агентских
