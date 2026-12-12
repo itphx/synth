@@ -3,7 +3,6 @@
 // (ADR-126), runtime-настройки (ADR-005/023).
 // Вынесено из `app.ts` (ADR-095, шаг 4b) — «вынос по швам», без изменения поведения.
 import { mkdir } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type {
   ToolsDisabledConfig, DecisionConfig,
@@ -19,16 +18,12 @@ import {
 // env/CLI выше — их разрешает `resolveExecutionConfig`, ADR-023).
 import { applyExecutionRuntimeSettings, resolvePromptInjection } from '@itphx/synth-shared/config';
 import type { ResolvedExecutionConfig } from '@itphx/synth-shared';
-import { DEFAULT_TOOL_OUTPUT_MAX_BYTES, DEFAULT_TOOL_OUTPUT_MAX_LINES } from '@itphx/synth-shared/config';
-import type { InstanceRuntimeMeta } from '@itphx/synth-core';
 import {
-  ContextOptimizer, ChatOrchestrator,
+  ContextOptimizer,
   enqueueUserMessage,
   // ADR-157: бюджеты — оценщик расхода (роллапы + дельта) и служба-шов
   // собираются в `app/budget-services.ts` (шаг B10).
   createToolRegistry, createAgentRegistry,
-  // Планировщик обращений к провайдерам (п.9): единый реестр загрузки на процесс.
-  ProviderLoadRegistry,
   hiddenMcpServersForExecution,
   // ADR-077: fail-closed проверка режима исполнения при старте (единственное
   // место в backend — `app.ts` секцию не разрешает повторно).
@@ -60,12 +55,11 @@ import {
   proxyPasswordProfileNames,
   warning,
   // ADR-089: событийный контур (Router, funnel, ingress, медиа/вложения) собран
-  // в `app/event-ingress.ts` (шаг B13).
+  // в `app/event-ingress.ts` (шаг B13); сборка оркестратора (включая реестр
+  // подтверждений ADR-106 Ф3 и снимок инстанса) — `app/orchestrator-services.ts`
+  // (шаг B14).
   // PROP-141 (Часть D): сервис переноса сессии между проектами собирается в
   // `app/move-archive-services.ts` (шаг B11).
-  // ADR-092: «Стоп» сессии — единая семантика (`POST /:id/abort` и инстансный
-  // тул `synth_session_stop`): прокладка тулов сессий собирается здесь же.
-  abortSessionTurn,
   // ADR-155 (аддендум B1): boot-восстановление вопросов (снять «осиротевшие»,
   // перевзвести ожидание возобновляемых сессий) и шов «ответ → продолжение хода».
   recoverQuestionsOnBoot,
@@ -98,10 +92,6 @@ import {
   // `canUseSecret` (действие `use` × цель `secret`) — гейт собирается из того же
   // guard'а, второго экземпляра слоя не появляется.
   createSecretAuthorityGate,
-  // ADR-106 Ф3: реестр подтверждений + покрытие (носитель покрывающего гранта).
-  ApprovalRegistry,
-  buildApprovalResponderProfile,
-  createApprovalCoverageResolver,
   // ADR-101: реестр активных прогонов (soft-lock + отмена) — общий экземпляр
   // для HTTP-роута пайплайнов и встроенных тулов агента.
   PipelineRunControl,
@@ -144,10 +134,6 @@ import {
   sessionArchiveBlockers,
   projectArchiveBlockers,
   disableProjectBindings,
-  // ADR-155 п. 9: проверка `tool-pairs` в doctor — история через порт сессий.
-  createSessionRepositoryHistorySource,
-  // Резолв пары агента: поиск провайдеров по имени модели (каталог инстанса).
-  modelProvidersOf,
 } from '@itphx/synth-core';
 import type { BootRecoveryPlan } from '@itphx/synth-core';
 import type {
@@ -158,6 +144,10 @@ import type {
 } from '@itphx/synth-core';
 import type { BackendConfig } from '../lib/app-config.js';
 import { seedDebugTestUsers } from './bootstrap.js';
+// ADR-095 (шаг B14): сборка оркестратора хода (реестр подтверждений, снимок
+// инстанса, планировщик загрузки провайдеров, восстановление ожиданий) —
+// доменный сборщик (`app/orchestrator-services.ts`).
+import { createOrchestratorServices } from './orchestrator-services.js';
 // ADR-095 (шаг B1): живые runtime-политики, шов журнала решений, аналитика и
 // egress — доменные сборщики (`app/runtime-policies.ts`).
 import { createEgressPolicies, createRuntimePolicies } from './runtime-policies.js';
@@ -1223,449 +1213,99 @@ export async function createBackendDeps(
     ? createSecretAuthorityGate({ guard: authorityGuard })
     : undefined;
 
-  // ADR-106 Ф3: реестр подтверждений. Задаётся **только** в enforced-режиме
-  // (слой Authority применяет решения): ответ на `permission_reply` принимает
-  // лишь носитель покрывающего гранта — не «кто видит сессию» (дыра
-  // «`VIEWER` подтверждает мутирующий тул»).
-  const approvalRegistry = authorityGuard?.enforced
-    ? new ApprovalRegistry({
-        coverage: createApprovalCoverageResolver({
-          policy: authorityPolicy,
-          profile: async (sessionId, principal) => {
-            // ADR-148: профилю отвечающего нужны только атрибуты доступа сессии
-            // (`ownerId`/`userId`) — метаданные без истории.
-            const session = await sessionManager.getSessionMeta(sessionId);
-            const project = session?.projectId
-              ? await projectStore.load(session.projectId)
-              : null;
-            return buildApprovalResponderProfile({
-              principal,
-              sources: { session, project },
-            });
-          },
-        }),
-      })
-    : undefined;
-
   // ADR-095 (шаг B4): резолверы каталога (модальности, совместимость, лимит
   // вывода, доступность провайдера, включённость модели), ACL моделей и
   // принципал владельца сессии собраны в `app/provider-catalog.ts` — здесь они
   // получены деструктуризацией (`createProviderCatalog` выше), своих правил
   // `deps.ts` не держит.
 
-  // Workstream A1: снимок метаданных инстанса для read-only тула `synth_info`
-  // (managed). Секретов нет: только флаги наличия ключей/настроек.
-  const authDebug = config.auth.debugMode === true;
-  const oidcEnabled = config.auth.oidc?.enabled === true;
-  const apiKeyConfigured = Boolean(config.auth.apiKey || process.env.SYNTH_API_KEY);
-  const instanceMeta: InstanceRuntimeMeta = {
-    mode: 'managed',
-    server: { port: config.port },
-    auth: {
-      mode: authDebug ? 'debug' : oidcEnabled ? 'oidc' : apiKeyConfigured ? 'api-key' : 'unknown',
-      localKeyPresent: existsSync(join(dataDir, 'secrets/api-key')),
-      apiKeyConfigured,
-      oidcEnabled,
-      debug: authDebug,
-    },
-    storage: {
-      backend: resolveStorageBackend(config.synth, process.env),
-      degraded: storageDegraded,
-    },
-    features: {
-      mcp: true,
-      metrics: config.synth.metrics.enabled === true,
-      memory: true,
-      restartMode: process.env.SYNTH_RESTART_MODE ?? 'disabled',
-    },
-  };
-
-  /**
-   * Планировщик обращений к провайдерам (п.9): **один** реестр загрузки на
-   * процесс (ключ `provider:model:num_ctx`, лимит — `ProviderConfig.concurrency`
-   * → `llm.defaultConcurrency` по типу провайдера → без ограничения).
-   * Менеджер и standalone-контур собирают его так же — второй экземпляр дал бы
-   * два независимых лимита на одного провайдера.
-   */
-  const providerLoadRegistry = new ProviderLoadRegistry({
-    defaultLimits: config.synth.llm.defaultConcurrency ?? { ollama: 1 },
-    waitTimeoutMs: config.synth.llm.queueWaitTimeoutMs ?? 300_000,
-    ...(metrics ? { metrics } : {}),
-  });
-
-  // Явная аннотация: замыкания `sessionControl` ниже читают сам оркестратор
-  // (лениво, в момент вызова тула) — без неё вывод типа зацикливается.
-  const orchestrator: ChatOrchestrator = new ChatOrchestrator({
-    sessionManager,
-    eventBus,
-    hooks,
-    // ADR-106 Ф1/Ф2: шов решения Authority-слоя (считает, журналит и —
-    // в enforced-режиме — применяет решение).
-    authorityGate: authorityGuard?.gate,
-    // PROP-145 (фаза 5d): тот же слой — сужающий гейт для решений
-    // `canUseSecret` в тулах и кэше значений обфускации.
-    ...(secretAuthority ? { secretAuthority } : {}),
-    // ADR-106 Ф3: реестр подтверждений (привязка к ходу + носитель гранта).
-    ...(approvalRegistry ? { approvalRegistry } : {}),
-    // ADR-029: отдельное хранилище ожиданий подтверждения (ADR-096) —
-    // персистентная копия ожидания, переживающая рестарт инстанса. Документ
-    // сессии не трогаем: запись в него — полная замена истории, а результаты
-    // параллельных тулов пишутся точечно (`appendMessage`, ADR-118 §4).
-    ...(storageDegraded ? {} : { pendingApprovalRepository: storageContext.pendingApprovals }),
-    // ADR-077: порт исполнения команд (inline — исполнение в процессе).
-    executionPort,
-    // PROP-135 Ф4a: роутер портов — порт тулов выбирается по профилю
-    // сессии (`session.settings.executorProfile`).
-    executionRouter,
-    // ADR-135/PROP-135: эффективная секция `execution` — из неё выводится вид
-    // среды исполнения (блок `[СРЕДА ИСПОЛНЕНИЯ]` в системном промпте).
-    executionConfig: execution,
-    // PROP-135 слайс 5b-2: резолвер **проектного** (браузерного) пула для
-    // вызовов MCP-инструментов исполнителя: по `projectId` цели — адреса и
-    // токен пула `project:<id>:browser:<profile>`. Роутер не умеет отдавать
-    // ссылку (`poolRefFor` нет) → резолвера нет, вызовы идут с инстанс-пула
-    // (прежнее поведение).
-    ...(executorMcpResolvePool ? { executorMcpResolvePool } : {}),
-    // ADR-102: сборщик `usage`/`decision` роллапов (write-path).
-    analytics,
-    // ADR-157: бюджет — граница шага + дельта-учёт расхода шага.
-    budgets: budgetService,
-    // Журнал решений по подтверждениям прав (`scope:'permission'`): цикл хода
-    // пишет автоматические решения по правилам (режим `all`), менеджер
-    // ожиданий — все исходы подтверждения (`onDecision` внутри оркестратора).
-    permissionAudit: permissionAuditSink,
-    contextBuilder,
-    contextConfig,
-    providerLoader,
-    contextOptimizer,
-    modelPriceLoader,
+  // ADR-095 (шаг B14): сборка оркестратора хода — доменный сборщик
+  // `app/orchestrator-services.ts`: реестр подтверждений (ADR-106 Ф3), снимок
+  // метаданных инстанса для `synth_info` (Workstream A1), планировщик загрузки
+  // провайдеров (п. 9), конструктор `ChatOrchestrator` со всеми зависимостями и
+  // восстановление ожиданий подтверждения (ADR-029). Порядок прежний (поведение
+  // не меняется); `processMessage` и funnel создания сессии приходят геттерами —
+  // оба объявлены ниже по файлу (снимок дал бы TDZ).
+  const { approvalRegistry, orchestrator } = await createOrchestratorServices({
+    config,
     dataDir,
+    storageDegraded,
+    metrics,
+    // Порты слоя хранения (ADR-096): настройки и паттерны секретов, проекты,
+    // профили, SSH-ключи, файлы контекста, провайдеры/модели/агенты, словари,
+    // расписания, журнал решений, реестр MCP, ожидания подтверждений, журнал
+    // обслуживания, vault-секреты, сессии (doctor), health и миграции схемы,
+    // blobs со ссылками, подписки webhooks и реестр таймеров.
+    storage: storageContext,
+    sessionManager,
+    hooks,
+    eventBus,
+    queueManager,
+    questionService,
+    contextBuilder,
+    budgetService,
+    contextOptimizer,
+    terminalService,
+    processService,
+    scriptService,
+    worktreeService,
+    executionPort,
+    executionRouter,
+    executorMcpResolvePool,
+    mcpManager,
     toolRegistry,
     agentRegistry,
-    // Реестр агентов как порт хранения — тулы `synth_agent_*` (тот же store,
-    // что у HTTP-роутов `createAgentRoutes`).
-    agentStore,
-    // ADR-091/ADR-092: тулы обслуживания инстанса (`synth_maintenance_*`,
-    // `synth_backup_*`, `synth_restore_*`, `synth_restart_request`) — те же
-    // зависимости, что у HTTP-фабрики `createMaintenanceRoutes` (без второго
-    // контекста хранения: проба БД и план миграций идут через `storageContext`).
-    // Прав на инстанс это не даёт: write-тулы закрыты ADMIN-гейтом
-    // (`isInstanceAdmin`), а plan-режим блокирует их permission-слоем.
-    maintenance: {
-      dataDir,
-      secretKey: resolveSecretKey(config.synth),
-      env: process.env,
-      audit: storageContext.maintenanceAudit,
-      storageBackend: resolveStorageBackend(config.synth, process.env),
-      ...(storageContext.health
-        ? { dbHealth: () => storageContext.health!() }
-        : {}),
-      ...(storageContext.schemaMigrations
-        ? { schemaMigrations: (o?: { dryRun?: boolean }) => storageContext.schemaMigrations!(o) }
-        : {}),
-      // ADR-155 п. 9: проверка `tool-pairs` — история через порт сессий.
-      ...(storageDegraded ? {} : { sessionHistory: createSessionRepositoryHistorySource(storageContext.sessions) }),
-      // Этап «модель агента авторитетна»: `agent-model-prefix` — записи агентов
-      // и имена провайдеров через порты документов (не файлы напрямую).
-      ...(storageDegraded ? {} : { agents: storageContext.agents, providers: storageContext.providers }),
-    },
-    // ADR-092: сессии инстанса из чата (`synth_sessions_active`,
-    // `synth_session_stop`, `synth_session_resume`). «Стоп» — тот же шов, что у
-    // роута `POST /:id/abort` (`sessions/turn-abort.ts`), возобновление —
-    // штатный funnel очереди (`enqueueUserMessage`, ADR-089/ADR-118); счётчики
-    // фоновой работы — одним проходом по реестрам. Замыкания ленивые:
-    // `orchestrator`/`processMessage` читаются в момент вызова тула, а не при
-    // сборке контекста.
-    sessionControl: {
-      abortTurn: (sessionId, session) => abortSessionTurn(
-        { sessionManager, orchestrator, queueManager, eventBus },
-        sessionId,
-        session,
-      ),
-      resumeSubagent: (sessionId, note) => orchestrator.startSubagentResume(
-        sessionId,
-        note !== undefined ? { prompt: note } : undefined,
-      ),
-      enqueueContinuation: async (sessionId, message) => Boolean(await enqueueUserMessage(
-        sessionManager,
-        eventBus,
-        sessionId,
-        message,
-        queueManager,
-        processMessage,
-        // ADR-036: обфускация user-сообщения до записи в историю — паритет с
-        // prompt-путём (сообщение-продолжение пишется как user-реплика).
-        (sid, msg) => orchestrator.obfuscateUserMessageForHistory(sid, msg),
-      )),
-      isProcessorRunning: (sessionId) => queueManager.isRunning(sessionId),
-      approvalCounts: () => orchestrator.listPendingApprovalCounts(),
-      // PROP-132: живые терминалы привязаны к сессии; непривязанные в снимок
-      // сессий не попадают.
-      terminals: () => {
-        const counts = new Map<string, number>();
-        for (const record of terminalService.list()) {
-          if (!record.sessionId) continue;
-          counts.set(record.sessionId, (counts.get(record.sessionId) ?? 0) + 1);
-        }
-        return counts;
-      },
-      ...(backgroundService
-        ? {
-          // ADR-111/ADR-113: только идущие прогоны (терминальные — история).
-          backgroundRuns: async () => {
-            const counts = new Map<string, number>();
-            for (const run of await backgroundService.list({ status: 'running' })) {
-              counts.set(run.sessionId, (counts.get(run.sessionId) ?? 0) + 1);
-            }
-            return counts;
-          },
-        }
-        : {}),
-    },
-    // ADR-090: тот же реестр, что у фасада плагинов
-    // (ниже, `PluginRuntime`) — блоки плагинов попадают в промпт сессии.
     promptBlocks,
-    // Диагностика сессии из чата (только чтение): `synth_session_inspect`,
-    // `synth_permission_journal`, `synth_session_pending`,
-    // `synth_session_history`. Порты — те же, что у HTTP-чтений (журнал
-    // решений — `securityAudit`, ожидания — `StorageContext.pendingApprovals`),
-    // база правил — конфиг инстанса. В деградированном режиме порты не
-    // передаются (fail-closed, ADR-098).
-    diagnostics: {
-      ...(storageDegraded ? {} : { securityAudit, pendingApprovals: storageContext.pendingApprovals }),
-      getInstancePermission: () => config.synth.permission,
-    },
-    mcpManager,
-    // Workstream A1: реестр MCP и снимок инстанса — read-only тулы
-    // `synth_info`/`synth_mcp_list`/`synth_mcp_test`. Политика читается live.
-    mcpRegistry: mcpRegistryStore,
-    // PROP-145 (шаг 2a): порт секретов — `synth_mcp_add`/`synth_mcp_update`
-    // проверяют право использовать секрет vault (`auth.kind: 'secret'`).
-    vaultSecrets: storageContext.secrets,
-    // ADR-151: тулы `synth_secret_*` — источники обратного индекса ссылок на
-    // записи vault: ровно те порты, что получает HTTP-фабрика
-    // `createSecretsRoutes` (реестр MCP, SSH-ключи, подписки webhooks, конфиги
-    // провайдеров, метаданные сессий).
-    secretRefs: {
-      mcpRegistry: mcpRegistryStore,
-      sshKeys: storageContext.sshKeys,
-      webhooks: storageContext.webhooks,
-      providers: providerStore,
-      sessions: sessionManager,
-    },
-    // PROP-145 (фаза 4b): авто-захват задетектированных значений в vault пишет
-    // атрибутированную запись журнала (`scope:'vault'`); в деградированном
-    // режиме порт не передаётся (fail-closed, ADR-098 — как у diagnostics).
-    ...(storageDegraded ? {} : { securityAudit }),
-    getMcpNetworkPolicy: () => egressResolver.resolveMcp(),
-    instanceMeta,
-    projectStore,
-    // Онбординг: тул `profile_update` сохраняет ответы интервью в профиль.
-    profilesStore,
-    // ADR-076 §T6: тот же store, что у git/ssh-роутов — без дублей инстансов.
-    sshKeyStore,
-    // ADR-076: таймауты сетевых git-операций (`git.cloneTimeoutMs`/`fetchTimeoutMs`)
-    // для git-сервиса тулов `project_repo_*`; git-роуты получают те же значения.
-    ...(config.synth.git?.cloneTimeoutMs !== undefined
-      ? { gitCloneTimeoutMs: config.synth.git.cloneTimeoutMs }
-      : {}),
-    ...(config.synth.git?.fetchTimeoutMs !== undefined
-      ? { gitFetchTimeoutMs: config.synth.git.fetchTimeoutMs }
-      : {}),
-    // Таймауты git-тулов по классу операции: локальные изменяющие и сетевые.
-    ...(config.synth.git?.localTimeoutMs !== undefined
-      ? { gitLocalTimeoutMs: config.synth.git.localTimeoutMs }
-      : {}),
-    ...(config.synth.git?.networkTimeoutMs !== undefined
-      ? { gitNetworkTimeoutMs: config.synth.git.networkTimeoutMs }
-      : {}),
-    // ADR-096 (W2.4): словари классификации — порт из контекста хранения.
-    dictionaryStore,
-    // ADR-115/ADR-116: blob-порт гидратации вложений — из контекста хранения
-    // (managed: тот же корень, что у раздачи/записи blob'ов).
-    blobs: storageContext.blobs,
-    // ADR-115: модальности модели — из её конфига (общий резолвер инстанса,
-    // выше: им же пользуются шаги пайплайнов).
+    skillService,
+    commandService,
+    providerLoader,
+    modelPriceLoader,
+    modelCache,
     resolveModelModalities,
-    // Совместимость протокола (provider+model) из каталога.
     resolveModelCompatibility,
-    // Лимит вывода модели из каталога (кап `max_tokens`) + дефолт `llm.maxTokens`.
     resolveModelMaxOutputTokens,
-    // Понятные ошибки движка: провайдер/модель отключены — fail-closed.
     providerAvailability,
     resolveModelEnabled,
-    // ACL модели: запись каталога по паре + принципал владельца сессии
-    // (fail-closed на шаге подготовки хода: cron/таймеры/фон/steering/`task`
-    // идут им же — правило одно на HTTP, WS и движок).
     resolveModelAccess,
     resolveModelAccessPrincipal,
-    // Пара агента авторитетна: половина пары резолвится по каталогу, а не из
-    // сессии/родителя.
-    resolveModelProviders: (modelName: string) => modelProvidersOf(modelCache.values(), modelName),
-    defaultMaxOutputTokens: config.synth.llm.maxTokens,
-    // ADR-115: `attachments.workspaceFallback` — материализация отброшенных
-    // вложений в workspace; live-конфиг (проверяется на каждый ход).
-    attachmentsConfig: () => attachmentsSettings.getConfig(),
-    // Политика контекстного окна — live-геттер (перед каждым LLM-вызовом).
-    contextWindowPolicy: () => contextWindowSettings.getPolicy(),
-    // Бюджет промпта саб-агента — live-геттер (runtime-настройка из UI).
-    getSubagentMaxInputTokens: () => subagentMaxInputTokensSettings.getValue(),
-    // ADR-149: бюджет автовосстановления — тот же, что у boot-плана
-    // (`recoveryBudget` выше): авто-возобновление упавшего саб-агента и
-    // crash-loop считаются по одной политике в обоих профилях (standalone/managed).
-    getRecoveryBudget: () => recoveryBudget,
-    // Режим doom-loop (soft — прежнее поведение, hard — остановка с
-    // возможностью продолжить): config.yaml/env, применяется при старте.
-    doomLoopMode: config.synth.llm.doomLoop?.mode,
-    // ADR-115: каталог моделей инстанса для агента (тул `list_models`):
-    // тот же `modelStore`, что у `GET /api/v2/models` (каталог провайдеров +
-    // ручные override), поэтому модальности совпадают с UI.
-    listModels: () => modelStore.list(),
-    // ADR-115: порт ссылок на blob-объекты — для инъекции вложений тулов
-    // (`ToolResult.attachments`, включая `attach_workspace_file`).
-    blobRefs: storageContext.blobRefs,
-    workspacesRoot: config.workspacesRoot,
-    // ADR-075: backend — managed-режим, workspace вне workspacesRoot запрещён.
-    workspaceManaged: true,
-    // ADR-075: без defaultWorkingDir сессия без проекта получала бы
-    // {dataDir}/workspaces/default мимо runtime-override settings/workspace.
-    defaultWorkingDir,
-    routerConfig: config.synth.router,
-    // ADR-084: decision-слой микро-каскада (config.decision).
-    decisionConfig: effectiveDecisionSettings,
-    permissionConfig: permissionSettings.getConfig(),
-    defaultPlanMode: config.synth.session.planMode,
-    // Секция `session.autoTitle` — авто-именование сессии (ранний триггер).
-    ...(config.synth.session?.autoTitle ? { autoTitle: config.synth.session.autoTitle } : {}),
+    memoryTelemetry,
+    commandAuditLog,
+    commandPolicyProvider,
+    automationRuntime,
+    authorityGuard,
+    authorityPolicy,
+    secretAuthority,
     securityConfig,
     gatewayConfig,
-    // PROP-136 (слайс 136a): журнал исполнений команд — тот же экземпляр
-    // читает `GET /api/v2/audit/commands`.
-    commandAudit: commandAuditLog,
-    // PROP-136b (слайс 136b-2a): зеркальный чекер команд (нет — прежнее поведение).
-    ...(commandPolicyProvider ? { commandPolicy: commandPolicyProvider } : {}),
     gatewayAuditLogger,
     gatewayPayloadLogPath,
-    gatewayPatternStore: patternStore,
-    // ADR-090: бюджет времени фильтров LLM-вызовов
-    // (`plugins.llmFilterTimeoutMs`); реестр — `orchestrator.getLlmFilters()`.
-    llmFilterTimeoutMs: config.synth.plugins?.llmFilterTimeoutMs,
-    // ADR-094: реестр метрик (только при `metrics.enabled`) — LLM-вызовы
-    // сессий учитываются и при выключенном LLM Gateway.
-    metrics,
-    // Планировщик обращений к провайдерам (п.9): единый реестр загрузки.
-    loadRegistry: providerLoadRegistry,
-    // ADR-107: телеметрия блоков памяти в промпте хода
-    // (`synth_memory_context_*`).
-    ...(memoryTelemetry ? { onMemoryContext: memoryTelemetry.recordContext } : {}),
-    cachePolicy: config.synth.llm.cache,
     toolsPolicy,
     mcpPolicy,
     toolsDisabled,
-    // ADR-126 §11: системный hard-gate скиллов (runtime-настройка).
     skillsDisabled,
-    // ADR-070 §2.9.1: зависимости окружения (git/rg/sh) — детекция при старте.
-    // Проба бинарников — через тот же порт исполнения (ADR-077).
-    runtimeDeps: await detectRuntimeDeps(executionPort),
-    // ADR-071 §2.6: калибровка chars-per-token по модели (runtime-настройки).
-    tokenRatioLoader: (model) => settingsStore.getTokenRatio(model),
-    onTokenRatioCalibrated: (model, ratio) => settingsStore.setTokenRatio(model, ratio),
-    // ADR-126 §5: каталог скиллов в промпт + тул `skill`.
-    skillRuntime: skillService,
-    // ADR-126 §1: резолвинг `/`-команд до LLM.
-    commandRuntime: commandService,
-    // ADR-069 Фаза 1: проектные инструкции (merged chain AGENTS.md).
-    instructionsConfig: config.synth.instructions,
-    // ADR-069 Фаза 2a: project-trust гейт инструкций (config.skills.trustedProjectDirs).
-    instructionsTrustedProjectDirs: effectiveSkillsTrustedProjectDirs,
-    // ADR-089: late-bound funnel создания сессий для тула `task` (саб-агент).
-    // Сервис создаётся ниже (после оркестратора) — геттер читает его в рантайме.
+    effectiveSkillsTrustedProjectDirs,
+    effectiveDecisionSettings,
+    execution,
+    defaultWorkingDir,
+    recoveryBudget,
+    requeueSteerMessages,
+    backgroundService,
+    attachmentsSettings,
+    contextWindowSettings,
+    subagentMaxInputTokensSettings,
+    permissionSettings,
+    permissionAuditSink,
+    analytics,
+    egressResolver,
+    sshModeSettings,
+    backgroundSettings,
+    moveServiceRef,
+    timerServiceRef,
+    // Обработчик хода собирается сразу после сборщика (ниже) — late-bound.
+    getProcessMessage: () => processMessage,
+    // Единый funnel создания сессии (шаг B13) — late-bound.
     getRequestSessionService: () => requestSessionService,
-    // ADR-051: late-bound резолвер активности расписания в сессии (ScheduleStore
-    // создаётся ниже) — включает статический блок `Scheduler` в промпт.
-    isSchedulerActive: (sid) => scheduleStore.hasEnabledTargetFor(sid),
-    // PROP-141 (Часть D): сервис переноса сессии (late-bound — собирается
-    // после движка таймеров) → extra тулов `project_attach`/`project_create`.
-    getMoveService: () => moveServiceRef.service,
-    // PROP-141 (этап 6): движок таймеров/будильников (late-bound — тот же
-    // экземпляр, что у HTTP-роутов `/api/v2/timers*`) и порт реестра →
-    // extra тулов `timer`/`alarm`.
-    getTimerService: () => timerServiceRef.service,
-    timerRepository: storageContext.timers,
-    // ADR-101/ADR-051: late-bound рантайм автоматизации для встроенных тулов
-    // (`pipeline_*`/`schedule_*`) — движок пайплайнов и шедулер создаются ниже,
-    // поэтому геттер отдаёт актуальный снимок в момент хода.
-    getAutomationRuntime: () => automationRuntime,
-    // «Стоп»: персистентный флаг отмены сессии — прерывает длинный
-    // многоитерационный Tool Use на границе итерации (backoff/гонка).
-    // ADR-148: флаг — в метаданных (`status`), история не читается.
-    isCancelRequested: async (sid) =>
-      (await sessionManager.getSessionMeta(sid))?.status.cancelRequested === true,
-    // Этап 1 roadmap 0.13 (блок 3): сервис «вопрос пользователю» — тул
-    // `question` задаёт вопрос и ждёт ответа пользователя.
-    ...(questionService ? { questionService } : {}),
-    // Этап 1 roadmap 0.13 (блок 4): единый реестр фоновых прогонов — тул
-    // `task` с `background: true` регистрирует фонового саб-агента и
-    // возвращает управление сразу (PROP-096).
-    ...(backgroundService ? { backgroundService } : {}),
-    // ADR-104 × ADR-111/ADR-113: остаток steer-очереди в конце хода — в очередь.
-    requeueSteerMessages: (sessionId, messages, opts) =>
-      requeueSteerMessages(sessionId, messages, opts.autostart),
-    // PROP-097: сервис фоновых шелл-процессов — тот же экземпляр, что у
-    // реестра и тула `execute_shell` (через `ctx.extra.processService`).
-    ...(processService ? { processService } : {}),
-    // ADR-126 §5: реестр скриптов проекта — тулы `script_list`/`script_run`
-    // (через `ctx.extra.scriptService`) и HTTP-роут `/sessions/:id/scripts*`.
-    ...(scriptService ? { scriptService } : {}),
-    // PROP-132 (Ф5): сервис интерактивных терминалов — тот же экземпляр, что у
-    // HTTP-роутов `/api/v2/terminals*` (через `ctx.extra.terminalService`).
-    terminalService,
-    // PROP-124 §0: режим инстанса для SSH-ключей (`ssh.mode`) — live-геттер:
-    // runtime-настройка (`/api/v2/settings/ssh`) применяется без рестарта.
-    // `tools` (дефолт) — ключ в окружение команд не попадает; `agent` — ключи
-    // роли агента выдаются вызову `execute_shell` (эфемерный `ssh-agent`).
-    getSshMode: () => sshModeSettings.getMode(),
-    // ADR-114: сервис worktree — тулы `git_worktree_*` (инвентарь
-    // per-session рабочих каталогов проекта).
-    ...(worktreeService ? { worktreeService } : {}),
-    // Снимок — fallback; живой геттер читается при сборке контекста каждого
-    // вызова (runtime-тумблер `background.enabled` действует без рестарта).
-    backgroundEnabled: config.synth.background.enabled,
-    getBackgroundEnabled: () => backgroundSettings.isEnabled(),
-    // Предохранитель по объёму промпта саб-агента (`agents.subagentMaxInputTokens`).
-    subagentMaxInputTokens: config.synth.agents.subagentMaxInputTokens,
-    // Лимит глубины вложенности саб-агентов (`agents.subagentDepth`): при
-    // превышении тул `task` отказывает до создания дочерней сессии.
-    subagentDepth: config.synth.agents.subagentDepth,
-    // Общий предел вывода инструментов (`tools.outputMaxLines`/
-    // `tools.outputMaxBytes`) — усечение результата тула с пояснением.
-    toolOutputLimits: {
-      maxLines: config.synth.tools.outputMaxLines ?? DEFAULT_TOOL_OUTPUT_MAX_LINES,
-      maxBytes: config.synth.tools.outputMaxBytes ?? DEFAULT_TOOL_OUTPUT_MAX_BYTES,
-    },
   });
-
-  // ADR-029: восстановление ожиданий подтверждения после рестарта инстанса.
-  //
-  // Живой реестр ожиданий живёт в памяти процесса и после рестарта пуст, а
-  // вопрос пользователю — ещё актуально. Персистентная копия лежит в
-  // **отдельном хранилище ожиданий** (`storage.pendingApprovals`, ADR-096) —
-  // в документе сессии её быть не может (гонка lost update с точечной
-  // записью истории, ADR-118 §4).
-  //
-  // Паттерн — тот же, что у `questionService.recoverOnStart()`: best-effort,
-  // ошибка не роняет старт.
-  if (!storageDegraded) {
-    try {
-      await orchestrator.restorePendingApprovals();
-    } catch (err) {
-      console.warn(
-        `[permission] восстановление ожиданий подтверждения не удалось: ${
-          err instanceof Error ? err.message : String(err)
-        }`,
-      );
-    }
-  }
 
   // ADR-090 (Ф5б-2): эффективный конфиг слоя = config.yaml (+env) поверх
   // runtime-настроек (`settings.json`/PG): админка `/api/v2/settings/plugins`
