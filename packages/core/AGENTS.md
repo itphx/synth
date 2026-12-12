@@ -590,6 +590,15 @@
 
 Полная спецификация цикла обработки сообщений (приём → очередь → ход/шаги → финал, события, индикаторы, сценарии, карта файлов) — [../../docs/MESSAGE_FLOW.md](../../docs/MESSAGE_FLOW.md).
 
+**Где живёт ход в коде (ADR-095, волна декомпозиции):** фазы вынесены из
+`engine/orchestrator.ts` в `engine/orchestrator/phases/` — `process-setup` (подготовка/проверки
+пары и прав), `process-early` (ранний пролог), `process-finalize` (финал), `tool-loop-prepare`
+(начало шага цикла Tool Use: отмена/сжатие/steering/бюджет/медиа-шов). Сборка
+`ToolContext` — `engine/orchestrator/tool-context.ts` (единственная точка, 86 зависимостей
+явно). Правило одно: в `orchestrator.ts` остаётся класс и скелет цикла, а шаг/фаза —
+модуль с явным объектом депсов, без замыканий на `this` (замыкания разрешены только в
+сборщике депсов на стороне фасада).
+
 Модель хода: `Turn` (ход) → `Step` (один вызов LLM = **одно assistant-сообщение**) → `Part`.
 Контракты — `shared/types/message-stream.ts` (`PromptAcceptedResponse`, `MessageStatus`,
 `TurnStatus`, payload'ы событий, `InstanceCapabilities`, `supportsMessageModel`,

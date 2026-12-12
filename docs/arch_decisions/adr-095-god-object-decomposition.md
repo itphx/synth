@@ -81,7 +81,8 @@
 
 Метрики-гейт этих файлов (потолки — в `scripts/size-budget.json`, сверка — `scripts/adr-check.mjs`):
 
-<!-- code-metrics: packages/core/src/engine/orchestrator.ts = 12179 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator.ts = 12079 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-prepare.ts = 411 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/tool-context.ts = 678 -->
 <!-- code-metrics: packages/core/src/server/routes/sessions.ts = 2129 -->
 <!-- code-metrics: packages/ui/src/stores/transportStore.ts = 387 -->
@@ -1908,6 +1909,24 @@ chunk.model` → `setSubagentModel(chunk.model)` и чтение `getSubagentMod
 Потолок `orchestrator.ts` снижен `12 522 → 12 179` тем же диффом; `tool-context.ts`
 (678) ниже порога 800, в бюджет не попадает.
 
+**Декомпозиция (orchestrator, шаг O2):** первая фаза шага цикла Tool Use вынесена в
+`orchestrator/phases/tool-loop-prepare.ts` (**411**; `orchestrator.ts` `12 179` → **`12 079`**).
+Фаза — всё, что стоит до вызова модели: проверка отмены (`cancelToken` + персистентный
+`isCancelRequested`) со снятием вопросов, гашение `interrupted`, mid-turn сжатие
+(ADR-119, `MAX_MID_TURN_COMPRESSIONS` — единственный источник), инъекции steering
+(ADR-104), предохранитель бюджета шага (ADR-157), одноразовая ремарка о провале тула,
+флаг шага-лимита, доставка медиа через единственный шов `prepareRequestMedia`
+(ADR-115/инвариант 39) и сборка `stepMessages` с префиллом «только текст» на
+шаге-лимите. Результат фазы — `ready` (с `stepMessages`, `stepLimitStepDone`,
+`budgetStop`, счётчиками сжатий/ремарки) либо `stop/reason:'cancelled'`: два прежних
+`break`/ранних выхода стали результатом, тело цикла разбирает их как раньше.
+Среда оркестратора едет явно (`ToolLoopPrepareDeps`): `isCancelRequested`,
+`cancelSessionQuestions`, `tryMidTurnCompression`, `applySteerInjections`,
+`checkBudgetStep`, `prepareRequestMedia`, `estimatePromptChars`, `contextConfig`.
+Дословность: `diff` тела с нормализацией отступа и объявленных замен (`this._X` →
+`deps.X`, `break` → `return {kind:'stop'}`) — пуст. Поверхность фасада (AST) — без
+изменений; тесты `src/engine/orchestrator*` не правились; гейты 0/OK.
+
 ### Что осталось (волна декомпозиции)
 
 Гейт и честный статус — сделано; сама декомпозиция идёт волной. Порядок (риск × польза, по
@@ -1947,26 +1966,21 @@ chunk.model` → `setSubagentModel(chunk.model)` и чтение `getSubagentMod
    ни один файл волны S не выше порога) —
    по группам роутов (CRUD, сообщения/очередь, архив,
    перенос, экспорт); риск ниже среднего (есть матрица доступа `session-idor-matrix.test.ts`) (~2 д).
-3. `ui/src/stores/transportStore.ts` (5 564 → **3 855**, волна T идёт: шаг T1 — ось истории
-   сообщений `stores/transport/history.ts`, 728; шаг T2 — ось «живой ход»
-   `stores/transport/live-turn.ts`, 761; шаг T3 — ось «очередь клиента»
-   `stores/transport/queue.ts`, 432) — по осям состояния (сообщения/сокет/очередь/индикаторы);
-   риск средний (UI-состояние, e2e тонкое) (~1.5–2 д).
-4. `core/src/engine/tools/task/run-cycle.ts` (4 186 → **1 998**, волна R идёт: шаг K1 —
-   политика повторов `task/retry-policy.ts` и дренаж очереди `task/queue-drain.ts`; шаг K2a —
-   объект состояния `task/cycle-state.ts` + хелперы `task/phases/context.ts`; шаг K2b —
-   фаза подготовки хода `task/phases/prepare-turn.ts`; шаг K2c — фаза вызова провайдера
-   `task/phases/call-provider.ts`; шаг K2d — фаза батча тулов
-   `task/phases/execute-tools.ts`; шаг K2e — финализация хода
-   `task/phases/finalize-turn.ts`; шаг K3a — раскладка финализации по исходам
-   `task/phases/finalize/`; шаг K3b — раскладка батча тулов по шагам `task/phases/tools/`).
-   После K3b все модули волны в норме 800, кроме самого `run-cycle.ts` (1 998) — его
-   остаток (скелет цикла: связка cancel-токена, режимная фильтрация тулов, retry-цикл
-   провайдера, решения по исходу шага) держит потолок бюджета и разбирается отдельным шагом
-   (K4 — следующий); риск средний (~1–2 д).
-5. `core/src/engine/orchestrator.ts` (12 522 → **12 179**, волна O идёт: шаг O1 — сборка
-   `ToolContext` вынесена в `orchestrator/tool-context.ts`) — **последним**, фазами под
-   тестами, начиная с остатка 6b-2; риск высокий (~3–5 д).
+3. ~~`ui/src/stores/transportStore.ts`~~ — **закрыт волной T**: 5 564 → **387**; вынесены
+   `transport/history.ts` (728), `live-turn.ts` (761), `connection.ts` (486), `queue.ts` (432),
+   `event-seq.ts` (34), `primitives.ts` (25) и диспетчер событий `transport/dispatcher/` (10 файлов,
+   макс. 445). Публичная поверхность фасада неизменна (AST-перепись 31 имя, `diff` пуст), 73 файла
+   `transportStore.*.test.ts` не правились.
+4. ~~`core/src/engine/tools/task/run-cycle.ts`~~ — **закрыт волной R**: 4 186 → **1 998**
+   (K1 `retry-policy`/`queue-drain`; K2a `cycle-state` + `phases/context`; K2b `prepare-turn`;
+   K2c `call-provider`; K2d `execute-tools`; K2e `finalize-turn`; K3a `phases/finalize/` по исходам;
+   K3b `phases/tools/` по шагам). Все модули в норме 800 (макс. 599); сам `run-cycle.ts` остался
+   скелетом (1 998, потолок бюджета) — кандидаты K4 перечислены в шапке модуля.
+5. `core/src/engine/orchestrator.ts` (12 522 → **12 079**, волна O идёт: шаг O1 — `ToolContext`
+   вынесен в `orchestrator/tool-context.ts` (678); шаг O2 — подготовка шага вынесена в
+   `orchestrator/phases/tool-loop-prepare.ts` (411). Следующие: O3 — пролог хода, O4 — объект
+   состояния хода + вызов провайдера, O5 — батч тулов, O6 — исход шага и финал) — **последним**,
+   фазами под тестами; риск высокий (~3–5 д).
 
 Каждый файл держит свой потолок в `scripts/size-budget.json`; потолок снижается в том же коммите,
 который уменьшает файл (ратчет виден в диффе).

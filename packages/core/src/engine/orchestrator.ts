@@ -114,9 +114,8 @@ import type { SSHKeyRepository } from '../storage/ports/ssh-key-repository.js';
 import type { ProjectStoreLike } from '../storage/project-store.js';
 import { GitService } from '../git/git-service.js';
 import { DEFAULT_DOOM_LOOP_MODE, DoomLoopStopError, MAX_DOOM_LOOP_COUNT, type DoomLoopMode } from './llm-error.js';
-// Финальный шаг по лимиту шагов (общая механика opencode с циклом саб-агента):
-// инструкция «только текст» — assistant-сообщением в запрос.
-import { buildMaxStepsPrompt, maxStepsAssistantMessage } from './llm/max-steps.js';
+// Финальный шаг по лимиту шагов (общая механика opencode с циклом саб-агента)
+// собирается фазой подготовки шага (`orchestrator/phases/tool-loop-prepare.ts`).
 import { WorktreeDirectoryMissingError } from './worktree/errors.js';
 import type { WorktreeService } from './worktree/service.js';
 // ADR-115: ссылки на вложения → байты: единственный шов перед вызовом провайдера.
@@ -308,6 +307,8 @@ import { handleSummarization as handleSummarizationFn, type SummarizationDeps } 
 import { runProcessEarly, type ProcessEarlyDeps, type ProcessCommandArgs } from './orchestrator/phases/process-early.js';
 import { runProcessFinalize, type ProcessFinalizeDeps } from './orchestrator/phases/process-finalize.js';
 import { runProcessSetup, withoutMemoryPluginTools, type ProcessSetupDeps, type MemoryContextEntry, type RepairTurnProvider } from './orchestrator/phases/process-setup.js';
+// ADR-095 (шаг O2): первая фаза цикла Tool Use — подготовка шага хода.
+import { runToolLoopPrepare, MAX_MID_TURN_COMPRESSIONS as LOOP_MAX_MID_TURN_COMPRESSIONS, type ToolLoopPrepareDeps } from './orchestrator/phases/tool-loop-prepare.js';
 import type { AnalyticsRecorder } from '../analytics/recorder.js';
 import { toCoreProviderConfig } from './router/index.js';
 
@@ -316,8 +317,12 @@ const DEFAULT_MAX_ITERATIONS = Number.POSITIVE_INFINITY;
  * ADR-119: сколько раз за ход основного цикла разрешено **посреди хода**
  * сжать контекст (граница шага, между вызовами инструментов). Сжатие не
  * шаг: лимит шагов агента (`maxSteps`) оно не расходует.
+ *
+ * ADR-095 (шаг O2): константа живёт рядом со своим читателем — фазой
+ * подготовки шага (`orchestrator/phases/tool-loop-prepare.ts`); здесь — тот же
+ * объект под прежним именем (второй копии нет).
  */
-const MAX_MID_TURN_COMPRESSIONS = 2;
+const MAX_MID_TURN_COMPRESSIONS = LOOP_MAX_MID_TURN_COMPRESSIONS;
 /**
  * Порог одинаковых deny-вызовов подряд, после которого ход завершается
  * (deny не обрывает ход, но и бесконечно повторяться не должен).
@@ -6948,6 +6953,41 @@ export class ChatOrchestrator {
     };
   }
 
+  /**
+   * ADR-095 (шаг O2): зависимости фазы подготовки шага цикла Tool Use
+   * (`orchestrator/phases/tool-loop-prepare.ts`).
+   *
+   * Тот же приём, что у сборки `ToolContext`: живые значения читаются в момент
+   * вызова (`_isCancelRequested`, `_budgets`), функции-швы приходят замыканиями
+   * (снятие вопросов, авто-сжатие, steering, медиа, оценка промпта), поэтому
+   * фаза не знает класса и не держит ссылки на него.
+   */
+  private _toolLoopPrepareDeps(session: Session): ToolLoopPrepareDeps {
+    const budgets = this._budgets;
+    return {
+      isCancelRequested: this._isCancelRequested,
+      cancelSessionQuestions: (sessionId: string) => {
+        // Этап 1 roadmap 0.13 (блок 3): отмена хода снимает открытые вопросы
+        // сессии — иначе вопрос остался бы ждать ответа.
+        if (!this._questionService) return;
+        void this._questionService.cancelSession(sessionId, 'aborted').catch(() => {
+          // Снятие вопросов не должно ронять отмену хода.
+        });
+      },
+      tryMidTurnCompression: (args) => this._tryMidTurnCompression(args),
+      applySteerInjections: (
+        target, currentMessages, publishChunk, agentRole, author, streamId, turnId,
+      ) => this._applySteerInjections(
+        target, currentMessages, publishChunk, agentRole, author, streamId, turnId,
+      ),
+      checkBudgetStep: budgets ? (input) => budgets.checkStep(input) : null,
+      prepareRequestMedia: (messages, target) => this._prepareRequestMedia(messages, session, target),
+      estimatePromptChars: (messages, systemPrompt, tools) =>
+        this._estimatePromptChars(messages, systemPrompt, tools),
+      contextConfig: this._contextConfig,
+    };
+  }
+
   async _processMessage(
     session: Session,
     message: Message,
@@ -7562,177 +7602,37 @@ export class ChatOrchestrator {
        */
       let budgetStop: BudgetStepVerdict | null = null;
       while (agentSteps < maxIterations || !stepLimitStepDone) {
-        // Отмена до входа в итерацию (уже абортированный signal, «Стоп» на
-        // стартовом stream.usage) — обрабатываем общей веткой отмены ниже.
-        // Иначе пустой ход превращался бы в «ответ модели пуст» (error).
-        // Дополнительно — персистентный флаг сессии (`isCancelRequested`):
-        // останавливает многоитерационный Tool Use, когда живой cancelToken
-        // недоступен (backoff/гонка); сбрасывает флаг процессор очереди.
-        if (
-          cancelToken.cancelled
-          || (this._isCancelRequested ? await this._isCancelRequested(session.id) : false)
-        ) {
-          // Этап 1 roadmap 0.13 (блок 3): отмена хода снимает открытые
-          // вопросы сессии — иначе вопрос остался бы ждать ответа.
-          if (this._questionService) {
-            void this._questionService.cancelSession(session.id, 'aborted').catch(() => {
-              // Снятие вопросов не должно ронять отмену хода.
-            });
-          }
+        // ADR-095 (шаг O2): первая фаза хода — проверка отмены, авто-сжатие
+        // посреди хода, инъекции steering, бюджет, ремарка о провале тула,
+        // шаг-лимит, медиа (ADR-115) и сборка запроса — вынесена в
+        // `orchestrator/phases/tool-loop-prepare.ts`; порядок прежний.
+        const prepared = await runToolLoopPrepare({
+          session, provider, publishChunk, streamId, turnId,
+          effectiveAgentRole, author, cancelToken, currentMessages, baseLlmMessages,
+          agentSteps, toolIteration, maxIterations,
+          providerName, modelName, stepModelId, language, workingDir, workspaceReady,
+          finalSystemPrompt, tools,
+          stepLimitStepDone, stepLimitExecuted, budgetStop,
+          toolErrorRemarkSent, pendingToolErrorRemark, midTurnCompressions,
+          lastIterationPromptChars,
+        }, this._toolLoopPrepareDeps(session));
+        if (prepared.kind === 'stop') {
+          // Отмена хода: прежний `break` из головы цикла — тот же исход.
           cancelledBeforeFinal = true;
           break;
         }
-
-        // ADR-104 (этап 2): прерывание, запрошенное ВО ВРЕМЯ шага (инструмент
-        // выполнялся / ждали подтверждения прав) — применяем на ближайшей
-        // границе: публикуем `stream.interrupted` и продолжаем ТОТ ЖЕ ход.
-        // Генерацию прерывать нечего (её уже нет) — сообщение вплетается
-        // инъекцией ниже, как при `steer`.
-        if (cancelToken.interrupted) {
-          cancelToken.interrupted = false;
-          // ADR-118 §4: отдельного события прерывания больше нет — шаг, который
-          // шёл, уже закрыт (`step.finished` со статусом `cancelled`), а
-          // вмешательство пользователя приходит как `message.delivered`.
-          // Граница шага: генерации в этот момент не было.
-        }
-
-        // ADR-119: авто-компактизация ПОСРЕДИ хода — на границе шага, между
-        // вызовами инструментов. Иначе длинный ход (десятки шагов) съедает
-        // контекстное окно целиком и следующий шаг упирается в overflow.
-        //
-        // Условия: не первый шаг хода (на старте контекст ещё не разросся),
-        // не финальный шаг (шаг-лимит — шаг отчёта, сжимать перед ним
-        // незачем). Сжатие не шаг: `toolIteration` не растёт.
-        const isFinalStep = Number.isFinite(maxIterations) && agentSteps + 1 >= maxIterations;
-        if (toolIteration > 0 && !isFinalStep && midTurnCompressions < MAX_MID_TURN_COMPRESSIONS) {
-          const rebuilt = await this._tryMidTurnCompression({
-            session,
-            cancelToken,
-            author,
-            effectiveAgentRole,
-            providerName,
-            model: provider.model || modelName || session.settings.model || '',
-            attempts: midTurnCompressions,
-          });
-          if (rebuilt) {
-            currentMessages.length = 0;
-            currentMessages.push(...rebuilt);
-            baseLlmMessages = [...currentMessages];
-            lastIterationPromptChars = this._estimatePromptChars(
-              currentMessages,
-              finalSystemPrompt,
-              tools as Record<string, unknown>[] | undefined,
-            );
-            midTurnCompressions += 1;
-            info(
-              'CONTEXT',
-              `Mid-turn compression applied: ${rebuilt.length} messages in request, session ${session.id}`,
-            );
-          }
-          // Отмена во время сжатия — ход закрывается как отменённый. Проверка
-          // ВНЕ `if (rebuilt)`: сжатие могло вернуть `null` (отмена внутри
-          // сжатия) — иначе ход пошёл бы дальше с отменённым токеном.
-          if (cancelToken.cancelled) {
-            cancelledBeforeFinal = true;
-            break;
-          }
-        }
-
-        // ADR-104: вычитка очереди инъекций — на границе шага (здесь же, где
-        // проверяется отмена). Инъекция НИКОГДА не попадает внутрь шага:
-        // результаты инструментов предыдущей итерации уже в `currentMessages`,
-        // поэтому пары toolUse/toolResult не рвутся.
-        await this._applySteerInjections(
-          session, currentMessages, publishChunk, effectiveAgentRole, author, streamId, turnId,
-        );
-        // ADR-157: бюджет проверяется на границе шага — рядом с `stepLimitStep` и
-        // ДО сборки запроса. Ход не прерывается: превышение (soft **и** hard —
-        // ход уже стартовал) превращается в уведомление модели «бюджет исчерпан,
-        // заверши работу», чтобы она не тратила остаток впустую. Терминальная
-        // запись (`budget_exhausted`) и `queueStopped` — после финала.
-        if (!budgetStop && this._budgets) {
-          try {
-            const verdict = await this._budgets.checkStep({ sessionId: session.id });
-            if (verdict) {
-              budgetStop = verdict;
-              currentMessages.push({
-                id: '',
-                role: 'user',
-                content: verdict.notice,
-                usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
-                disabled: false,
-                pinned: false,
-                branchId: '',
-              });
-              warning(
-                'ORCHESTRATOR',
-                `Бюджет исчерпан (${verdict.scope}, ${verdict.period}): `
-                  + `${verdict.used} >= ${verdict.limit}${verdict.currency ? ` ${verdict.currency}` : ''} — `
-                  + `ход доигрывается, следующий не стартует (${session.id})`,
-              );
-            }
-          } catch (err) {
-            // Проверка бюджета не должна ронять ход: ошибка чтения правил —
-            // «лимита не знаем» на этом шаге (следующий шаг попробует снова).
-            warning(
-              'ORCHESTRATOR',
-              `Проверка бюджета не удалась: ${err instanceof Error ? err.message : String(err)}`,
-            );
-          }
-        }
-        // Мягкий гейт «утверждает действие без tool-вызовов»: в пачке
-        // инструментов прошлого шага был результат с `isError` — добавляем
-        // **одноразовую** engine-ремарку к этому запросу (после инъекций steer,
-        // чтобы вклинивание пользователя осталось сразу за tool-результатом).
-        // В историю не пишется: ремарка нужна только этому ходу и не копится.
-        if (pendingToolErrorRemark) {
-          pendingToolErrorRemark = false;
-          toolErrorRemarkSent = true;
-          currentMessages.push({
-            id: '',
-            role: 'user',
-            content: sm('turn.tool_error_remark'),
-            usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
-            disabled: false,
-            pinned: false,
-            branchId: '',
-          });
-        }
-        // Лимит шагов агента исчерпан — этот шаг финальный (механика opencode):
-        // инструменты остаются в запросе (кэшированный префикс провайдера),
-        // вызов запрещается `toolChoice: 'none'`, инструкция «только текст»
-        // вставляется assistant-сообщением в запрос (не в историю).
-        const stepLimitStep = Number.isFinite(maxIterations) && agentSteps + 1 >= maxIterations;
-        if (stepLimitStep) {
-          stepLimitStepDone = true;
-          stepLimitExecuted = true;
-        }
-        // ADR-115: **единственный шов** доставки медиа — прямо перед вызовом
-        // провайдера, после всех перестроек контекста этого шага (steering,
-        // mid-turn compression, recovery после overflow, медиа тулов). Сообщения
-        // с `mediaRefs` (инъекция, пересобранный контекст, история) получают
-        // байты; уже подготовленные не трогаются — префикс запроса остаётся
-        // стабильным для кэша провайдера и повторных шагов.
-        {
-          const prepared = await this._prepareRequestMedia([...currentMessages], session, {
-            providerName,
-            modelId: stepModelId,
-            language,
-            // Материализация отброшенного — только при готовом workspace:
-            // адрес файла модели даём лишь тогда, когда его можно создать.
-            workingDir: workspaceReady ? workingDir : '',
-          });
-          if (prepared !== currentMessages) {
-            currentMessages.length = 0;
-            currentMessages.push(...prepared);
-          }
-        }
-        const stepMessages: LLMMessage[] = stepLimitStep
-          ? [
-            ...currentMessages,
-            maxStepsAssistantMessage(buildMaxStepsPrompt(this._contextConfig ?? undefined, language, maxIterations)),
-          ]
-          : currentMessages;
+        // Фаза вернула обновлённое состояние шага: те же значения, что получила
+        // на входе, плюс изменения этого шага (сжатие/бюджет/ремарка/шаг-лимит).
+        stepLimitStepDone = prepared.stepLimitStepDone;
+        stepLimitExecuted = prepared.stepLimitExecuted;
+        budgetStop = prepared.budgetStop;
+        toolErrorRemarkSent = prepared.toolErrorRemarkSent;
+        pendingToolErrorRemark = prepared.pendingToolErrorRemark;
+        midTurnCompressions = prepared.midTurnCompressions;
+        lastIterationPromptChars = prepared.lastIterationPromptChars;
+        baseLlmMessages = prepared.baseLlmMessages;
+        const stepLimitStep = prepared.stepLimitStep;
+        const stepMessages: LLMMessage[] = prepared.stepMessages;
 
         let accumulatedContent = '';
         let accumulatedReasoning = '';
