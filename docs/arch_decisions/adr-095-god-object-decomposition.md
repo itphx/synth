@@ -67,7 +67,7 @@
 | Файл сегодня | В решении (2026-10-15) | Факт (2026-12-11) | Что произошло |
 |---|---|---|---|
 | `core/src/engine/orchestrator.ts` | 3 777 | 12 522 | +8 745 — тот же файл; `_processMessage` снова 1 404 строки (было ~980) |
-| `core/src/server/app/deps.ts` | 380 (`core/server/app.ts` после выноса) | 2 535 | «центр тяжести» переехал в контейнер зависимостей |
+| `core/src/server/app/deps.ts` | 380 (`core/server/app.ts` после выноса) | 2 486 | «центр тяжести» переехал в контейнер зависимостей |
 | `backend/src/app/deps.ts` | 286 (`backend/src/app.ts` после выноса) | 3 516 | то же в backend |
 | `core/src/server/routes/sessions.ts` | — (в таблицу решения не входил) | 6 783 | роут-фабрика сессий: новый объект |
 | `ui/src/stores/transportStore.ts` | — (в таблицу решения не входил) | 5 564 | стор транспорта: новый объект |
@@ -82,7 +82,7 @@
 <!-- code-metrics: packages/core/src/server/routes/sessions.ts = 6783 -->
 <!-- code-metrics: packages/ui/src/stores/transportStore.ts = 5564 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/run-cycle.ts = 4186 -->
-<!-- code-metrics: packages/core/src/server/app/deps.ts = 2535 -->
+<!-- code-metrics: packages/core/src/server/app/deps.ts = 2486 -->
 <!-- code-metrics: packages/backend/src/app/deps.ts = 3516 -->
 
 **Правило с 2026-12-11:** рост этих файлов выше потолка запрещён (`pnpm size`), а заявленная здесь
@@ -229,6 +229,31 @@ ADR-113/ADR-104, аудит `scope:'timer'`, live-события в канале
 тоже остаются в `deps.ts`. `defaultEphemeralTtl` передаётся **значением**
 (снимок `events.ephemeralTtl`), как прежде: живой геттер был бы сменой
 поведения. Перенос сессий (шаг 11) остался в `deps.ts`.
+
+**Декомпозиция (шаг 11):** субъект хода и его рамки — «от чьего имени и в каких
+пределах исполняется ход» — вынесены в доменный сборщик `app/budget-services.ts`
+(`createBudgetServices`): резолвер локального владельца ADR-089
+(`createLocalOwnerResolver` — нормализация legacy-id профиля `local` **на
+чтение**, профиль не создаётся, файлы сессий не перезаписываются, инвариант 19);
+`ContextBuilder` ADR-070 (файлы контекста — порт слоя хранения ADR-096, профили,
+каталог `{dataDir}/projects`, язык по умолчанию `ru`); бюджеты ADR-157 — **один**
+оценщик (`BudgetEvaluator`: источник истины — роллапы аналитики ADR-102, в
+деградированном хранилище лимит действует fail-closed, ADR-157 §2) и **одна**
+служба (`BudgetService`: субъект — владелец сессии и её проект ADR-029/ADR-156,
+роли из профиля инстанса, локальный владелец `local` — `ADMIN`) на процесс,
+метрика отказов приёма `synth_admission_rejected_total{reason}` ADR-094
+(`metrics ? … : undefined` — как прежде) и шов принуждения hard-лимита
+`budgetAdmission` (bypass `metadata.resumed` — восстановление/ретрай уже
+принятого хода, ADR-155; ошибка самого шва ввод не запрещает) — 2 486 строк
+вместо 2 535 (новый модуль — 217), потолок снижен тем же диффом. Порядок остался
+прежним: сборщик вызывается в том же месте, а заполнение late-bound ссылки
+`budgetAdmissionRef` (объявляет её `deps.ts`, читает очередь через геттер
+`getAdmission` из шага 8) по-прежнему делается в `deps.ts` сразу после вызова и
+на прежнем месте. `localOwnerResolver` возвращается наружу — его получают
+каталог провайдеров (ACL моделей), WS-подписка и объект зависимостей;
+`contextBuilder`, `budgetService` и `budgetAdmission` тоже остаются в `deps.ts`.
+`ContextOptimizer` (ему нужен каталог провайдеров), роуты бюджета и потребители
+шва не переезжали. Перенос сессий (шаг 12) остался в `deps.ts`.
 
 ### Исторический итог решения (2026-10-15)
 

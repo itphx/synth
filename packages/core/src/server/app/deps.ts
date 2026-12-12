@@ -31,7 +31,7 @@ import type { InstanceRuntimeMeta } from '../../engine/instance/meta.js';
 import type { RemoteBackendClient } from '../../remote/client.js';
 
 import {
-  ContextBuilder, ContextOptimizer, ChatOrchestrator,
+  ContextOptimizer, ChatOrchestrator,
   enqueueUserMessage, createToolRegistry, createAgentRegistry,
   DEFAULT_AGENT_ID, registerStoredAgents, migrateLegacyStoredAgents,
   detectRuntimeDeps,
@@ -136,7 +136,6 @@ import { SkillService } from '../../engine/skills/service.js';
 import { SnippetService } from '../../engine/snippets/service.js';
 import { resolveProjectSkillSeed } from '../../engine/skills/seed.js';
 import { CommandService } from '../../engine/commands/service.js';
-import { createLocalOwnerResolver, LOCAL_USER_ID } from '../local-owner.js';
 // ADR-095 (шаг 1): живые runtime-политики + egress — отдельный доменный сборщик
 // (`app/runtime-policies.ts`), чтобы контейнер зависимостей не разрастался.
 import { createRuntimePolicies } from './runtime-policies.js';
@@ -182,11 +181,13 @@ import { createPipelineServices } from './pipeline-services.js';
 // зависимостей не разрастался. Два сборщика: блоки стоят в разных местах файла
 // (вебхуки нужны раньше, шедулер — после движка пайплайнов).
 import { createSchedulerServices, createWebhookServices } from './automation-services.js';
-// ADR-157: бюджеты — оценщик расхода (роллапы + дельта) и служба-шов.
-import { BudgetEvaluator } from '../../budgets/evaluator.js';
-import { BudgetService } from '../../budgets/service.js';
+// ADR-095 (шаг 11): владелец-резолвер (ADR-089), контекст-билдер (ADR-070) и
+// бюджеты (ADR-157 — оценщик расхода и служба-шов) — отдельный доменный
+// сборщик (`app/budget-services.ts`), чтобы контейнер зависимостей не
+// разрастался.
+import { createBudgetServices } from './budget-services.js';
+// ADR-157: отказ по hard-бюджету пробрасывается как `429 BUDGET_EXHAUSTED`.
 import { BudgetExhaustedError } from '../../budgets/types.js';
-import { createAdmissionMetrics } from '../../metrics/collectors/admission.js';
 import type { MetricsRegistry } from '../../metrics/registry.js';
 import { ProviderLoadRegistry, createBootStartGate } from '../../engine/llm/concurrency.js';
 import type { StandaloneConfig } from '../app.js';
@@ -884,80 +885,30 @@ export async function createStandaloneDeps(
     egressResolver,
   });
 
-  // ADR-089 (standalone): единая нормализация legacy-владельца при чтении — id
-  // профиля `local` (UUID, созданный до фикса резолвера внешней идентичности)
-  // трактуется как `local` (списки/доступ по id/WS-подписка). Read-only:
-  // профиль не создаётся (`getProfileByUsername`), файлы сессий не перезаписываются.
-  const localOwnerResolver = createLocalOwnerResolver({
-    localUserId: LOCAL_USER_ID,
-    resolveLocalProfileId: async () =>
-      (await profilesStore.getProfileByUsername('local'))?.id ?? null,
-  });
-  const contextBuilder = new ContextBuilder(contextConfig, {
-    profilesStore,
-    projectDataDir: `${dataDir}/projects`,
-    defaultLanguage: 'ru',
-  });
-
-  // ADR-157: бюджеты (лимиты по стоимости/токенам) — **один** оценщик и **одна**
-  // служба на процесс. Причина одна: кеш расхода (30 с) и дельта-учёт текущих
-  // ходов должны быть общими для HTTP-приёма, WS, cron/таймеров и движка —
-  // иначе каждый путь считал бы расход по-своему и лимит обходился бы сменой
-  // транспорта.
-  //
-  // Источник истины — роллапы аналитики (`analyticsRollups`, ADR-102); в
-  // деградированном хранилище порт недоступен → лимит действует **fail-closed**
-  // (ADR-157 §2): «нет данных» не означает «нет ограничения».
-  const admissionMetrics = metrics ? createAdmissionMetrics(metrics) : undefined;
-  const budgetEvaluator = new BudgetEvaluator({
-    repo: analyticsRollups,
-    log: (message) => warning('BUDGETS', message),
-  });
-  const budgetService = new BudgetService({
-    evaluator: budgetEvaluator,
-    settings: settingsStore,
-    sessionMeta: async (sessionId) => {
-      try {
-        const meta = await sessionManager.getSessionMeta(sessionId);
-        if (!meta) return null;
-        return {
-          ...(meta.ownerId ? { ownerId: meta.ownerId } : {}),
-          ...(meta.userId ? { userId: meta.userId } : {}),
-          ...(meta.projectId ? { projectId: meta.projectId } : {}),
-        };
-      } catch {
-        return null;
-      }
+  // ADR-095 (шаг 11): владелец-резолвер (ADR-089), контекст-билдер (ADR-070) и
+  // бюджеты (ADR-157: **один** оценщик и **одна** служба на процесс) — отдельный
+  // доменный сборщик (`app/budget-services.ts`). Порядок «резолвер → контекст →
+  // метрика → оценщик → служба → шов», дефолты (`metrics ? … : undefined`, язык
+  // `ru`, `{dataDir}/projects`) и проверки — прежние (поведение не меняется).
+  // `localOwnerResolver` читается ниже (каталог провайдеров, WS-подписка, объект
+  // зависимостей), поэтому возвращается наружу; заполнение late-bound ссылки
+  // очереди (`budgetAdmissionRef`) — сразу после сборщика, на прежнем месте.
+  const {
+    localOwnerResolver, contextBuilder, budgetService, budgetAdmission,
+  } = createBudgetServices({
+    config,
+    // Порты слоя хранения (ADR-096): файлы контекста (`ContextBuilder`), профили
+    // (роли владельца для бюджета и локальный профиль), настройки (правила
+    // лимитов) и роллапы аналитики (источник расхода, ADR-102).
+    storage: {
+      contextFiles: contextConfig,
+      profiles: profilesStore,
+      settings: settingsStore,
+      analyticsRollups,
     },
-    ownerRoles: async (ownerId) => (await profilesStore.loadProfile(ownerId))?.roles,
-    isLocalOwner: (ownerId) => localOwnerResolver.isLocalOwner(ownerId),
-    ...(admissionMetrics ? { onRejected: admissionMetrics } : {}),
+    metrics,
+    sessionManager,
   });
-  /**
-   * Шов принуждения hard-бюджета (ADR-157 §3). Вызывается **до** постановки
-   * сообщения в очередь — HTTP, WS, cron/таймеры и фоновые уведомления идут
-   * сюда, поэтому свой правило-обход в каждом транспорте не заводится.
-   *
-   * Bypass — восстановление и ремонт (`metadata.resumed`, recovery/retry,
-   * `resume-subagent`, boot-доигрывание, turn-repair): это не новый запрос
-   * человека, а доигрывание уже принятого. Иначе hard-лимит оставил бы
-   * незакрытые `tool_call_id` и следующий ход получил бы 400 от провайдера
-   * (ADR-155).
-   */
-  const budgetAdmission = async (sessionId: string, message?: Message): Promise<Error | null> => {
-    try {
-      if (message?.metadata?.resumed === true) return null;
-      return await budgetService.admit({ sessionId });
-    } catch (err) {
-      // Ошибка самого шва (а не отказ) не должна запрещать ввод: лимит —
-      // ограничитель, а не точка отказа инстанса.
-      warning(
-        'BUDGETS',
-        `проверка бюджета не удалась (${sessionId}): ${err instanceof Error ? err.message : String(err)}`,
-      );
-      return null;
-    }
-  };
   budgetAdmissionRef = budgetAdmission;
 
   // ADR-095 (шаг 4): каталог провайдеров/моделей и резолверы доступа —
