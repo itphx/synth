@@ -668,9 +668,9 @@ const OUT_OF_SCOPE_WRITE_PATHS: readonly SkippedWritePath[] = [
   // литералы посимвольно: несбалансированный `/*` внутри литерала `sessions.ts`
   // больше не глотает блок до ближайшего `*/` (перепись проходила вакуумно).
   { file: 'server/routes/sessions-permissions.ts', key: 'createSessionPermissionsRoutes POST /:id/permissions/:approvalId', why: 'ответ на разрешение (под-фабрика, шаг S6): контур `permission.replied`/`permission.hold` (не реестр инстанса)' },
-  { file: 'server/routes/sessions.ts', key: 'createSessionRoutes POST /:id/background', why: 'detach прогона в фон (без публикации в хендлере; не реестр инстанса)' },
-  { file: 'server/routes/sessions.ts', key: 'createSessionRoutes POST /:id/resume-subagent', why: 'возобновление саб-агента (без публикации в хендлере; не реестр инстанса)' },
-  { file: 'server/routes/sessions.ts', key: 'createSessionRoutes POST /:id/recovery/retry', why: 'повтор recovery-хода (без публикации в хендлере; не реестр инстанса)' },
+  { file: 'server/routes/sessions-recovery.ts', key: 'createSessionRecoveryRoutes POST /:id/background', why: 'detach прогона в фон (шаг S8; без публикации в хендлере — не реестр инстанса)' },
+  { file: 'server/routes/sessions-recovery.ts', key: 'createSessionRecoveryRoutes POST /:id/resume-subagent', why: 'возобновление саб-агента (шаг S8; без публикации в хендлере — не реестр инстанса)' },
+  { file: 'server/routes/sessions-recovery.ts', key: 'createSessionRecoveryRoutes POST /:id/recovery/retry', why: 'повтор recovery-хода (шаг S8; без публикации в хендлере — не реестр инстанса)' },
   { file: 'server/routes/sessions-compact.ts', key: 'createSessionCompactRoutes POST /:id/summarize', why: 'суммаризация хода (шаг S7; без публикации в хендлере — не реестр инстанса)' },
   { file: 'server/routes/sessions-compact.ts', key: 'createSessionCompactRoutes POST /:id/context/compact', why: 'сжатие контекста (шаг S7; без публикации в хендлере — не реестр инстанса)' },
   { file: 'server/routes/sessions-lifecycle.ts', key: 'createSessionLifecycleRoutes POST /:id/fork', why: 'контур `session.fork.created` (форк сессии; не реестр инстанса)' },

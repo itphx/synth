@@ -82,7 +82,7 @@
 Метрики-гейт этих файлов (потолки — в `scripts/size-budget.json`, сверка — `scripts/adr-check.mjs`):
 
 <!-- code-metrics: packages/core/src/engine/orchestrator.ts = 12522 -->
-<!-- code-metrics: packages/core/src/server/routes/sessions.ts = 5553 -->
+<!-- code-metrics: packages/core/src/server/routes/sessions.ts = 5289 -->
 <!-- code-metrics: packages/ui/src/stores/transportStore.ts = 5564 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/run-cycle.ts = 4186 -->
 <!-- code-metrics: packages/core/src/server/app/deps.ts = 1824 -->
@@ -864,6 +864,30 @@ overflow-восстановления) без сообщения и хода; о
 перепись публикаций переведена на новый файл и имя фабрики (`session-updated`
 в этих путях не публикуется — списки не менялись).
 
+**Декомпозиция (сессии, шаг S8):** фоновые действия и восстановление
+(ADR-111 §detach, ADR-149, ADR-155: `POST /:id/background`,
+`POST /:id/resume-subagent`, `POST /:id/recovery/retry`) вынесены в под-фабрику
+`routes/sessions-recovery.ts` (`createSessionRecoveryRoutes`) — тем же способом
+(монтирование внутрь на прежнем месте): пути, коды (`202` с
+`{status:'started'|'resumed'|'retried'|'queued'}`, `200
+{status:'nothing_to_resume'}`, `400 DETACH_UNSUPPORTED`/`VALIDATION_ERROR`, `404
+NOT_FOUND`, `409 LOCKED`, коды `SubagentResumeError`, `500 INTERNAL_ERROR`) и
+гибридные ветки не менялись. Логика дословная: detach односторонний и
+fail-closed для `remote:`-сессии (живого хэндла прогона нет); «Продолжить» и
+«Повторить» — внутренние адаптеры транспорта к единому шву
+`sessions/continue-work.ts` (`intent:'continue'`/`'retry'`), своих правил
+продолжения у роутов нет (иначе кнопки расходились бы); доигрывание открытых
+`task`-вызовов — `orchestrator.replayOpenTaskCalls` (ADR-155 п. 4/6), занятость
+для «Повторить» проверяется до сброса бюджета (`409 LOCKED`). Узкий интерфейс
+`SessionRecoveryRoutesDeps` (`requireAuth`, `scope`, `forwardRemoteSession`,
+`sessionManager`, `eventBus`, `queueManager`, `processMessage`, `orchestrator`,
+тексты группы `SessionRecoveryRouteMessages`, `isTurnActive` — помощник «ход
+идёт» передан из фабрики, копии правила нет, `getRemoteClient`).
+`SubagentResumeBody`/`parseSubagentResumeBody` уехали с роутами (внешних
+потребителей нет). 5 289 строк вместо 5 553 (новый модуль — 434), потолок
+снижен тем же диффом; перепись публикаций переведена на новый файл и имя
+фабрики.
+
 ✅ Реализовано (2026-10-15). Итог по объектам (было → стало) и состояние на 2026-12-11:
 
 | Объект | Было | Стало | Сегодня | Результат |
@@ -898,13 +922,14 @@ overflow-восстановления) без сообщения и хода; о
    `plugin-services`, `event-ingress`, `orchestrator-services`). В `deps.ts` остались швы
    композиционного корня: хранилище, `processMessage`, `resumeAfterQuestion`, отложенное
    boot-восстановление, Authority-слой, `live`-аксессоры и `return {…}`.
-2. `core/src/server/routes/sessions.ts` (6 783 → **5 553**, волна S идёт: шаг S1 —
+2. `core/src/server/routes/sessions.ts` (6 783 → **5 289**, волна S идёт: шаг S1 —
    вопросы сессии `routes/sessions-questions.ts`, шаг S2 — заметки `routes/sessions-notes.ts`,
    шаг S3 — ссылки/merge `routes/sessions-references.ts`, шаг S4 — жизненный цикл
    `routes/sessions-lifecycle.ts`, шаг S5 — оптимизация контекста
    `routes/sessions-optimization.ts`, шаг S6 — подтверждения прав
    `routes/sessions-permissions.ts`, шаг S7 — сжатие контекста
-   `routes/sessions-compact.ts`) —
+   `routes/sessions-compact.ts`, шаг S8 — фоновые действия и восстановление
+   `routes/sessions-recovery.ts`) —
    по группам роутов (CRUD, сообщения/очередь, архив,
    перенос, экспорт); риск ниже среднего (есть матрица доступа `session-idor-matrix.test.ts`) (~2 д).
 3. `ui/src/stores/transportStore.ts` (5 564) — по осям состояния (сообщения/сокет/очередь/индикаторы);

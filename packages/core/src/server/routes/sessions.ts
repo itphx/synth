@@ -7,7 +7,7 @@ import type { SessionTree } from '../../sessions/manager.js';
 import { MessageRole, SESSION_MODES, generateStreamId, nowISO, sessionUpdateSchema, sessionMcpUpdateSchema, createResolveAuthorName, PROJECT_ICON_KEYS, PROJECT_COLOR_KEYS, isProjectIconKey, isProjectColorKey, isSteerMode, DEFAULT_STEER_MODE, MAX_STEER_INJECTIONS_PER_TURN, STEERING_ERROR_CODES, SUBAGENT_INPUT_BLOCKED_CODE, isSubagentChildSession } from '@itphx/synth-shared';
 import type { Message, Project, Session, SessionMeta, SessionWorktree, AttachmentsConfig, StickyNotesLimits, AgentDefinition } from '@itphx/synth-shared';
 import type { ProfileStore } from '@itphx/synth-shared';
-import { enqueueUserMessage, enqueueSteerMessage, DEFAULT_AGENT_ID, SubagentResumeError, computeSessionStats } from '../../index.js';
+import { enqueueUserMessage, enqueueSteerMessage, DEFAULT_AGENT_ID, computeSessionStats } from '../../index.js';
 import {
   serializeSession,
   serializeMessage,
@@ -86,7 +86,6 @@ import { t as sm, i18n as i18nMeta } from '../../engine/system-messages.js';
 import { publishQueueState, queueCounts } from '../../queue/processor.js';
 // ADR-149: бюджет автовосстановления прерванных ходов (сброс — ручной
 // повтор через `POST /:id/recovery/retry`).
-import { continueWork } from '../../sessions/continue-work.js';
 import type { RecoveryBudgetConfig } from '../../sessions/recovery.js';
 import type { MemoryFactRepository } from '../../storage/ports/memory-fact-repository.js';
 import type { MemoryIndexRepository } from '../../storage/ports/memory-index-repository.js';
@@ -146,6 +145,7 @@ import { createSessionLifecycleRoutes } from './sessions-lifecycle.js';
 import { createSessionOptimizationRoutes } from './sessions-optimization.js';
 import { createSessionPermissionsRoutes } from './sessions-permissions.js';
 import { createSessionCompactRoutes } from './sessions-compact.js';
+import { createSessionRecoveryRoutes } from './sessions-recovery.js';
 // ADR-126 §5: реестр скриптов проекта (`!`-запуск) — HTTP-контур в контуре сессии.
 import { createSessionScriptRoutes } from './session-scripts.js';
 import type { SessionScriptRouteMessages } from './session-scripts.js';
@@ -154,8 +154,6 @@ import type { CommandAuditLog } from '../../engine/security/command-audit.js';
 import type { PermissionConfig, PermissionRule } from '@itphx/synth-shared';
 import type { BlobRefRepository } from '../../storage/ports/blob-ref-repository.js';
 import type { BlobStore } from '../../storage/ports/blob-store.js';
-// ADR-111 §detach: вид блокирующего прогона (`POST /:id/background`).
-import type { ActiveRunKind } from '../../engine/background/active-runs.js';
 // ADR-111/ADR-113: реестр фоновых прогонов — «Стоп» останавливает и дочерние
 // прогоны (решение 2026-10-28).
 import type { BackgroundRunService } from '../../engine/background/service.js';
@@ -872,50 +870,6 @@ function normalizeAttachmentPaths(value: unknown): string[] | null | undefined {
     paths.push(item.trim());
   }
   return Array.from(new Set(paths));
-}
-
-/**
- * ADR-149: тело `POST /:id/resume-subagent` — необязательные указания
- * продолжения: `{prompt?, model?, provider?}`.
- *
- * Пустое тело — «никаких указаний» (прежнее поведение: только маркер resume).
- * Невалидный тип поля — 400 `VALIDATION_ERROR`: молча игнорировать нельзя
- * (клиент думает, что пара сменилась, а прогон пошёл со старой).
- */
-export type SubagentResumeBody = {
-  /** Новые указания для ребёнка (текст) — обычное user-сообщение в его истории. */
-  prompt?: string;
-  /** Новая модель прогона ребёнка. */
-  model?: string;
-  /** Новый провайдер прогона ребёнка. */
-  provider?: string;
-};
-
-/**
- * Разбор тела resume-subagent. `null` — тело невалидно (400).
- * Пустая строка — «указание не задано» (поле игнорируется, как отсутствующее).
- */
-function parseSubagentResumeBody(body: unknown): SubagentResumeBody | null {
-  if (body === undefined || body === null) return {};
-  if (typeof body !== 'object' || Array.isArray(body)) return null;
-  const record = body as Record<string, unknown>;
-  const result: SubagentResumeBody = {};
-  const prompt = record.prompt;
-  if (prompt !== undefined && prompt !== null) {
-    if (typeof prompt !== 'string') return null;
-    result.prompt = prompt;
-  }
-  const model = record.model;
-  if (model !== undefined && model !== null) {
-    if (typeof model !== 'string') return null;
-    result.model = model;
-  }
-  const provider = record.provider;
-  if (provider !== undefined && provider !== null) {
-    if (typeof provider !== 'string') return null;
-    result.provider = provider;
-  }
-  return result;
 }
 
 /** ADR-115: медиа-части сообщения (для учёта квоты сессии и ссылок на объекты). */
@@ -5115,260 +5069,42 @@ export function createSessionRoutes(
     }),
   );
 
-  // POST /api/v2/sessions/:id/background — перевести идущие **блокирующие**
-  // прогоны сессии в фон (ADR-111 §detach).
+  // ===========================================================================
+  // ADR-095 шаг S8: фоновые действия и восстановление — `POST /:id/background`
+  // (ADR-111 §detach), `POST /:id/resume-subagent` и `POST /:id/recovery/retry`
+  // (ADR-149/ADR-155) — под-фабрика `routes/sessions-recovery.ts`.
   //
-  // Перевод односторонний: прогон продолжается уже как фоновый (свой
-  // `AbortController`/`streamId`, публикация в родительский стрим отключена), а
-  // блокирующее ожидание тула возвращает модели «переведено в фон». Доступ
-  // проверяет граничный prefix-guard (`/:id/*`, вид доступа `write` из метода) —
-  // в обработчике проверок нет (инвариант 16).
-  app.post('/:id/background', auth.requireAuth, scoped('sessions:prompt'), async (c) => {
-    const id = c.req.param('id');
-    // Гибрид: detach требует ЖИВОЙ хэндл прогона в этом процессе. Удалённая
-    // сессия его не даёт (и маршрута у remote-клиента нет) — fail-closed, без
-    // «тихого» ответа: иначе пользователь считал бы прогон переведённым.
-    if (hasRemoteGetter && isRemoteRef(id)) {
-      return c.json({
-        error: {
-          code: 'DETACH_UNSUPPORTED',
-          message: (messages.detachUnsupported ?? DEFAULT_MESSAGES.detachUnsupported!)(c),
-        },
-      }, 400);
-    }
-    // ADR-148: detach работает с реестром живых прогонов — нужен только факт
-    // существования сессии (метаданные).
-    const session = await sessionManager.getSessionMeta(id);
-    if (!session) {
-      return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
-    }
-
-    // Тело необязательно: `{type?: 'subagent'|'process'}`; нет тела/поля — все
-    // блокирующие прогоны сессии.
-    let type: ActiveRunKind | undefined;
-    const raw = await c.req.text().catch(() => '');
-    if (raw.trim()) {
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(raw);
-      } catch {
-        return c.json({
-          error: {
-            code: 'VALIDATION_ERROR',
-            message: (messages.detachInvalidType ?? DEFAULT_MESSAGES.detachInvalidType!)(c),
-          },
-        }, 400);
-      }
-      if (parsed !== null && typeof parsed === 'object' && 'type' in parsed) {
-        const value = (parsed as { type?: unknown }).type;
-        if (value !== undefined && value !== null) {
-          if (value !== 'subagent' && value !== 'process') {
-            return c.json({
-              error: {
-                code: 'VALIDATION_ERROR',
-                message: (messages.detachInvalidType ?? DEFAULT_MESSAGES.detachInvalidType!)(c),
-              },
-            }, 400);
-          }
-          type = value;
-        }
-      }
-    }
-
-    const result = await orchestrator.activeRuns.detachAll(id, type ? { type } : {});
-    // Пустой `detached` — штатный исход (нечего переводить), не ошибка.
-    // `failed` не включаем пустым массивом, чтобы не менять контракт ответа.
-    return c.json({
-      sessionId: id,
-      detached: result.detached,
-      ...(result.failed.length > 0 ? { failed: result.failed } : {}),
-    });
-  });
-
-  // POST /api/v2/sessions/:id/resume-subagent — возобновить прерванную/ошибочную
-  // дочернюю сессию саб-агента (B2). Валидация + блокировка синхронно, прогон —
-  // в фоне; итог resume пишется в родительскую сессию.
-  //
-  // ADR-149: тело необязательное — `{prompt?, model?, provider?}`: новые
-  // указания (текст) и (необязательно) новая пара прогона ребёнка.
-  app.post('/:id/resume-subagent', auth.requireAuth, async (c) => {
-    const id = c.req.param('id');
-    // Тело: пустое — «никаких указаний» (прежнее поведение).
-    const rawBody = await c.req.text().catch(() => '');
-    let resumeBody: SubagentResumeBody | null = {};
-    if (rawBody.trim()) {
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(rawBody);
-      } catch {
-        return c.json({
-          error: { code: 'VALIDATION_ERROR', message: 'Некорректное тело запроса' },
-        }, 400);
-      }
-      resumeBody = parseSubagentResumeBody(parsed);
-      if (!resumeBody) {
-        return c.json({
-          error: {
-            code: 'VALIDATION_ERROR',
-            message: 'Поля prompt, model и provider должны быть строками',
-          },
-        }, 400);
-      }
-    }
-    // Гибрид: прогон дочерней сессии живёт в процессе своего backend. Тело
-    // уезжает как есть (старый сервер его игнорирует — совместимо); указаний
-    // нет — запрос без тела (как раньше).
-    const hasResumeBody = Object.keys(resumeBody).length > 0;
-    const forwarded = await forwardRemoteSession(
-      c,
-      id,
-      (client, localId) => (hasResumeBody
-        ? client.resumeSubagent(localId, resumeBody)
-        : client.resumeSubagent(localId)),
-      undefined,
-      202,
-    );
-    if (forwarded) return forwarded;
-    // Продолжать нечего — новый прогон не запускается (см.
-    // `subagentHasNothingToResume` — правило живёт в шве `continueWork`):
-    // последний ход ребёнка **успешно** завершился.
-    //
-    // Этот роут — **внутренний адаптер транспорта** к тому же шву «Продолжить»
-    // (`sessions/continue-work.ts`), что баннер очереди и «Повторить»: у него
-    // две особенности, которых нет у основных входов, — необязательные указания
-    // ребёнку (`prompt`/`model`/`provider`) и «только дочерняя сессия»
-    // (у основной нет продолжения резюмом саб-агента — `400 NO_PARENT`).
-    // Своих правил продолжения здесь нет — иначе они разъезжались бы с
-    // кнопками (репорт владельца: две кнопки, два разных последствия).
-    const resumeChildMeta = await sessionManager.getSessionMeta(id);
-    if (!resumeChildMeta) {
-      return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
-    }
-    try {
-      // Не ребёнок — валидатор самого пути (`startSubagentResume`) откажет с
-      // `NO_PARENT`/`NOT_FOUND` (прежние коды ответа не меняются).
-      if (!isSubagentChildSession(resumeChildMeta)) {
-        const result = await orchestrator.startSubagentResume(id, resumeBody);
-        return c.json(result, 202);
-      }
-      const outcome = await continueWork(
-        {
-          sessionManager,
-          queueManager,
-          eventBus,
-          processMessage,
-          // Тело (указания ребёнку) передаётся только когда оно есть: пустой
-          // объект неотличим от «никаких указаний», а лишний аргумент
-          // раздувает контракт вызова.
-          startSubagentResume: (childId, body) => (body
-            ? orchestrator.startSubagentResume(childId, body)
-            : orchestrator.startSubagentResume(childId)),
-          replayOpenTaskCalls: (sessionId) => orchestrator.replayOpenTaskCalls(sessionId),
-        },
-        id,
-        { intent: 'continue', continuation: resumeBody },
-      );
-      if (outcome.status === 'child_started') {
-        return c.json({
-          status: 'started',
-          child_session_id: outcome.childSessionId,
-          stream_id: outcome.streamId,
-        }, 202);
-      }
-      return c.json({ status: 'nothing_to_resume' }, 200);
-    } catch (err) {
-      if (err instanceof SubagentResumeError) {
-        return c.json({ error: { code: err.code, message: err.message } }, err.httpStatus as 400 | 404 | 409);
-      }
-      return c.json({ error: { code: 'INTERNAL_ERROR', message: String(err) } }, 500);
-    }
-  });
-
-  // POST /api/v2/sessions/:id/recovery/retry — ручной повтор восстановления
-  // после терминализации (ADR-149).
-  //
-  // **Адаптер транспорта** к единому шву восстановления
-  // (`sessions/continue-work.ts`, `intent:'retry'`): сброс бюджета попыток,
-  // доигрывание открытых `task`-вызовов (ADR-155 п. 4/6), затем продолжение —
-  // дочерняя сессия циклом саб-агента (`child_started`), основная — in-flight
-  // ходом (`resumed`), упавшим ходом (`retried`) или очередью. Правила живут
-  // в шве: у «Повторить» и «Продолжить» одна копия, иначе кнопки расходятся.
-  //
-  // Идемпотентность: сессия занята (идёт ход) → 409 `LOCKED`; восстанавливать
-  // нечего → 200 `{status:'nothing_to_resume'}`. Занятость проверяется здесь:
-  // у «Повторить» сброс бюджета ждал бы конца хода, в отличие от «Продолжить».
-  //
-  // Доступ — граничный prefix-guard (вид `write` из HTTP-метода); проверок
-  // доступа в обработчике нет (инвариант 16).
-  app.post('/:id/recovery/retry', auth.requireAuth, scoped('sessions:prompt'), async (c) => {
-    const id = c.req.param('id');
-    // Гибрид: восстановление живёт на стороне владельца данных — форвард.
-    const forwarded = await forwardRemoteSession(
-      c, id, (client, localId) => client.retrySessionRecovery(localId), undefined, 202,
-    );
-    if (forwarded) return forwarded;
-    // ADR-148: решению о повторе нужны `currentStream`/`status`/`parentId`/
-    // `sessionOrigin`/`pendingMessages` — метаданные без истории.
-    const session = await sessionManager.getSessionMeta(id);
-    if (!session) {
-      return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
-    }
-    // Занята — повтор невозможен (ход идёт; сброс счётчика ждал бы его конца).
-    if (session.currentStream || session.status?.blocked || isTurnActive(session, queueManager)) {
-      return c.json({
-        error: {
-          code: 'LOCKED',
-          message: messages.recoveryLocked?.(c) ?? 'Сессия занята — повтор восстановления невозможен',
-        },
-      }, 409);
-    }
-    let outcome: Awaited<ReturnType<typeof continueWork>>;
-    try {
-      outcome = await continueWork(
-        {
-          sessionManager,
-          queueManager,
-          eventBus,
-          processMessage,
-          // Тело (указания ребёнку) передаётся только когда оно есть: пустой
-          // объект неотличим от «никаких указаний», а лишний аргумент
-          // раздувает контракт вызова.
-          startSubagentResume: (childId, body) => (body
-            ? orchestrator.startSubagentResume(childId, body)
-            : orchestrator.startSubagentResume(childId)),
-          replayOpenTaskCalls: (sessionId) => orchestrator.replayOpenTaskCalls(sessionId),
-        },
-        id,
-        { intent: 'retry' },
-      );
-    } catch (err) {
-      // Дочерняя сессия: валидация/запуск прогона — `startSubagentResume`.
-      if (err instanceof SubagentResumeError) {
-        return c.json({ error: { code: err.code, message: err.message } }, err.httpStatus as 400 | 404 | 409);
-      }
-      return c.json({ error: { code: 'INTERNAL_ERROR', message: String(err) } }, 500);
-    }
-    switch (outcome.status) {
-      case 'child_started':
-        return c.json({
-          status: 'started',
-          child_session_id: outcome.childSessionId,
-          stream_id: outcome.streamId,
-        }, 202);
-      case 'resumed':
-        return c.json({ status: 'resumed', stream_id: outcome.streamId }, 202);
-      case 'retried':
-        return c.json({
-          status: 'retried',
-          message_id: outcome.messageId,
-          stream_id: outcome.streamId,
-        }, 202);
-      case 'queued':
-        return c.json({ status: 'queued' }, 202);
-      default:
-        return c.json({ status: 'nothing_to_resume' }, 200);
-    }
-  });
+  // Монтируется **внутрь** приложения сессий на прежнем месте (порядок
+  // регистрации роутов не менялся), то есть под тем же prefix-guard'ом доступа
+  // (инвариант 16: проверок доступа в обработчиках нет). Правила продолжения и
+  // восстановления не копировались: «Продолжить»/«Повторить» идут через единый
+  // шов `sessions/continue-work.ts` (`intent:'continue'`/`'retry'`), доигрывание
+  // открытых `task`-вызовов — `orchestrator.replayOpenTaskCalls` (ADR-155), а
+  // помощник «ход идёт» передаётся явно (`isTurnActive` — одна копия правила).
+  // ===========================================================================
+  app.route(
+    '/',
+    createSessionRecoveryRoutes({
+      requireAuth: auth.requireAuth,
+      scope: scoped,
+      forwardRemoteSession,
+      sessionManager,
+      eventBus,
+      queueManager,
+      processMessage,
+      orchestrator,
+      // Дефолты `DEFAULT_MESSAGES` подставлены выше (слияние `opts.messages`) —
+      // здесь тексты уже разрешены.
+      messages: {
+        sessionNotFound: messages.sessionNotFound,
+        detachInvalidType: messages.detachInvalidType ?? DEFAULT_MESSAGES.detachInvalidType!,
+        detachUnsupported: messages.detachUnsupported ?? DEFAULT_MESSAGES.detachUnsupported!,
+        ...(messages.recoveryLocked ? { recoveryLocked: messages.recoveryLocked } : {}),
+      },
+      isTurnActive,
+      ...(deps.getRemoteClient ? { getRemoteClient: deps.getRemoteClient } : {}),
+    }),
+  );
 
   // ===========================================================================
   // ADR-095 шаг S7: сжатие контекста сессии — `POST /:id/summarize` и

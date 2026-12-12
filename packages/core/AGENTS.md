@@ -881,7 +881,10 @@
   шаг реестра и публикации `permission.replied`/`permission.hold` уехали с роутами),
   сжатие контекста (`summarize`, `context/compact`) — `routes/sessions-compact.ts`
   (`createSessionCompactRoutes`, шаг S7; суммаризация — служебное сообщение в очередь,
-  компактизация — `compactSessionContext` без хода, у обоих — шов бюджета ADR-157):
+  компактизация — `compactSessionContext` без хода, у обоих — шов бюджета ADR-157),
+  detach/восстановление (`background`, `resume-subagent`, `recovery/retry`) —
+  `routes/sessions-recovery.ts` (`createSessionRecoveryRoutes`, шаг S8; правила
+  продолжания/восстановления — только в шве `sessions/continue-work.ts`):
   монтируются **внутрь** `createSessionRoutes` на прежних местах, шов форварда
   передаётся им явно — тип один (`SessionRemoteForward` в `routes/remote-forward.ts`).
 - LLM локальных сессий в гибриде — через `RemoteProvider` →
