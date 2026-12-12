@@ -612,7 +612,9 @@ O4a): в `_processMessage` один `const st = ...`, обращения — `st
 `ToolContext` — `engine/orchestrator/tool-context.ts` (единственная точка, 86 зависимостей
 явно). Ранний путь ввода (кроме системных сообщений и micro-first) —
 `engine/orchestrator/command-handlers.ts` (`handleCommand`/`handleDollarSkills`/`handleScriptRun`:
-`/`-команды`, `$name`-скиллы, `!name args`-скрипты + их константы/хелперы, ADR-126).
+`/`-команды`, `$name`-скиллы, `!name args`-скрипты + их константы/хелперы, ADR-126), а
+восстановление открытых tool-вызовов (ADR-155) — `engine/orchestrator/resume-open-calls.ts`
+(`repairOpenCalls`).
 Правило одно: в `orchestrator.ts` остаётся класс и скелет цикла, а шаг/фаза —
 модуль с явным объектом депсов, без замыканий на `this` (замыкания разрешены только в
 сборщике депсов на стороне фасада).
@@ -2947,7 +2949,10 @@ O4a): в `_processMessage` один `const st = ...`, обращения — `st
   Исполнение идёт **обычным путём** (`orchestrator._buildToolContext` + permission-слой хода) — второй
   сборки `ToolContext` быть не должно (единственная сборка — `orchestrator/tool-context.ts`,
   ADR-095 шаг O1; метод класса — тонкий делегат); переисполняются только read-only тулы
-  (`recovery: 'replay'`, гейт — `engine/tools/recovery-census.test.ts`).
+  (`recovery: 'replay'`, гейт — `engine/tools/recovery-census.test.ts`). Сам проход (резолверы →
+  переисполнение → tombstone, свой `AbortController` на проход, per-session MCP-скоуп, IPI-фильтр)
+  живёт в `engine/orchestrator/resume-open-calls.ts` (`repairOpenCalls`, ADR-095 шаг O5b-2); сборка
+  `ToolContext` и права перепроверяются там же — второй копии правил нет.
   `turn-repair-resolvers.ts` — **доменные резолверы** (ADR-155, аддендум B1/B2): `createQuestionResolver`
   (запись вопроса: `answered` → результат из записи, `pending` → перевзвод `rearmPending`,
   `cancelled` → причина) и `createApprovalResolver` (ожидание подтверждения: перевзвод по durable-записи

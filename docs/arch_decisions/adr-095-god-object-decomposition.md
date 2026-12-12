@@ -81,7 +81,7 @@
 
 Метрики-гейт этих файлов (потолки — в `scripts/size-budget.json`, сверка — `scripts/adr-check.mjs`):
 
-<!-- code-metrics: packages/core/src/engine/orchestrator.ts = 8828 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator.ts = 8692 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-plan.ts = 796 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-commit.ts = 674 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-execute.ts = 503 -->
@@ -94,6 +94,7 @@
 <!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-call.ts = 630 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/tool-context.ts = 678 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/command-handlers.ts = 657 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator/resume-open-calls.ts = 256 -->
 <!-- code-metrics: packages/core/src/server/routes/sessions.ts = 2129 -->
 <!-- code-metrics: packages/ui/src/stores/transportStore.ts = 387 -->
 <!-- code-metrics: packages/ui/src/stores/transport/connection.ts = 486 -->
@@ -2111,6 +2112,38 @@ continuation: инструкция продолжить обрезанный о�
 событий не значатся); тесты `src/engine/orchestrator*` не правились; гейты 0/OK. Потолок
 `orchestrator.ts` снижен `9 279 → 8 828` тем же диффом.
 
+**Декомпозиция (orchestrator, шаг O5b-2):** восстановление открытых tool-вызовов вынесено в
+`orchestrator/resume-open-calls.ts` (**256**; `orchestrator.ts` `8 828` → **`8 692`**).
+Модуль — весь проход начала хода (ADR-155, аддендум): свой `AbortController` на проход
+(живёт до конца прохода, абортится сигналом хода — «Стоп» прерывает и replay), per-session
+MCP-скоуп (`resolveMcpDecisions` → активный набор), **один вход проверки прав** на два
+потребителя (`evaluateCall`: переисполнение `recovery:'replay'` и исполнение
+подтверждённого вызова — второй сборки нет, иначе пути расходятся в правах ADR-025/ADR-029),
+единый исполнитель `createTurnRepairToolRunner` (реестр → MCP-скоуп → переоценка прав →
+`ToolContext` хода → исполнение → IPI-фильтр ADR-146), сборка доменных резолверов
+(`createTurnRepairResolvers`: `question`/`approval`, тот же шов «Разрешить в сессии», что у
+живого пути) и сам шов `repairOpenCallsBeforeTurn`. Вызывается подготовкой хода
+(`phases/process-setup.ts`, шаг `repairOpenCalls`) — то есть на входе **следующего** прогона,
+не в boot; `repairToolPairing` в `GatewayProvider` остаётся страховкой на отправке, а не
+заменой инварианту. ADR-155 сохранён дословно: `task` с durable `parent_call_id`
+доигрывается ребёнком, `question`/`approval` ждут ответа человека (перевзвод ожидания),
+прочие — tombstone.
+
+Среда едет явно (`RepairOpenCallsDeps`, 13 полей): резолвер MCP-решений, шов реестра тулов
+(`getToolDef`), единственная сборка `ToolContext`, политика IPI (`securityConfig` +
+`dictionaryStore`), порты ожиданий (`questionService`, `approvals`, `grantRestoredSessionAllow`),
+порт сессий и шина, периметр (`getProtectedPaths`/`getProtectedPathsEnabled`) и `runtimeDeps`.
+Метод класса — тонкий делегат с той же сигнатурой; тип входа `RepairOpenCallsTurnInput`
+остался объявленным в фасаде (модуль берёт его **только типом** — рантайм-цикла нет).
+Дословность: нормализованный `diff` (снятие отступа/комментариев, `this._X` → `deps.X`,
+канонический заголовок, сборка источника ожиданий свёрнута в деп фасада, реестр тулов
+приходит швом) — по **96** строкам кода с обеих сторон **пуст** (`tmp/proof-o5b2.py`).
+Поверхность фасада (AST) — без изменений (добавлен приватный `_repairOpenCallsDeps`, снят
+класс-метод, ставший делегатом); из фасада ушли 4 импорта и тип `ToolDefinition`; переписи
+`events/*-census`, `backend/src/app/approval-ws.test.ts`, `session-write-census` — не
+правились (пути публикаций и записи не двигались); тесты не правились; гейты 0/OK. Потолок
+`orchestrator.ts` снижен `8 828 → 8 692` тем же диффом.
+
 ### Что осталось (волна декомпозиции)
 
 Гейт и честный статус — сделано; сама декомпозиция идёт волной. Порядок (риск × польза, по
@@ -2160,18 +2193,31 @@ continuation: инструкция продолжить обрезанный о�
    K2c `call-provider`; K2d `execute-tools`; K2e `finalize-turn`; K3a `phases/finalize/` по исходам;
    K3b `phases/tools/` по шагам). Все модули в норме 800 (макс. 599); сам `run-cycle.ts` остался
    скелетом (1 998, потолок бюджета) — кандидаты K4 перечислены в шапке модуля.
-5. `core/src/engine/orchestrator.ts` (12 522 → **9 279**, волна O идёт: шаг O1 — `ToolContext`
+5. `core/src/engine/orchestrator.ts` (12 522 → **8 692**, волна O: шаг O1 — `ToolContext`
    вынесен в `orchestrator/tool-context.ts` (678); шаг O2 — подготовка шага вынесена в
    `orchestrator/phases/tool-loop-prepare.ts` (411); шаг O3 — пролог хода
    `phases/tool-loop-start.ts` (484); шаг O4a — объект состояния хода
    `tool-loop/cycle-state.ts` (298); шаг O4b — вызов провайдера `phases/tool-loop-call.ts` (630);
    шаг O6 — исход шага `phases/tool-loop-outcome.ts` (729); шаг O5a — батч тулов пятью модулями
-   (`phases/tool-loop-{result 496, permission 390, plan 796, commit 674, execute 503}.ts`).
-   Осталось (следующая волна): O5b — остатки политики шага (hard stop doom-loop, счётчики
-   deny-петли, ремарка о провале, `roleBlocked*`, медиа результатов), затем техничеcкая
-   обвязка фасада (`_processSetupDeps`/`_processFinalizeDeps`, персисты/`_saveAssistantMessage`,
-   `orchestrator/resume.ts`) — без этого файл в норму 800 не сходится) —
-   **последним**, фазами под тестами; риск высокий (~3–5 д).
+   (`phases/tool-loop-{result 496, permission 390, plan 796, commit 674, execute 503}.ts`);
+   шаг O5b-1 — обработчики `/`, `$` и `!`-ввода `orchestrator/command-handlers.ts` (657);
+   шаг O5b-2 — восстановление открытых вызовов `orchestrator/resume-open-calls.ts` (256)).
+   **Осталось в файле:** скелет `_processMessage` (573), конструктор (387 — публичная
+   сборка опций) и его сборщики депсов (`_toolContextDeps` 106, `_subagentResumeDeps` 100,
+   `_processSetupDeps`/`_processFinalizeDeps`/`_repairOpenCallsDeps`/`_commandHandlerDeps`),
+   публичные методы фасада (`getPromptInfo` 143, `startSubagentResume` 104 и пр.),
+   `_injectToolAttachments` (142), `_tryMidTurnCompression` (123), резюме саб-агента
+   (`_beginSubagentResumeRun` 111 + `startSubagentResume` 104 + `_subagentResumeDeps` 100),
+   персисты (`_saveAssistantMessage` 93, `_handleInterruptedGeneration` 110) — 188 членов класса,
+   около 6 800 строк.
+   **Честная оценка нормы 800:** недостижима выносом швов — только конструктор (387) и скелет
+   `_processMessage` (573) вместе дают **960** > 800, а это несократимые в текущей конструкции
+   части (сборка опций и оркестрация фаз). Реалистичный следующий шаг — не «догнать 800», а
+   осознанно *держать потолок бюджета*: ещё ≈3–5 шагов выноса (резюме саб-агента, персисты +
+   `*Deps`-обвязка, `_injectToolAttachments`/`_tryMidTurnCompression`) дают ≈2 000–2 500 строк —
+   скелет с одной ответственностью. Норма 800 для этого файла требует **разделения самого
+   класса** (сервисы резюме/персиста/композиции отдельными объектами), а не очередного шва —
+   это отдельное решение, а не шаг волны.
 
 Каждый файл держит свой потолок в `scripts/size-budget.json`; потолок снижается в том же коммите,
 который уменьшает файл (ратчет виден в диффе).

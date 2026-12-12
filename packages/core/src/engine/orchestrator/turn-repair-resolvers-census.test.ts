@@ -5,11 +5,12 @@
  * ## Зачем
  *
  * Резолверы (`question` — durable-запись вопроса, `approval` — durable-ожидание
- * подтверждения) зовут **два** цикла: основной ход (`orchestrator._repairOpenCalls`)
- * и прогон саб-агента (`tools/task/run-cycle.ts`, в том числе ребёнок, поднятый
- * boot-восстановлением). История болезни: у ребёнка резолверы не подключались
- * вовсе (передавалась только стратегия тула), и висевшие в дочерней сессии
- * вопрос/подтверждение закрывались tombstone'ом вместо доигрывания.
+ * подтверждения) зовут **два** цикла: основной ход (`orchestrator._repairOpenCalls` →
+ * `orchestrator/resume-open-calls.ts`, ADR-095 шаг O5b-2) и прогон саб-агента
+ * (`tools/task/run-cycle.ts`, в том числе ребёнок, поднятый boot-восстановлением).
+ * История болезни: у ребёнка резолверы не подключались вовсе (передавалась
+ * только стратегия тула), и висевшие в дочерней сессии вопрос/подтверждение
+ * закрывались tombstone'ом вместо доигрывания.
  *
  * Поэтому сборка **одна** — `createTurnRepairResolvers` в
  * `orchestrator/turn-repair-resolvers.ts`. Этот тест — гейт: как только кто-то
@@ -102,7 +103,9 @@ describe('ADR-155: единая сборка доменных резолверо
   it('оба цикла подключают фабрику (положительная половина гейта)', () => {
     const read = (rel: string): string => readFileSync(join(REPO_ROOT, rel), 'utf8');
     const callSites = [
-      'packages/core/src/engine/orchestrator.ts',
+      // ADR-095 (шаг O5b-2): основной ход зовёт фабрику из вынесенного модуля
+      // (`repairOpenCalls`); фасад остаётся точкой входа (`_repairOpenCalls`).
+      'packages/core/src/engine/orchestrator/resume-open-calls.ts',
       'packages/core/src/engine/tools/task/run-cycle.ts',
     ];
     for (const rel of callSites) {

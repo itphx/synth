@@ -1,4 +1,4 @@
-import type { Message, Project, Session, ProviderConfig as SharedProviderConfig, TokenUsage, AgentDefinition, PromptMeta, PromptManifest, PromptState, PromptHistoryInfo, PromptToolDetail, ToolsPolicy, ToolsDisabledConfig, McpServerEffective, McpToolDetail, McpNetworkPolicy, SkillsDisabledRequest, ProfileStore, SessionWorktree, AttachmentModality, AttachmentFamily, AttachmentsConfig, ModelConfig, MediaPartData, Part, ToolAttachmentRef, ModelCompatibility, ContextWindowPolicy, ToolContext, ToolDefinition, CommandAuditEntry, CommandAuditTool, AuthorityPrincipal } from '@itphx/synth-shared';
+import type { Message, Project, Session, ProviderConfig as SharedProviderConfig, TokenUsage, AgentDefinition, PromptMeta, PromptManifest, PromptState, PromptHistoryInfo, PromptToolDetail, ToolsPolicy, ToolsDisabledConfig, McpServerEffective, McpToolDetail, McpNetworkPolicy, SkillsDisabledRequest, ProfileStore, SessionWorktree, AttachmentModality, AttachmentFamily, AttachmentsConfig, ModelConfig, MediaPartData, Part, ToolAttachmentRef, ModelCompatibility, ContextWindowPolicy, ToolContext, CommandAuditEntry, CommandAuditTool, AuthorityPrincipal } from '@itphx/synth-shared';
 import { MessageRole, nowISO, generateId, makeMediaPart, makeTextPart, generateStreamId, STEER_INTERRUPTED_METADATA_KEY, attachmentsConfigSchema, appendMediaPlaceholders, mediaTypeOfMime, nativeAudioFormatForMime } from '@itphx/synth-shared';
 import type { RouterConfig, PermissionConfig, PermissionRule, PlanMode, SessionMode, SecurityConfig, LLMGatewayConfig, ReasoningLevel, PermissionDecision, PermissionPreview, Currency, InstructionsConfig, WorkspaceOutsideRootPolicy, DecisionConfig, SshMode } from '@itphx/synth-shared';
 import type { AutoTitleConfig } from '@itphx/synth-shared/config';
@@ -141,18 +141,9 @@ import {
   resumeOpenTaskCalls,
   type ToolCallResult,
 } from './orchestrator/turn-repair.js';
-// ADR-155 (аддендум): закрытие открытых вызовов в начале хода с переисполнением
-// (`recovery: 'replay'`) — вынесенный шов (`orchestrator/turn-repair-replay.ts`).
-import { repairOpenCallsBeforeTurn, type RepairOpenCallsResult, type RepairToolCall } from './orchestrator/turn-repair-replay.js';
-// ADR-155 (аддендум B1/B2): доменные резолверы открытых вызовов (`question` —
-// durable-запись вопроса, `approval` — durable-ожидание подтверждения). Задача —
-// доиграть по состоянию, а не вписать tombstone в разрыв истории. Сборка —
-// **единая фабрика** (`turn-repair-resolvers.ts`): её же использует прогон
-// саб-агента, иначе резолверы ребёнка разошлись бы с родительскими.
-import { createTurnRepairResolvers } from './orchestrator/turn-repair-resolvers.js';
-// ADR-155 (аддендум B2): единый исполнитель восстановленного вызова
-// (гейт прав → исполнение → фильтр контента) — общий у родителя и ребёнка.
-import { createTurnRepairToolRunner } from './tools/repair-tool-runner.js';
+// ADR-155 (аддендум): результат закрытия открытых вызовов в начале хода — тот же
+// тип, что отдаёт вынесенный шов (`orchestrator/resume-open-calls.ts`).
+import type { RepairOpenCallsResult } from './orchestrator/turn-repair-replay.js';
 // ADR-155 (аддендум B2) × ADR-029: тип входа шва «Разрешить в сессии» для
 // восстановленного ожидания — его получает прогон саб-агента через `extra`.
 import type { GrantRestoredSessionAllowInput } from './tools/task/types.js';
@@ -288,6 +279,9 @@ import {
   handleScriptRun,
   type CommandHandlerDeps,
 } from './orchestrator/command-handlers.js';
+// ADR-095 (шаг O5b-2): восстановление открытых tool-вызовов в начале хода
+// (ADR-155) — доменные резолверы, переисполнение и tombstone.
+import { repairOpenCalls, type RepairOpenCallsDeps } from './orchestrator/resume-open-calls.js';
 
 import { toCoreProviderConfig } from './router/index.js';
 
@@ -4911,175 +4905,45 @@ export class ChatOrchestrator {
    * инстанса (`web_fetch` до 30 с, `ssh_exec` до 120 с), а здесь уже есть
    * таймауты инструментов и живой сигнал хода («Стоп» прерывает и replay).
    *
-   * Исполнение — **обычный путь тула**: определение из реестра, тот же
-   * permission-слой (действие, отличное от `allow`, переисполнять не даёт:
-   * `ask` в начале хода подтверждать некому — вызов закрывается tombstone'ом) и
-   * тот же `ToolContext` (`_buildToolContext`) с контроллером отмены, привязанным
-   * к сигналу хода. Переисполняются только read-only инструменты, поэтому журнал
-   * исполнений команд и внешний чекер здесь не применяются (депт: события
-   * вызова `tool_call.started/result` для replay не публикуются — это служебная
-   * запись восстановления, а не шаг хода).
+   * ADR-095 (шаг O5b-2): тело вынесено в `orchestrator/resume-open-calls.ts`
+   * (`repairOpenCalls`); сигнатура и результат те же — метод остаётся тонким
+   * делегатом.
    */
   private async _repairOpenCalls(
     turn: RepairOpenCallsTurnInput & RepairTurnProvider,
   ): Promise<RepairOpenCallsResult> {
-    const session = turn.session;
-    // Свой контроллер на проход: `executeToolDef` и тулы видят `abortSignal`,
-    // а «Стоп»/истечение хода абортят его через сигнал хода.
-    const toolAbortController = new AbortController();
-    const onAbort = (): void => toolAbortController.abort();
-    if (turn.signal.aborted) onAbort();
-    else turn.signal.addEventListener('abort', onAbort, { once: true });
+    return repairOpenCalls(turn, this._repairOpenCallsDeps());
+  }
 
-    // ADR-071 §2.1: MCP-тул вне активного набора сессии недоступен и при
-    // переисполнении — тот же per-session скоуп, что у цикла шага.
-    const activeMcpServers = this._resolveMcpDecisions(session, turn.projectForState)
-      .filter((decision) => decision.enabled)
-      .map((decision) => decision.name);
-    const activeMcpSet = new Set(activeMcpServers);
-
-    /**
-     * Оценка прав вызова — **тот же вход** проверки, что у вызова шага.
-     *
-     * Один вход на два потребителя (переисполнение `recovery: 'replay'` и
-     * исполнение подтверждённого вызова): второй сборки быть не должно — иначе
-     * пути расходятся в правах (`ADR-025/ADR-029`).
-     */
-    const evaluateCall = (
-      call: RepairToolCall,
-      toolDef: ToolDefinition,
-    ): PermissionDecision => turn.permissionEvaluator.check({
-      toolName: call.name,
-      params: call.args,
-      workingDir: turn.workingDir,
-      ...(turn.allowedRoots ? { allowedRoots: turn.allowedRoots } : {}),
-      capabilities: toolDef.capabilities,
-      authorityContext: {
-        sessionId: session.id,
-        principal: turn.turnPrincipal,
-        ...(turn.effectiveAgentRole ? { agentId: turn.effectiveAgentRole } : {}),
-        turnId: turn.streamId,
-        turnContext: turn.authorityTurn,
-      },
-      toolSource: toolDef.source,
-      agentCapabilities: turn.agentDef?.capabilities,
-      sessionMode: turn.sessionMode,
-      planMode: turn.planMode,
-      planApproved: turn.planApproved,
-      mcpToolSettings: session.settings.mcpToolSettings,
-      shellPolicy: this._getProtectedPaths() ?? undefined,
-      protectedPaths: this._getProtectedPaths() ?? undefined,
-      protectedPathsEnabled: this._getProtectedPathsEnabled(),
-      runtimeDeps: this._runtimeDeps,
-      workspaceReady: turn.workspaceReady,
-    });
-
-    /**
-     * Исполнение вызова при восстановлении хода — **тот же шов**, что у
-     * ребёнка (`createTurnRepairToolRunner`, ADR-155 аддендум B2).
-     *
-     * Внутри одна цепочка «реестр → MCP-скоуп → переоценка прав → `ToolContext`
-     * хода → исполнение → фильтр контента (ADR-146)». Различия циклов передаются
-     * данными (`getToolDef`/`evaluate`/`buildContext`/`filter`), а не второй
-     * копией правил: копия уже расходилась бы в правах и в IPI-обёртке.
-     */
-    const runTool = createTurnRepairToolRunner({
+  /**
+   * ADR-095 (шаг O5b-2): зависимости вынесенного восстановления открытых вызовов
+   * (`orchestrator/resume-open-calls.ts`).
+   *
+   * Собираются на каждый проход: значения читаются здесь и сейчас, поэтому
+   * позднее связывание (живой реестр тулов, права сессии, порты ожиданий) ведёт
+   * себя ровно как прежнее обращение к `this._X` внутри метода. Функции-швы
+   * приходят замыканиями, чтобы модуль не знал класса.
+   */
+  private _repairOpenCallsDeps(): RepairOpenCallsDeps {
+    return {
+      resolveMcpDecisions: (session, project) => this._resolveMcpDecisions(session, project),
       getToolDef: (name) => this._toolRegistry?.get(name),
-      // ADR-071 §2.1: MCP-тул вне активного набора сессии недоступен и при
-      // переисполнении — тот же per-session скоуп, что у цикла шага.
-      isAvailable: (toolDef) => toolDef.source !== 'mcp'
-        || (toolDef.mcpServer != null && activeMcpSet.has(toolDef.mcpServer)),
-      evaluate: evaluateCall,
-      buildContext: (call) => this._buildToolContext({
-        session,
-        message: turn.message,
-        streamId: turn.streamId,
-        projectForState: turn.projectForState,
-        workingDir: turn.workingDir,
-        ...(turn.allowedRoots ? { allowedRoots: turn.allowedRoots } : {}),
-        ...(turn.sessionWorktree ? { sessionWorktree: turn.sessionWorktree } : {}),
-        provider: turn.provider,
-        providerName: turn.providerName,
-        modelName: turn.modelName,
-        toolPrincipal: turn.toolPrincipal,
-        effectiveAgentRole: turn.effectiveAgentRole,
-        activeMcpServers,
-        executionProfileResolution: turn.executionProfileResolution,
-        browserProfileResolution: turn.browserProfileResolution,
-        workspaceReady: turn.workspaceReady,
-        publishChunk: turn.publishChunk,
-        // id вызова — тот же, что в истории: вложенность событий и
-        // `extra.callId` у саб-агента остаются привязанными к нему.
-        tcId: call.id,
-        permissionRef: { config: turn.permissionConfig },
-        // Коллектор исходящих частей (вложения ответа) принадлежит **ходу**,
-        // которого после рестарта нет. Поэтому тулы, которым он нужен
-        // (`send_attachment`), в доигрывании не участвуют вовсе — резолвер
-        // подтверждения отвечает «повтори вызов» (`RESUME_UNSUPPORTED_TOOLS`),
-        // а не отправляет половину. Для остальных тулов коллектор не нужен,
-        // и пустой массив — точное значение, а не заглушка.
-        outboundParts: [],
-        sessionMode: turn.sessionMode,
-        planMode: turn.planMode,
-        planApproved: turn.planApproved,
-        toolAbortController,
-      }),
-      filter: {
-        // ADR-146: результат инструмента проходит **единый** слой фильтрации
-        // контента — тот же, что у цикла шага. Резолвер подтверждения исполняет
-        // ЛЮБОЙ тул (`execute_shell`, `web_fetch`, MCP), его вывод — недоверенный.
-        promptInjection: this._securityConfig.promptInjection,
-        ...(this._dictionaryStore ? { dictionaryStore: this._dictionaryStore } : {}),
-        language: session.settings.language || 'ru',
-        workingDir: turn.workingDir,
-        ...(turn.allowedRoots ? { allowedRoots: turn.allowedRoots } : {}),
-      },
-    });
-
-    /**
-     * Разрешение вызова доигрыванием (ADR-155, аддендум B2): `question` — запись
-     * вопроса, `approval` — ожидание подтверждения (вызов ждёт ответа/исполняется
-     * после `approved`). Сборка — **единая фабрика**: ровно её же использует
-     * прогон саб-агента, поэтому `send_attachment`, порядок «вопрос →
-     * подтверждение» и поиск записи по `tool_call_id` у циклов не расходятся.
-     */
-    const resolveCall = createTurnRepairResolvers({
-      ...(this._questionService ? { questionService: this._questionService } : {}),
+      buildToolContext: (params) => this._buildToolContext(params),
+      securityConfig: this._securityConfig,
+      dictionaryStore: this._dictionaryStore,
+      questionService: this._questionService,
       approvals: {
         listByCallId: (sessionId) => this._approvalManager.listByCallId(sessionId),
         rearmPending: (record, opts) => this._approvalManager.rearmPending(record, opts),
         removePending: (approvalId) => this._approvalManager.removeRestored(approvalId),
       },
-      executeApprovedCall: (call) => runTool(call, 'approved'),
-      // ADR-155 (аддендум B2): ответ «Разрешить в сессии» (`once: false`)
-      // доводится до правила в сессии тем же швом, что живой путь. Иначе
-      // перевзведённое ожидание исполняло инструмент, но правило не писало, и
-      // следующий такой же вызов спрашивал заново.
-      grantSessionAllow: (record) => this._grantRestoredSessionAllow(session, record),
-    });
-
-    try {
-      return await repairOpenCallsBeforeTurn({
-        sessionId: session.id,
-        sessionManager: this._sessionManager,
-        eventBus: this._eventBus,
-        // ADR-029/ADR-025: тот же permission-слой, что у вызова шага (внутри
-        // `runTool`: вход проверки один на оба пути — переисполнение и
-        // исполнение подтверждённого вызова, ADR-155 B2).
-        execute: (call: RepairToolCall) => runTool(call, 'replay'),
-        // ADR-155 (аддендум B1/B2): доменные резолверы. `question` — запись
-        // вопроса durable: ход **ждёт** ответа (ожидание перевзводится
-        // `rearmPending`), а не пишет tombstone. `approval` — durable-ожидание
-        // подтверждения: `approved` → исполнение ровно один раз (`executeApprovedCall`
-        // = `runTool`, гейт повторно не спрашивается), `denied` → отказ с причиной,
-        // не решено → ждём. Остальные имена — `null`, решает стратегия `recovery`
-        // (`task` доигрывается в boot/`run-cycle`).
-        resolve: resolveCall,
-        abortSignal: toolAbortController.signal,
-      });
-    } finally {
-      turn.signal.removeEventListener('abort', onAbort);
-    }
+      grantRestoredSessionAllow: (session, record) => this._grantRestoredSessionAllow(session, record),
+      sessionManager: this._sessionManager,
+      eventBus: this._eventBus,
+      getProtectedPaths: () => this._getProtectedPaths(),
+      getProtectedPathsEnabled: () => this._getProtectedPathsEnabled(),
+      runtimeDeps: this._runtimeDeps,
+    };
   }
 
   /**
