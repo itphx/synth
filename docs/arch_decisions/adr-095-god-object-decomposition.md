@@ -82,7 +82,7 @@
 Метрики-гейт этих файлов (потолки — в `scripts/size-budget.json`, сверка — `scripts/adr-check.mjs`):
 
 <!-- code-metrics: packages/core/src/engine/orchestrator.ts = 12522 -->
-<!-- code-metrics: packages/core/src/server/routes/sessions.ts = 3899 -->
+<!-- code-metrics: packages/core/src/server/routes/sessions.ts = 2287 -->
 <!-- code-metrics: packages/ui/src/stores/transportStore.ts = 5564 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/run-cycle.ts = 4186 -->
 <!-- code-metrics: packages/core/src/server/app/deps.ts = 1824 -->
@@ -957,6 +957,47 @@ ADR-157) и авто-detach ADR-111. Хелперы поделены по пот
 диффом; переписи переведены на новый файл и имя фабрики (публикаций и
 `session.updated`).
 
+**Декомпозиция (сессии, шаг S11):** CRUD сессии, сводки и «Стоп» (`GET /`,
+`POST /`, `GET /:id`, `PATCH /:id`, `DELETE /:id`, `GET /:id/status|prompt|
+memory|stats`, `POST /:id/abort` — ~1 390 строк тел) вынесены в под-фабрики
+`routes/sessions-crud.ts`. **Четыре фабрики, а не одна:** группы роутов в файле
+разделены другими монтированиями (`optimization`, `notes`, `prompt`, `messages`),
+и порядок регистрации обязан совпасть с прежним — `createSessionCrudRoutes`
+(`GET /`, `POST /`, `GET/PATCH/DELETE /:id`), `createSessionSummaryRoutes`
+(`status`/`prompt`/`memory`), `createSessionStatsRoutes` (`stats`),
+`createSessionAbortRoutes` (`abort`); проверено разворотом `app.route('/', …)` в
+список «метод + путь» — последовательность из 59 маршрутов совпала с baseline
+построчно. **Дословность** (сверка построчным `diff`): расхождения только
+механические — `auth.requireAuth` → `requireAuth` (auth-контракт передан полем
+`…RoutesDeps`), `opts.<hook>` → `<hook>` (пять EventHub/видимости-хуков
+переданы полями зависимостей), `deps.eventBus`/`deps.orchestrator.…` →
+`eventBus`/`orchestrator.…` (деструктуризация фабрики), `pendingApprovalCounts()`
+→ `pendingApprovalCounts(orchestrator)` (хелпер стал модульной функцией — правило
+одно с `GET /:id/status`). Поведение дословно: проекция `allowedProjects` до RBAC
+и до порта (ADR-052), проверки `parentId`/`projectId` из тела (инвариант 32:
+`ensureParentAccess`/`ensureProjectEditAccess`), создание через funnel
+`RequestSessionService` + `session.created` (инварианты 15/18), security-поля
+`PATCH` за route-level guard'ом `session-security-fields-guard.ts` (инвариант 33,
+«эхо» неизменённого поля не 403), перенос через `SessionMoveService` (ADR-142,
+`409` на живые ресурсы, согласие даёт только человек), worktree-привязка ADR-114,
+журнал `scope:'permission'` (`revoke`/`allow`, актор — запросивший), порядок
+публикаций `renamed → updated → moved → worktree.updated`, сводки без истории
+(`SUMMARY_SERIALIZE_OPTS`, ADR-148), «Стоп» через общий шов
+`sessions/turn-abort.ts` с ответом `202` сразу (`Perf P3`). Хелперы поделены по
+потребителям: **уехали** `invalidMetaMessage`, `parseMoveConsent`,
+`revokedAllowRules`/`addedAllowRules` (+типы и `rulesOfPermission`),
+`resolveWorktreeBinding`, `resolveSessionProfileCeilings`/`intersectCeilings`,
+`filterByProject`, `listPage`, `LIST_SERIALIZE_OPTS`, `pendingApprovalCounts`
+(реэкспорт из `routes/sessions.ts` — импорты тестов и константы фабрики не
+менялись); **переданы через `…RoutesDeps`** `serializeForReader`,
+`ensureParentAccess`, `ensureProjectEditAccess`, `ensureModelAccess`,
+`ensureProjectLlmConstraints`, `sessionSecurityFieldsGuard`/`sessionModeGuard`
+(у каждого есть другие потребители в фабрике). 2 287 строк вместо 3 899 (новый
+модуль — 2 130, внесён в бюджет `scripts/size-budget.json`), потолок `sessions.ts`
+снижен тем же диффом; переписи переведены на новый файл и имена фабрик:
+публикаций (`publish-census`), `session.updated` (`session-updated-census`) и
+проектной проекции service-key (`service-projection-census`).
+
 ✅ Реализовано (2026-10-15). Итог по объектам (было → стало) и состояние на 2026-12-11:
 
 | Объект | Было | Стало | Сегодня | Результат |
@@ -991,7 +1032,7 @@ ADR-157) и авто-detach ADR-111. Хелперы поделены по пот
    `plugin-services`, `event-ingress`, `orchestrator-services`). В `deps.ts` остались швы
    композиционного корня: хранилище, `processMessage`, `resumeAfterQuestion`, отложенное
    boot-восстановление, Authority-слой, `live`-аксессоры и `return {…}`.
-2. `core/src/server/routes/sessions.ts` (6 783 → **3 899**, волна S идёт: шаг S1 —
+2. `core/src/server/routes/sessions.ts` (6 783 → **2 287**, волна S идёт: шаг S1 —
    вопросы сессии `routes/sessions-questions.ts`, шаг S2 — заметки `routes/sessions-notes.ts`,
    шаг S3 — ссылки/merge `routes/sessions-references.ts`, шаг S4 — жизненный цикл
    `routes/sessions-lifecycle.ts`, шаг S5 — оптимизация контекста
@@ -1000,7 +1041,8 @@ ADR-157) и авто-detach ADR-111. Хелперы поделены по пот
    `routes/sessions-compact.ts`, шаг S8 — фоновые действия и восстановление
    `routes/sessions-recovery.ts`, шаг S9 — история сообщений и durable-метки
    просмотра `routes/sessions-messages.ts`, шаг S10 — приём сообщения
-   `routes/sessions-prompt.ts`) —
+   `routes/sessions-prompt.ts`, шаг S11 — CRUD/сводки/«Стоп»
+   `routes/sessions-crud.ts`) —
    по группам роутов (CRUD, сообщения/очередь, архив,
    перенос, экспорт); риск ниже среднего (есть матрица доступа `session-idor-matrix.test.ts`) (~2 д).
 3. `ui/src/stores/transportStore.ts` (5 564) — по осям состояния (сообщения/сокет/очередь/индикаторы);

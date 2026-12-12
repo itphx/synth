@@ -86,8 +86,8 @@ interface DeclaredRoute {
 /**
  * Реестр роут-файлов, читающих проектный id из запроса.
  *
- * `applied` — шов проекции в файле: `sessions` (создание/перенос/чтение по
- * сессии), `schedules`, `timers`, `pipeline-project-routes`,
+ * `applied` — шов проекции в файле: `sessions-crud` (создание/перенос/чтение
+ * по сессии, ADR-095 шаг S11; до выноса — `sessions.ts`), `schedules`, `timers`, `pipeline-project-routes`,
  * **`secrets`** (находка раунда 4 §7 — исправлена), **`fs`/`git`/`terminals`**
  * (та же находка: файлы, репозитории и PTY чужого проекта — волна 1),
  * **`context`/`agents`/`skills`/`commands`/`snippets`** (волна 3: контент,
@@ -105,11 +105,12 @@ interface DeclaredRoute {
  */
 const DECLARED: Record<string, DeclaredRoute> = {
   // --- проекция применена (шов `checkServiceProjectProjection`) -----------
-  'sessions.ts': {
+  'sessions-crud.ts': {
     projection: 'applied',
     reason:
       'ADR-052: сессия адресует проект (создание, перенос, чтение) — проекция '
-      + 'применяется до RBAC (`checkServiceProjectProjection`).',
+      + 'применяется до RBAC (`checkServiceProjectProjection`). ADR-095 шаг S11: '
+      + 'CRUD/сводки вынесены из `sessions.ts` в под-фабрику, правило не менялось.',
   },
   'schedules.ts': {
     projection: 'applied',
