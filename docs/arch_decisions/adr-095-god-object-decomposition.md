@@ -67,7 +67,7 @@
 | Файл сегодня | В решении (2026-10-15) | Факт (2026-12-11) | Что произошло |
 |---|---|---|---|
 | `core/src/engine/orchestrator.ts` | 3 777 | 12 522 | +8 745 — тот же файл; `_processMessage` снова 1 404 строки (было ~980) |
-| `core/src/server/app/deps.ts` | 380 (`core/server/app.ts` после выноса) | 3 125 | «центр тяжести» переехал в контейнер зависимостей |
+| `core/src/server/app/deps.ts` | 380 (`core/server/app.ts` после выноса) | 3 081 | «центр тяжести» переехал в контейнер зависимостей |
 | `backend/src/app/deps.ts` | 286 (`backend/src/app.ts` после выноса) | 3 516 | то же в backend |
 | `core/src/server/routes/sessions.ts` | — (в таблицу решения не входил) | 6 783 | роут-фабрика сессий: новый объект |
 | `ui/src/stores/transportStore.ts` | — (в таблицу решения не входил) | 5 564 | стор транспорта: новый объект |
@@ -82,7 +82,7 @@
 <!-- code-metrics: packages/core/src/server/routes/sessions.ts = 6783 -->
 <!-- code-metrics: packages/ui/src/stores/transportStore.ts = 5564 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/run-cycle.ts = 4186 -->
-<!-- code-metrics: packages/core/src/server/app/deps.ts = 3125 -->
+<!-- code-metrics: packages/core/src/server/app/deps.ts = 3081 -->
 <!-- code-metrics: packages/backend/src/app/deps.ts = 3516 -->
 
 **Правило с 2026-12-11:** рост этих файлов выше потолка запрещён (`pnpm size`), а заявленная здесь
@@ -114,6 +114,18 @@ ACL моделей и резолв варианта модель-группы AD
 `ContextOptimizer` осознанно оставлен в `deps.ts`: он получает загрузчики и
 `resolveModelMaxOutputTokens` из нового сборщика тем же ленивым замыканием.
 
+**Декомпозиция (шаг 5):** MCP-контур (менеджер соединений со скрытыми серверами
+исполнителя PROP-135 D1/D2 и портом словарей, сид единого реестра из
+`config.mcpServers` и его карты — ADR-071 §2.4/§2.5, живой резолвер сетевой
+политики §2.3.1, авторизация коннекторов: OAuth-провайдеры и сервис доступов
+ADR-105 Ф3/Ф4, источники токена и секрета vault PROP-145 шаг 2a, а также
+источник состава MCP-серверов исполнителя ADR-077 шаг B2 / PROP-135 слайс
+5b-2) вынесен в доменный сборщик `app/mcp-services.ts` (`createMcpServices` +
+второй этап `attachExecutorMcpServices`) — 3 081 строка вместо 3 125 (новый
+модуль — 218), потолок снижен тем же диффом. Второй этап вызывается на прежнем
+месте — после `createExecutionServices`: резолвер проектного пула приходит
+оттуда, и порядок объявлений ниже не менялся.
+
 ### Исторический итог решения (2026-10-15)
 
 ✅ Реализовано (2026-10-15). Итог по объектам (было → стало) и состояние на 2026-12-11:
@@ -123,7 +135,7 @@ ACL моделей и резолв варианта модель-группы AD
 | `ui/lib/api/synthApi.ts` | 2 596 | 161 | 865 | `lib/api/*` (32 домена) + barrel; контрактный тест; фасад подрос, но под порогом |
 | `shared/types/index.ts` | 1 452 | 51 | 149 | `types/*` (12 модулей) + barrel; экспорты идентичны |
 | `ui/panels/LeftPanel.tsx` | 2 230 | 59 | 63 | `panels/left-panel/*` — шов держится |
-| `core/server/app.ts` | 2 014 | 380 | 951 | `server/app/*` (7 модулей); основная масса переехала в `app/deps.ts` (3 125) |
+| `core/server/app.ts` | 2 014 | 380 | 951 | `server/app/*` (7 модулей); основная масса переехала в `app/deps.ts` (3 081) |
 | `backend/app.ts` | 1 738 | 286 | 615 | `backend/src/app/*` (5 модулей); то же — `app/deps.ts` (3 516) |
 | `core/engine/tools/task.ts` | 1 926 | 29 | 32 | `engine/tools/task/*` (7 модулей); вынесенное стало `task/run-cycle.ts` (4 186) |
 | `core/engine/orchestrator.ts` | 5 393 | 3 777 | 12 522 | `engine/orchestrator/*` (9 модулей) + `phases/*`; `_processMessage` 1 668 → ~980 → 1 404 |

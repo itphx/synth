@@ -37,8 +37,7 @@ import type { RemoteBackendClient } from '../../remote/client.js';
 import {
   SessionManager, EventBus, QueueProcessorManager,
   ContextBuilder, ContextOptimizer, ChatOrchestrator,
-  enqueueUserMessage, requeueMessages, createToolRegistry, createAgentRegistry, McpManager,
-  hiddenMcpServersForExecution,
+  enqueueUserMessage, requeueMessages, createToolRegistry, createAgentRegistry,
   DEFAULT_AGENT_ID, registerStoredAgents, migrateLegacyStoredAgents,
   detectRuntimeDeps, HookBus, startEphemeralSweeper,
   isFfmpegAvailable,
@@ -98,13 +97,6 @@ import {
   createTimerMetrics,
   // ADR-036: общий AuditLogger LLM Gateway (оркестратор + HTTP-роут аудита).
   AuditLogger,
-  // ADR-105 (Ф3): источник access-токена для MCP-коннекторов + OAuth-сервис.
-  OAuthCredentialService,
-  OAuthProviderRegistry,
-  registerOAuthProvidersFromConfig,
-  createRepositoryCredentialSource,
-  // PROP-145 (шаг 2a): подстановка секрета vault в MCP-транспорт.
-  createVaultMcpSecretSource,
   // ADR-101 (Э5): движок пайплайнов, исполнители шагов, обработчики выходов.
   PipelineEngine,
   // ADR-101: реестр активных прогонов (soft-lock + отмена) — общий экземпляр
@@ -146,7 +138,6 @@ import {
   createSecretTransferService,
 } from '../../index.js';
 import { syncProvidersFromEnv } from '../../providers/sync-from-env.js';
-import { attachExecutorMcpSource } from '../../engine/mcp/executor-mcp-source.js';
 import {
   mergeLlmGatewayConfig, mergeSecurityConfig,
   mergeEventsConfig, mergeDecisionConfig, mergePluginsConfig,
@@ -203,6 +194,10 @@ import { createTelemetry } from './telemetry.js';
 // моделей и ADR-156 — модель-группы) — отдельный доменный сборщик
 // (`app/provider-catalog.ts`), чтобы контейнер зависимостей не разрастался.
 import { createProviderCatalog } from './provider-catalog.js';
+// ADR-095 (шаг 5): MCP-контур (менеджер соединений, сид реестра и его карты,
+// авторизация коннекторов, источник серверов исполнителя) — отдельный доменный
+// сборщик (`app/mcp-services.ts`), чтобы контейнер зависимостей не разрастался.
+import { attachExecutorMcpServices, createMcpServices } from './mcp-services.js';
 // ADR-157: бюджеты — оценщик расхода (роллапы + дельта) и служба-шов.
 import { BudgetEvaluator } from '../../budgets/evaluator.js';
 import { BudgetService } from '../../budgets/service.js';
@@ -587,70 +582,27 @@ export async function createStandaloneDeps(
       : startAnalyticsRollupPruner(analyticsRollups, {
           getRetentionDays: () => config.analyticsConfig?.retentionDays ?? 400,
         });
-  const mcpManager = new McpManager({
-    // PROP-135 D1/D2: браузерный MCP-сервер исполнителя остаётся подключённым
-    // (его вызывает `ExecutionPort.browserCall` → `POST /mcp/call`), но его
-    // инструменты не регистрируются — у модели есть встроенные `browser_*`.
-    // `inline` → пусто (`browserMcpServer` там ни при чём).
-    hiddenServers: hiddenMcpServersForExecution(effectiveExecutionConfig),
-    // Advisory-детекция prompt injection в описаниях/`instructions` MCP
-    // (ru+en словарь `injection`) — только пометка в промпте, без блокировки.
-    dictionaryStore,
-    ...(metrics ? { metrics } : {}),
-  });
-  // ADR-071 §2.5: единый источник истины для конфигурации MCP-серверов —
-  // реестр `McpRegistryStore` (в standalone так же, как в managed). Instance-
-  // серверы из `config.mcpServers` сидируются в реестр при старте (идемпотентно
-  // по имени), менеджер заполняется картами реестра. Правка записи реестра
-  // перечитывает карты (`syncMcpManagerFromRegistry`) — серверы из конфига при
-  // этом не исчезают: они уже в реестре.
-  await mcpRegistryStore.seedFromConfig(config.mcpServers ?? {});
-  const mcpMaps = await mcpRegistryStore.toManagerMaps();
-  mcpManager.setConfig(mcpMaps.servers);
-  mcpManager.setServerOrigins(mcpMaps.origins);
-  mcpManager.setServerTrusts(mcpMaps.trusts);
-  mcpManager.setServerAuthors(mcpMaps.authors);
-  mcpManager.setDefaultServers(mcpMaps.defaults);
-  // ADR-071 §2.4: системный мастер-флаг серверов (реестр `enabled`).
-  mcpManager.setServerSystemEnabled(mcpMaps.systemEnabled);
-
-  // ADR-071 §2.3.1: политика сетевого доступа MCP резолвится при каждом
-  // подключении/probe (live; живые соединения остаются на политике коннекта).
-  mcpManager.setNetworkPolicyResolver(() => egressResolver.resolveMcp());
-
-  // ADR-105 (Ф3): коннекторы с `auth.kind='credential'` авторизуются токеном
-  // из слоя доступов (подстановка в транспорт, refresh при 401).
-  const oauthProviders = new OAuthProviderRegistry();
-  // Каталог OAuth-провайдеров из конфига инстанса (`oauth.providers`): без него
-  // refresh живого доступа не работает — провайдера не найти.
-  await registerOAuthProvidersFromConfig(oauthProviders, config.oauthProviders, { dataDir });
-  const oauthCredentialService = new OAuthCredentialService({
-    repo: storageContext.externalCredentials,
-    clientFor: (provider: string) => oauthProviders.clientFor(provider),
-    // ADR-105 (Ф4): журнал операций со слоем доступов (append-only).
-    audit: storageContext.credentialAudit,
-  });
-  mcpManager.setCredentialSource(
-    createRepositoryCredentialSource({
-      repo: storageContext.externalCredentials,
-      refresh: async (credentialId: string) => {
-        await oauthCredentialService.refresh(credentialId);
-      },
-      // ADR-105 (Ф4): подстановка токена в транспорт журналируется (`use`).
-      audit: storageContext.credentialAudit,
-    }),
-  );
-
-  // PROP-145 (шаг 2a): коннекторы с `auth.kind='secret'` авторизуются секретом
-  // vault — значение подставляется в рантайм-транспорт (в реестре остаётся
-  // ссылка), подстановка журналируется в security-аудит (`scope:'mcp'`,
-  // `action:'use'`) без значения.
-  mcpManager.setSecretSource(
-    createVaultMcpSecretSource({
+  // ADR-095 (шаг 5): MCP-контур — менеджер соединений, сид реестра и его карты,
+  // авторизация коннекторов (ADR-071 §2.4/§2.5/§2.3.1, ADR-105 Ф3/Ф4, PROP-145)
+  // — отдельный доменный сборщик (`app/mcp-services.ts`). Порядок «сид реестра →
+  // `setConfig`», проверки и дефолты — прежние (поведение не меняется).
+  const { mcpManager, oauthProviders, oauthCredentialService } = await createMcpServices({
+    config,
+    dataDir,
+    // Порты слоя хранения (ADR-096): реестр серверов, внешние доступы и их
+    // журнал, vault-секреты, security-аудит и словари (детекция injection).
+    storage: {
+      mcpRegistry: mcpRegistryStore,
+      externalCredentials: storageContext.externalCredentials,
+      credentialAudit: storageContext.credentialAudit,
       secrets: storageContext.secrets,
-      audit: storageContext.securityAudit,
-    }),
-  );
+      securityAudit,
+      dictionaries: dictionaryStore,
+    },
+    metrics,
+    egressResolver,
+    effectiveExecutionConfig,
+  });
 
   // Парсим провайдеров из переменных окружения (в деградации — не пишем в фоллбек).
   if (!storageDegraded) await syncProvidersFromEnv(providerStore, modelStore);
@@ -1532,17 +1484,21 @@ export async function createStandaloneDeps(
     defaultWorkingDir,
   });
 
-  // ADR-077 (шаг B2): в split-режиме MCP-серверы поднимаются **в исполнителе**
-  // (браузерные/tier-4 тулы) — control plane забирает их состав и инструменты
-  // по HTTP API исполнителя. Только `mode=remote`: в `inline` источник не
-  // создаётся, поведение прежнее. Ошибки discovery не валят старт (fail-closed
-  // режима уже проверен сборкой порта исполнения выше).
-  //
-  // PROP-135 слайс 5b-2: состав читается с **инстанс-пула**, а вызовы
-  // инструментов уходят в **проектный** (браузерный) пул — резолвер
+  // ADR-095 (шаг 5): источник состава MCP-серверов исполнителя — второй этап
+  // того же MCP-сборщика (`app/mcp-services.ts`). Собирается здесь, после
+  // контура исполнения: резолвер проектного (браузерного) пула приходит из
+  // `createExecutionServices`. ADR-077 (шаг B2): в split-режиме MCP-серверы
+  // поднимаются **в исполнителе** (браузерные/tier-4 тулы) — control plane
+  // забирает их состав и инструменты по HTTP API исполнителя. Только
+  // `mode=remote`: в `inline` источник не создаётся, поведение прежнее. Ошибки
+  // discovery не валят старт (fail-closed режима уже проверен сборкой порта
+  // исполнения выше). PROP-135 слайс 5b-2: состав читается с **инстанс-пула**,
+  // а вызовы инструментов уходят в **проектный** (браузерный) пул — резолвер
   // `executorMcpResolvePool` (см. выше).
-  const executorMcpSource = await attachExecutorMcpSource(mcpManager, effectiveExecutionConfig, {
-    ...(executorMcpResolvePool ? { resolvePool: executorMcpResolvePool } : {}),
+  const executorMcpSource = await attachExecutorMcpServices({
+    mcpManager,
+    effectiveExecutionConfig,
+    executorMcpResolvePool,
   });
 
   // ADR-070 §2.9.1/ADR-101: зависимости окружения (git/rg/sh) — детекция при
@@ -1672,7 +1628,7 @@ export async function createStandaloneDeps(
     ...(effectiveExecutionConfig ? { executionConfig: effectiveExecutionConfig } : {}),
     // PROP-135 слайс 5b-2: резолвер проектного (браузерного) пула для вызовов
     // MCP-инструментов исполнителя (в этом слайсе MCP-источник поднимается
-    // выше по `attachExecutorMcpSource`; оркестратор поднимет свой, если
+    // выше по `attachExecutorMcpServices`; оркестратор поднимет свой, если
     // источник ещё не подключён).
     ...(executorMcpResolvePool ? { executorMcpResolvePool } : {}),
     // ADR-102: сборщик `usage`/`decision` роллапов (write-path).

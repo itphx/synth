@@ -67,7 +67,7 @@
     "packages/core/src/remote/transfer.ts": 935,
     "packages/core/src/security/tls.ts": 839,
     "packages/core/src/server/app.ts": 951,
-    "packages/core/src/server/app/deps.ts": 3125,
+    "packages/core/src/server/app/deps.ts": 3081,
     "packages/core/src/server/app/mount-routes.ts": 2074,
     "packages/core/src/server/app/ws-events.ts": 966,
     "packages/core/src/server/openapi/public-openapi.ts": 1324,
