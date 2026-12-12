@@ -71,7 +71,7 @@
 | `backend/src/app/deps.ts` | 286 (`backend/src/app.ts` после выноса) | 3 516 | то же в backend |
 | `core/src/server/routes/sessions.ts` | — (в таблицу решения не входил) | 6 783 | роут-фабрика сессий: новый объект |
 | `ui/src/stores/transportStore.ts` | — (в таблицу решения не входил) | 5 564 | стор транспорта: новый объект |
-| `core/src/engine/tools/task/run-cycle.ts` | 29 (`engine/tools/task.ts` после выноса) | 4 186 | вынесенный цикл саб-агента вырос сам; волна R: 3 448 после K2c |
+| `core/src/engine/tools/task/run-cycle.ts` | 29 (`engine/tools/task.ts` после выноса) | 4 186 | вынесенный цикл саб-агента вырос сам; волна R: 2 582 после K2d |
 
 Пути сокращены: `core/…` = `packages/core/src/…`, `backend/…` = `packages/backend/src/…`,
 `ui/…` = `packages/ui/src/…`, `shared/…` = `packages/shared/src/…`.
@@ -99,7 +99,8 @@
 <!-- code-metrics: packages/ui/src/stores/transport/history.ts = 728 -->
 <!-- code-metrics: packages/ui/src/stores/transport/live-turn.ts = 761 -->
 <!-- code-metrics: packages/ui/src/stores/transport/queue.ts = 432 -->
-<!-- code-metrics: packages/core/src/engine/tools/task/run-cycle.ts = 3448 -->
+<!-- code-metrics: packages/core/src/engine/tools/task/run-cycle.ts = 2582 -->
+<!-- code-metrics: packages/core/src/engine/tools/task/phases/execute-tools.ts = 1003 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/cycle-state.ts = 177 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/phases/context.ts = 172 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/phases/tool-plan.ts = 93 -->
@@ -1463,6 +1464,72 @@ single-flight загрузка (`mergeHistory`/`fetchHistory`/`runHistoryMergeLo
 `run-cycle.ts` снижен `4186 → 4144` тем же диффом; новые модули (110 и 66 строк) ниже порога
 800, их потолок держит общий порог `pnpm size`, обязательные строки `code-metrics` — выше.
 
+**Декомпозиция (run-cycle, шаг K2d):** фаза «батч тулов» вынесена из
+`core/src/engine/tools/task/run-cycle.ts` (`3 448` → **2 582** строк):
+
+- `task/phases/execute-tools.ts` (**1 003**) — `executeToolBatch(input)` с явными входами
+  `ExecuteToolsInput`: подготовка вызовов (`prepareSubagentToolCall` — разбор аргументов и
+  обрезанного JSON, doom-loop, публикация `tool_call.started`, проверка прав, `ask`-ожидание,
+  сборка `ToolContext` вызова), исполнение (`runSubagentToolSegment` → `runToolBatch`,
+  параллельно), фиксация (`commitSubagentToolCall` — `tool_call.result`,
+  `SubagentToolCallRecord` в `st.allSubagentToolCalls` и `st.stepToolResults`, парный
+  `tool`-результат в `messages`), запись tool-сообщения в историю ребёнка
+  (`persistSubagentToolMessage`) и дозапись `metadata.tool_results` в сообщение **своего**
+  шага (`persistChildStepToolResults`).
+
+**Что в фазе.** Approvals (ADR-106/PROP-127 T5): публикация всех `ask` сегмента разом,
+решение по каждому в порядке вызовов модели, каскад отказа, грант «Разрешить в сессии» как
+**барьер** сегмента (правило `derivedPermission.rules` + точечная запись
+`child.settings.permission`), переоценка ожидающих подтверждений тем же входом проверки.
+Таймауты инструментов (ADR-143) остаются у слоя исполнения (`executeToolDef`) — фаза лишь
+оборачивает вызов `tool_call.progress`-сердцебиением (`TOOL_PROGRESS_INTERVAL_MS`, гасится в
+`finally`) и публикует `tool_call.result` после IPI-обёртки (ADR-146), чтобы UI и история
+видели одинаковый контент. Doom-loop (ADR-041): счётчик одинаковых вызовов за прогон
+(`doomTracker`), `soft` — парный `tool.doom_loop`-результат, `hard` — `st.doomHardStop` для
+терминального исхода. Парность (ADR-155): на каждый `tool_call_id` — ровно один `tool`-результат,
+включая неисполняемые вызовы (`step-limit`, `short-circuit`, `doom`, отказ прав) — их
+событийная пара публикуется в фазе фиксации, иначе UI оставил бы карточку без результата.
+
+**Порядок — прежний.** Подготовка и фиксация идут последовательно в порядке вызовов модели,
+исполнение — параллельно (`runToolBatch`, старт всех вызовов до завершения первого, слот
+результата по позиции вызова); порядок публикации событий не менялся. Ранних выходов
+**прогона** внутри батча нет: единственный `return null` — прежний пропуск «кривого» вызова без
+имени тула (ни событий, ни парного результата). Терминальные исходы, наступающие **после**
+батча (hard-остановка doom-loop, отчёт по лимиту шагов), — исходы фазы финализации (`K2e`),
+они остались в теле цикла и станут результатом `finalizeTurn`, а не `break`/`return` из фазы.
+`part.updated` карточек `tool_use` тоже остался в цикле: он публикуется **до** `step.finished`
+и до батча (это «контент шага», а не исполнение), перенос внутрь фазы изменил бы порядок событий.
+
+**Состояние — явно, без замыканий.** Мутабельные накопления — `st` (`task/cycle-state.ts`),
+история запроса `messages` (фаза дописывает в неё парные `tool`-результаты), счётчик
+doom-loop `doomTracker` (общий на прогон) и `derivedPermission` (грант «в сессии» пишется в
+его `rules`). Ресурсы и производные конфигурации — значения: `childEvaluator`,
+`childApprovalManager`, `subagentDef`, снимок настроек ребёнка (`childSessionMode`,
+`childPlanMode`, `childPlanApproved`, `childMcpToolSettings`, `childBrowserProfile`),
+`stepLimitValue`, `stepFinishReason`, `stepIteration` и публикатор `publishToolEvent`.
+Замыканий на тело цикла у фазы нет.
+
+**Дословность** (программная сверка переноса): блоки `persistChildStepToolResults`
+(исходные строки 1094–1141) и батча (2282–3077) входят в модуль **непрерывными
+подпоследовательностями** после равномерного снятия отступа — `diff` пуст. Сверка остального
+тела: после удаления перенесённых диапазонов и подстановки вызова фазы файл совпадает с
+исходным построчно; расхождения ровно механические и все объявлены — список импортов
+(21 имя ушло в модуль, добавлен импорт `executeToolBatch`), один комментарий про
+`TOOL_PROGRESS_INTERVAL_MS` (сердцебиение вызова переехало с батчем) и одна пустая строка,
+разделявшая перенесённый helper.
+
+**Публичная поверхность не изменилась** — те же **8 имён** (`diff` переписи по AST пуст):
+`runSubagent`, `SubagentRunConfig`, `SUBAGENT_MAX_ATTEMPTS`, `SUBAGENT_RETRY_DELAYS_MS`,
+`SUBAGENT_EMPTY_RESPONSE_MAX_ATTEMPTS`, `sleepAbortable`, `runSubagentWithQueueDrain`,
+`MAX_CHILD_QUEUE_DRAIN`. Тесты `src/engine/tools/task/` не правились (419 зелёных,
+`run-cycle.test.ts` — 147), перепись вызовов провайдера зелёная (7), полный core зелёный
+(15 747 без пропущенных); гейты `typecheck`/`lint`/`warnings`/`size`/`layers`/`adr-check` —
+0/OK. Потолок `run-cycle.ts` снижен `3 448 → 2 582` тем же диффом; `execute-tools.ts` (1 003)
+выше порога 800 — закреплён строкой в `scripts/size-budget.json` и `code-metrics`.
+
+**Остаток волны R:** в теле — `try`/`while`-скелет, ресурсы прогона, retry-цикл, решения по
+исходу каждой ветки; дальше — финализация и QA-эскалация (`K2e`).
+
 **Декомпозиция (run-cycle, шаг K2c):** фаза «вызов провайдера и разбор ответа» вынесена из
 `core/src/engine/tools/task/run-cycle.ts` (`3 698` → **3 448** строк):
 
@@ -1683,11 +1750,12 @@ chunk.model` → `setSubagentModel(chunk.model)` и чтение `getSubagentMod
    `stores/transport/live-turn.ts`, 761; шаг T3 — ось «очередь клиента»
    `stores/transport/queue.ts`, 432) — по осям состояния (сообщения/сокет/очередь/индикаторы);
    риск средний (UI-состояние, e2e тонкое) (~1.5–2 д).
-4. `core/src/engine/tools/task/run-cycle.ts` (4 186 → **3 448**, волна R идёт: шаг K1 —
+4. `core/src/engine/tools/task/run-cycle.ts` (4 186 → **2 582**, волна R идёт: шаг K1 —
    политика повторов `task/retry-policy.ts` и дренаж очереди `task/queue-drain.ts`; шаг K2a —
    объект состояния `task/cycle-state.ts` + хелперы `task/phases/context.ts`; шаг K2b —
    фаза подготовки хода `task/phases/prepare-turn.ts`; шаг K2c — фаза вызова провайдера
-   `task/phases/call-provider.ts`) — цикл
+   `task/phases/call-provider.ts`; шаг K2d — фаза батча тулов
+   `task/phases/execute-tools.ts`) — цикл
    саб-агента на фазы; риск средний (~1–2 д).
 5. `core/src/engine/orchestrator.ts` (12 522) — **последним**, фазами под тестами, начиная с остатка 6b-2;
    риск высокий (~3–5 д).
