@@ -32,7 +32,7 @@ import {
   BudgetEvaluator,
   BudgetService,
   createAdmissionMetrics,
-  createToolRegistry, createAgentRegistry, McpManager,
+  createToolRegistry, createAgentRegistry,
   // Планировщик обращений к провайдерам (п.9): единый реестр загрузки на процесс.
   ProviderLoadRegistry,
   hiddenMcpServersForExecution,
@@ -44,11 +44,6 @@ import {
   mergeEventsConfig, mergeDecisionConfig, mergePluginsConfig,
   // ADR-135: чтение runtime-каталога профилей исполнения (`/settings/execution`).
   readExecutionRuntimeSettings,
-  // ADR-105 (Ф3): источник access-токена для MCP-коннекторов + OAuth-сервис.
-  OAuthCredentialService, OAuthProviderRegistry, registerOAuthProvidersFromConfig,
-  createRepositoryCredentialSource,
-  // PROP-145 (шаг 2a): подстановка секрета vault в MCP-транспорт.
-  createVaultMcpSecretSource,
   SkillService, resolveProjectSkillSeed,
   CommandService,
   SnippetService,
@@ -274,6 +269,9 @@ import { seedDebugTestUsers } from './bootstrap.js';
 // ADR-095 (шаг B1): живые runtime-политики, шов журнала решений, аналитика и
 // egress — доменные сборщики (`app/runtime-policies.ts`).
 import { createEgressPolicies, createRuntimePolicies } from './runtime-policies.js';
+// ADR-095 (шаг B2): MCP-контур — менеджер соединений, сид реестра и доступ
+// коннекторов (`app/mcp-services.ts`).
+import { createMcpAccessServices, createMcpServices } from './mcp-services.js';
 
 /**
  * ADR-096 (W2.4): единая точка сборки слоя хранения backend — `app.ts` строит
@@ -551,25 +549,15 @@ export async function createBackendDeps(
   const getDefaultAgentId = async (): Promise<string> =>
     (await settingsStore.getDefaultAgent()) ?? DEFAULT_AGENT_ID;
 
-  // MCP: единый источник истины — реестр `McpRegistryStore` (ADR-071 §2.5).
-  // Legacy `YamlMcpConfigStore` удалён: instance-серверы из config.mcp.servers
-  // сидируются в реестр при старте (seed без дублирования по имени).
-  const mcpManager = new McpManager({
-    // Advisory-детекция prompt injection в описаниях/`instructions` MCP
-    // (ru+en словарь `injection`) — только пометка в промпте, без блокировки.
-    dictionaryStore,
-    ...(metrics ? { metrics } : {}),
+  // ADR-095 (шаг B2): MCP-контур (менеджер соединений, сид единого реестра
+  // `McpRegistryStore` и его карты — ADR-071 §2.4/§2.5) вынесен в доменный
+  // сборщик `app/mcp-services.ts`. Собирается на прежнем месте: ниже менеджер
+  // получают оркестратор, движок пайплайнов и роуты реестра.
+  const { mcpManager } = await createMcpServices({
+    config: config.synth,
+    storage: storageContext,
+    metrics,
   });
-  await mcpRegistryStore.seedFromConfig(config.synth.mcp.servers);
-  // Одно чтение реестра на все карты менеджера (вместо пяти).
-  const mcpMaps = await mcpRegistryStore.toManagerMaps();
-  mcpManager.setConfig(mcpMaps.servers);
-  mcpManager.setServerOrigins(mcpMaps.origins);
-  mcpManager.setServerTrusts(mcpMaps.trusts);
-  mcpManager.setServerAuthors(mcpMaps.authors);
-  mcpManager.setDefaultServers(mcpMaps.defaults);
-  // ADR-071 §2.4: системный мастер-флаг серверов (реестр `enabled`).
-  mcpManager.setServerSystemEnabled(mcpMaps.systemEnabled);
   // ADR-095 (шаг B1): egress-контур (живой резолвер политики, журнал внешних
   // запросов, глобальная установка `configureEgressRuntime`, retention-прунер) и
   // живые резолверы вложений/окна контекста/лимитов, лежащие в том же диапазоне —
@@ -589,44 +577,18 @@ export async function createBackendDeps(
     storageDegraded,
   });
 
-  // ADR-071 §2.3.1: политика сетевого доступа HTTP-серверов (SSRF/egress)
-  // резолвится при каждом connect/probe (live; без стартового снимка).
-  mcpManager.setNetworkPolicyResolver(() => egressResolver.resolveMcp());
-
-  // ADR-105 (Ф3): коннекторы с `auth.kind='credential'` авторизуются токеном
-  // из слоя доступов (подстановка в транспорт, refresh при 401).
-  const oauthProviders = new OAuthProviderRegistry();
-  // Каталог OAuth-провайдеров из конфига инстанса (`oauth.providers`): без него
-  // refresh живого доступа не работает — провайдера не найти.
-  await registerOAuthProvidersFromConfig(oauthProviders, config.synth.oauth.providers, {
+  // ADR-095 (шаг B2): доступ коннекторов — второй этап того же сборщика
+  // (`app/mcp-services.ts`): живой резолвер сетевой политики MCP (ADR-071
+  // §2.3.1 — читается при каждом connect/probe), OAuth-провайдеры и сервис
+  // доступов (ADR-105 Ф3/Ф4), источники токена и секрета vault (PROP-145 шаг 2a).
+  // Порядок прежний: после сборки egress-политик, чей резолвер сюда приходит.
+  const { oauthProviders, oauthCredentialService } = await createMcpAccessServices({
+    config: config.synth,
     dataDir,
+    storage: storageContext,
+    mcpManager,
+    egressResolver,
   });
-  const oauthCredentialService = new OAuthCredentialService({
-    repo: storageContext.externalCredentials,
-    clientFor: (provider: string) => oauthProviders.clientFor(provider),
-    // ADR-105 (Ф4): журнал операций со слоем доступов (append-only).
-    audit: storageContext.credentialAudit,
-  });
-  mcpManager.setCredentialSource(
-    createRepositoryCredentialSource({
-      repo: storageContext.externalCredentials,
-      refresh: async (credentialId: string) => {
-        await oauthCredentialService.refresh(credentialId);
-      },
-      // ADR-105 (Ф4): подстановка токена в транспорт журналируется (`use`).
-      audit: storageContext.credentialAudit,
-    }),
-  );
-
-  // PROP-145 (шаг 2a): коннекторы с `auth.kind='secret'` авторизуются секретом
-  // vault — значение подставляется в рантайм-транспорт (в реестре — ссылка),
-  // подстановка журналируется в security-аудит (`scope:'mcp'`, `action:'use'`).
-  mcpManager.setSecretSource(
-    createVaultMcpSecretSource({
-      secrets: storageContext.secrets,
-      audit: storageContext.securityAudit,
-    }),
-  );
 
   // Сидирование тестовых пользователей (debug mode) — до построения рантайма
   // (паритет с прежним `app.ts`: сид стоял между хранилищами и рантаймом).
