@@ -592,7 +592,10 @@
 
 **Где живёт ход в коде (ADR-095, волна декомпозиции):** фазы вынесены из
 `engine/orchestrator.ts` в `engine/orchestrator/phases/` — `process-setup` (подготовка/проверки
-пары и прав), `process-early` (ранний пролог), `process-finalize` (финал), `tool-loop-prepare`
+пары и прав), `process-early` (ранний пролог), `process-finalize` (финал), `tool-loop-start`
+(пролог хода: принципал/проект/разрешённые агенты, каталог-worktree и периметр, режимы, хук
+`message_received`, права, профили исполнения/браузера, `refreshRuntimeDeps`, ранние выходы),
+`tool-loop-prepare`
 (начало шага цикла Tool Use: отмена/сжатие/steering/бюджет/медиа-шов). Сборка
 `ToolContext` — `engine/orchestrator/tool-context.ts` (единственная точка, 86 зависимостей
 явно). Правило одно: в `orchestrator.ts` остаётся класс и скелет цикла, а шаг/фаза —

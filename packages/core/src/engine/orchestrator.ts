@@ -1,4 +1,4 @@
-import type { Message, Project, Session, ProviderConfig as SharedProviderConfig, TokenUsage, AgentDefinition, PromptMeta, PromptManifest, PromptState, PromptHistoryInfo, PromptToolDetail, ToolsPolicy, ToolsDisabledConfig, McpServerEffective, McpToolDetail, McpNetworkPolicy, SkillsDisabledRequest, ProfileStore, MessageReceivedKind, SessionWorktree, AttachmentModality, AttachmentFamily, AttachmentsConfig, ModelConfig, MediaPartData, Part, ToolAttachmentRef, ModelCompatibility, LLMReasoningBlock, LlmFinishReason, ReasoningBlock, ContextWindowPolicy, ToolContext, ToolDefinition, CommandAuditEntry, CommandAuditTool, AuthorityPrincipal } from '@itphx/synth-shared';
+import type { Message, Project, Session, ProviderConfig as SharedProviderConfig, TokenUsage, AgentDefinition, PromptMeta, PromptManifest, PromptState, PromptHistoryInfo, PromptToolDetail, ToolsPolicy, ToolsDisabledConfig, McpServerEffective, McpToolDetail, McpNetworkPolicy, SkillsDisabledRequest, ProfileStore, SessionWorktree, AttachmentModality, AttachmentFamily, AttachmentsConfig, ModelConfig, MediaPartData, Part, ToolAttachmentRef, ModelCompatibility, LLMReasoningBlock, LlmFinishReason, ReasoningBlock, ContextWindowPolicy, ToolContext, ToolDefinition, CommandAuditEntry, CommandAuditTool, AuthorityPrincipal } from '@itphx/synth-shared';
 import { MessageRole, nowISO, generateId, makeMediaPart, makeTextPart, generateStreamId, stripNullBytes, stripNullBytesDeep, STEER_INTERRUPTED_METADATA_KEY, appendReasoningBlock, attachmentsConfigSchema, appendMediaPlaceholders, mediaTypeOfMime, effortForReasoningLevel, nativeAudioFormatForMime } from '@itphx/synth-shared';
 import type { RouterConfig, PermissionConfig, PermissionRule, PlanMode, SessionMode, SecurityConfig, LLMGatewayConfig, ReasoningLevel, PermissionDecision, PermissionPreview, Currency, InstructionsConfig, WorkspaceOutsideRootPolicy, DecisionConfig, SshMode } from '@itphx/synth-shared';
 import type { AutoTitleConfig } from '@itphx/synth-shared/config';
@@ -192,7 +192,9 @@ import { InlineExecutionPort } from '../execution/inline-execution-port.js';
 import type { ExecutionPort } from '../execution/ports/index.js';
 import type { ExecutionRouter } from '../execution/router.js';
 import { browserProfileCatalog, executionProfileCatalog } from '../execution/router.js';
-import { resolveBrowserProfile, resolveExecutionProfile, type ExecutionProfileCatalog, type ExecutionProfileResolution } from '../execution/profile-binding.js';
+// PROP-135: профили исполнения/браузера хода резолвит пролог
+// (`orchestrator/phases/tool-loop-start.ts`); здесь остались типы каталогов.
+import type { ExecutionProfileCatalog, ExecutionProfileResolution } from '../execution/profile-binding.js';
 import { applyToolContentFilter } from './security/tool-content.js';
 import type { InjectionPolicy } from './security/prompt-injection.js';
 import { loadProtectedPaths } from './security/protected-paths.js';
@@ -223,9 +225,7 @@ import type { AuthorityGateHook, AuthorityShadowHook } from './authority/hook.js
 import { authorityActionForTool } from './authority/actions.js';
 import { deriveAuthorityTarget } from './authority/target.js';
 import { resolveTurnPrincipal } from './authority/principal.js';
-import { deriveSessionParticipants } from './authority/participants.js';
-import { resolveTurnMode } from './authority/mode.js';
-import { createAuthorityTurnContext, type AuthorityTurnContext } from './authority/turn.js';
+import type { AuthorityTurnContext } from './authority/turn.js';
 import { t as sm, i18n as i18nMeta } from './system-messages.js';
 import {
   buildOutputLimitNotice,
@@ -292,11 +292,6 @@ import { resolveModelContextWindow, getEffectiveModel, wrapWithGateway, getProvi
 import { findForbiddenModelPair, type ModelAccessHolder, type ModelAccessPrincipal, type ModelPairRef } from '../models/model-access.js';
 // ADR-156: модель-группы (балансиры) — резолв варианта на границе хода.
 import type { ModelGroupAttemptsTracker, ModelGroupPairKey, ModelGroupResolution } from '../models/model-groups.js';
-import {
-  isAgentAllowedInProject,
-  projectDefaultAgentIfAllowed,
-  resolveProjectConstraints,
-} from '../models/project-llm.js';
 import { DEFAULT_MAX_OUTPUT_TOKENS, resolveMaxOutputTokens } from './orchestrator/max-output.js';
 import { ContextLengthExceededError } from '../providers/exceptions.js';
 import { sessionMessagesToLlm as sessionMessagesToLlmFn, buildPromptHistoryInfo as buildPromptHistoryInfoFn, lastPromptMeta as lastPromptMetaFn, instructionsMemoKey as instructionsMemoKeyFn, resolveTurnQuery as resolveTurnQueryFn, type CurrentModelPair, type LlmHistoryOptions } from './orchestrator/prompt-info.js';
@@ -309,10 +304,11 @@ import { runProcessFinalize, type ProcessFinalizeDeps } from './orchestrator/pha
 import { runProcessSetup, withoutMemoryPluginTools, type ProcessSetupDeps, type MemoryContextEntry, type RepairTurnProvider } from './orchestrator/phases/process-setup.js';
 // ADR-095 (шаг O2): первая фаза цикла Tool Use — подготовка шага хода.
 import { runToolLoopPrepare, MAX_MID_TURN_COMPRESSIONS as LOOP_MAX_MID_TURN_COMPRESSIONS, type ToolLoopPrepareDeps } from './orchestrator/phases/tool-loop-prepare.js';
+// ADR-095 (шаг O3): пролог хода — принципал/проект/права/профили и ранние выходы.
+import { runToolLoopStart, type ToolLoopStartDeps } from './orchestrator/phases/tool-loop-start.js';
 import type { AnalyticsRecorder } from '../analytics/recorder.js';
 import { toCoreProviderConfig } from './router/index.js';
 
-const DEFAULT_MAX_ITERATIONS = Number.POSITIVE_INFINITY;
 /**
  * ADR-119: сколько раз за ход основного цикла разрешено **посреди хода**
  * сжать контекст (граница шага, между вызовами инструментов). Сжатие не
@@ -6988,6 +6984,61 @@ export class ChatOrchestrator {
     };
   }
 
+  /**
+   * ADR-095 (шаг O3): зависимости пролога хода
+   * (`orchestrator/phases/tool-loop-start.ts`).
+   *
+   * Тот же приём, что у фаз подготовки: значения-снимки читаются в момент
+   * вызова (`projectStore`, каталоги профилей, `defaultPlanMode`, `hooks`),
+   * функции-швы приходят замыканиями (резолверы роли/принципала, права,
+   * каталог/worktree, доступность внешних программ, ранние выходы, авто-имя),
+   * поэтому фаза не знает класса и не держит ссылки на него.
+   */
+  private _toolLoopStartDeps(): ToolLoopStartDeps {
+    return {
+      resolveEffectiveAgentRole: (agentRole) => this._resolveEffectiveAgentRole(agentRole),
+      resolveToolPrincipal: (session, turnPrincipal) => this._resolveToolPrincipal(session, turnPrincipal),
+      projectStore: this._projectStore,
+      publish: (sessionId, event, data) => this._eventBus.publish(sessionId, event, data),
+      handleLlmFailure: (sessionId, streamId, error, attempt, ctx) =>
+        this._handleLlmFailure(sessionId, streamId, error, attempt, ctx),
+      resolveSessionWorkingDir: (session, project) => this._resolveSessionWorkingDir(session, project),
+      resolveProjectWorkspace: (session, project) => this._resolveProjectWorkspace(session, project),
+      resolveAllowedRoots: (workingDir, projectRoot) => resolveAllowedRoots(workingDir, projectRoot),
+      defaultPlanMode: this._defaultPlanMode,
+      hooks: this._hooks,
+      effectivePermission: (session) => this._effectivePermission(session),
+      createPermissionEvaluator: (config) => new PermissionEvaluator(config, {
+        authorityShadow: this._authorityShadow,
+        authorityGate: this._authorityGate,
+      }),
+      resolveAgentDefinition: (agentRole) => this._resolveAgentDefinition(agentRole),
+      executionProfileCatalog: this._executionProfileCatalog,
+      browserProfileCatalog: this._browserProfileCatalog,
+      refreshRuntimeDeps: async () => {
+        await refreshRuntimeDeps(this._runtimeDeps, this._executionPort);
+      },
+      runProcessEarly: (earlyArgs) => runProcessEarly(earlyArgs, this._processEarlyDeps()),
+      autoTitleAfterEarlyResponse: (session) => this._autoTitleAfterEarlyResponse(session),
+    };
+  }
+
+  /**
+   * ADR-070 §2.6: авто-именование сессии после **раннего** ответа хода
+   * (микро-слой/локальная команда): провайдера хода ещё нет — резолвим его из
+   * сессии для авто-имени. Гарды `shouldAutoTitle` отсекают приветствие,
+   * служебные сообщения и `/`-команды.
+   */
+  private _autoTitleAfterEarlyResponse(session: Session): void {
+    const earlyTitleAgentDef = this._agentRegistry?.get('title');
+    const earlyProviderName = session.settings.provider ?? '';
+    const earlyProvider = this._getProvider(
+      earlyProviderName, session, earlyTitleAgentDef?.reasoningLevel,
+      { temperature: earlyTitleAgentDef?.temperature },
+    );
+    if (earlyProvider) this._maybeAutoTitle(session, earlyProvider, earlyProviderName);
+  }
+
   async _processMessage(
     session: Session,
     message: Message,
@@ -6995,263 +7046,35 @@ export class ChatOrchestrator {
     publishChunk: (event: string, data: Record<string, unknown>) => void,
     attempt?: number,
   ): Promise<ProcessMessageResult> {
-    const streamId = (message.metadata?.stream_id as string) || 'unknown';
-    let effectiveAgentRole = this._resolveEffectiveAgentRole(
-      message.agentRole || session.settings.agentRole,
+    // ADR-095 (шаг O3): пролог хода — принципал и проектный allowlist агента,
+    // authority-контекст, каталог/worktree и периметр сессии, режимы, хук
+    // `message_received`, права, профили исполнения/браузера, доступность
+    // внешних программ и ранние выходы (системные сообщения, `/`-команды,
+    // micro-first) — вынесен в `orchestrator/phases/tool-loop-start.ts`;
+    // порядок резолвов и side-effect'ов прежний.
+    const start = await runToolLoopStart(
+      { session, message, signal, publishChunk, attempt },
+      this._toolLoopStartDeps(),
     );
-    const author = message.author || 'unknown';
-    // ADR-106 Ф4: принципал хода — зафиксирован **при приёме ввода**
-    // (постановка сообщения в очередь). При исполнении из `pendingMessages`
-    // он не пересчитывается «от текущего» владельца сессии; для старых
-    // сообщений без принципала — совместимый fallback (владелец сессии).
-    const turnPrincipal = resolveTurnPrincipal(session, message);
-    // Идентичность для тулов проектов/сессий (list_projects/get_project/
-    // list_sessions): владелец сессии, роли профиля и группы принципала хода.
-    // Elevated (ADMIN/LEAD) расширяет видимость; нет профиля — пустые роли
-    // (fail-closed). ADR-140 Ф2: группы — снимок из принципала хода.
-    const toolPrincipal = await this._resolveToolPrincipal(session, turnPrincipal);
-    // ADR-071 §2.4: проект сессии — носитель project-скоупа MCP; загружаем один
-    // раз: нужен рабочему каталогу, state-сообщениям, резолвингу MCP и Composer.
-    let projectForState: Project | null = null;
-    if (session.projectId && this._projectStore) {
-      try {
-        projectForState = await this._projectStore.load(session.projectId);
-      } catch {
-        projectForState = null;
-      }
-    }
-    // п.13: агент вне проектного allowlist (`project.llm.allowedAgents`).
-    //
-    // Список могли сузить уже после создания сессии — тогда следующей ход
-    // должен либо тихо уйти на дефолт проекта (если он задан и сам разрешён),
-    // либо **не начаться** (`agent_forbidden`, fail-closed): иначе ограничение
-    // проекта обходилось бы любой старой сессией.
-    //
-    // Место — здесь, а не в `process-setup`: агент определяет промпт, набор
-    // тулов и лимиты шагов, поэтому подмена/отказ возможны только до сборки
-    // хода. Правило — тот же резолвер, что у HTTP-границы (`resolveProjectConstraints`).
-    const projectLlmConstraints = resolveProjectConstraints(projectForState);
-    if (
-      projectLlmConstraints
-      && !isAgentAllowedInProject(projectLlmConstraints, effectiveAgentRole)
-    ) {
-      const requestedAgent = effectiveAgentRole;
-      const fallbackAgent = projectDefaultAgentIfAllowed(projectLlmConstraints);
-      if (fallbackAgent) {
-        effectiveAgentRole = this._resolveEffectiveAgentRole(fallbackAgent);
-        warning(
-          'ORCHESTRATOR',
-          `агент ${requestedAgent ?? '(default)'} не разрешён в проекте — применён дефолт проекта ${effectiveAgentRole}`,
-        );
-        this._eventBus.publish(session.id, 'session.policy.model_substituted', {
-          session_id: session.id,
-          project_id: session.projectId,
-          // Вид подмены — `agent`: пара в `requested`/`applied` пустая (`null`),
-          // чтобы payload читался одинаково для обоих видов
-          // (`SessionPolicySubstitutedEventData`).
-          kind: 'agent',
-          requested: { agent: requestedAgent ?? null, provider: null, model: null },
-          applied: { agent: effectiveAgentRole ?? null, provider: null, model: null },
-          source: 'project',
-        });
-      } else {
-        return this._handleLlmFailure(
-          session.id,
-          streamId,
-          new Error(sm('router.agent_forbidden', { agent: requestedAgent ?? DEFAULT_AGENT_ID })),
-          attempt,
-          {
-            durationMs: 0,
-            model: session.settings.model,
-            providerName: session.settings.provider ?? '',
-            agentRole: requestedAgent,
-            errorType: 'agent_forbidden',
-          },
-        );
-      }
-    }
-    // ADR-106 Ф4 (шаг B2): контекст хода — **один раз на ход**. Вместе с
-    // принципалом (шаг A) он несёт участников сессии и роль принципала среди
-    // них: потолок сессии зависит от роли, а считается один раз на ход —
-    // сообщение другого участника потолок начатого хода не меняет.
-    // PROP-133 §1: проект сессии — по нему роль принципала считает единый
-    // резолвер доступа (гранты по группе, режим «всем пользователям»).
-    const authorityTurn: AuthorityTurnContext = createAuthorityTurnContext({
-      sessionId: session.id,
-      principal: turnPrincipal,
-      turnId: streamId,
-      ...(effectiveAgentRole ? { agentId: effectiveAgentRole } : {}),
-      participants: deriveSessionParticipants(session, projectForState),
-      project: projectForState,
-      // ADR-140 Ф2: группы пользователя — снимок из принципала хода
-      // (у старых принципалов поля нет — «групп нет», fail-closed).
-      groups: turnPrincipal.groups ?? [],
-    });
-    // ADR-070 §2.6: старт прогона — для per-message duration_ms (полная
-    // длительность у финального сообщения потока, включая tool-chain).
-    const streamStartedAt = Date.now();
-    // ADR-118 §4: тайминги шага (число чанков, моменты первого/последнего) —
-    // в `step.finished.timings`. Счётчик заводится на каждый шаг хода.
-    const debugCollector = new DebugCollector(session.settings.debugEnabled);
-    // ADR-114 §3: рабочий каталог сессии и её привязка к worktree (одним
-    // чтением). Привязка нужна тулам (containment от каталога worktree,
-    // поиск записи реестра git), каталог — permission-слою и file/shell-тулам.
-    let workingDir: string;
-    let sessionWorktree: SessionWorktree | undefined;
-    try {
-      ({ workingDir, worktree: sessionWorktree } = await this._resolveSessionWorkingDir(session, projectForState));
-    } catch (e) {
-      // ADR-114 §3.2: каталог привязанного worktree исчез — ход **не стартует**
-      // (тихий фоллбек в `project.workspace` запрещён), и повтор не поможет:
-      // ошибка уходит через общий обработчик сбоя хода (`canRetry: false`).
-      if (!(e instanceof WorktreeDirectoryMissingError)) throw e;
-      return this._handleLlmFailure(session.id, streamId, e, attempt, {
-        durationMs: Date.now() - streamStartedAt,
-        model: session.settings.model,
-        providerName: session.settings.provider,
-        agentRole: effectiveAgentRole,
-      });
-    }
-    // ADR-075: permission-гейт `workspace` — file/shell/git-тулы блокируются,
-    // пока у проекта не задан рабочий каталог. `workingDir` при этом всё равно
-    // резолвится (fallback default) — он нужен промпту/контексту, но путь
-    // инструментов остаётся невалидным до появления workspace.
-    let projectRoot = await this._resolveProjectWorkspace(session, projectForState);
-    let workspaceReady = projectRoot !== null;
-    // Периметр сессии (ADR-114): сессия в worktree считает «своими» и рабочий
-    // каталог worktree, и корень проекта (`project.workspace`) — как в opencode
-    // (`FileAccess.resolve`: internal = location.directory ИЛИ project worktree).
-    let allowedRoots = resolveAllowedRoots(workingDir, projectRoot);
-
-    // ADR-025: режим Plan/Act — runtime-состояние сессии + строгость из настроек
-    const planMode: PlanMode = session.settings.planMode ?? this._defaultPlanMode ?? 'auto';
-    // ADR-106 Ф4 (шаг C): режим — свойство **принципала хода**: переопределение
-    // участника (`modeByPrincipal`) → базовый режим сессии. `yolo`, выставленный
-    // одним участником, действует только на его ходы и не снимает подтверждения
-    // у других (прежнее поведение — базовый режим сессии).
-    let sessionMode: SessionMode = resolveTurnMode(session, turnPrincipal);
-    let planApproved = Boolean(session.planApproved);
-
-    // ADR-030 (Ф0 ADR-090): `message_received` — входящее сообщение в сессии.
-    // Один эмит на сообщение: только первая попытка (`attempt` 1-based; ретраи
-    // в `QueueProcessor` переиспользуют то же сообщение) и только `role: user`.
-    // Внутренние системные сообщения хода (суммаризация/отладка) и
-    // state-сообщения имеют `role: system` — «входящими» не считаются и хука
-    // не эмитят. Текст сообщения не передаётся (утечка содержимого диалога).
-    if (
-      (!attempt || attempt <= 1)
-      && message.role === MessageRole.USER
-      // Восстановленное после рестарта сообщение — не новое входящее: хук не
-      // эмитим (иначе плагины/интеграции сработали бы повторно).
-      && message.metadata?.resumed !== true
-      && this._hooks?.count('message_received')
-    ) {
-      const messageSource = typeof message.metadata?.source === 'string'
-        ? message.metadata.source
-        : undefined;
-      const messageType = typeof message.metadata?.type === 'string'
-        ? message.metadata.type
-        : undefined;
-      const kind: MessageReceivedKind = message.metadata?.scheduler === true || author === 'Scheduler'
-        ? 'scheduler'
-        : messageSource !== undefined
-          ? 'external'
-          : 'user';
-      this._hooks.emitAsync('message_received', {
-        sessionId: session.id,
-        ...(effectiveAgentRole ? { agent: effectiveAgentRole } : {}),
-        mode: sessionMode,
-        kind,
-        ...(messageSource ? { source: messageSource } : {}),
-        ...(messageType ? { type: messageType } : {}),
-      });
-    }
-
-    // ADR-029: permissions — сессионный override приоритетнее глобального конфига.
-    // Конфиг может быть расширен «разрешить в сессии» (once:false) в процессе
-    // обработки, поэтому ссылка и эвалуатор пересоздаются.
-    let effectivePermissionConfig = await this._effectivePermission(session);
-    let permissionEvaluator = new PermissionEvaluator(effectivePermissionConfig, {
-      authorityShadow: this._authorityShadow,
-      authorityGate: this._authorityGate,
-    });
-
-    const agentDef = this._resolveAgentDefinition(effectiveAgentRole);
-    const agentMaxSteps = agentDef?.maxSteps;
-    const maxIterations = (agentMaxSteps !== undefined && agentMaxSteps > 0)
-      ? agentMaxSteps
-      : DEFAULT_MAX_ITERATIONS;
-
-    // Уровень размышлений агента: если агент не задал — берём настройку сессии
-    const effectiveReasoningLevel = agentDef?.reasoningLevel ?? session.settings.reasoningLevel;
-
-    // PROP-135 Ф6a: эффективный профиль исполнения хода — один раз на ход
-    // (сессия → агент → проект → `defaultProfile`). Проект уже загружен для
-    // state/промпта, агент — по эффективной роли; лишних чтений на каждый тул
-    // нет. Запрещённый потолком профиль не выбирается: откат на дефолт и
-    // предупреждение в журнал (fail-closed, без секретов).
-    const executionProfileResolution = resolveExecutionProfile({
-      sessionProfile: session.settings.executorProfile,
-      agentProfile: agentDef?.executorProfile,
-      agentAllowed: agentDef?.allowedProfiles,
-      projectProfile: projectForState?.executor?.profile,
-      projectAllowed: projectForState?.executor?.allowedProfiles,
-      defaultProfile: this._executionProfileCatalog?.defaultProfile ?? '',
-      knownProfiles: this._executionProfileCatalog?.profiles,
-    });
-    if (executionProfileResolution.warning) {
-      warning('ORCHESTRATOR', executionProfileResolution.warning);
-    }
-
-    // PROP-135 (браузерный контур): эффективный браузерный профиль хода —
-    // отдельный контур (сессия → агент → проект → `browserProfile` инстанса).
-    // Каталог — `execution.remote.browserProfiles`; exec-имена сюда не попадают.
-    const browserProfileResolution = resolveBrowserProfile({
-      sessionProfile: session.settings.browserProfile,
-      agentProfile: agentDef?.browserProfile,
-      agentAllowed: agentDef?.allowedBrowserProfiles,
-      projectProfile: projectForState?.executor?.browserProfile,
-      projectAllowed: projectForState?.executor?.allowedBrowserProfiles,
-      defaultProfile: this._browserProfileCatalog?.defaultProfile ?? '',
-      knownProfiles: this._browserProfileCatalog?.profiles,
-    });
-    if (browserProfileResolution.warning) {
-      warning('ORCHESTRATOR', browserProfileResolution.warning);
-    }
-
-    // ADR-070 §2.9.1/ADR-077: перечитать доступность внешних программ (git/rg/sh)
-    // перед ходом. Снимок на старте устаревает: в split-режиме состав пула
-    // появляется не мгновенно (раскатка поднимает control plane раньше
-    // исполнителя), и ложный negative («sh отсутствует») иначе залипал бы до
-    // перезапуска процесса. Перечитывание дешево: `detectRuntimeDeps` кэширует
-    // результат на `RUNTIME_DEPS_CACHE_TTL_MS`.
-    await refreshRuntimeDeps(this._runtimeDeps, this._executionPort);
-
-    // --- ADR-095 (шаг 6b-1): ранние выходы (системные сообщения, `/`-команды,
-    // micro-first) вынесены в `orchestrator/phases/process-early.ts`; порядок
-    // проверок и side-effect'ов прежний. `null` — идём обычным путём (LLM).
-    const earlyResult = await runProcessEarly({
-      session, message, signal, publishChunk, debugCollector, streamId,
-      effectiveAgentRole, effectiveReasoningLevel, workingDir, attempt,
-      ...(allowedRoots ? { allowedRoots } : {}),
-      permissionEvaluator, sessionMode, planMode, planApproved, streamStartedAt,
-      // Пара агента авторитетна: с объявленной парой микро-слой не перехватывает ход.
-      agentModelPairDeclared: Boolean(agentDef?.provider?.trim() || agentDef?.model?.trim()),
-      authorityTurn,
-    }, this._processEarlyDeps());
-    if (earlyResult) {
-      // Ранний ответ (микро-слой/локальная команда): провайдера хода ещё нет —
-      // резолвим его из сессии для авто-имени. Гарды `shouldAutoTitle`
-      // отсекают приветствие, служебные сообщения и `/`-команды.
-      const earlyTitleAgentDef = this._agentRegistry?.get('title');
-      const earlyProviderName = session.settings.provider ?? '';
-      const earlyProvider = this._getProvider(
-        earlyProviderName, session, earlyTitleAgentDef?.reasoningLevel,
-        { temperature: earlyTitleAgentDef?.temperature },
-      );
-      if (earlyProvider) this._maybeAutoTitle(session, earlyProvider, earlyProviderName);
-      return earlyResult;
-    }
+    if (start.kind === 'stop') return start.result;
+    const {
+      streamId, effectiveAgentRole, author, turnPrincipal, toolPrincipal,
+      authorityTurn, streamStartedAt, debugCollector, planMode, agentDef,
+      maxIterations, effectiveReasoningLevel, executionProfileResolution,
+      browserProfileResolution,
+    } = start.state;
+    // Каталог/worktree, проект и права ход переопределяет дальше (тулы
+    // `project_*`/`worktree`, выдача гранта в сессии) — здесь они `let`, как и
+    // в прежнем прологе: фаза отдаёт их стартовые значения.
+    let { workingDir, sessionWorktree } = start.state;
+    let projectForState = start.state.projectForState;
+    let projectRoot = start.state.projectRoot;
+    let workspaceReady = start.state.workspaceReady;
+    let allowedRoots = start.state.allowedRoots;
+    let sessionMode = start.state.sessionMode;
+    let planApproved = start.state.planApproved;
+    let effectivePermissionConfig = start.state.effectivePermissionConfig;
+    let permissionEvaluator = start.state.permissionEvaluator;
 
     // ADR-118 §1: ход = последовательность шагов. Идентификатор хода стабилен
     // для всех шагов хода; `turn.started`/`turn.finished` открывают и закрывают

@@ -81,7 +81,8 @@
 
 Метрики-гейт этих файлов (потолки — в `scripts/size-budget.json`, сверка — `scripts/adr-check.mjs`):
 
-<!-- code-metrics: packages/core/src/engine/orchestrator.ts = 12079 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator.ts = 11902 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-start.ts = 484 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-prepare.ts = 411 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/tool-context.ts = 678 -->
 <!-- code-metrics: packages/core/src/server/routes/sessions.ts = 2129 -->
@@ -1927,6 +1928,35 @@ chunk.model` → `setSubagentModel(chunk.model)` и чтение `getSubagentMod
 `deps.X`, `break` → `return {kind:'stop'}`) — пуст. Поверхность фасада (AST) — без
 изменений; тесты `src/engine/orchestrator*` не правились; гейты 0/OK.
 
+**Декомпозиция (orchestrator, шаг O3):** пролог хода вынесен в
+`orchestrator/phases/tool-loop-start.ts` (**484**; `orchestrator.ts` `12 079` → **`11 902`**).
+Фаза — всё, что оркестратор резолвит **до** цикла Tool Use: принципал хода и
+идентичность тулов проектов/сессий, проект сессии и проектный allowlist агента
+(`agent_forbidden` с подменой на дефолт проекта), контекст authority, старт
+прогона и debug-коллектор, рабочий каталог с привязкой к worktree и периметр
+сессии (`allowedRoots`), режимы plan/act, хук `message_received` (ADR-030),
+эффективные права, определение агента и лимит шагов, профили исполнения и
+браузера (PROP-135), перечитывание доступности внешних программ и **ранние
+выходы** хода (системные сообщения, `/`-команды, micro-first — фаза
+`process-early`).
+Результат — `go` с состоянием хода (`ToolLoopStartState`, 24 поля) либо `stop` с
+готовым результатом: два прежних ранних `return` (запрещённый агент проекта,
+исчезнувший каталог worktree) и ранний ответ становятся значением. Среда едет
+явно (`ToolLoopStartDeps`, 18 полей): снимки (`projectStore`, каталоги профилей,
+`defaultPlanMode`, `hooks`) и функции-швы (резолверы роли/принципала, права,
+эвалуатор с authority-хуками, каталог/worktree, доступность программ, ранние
+выходы, авто-имя после раннего ответа). Значения, которые `_processMessage`
+переопределяет дальше (каталог/worktree, проект, режимы, права), вызывающий
+держит в `let` — порядок и поведение прежние.
+Дословность: `diff` тела с нормализацией отступа и объявленных замен (`this._X`
+→ `deps.X`, `return X` → `return { kind: 'stop', result: X }`, объявления `let` →
+`const` там, где присваивания остались у вызывающего) — пуст. Логика авто-имени
+после раннего ответа (`_getProvider` + `_maybeAutoTitle`) осталась в фасаде
+приватным методом `_autoTitleAfterEarlyResponse` — в модуль уезжает один шов.
+Константа `DEFAULT_MAX_ITERATIONS` переехала к единственному читателю (в фазу).
+Поверхность фасада (AST) — без изменений; тесты `src/engine/orchestrator*` не
+правились; гейты 0/OK.
+
 ### Что осталось (волна декомпозиции)
 
 Гейт и честный статус — сделано; сама декомпозиция идёт волной. Порядок (риск × польза, по
@@ -1976,10 +2006,12 @@ chunk.model` → `setSubagentModel(chunk.model)` и чтение `getSubagentMod
    K2c `call-provider`; K2d `execute-tools`; K2e `finalize-turn`; K3a `phases/finalize/` по исходам;
    K3b `phases/tools/` по шагам). Все модули в норме 800 (макс. 599); сам `run-cycle.ts` остался
    скелетом (1 998, потолок бюджета) — кандидаты K4 перечислены в шапке модуля.
-5. `core/src/engine/orchestrator.ts` (12 522 → **12 079**, волна O идёт: шаг O1 — `ToolContext`
+5. `core/src/engine/orchestrator.ts` (12 522 → **11 902**, волна O идёт: шаг O1 — `ToolContext`
    вынесен в `orchestrator/tool-context.ts` (678); шаг O2 — подготовка шага вынесена в
-   `orchestrator/phases/tool-loop-prepare.ts` (411). Следующие: O3 — пролог хода, O4 — объект
-   состояния хода + вызов провайдера, O5 — батч тулов, O6 — исход шага и финал) — **последним**,
+   `orchestrator/phases/tool-loop-prepare.ts` (411). Шаг O3 — пролог хода вынесен в
+   `orchestrator/phases/tool-loop-start.ts` (484). Следующие: O4a — объект состояния хода
+   (`orchestrator/tool-loop/cycle-state.ts`, по образцу `task/cycle-state.ts`), O4b — вызов
+   провайдера, O5 — батч тулов, O6 — исход шага и финал) — **последним**,
    фазами под тестами; риск высокий (~3–5 д).
 
 Каждый файл держит свой потолок в `scripts/size-budget.json`; потолок снижается в том же коммите,
