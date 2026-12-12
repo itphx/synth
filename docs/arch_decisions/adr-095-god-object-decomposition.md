@@ -83,7 +83,8 @@
 
 <!-- code-metrics: packages/core/src/engine/orchestrator.ts = 12522 -->
 <!-- code-metrics: packages/core/src/server/routes/sessions.ts = 2129 -->
-<!-- code-metrics: packages/ui/src/stores/transportStore.ts = 5564 -->
+<!-- code-metrics: packages/ui/src/stores/transportStore.ts = 4877 -->
+<!-- code-metrics: packages/ui/src/stores/transport/history.ts = 728 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/run-cycle.ts = 4186 -->
 <!-- code-metrics: packages/core/src/server/app/deps.ts = 1824 -->
 <!-- code-metrics: packages/backend/src/app/deps.ts = 1875 -->
@@ -1133,6 +1134,46 @@ allow-правила 99, `filterByProject`/`listPage`/`LIST_SERIALIZE_OPTS` 57, 
 модулей): цена шапок и импортов семи файлов — но каждый файл теперь под нормой 800, и
 правка одного роута читается отдельно от остальных.
 
+**Декомпозиция (transportStore, шаг T1):** ось **истории сообщений** вынесена из
+`ui/src/stores/transportStore.ts` в `ui/src/stores/transport/history.ts` (5 564 → **4 877**
+строк у фасада, 728 у модуля): политика перечитывания и окно коалесинга (ADR-118 §4),
+single-flight загрузка (`mergeHistory`/`fetchHistory`/`runHistoryMergeLoop`), применение
+страницы и курсор «Загрузить старые» (`applyHistoryPage`, `HistoryPageInfo`), сведение
+снимка с живым состоянием (`mergeServerMessages`, `mergeKnownMessage`,
+`hydrateHistoricalToolResults`/`collectHistoricalToolResults`), детект «дыр» и границы
+снимка по `ord`/`index`/`seq` (`snapshotBounds`/`isOutsideLoadedPage`/
+`isNewerThanSnapshot`/`isPhantomStepMessage`), ордировка и нормализация застрявших
+черновиков (`maxServerOrd`/`isLiveStreamingMessage`/`normalizeStaleStreaming`) и
+восстановление границ живого хода из снимка (`restoreLiveTurnFromHistory`, ADR-118 §5).
+Беcсостоянческие DTO-предикаты, у которых потребители **по обе стороны** разреза
+(`asNonEmptyString`, `isTerminalMessageStatus`), — в `ui/src/stores/transport/primitives.ts`:
+отдельный файл, потому что иначе либо `history → transportStore` (цикл), либо дубль
+логики.
+
+**Состояние — без циклов.** Свой модуль у оси ничего не держит: лента, курсор и границы
+хода живут в `useChatStore` (`messagesBySession`/`historyPageBySession`/`turnBySession`),
+модуль пишет в них через аксессоры стора. Обратного импорта `history → transportStore`
+нет: фасад импортирует имена оси (`mergeHistory`, `applyHistoryPage`, `mergeServerMessages`,
+`requestHistoryRefresh`, `maxServerOrd`, `isLiveStreamingMessage`, `restoreLiveTurnFromHistory`).
+
+**Публичная поверхность не изменилась** — это главный инвариант шага (в отличие от
+`routes/sessions.ts`, где модули новые и потребителей не было): **31 имя до и после,
+набор совпадает** (`diff` переписи поверхностей по AST пуст). В `transportStore.ts` —
+явные `export { … } from './transport/history'` + `export type { HistoryPageInfo }`
+(не `export *`: `requestHistoryRefresh` остаётся внутренним швом фасада), 73 тест-файла
+`transportStore.*.test.ts` и все потребители (`Header`, `ReferencesTab`, `ProjectsTab`,
+`ChatTab`, `MessageList`) не правились. Отдельно `export` добавлен только в самих новых
+модулях: `requestHistoryRefresh` (его импортирует фасад), `asNonEmptyString`,
+`isTerminalMessageStatus`.
+
+**Дословность** (сверка построчным `diff`): удалённые из фасада 684 непустые строки
+совпадают с телами новых модулей строка-в-строку; единственные расхождения — три
+ключевых слова `export` (см. выше), снятая шапка `import type { MessageListResponse }`
+(переехал в `history.ts`) и шапки двух новых модулей + блок реэкспорта в фасаде.
+Потолок фасада снижен `5564 → 4877` тем же диффом, новый модуль закреплён отдельной
+строкой (`728`) — чтобы следующий шаг не отрастил шов молча (ровно этот класс регрессии
+и описан выше).
+
 ✅ Реализовано (2026-10-15). Итог по объектам (было → стало) и состояние на 2026-12-11:
 
 | Объект | Было | Стало | Сегодня | Результат |
@@ -1188,7 +1229,8 @@ allow-правила 99, `filterByProject`/`listPage`/`LIST_SERIALIZE_OPTS` 57, 
    ни один файл волны S не выше порога) —
    по группам роутов (CRUD, сообщения/очередь, архив,
    перенос, экспорт); риск ниже среднего (есть матрица доступа `session-idor-matrix.test.ts`) (~2 д).
-3. `ui/src/stores/transportStore.ts` (5 564) — по осям состояния (сообщения/сокет/очередь/индикаторы);
+3. `ui/src/stores/transportStore.ts` (5 564 → **4 877**, волна T идёт: шаг T1 — ось истории
+   сообщений `stores/transport/history.ts`, 728) — по осям состояния (сообщения/сокет/очередь/индикаторы);
    риск средний (UI-состояние, e2e тонкое) (~1.5–2 д).
 4. `core/src/engine/tools/task/run-cycle.ts` (4 186) — цикл саб-агента на фазы; риск средний (~1–2 д).
 5. `core/src/engine/orchestrator.ts` (12 522) — **последним**, фазами под тестами, начиная с остатка 6b-2;
