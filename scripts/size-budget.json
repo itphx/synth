@@ -44,7 +44,7 @@
     "packages/core/src/engine/tools/instance-secrets.ts": 1249,
     "packages/core/src/engine/tools/patch.ts": 905,
     "packages/core/src/engine/tools/project-manage.ts": 1279,
-    "packages/core/src/engine/tools/task/run-cycle.ts": 3865,
+    "packages/core/src/engine/tools/task/run-cycle.ts": 3698,
     "packages/core/src/engine/tools/task/tool.ts": 2423,
     "packages/core/src/engine/tools/terminals.ts": 1523,
     "packages/core/src/engine/tools/timers.ts": 845,

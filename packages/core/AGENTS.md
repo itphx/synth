@@ -2482,8 +2482,12 @@
   tool-loop `runSubagent`, используемый и `task-resume.ts`), `cycle-state.ts` (объект
   состояния цикла `SubagentCycleState` — все мутабельные накопления прогона/шага,
   ADR-095 шаг K2a), `phases/context.ts` (хелперы тела цикла: секреты/фильтр контента/
-  задачи ребёнка/`todoMetadata`/бюджет восстановления/эффективные права) и
-  `phases/tool-plan.ts` (типы плана вызова) — тоже K2a, `retry-policy.ts` и `queue-drain.ts`
+  задачи ребёнка/`todoMetadata`/бюджет восстановления/эффективные права),
+  `phases/tool-plan.ts` (типы плана вызова) — тоже K2a, `phases/prepare-turn.ts` (K2b:
+  фаза «подготовка хода» — `prepareTurn`/`PrepareTurnInput`/`PrepareTurnResult`, шаг-старт
+  и инъекции steering, сжатие контекста, предохранитель бюджета, доставка медиа (ADR-115),
+  сборка `requestMessages`; остановка прогона — результатом, не `break`),
+  `retry-policy.ts` и `queue-drain.ts`
   (K1), `prompt.ts`, `args.ts`, `types.ts`;
   `task.ts` — фасад-реэкспорт. **Управление сабагентом на ходу (ADR-149).** `args.ts` —
   `prompt`/`subagent_type` обязательны **только без `task_id`**; `delivery: 'steer'|'queue'`

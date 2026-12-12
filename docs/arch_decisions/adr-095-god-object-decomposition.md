@@ -71,7 +71,7 @@
 | `backend/src/app/deps.ts` | 286 (`backend/src/app.ts` после выноса) | 3 516 | то же в backend |
 | `core/src/server/routes/sessions.ts` | — (в таблицу решения не входил) | 6 783 | роут-фабрика сессий: новый объект |
 | `ui/src/stores/transportStore.ts` | — (в таблицу решения не входил) | 5 564 | стор транспорта: новый объект |
-| `core/src/engine/tools/task/run-cycle.ts` | 29 (`engine/tools/task.ts` после выноса) | 4 186 | вынесенный цикл саб-агента вырос сам |
+| `core/src/engine/tools/task/run-cycle.ts` | 29 (`engine/tools/task.ts` после выноса) | 4 186 | вынесенный цикл саб-агента вырос сам; волна R: 3 698 после K2b |
 
 Пути сокращены: `core/…` = `packages/core/src/…`, `backend/…` = `packages/backend/src/…`,
 `ui/…` = `packages/ui/src/…`, `shared/…` = `packages/shared/src/…`.
@@ -99,7 +99,7 @@
 <!-- code-metrics: packages/ui/src/stores/transport/history.ts = 728 -->
 <!-- code-metrics: packages/ui/src/stores/transport/live-turn.ts = 761 -->
 <!-- code-metrics: packages/ui/src/stores/transport/queue.ts = 432 -->
-<!-- code-metrics: packages/core/src/engine/tools/task/run-cycle.ts = 3865 -->
+<!-- code-metrics: packages/core/src/engine/tools/task/run-cycle.ts = 3698 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/cycle-state.ts = 177 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/phases/context.ts = 172 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/phases/tool-plan.ts = 93 -->
@@ -1463,6 +1463,72 @@ single-flight загрузка (`mergeHistory`/`fetchHistory`/`runHistoryMergeLo
 `run-cycle.ts` снижен `4186 → 4144` тем же диффом; новые модули (110 и 66 строк) ниже порога
 800, их потолок держит общий порог `pnpm size`, обязательные строки `code-metrics` — выше.
 
+**Декомпозиция (run-cycle, шаг K2b):** фаза «подготовка хода» вынесена из
+`core/src/engine/tools/task/run-cycle.ts` (`3 865` → **3 698** строк):
+
+- `task/phases/prepare-turn.ts` (**416**) — `prepareTurn` (подготовка одного шага ребёнка
+  как одна функция с явными входами `PrepareTurnInput` и **явным результатом**
+  `PrepareTurnResult`), перенесённые дословно `collectUnfinishedTasks`,
+  `createPromptTokenEstimator` (мемоизация калиброванного chars-per-token модели — ADR-071)
+  и `startChildHeartbeat` (heartbeat хода ребёнка — ADR-118 §5).
+
+**Что в фазе.** Идентичность и начало шага (`st.stepLimitStep`, `st.stepMessageId`,
+`st.stepToolResults`, `publishStepStarted`), инъекции steering (`ADR-104`),
+авто-сжатие контекста ребёнка (`tryCompactChildSession` — ADR-119), предохранитель
+бюджета (`agents.subagentMaxInputTokens`), доставка медиа (`ADR-115`), сборка
+`requestMessages` с инструкцией «только текст» на финальном шаге-лимите.
+
+**Остановка — результатом, не `break`.** Три прежних `break` вернулись значением:
+`{kind:'stop', reason:'aborted'}` (отмена на входе в шаг и отмена во время сжатия —
+прежняя семантика) и `{kind:'stop', reason:'context_budget', tokens}` (сработал
+предохранитель); флаги `contextBudgetExceeded`/`contextBudgetTokens` цикл ставит по
+результату — они читаются только в финальных метаданных, порядок наблюдений прежний.
+`stepLimitStepDone` едет обратно в результате, потому что условие `while` живёт в
+теле цикла. Восстановимый исход — `{kind:'ready', requestMessages, stepLimitStepDone}`.
+
+**Состояние — явно.** `st` (`task/cycle-state.ts`) — тот же объект, что и раньше;
+`messages` переехал в контракт фазы и правится **на месте** (ссылка стабильна —
+сжатие и медиа пересобирают массив через `length = 0` + `push`, как и до шага).
+Ресурсы цикла передаются депсами (`applyChildSteerInjections`, `estimatePromptTokens`,
+`persistChildAssistantMessage`, `writeStopRecord`, `publishChildEvent`/`publish`,
+`isAborted`), производные конфигурации — значениями (`subagentMaxInputTokens`
+считается в цикле **один раз на прогон**, `modelName`/`workingDir`).
+
+**Медиа — тот же шов, и он по-прежнему один.** Фаза зовёт `extra.prepareRequestMedia`
+(ADR-115); своего вызова провайдера у неё нет. Перепись
+`engine/attachments/provider-call-census.test.ts` расширена третьим видом записи —
+`delegated` (`seamFile`): вызов провайдера в файле идёт по контексту, который
+подготовлен **другим** файлом-собственником шва, и маркер шва теперь проверяется
+**там**. Гарантия не ослабла: удаление вызова шва из файла-собственника (или
+`seamFile`, ссылающийся на себя/отсутствующий) роняет тест; отдельный тест запрещает
+`seamFile` у `seam`/`service`.
+
+**Дословность** (построчный `diff` с нормализацией отступа): тело фазы совпадает с
+исходным блоком `while` байт-в-байт — расхождения ровно шесть механических и все
+объявлены: три `break` → `return {kind:'stop', …}`, `provider: effectiveProvider` →
+`provider` (поле входа), `effectiveProvider.name/model` + `routingDecisionInfo?.modelName`
+→ `provider.name/model` + `modelName`, `ctx.workingDir` → `workingDir`,
+`collectUnfinishedTasks()` → `collectUnfinishedTasks(extra.sessionManager, childSessionId,
+ description)` (бывшие замыкания — параметры), и снятые присваивания двух флагов
+бюджета (теперь — `tokens` в результате). Перенесённые хелперы сохранили тела и
+порядок проверок: у оценщика параметризован только вход (`input.loadTokenRatio?.(input.modelName())`
+вместо замыкания — та же ленивая лямбда).
+
+**Публичная поверхность не изменилась** — те же **8 имён** (`diff` переписи по AST
+пуст): `runSubagent`, `SubagentRunConfig`, `SUBAGENT_MAX_ATTEMPTS`,
+`SUBAGENT_RETRY_DELAYS_MS`, `SUBAGENT_EMPTY_RESPONSE_MAX_ATTEMPTS`, `sleepAbortable`,
+`runSubagentWithQueueDrain`, `MAX_CHILD_QUEUE_DRAIN`. Тесты `src/engine/tools/task/`
+не правились (419 зелёных, `run-cycle.test.ts` — 147), полный core зелёный; гейты
+`typecheck`/`lint`/`warnings`/`size`/`layers`/`adr-check` — 0/OK. Потолок `run-cycle.ts`
+снижен `3 865 → 3 698` тем же диффом; `prepare-turn.ts` (416) ниже порога 800.
+
+**Осознанный остаток в теле:** `try`/`while`-скелет цикла, ресурсы прогона
+(`cancelToken`, `childEvaluator`, `childApprovalManager`, `childLifecycle`,
+`childHeartbeat`, провайдер), retry-цикл вызова провайдера со стримом (`K2c`),
+батч тулов и финализация (`K2d`/`K2e`). `child-todo-state`/`syncStateMessages` цикл не
+вызывает (state-сообщение `todos_updated` пишут создание/продолжение ребёнка) —
+выносить нечего, поведение не менялось.
+
 **Декомпозиция (run-cycle, шаг K2a):** объект состояния цикла и модульные хелперы тела
 вынесены из `core/src/engine/tools/task/run-cycle.ts` (`4 144` → **3 865** строк):
 
@@ -1567,8 +1633,10 @@ single-flight загрузка (`mergeHistory`/`fetchHistory`/`runHistoryMergeLo
    `stores/transport/live-turn.ts`, 761; шаг T3 — ось «очередь клиента»
    `stores/transport/queue.ts`, 432) — по осям состояния (сообщения/сокет/очередь/индикаторы);
    риск средний (UI-состояние, e2e тонкое) (~1.5–2 д).
-4. `core/src/engine/tools/task/run-cycle.ts` (4 186 → **4 144**, волна R идёт: шаг K1 —
-   политика повторов `task/retry-policy.ts` и дренаж очереди `task/queue-drain.ts`) — цикл
+4. `core/src/engine/tools/task/run-cycle.ts` (4 186 → **3 698**, волна R идёт: шаг K1 —
+   политика повторов `task/retry-policy.ts` и дренаж очереди `task/queue-drain.ts`; шаг K2a —
+   объект состояния `task/cycle-state.ts` + хелперы `task/phases/context.ts`; шаг K2b —
+   фаза подготовки хода `task/phases/prepare-turn.ts`) — цикл
    саб-агента на фазы; риск средний (~1–2 д).
 5. `core/src/engine/orchestrator.ts` (12 522) — **последним**, фазами под тестами, начиная с остатка 6b-2;
    риск высокий (~3–5 д).

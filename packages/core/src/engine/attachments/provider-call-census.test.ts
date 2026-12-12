@@ -20,6 +20,11 @@
  * - `seam` — файл сам зовёт шов подготовки (`prepareRequestMessages`,
  *   инъекцию `prepareRequestMedia` или шаговый seam `hydrateStepAttachments`);
  *   наличие маркера проверяется, иначе запись allowlist — ложь;
+ * - `delegated` — файл делает вызов провайдера по контексту, который собран и
+ *   подготовлен **другим** файлом — фазой подготовки хода (`phases/prepare-turn.ts`
+ *   в цикле саб-агента, ADR-095 K2b/K2c). Маркер шва проверяется в файле-
+ *   собственнике (`seamFile`): шов обязан существовать — «сложить» проверку
+ *   ссылкой на файл без шва нельзя;
  * - `service` — путь без диалогового контекста (микро-LLM, суммаризация,
  *   debug-эхо, aux-обработка вложения, обёртка шлюза, контрактный харнесс).
  *
@@ -59,10 +64,20 @@ const SEAM_MARKERS = [
 
 /** Как файл относится к шву доставки медиа. */
 interface CallSiteRule {
-  /** `seam` — файл зовёт шов; `service` — вызов без диалогового контекста. */
-  readonly kind: 'seam' | 'service';
+  /**
+   * `seam` — файл зовёт шов; `service` — вызов без диалогового контекста;
+   * `delegated` — вызов идёт по контексту, собранному/подготовленному **другим**
+   * файлом (фаза подготовки хода), и шов обязан стоять там (см. `seamFile`).
+   */
+  readonly kind: 'seam' | 'service' | 'delegated';
   /** Почему это допустимо (пояснение обязательно, ≥ 10 символов). */
   readonly reason: string;
+  /**
+   * Только для `delegated`: файл-собственник шва — он **обязан** реально звать
+   * шов подготовки (маркер проверяется там). Другого способа «сложить» шов
+   * нет: удаление вызова шва из файла-собственника делает тест красным.
+   */
+  readonly seamFile?: string;
 }
 
 /** Allowlist: путь от корня репозитория → правило. */
@@ -72,8 +87,9 @@ const ALLOWED_CALL_SITES: Readonly<Record<string, CallSiteRule>> = {
     reason: 'основной цикл: `_prepareRequestMedia` перед каждым `chatAsync`',
   },
   'packages/core/src/engine/tools/task/run-cycle.ts': {
-    kind: 'seam',
-    reason: 'цикл саб-агента: шов `extra.prepareRequestMedia` перед `chatAsync`',
+    kind: 'delegated',
+    reason: 'цикл саб-агента: запрос готовит фаза `phases/prepare-turn.ts`, там и стоит шов `extra.prepareRequestMedia`',
+    seamFile: 'packages/core/src/engine/tools/task/phases/prepare-turn.ts',
   },
   'packages/core/src/engine/orchestrator/phases/process-finalize.ts': {
     kind: 'seam',
@@ -225,12 +241,27 @@ describe('ADR-115: census вызовов провайдера в движке', 
     }
   });
 
-  it('каждая `seam`-запись действительно зовёт шов подготовки', () => {
+  it('каждая `seam`/`delegated`-запись действительно зовёт шов подготовки', () => {
     for (const [file, rule] of Object.entries(ALLOWED_CALL_SITES)) {
-      if (rule.kind !== 'seam') continue;
-      const source = sources.get(file) ?? '';
+      if (rule.kind === 'service') continue;
+      // `delegated` проверяется по файлу-собственнику шва: он обязан содержать
+      // вызов шва, иначе запись — ложь (шов нигде не исполняется).
+      const owner = rule.kind === 'delegated' ? rule.seamFile : file;
+      expect(owner, `${file}: у delegated-записи не указан seamFile`).toBeTruthy();
+      const source = sources.get(owner as string) ?? '';
       const hasMarker = SEAM_MARKERS.some((marker) => source.includes(marker));
-      expect(hasMarker, `${file}: заявлен как seam, но шов не вызывается`).toBe(true);
+      expect(hasMarker, `${file} (шов: ${String(owner)}): заявлен как seam/delegated, но шов не вызывается`).toBe(true);
+    }
+  });
+
+  it('`delegated` не подменяет `seam`: собственник шва — отдельный файл в переписи', () => {
+    for (const [file, rule] of Object.entries(ALLOWED_CALL_SITES)) {
+      if (rule.kind !== 'delegated') {
+        expect(rule.seamFile, `${file}: seamFile только для delegated`).toBeUndefined();
+        continue;
+      }
+      expect(rule.seamFile, `${file}: delegated без seamFile`).toBeTruthy();
+      expect(rule.seamFile, `${file}: delegated не может ссылаться на себя`).not.toBe(file);
     }
   });
 

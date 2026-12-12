@@ -22,8 +22,7 @@ import { PermissionEvaluator, isPlanRestricted, type PermissionCheckInput } from
 import { PermissionApprovalManager, type ApprovalRequest } from '../../permission/approval.js';
 import { buildPermissionPreview } from '../../permission/preview.js';
 import type { PermissionDecisionAuditEvent } from '../../permission/permission-audit.js';
-import { estimatePromptChars, estimateTokens } from '../../context/token-ratio.js';
-import { buildMaxStepsPrompt, maxStepsAssistantMessage } from '../../llm/max-steps.js';
+import { estimatePromptChars } from '../../context/token-ratio.js';
 import { t as sm, i18n as i18nMeta } from '../../system-messages.js';
 import { debug, info, warning } from '../../../logger.js';
 import { appendChildMessage, createChildSessionLifecycle } from './child-session.js';
@@ -31,7 +30,6 @@ import {
   publishPartDelta,
   publishPartUpdated,
   publishStepFinished,
-  publishStepStarted,
   publishTurnStarted,
   reasoningPartId,
   textPartId,
@@ -41,17 +39,10 @@ import {
 } from '../../orchestrator/turn-events.js';
 import { setLiveStreamSnapshot } from '../../live-stream-snapshot.js';
 import { messageToLLMMessage } from './prompt.js';
-import {
-  tryCompactChildSession,
-  MAX_SUBAGENT_MID_TURN_COMPRESSIONS,
-} from './child-compaction.js';
 import { applySteerInjections, dropSteerInjections } from '../../steering/apply.js';
-// ADR-118 §5 (addendum «живость хода»): heartbeat хода ребёнка и вызова.
-import {
-  startTurnHeartbeat,
-  TOOL_PROGRESS_INTERVAL_MS,
-  TURN_HEARTBEAT_INTERVAL_MS,
-} from '../../turn-heartbeat.js';
+// ADR-118 §5 (addendum «живость хода»): heartbeat вызова (ход ребёнка — в
+// `phases/prepare-turn.ts`, вместе с остальной подготовкой шага, K2b).
+import { TOOL_PROGRESS_INTERVAL_MS } from '../../turn-heartbeat.js';
 import { makeReasoningParts, toLlmReasoningBlocks, type ReasoningBlockLike } from '../../reasoning-blocks.js';
 import { hasVisibleStepContent } from '../../orchestrator/persistence.js';
 // ADR-155 (аддендум): у ребёнка тоже могут остаться открытые tool-вызовы после
@@ -119,6 +110,11 @@ import type {
   SubagentToolExecution,
   SubagentToolPlan,
 } from './phases/tool-plan.js';
+import {
+  createPromptTokenEstimator,
+  prepareTurn,
+  startChildHeartbeat,
+} from './phases/prepare-turn.js';
 
 /**
  * runSubagent — цикл выполнения саб-агента, общий для тула `task` и для
@@ -963,33 +959,12 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
     );
   }
 
-  /**
-   * ADR-118 §5 (addendum «живость хода»): heartbeat **хода ребёнка**.
-   *
-   * Открытая вкладка саб-агента живёт по тем же правилам, что и основной чат:
-   * точка мигает, только пока события хода не старше порога тишины. Долгий
-   * инструмент или молчащий вызов модели ребёнка — такая же легальная пауза (до
-   * 10 минут), поэтому в канал **ребёнка** (тот же, куда идут его
-   * `turn.started`/`step.started`) раз в `TURN_HEARTBEAT_INTERVAL_MS` уходит
-   * `turnheartbeat` — и только когда по существу событий нет
-   * (`EventBus.lastPublishAt`). Гасится в `finally` ниже (успех, ошибка,
-   * отмена, жёсткий сбой).
-   */
-  const childHeartbeat = childSessionId && extra.eventBus
-    ? startTurnHeartbeat({
-      publish: () => {
-        publishChildEvent('turnheartbeat', {
-          stream_id: extra.streamId,
-          session_id: childSessionId,
-          turn_id: childSessionId,
-        });
-      },
-      isQuiet: () => {
-        const last = extra.eventBus!.lastPublishAt(childSessionId);
-        return last === undefined || Date.now() - last >= TURN_HEARTBEAT_INTERVAL_MS;
-      },
-    })
-    : null;
+  // ─── ADR-118 §5 (addendum «живость хода»): heartbeat **хода ребёнка** ───
+  // Фабрика — в фазе подготовки хода (`phases/prepare-turn.ts`, K2b): ход
+  // ребёнка живёт по тем же правилам, что и основной чат (точка мигает, только
+  // пока события хода не старше порога тишины). Гасится в `finally` ниже
+  // (успех, ошибка, отмена, жёсткий сбой).
+  const childHeartbeat = startChildHeartbeat(publishChildEvent, extra, childSessionId);
 
   try {
     // ADR-095 (K2a): накопления прогона — финальный текст, сводка вызовов,
@@ -1072,55 +1047,13 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
     let contextBudgetTokens = 0;
 
     /** Best-effort оценка промпта саб-агента в токенах (`0` — данных нет). */
-    const estimatePromptTokens = async (): Promise<number> => {
-      const chars = estimatePromptChars(messages, llmSystemPrompt || undefined, tools);
-      return chars > 0 ? estimateTokens(chars, await resolvePromptTokenRatio()) : 0;
-    };
-
-    /**
-     * ADR-071: калиброванный chars-per-token модели прогона — один раз на
-     * прогон. Нет калибровки/ошибка загрузчика → `undefined` (дефолт 4,
-     * fail-open).
-     */
-    let promptTokenRatio: number | undefined;
-    let promptTokenRatioResolved = false;
-    const resolvePromptTokenRatio = async (): Promise<number | undefined> => {
-      if (promptTokenRatioResolved) return promptTokenRatio;
-      promptTokenRatioResolved = true;
-      try {
-        const loaded = await extra.loadTokenRatio?.(
-          effectiveProvider.model ?? routingDecisionInfo?.modelName,
-        );
-        if (typeof loaded === 'number' && Number.isFinite(loaded) && loaded > 0) {
-          promptTokenRatio = loaded;
-        }
-      } catch {
-        // fail-open: оценка по дефолту 4
-      }
-      return promptTokenRatio;
-    };
-
-    /**
-     * Незавершённые задачи для отчёта: последнее todo-состояние дочерней
-     * сессии (если есть), иначе — описание задачи. Результаты инструментов не
-     * пересказываются: отчёт детерминированный и не выдумывает фактов.
-     */
-    const collectUnfinishedTasks = async (): Promise<string> => {
-      if (childSessionId && extra.sessionManager) {
-        try {
-          // ADR-148: нужен только список задач — метаданные без истории.
-          const child = await extra.sessionManager.getSessionMeta(childSessionId);
-          const pending = (child?.todos ?? [])
-            .filter((t) => t.status !== 'completed' && t.status !== 'cancelled')
-            .map((t) => t.content.trim())
-            .filter((item) => item.length > 0);
-          if (pending.length > 0) return pending.slice(0, 10).join('; ');
-        } catch {
-          // сессия могла быть удалена — падать из-за отчёта нельзя
-        }
-      }
-      return description || '—';
-    };
+    const estimatePromptTokens = createPromptTokenEstimator({
+      messages,
+      systemPrompt: llmSystemPrompt || undefined,
+      tools,
+      ...(extra.loadTokenRatio ? { loadTokenRatio: extra.loadTokenRatio } : {}),
+      modelName: () => effectiveProvider.model ?? routingDecisionInfo?.modelName,
+    });
 
     /**
      * Сохранить финальный ответ ассистента в дочернюю сессию — общий путь
@@ -1550,148 +1483,48 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
     // (после него `stepLimitStepDone` — выходим; при `Infinity` лимита шаг не
     // наступает никогда).
     while (iteration < effectiveMaxSteps || !stepLimitStepDone) {
-      if (isAborted()) break;
-
-      // Лимит исчерпан — этот шаг финальный: инструменты остаются в запросе
-      // (кэшированный префикс провайдера), но вызов запрещён `toolChoice`.
-      st.stepLimitStep = Number.isFinite(effectiveMaxSteps) && iteration + 1 >= effectiveMaxSteps;
-      if (st.stepLimitStep) stepLimitStepDone = true;
-      // ADR-118 §4: id сообщения шага. Assistant-сообщение шага создаётся
-      // уже во время стрима (`step.finished` несёт его `messageId`), поэтому
-      // id выдаётся ЗДЕСЬ, до LLM-вызова, и переиспользуется при записи
-      // сообщения в историю ребёнка.
-      st.stepMessageId = generateId();
-      /**
-       * ADR-118 §1: результаты вызовов **этого** шага — аккумулятор итерации
-       * (создаётся свежим на каждом шаге рядом со `st.stepMessageId`).
-       * `commitSubagentToolCall` кладёт запись и в сводку прогона
-       * (`st.allSubagentToolCalls` — `task`-результат), и сюда; после батча они
-       * точечно пишутся в сообщение шага
-       * (`persistChildStepToolResults`).
-       */
-      st.stepToolResults = [];
-      // ADR-118 §1/§4: шаг ребёнка начался — его UI создаёт assistant-сообщение
-      // шага (`status: 'streaming'`) и держит индикатор до `step.finished`.
-      publishStepStarted(
+      // ─── Фаза «подготовка хода» (ADR-095, K2b) ──────────────────
+      // Идентичность шага, начало шага для UI, инъекции steering (ADR-104),
+      // авто-сжатие контекста (ADR-119), предохранитель бюджета
+      // (`agents.subagentMaxInputTokens`), доставка медиа (ADR-115) и сборка
+      // запроса — `prepareTurn` (`phases/prepare-turn.ts`). Своя проверка
+      // отмены и прежние `break` отмены/бюджета вернулись **значением**: цикл
+      // решает, что делать дальше, ровно как раньше.
+      const prepared = await prepareTurn({
+        st,
+        messages,
+        iteration,
+        effectiveMaxSteps,
+        stepLimitStepDone,
+        subagentMaxInputTokens,
+        ...(childSessionId ? { childSessionId } : {}),
+        subagentType,
+        description,
+        provider: effectiveProvider,
+        ...(effectiveProvider.model ?? routingDecisionInfo?.modelName
+          ? { modelName: effectiveProvider.model ?? routingDecisionInfo?.modelName }
+          : {}),
+        workingDir: ctx.workingDir,
+        cancelToken,
+        extra,
+        isAborted,
+        applyChildSteerInjections,
+        estimatePromptTokens,
+        persistChildAssistantMessage,
+        writeStopRecord,
         publishChildEvent,
-        { turnId: childSessionId ?? '', stepIndex: iteration, messageId: st.stepMessageId },
-      );
-      // ADR-104: инъекции в дочернюю сессию применяются на границе шага —
-      // ДО формирования запроса к LLM, поэтому сообщение попадает в текущую
-      // итерацию. Результаты инструментов предыдущей итерации уже в
-      // `messages`, поэтому пары `toolUse`/`toolResult` не рвутся.
-      await applyChildSteerInjections();
-
-      // ─── ADR-119: авто-компактификация дочерней сессии (граница шага) ──
-      // Длинный прогон ребёнка без сжатия упирается в окно модели (или в
-      // предохранитель `agents.subagentMaxInputTokens`, который завершает
-      // прогон детерминированным отчётом). Сжатие подставляет в запрос
-      // пересобранный контекст (`[CONTEXT CHECKPOINT]` + живой хвост);
-      // предохранитель бюджета ниже работает уже по сокращённому `messages`.
-      //
-      // Шаг-лимит имеет приоритет: финальный шаг-отчёт opencode не сжимаем.
-      // Сжатие — не шаг: `iteration`/`toolIteration` не растут.
-      if (!st.stepLimitStep && st.childCompactions < MAX_SUBAGENT_MID_TURN_COMPRESSIONS) {
-        const rebuilt = await tryCompactChildSession({
-          extra,
-          childSessionId,
-          subagentType,
-          provider: effectiveProvider,
-          cancelToken,
-          attempts: st.childCompactions,
-          isAborted,
-        });
-        if (rebuilt) {
-          messages.length = 0;
-          messages.push(...rebuilt);
-          st.childCompactions += 1;
-          info(
-            'CONTEXT',
-            `Subagent compression applied: ${rebuilt.length} messages in request, `
-              + `session ${childSessionId ?? '-'}`,
-          );
-          // Отмена во время сжатия — прогон закрывается как отменённый
-          // (обычный break-путь цикла).
-          if (isAborted()) break;
-        }
-      }
-
-      // ─── Предохранитель бюджета контекста (agents.subagentMaxInputTokens) ──
-      // Шаг-лимит имеет приоритет: финальный шаг-отчёт механики opencode не
-      // считается превышением бюджета (иначе отчёт вообще не был бы получен).
-      if (!st.stepLimitStep && subagentMaxInputTokens > 0) {
-        const estimatedTokens = await estimatePromptTokens();
-        // Оценка недоступна/пуста — не блокируем (fail-open).
-        if (estimatedTokens > 0 && estimatedTokens > subagentMaxInputTokens) {
+        ...(publish ? { publish } : {}),
+      });
+      if (prepared.kind === 'stop') {
+        // Срабатывание предохранителя бюджета — в метаданные результата.
+        if (prepared.reason === 'context_budget') {
           contextBudgetExceeded = true;
-          contextBudgetTokens = estimatedTokens;
-          const unfinished = await collectUnfinishedTasks();
-          // Детерминированный отчёт (без LLM): выполняем шаги и незавершённые
-          // задачи, без пересказа результатов инструментов.
-          st.finalContent = sm('task.context_budget', {
-            tokens: String(estimatedTokens),
-            steps: String(iteration),
-            tasks: unfinished,
-          });
-          // Отчёт — обычный assistant-ответ дочерней сессии (статус `completed`:
-          // работа частично сделана), с метаданными срабатывания.
-          await persistChildAssistantMessage(st.finalContent, {
-            context_budget_exceeded: true,
-            context_budget_tokens: estimatedTokens,
-            steps: iteration,
-          }, st.stepMessageId);
-          // ADR-150: durable-запись причины остановки (`context_budget`) —
-          // предохранитель сработал, прогон завершён без LLM. Запись идёт
-          // после отчёта: лента читается сверху вниз.
-          await writeStopRecord({
-            reason: 'context_budget',
-            tokens: estimatedTokens,
-            steps: iteration,
-          });
-          // Родителю/UI — сигнал срабатывания предохранителя.
-          publish?.('subagent.context_budget', {
-            child_session_id: childSessionId,
-            tokens: estimatedTokens,
-            steps: iteration,
-          });
-          break;
+          contextBudgetTokens = prepared.tokens;
         }
+        break;
       }
-
-      // ─── ADR-115: единственный шов доставки медиа (перед вызовом LLM) ──
-      // Цикл ребёнка собирает запрос сам, но правила доставки (модальности
-      // модели, aux-модели семейств, сжатие, материализация отброшенного)
-      // живут в одном месте — их даёт шов оркестратора. Подготовка идёт после
-      // инъекций steering и сжатия — значит и вплетённое сообщение, и
-      // пересобранный контекст несут медиа в том же шаге. Идемпотентно:
-      // уже подготовленные сообщения (`attachments` без `mediaRefs`) повторно
-      // не читаются, префикс запроса остаётся стабильным.
-      if (extra.prepareRequestMedia) {
-        const prepared = await extra.prepareRequestMedia(messages, {
-          providerName: effectiveProvider.name ?? '',
-          modelId: effectiveProvider.model ?? routingDecisionInfo?.modelName ?? '',
-          language: extra.language ?? 'ru',
-          workingDir: ctx.workingDir,
-        });
-        if (prepared !== messages) {
-          messages.length = 0;
-          messages.push(...prepared);
-        }
-      }
-
-      // Инструкция «только текст» — assistant-сообщением в запрос, не в историю.
-      const requestMessages = st.stepLimitStep
-        ? [
-          ...messages,
-          maxStepsAssistantMessage(
-            buildMaxStepsPrompt(
-              extra.contextConfig,
-              extra.parentSessionSettings?.language ?? 'ru',
-              effectiveMaxSteps,
-            ),
-          ),
-        ]
-        : messages;
+      stepLimitStepDone = prepared.stepLimitStepDone;
+      const requestMessages = prepared.requestMessages;
 
       let accumulatedContent = '';
       let toolCalls: Record<string, unknown>[] | undefined = [];
