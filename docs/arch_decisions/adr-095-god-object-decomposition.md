@@ -81,7 +81,12 @@
 
 Метрики-гейт этих файлов (потолки — в `scripts/size-budget.json`, сверка — `scripts/adr-check.mjs`):
 
-<!-- code-metrics: packages/core/src/engine/orchestrator.ts = 11032 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator.ts = 9279 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-plan.ts = 796 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-commit.ts = 674 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-execute.ts = 503 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-result.ts = 496 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-permission.ts = 390 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/tool-loop/cycle-state.ts = 298 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-start.ts = 484 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-prepare.ts = 411 -->
@@ -2039,6 +2044,33 @@ continuation: инструкция продолжить обрезанный о�
 `_toolLoopCallDeps`/`_toolLoopOutcomeDeps`). Тесты `src/engine/orchestrator*`,
 `src/engine/permission`, `events/*-census` не правились; гейты 0/OK.
 
+**Декомпозиция (orchestrator, шаг O5a):** батч тулов вынесен из тела цикла пятью
+модулями (в сумме **2 859**; `orchestrator.ts` `11 032` → **`9 279`**) — по естественным швам,
+а не по двум файлам из плана: `prepareToolCall` один занимает ~690 строк, поэтому
+граница легла по шагам батча.
+
+- `phases/tool-loop-result.ts` (**496**) — типы `ToolCallPlan`/`ToolCallExecution`/`ToolCallEvents`,
+  `toolExecErrorResult`, события `tool_call.*`, IPI-фильтр с lazy-инструкциями, обёртка исполнения;
+- `phases/tool-loop-permission.ts` (**390**) — `applyPermissionDeny` (ADR-030/ADR-029),
+  `trackDoomLoop` (ADR-070), `buildPermissionApproval` (ADR-106 Ф3), `MAX_REPEATED_DENY_COUNT`;
+- `phases/tool-loop-plan.ts` (**796**) — разбор аргументов (обрезанный JSON — ADR-041),
+  хук, права, журнал решений, doom-проверка, `ask`-план и план исполнения вызова;
+- `phases/tool-loop-commit.ts` (**674**) — фиксация результата вызова (персист `tool`-сообщения,
+  режим/проект с пересборкой реестра инструментов, `post_tool_use`, `fs.changed`),
+  сверка сегмента подтверждений (PROP-127 T5: грант «в сессии» — барьер, каскад ADR-127,
+  авто-одобрение соседа с публикацией `permission.replied`);
+- `phases/tool-loop-execute.ts` (**503**) — драйвер батча: `step.tools.*`, сегменты
+  (`TOOL_BATCH_BARRIER_TOOLS`), `runToolBatch`, `metadata.tool_results`.
+
+Тело цикла заменило блок вызовом фазы и разбором возвращённого состояния; 21 импорт ушёл
+вместе с кодом. Дословность — нормализованный `diff` (20 из 21 блока совпали; оставшийся
+— сегмент `resolveSegmentApprovals`, где границы в скрипте сверки размечены вокруг
+пересобранного `createPermissionEvaluator` — код сверен вручную, расхождений нет).
+**Перепись подтверждений усилена:** `backend/src/app/approval-ws.test.ts` теперь ловит и
+вызов через деструктурированный хелпер (`publish(sid, 'permission.replied', …)`), а не
+только `bus.publish(…)` — иначе публикация могла уйти мимо переписи при таком переносе;
+файл-источник записи переведён на `phases/tool-loop-commit.ts` (решение то же).
+
 ### Что осталось (волна декомпозиции)
 
 Гейт и честный статус — сделано; сама декомпозиция идёт волной. Порядок (риск × польза, по
@@ -2088,15 +2120,17 @@ continuation: инструкция продолжить обрезанный о�
    K2c `call-provider`; K2d `execute-tools`; K2e `finalize-turn`; K3a `phases/finalize/` по исходам;
    K3b `phases/tools/` по шагам). Все модули в норме 800 (макс. 599); сам `run-cycle.ts` остался
    скелетом (1 998, потолок бюджета) — кандидаты K4 перечислены в шапке модуля.
-5. `core/src/engine/orchestrator.ts` (12 522 → **11 032**, волна O идёт: шаг O1 — `ToolContext`
+5. `core/src/engine/orchestrator.ts` (12 522 → **9 279**, волна O идёт: шаг O1 — `ToolContext`
    вынесен в `orchestrator/tool-context.ts` (678); шаг O2 — подготовка шага вынесена в
-   `orchestrator/phases/tool-loop-prepare.ts` (411). Шаг O3 — пролог хода вынесен в
-   `orchestrator/phases/tool-loop-start.ts` (484); шаг O4a — объект состояния хода —
-   `orchestrator/tool-loop/cycle-state.ts` (298); шаг O4b — вызов провайдера и стрим шага —
-   `orchestrator/phases/tool-loop-call.ts` (630); шаг O6 — исход шага —
-   `orchestrator/phases/tool-loop-outcome.ts` (729). Остался O5 — батч тулов (~1 515 строк
-   тела `while`: подготовка/исполнение/фиксация вызовов, `step.tools.*`, doom-loop, медиа
-   тулов, смена режима/проекта) и эпилог метода (`runProcessFinalize` + `catch`/`finally`)) —
+   `orchestrator/phases/tool-loop-prepare.ts` (411); шаг O3 — пролог хода
+   `phases/tool-loop-start.ts` (484); шаг O4a — объект состояния хода
+   `tool-loop/cycle-state.ts` (298); шаг O4b — вызов провайдера `phases/tool-loop-call.ts` (630);
+   шаг O6 — исход шага `phases/tool-loop-outcome.ts` (729); шаг O5a — батч тулов пятью модулями
+   (`phases/tool-loop-{result 496, permission 390, plan 796, commit 674, execute 503}.ts`).
+   Осталось (следующая волна): O5b — остатки политики шага (hard stop doom-loop, счётчики
+   deny-петли, ремарка о провале, `roleBlocked*`, медиа результатов), затем техничеcкая
+   обвязка фасада (`_processSetupDeps`/`_processFinalizeDeps`, персисты/`_saveAssistantMessage`,
+   `orchestrator/resume.ts`) — без этого файл в норму 800 не сходится) —
    **последним**, фазами под тестами; риск высокий (~3–5 д).
 
 Каждый файл держит свой потолок в `scripts/size-budget.json`; потолок снижается в том же коммите,

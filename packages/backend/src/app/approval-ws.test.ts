@@ -295,8 +295,11 @@ const DECISION_POINTS = [
 const SERVER_PUBLICATION_POINTS = [
   // Каскад отказа (менеджер подтверждений).
   'packages/core/src/engine/permission/approval.ts',
-  // Авто-одобрение соседнего запроса грантом (основной ход).
-  'packages/core/src/engine/orchestrator.ts',
+  // Авто-одобрение соседнего запроса грантом (основной ход). ADR-095 шаг O5a:
+  // батч тулов разложен по фазам — публикация переехала вместе с коммитом
+  // результатов и сверкой сегмента (`orchestrator/phases/tool-loop-commit.ts`);
+  // сменился файл, решение то же.
+  'packages/core/src/engine/orchestrator/phases/tool-loop-commit.ts',
   // Авто-одобрение соседнего запроса грантом (ход саб-агента). ADR-095 шаг K3b:
   // батч тулов разложен по шагам — публикация переехала вместе с коммитом
   // результатов (`task/phases/tools/run.ts`); сменился файл, решение то же.
@@ -333,9 +336,11 @@ describe('ADR-106 Ф3: перепись мест принятия решений
         const content = await readFile(join(REPO_ROOT, file), 'utf-8');
         // Шаблон ловит и обычный вызов (`bus.publish(...)`), и опциональную
         // цепочку (`bus?.publish(...)`), и не-идентификатор канала
-        // (`bus.publish(session.id!, ...)`) — иначе новый путь мог бы уйти
-        // мимо переписи.
-        if (/\.publish\([\s\S]{0,80}?'permission\.replied'/.test(content)) found.push(file);
+        // (`bus.publish(session.id!, ...)`), и вызов через деструктурированный
+        // хелпер (`const { publish } = …; publish(session.id, 'permission.replied', …)`
+        // — ADR-095 шаг O5a, батч тулов) — иначе новый путь мог бы уйти мимо
+        // переписи.
+        if (/(?:\b|\.)publish\([\s\S]{0,120}?'permission\.replied'/.test(content)) found.push(file);
       }
     }
     expect(found.sort()).toEqual([...DECISION_POINTS, ...SERVER_PUBLICATION_POINTS].sort());

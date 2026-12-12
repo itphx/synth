@@ -599,7 +599,13 @@
 (начало шага цикла Tool Use: отмена/сжатие/steering/бюджет/медиа-шов), `tool-loop-call`
 (вызов провайдера и стрим шага: ресурсы шага, предохранитель контекстного окна,
 `provider.chatAsync` и чанки, `part.delta`/`part.updated`, usage/стоимость шага, блоки
-reasoning; исход — union `ok`/`cancelled`/`interrupted`/`error`). Состояние хода
+reasoning; исход — union `ok`/`cancelled`/`interrupted`/`error`), `tool-loop-outcome`
+(исход шага: прерывание/«Стоп»/сбой/лимит вывода/финал — решением, а не `break`), `tool-loop-result`
+(типы `ToolCall*`, события `tool_call.*`, IPI-фильтр), `tool-loop-permission`
+(deny/doom-трек/карточка подтверждения), `tool-loop-plan` (разбор аргументов, права, журнал
+решений, `ask`, план вызова), `tool-loop-commit` (персист результата, режим/проект,
+`fs.changed`, сверка сегмента подтверждений и авто-грант) и `tool-loop-execute` (драйвер
+батча: `step.tools.*`, сегменты, `runToolBatch`, `metadata.tool_results`). Состояние хода
 (43 накопителя прогона/шага: usage/стоимость, аккумуляторы шага, флаги исхода, счётчики) —
 `engine/orchestrator/tool-loop/cycle-state.ts` (`ToolLoopState`/`createToolLoopState`, ADR-095 шаг
 O4a): в `_processMessage` один `const st = ...`, обращения — `st.foo`. Сборка

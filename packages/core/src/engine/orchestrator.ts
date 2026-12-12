@@ -1,5 +1,5 @@
 import type { Message, Project, Session, ProviderConfig as SharedProviderConfig, TokenUsage, AgentDefinition, PromptMeta, PromptManifest, PromptState, PromptHistoryInfo, PromptToolDetail, ToolsPolicy, ToolsDisabledConfig, McpServerEffective, McpToolDetail, McpNetworkPolicy, SkillsDisabledRequest, ProfileStore, SessionWorktree, AttachmentModality, AttachmentFamily, AttachmentsConfig, ModelConfig, MediaPartData, Part, ToolAttachmentRef, ModelCompatibility, ContextWindowPolicy, ToolContext, ToolDefinition, CommandAuditEntry, CommandAuditTool, AuthorityPrincipal } from '@itphx/synth-shared';
-import { MessageRole, nowISO, generateId, makeMediaPart, makeTextPart, generateStreamId, stripNullBytesDeep, STEER_INTERRUPTED_METADATA_KEY, attachmentsConfigSchema, appendMediaPlaceholders, mediaTypeOfMime, nativeAudioFormatForMime } from '@itphx/synth-shared';
+import { MessageRole, nowISO, generateId, makeMediaPart, makeTextPart, generateStreamId, STEER_INTERRUPTED_METADATA_KEY, attachmentsConfigSchema, appendMediaPlaceholders, mediaTypeOfMime, nativeAudioFormatForMime } from '@itphx/synth-shared';
 import type { RouterConfig, PermissionConfig, PermissionRule, PlanMode, SessionMode, SecurityConfig, LLMGatewayConfig, ReasoningLevel, PermissionDecision, PermissionPreview, Currency, InstructionsConfig, WorkspaceOutsideRootPolicy, DecisionConfig, SshMode } from '@itphx/synth-shared';
 import type { AutoTitleConfig } from '@itphx/synth-shared/config';
 import type { ResolvedExecutionConfig } from '@itphx/synth-shared';
@@ -49,10 +49,8 @@ import {
   resolveExecutionEnvironmentKind,
   type ExecutionEnvironmentKind,
 } from './context/environment.js';
-import { createStateMessage, findLastStateMessage, buildModeChangeContent, buildPlanUpdatedContent, wrapStateContent, type UnavailableTool } from './context/state-messages.js';
-import { toLlmReasoningBlocks, type ReasoningBlockLike } from './reasoning-blocks.js';
-// ADR-118 §5 (addendum «живость хода»): период heartbeat'а исполняемого вызова.
-import { TOOL_PROGRESS_INTERVAL_MS } from './turn-heartbeat.js';
+import { createStateMessage, findLastStateMessage, buildModeChangeContent, wrapStateContent, type UnavailableTool } from './context/state-messages.js';
+import type { ReasoningBlockLike } from './reasoning-blocks.js';
 import type { ToolRegistry } from './tools/registry.js';
 import type { AutomationRuntime } from './tools/automation-runtime.js';
 // ADR-091/ADR-092: зависимости тулов обслуживания инстанса — та же прокладка,
@@ -90,14 +88,12 @@ import { MicroPipeline } from './router/micro/index.js';
 import { TaskClassifier } from './router/micro/task-classifier.js';
 import { RulesModel, EmbeddingModel, MicroLlmModel, DecisionModel } from './router/micro/models/index.js';
 import type { MicroModel } from './router/micro/models/base.js';
-import { PermissionEvaluator, extractPaths, resolveScriptRule, type PermissionCheckInput } from './permission/evaluator.js';
+import { PermissionEvaluator, extractPaths, resolveScriptRule } from './permission/evaluator.js';
 import { computeToolAvailability } from './permission/availability.js';
 import {
   PermissionApprovalManager,
   toRestoredPendingApproval,
   type ApprovalRegistry,
-  type ApprovalRequest,
-  type ApprovalWaiter,
   type PendingApproval,
   type PendingApprovalResolution,
 } from './permission/approval.js';
@@ -113,7 +109,7 @@ import { createFileStorage } from '../storage/storage-context.js';
 import type { SSHKeyRepository } from '../storage/ports/ssh-key-repository.js';
 import type { ProjectStoreLike } from '../storage/project-store.js';
 import { GitService } from '../git/git-service.js';
-import { DEFAULT_DOOM_LOOP_MODE, DoomLoopStopError, MAX_DOOM_LOOP_COUNT, type DoomLoopMode } from './llm-error.js';
+import { DEFAULT_DOOM_LOOP_MODE, DoomLoopStopError, type DoomLoopMode } from './llm-error.js';
 // Финальный шаг по лимиту шагов (общая механика opencode с циклом саб-агента)
 // собирается фазой подготовки шага (`orchestrator/phases/tool-loop-prepare.ts`).
 import { WorktreeDirectoryMissingError } from './worktree/errors.js';
@@ -160,9 +156,6 @@ import { createTurnRepairToolRunner } from './tools/repair-tool-runner.js';
 // ADR-155 (аддендум B2) × ADR-029: тип входа шва «Разрешить в сессии» для
 // восстановленного ожидания — его получает прогон саб-агента через `extra`.
 import type { GrantRestoredSessionAllowInput } from './tools/task/types.js';
-import { buildDenyResult, executeToolDef } from './tools/tool-execution.js';
-// PROP-127 (этап T2): параллельное исполнение батча вызовов инструментов.
-import { runToolBatch, type ToolBatchOutcome } from './tools/tool-batch.js';
 import type { HookBus } from './hooks/hook-bus.js';
 import type { RequestSessionService } from './events/request-session.js';
 // Этап 1 roadmap 0.13 (блок 3): сервис «вопрос пользователю».
@@ -195,7 +188,6 @@ import { browserProfileCatalog, executionProfileCatalog } from '../execution/rou
 // PROP-135: профили исполнения/браузера хода резолвит пролог
 // (`orchestrator/phases/tool-loop-start.ts`); здесь остались типы каталогов.
 import type { ExecutionProfileCatalog, ExecutionProfileResolution } from '../execution/profile-binding.js';
-import { applyToolContentFilter } from './security/tool-content.js';
 import type { InjectionPolicy } from './security/prompt-injection.js';
 import { loadProtectedPaths } from './security/protected-paths.js';
 import type { ProtectedPathsPolicy } from './security/protected-paths.js';
@@ -214,7 +206,7 @@ import type { CommandAuditLog } from './security/command-audit.js';
 import type {
   CommandPolicyInput,
   CommandPolicyProvider,
-  CommandPolicyVerdict,
+
 } from './security/command-policy.js';
 import { GatewayProvider, AuditLogger, RateLimiter, ObfuscationMapStore, SecretAutoCapture, SecretValuesCache, obfuscateSecrets, maskSecret, DISABLED_GATEWAY_CONFIG, LlmFilterRegistry } from './gateway/index.js';
 import type { SessionSecretValues } from './gateway/index.js';
@@ -222,8 +214,6 @@ import type { SecretPatternRepository } from '../storage/ports/secret-pattern-re
 import type { MetricsRegistry } from '../metrics/registry.js';
 import type { ProviderLoadRegistry } from './llm/concurrency.js';
 import type { AuthorityGateHook, AuthorityShadowHook } from './authority/hook.js';
-import { authorityActionForTool } from './authority/actions.js';
-import { deriveAuthorityTarget } from './authority/target.js';
 import { resolveTurnPrincipal } from './authority/principal.js';
 import type { AuthorityTurnContext } from './authority/turn.js';
 import { t as sm, i18n as i18nMeta } from './system-messages.js';
@@ -236,7 +226,6 @@ import { appendStopRecord } from './stop-record.js';
 import type { BudgetGate, BudgetStepVerdict } from '../budgets/types.js';
 // ADR-041 × opencode `tool.input-incomplete`: аргументы tool-call'а, оборванные
 // лимитом вывода, не исполняются — модели возвращается причина с подсказкой.
-import { inputIncompleteResult, isIncompleteToolCall } from './tools/incomplete-call.js';
 import { runInlineShell } from './commands/inline-shell.js';
 import { TEMPLATE_SHELL_MAX_BYTES } from './commands/template.js';
 // ADR-126 §3: единственный пользовательский вызов скилла — `$name` в тексте
@@ -259,8 +248,6 @@ import { buildToolContext, resolveWorkspaceSubPath as workspaceSubPathOf, type T
 // детерминированных идентификаторов частей (`msg:text:N`, `callId`).
 import {
   publishStepFinished,
-  publishStepToolsFinished,
-  publishStepToolsStarted,
   publishTurnFinished,
   publishTurnStarted,
 } from './orchestrator/turn-events.js';
@@ -286,7 +273,7 @@ import { handleDebugSystemMessage as handleDebugSystemMessageFn, type DebugSyste
 import { handleSummarization as handleSummarizationFn, type SummarizationDeps } from './orchestrator/summarization.js';
 import { runProcessEarly, type ProcessEarlyDeps, type ProcessCommandArgs } from './orchestrator/phases/process-early.js';
 import { runProcessFinalize, type ProcessFinalizeDeps } from './orchestrator/phases/process-finalize.js';
-import { runProcessSetup, withoutMemoryPluginTools, type ProcessSetupDeps, type MemoryContextEntry, type RepairTurnProvider } from './orchestrator/phases/process-setup.js';
+import { runProcessSetup, type ProcessSetupDeps, type MemoryContextEntry, type RepairTurnProvider } from './orchestrator/phases/process-setup.js';
 // ADR-095 (шаг O2): первая фаза цикла Tool Use — подготовка шага хода.
 import { runToolLoopPrepare, MAX_MID_TURN_COMPRESSIONS as LOOP_MAX_MID_TURN_COMPRESSIONS, type ToolLoopPrepareDeps } from './orchestrator/phases/tool-loop-prepare.js';
 // ADR-095 (шаг O3): пролог хода — принципал/проект/права/профили и ранние выходы.
@@ -300,6 +287,12 @@ import { runToolLoopCall, type ToolLoopCallDeps } from './orchestrator/phases/to
 // шага и хода, лимит вывода и фоллбеки; решение исполняет тело цикла.
 import { runToolLoopOutcome, type ToolLoopOutcomeDeps } from './orchestrator/phases/tool-loop-outcome.js';
 import type { AnalyticsRecorder } from '../analytics/recorder.js';
+// ADR-095 (шаг O5a): исполнение батча тулов шага — план вызовов, права и
+// подтверждения, исполнение и фиксация результатов (модули `tool-loop-*`).
+import type { EventType } from '@itphx/synth-shared';
+import { runToolLoopExecute, type ToolLoopExecuteDeps } from './orchestrator/phases/tool-loop-execute.js';
+import { createToolCallRuntime } from './orchestrator/phases/tool-loop-result.js';
+
 import { toCoreProviderConfig } from './router/index.js';
 
 /**
@@ -312,11 +305,6 @@ import { toCoreProviderConfig } from './router/index.js';
  * объект под прежним именем (второй копии нет).
  */
 const MAX_MID_TURN_COMPRESSIONS = LOOP_MAX_MID_TURN_COMPRESSIONS;
-/**
- * Порог одинаковых deny-вызовов подряд, после которого ход завершается
- * (deny не обрывает ход, но и бесконечно повторяться не должен).
- */
-const MAX_REPEATED_DENY_COUNT = 5;
 /** Порог заполненности контекстного окна (%), после которого публикуем context.limit_warning. */
 const CONTEXT_LIMIT_WARNING_PERCENT = 90;
 
@@ -374,259 +362,6 @@ function countScriptArguments(args: string | undefined): number {
   } catch {
     return 0;
   }
-}
-
-/**
- * PROP-127 (этап T2): инструменты, меняющие состояние сессии, — **барьер** батча.
- *
- * `plan_enter`/`plan_exit` меняют режим (`sessionMode`/`planApproved`), а
- * `project_create`/`project_attach`/`project_workspace_set` — рабочий каталог,
- * периметр и состав тулов. Эффект такого вызова обязан быть виден вызовам,
- * идущим после него, поэтому вызов завершает сегмент: следующий сегмент
- * готовится уже после фиксации барьера — ровно как в последовательном цикле.
- */
-const TOOL_BATCH_BARRIER_TOOLS: ReadonlySet<string> = new Set([
-  'plan_enter',
-  'plan_exit',
-  'project_create',
-  'project_attach',
-  'project_workspace_set',
-]);
-
-/**
- * Тулы, для которых doom-loop **не** срабатывает.
- *
- * Это чисто **наблюдающие** тулы: повторный «посмотреть список» — нормальная
- * практика мониторинга (агент смотрит, появился ли терминал/процесс/сессия), а
- * не признак зацикливания. Прерывать такой ход нельзя: агент теряет
- * возможность дождаться результата.
- *
- * `terminal_write` — **ввод**, а не действие: повтор одного и того же нажатия
- * нормален (префикс tmux `Ctrl-b`, стрелки/навигация в TUI, макросы, повторная
- * отправка символа). Эвристика одинаковых аргументов применяется к «действиям»
- * (файлы, команды, сеть), где повтор означает застревание; для keystroke-тула
- * одинаковые аргументы — обычная последовательность нажатий. Мутирующие
- * тулы-действия в список **не** входят — для них doom-loop остаётся защитой.
- * (`terminal_run`/`execute_shell` остаются под защитой.)
- *
- * `terminal_read`/`terminal_snapshot` — **наблюдение/keystroke — не действия**:
- * агент опрашивает экран и вывод с одинаковыми аргументами, пока идёт работа в
- * TUI (сборка, тесты, установка). Опрос «тем же вызовом» — это ожидание
- * результата, а не застревание; прерывать ход нельзя.
- *
- * `terminal_signal` — тоже **не действие-мутация**, хотя и меняет состояние
- * терминала: повторный `INT`/`QUIT`/`TSTP` — нормальная реакция агента («ещё
- * раз прервать», «повторить Ctrl+C», «приостановить»), а не зацикливание;
- * повторная отправка того же сигнала ничего не «застревает» и не выполняется
- * заново как команда. (`terminal_run`/`execute_shell` остаются под защитой.)
- */
-/**
- * PROP-141: read-only действия тулов с `action` — не считаются зацикливанием.
- *
- * `timer list`/`alarm list`/`show` в длинном ходе — это мониторинг состояния
- * (как `process_list`), а не повтор одного и того же действия: третий
- * одинаковый вызов не должен «ломать цикл».
- */
-const READ_ONLY_TOOL_ACTIONS: Readonly<Record<string, ReadonlySet<string>>> = {
-  timer: new Set(['list', 'show']),
-  alarm: new Set(['list', 'show']),
-};
-
-/** Read-only вызов тула (`list`/`show` у автоматизаций). */
-function isReadOnlyToolCall(toolName: string, args: unknown): boolean {
-  const actions = READ_ONLY_TOOL_ACTIONS[toolName];
-  if (!actions) return false;
-  if (!args || typeof args !== 'object') return false;
-  const action = (args as { action?: unknown }).action;
-  return typeof action === 'string' && actions.has(action);
-}
-
-const DOOM_LOOP_EXEMPT_TOOLS: ReadonlySet<string> = new Set([
-  'terminal_list',
-  'terminal_read',
-  'terminal_snapshot',
-  'terminal_write',
-  'terminal_signal',
-  'process_list',
-  'list_sessions',
-]);
-
-/**
- * PROP-127 (этап T2): результат вызова инструмента в том виде, в котором его
- * видит цикл шага.
- *
- * Именно type-alias (не interface): алиас объектного типа получает неявную
- * индексную сигнатуру — результат тула остаётся совместим с
- * `Record<string, unknown>` (например, для debug-коллектора).
- */
-type ToolCallOutcome = {
-  content: string;
-  isError?: boolean;
-  metadata?: Record<string, unknown>;
-};
-
-/**
- * PROP-127 (этап T2): исход исполнения вызова — результат тула и признак
- * отмены, зафиксированный **сразу после** его завершения (как в
- * последовательном цикле, где проверка отмены шла вплотную к исполнению).
- */
-interface ToolCallExecution {
-  result: ToolCallOutcome;
-  cancelled: boolean;
-  /**
-   * Результат уже прошёл финальную обработку (IPI-обёртка, ленивые
-   * инструкции) в фазе исполнения — фиксации остаётся только запись.
-   * `false` — результат пришёл извне исполнения (сбой батча): финальную
-   * обработку делает фаза фиксации, как прежде.
-   */
-  finalized: boolean;
-}
-
-/**
- * Сырой исход исполнения вызова (до финальной обработки): его отдаёт
- * исполнитель, обёртка исполнения (`instrumentToolRun`) доводит его до
- * `ToolCallExecution`.
- */
-type ToolCallRawExecution = Omit<ToolCallExecution, 'finalized'>;
-
-/**
- * ADR-118: события вызова публикуются по факту, а не по фазам шага.
- *
- * `tool_call.started` — вызов **реально стартовал** (обёртка исполнения),
- * `tool_call.result` — готов **исход этого вызова** (там же). Вызовы, которые
- * не исполняются вовсе (`short-circuit`, отказ прав, отказ в подтверждении),
- * получают событийную пару в фазе фиксации: «старт» у них фиктивный, но без
- * пары UI оставил бы карточку без результата.
- */
-interface ToolCallEvents {
-  started: boolean;
-  result: boolean;
-}
-
-/**
- * PROP-127 (этап T2): общие поля плана **исполняемого** вызова.
- *
- * Вызов с `kind: 'ask'` — тот же исполняемый вызов, но с ожиданием
- * подтверждения: решение приходит в параллельной фазе (PROP-127 T5).
- */
-interface ToolCallExecBase {
-  tcId: string;
-  toolName: string;
-  toolArgs: Record<string, unknown>;
-  toolDef: ToolDefinition | undefined;
-  /** Исполнитель вызова: свой контекст, свои аргументы. */
-  run: () => Promise<ToolCallExecution>;
-  /** Что уже опубликовано по этому вызову (см. `ToolCallEvents`). */
-  events: ToolCallEvents;
-  /** Момент начала вызова — в `allToolCalls.started_at`. */
-  startedAt: string;
-  /** Замер длительности вызова для `post_tool_use`. */
-  startedMs: number;
-  /** Тул исполнен — хук `post_tool_use` эмитится. */
-  executed: boolean;
-  /**
-   * Снимок прав вызова на момент подготовки.
-   *
-   * Грант «Разрешить в сессии» обновляет снимок у вызовов, идущих **после**
-   * него (в последовательном цикле они готовились уже после гранта) — снимок
-   * хранится по ссылке, поэтому обновление видно и в контексте вызова.
-   */
-  permissionRef: { config: PermissionConfig };
-}
-
-/**
- * PROP-127 (этап T2): план одного вызова инструмента.
- *
- * - `short-circuit` — вызов, который не исполняется и не проходит хвост фазы
- *   фиксации (лимит шагов, «кривой» вызов, doom-loop): результат публикуется
- *   и пишется в историю как есть.
- * - `resolved` — вызов, решённый без исполнения (отказ прав, блокировка
- *   хуком `pre_tool_use`): результат известен, но вызов проходит общий хвост
- *   фазы фиксации (в `allToolCalls` он попадает).
- * - `ask` — вызов, ждущий подтверждения пользователя: решение принимается в
- *   параллельной фазе (PROP-127 T5), затем вызов становится `execute`
- *   (одобрен) или `resolved` (отказ/таймаут/каскад).
- * - `execute` — вызов, который исполняется в фазе исполнения батча; у него
- *   свой `ToolContext` и свой исполнитель.
- */
-type ToolCallPlan =
-  | {
-      kind: 'short-circuit';
-      tcId: string;
-      /** Имя тула в событии и истории (`unknown` — для «кривого» вызова). */
-      name: string;
-      /** Аргументы вызова в истории (у «кривого»/лимит-шагов — пустые). */
-      args: Record<string, unknown>;
-      result: ToolCallOutcome;
-      /** События — пара публикуется фазой фиксации (вызов не исполнялся). */
-      events: ToolCallEvents;
-    }
-  | {
-      kind: 'resolved';
-      tcId: string;
-      toolName: string;
-      toolArgs: Record<string, unknown>;
-      toolDef: ToolDefinition | undefined;
-      result: ToolCallOutcome;
-      /** Что уже опубликовано по этому вызову (см. `ToolCallEvents`). */
-      events: ToolCallEvents;
-      /** Момент начала вызова — в `allToolCalls.started_at`. */
-      startedAt: string;
-      /** Замер длительности вызова для `post_tool_use`. */
-      startedMs: number;
-      /** Отмена зафиксирована в момент решения по правам. */
-      cancelled: boolean;
-      /** Тул не исполнялся — хук `post_tool_use` не эмитится. */
-      executed: false;
-    }
-  | (ToolCallExecBase & {
-      kind: 'ask';
-      /** Ожидание подтверждения (публикуется и ждётся в параллельной фазе). */
-      waiter: ApprovalWaiter;
-      /** Запрос подтверждения — публикуется как `permission.asked`. */
-      approval: ApprovalRequest;
-      /** Вход проверки прав — переоценка после гранта «в сессии». */
-      checkInput: PermissionCheckInput;
-      /** Решение permission-слоя — из него собирается текст отказа. */
-      permissionDecision: PermissionDecision;
-    })
-  | (ToolCallExecBase & { kind: 'execute' });
-
-/**
- * PROP-127 (этап T2): результат тула для исключения исполнения — тот же
- * `tool.exec_error`, что и у обёртки вызова в цикле шага. Исключение тула не
- * роняет шаг и не роняет остальные вызовы батча.
- */
-function toolExecErrorResult(toolName: string, errorText: string): ToolCallOutcome {
-  const params = { tool: toolName, error: errorText };
-  return {
-    content: sm('tool.exec_error', params),
-    isError: true,
-    metadata: { i18n: i18nMeta('tool.exec_error', params) },
-  };
-}
-
-/**
- * PROP-127 (этап T2): делит вызовы шага на **сегменты** по барьерам.
- *
- * Сегмент — максимальная серия вызовов без смены состояния, в конце которой
- * может стоять один barrier-вызов. Сегменты обрабатываются строго по порядку:
- * подготовка → исполнение → фиксация. Поэтому смена режима/проекта видна
- * следующим вызовам так же, как в последовательном цикле.
- */
-function splitToolCallSegments(toolCalls: Record<string, unknown>[]): Record<string, unknown>[][] {
-  const segments: Record<string, unknown>[][] = [];
-  let current: Record<string, unknown>[] = [];
-  for (const tc of toolCalls) {
-    current.push(tc);
-    const func = tc.function as { name?: string } | undefined;
-    if (func?.name && TOOL_BATCH_BARRIER_TOOLS.has(func.name)) {
-      segments.push(current);
-      current = [];
-    }
-  }
-  if (current.length > 0) segments.push(current);
-  return segments;
 }
 
 /**
@@ -7068,6 +6803,93 @@ export class ChatOrchestrator {
     };
   }
 
+
+  /**
+   * ADR-095 (шаг O5a): зависимости исполнения батча тулов
+   * (`orchestrator/phases/tool-loop-execute.ts`).
+   *
+   * Тот же приём, что у прочих фаз: снимки читаются в момент вызова (журнал
+   * исполнений команд, зеркальный чекер, реестр инструментов, шина хуков),
+   * функции-швы приходят замыканиями — модуль класса не знает и ссылок на него
+   * не держит. Среды соседних швов (`plan`/`commit`/`approvals`) собираются
+   * один раз на шаг: значения-снимки (реестр, хуки, аудит) за шаг не меняются.
+   */
+  private _toolLoopExecuteDeps(): ToolLoopExecuteDeps {
+    const publish = (sessionId: string, event: EventType, data: Record<string, unknown>): void => {
+      this._eventBus.publish(sessionId, event, data);
+    };
+    const securityMessage = (decision: PermissionDecision, lang: string): string | undefined =>
+      this._securityMessage(decision, lang);
+    return {
+      createRuntime: (args) => createToolCallRuntime(args, {
+        promptInjection: this._securityConfig.promptInjection,
+        dictionaryStore: this._dictionaryStore,
+        lazyInstructions: this._lazyInstructions,
+        instructionsInjectionPolicy: () => this._instructionsInjectionPolicy(),
+        publish,
+      }),
+      plan: {
+        toolRegistry: this._toolRegistry,
+        hooks: this._hooks,
+        permissionAudit: this._permissionAudit,
+        securityMessage,
+        buildPermissionPreview: (toolName, toolArgs, workingDir, sessionId) =>
+          this._buildPermissionPreview(toolName, toolArgs, workingDir, sessionId),
+        prepareWaiter: (sessionId, request, timeoutMs, signal) =>
+          this._approvalManager.prepareWaiter(sessionId, request, timeoutMs, signal),
+        publish,
+        doomLoopMode: this._doomLoopMode,
+        getProtectedPaths: () => this._getProtectedPaths(),
+        getProtectedPathsEnabled: () => this._getProtectedPathsEnabled(),
+        runtimeDeps: this._runtimeDeps,
+        buildToolContext: (params) => this._buildToolContext(params),
+        buildCommandAuditBase: (params) => this._buildCommandAuditBase(params),
+        buildCommandPolicyInput: (params) => this._buildCommandPolicyInput(params),
+        commandAudit: this._commandAudit ?? null,
+        commandPolicy: this._commandPolicy,
+      },
+      commit: {
+        persistToolResult: (
+          sessionId, streamId, providerName, agentRole, model, toolName, toolArgs, toolCallId,
+          toolResult,
+        ) => this._persistToolResult(
+          sessionId, streamId, providerName, agentRole, model, toolName, toolArgs, toolCallId,
+          toolResult,
+        ),
+        sessionManager: this._sessionManager,
+        loadProject: (session) => this._loadProject(session),
+        resolveSessionWorkingDir: (session, project) =>
+          this._resolveSessionWorkingDir(session, project),
+        resolveProjectWorkspace: (session, project) =>
+          this._resolveProjectWorkspace(session, project),
+        resolveAllowedRoots: (workingDir, projectRoot) =>
+          resolveAllowedRoots(workingDir, projectRoot),
+        buildToolSelection: (args) => this._buildToolSelection(args),
+        publishFsChange: (session, toolName, toolResult, workingDir, args) =>
+          this._publishFsChange(session, toolName, toolResult, workingDir, args),
+        hooks: this._hooks,
+        publish,
+        securityMessage,
+        toolRegistry: this._toolRegistry,
+      },
+      approvals: {
+        publishWaiters: (waiters) => this._approvalManager.publishWaiters(waiters),
+        grantSessionToolAllow: (session, toolName, toolArgs, workingDir, trigger) =>
+          this._grantSessionToolAllow(session, toolName, toolArgs, workingDir, trigger),
+        effectivePermission: (session) => this._effectivePermission(session),
+        createPermissionEvaluator: (config) => new PermissionEvaluator(config, {
+          authorityShadow: this._authorityShadow,
+          authorityGate: this._authorityGate,
+        }),
+        publish,
+        securityMessage,
+        hooks: this._hooks,
+      },
+      persistStepToolResults: (sessionId, messageId, toolResults) =>
+        this._persistStepToolResults(sessionId, messageId, toolResults),
+    };
+  }
+
   /**
    * ADR-070 §2.6: авто-именование сессии после **раннего** ответа хода
    * (микро-слой/локальная команда): провайдера хода ещё нет — резолвим его из
@@ -7412,1612 +7234,37 @@ export class ChatOrchestrator {
         // Финальный ответ (вызовов нет): финал хода собирает эпилог метода.
         if (outcome.kind === 'final') break;
 
-        // Шаг с вызовами зафиксирован фазой исхода (`draft.finalize`,
-        // `part.updated` вызовов, `step.finished`) — дальше батч тулов.
-        // Входы батча — те же имена, что были локальными переменными шага.
-        const stepIndex = called.step.stepIndex;
-        const stepMessageId = called.step.stepMessageId;
-        const toolCalls: Record<string, unknown>[] = called.step.toolCalls ?? [];
-        const chunkModel = called.step.chunkModel;
-        /** Причина завершения шага — вход `isIncompleteToolCall` (ADR-041). */
-        const stepFinishReason = called.step.finishReason;
+        // ADR-095 (шаг O5a): батч тулов шага — план вызовов (аргументы, хуки,
+        // права, подтверждения), исполнение, решения по подтверждениям и
+        // фиксация (события `tool_call.*`, tool-сообщения, метаданные шага,
+        // смена режима/проекта, пересборка набора тулов) — вынесен в
+        // `orchestrator/phases/tool-loop-execute.ts`; порядок прежний.
+        const batch = await runToolLoopExecute({
+          st, step: called.step, session, message, streamId, turnId,
+          projectForState, workingDir, projectRoot, workspaceReady, allowedRoots, sessionWorktree,
+          sessionMode, planMode, planApproved, effectivePermissionConfig, permissionEvaluator,
+          provider, providerName, modelName, toolPrincipal, effectiveAgentRole, agentDef,
+          language, projectInstructions, activeMcpServers, activeMcpSet, skillsCatalog,
+          executionProfileResolution, browserProfileResolution, finalSystemPrompt,
+          publishChunk, cancelToken, toolAbortController, debugCollector, maxIterations,
+          turnPrincipal, authorityTurn,
+        }, this._toolLoopExecuteDeps());
+        // Решения батча, меняющие состояние хода (смена режима/проекта, грант
+        // «Разрешить в сессии», пересборка набора тулов), — те же переменные
+        // цикла, что и прежде: фаза отдаёт их значения.
+        ({
+          workingDir, sessionWorktree, projectForState, projectRoot, workspaceReady, allowedRoots,
+          sessionMode, planApproved, effectivePermissionConfig, permissionEvaluator,
+        } = batch);
+        // Входы хвоста шага: вызовы ответа модели (для `tool_call.loop`) и
+        // текст шага — те же значения, что и прежде (флаг шаг-лимита живёт в
+        // `prepared.stepLimitStep`).
+        const toolCalls = called.step.toolCalls ?? [];
         const accumulatedContent = called.step.content;
-        const accumulatedReasoning = called.step.reasoning;
-        const accumulatedReasoningSignature = called.step.reasoningSignature;
-        const accumulatedReasoningRedacted = called.step.reasoningRedacted;
-        const iterationBlocks = called.step.iterationBlocks;
+        // ADR-070 §2.8: durable `mode_change` вставляется после ВСЕХ
+        // tool-результатов итерации — флаг пришёл из фазы фиксации.
+        const modeChangePending = batch.modeChangePending;
 
-
-        // Tool calls detected — execute them
-        debugCollector.captureRawModelResponse(
-          `[tool_calls iteration ${st.toolIteration}]: ${JSON.stringify(toolCalls)}`,
-        );
-
-        // Add assistant message with tool calls to currentMessages
-        st.currentMessages.push({
-          id: '',
-          role: 'assistant',
-          content: accumulatedContent || '',
-          usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
-          disabled: false,
-          pinned: false,
-          branchId: '',
-          toolUse: toolCalls,
-          // Anthropic: в tool-loop thinking обязан вернуться в историю вместе
-          // с подписью — иначе следующий запрос отвергается API. Блоки — со
-          // своими подписями (`reasoningBlocks`), legacy-поля — fallback.
-          reasoning: accumulatedReasoning || undefined,
-          reasoningBlocks: toLlmReasoningBlocks(iterationBlocks),
-          reasoningSignature: accumulatedReasoningSignature,
-          reasoningRedacted: accumulatedReasoningRedacted,
-          agentRole: effectiveAgentRole,
-        });
-
-        if (stepLimitStep && toolCalls.length > 0) {
-          warning('ORCHESTRATOR', `Шаг-лимит: провайдер вернул ${toolCalls.length} tool call(s) при toolChoice='none' — вызовы не исполняются`);
-        }
-
-        // Execute each tool call
-        // ADR-070 §2.8: durable state-сообщение о смене режима (plan_enter/
-        // plan_exit) вставляется **после всего батча** tool-вызовов итерации —
-        // иначе оно встало бы между tool-результатами батча и разорвало
-        // цепочку assistant(tool_calls) → tool.
-        //
-        // ADR-118 §4 (аддитивно): `step.finished` выше — «вызов LLM завершён»,
-        // а здесь начинается исполнение инструментов шага. `step.tools.started`
-        // снимает смысловой разрыв «шаг completed, а тулы ещё работают»;
-        // `callIds` — в порядке модели.
-        const stepToolCallIds = toolCalls
-          .map((tc) => (typeof tc.id === 'string' ? tc.id : ''))
-          .filter((id) => id !== '');
-        publishStepToolsStarted(publishChunk, {
-          turnId,
-          stepIndex,
-          messageId: stepMessageId,
-          callIds: stepToolCallIds,
-        });
-        let modeChangePending = false;
-        /**
-         * PROP-127 (этап T2): вызовы инструментов одного шага исполняются
-         * **параллельно**, но порядок вызовов модели остаётся значимым.
-         *
-         * Цикл разбит на три фазы:
-         *  1. **Подготовка** (последовательно, порядок вызовов модели): разбор
-         *     аргументов, хук `pre_tool_use`, проверка прав, учёт doom-loop и
-         *     повторяющихся отказов, ожидание подтверждения (`ask`) и сборка
-         *     `ToolContext` каждого вызова. Здесь живут все счётчики и флаги
-         *     шага — они по определению последовательны («N отказов подряд»,
-         *     «вызов N+1 видит грант из вызова N»). Событий вызова здесь нет.
-         *  2. **Исполнение** (параллельно): вызовы сегмента стартуют
-         *     одновременно (`runToolBatch`), каждый со своим контекстом;
-         *     исключение тула — результат тула (`tool.exec_error`), а не
-         *     падение шага. Обёртка исполнения публикует `tool_call.started`
-         *     в момент фактического старта и `tool_call.result` — сразу как
-         *     готов исход **этого** вызова (вместе с IPI-обёрткой и ленивыми
-         *     инструкциями): быстрый вызов больше не ждёт медленного соседа
-         *     по батчу (им был `task` рядом с `plan_write`).
-         *  3. **Фиксация** (последовательно, порядок вызовов модели): персист
-         *     результата, смена режима/проекта, `post_tool_use`, `fs.changed`,
-         *     `allToolCalls` и tool-сообщение в `currentMessages`. Порядок
-         *     публикации событий с порядком записи больше не совпадает — и не
-         *     должен: историю задаёт порядок вызовов модели (ADR-118 §1);
-         *     неисполняемые вызовы (`short-circuit`, отказ) получают
-         *     событийную пару здесь.
-         *
-         * **Барьеры.** Вызов, меняющий состояние, от которого зависят следующие
-         * вызовы батча (`plan_enter`/`plan_exit` — режим; `project_*` —
-         * рабочий каталог/периметр/состав тулов), завершает сегмент: следующий
-         * сегмент готовится уже после его фиксации — ровно как в
-         * последовательном цикле.
-         *
-         * PROP-127 (этап T5): ожидание подтверждения (`ask`) вынесено из фазы
-         * подготовки в фазу исполнения: подготовка только **готовит** запрос,
-         * а публикуются и ждутся они все **разом** (несколько `ask` одного
-         * шага висят одновременно). Решение по каждому приходит независимо.
-         */
-
-        /**
-         * ADR-030/ADR-029: отказ по правам — событие сессии, неблокирующий хук
-         * аудита безопасности, счётчики шага и error-результат для модели.
-         *
-         * Общая точка для обоих источников отказа: политика (решение принято
-         * в фазе подготовки) и пользователь (решение пришло в параллельной
-         * фазе) — иначе правила разошлись бы.
-         */
-        const applyPermissionDeny = (args: {
-          tcId: string;
-          toolName: string;
-          toolArgs: Record<string, unknown>;
-          decision: PermissionDecision;
-          reason: string;
-        }): ToolCallOutcome => {
-          this._eventBus.publish(session.id, 'permission.denied', {
-            session_id: session.id,
-            call_id: args.tcId,
-            tool: args.toolName,
-            arguments: args.toolArgs,
-            reason: args.reason,
-            matched_rule: args.decision.matchedRule,
-          });
-          // ADR-030: `permission_denied` — неблокирующий эмит рядом с событием
-          // сессии (аудит безопасности/уведомления ИБ).
-          this._hooks?.emitAsync('permission_denied', {
-            tool: args.toolName,
-            input: args.toolArgs,
-            ...(args.reason ? { reason: args.reason } : {}),
-          });
-          const denyResult = buildDenyResult({
-            reason: args.reason,
-            content: args.reason || sm('tool.permission_denied_default'),
-            matchedRule: args.decision.matchedRule,
-            messageId: args.decision.messageId,
-            params: args.decision.params as Record<string, string> | undefined,
-          });
-          st.hadDeny = true;
-          // ADR-070 §2.9.1 (обновлено 2026-10-29): отказ — ролевой,
-          // пользовательский или политики — возвращается модели как обычный
-          // `tool_result`; следующая LLM-итерация запускается штатно, модель
-          // может выбрать другой инструмент. Ролевой отказ запоминаем только
-          // для фоллбек-текста, если содержательного ответа не будет.
-          if (args.decision.matchedRule === 'role.unavailable') {
-            st.roleBlocked = true;
-            st.roleBlockedTool = args.toolName;
-            st.roleBlockedAgent = effectiveAgentRole;
-          }
-          // Предохранитель от бесконечного повтора одного и того же
-          // deny-вызова (doom-loop такие вызовы намеренно не считает).
-          const denyKey = `${args.toolName}:${JSON.stringify(args.toolArgs)}`;
-          st.denyRepeatCount = st.denyRepeatKey === denyKey ? st.denyRepeatCount + 1 : 1;
-          st.denyRepeatKey = denyKey;
-          if (st.denyRepeatCount >= MAX_REPEATED_DENY_COUNT) {
-            st.denyLoopExceeded = true;
-          }
-          return denyResult;
-        };
-
-        /**
-         * ADR-118: `tool_call.started` — вызов **реально стартовал**.
-         *
-         * Публикуется обёрткой исполнения конкретного вызова, а не фазой
-         * подготовки: иначе быстрый вызов висел «выполняется» всё время работы
-         * медленного соседа по батчу (PROP-127 T2).
-         */
-        const publishToolCallStarted = (
-          callId: string,
-          name: string,
-          args: Record<string, unknown>,
-        ): void => {
-          publishChunk('tool_call.started', {
-            stream_id: streamId,
-            session_id: session.id,
-            call_id: callId,
-            name,
-            arguments: args,
-            iteration: st.toolIteration,
-          });
-        };
-
-        /** ADR-118: `tool_call.result` — готов **исход этого вызова**. */
-        const publishToolCallResult = (
-          callId: string,
-          name: string,
-          result: ToolCallOutcome,
-        ): void => {
-          publishChunk('tool_call.result', {
-            stream_id: streamId,
-            session_id: session.id,
-            call_id: callId,
-            name,
-            result,
-            iteration: st.toolIteration,
-          });
-        };
-
-        /**
-         * ADR-118 §5 (addendum «живость хода»): `tool_call.progress` — вызов ещё
-         * **исполняется** (heartbeat длительности, не терминальное событие).
-         *
-         * Зачем: между `tool_call.started` и `tool_call.result` событий хода нет
-         * по построению (идёт `await execute()`), а легальная тишина
-         * foreground-инструмента — до 10 минут (`TIMEOUT_FG_MAX_SEC`). Без этого
-         * кадра индикатор работы гас на 120-й секунде (`STALE_TURN_SILENCE_MS` в
-         * UI) — ровно на легальной работе.
-         */
-        const publishToolCallProgress = (
-          callId: string,
-          name: string,
-          elapsedMs: number,
-        ): void => {
-          publishChunk('tool_call.progress', {
-            stream_id: streamId,
-            session_id: session.id,
-            call_id: callId,
-            name,
-            iteration: st.toolIteration,
-            elapsed_ms: elapsedMs,
-          });
-        };
-
-        /**
-         * Очередь lazy-догрузки инструкций (ADR-069 §4).
-         *
-         * Состояние загрузчика (`loaded`/`claims`) — per-session и рассчитано
-         * на последовательный резолв («один раз на assistant-сообщение»,
-         * sha256-дедуп). С переносом финальной обработки в фазу исполнения
-         * вызовы одного батча доходят до неё параллельно — очередь сохраняет
-         * прежнюю семантику без гонок.
-         */
-        let lazyQueue: Promise<void> = Promise.resolve();
-
-        /**
-         * Финальная обработка результата вызова: IPI-обёртка (ADR-146) и
-         * ленивые вложенные инструкции (ADR-069 §4).
-         *
-         * Живёт в фазе исполнения: `tool_call.result` публикуется сразу, как
-         * только исход **этого** вызова готов, и несёт ровно тот контент,
-         * который ляжет в историю (`metadata.tool_results` и tool-сообщение).
-         *
-         * IPI-обёртка идемпотентна и не имеет общего состояния; lazy-догрузка
-         * сериализуется очередью (см. `lazyQueue`).
-         */
-        const finalizeToolResult = async (
-          toolName: string,
-          toolDef: ToolDefinition | undefined,
-          toolArgs: Record<string, unknown>,
-          raw: ToolCallOutcome,
-        ): Promise<ToolCallOutcome> => {
-          let toolResult = raw;
-          // IPI-защита: единый слой фильтрации контента инструментов
-          // (`engine/security/tool-content.ts`) — матрица доверия, экранирование
-          // маркеров блока, словарная детекция и политика flag/sanitize/block.
-          // Один и тот же слой применяют цикл саб-агента и шаг пайплайна.
-          if (this._securityConfig.promptInjection.enabled) {
-            const filtered = applyToolContentFilter({
-              toolName,
-              toolDef,
-              args: toolArgs,
-              content: toolResult.content,
-              isError: toolResult.isError === true,
-              metadata: toolResult.metadata,
-              workingDir,
-              // ADR-114: периметр доверия — рабочий каталог + корень проекта.
-              allowedRoots,
-              config: this._securityConfig.promptInjection,
-              dictionaryStore: this._dictionaryStore,
-              language: session.settings.language || 'ru',
-            });
-            // Прочие поля результата (`attachments` ADR-115 и др.) сохраняются.
-            toolResult = {
-              ...toolResult,
-              content: filtered.content,
-              isError: filtered.isError,
-              ...(filtered.metadata !== undefined ? { metadata: filtered.metadata } : {}),
-            };
-          }
-
-          // ADR-069 §4: lazy-догрузка вложенных проектных инструкций в результат
-          // file/shell-тула. Контент инструкций сканируется внутри загрузчика
-          // (ADR-036) и вставляется ПОСЛЕ IPI-обёртки базового tool-контента —
-          // сам базовый контент под обёрткой, скан не обходится.
-          if (!toolResult.isError && this._lazyInstructions) {
-            const previous = lazyQueue;
-            let release!: () => void;
-            lazyQueue = new Promise<void>((resolveQueue) => { release = resolveQueue; });
-            await previous;
-            try {
-              const lazy = await this._lazyInstructions.resolve({
-                sessionId: session.id,
-                messageId: streamId,
-                toolName,
-                toolArgs,
-                toolResultMetadata: toolResult.metadata,
-                workspace: workingDir,
-                language,
-                injection: this._instructionsInjectionPolicy(),
-              });
-              if (lazy.block) {
-                toolResult = {
-                  ...toolResult,
-                  content: `${toolResult.content}\n\n${lazy.block}`,
-                  metadata: {
-                    ...toolResult.metadata,
-                    instructions_loaded: lazy.files.filter((f) => !f.blocked).map((f) => f.path),
-                  },
-                };
-                this._eventBus.publish(session.id, 'context.instructions_loaded', {
-                  session_id: session.id,
-                  source: 'lazy',
-                  tool: toolName,
-                  agent: effectiveAgentRole,
-                  files: lazy.files,
-                });
-              }
-            } catch (e) {
-              warning('ORCHESTRATOR', `Lazy-инструкции не загружены: ${e instanceof Error ? e.message : String(e)}`);
-            } finally {
-              release();
-            }
-          }
-
-          return toolResult;
-        };
-
-        /**
-         * Обёртка исполнения вызова: события — по факту, а не по фазам шага.
-         *
-         * `started` — в момент фактического старта (вызов батча), `result` —
-         * сразу как готов исход **этого** вызова (после IPI-обёртки и ленивых
-         * инструкций, тем же контентом, что уйдёт в историю). Отменённый вызов
-         * не оборачивается — фиксация отмены пишет результат как есть, как и
-         * прежде.
-         *
-         * ADR-118 §5 (addendum «живость хода»): пока вызов исполняется, раз в
-         * `TOOL_PROGRESS_INTERVAL_MS` публикуется `tool_call.progress` — иначе
-         * долгий инструмент был бы «тишиной» и индикатор работы гас. Таймер гасится
-         * в `finally` (успех, ошибка, отмена): публикаций после `result` нет.
-         */
-        const instrumentToolRun = (
-          call: {
-            tcId: string;
-            toolName: string;
-            toolArgs: Record<string, unknown>;
-            toolDef: ToolDefinition | undefined;
-          },
-          events: ToolCallEvents,
-          execute: () => Promise<ToolCallRawExecution>,
-        ): (() => Promise<ToolCallExecution>) => async () => {
-          if (!events.started) {
-            events.started = true;
-            publishToolCallStarted(call.tcId, call.toolName, call.toolArgs);
-          }
-          const startedAt = Date.now();
-          const progressTimer = setInterval(() => {
-            publishToolCallProgress(call.tcId, call.toolName, Date.now() - startedAt);
-          }, TOOL_PROGRESS_INTERVAL_MS);
-          // `unref` есть у таймеров Node; в тестовых средах может отсутствовать.
-          if (typeof progressTimer.unref === 'function') progressTimer.unref();
-          try {
-            const execution = await execute();
-            const result = execution.cancelled
-              ? execution.result
-              : await finalizeToolResult(call.toolName, call.toolDef, call.toolArgs, execution.result);
-            if (!events.result) {
-              events.result = true;
-              publishToolCallResult(call.tcId, call.toolName, result);
-            }
-            return { result, cancelled: execution.cancelled, finalized: !execution.cancelled };
-          } finally {
-            clearInterval(progressTimer);
-          }
-        };
-
-        const prepareToolCall = async (tc: Record<string, unknown>): Promise<ToolCallPlan> => {
-          const tcId = (tc.id as string) || `call_${Date.now()}`;
-          /** Что уже опубликовано по этому вызову (ADR-118, см. `ToolCallEvents`). */
-          const events: ToolCallEvents = { started: false, result: false };
-          const func = tc.function as { name: string; arguments: string | Record<string, unknown> } | undefined;
-
-          // Шаг-лимит (паритет с opencode): вызов запрещён `toolChoice: 'none'`,
-          // но провайдер его вернул. Не исполняем, а отвечаем модели парным
-          // error-результатом — assistant(tool_calls) не должен осиротеть.
-          if (stepLimitStep) {
-            const limitParams = { tool: func?.name || 'unknown', limit: String(maxIterations) };
-            const limited = {
-              content: sm('tool.disabled_by_step_limit', limitParams),
-              isError: true,
-              metadata: {
-                i18n: i18nMeta('tool.disabled_by_step_limit', limitParams),
-                isError: true,
-              },
-            };
-            return {
-              kind: 'short-circuit',
-              tcId,
-              name: limitParams.tool,
-              args: {},
-              result: limited,
-              events,
-            };
-          }
-
-          if (!func?.name) {
-            // «Кривой» вызов модели (нет имени инструмента): пропустить его
-            // нельзя — assistant(tool_calls) остался бы без парного tool, и
-            // следующий LLM-вызов упал бы у провайдера («tool_calls must be
-            // followed by tool messages»). Пишем error-результат и продолжаем.
-            const malformed = {
-              content: sm('tool.malformed_call', { tool: 'unknown', id: tcId }),
-              isError: true,
-              metadata: {
-                i18n: i18nMeta('tool.malformed_call', { tool: 'unknown', id: tcId }),
-              },
-            };
-            return {
-              kind: 'short-circuit',
-              tcId,
-              name: 'unknown',
-              args: {},
-              result: malformed,
-              events,
-            };
-          }
-
-          const toolName = func.name;
-          let toolArgs: Record<string, unknown>;
-
-          if (typeof func.arguments === 'string') {
-            // ADR-041 × opencode `tool.input-incomplete`: ответ оборван лимитом
-            // вывода (`finish_reason: length`) — JSON аргументов может быть
-            // недописан. Такой вызов НЕ исполняем (пустые args дали бы модели
-            // невнятную ошибку схемы), а возвращаем причину с подсказкой:
-            // разбить payload на меньшие вызовы и повторить полностью.
-            if (isIncompleteToolCall(stepFinishReason, func.arguments)) {
-              return {
-                kind: 'short-circuit',
-                tcId,
-                name: toolName,
-                args: {},
-                result: inputIncompleteResult(toolName),
-                events,
-              };
-            }
-            try {
-              toolArgs = JSON.parse(func.arguments);
-            } catch {
-              toolArgs = {};
-            }
-          } else {
-            toolArgs = func.arguments || {};
-          }
-          // Аргументы могли прийти из JSON-escape `\u0000` — после парсинга это
-          // уже реальный NUL в строках (ломает запись `tool_calls`/`metadata.args`).
-          toolArgs = stripNullBytesDeep(toolArgs);
-
-          const resolvedToolDef = this._toolRegistry?.get(toolName);
-          // ADR-071 §2.1: MCP-тул вне активных серверов сессии недоступен —
-          // глобальный реестр держит тулы постоянно, но executor подчиняется
-          // per-session скоупу (иначе модель могла бы вызвать чужой MCP-тул).
-          const toolDef = resolvedToolDef?.source === 'mcp'
-            && (resolvedToolDef.mcpServer == null || !activeMcpSet.has(resolvedToolDef.mcpServer))
-            ? undefined
-            : resolvedToolDef;
-
-          // ADR-030: `pre_tool_use` — синхронный хук ДО проверки permission и
-          // исполнения тула. Блокировка (`{block:true}`) отменяет исполнение,
-          // модель получает ошибку-результат `hook.blocked`. Без зарегистрированных
-          // обработчиков `emit` не блокирует — поведение не меняется.
-          const preHook = this._hooks
-            ? await this._hooks.emit('pre_tool_use', {
-              tool: toolName,
-              input: toolArgs,
-              ...(effectiveAgentRole ? { agent: effectiveAgentRole } : {}),
-            })
-            : null;
-          const hookBlocked = preHook?.blocked === true;
-
-          /**
-           * Снимок прав вызова на момент подготовки (PROP-127 T5).
-           *
-           * Хранится по ссылке: грант «Разрешить в сессии» обновляет снимок у
-           * вызовов, идущих **после** него (в последовательном цикле они
-           * готовились уже после гранта и видели новое правило).
-           */
-          const permissionRef = { config: effectivePermissionConfig };
-
-          // ADR-029: гранулярные permissions — проверяем ДО doom loop, чтобы
-          // deny-повторы не блокировались безликим «Цикл прерван», а получали
-          // полноценный feedback (tool_call.result) с объяснением политики.
-          // ADR-025: учитываем текущий режим Plan/Act и строгость плана.
-          //
-          // PROP-127 (этап T5): вход проверки сохраняем — после гранта
-          // «Разрешить в сессии» его можно переоценить (соседний запрос,
-          // покрытый новым правилом, одобряется без нового вопроса).
-          const checkInput: PermissionCheckInput = {
-            toolName,
-            params: toolArgs,
-            workingDir,
-            // ADR-114: периметр сессии — рабочий каталог + корень проекта
-            // (сессия в worktree). Внутри него путь не считается внешним.
-            ...(allowedRoots ? { allowedRoots } : {}),
-            capabilities: toolDef?.capabilities,
-            // ADR-106 Ф1: контекст хода для shadow-наблюдения (на решение не влияет).
-            authorityContext: {
-              sessionId: session.id,
-              // ADR-106 Ф4: принципал хода — зафиксирован при приёме ввода
-              // (на сообщении); для старых сообщений — владелец сессии.
-              principal: turnPrincipal,
-              ...(effectiveAgentRole ? { agentId: effectiveAgentRole } : {}),
-              turnId: streamId,
-              // ADR-106 Ф4 (шаг B2): потолок хода — один раз на ход.
-              turnContext: authorityTurn,
-            },
-            // ADR-090: источник тула — плагинные инструменты
-            // адресуются группой `plugin` в permission-правилах.
-            toolSource: toolDef?.source,
-            agentCapabilities: agentDef?.capabilities,
-            sessionMode,
-            planMode,
-            planApproved,
-            mcpToolSettings: session.settings.mcpToolSettings,
-            shellPolicy: this._getProtectedPaths() ?? undefined,
-            protectedPaths: this._getProtectedPaths() ?? undefined,
-            protectedPathsEnabled: this._getProtectedPathsEnabled(),
-            runtimeDeps: this._runtimeDeps,
-            workspaceReady,
-          };
-          const permissionDecision = permissionEvaluator.check(checkInput);
-
-          // Журнал решений по правам (`scope:'permission'`): в режиме
-          // `audit.permission.mode='all'` пишется и **автоматическое** решение по
-          // правилу (`outcome:'rule'`); `ask` решением не является (его исход
-          // пишет шов ожидания подтверждения), в `decisions` записи нет.
-          if (permissionDecision.action !== 'ask') {
-            this._permissionAudit?.rule({
-              sessionId: session.id,
-              toolName,
-              action: permissionDecision.action,
-              ...(permissionDecision.matchedRule
-                ? { matchedRule: permissionDecision.matchedRule }
-                : {}),
-              callId: tcId,
-              turnId: streamId,
-              ...(toolName === 'execute_shell' && typeof toolArgs.command === 'string'
-                ? { command: toolArgs.command }
-                : {}),
-            });
-          }
-
-          // Doom loop detection — только для вызовов, НЕ заблокированных
-          // политикой. Deny-вызовы исключены: каждая попытка должна получать
-          // понятный feedback с объяснением причины запрета, а не «Цикл
-          // прерван». Механика для повторяющихся легальных вызовов сохраняется.
-          // Чисто наблюдающие тулы (`terminal_list`/`terminal_read`/
-          // `terminal_snapshot`/`process_list`/`list_sessions`), keystroke-тул
-          // `terminal_write` и `terminal_signal` исключены: повторный «посмотреть
-          // список/экран/вывод» — мониторинг (ожидание результата в TUI), повтор
-          // нажатия (tmux-префикс, стрелки, макросы) — ввод, а повтор сигнала
-          // (INT/QUIT/TSTP) — обычная реакция, а не зацикливание. Мутации
-          // терминала (`terminal_run`/`terminal_open`/`terminal_close`) остаются
-          // под защитой.
-          if (
-            !hookBlocked
-            && permissionDecision.action !== 'deny'
-            && !DOOM_LOOP_EXEMPT_TOOLS.has(toolName)
-            && !isReadOnlyToolCall(toolName, toolArgs)
-          ) {
-            const doomKey = `${toolName}:${JSON.stringify(toolArgs)}`;
-            const doomCount = (st.doomLoopTracker.get(doomKey) || 0) + 1;
-            st.doomLoopTracker.set(doomKey, doomCount);
-
-            if (doomCount >= MAX_DOOM_LOOP_COUNT) {
-              warning('ORCHESTRATOR', `Doom loop detected: ${toolName} called ${doomCount} times with same args`);
-              const doomParams = { tool: toolName, count: String(doomCount) };
-              // Hard-режим: ход завершается после фиксации этого вызова (ниже по
-              // циклу) — `short-circuit`-результат пишется в историю как обычно,
-              // чтобы пара assistant(tool_calls) → tool не порвалась.
-              if (this._doomLoopMode === 'hard') st.doomHardStop = { tool: toolName, count: doomCount };
-              const doomResult = {
-                content: sm('tool.doom_loop', doomParams),
-                isError: true,
-                metadata: { i18n: i18nMeta('tool.doom_loop', doomParams) },
-              };
-              return {
-                kind: 'short-circuit',
-                tcId,
-                name: toolName,
-                args: toolArgs,
-                result: doomResult,
-                events,
-              };
-            }
-          }
-
-          const tcStartedAt = new Date().toISOString();
-          // ADR-030: `Date.now()`-замер длительности тула для `post_tool_use`.
-          const tcStartedMs = Date.now();
-
-          // ADR-118: `tool_call.started` здесь НЕ публикуется — событие ушло в
-          // обёртку исполнения (`instrumentToolRun`): подготовка идёт
-          // последовательно по всему сегменту, а вызов стартует позже и может
-          // ждать соседа по батчу и подтверждения пользователя.
-
-          // ADR-126 §12: `skill.invoked` — рядом с моментом вызова
-          // (аудит/метрики/UI-подсветка).
-          if (toolName === 'skill' && typeof toolArgs.name === 'string') {
-            const skillName = toolArgs.name;
-            const skillEntry = skillsCatalog?.stable.find((e) => e.name === skillName)
-              ?? skillsCatalog?.session.find((e) => e.name === skillName);
-            this._eventBus.publish(session.id, 'skill.invoked', {
-              session_id: session.id,
-              name: skillName,
-              source: 'model',
-              ...(skillEntry?.scope ? { scope: skillEntry.scope } : {}),
-              ...(effectiveAgentRole ? { agent: effectiveAgentRole } : {}),
-              ...(typeof toolArgs.file_path === 'string' ? { file_path: toolArgs.file_path } : {}),
-            });
-          }
-
-          const executeTool = !hookBlocked && permissionDecision.action === 'allow';
-          let deniedReason: string | undefined;
-          /**
-           * PROP-127 (этап T5): ожидание подтверждения. Ответ **не ждётся**
-           * здесь — подготовка фазы последовательная, а ожидание живёт в
-           * параллельной фазе (несколько `ask` висят одновременно).
-           */
-          let askWaiter: ApprovalWaiter | undefined;
-          let approvalRequest: ApprovalRequest | undefined;
-
-          if (!hookBlocked && permissionDecision.action === 'deny') {
-            deniedReason = this._securityMessage(permissionDecision, 'en')
-              ?? `Permission denied: ${permissionDecision.reason}`;
-          } else if (!hookBlocked && permissionDecision.action === 'ask') {
-            // ADR-106 Ф3: пара «действие × цель» для привязки подтверждения.
-            // Задана — запрос привязан к ходу, и ответ принимает только
-            // носитель покрывающего гранта (реестр подтверждений).
-            const bindingTarget = deriveAuthorityTarget({
-              toolName,
-              params: toolArgs,
-              workingDir,
-              sessionId: session.id,
-              ...(toolDef?.capabilities ? { capabilities: toolDef.capabilities } : {}),
-              ...(toolDef?.source ? { toolSource: toolDef.source } : {}),
-            }).target;
-            const bindingAction = authorityActionForTool(toolName, toolDef?.capabilities);
-            // ADR-029 (аддитивно): превью изменений — пользователь подтверждает
-            // запись и должен видеть, ЧТО именно изменится. Не посчиталось →
-            // превью нет, запрос подтверждения работает как прежде.
-            const preview = await this._buildPermissionPreview(toolName, toolArgs, workingDir, session.id);
-            // План сессионного shell-гранта. Для `execute_shell` поля `save`/
-            // `saveDirectories` передаются всегда: пустые массивы — сигнал
-            // «в сессии сохранить нельзя» (кнопка «Разрешить в сессии» не
-            // показывается). Грант строится по сегменту-виновнику: для
-            // непроверяемой динамики командный паттерн не выдаётся, вместо него
-            // — каталог (`external_directory`); `protected`/`mutation`/`cwd` не
-            // снимаются грантом вовсе.
-            const isShellTool = toolName === 'execute_shell';
-            // База для каталогов гранта — то же, что `shellCwd` shell-policy:
-            // `cwd` тула (относительно рабочего каталога) или рабочий каталог.
-            const grantCwd = typeof toolArgs.cwd === 'string' && toolArgs.cwd.trim() !== ''
-              ? resolvePath(toolArgs.cwd, workingDir)
-              : workingDir;
-            const grantPlan = isShellTool && typeof toolArgs.command === 'string'
-              ? shellGrantPlan(toolArgs.command, {
-                params: permissionDecision.params,
-                askKind: permissionDecision.askKind,
-                ...(permissionDecision.askPaths ? { paths: permissionDecision.askPaths } : {}),
-              }, { cwd: grantCwd })
-              : null;
-            approvalRequest = {
-              approvalId: `approval_${tcId}`,
-              callId: tcId,
-              // Миграция 056: вызов этого запроса лежит в истории хода — в сессии,
-              // которую обрабатывает оркестратор. Значение пишется в запись
-              // ожидания durable, чтобы ответ на восстановленное подтверждение
-              // проверял открытость вызова **точечно**, а не обходом дерева.
-              callSessionId: session.id,
-              toolName,
-              arguments: toolArgs,
-              reason: this._securityMessage(permissionDecision, 'en')
-                ?? permissionDecision.reason,
-              // ADR-106 Ф0: принципал и ход запроса (аддитивные поля
-              // события `permission.asked`). ADR-106 Ф4: принципал хода —
-              // зафиксированный при приёме ввода (на сообщении), а не
-              // «текущий владелец сессии».
-              principal: turnPrincipal,
-              turnId: streamId,
-              // ADR-106 Ф3: привязка к действию и цели.
-              ...(bindingAction ? { action: bindingAction } : {}),
-              ...(bindingTarget ? { target: bindingTarget } : {}),
-              // ADR-029: превью изменений (дифф по файлам).
-              ...(preview ? { preview } : {}),
-              // Паттерны/каталоги shell-гранта и точные сегменты — для полосы
-              // подтверждения. Для неcнимаемых ask'ов оба массива пусты.
-              ...(isShellTool
-                ? {
-                  save: grantPlan?.patterns ?? [],
-                  commands: grantPlan?.commands ?? [],
-                  ...(grantPlan && grantPlan.directories.length > 0
-                    ? { saveDirectories: grantPlan.directories }
-                    : {}),
-                }
-                : {}),
-              // Структурная причина ask'а («виновник»): id сообщения +
-              // параметры + вид ask'а — UI показывает, ЧТО вызвало вопрос.
-              trigger: {
-                ...(permissionDecision.messageId ? { messageId: permissionDecision.messageId } : {}),
-                ...(permissionDecision.params ? { params: permissionDecision.params } : {}),
-                ...(permissionDecision.matchedRule ? { matchedRule: permissionDecision.matchedRule } : {}),
-                ...(permissionDecision.askKind ? { askKind: permissionDecision.askKind } : {}),
-              },
-            };
-            // Ожидание готовится здесь, публикуется и ждётся в параллельной
-            // фазе: так несколько `ask` одного шага висят одновременно.
-            const waiter = this._approvalManager.prepareWaiter(
-              session.id,
-              approvalRequest,
-              effectivePermissionConfig.askTimeoutMs,
-              // «Стоп» снимает ожидание подтверждения (иначе инструмент висел
-              // бы до ask-таймаута): отмена хода резолвит `cancelled:true`.
-              toolAbortController.signal,
-            );
-            askWaiter = waiter;
-          }
-
-          // Отмена на момент решения по правам — как в последовательном цикле,
-          // где проверка отмены шла вплотную к решению (без `await` между ними).
-          const decisionCancelled = cancelToken.cancelled || toolAbortController.signal.aborted;
-
-          if (hookBlocked) {
-            // ADR-030: pre_tool_use заблокировал тул — исполнение не выполняется,
-            // модель получает ошибку-результат `hook.blocked` (как прочие ошибки
-            // тулов), цикл продолжается.
-            const hookReason = preHook?.reason ?? '';
-            return {
-              kind: 'resolved',
-              tcId,
-              toolName,
-              toolArgs,
-              toolDef,
-              result: {
-                content: sm('hook.blocked', { hook: 'pre_tool_use', reason: hookReason }),
-                isError: true,
-                metadata: {
-                  i18n: i18nMeta('hook.blocked', { hook: 'pre_tool_use', reason: hookReason }),
-                },
-              },
-              startedAt: tcStartedAt,
-              startedMs: tcStartedMs,
-              events,
-              cancelled: decisionCancelled,
-              executed: false,
-            };
-          }
-
-          if (!executeTool && !askWaiter) {
-            // ADR-030/ADR-029: отказ — событие сессии и неблокирующий хук
-            // аудита безопасности; дальше — обычный error-результат для модели.
-            const denyResult = applyPermissionDeny({
-              tcId,
-              toolName,
-              toolArgs,
-              decision: permissionDecision,
-              reason: deniedReason ?? '',
-            });
-            return {
-              kind: 'resolved',
-              tcId,
-              toolName,
-              toolArgs,
-              toolDef,
-              result: denyResult,
-              startedAt: tcStartedAt,
-              startedMs: tcStartedMs,
-              events,
-              cancelled: decisionCancelled,
-              executed: false,
-            };
-          }
-
-          // Вызов разрешён и исполняется — прогресс есть, счётчик
-          // повторяющихся отказов сбрасываем. Для вызова с подтверждением
-          // сброс — после решения (в параллельной фазе).
-          if (!askWaiter) {
-            st.denyRepeatKey = undefined;
-            st.denyRepeatCount = 0;
-          }
-
-          if (toolDef) {
-            // Исключение тула — это результат тула, а не падение хода:
-            // модель получает error-результат и продолжает (как у deny).
-            // Пара assistant(tool_calls) → tool при этом не рвётся.
-            const runTool = async (
-              exec: () => Promise<ToolCallOutcome>,
-            ): Promise<ToolCallOutcome> => {
-              try {
-                return await exec();
-              } catch (execErr) {
-                const errorText = execErr instanceof Error ? execErr.message : String(execErr);
-                warning('ORCHESTRATOR', `Tool "${toolName}" execution failed: ${errorText}`);
-                return toolExecErrorResult(toolName, errorText);
-              }
-            };
-            // Права вызова — снимок на момент подготовки: «Разрешить в сессии»
-            // в вызове N меняет конфиг уже после подготовки N (как раньше —
-            // контекст вызова N собирался до ожидания подтверждения N+1).
-            //
-            // PROP-127 (этап T5): снимок — по ссылке (`permissionRef`): грант
-            // «Разрешить в сессии» обновляет его у вызовов, идущих **после**
-            // него (в последовательном цикле они готовились уже после гранта).
-            // Контекст вызова — свой на каждый вызов (PROP-127): собирается
-            // на фазе подготовки (последовательно) и используется только этим
-            // вызовом. Сбой сборки — результат тула (`tool.exec_error`), а не
-            // падение шага (как у `executeToolDef`).
-            let builtContext: ToolContext | undefined;
-            let contextError: unknown;
-            try {
-              builtContext = this._buildToolContext({
-                session, message, streamId, projectForState, workingDir, allowedRoots,
-                sessionWorktree, provider, providerName, modelName, toolPrincipal,
-                effectiveAgentRole, projectInstructions, activeMcpServers,
-                executionProfileResolution, browserProfileResolution, workspaceReady,
-                publishChunk, tcId, permissionRef, outboundParts: st.outboundParts, sessionMode, planMode,
-                planApproved, toolAbortController,
-              });
-            } catch (err) {
-              contextError = err;
-            }
-            const toolContext = builtContext;
-            const callToolDef = toolDef;
-
-            const execPlan = {
-              tcId,
-              toolName,
-              toolArgs,
-              toolDef: callToolDef,
-              startedAt: tcStartedAt,
-              startedMs: tcStartedMs,
-              executed: true,
-              permissionRef,
-              events,
-              run: instrumentToolRun(
-                { tcId, toolName, toolArgs, toolDef: callToolDef },
-                events,
-                async (): Promise<ToolCallRawExecution> => {
-                // PROP-136 (слайс 136a): append-only аудит исполнений shell.
-                // Единственная точка исполнения tool-call: обезличенная команда
-                // пишется **до** запуска — при включённом журнале сбой записи
-                // блокирует команду (наблюдаемость обязательна), а после
-                // завершения дописывается факт исполнения (размер/hash/код).
-                const auditBase = await this._buildCommandAuditBase({
-                  toolName,
-                  toolArgs,
-                  session,
-                  workingDir,
-                  agentRole: effectiveAgentRole,
-                  profile: executionProfileResolution.profile || undefined,
-                  decision: permissionDecision,
-                });
-                // PROP-136b (слайс 136b-2a): зеркальная проверка команды внешним
-                // чекером — **до** аудита `started` и до запуска. Это ранний
-                // отказ/UX (принуждение — на исполнителе, до `spawn`): `deny`
-                // не даёт команде уйти в исполнение вовсе.
-                let policyVerdict: CommandPolicyVerdict | undefined;
-                if (this._commandPolicy) {
-                  const policyInput = this._buildCommandPolicyInput({
-                    toolName,
-                    toolArgs,
-                    workingDir,
-                  });
-                  if (policyInput) {
-                    try {
-                      policyVerdict = await this._commandPolicy.check(policyInput);
-                    } catch (policyErr) {
-                      // Провайдер сам обрабатывает ошибки (failMode): исключение
-                      // здесь — дефект реализации; команду не блокируем.
-                      const reason =
-                        policyErr instanceof Error ? policyErr.message : String(policyErr);
-                      warning(
-                        'ORCHESTRATOR',
-                        `Command policy check failed for "${toolName}": ${reason}`,
-                      );
-                    }
-                  }
-                }
-                if (policyVerdict?.action === 'deny') {
-                  const policyReason = policyVerdict.reason ?? 'denied by policy';
-                  // Одна запись аудита: попытки исполнения не было — `finished`
-                  // с `durationMs: 0` и решением чекера.
-                  if (auditBase && this._commandAudit) {
-                    try {
-                      await this._commandAudit.append({
-                        ...auditBase,
-                        ts: new Date().toISOString(),
-                        phase: 'finished',
-                        decision: 'deny',
-                        decidedBy: 'policy',
-                        ...(policyVerdict.ruleId ? { matchedRule: policyVerdict.ruleId } : {}),
-                        durationMs: 0,
-                        reason: policyReason,
-                        provider: {
-                          kind: policyVerdict.kind,
-                          ...(policyVerdict.ruleId ? { ruleId: policyVerdict.ruleId } : {}),
-                          latencyMs: policyVerdict.latencyMs,
-                          action: 'deny',
-                        },
-                      });
-                    } catch (auditErr) {
-                      // Команда и так не исполняется — отказ не превращаем в сбой
-                      // записи аудита, но след в логе обязателен.
-                      const reason =
-                        auditErr instanceof Error ? auditErr.message : String(auditErr);
-                      warning(
-                        'ORCHESTRATOR',
-                        `Command audit write failed (policy deny) for "${toolName}": ${reason}`,
-                      );
-                    }
-                  }
-                  return {
-                    result: {
-                      content: `Command denied by policy: ${policyReason}`,
-                      isError: true,
-                      metadata: {
-                        command_policy: 'deny',
-                        ...(policyVerdict.ruleId
-                          ? { command_policy_rule: policyVerdict.ruleId }
-                          : {}),
-                      },
-                    },
-                    cancelled: false,
-                  };
-                }
-                // Вердикт чекера попал в журнал: решение — `policy`, поля чекера
-                // (`kind`/`ruleId`/`latencyMs`) сохраняются в обеих записях.
-                let auditEntryBase = auditBase;
-                if (auditBase && policyVerdict) {
-                  auditEntryBase = {
-                    ...auditBase,
-                    decidedBy: 'policy',
-                    // Причина чекера (например, `command policy unavailable
-                    // (fail-open)`) — след в журнале, без секретов.
-                    ...(policyVerdict.reason ? { reason: policyVerdict.reason } : {}),
-                    provider: {
-                      kind: policyVerdict.kind,
-                      ...(policyVerdict.ruleId ? { ruleId: policyVerdict.ruleId } : {}),
-                      latencyMs: policyVerdict.latencyMs,
-                      action: policyVerdict.action,
-                    },
-                  };
-                }
-                const runStartedMs = Date.now();
-                if (auditEntryBase && this._commandAudit) {
-                  try {
-                    await this._commandAudit.append({
-                      ...auditEntryBase,
-                      ts: new Date().toISOString(),
-                      phase: 'started',
-                    });
-                  } catch (auditErr) {
-                    const reason = auditErr instanceof Error ? auditErr.message : String(auditErr);
-                    warning(
-                      'ORCHESTRATOR',
-                      `Command audit write failed for "${toolName}": ${reason} — command not executed`,
-                    );
-                    return {
-                      result: {
-                        content:
-                          'Command audit is enabled but the entry could not be written '
-                          + `(${reason}); the command was not executed. `
-                          + 'Fix the audit log path/storage or disable security.commandAudit and retry.',
-                        isError: true,
-                        metadata: { command_audit_failed: true },
-                      },
-                      cancelled: false,
-                    };
-                  }
-                }
-                const result = toolContext
-                  ? await runTool(() => executeToolDef(callToolDef, toolArgs, toolContext, toolName))
-                  : await runTool(async () => { throw contextError; });
-                if (auditEntryBase && this._commandAudit) {
-                  const content = result.content ?? '';
-                  const exitCode = result.metadata?.['exitCode'];
-                  try {
-                    await this._commandAudit.append({
-                      ...auditEntryBase,
-                      ts: new Date().toISOString(),
-                      phase: 'finished',
-                      durationMs: Date.now() - runStartedMs,
-                      ...(typeof exitCode === 'number' ? { exitCode } : {}),
-                      bytesOut: Buffer.byteLength(content, 'utf8'),
-                      truncated: result.metadata?.['truncated'] === true,
-                      outputSha256: sha256Hex(content),
-                    });
-                  } catch (auditErr) {
-                    // Команда уже выполнена — результат не ломаем, только журнал.
-                    const reason = auditErr instanceof Error ? auditErr.message : String(auditErr);
-                    warning(
-                      'ORCHESTRATOR',
-                      `Command audit write failed (finished) for "${toolName}": ${reason}`,
-                    );
-                  }
-                }
-                return {
-                  result,
-                  cancelled: cancelToken.cancelled || toolAbortController.signal.aborted,
-                };
-                },
-              ),
-            };
-            // PROP-127 (этап T5): вызов с подтверждением — тот же исполняемый
-            // план, но ждущий ответа пользователя (решение — в параллельной
-            // фазе).
-            if (askWaiter && approvalRequest) {
-              return {
-                ...execPlan,
-                kind: 'ask',
-                waiter: askWaiter,
-                approval: approvalRequest,
-                checkInput,
-                permissionDecision,
-              };
-            }
-            return { ...execPlan, kind: 'execute' };
-          }
-
-          // Тул не найден в реестре — результат-ошибка (как у отказа): модель
-          // получает понятный ответ, шаг не падает.
-          const notFoundPlan = {
-            tcId,
-            toolName,
-            toolArgs,
-            toolDef: undefined,
-            startedAt: tcStartedAt,
-            startedMs: tcStartedMs,
-            executed: true,
-            permissionRef,
-            events,
-            run: instrumentToolRun(
-              { tcId, toolName, toolArgs, toolDef: undefined },
-              events,
-              async (): Promise<ToolCallRawExecution> => ({
-                result: {
-                  content: sm('tool.not_found', { tool: toolName }),
-                  isError: true,
-                  metadata: { i18n: i18nMeta('tool.not_found', { tool: toolName }) },
-                },
-                cancelled: cancelToken.cancelled || toolAbortController.signal.aborted,
-              }),
-            ),
-          };
-          if (askWaiter && approvalRequest) {
-            return {
-              ...notFoundPlan,
-              kind: 'ask',
-              waiter: askWaiter,
-              approval: approvalRequest,
-              checkInput,
-              permissionDecision,
-            };
-          }
-          return { ...notFoundPlan, kind: 'execute' };
-        };
-
-        /**
-         * PROP-127 (этап T2): фиксация результата вызова — последовательно, в
-         * порядке вызовов модели. Здесь `currentMessages` и `allToolCalls`
-         * получают tool-результаты в том же порядке, что и вызовы модели:
-         * провайдерский контракт требует одного tool-результата на каждый
-         * `tool_call` (ADR-117).
-         */
-        const commitToolCall = async (
-          plan: ToolCallPlan,
-          result: ToolCallOutcome,
-          cancelled: boolean,
-          /** Результат уже прошёл финальную обработку в фазе исполнения. */
-          finalized = false,
-        ): Promise<void> => {
-          if (plan.kind === 'short-circuit') {
-            // Лимит шагов / «кривой» вызов / doom-loop: результат публикуется
-            // и пишется в историю как есть. Хвост фазы фиксации (IPI-обёртка,
-            // ленивые инструкции, смена режима/проекта, `allToolCalls`) для них
-            // не выполняется — как и в последовательном цикле.
-            //
-            // Событийная пара публикуется здесь: вызов не исполнялся, но без
-            // `tool_call.started` UI оставил бы карточку только на закрытии (а
-            // без `result` — висящей вовсе).
-            if (!plan.events.started) {
-              plan.events.started = true;
-              publishToolCallStarted(plan.tcId, plan.name, plan.args);
-            }
-            st.currentMessages.push({
-              id: '',
-              role: 'tool',
-              content: plan.result.content,
-              usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
-              disabled: false,
-              pinned: false,
-              branchId: '',
-              toolCallId: plan.tcId,
-            });
-            if (!plan.events.result) {
-              plan.events.result = true;
-              publishToolCallResult(plan.tcId, plan.name, plan.result);
-            }
-            // Пара assistant(tool_calls) → tool обязана попасть в историю:
-            // иначе первый же LLM-вызов следующего хода падает у провайдера
-            // («tool_calls must be followed by tool messages»).
-            await this._persistToolResult(
-              session.id, streamId, providerName, effectiveAgentRole,
-              chunkModel ?? st.finalModel, plan.name, plan.args, plan.tcId, plan.result,
-            );
-            return;
-          }
-
-          const { toolName, toolArgs, toolDef } = plan;
-          let toolResult = result;
-
-          // Отмена пришла ВО ВРЕМЯ исполнения тула (например task/сабагент).
-          // Фиксируем результат (цепочка тулов сохранится в истории), публикуем
-          // tool_call.result (UI видит, чем тул завершился) и прекращаем
-          // дальнейшие тулы/итерации — обработка завершится как отмена (ниже),
-          // а не как обычное завершение с «ответ модели пуст».
-          if (cancelled) {
-            st.allToolCalls.push({
-              name: toolName,
-              args: toolArgs,
-              id: plan.tcId,
-              result: toolResult,
-              started_at: plan.startedAt,
-              completed_at: new Date().toISOString(),
-              iteration: st.toolIteration,
-            });
-            // События — если вызов не дошёл до обёртки исполнения (отказ в
-            // подтверждении с отменой): пара в порядке публикации.
-            if (!plan.events.started) {
-              plan.events.started = true;
-              publishToolCallStarted(plan.tcId, toolName, toolArgs);
-            }
-            if (!plan.events.result) {
-              plan.events.result = true;
-              publishToolCallResult(plan.tcId, toolName, toolResult);
-            }
-            // Шаг 2а: результат тула сразу в истории (пара к уже записанному
-            // assistant(tool_calls)) — отмена ниже не должна его потерять.
-            await this._persistToolResult(
-              session.id, streamId, providerName, effectiveAgentRole,
-              chunkModel ?? st.finalModel, toolName, toolArgs, plan.tcId, toolResult,
-            );
-            st.cancelledBeforeFinal = true;
-            return;
-          }
-
-          // Финальная обработка результата (IPI-обёртка и ленивые инструкции)
-          // по умолчанию живёт в фазе исполнения — там же, где публикуется
-          // `tool_call.result` (см. `finalizeToolResult`). Сюда она доходит
-          // только для исходов, которые фаза исполнения не видела: отказ прав,
-          // блокировка хуком, сбой батча.
-          if (!finalized) {
-            toolResult = await finalizeToolResult(toolName, toolDef, toolArgs, toolResult);
-          }
-
-          // Публикуем результат ПОСЛЕ финальной обработки: живой UI
-          // (tool_call.result) должен получать тот же контент, что сохраняется
-          // в историю (metadata.tool_results и tool-chain tool-сообщения),
-          // иначе при перезагрузке вид результата меняется. В обычном ходе
-          // событие уже опубликовано фазой исполнения — сразу по готовности
-          // этого вызова, не дожидаясь медленных соседей по батчу.
-          if (!plan.events.started) {
-            // Вызов не дошёл до обёртки исполнения (отказ прав, блокировка
-            // хуком, сбой батча): «старт» фиктивный, но событийная пара нужна.
-            plan.events.started = true;
-            publishToolCallStarted(plan.tcId, toolName, toolArgs);
-          }
-          if (!plan.events.result) {
-            plan.events.result = true;
-            publishToolCallResult(plan.tcId, toolName, toolResult);
-          }
-
-          // Шаг 2а: сразу сохраняем tool-результат (пара к assistant(tool_calls)).
-          // До `allToolCalls.push` и state-сообщений (plan_enter/plan_exit и др.),
-          // чтобы порядок в истории был assistant(tool_calls) → tool → state.
-          await this._persistToolResult(
-            session.id, streamId, providerName, effectiveAgentRole,
-            chunkModel ?? st.finalModel, toolName, toolArgs, plan.tcId, toolResult,
-          );
-
-          // classify_conversation: сохраняем категорию в настройках сессии (ADR-034).
-          // Этап 2b-1: точечная мутация метаданных (`settings.routingCategory`),
-          // история не переписывается. Паритет: `updatedAt` не менялся →
-          // `touchUpdatedAt:false`; писал всегда (ранних return нет).
-          if (toolName === 'classify_conversation' && !toolResult.isError) {
-            const cat = (toolResult.metadata?.routingCategory as string) || undefined;
-            if (cat && (cat === 'coding' || cat === 'chat' || cat === 'research')) {
-              await this._sessionManager.mutateMeta(session.id, (meta) => {
-                meta.settings.routingCategory = cat as 'coding' | 'chat' | 'research';
-              }, { touchUpdatedAt: false });
-              this._eventBus.publish(session.id, 'session.routing_category', {
-                category: cat,
-                source: 'model',
-              });
-            }
-          }
-
-          // ADR-025/ADR-070 §2.8: после plan_enter/plan_exit обновляем локальный
-          // режим; durable mode_change state-сообщение вставляется **после всего
-          // батча** tool-вызовов итерации (ниже) — иначе оно разрывало бы пары
-          // assistant(tool_calls) → tool. System prompt mid-turn больше не
-          // пересобирается (смена режима его не меняет).
-          if (!toolResult.isError && toolName === 'plan_enter') {
-            sessionMode = 'plan';
-            modeChangePending = true;
-          } else if (!toolResult.isError && toolName === 'plan_exit') {
-            planApproved = true;
-            sessionMode = 'act';
-            modeChangePending = true;
-            // ADR-030: `plan_approved` — неблокирующий эмит после утверждения
-            // плана. planContent читаем из свежего проекта только при наличии
-            // обработчиков (иначе лишний диск-IO и поведение не меняется).
-            if (this._hooks?.count('plan_approved')) {
-              const approvedProject = await this._loadProject(session);
-              this._hooks.emitAsync('plan_approved', {
-                sessionId: session.id,
-                planContent: buildPlanUpdatedContent(approvedProject?.plan ?? null),
-              });
-            }
-          } else if (toolResult.isError && toolName === 'plan_exit') {
-            // ADR-030 (Ф0 ADR-090): `plan_rejected` — утверждение плана не
-            // удалось (`plan_exit` вернул ошибку): план не утверждён, сессия
-            // остаётся в plan-режиме. Отдельного «отклонить план» в коде нет,
-            // поэтому точка — неудачное утверждение (ближайшая по смыслу).
-            if (this._hooks?.count('plan_rejected')) {
-              this._hooks.emitAsync('plan_rejected', {
-                sessionId: session.id,
-                reason: 'plan_exit_failed',
-              });
-            }
-          }
-
-          // ADR-075: смена рабочего каталога проекта в ходе (project_create/
-          // project_attach/project_workspace_set) разблокирует file/shell/git-тулы
-          // без прерывания хода: перечитываем проект, пересчитываем `workspaceReady`
-          // и пересобираем выборку инструментов для следующих итераций. System
-          // prompt mid-turn не пересобирается (как у plan_enter/plan_exit).
-          if (
-            !toolResult.isError
-            && (toolName === 'project_create' || toolName === 'project_attach' || toolName === 'project_workspace_set')
-          ) {
-            // FileStore.load возвращает новый объект, а `attachSessionToProject`
-            // через sessionManager.withLock меняет projectId (и сбрасывает
-            // planApproved) в свежей копии — локальный `session` остаётся старым.
-            // Синхронизируем только поля, которые меняют эти тулы, не трогая
-            // локальные накопления (messages и т.п.).
-            // ADR-148: синхронизируются только `projectId`/`planApproved`/`worktree`
-            // — метаданные; история локальной сессии не затрагивается.
-            const refreshed = await this._sessionManager.getSessionMeta(session.id);
-            if (refreshed) {
-              session.projectId = refreshed.projectId;
-              session.planApproved = refreshed.planApproved;
-              // ADR-114: привязка к worktree принадлежит проекту — при смене
-              // проекта она снимается (attachSessionToProject сбрасывает поле).
-              session.worktree = refreshed.worktree;
-              planApproved = Boolean(refreshed.planApproved);
-            }
-            projectForState = await this._loadProject(session);
-            // ADR-114: привязка могла смениться — резолвим каталог и привязку
-            // вместе (одним чтением).
-            ({
-              workingDir,
-              worktree: sessionWorktree,
-            } = await this._resolveSessionWorkingDir(session, projectForState));
-            projectRoot = await this._resolveProjectWorkspace(session, projectForState);
-            workspaceReady = projectRoot !== null;
-            // Периметр мог измениться вместе с каталогом/проектом (ADR-114).
-            allowedRoots = resolveAllowedRoots(workingDir, projectRoot);
-            const rebuilt = this._buildToolSelection({
-              session, agentDef, effectiveAgentRole, activeMcpServers, providerType: provider.type,
-              sessionMode, planMode, planApproved, workspaceReady,
-            });
-            const rebuiltSelection = rebuilt.select();
-            // ADR-107: политика памяти проекта действует и после смены
-            // проекта/workspace в ходе — тулы плагина памяти не возвращаются.
-            const rebuiltPlugin = projectForState?.memory?.enabled === false
-              ? withoutMemoryPluginTools(rebuiltSelection.plugin ?? [])
-              : (rebuiltSelection.plugin ?? []);
-            st.tools = this._toolRegistry
-              ? [
-                ...rebuiltSelection.builtin,
-                ...rebuiltPlugin,
-                ...rebuiltSelection.mcp,
-              ]
-              : undefined;
-            finalSystemPrompt.stableToolCount = rebuiltSelection.builtin.length;
-          }
-
-          // ADR-030: `post_tool_use` — событие «После выполнения тула». Эмитим
-          // только при реальном исполнении (deny и hook-блокировка не эмитят:
-          // для отказа есть `permission_denied`, блокировку фиксирует
-          // `pre_tool_use`), до `fs.changed`.
-          if (plan.executed && toolDef) {
-            this._hooks?.emitAsync('post_tool_use', {
-              tool: toolName,
-              input: toolArgs,
-              output: toolResult,
-              duration: Date.now() - plan.startedMs,
-              // ADR-102: оси атрибуции активности (`tool_calls`) — значения
-              // сессии уже под рукой, подписчику не нужно её читать.
-              sessionId: session.id,
-              ...(session.userId ? { userId: session.userId } : {}),
-              ...(session.projectId ? { projectId: session.projectId } : {}),
-            });
-          }
-
-          // fs.changed: уведомляем UI об успешной мутации (после мид-ходового
-          // refresh workspace — projectId/workingDir актуальны).
-          this._publishFsChange(session, toolName, toolResult, workingDir, toolArgs);
-
-          st.allToolCalls.push({
-            name: toolName,
-            args: toolArgs,
-            id: plan.tcId,
-            result: toolResult,
-            started_at: plan.startedAt,
-            completed_at: new Date().toISOString(),
-            iteration: st.toolIteration,
-          });
-
-          debugCollector.captureToolCall(toolName, toolArgs, toolResult as Record<string, unknown>);
-
-          st.currentMessages.push({
-            id: '',
-            role: 'tool',
-            content: toolResult.content,
-            usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
-            disabled: false,
-            pinned: false,
-            branchId: '',
-            toolCallId: plan.tcId,
-          });
-        };
-
-        /**
-         * PROP-127 (этап T5): разрешение подтверждений сегмента.
-         *
-         * Все запросы `ask` сегмента публикуются **разом** — несколько
-         * подтверждений висят одновременно, и пользователь отвечает на любой
-         * из них (отказ по одному гасит остальные — каскад). Решения
-         * обрабатываются **по порядку вызовов модели**.
-         *
-         * Возвращает планы вызовов (запрос → `execute`/`resolved`) и индекс
-         * вызова, получившего грант «Разрешить в сессии» (`-1` — гранта не
-         * было): грант — **барьер**, вызовы после него исполняются отдельно
-         * (как в последовательном цикле, где грант завершал сегмент).
-         */
-        const resolveSegmentApprovals = async (
-          plans: ToolCallPlan[],
-        ): Promise<{ plans: ToolCallPlan[]; grantIndex: number }> => {
-          const askPlans = plans.filter(
-            (plan): plan is Extract<ToolCallPlan, { kind: 'ask' }> => plan.kind === 'ask',
-          );
-          // Публикация — разом: к этому моменту все запросы сегмента готовы,
-          // значит ни один ответ не придёт «в пустоту».
-          this._approvalManager.publishWaiters(askPlans.map((plan) => plan.waiter));
-
-          const resolved: ToolCallPlan[] = [];
-          let grantIndex = -1;
-
-          for (const plan of plans) {
-            if (plan.kind !== 'ask') {
-              resolved.push(plan);
-              continue;
-            }
-            const approval = await plan.waiter.decision;
-            if (approval.approved) {
-              if (approval.once === false) {
-                // «Разрешить в сессии» (once:false) — allow-правило для тула в
-                // permission-конфиг сессии, чтобы не спрашивать повторно.
-                // ADR-029 (chain-no-copy): эффективная база хода — собственные
-                // правила сессии (с грантом) поверх унаследованных от родителя.
-                const grantedConfig = await this._grantSessionToolAllow(
-                  session,
-                  plan.toolName,
-                  plan.toolArgs,
-                  workingDir,
-                  {
-                    params: plan.permissionDecision.params,
-                    askKind: plan.permissionDecision.askKind,
-                    ...(plan.permissionDecision.askPaths
-                      ? { paths: plan.permissionDecision.askPaths }
-                      : {}),
-                  },
-                );
-                effectivePermissionConfig = await this._effectivePermission({
-                  ...session,
-                  settings: { ...session.settings, permission: grantedConfig },
-                });
-                permissionEvaluator = new PermissionEvaluator(effectivePermissionConfig, {
-                  authorityShadow: this._authorityShadow,
-                  authorityGate: this._authorityGate,
-                });
-                if (grantIndex < 0) grantIndex = resolved.length;
-                // Барьер гранта: вызовы, идущие после него, видят новое
-                // правило (снимок прав обновляется — как в последовательном
-                // цикле, где они готовились уже после гранта).
-                for (const later of plans.slice(resolved.length + 1)) {
-                  if (later.kind === 'ask' || later.kind === 'execute') {
-                    later.permissionRef.config = effectivePermissionConfig;
-                  }
-                }
-                // Переоценка ожидающих подтверждений (паритет с opencode,
-                // ветка `always`): новое правило может разрешить соседний
-                // запрос — он одобряется без нового вопроса пользователю.
-                for (const other of askPlans) {
-                  if (other.waiter.settled) continue;
-                  // Переоценка идёт с ТЕМ ЖЕ контекстом Authority, что и
-                  // исходная проверка в фазе подготовки. Без `authorityContext`
-                  // guard посчитал бы потолок заново и **без роли участника**:
-                  // участник с правом только на чтение (`viewer`, ADR-106 Ф4)
-                  // потерял бы потолок «read-only», и такой вызов одобрялся бы
-                  // грантом соседа без нового вопроса пользователю. Потолок
-                  // при этом не пересчитывается: контекст хода кэширует его
-                  // (`AuthorityGuard._turnState`), т.е. «списывается один раз»
-                  // — но с правильной ролью.
-                  const recheck = permissionEvaluator.check({ ...other.checkInput });
-                  if (recheck.action === 'allow') {
-                    other.waiter.resolve({ approved: true, action: 'allow' });
-                    // Событие — UI убирает карточку подтверждения (пользователь
-                    // её не отвечал: решение принято грантом по соседнему
-                    // запросу).
-                    this._eventBus.publish(session.id, 'permission.replied', {
-                      approval_id: other.approval.approvalId,
-                      session_id: session.id,
-                      approved: true,
-                      action: 'allow',
-                      auto_approved: true,
-                    });
-                  }
-                }
-              }
-              // Счётчик повторяющихся отказов сбрасываем (вызов разрешён).
-              st.denyRepeatKey = undefined;
-              st.denyRepeatCount = 0;
-              resolved.push({
-                kind: 'execute',
-                tcId: plan.tcId,
-                toolName: plan.toolName,
-                toolArgs: plan.toolArgs,
-                toolDef: plan.toolDef,
-                startedAt: plan.startedAt,
-                startedMs: plan.startedMs,
-                executed: true,
-                permissionRef: plan.permissionRef,
-                events: plan.events,
-                run: plan.run,
-              });
-              continue;
-            }
-            // `cancelled` — снято отменой хода, а не ответом пользователя:
-            // это не отказ пользователя, ход завершит штатная отмена.
-            const why = approval.cancelled
-              ? sm('permission.ask_cancelled')
-              : approval.timeout
-                ? sm('permission.ask_timeout')
-                : approval.noSubscribers
-                  ? sm('permission.ask_no_subscribers')
-                  : sm('permission.ask_denied');
-            const baseDeny = this._securityMessage(plan.permissionDecision, 'en')
-              ?? `Permission denied: ${plan.permissionDecision.reason}`;
-            const denyResult = applyPermissionDeny({
-              tcId: plan.tcId,
-              toolName: plan.toolName,
-              toolArgs: plan.toolArgs,
-              decision: plan.permissionDecision,
-              reason: `${baseDeny} (${why})`,
-            });
-            resolved.push({
-              kind: 'resolved',
-              tcId: plan.tcId,
-              toolName: plan.toolName,
-              toolArgs: plan.toolArgs,
-              toolDef: plan.toolDef,
-              result: denyResult,
-              startedAt: plan.startedAt,
-              startedMs: plan.startedMs,
-              events: plan.events,
-              cancelled: cancelToken.cancelled || toolAbortController.signal.aborted,
-              executed: false,
-            });
-          }
-
-          return { plans: resolved, grantIndex };
-        };
-
-        for (const segment of splitToolCallSegments(toolCalls)) {
-          // Фаза 1 — подготовка (последовательно, порядок вызовов модели).
-          const plans: ToolCallPlan[] = [];
-          for (const tc of segment) {
-            plans.push(await prepareToolCall(tc));
-          }
-
-          // Фаза 2a — подтверждения: все `ask` сегмента публикуются разом и
-          // ждут ответов (PROP-127 T5).
-          const { plans: finalPlans, grantIndex } = await resolveSegmentApprovals(plans);
-
-          // Фаза 2b — исполнение (параллельно): все вызовы сегмента стартуют
-          // до завершения первого; ошибка одного вызова не роняет остальные.
-          // Грант «Разрешить в сессии» — барьер: вызовы после него исполняются
-          // отдельным батчем (как в последовательном цикле, где грант завершал
-          // сегмент).
-          const execEntries: Array<{
-            plan: Extract<ToolCallPlan, { kind: 'execute' }>;
-            index: number;
-          }> = [];
-          finalPlans.forEach((plan, index) => {
-            if (plan.kind === 'execute') execEntries.push({ plan, index });
-          });
-          const groups: Array<typeof execEntries> = [];
-          let group: typeof execEntries = [];
-          for (const entry of execEntries) {
-            group.push(entry);
-            if (grantIndex >= 0 && entry.index === grantIndex) {
-              groups.push(group);
-              group = [];
-            }
-          }
-          if (group.length > 0) groups.push(group);
-
-          const outcomes = new Map<string, ToolBatchOutcome<ToolCallExecution>>();
-          for (const batchGroup of groups) {
-            const batch = await runToolBatch(
-              batchGroup.map((entry) => ({ id: entry.plan.tcId, run: entry.plan.run })),
-            );
-            batch.outcomes.forEach((outcome, index) => {
-              const entry = batchGroup[index];
-              if (entry) outcomes.set(entry.plan.tcId, outcome);
-            });
-          }
-
-          // Фаза 3 — фиксация (последовательно, порядок вызовов модели).
-          for (const plan of finalPlans) {
-            if (plan.kind === 'short-circuit') {
-              await commitToolCall(plan, plan.result, false);
-              continue;
-            }
-            if (plan.kind === 'resolved') {
-              await commitToolCall(plan, plan.result, plan.cancelled);
-              continue;
-            }
-            if (plan.kind === 'ask') {
-              // Ожидание решено в фазе 2a — сюда попасть не должно.
-              continue;
-            }
-            const outcome = outcomes.get(plan.tcId);
-            if (outcome?.ok) {
-              await commitToolCall(
-                plan,
-                outcome.value.result,
-                outcome.value.cancelled,
-                outcome.value.finalized,
-              );
-              continue;
-            }
-            // Батч не падает целиком: упавший вызов — его слот. Результат —
-            // обычный error-результат тула, шаг продолжается.
-            const errorText = outcome && !outcome.ok && outcome.error instanceof Error
-              ? outcome.error.message
-              : String(outcome && !outcome.ok ? outcome.error : 'unknown error');
-            await commitToolCall(plan, toolExecErrorResult(plan.toolName, errorText), false);
-          }
-
-          // Отмена завершает ход: следующие сегменты не готовятся и не
-          // исполняются (уже исполненные вызовы сегмента зафиксированы выше).
-          if (st.cancelledBeforeFinal) break;
-        }
-
-        // ADR-118 §1: результаты вызовов шага — в сообщении шага
-        // (`metadata.tool_results`), вызовы **этой** итерации: карточки
-        // инструментов рисуются на своём шаге и не дублируются в финале
-        // хода. Запись — после исполнения всех вызовов итерации (в т.ч. при
-        // шаг-лимите/отмене/deny) и до следующего LLM-вызова.
-        //
-        // ADR-118 §4: `step.tools.finished` — исполнение инструментов шага
-        // завершено (результаты записаны). Все терминальные ветки шага
-        // (обычное завершение, отмена, deny-цикл, шаг-лимит) сходятся здесь,
-        // поэтому событие публикуется ровно один раз; `finally` — гарантия и
-        // при сбое записи результатов.
-        try {
-          await this._persistStepToolResults(
-            session.id,
-            stepMessageId,
-            st.allToolCalls.filter((tc) => tc.iteration === st.toolIteration),
-          );
-        } finally {
-          publishStepToolsFinished(publishChunk, {
-            turnId,
-            stepIndex,
-            messageId: stepMessageId,
-            callIds: stepToolCallIds,
-          });
-        }
 
         // ─── Doom-loop в hard-режиме: ход останавливается ──────────────
         // Мягкий режим ограничился парным `tool.doom_loop`-результатом (выше) и
