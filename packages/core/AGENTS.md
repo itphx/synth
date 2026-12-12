@@ -864,9 +864,10 @@
   `toLocalId`. Список задач сессии (`todos*`) форвардится отдельно — своей
   фабрикой `createSessionTodoRoutes` (см. «План/ToDo/журнал/инварианты»).
   Вопросы сессии (`questions*`) вынесены под-фабрикой
-  `routes/sessions-questions.ts` (`createSessionQuestionsRoutes`, ADR-095 шаг S1):
-  монтируется **внутрь** `createSessionRoutes` на прежнем месте, шов форварда
-  передаётся ей явно — тип один (`SessionRemoteForward` в `routes/remote-forward.ts`).
+  `routes/sessions-questions.ts` (`createSessionQuestionsRoutes`, ADR-095 шаг S1),
+  заметки (`notes*`) — `routes/sessions-notes.ts` (`createSessionNotesRoutes`,
+  шаг S2): монтируются **внутрь** `createSessionRoutes` на прежних местах, шов
+  форварда передаётся им явно — тип один (`SessionRemoteForward` в `routes/remote-forward.ts`).
 - LLM локальных сессий в гибриде — через `RemoteProvider` →
   `POST /api/v2/llm/chat/completions` (`providers/remote.ts`); режим — `remote.llm`
   (`server` | `local` | `auto`). Токен берётся у `RemoteSession.getToken()`
@@ -1717,7 +1718,9 @@
   схема; env нет), опция `getStickyNoteLimits` core-фабрики сессий читается на каждую операцию —
   `/api/v2/settings/sticky-notes` применяется без рестарта; 409 `LIMIT_EXCEEDED`/400
   `VALIDATION_ERROR`, существующие заметки не обрезаются. Роуты заметок (`/sessions/:id/notes*`)
-  живут **в core-фабрике** (единая реализация для standalone и backend).
+  живут **в core-фабрике** (единая реализация для standalone и backend) — с ADR-095 шага S2
+  в под-фабрике `routes/sessions-notes.ts` (`createSessionNotesRoutes`), монтируемой **внутрь**
+  `createSessionRoutes` на прежнем месте; дефолт лимитов 50/2000 переехал туда же.
   **Предохранитель бюджета контекста саб-агента (`agents.subagentMaxInputTokens`).**
   В цикле саб-агента (`engine/tools/task/run-cycle.ts`) перед **каждым** LLM-вызовом
   считается оценка промпта: `estimatePromptChars(messages, systemPrompt, tools)` →

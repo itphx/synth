@@ -145,6 +145,7 @@ import {
 import { createAttachmentRoutes } from './attachments.js';
 import { createSessionTodoRoutes } from './session-todos.js';
 import { createSessionQuestionsRoutes } from './sessions-questions.js';
+import { createSessionNotesRoutes } from './sessions-notes.js';
 // ADR-126 §5: реестр скриптов проекта (`!`-запуск) — HTTP-контур в контуре сессии.
 import { createSessionScriptRoutes } from './session-scripts.js';
 import type { SessionScriptRouteMessages } from './session-scripts.js';
@@ -200,9 +201,6 @@ export const NO_PROJECT_FILTER = 'none';
  */
 export const DEFAULT_MESSAGES_LIMIT = 200;
 export const MAX_MESSAGES_LIMIT = 500;
-
-/** Дефолтные лимиты заметок сессии (совпадают со схемой `stickyNotesLimitsSchema`). */
-const DEFAULT_STICKY_NOTE_LIMITS: StickyNotesLimits = { maxCount: 50, maxChars: 2000 };
 
 /**
  * DTO ожидающего подтверждения (ADR-029) — восстановление полосы
@@ -1511,8 +1509,8 @@ export function createSessionRoutes(
   const forkMiddleware = opts.forkMiddleware ?? [];
   const mergeMiddleware = opts.mergeMiddleware ?? [];
   const messages: SessionRouteMessages = { ...DEFAULT_MESSAGES, ...opts.messages };
-  /** Лимиты заметок инстанса (`context.stickyNotes`); по умолчанию — 50/2000. */
-  const getStickyNoteLimits = opts.getStickyNoteLimits ?? (() => DEFAULT_STICKY_NOTE_LIMITS);
+  // Лимиты заметок (`context.stickyNotes`) резолвит их под-фабрика
+  // (`sessions-notes.ts`, ADR-095 шаг S2): дефолт 50/2000 — там же.
   const resolveAuthorName = createResolveAuthorName(deps.profilesStore);
   /**
    * Принципал ответа на подтверждение по умолчанию (standalone): единственный
@@ -3927,153 +3925,32 @@ export function createSessionRoutes(
     return c.json(buildSessionSecretsPayload(session, { withSecrets: withSecrets && canReveal }));
   });
 
-  // ===== Sticky Notes (заметки сессии) =====
+  // ===========================================================================
+  // ADR-095 шаг S2: заметки сессии (Sticky Notes) — под-фабрика
+  // `routes/sessions-notes.ts`.
   //
-  // Лимиты — instance-wide (`context.stickyNotes`): `maxCount` — максимум
-  // заметок на сессию (409 `LIMIT_EXCEEDED` при создании), `maxChars` —
-  // максимум символов в заметке (400 `VALIDATION_ERROR`). Резолвер читается
-  // при каждой операции (runtime-настройка применяется без рестарта);
-  // существующие заметки не удаляются и не обрезаются.
-  // Доступ — у prefix-guard ресурса (инвариант 16): в обработчиках проверок нет.
-
-  // GET /api/v2/sessions/:id/notes — список заметок
-  app.get('/:id/notes', auth.requireAuth, async (c) => {
-    const id = c.req.param('id');
-    // Гибрид: заметки живут в сессии своего мира.
-    const forwarded = await forwardRemoteSession(c, id, (client, localId) => client.getSessionNotes(localId));
-    if (forwarded) return forwarded;
-    // ADR-148: заметки — child-набор, история для них не нужна: метаданные
-    // (существование сессии + 404) плюс `loadExtras` (сам набор).
-    const meta = await sessionManager.getSessionMeta(id);
-    if (!meta) {
-      return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
-    }
-    const extras = await sessionManager.getSessionExtras(id);
-    return c.json({ notes: extras?.stickyNotes ?? [] });
-  });
-
-  // POST /api/v2/sessions/:id/notes — создать заметку
-  app.post('/:id/notes', auth.requireAuth, async (c) => {
-    const id = c.req.param('id');
-    const body = await c.req.json().catch(() => ({} as Record<string, unknown>));
-    // Гибрид: лимиты и запись — на стороне сессии.
-    const forwarded = await forwardRemoteSession(
-      c, id, (client, localId) => client.createSessionNote(localId, body), undefined, 201,
-    );
-    if (forwarded) return forwarded;
-
-    const content = typeof body.content === 'string' ? body.content.trim() : '';
-    if (!content) {
-      return c.json({ error: { code: 'VALIDATION_ERROR', message: messages.contentRequired(c) } }, 400);
-    }
-
-    const limits = getStickyNoteLimits();
-    if (content.length > limits.maxChars) {
-      return c.json({ error: { code: 'VALIDATION_ERROR', message: messages.noteTooLong(c, limits.maxChars) } }, 400);
-    }
-    // Заметки живут в child-наборе сессии (`stickyNotes`), который пишется
-    // вместе с документом, поэтому правка — `mutateHistory` на **свежем**
-    // документе под локом порта: проверка лимита и запись в одной критической
-    // секции (две параллельные заметки не превысят `maxCount`), параллельная
-    // дозапись сообщений не теряется. `updatedAt` не двигается — паритет с
-    // прежним `saveSession` (заметка не «оживляет» сессию в списках).
-    // Лимит достигнут — записи нет (`shouldWrite`), 409 ниже.
-    const now = nowISO();
-    const note = {
-      id: generateStreamId(),
-      content,
-      createdAt: now,
-      updatedAt: now,
-      disabled: false,
-    };
-
-    const added = await sessionManager.mutateHistory(id, (s) => {
-      if (s.stickyNotes.length >= limits.maxCount) return false;
-      s.stickyNotes.push(note);
-      return true;
-    }, { touchUpdatedAt: false, shouldWrite: (written) => written });
-
-    if (!added.ok) {
-      return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
-    }
-    if (!added.value) {
-      return c.json({ error: { code: 'LIMIT_EXCEEDED', message: messages.noteLimitReached(c, limits.maxCount) } }, 409);
-    }
-
-    const updated = await sessionManager.getSessionExtras(id);
-    eventBus.publish(id, 'context.sticky_note_added', { note_id: note.id });
-    return c.json({ note, notes: updated?.stickyNotes ?? [] }, 201);
-  });
-
-  // PATCH /api/v2/sessions/:id/notes/:noteId — обновить заметку
-  app.patch('/:id/notes/:noteId', auth.requireAuth, async (c) => {
-    const id = c.req.param('id');
-    const body = await c.req.json().catch(() => ({} as Record<string, unknown>));
-    const noteId = c.req.param('noteId');
-    // Гибрид: id заметки адресуется внутри удалённого мира.
-    const forwarded = await forwardRemoteSession(
-      c, id, (client, localId) => client.updateSessionNote(localId, noteId, body),
-    );
-    if (forwarded) return forwarded;
-
-    const limits = getStickyNoteLimits();
-    if (typeof body.content === 'string' && body.content.length > limits.maxChars) {
-      return c.json({ error: { code: 'VALIDATION_ERROR', message: messages.noteTooLong(c, limits.maxChars) } }, 400);
-    }
-
-    // Правка заметки — `mutateHistory` на свежем документе под локом порта
-    // (child-набор `stickyNotes` пишется вместе с ним). `updatedAt` сессии не
-    // двигается (паритет с `saveSession`); заметки нет — записи нет, 404.
-    const updatedNote = await sessionManager.mutateHistory(id, (s) => {
-      const note = s.stickyNotes.find((n) => n.id === noteId);
-      if (!note) return false;
-
-      if (body.content !== undefined) note.content = body.content;
-      if (body.disabled !== undefined) note.disabled = body.disabled;
-      note.updatedAt = nowISO();
-      return true;
-    }, { touchUpdatedAt: false, shouldWrite: (written) => written });
-
-    if (!updatedNote.ok) {
-      return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
-    }
-    if (!updatedNote.value) {
-      return c.json({ error: { code: 'NOT_FOUND', message: messages.noteNotFound(c) } }, 404);
-    }
-
-    const updated = await sessionManager.getSessionExtras(id);
-    eventBus.publish(id, 'context.sticky_note_updated', { note_id: noteId });
-    return c.json({ notes: updated?.stickyNotes ?? [] });
-  });
-
-  // DELETE /api/v2/sessions/:id/notes/:noteId — удалить заметку
-  app.delete('/:id/notes/:noteId', auth.requireAuth, async (c) => {
-    const id = c.req.param('id');
-    const noteId = c.req.param('noteId');
-    // Гибрид: удаление — на стороне сессии.
-    const forwarded = await forwardRemoteSession(
-      c, id, (client, localId) => client.deleteSessionNote(localId, noteId),
-    );
-    if (forwarded) return forwarded;
-
-    // Удаление — `mutateHistory` на свежем документе под локом порта;
-    // `updatedAt` не двигается (паритет с `saveSession`). Заметки не было —
-    // записи нет (`shouldWrite`), событие прежнее.
-    const removed = await sessionManager.mutateHistory(id, (s) => {
-      const next = s.stickyNotes.filter((n) => n.id !== noteId);
-      if (next.length === s.stickyNotes.length) return false;
-      s.stickyNotes = next;
-      return true;
-    }, { touchUpdatedAt: false, shouldWrite: (deleted) => deleted });
-
-    if (!removed.ok) {
-      return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
-    }
-
-    const updated = await sessionManager.getSessionExtras(id);
-    eventBus.publish(id, 'context.sticky_note_deleted', { note_id: noteId });
-    return c.json({ notes: updated?.stickyNotes ?? [] });
-  });
+  // Монтируется **внутрь** приложения сессий на прежнем месте (порядок
+  // регистрации роутов не менялся), то есть под тем же prefix-guard'ом ресурса
+  // (инвариант 16: в обработчиках проверок доступа нет). Лимиты — instance-wide
+  // (`context.stickyNotes`), резолвер читается при каждой операции.
+  // ===========================================================================
+  app.route(
+    '/',
+    createSessionNotesRoutes({
+      requireAuth: auth.requireAuth,
+      forwardRemoteSession,
+      sessionManager,
+      eventBus,
+      messages: {
+        sessionNotFound: messages.sessionNotFound,
+        contentRequired: messages.contentRequired,
+        noteTooLong: messages.noteTooLong,
+        noteLimitReached: messages.noteLimitReached,
+        noteNotFound: messages.noteNotFound,
+      },
+      getStickyNoteLimits: opts.getStickyNoteLimits,
+    }),
+  );
 
   // GET /api/v2/sessions/:id/stats — статистика по агентам/пользователям
   // (ADR-070 §2.6): usage сообщений + рекурсивный usage саб-агентов (tool `task`).
