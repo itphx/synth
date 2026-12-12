@@ -35,7 +35,6 @@ import {
   enqueueUserMessage, createToolRegistry, createAgentRegistry,
   DEFAULT_AGENT_ID, registerStoredAgents, migrateLegacyStoredAgents,
   detectRuntimeDeps,
-  isFfmpegAvailable,
   EventRouter, RequestSessionService, EventIngress, eventToMessage,
   addEventAttachmentRefs, AttachmentService,
   ProjectRuleProvider, DecisionRuleProvider,
@@ -77,25 +76,12 @@ import {
   createTimerMetrics,
   // ADR-036: общий AuditLogger LLM Gateway (оркестратор + HTTP-роут аудита).
   AuditLogger,
-  // ADR-101 (Э5): движок пайплайнов, исполнители шагов, обработчики выходов.
-  PipelineEngine,
   // ADR-101: реестр активных прогонов (soft-lock + отмена) — общий экземпляр
   // для HTTP-роута пайплайнов и встроенных тулов агента.
   PipelineRunControl,
-  createToolStepExecutor,
-  createScriptStepExecutor,
-  createHumanStepExecutor,
-  createAgentStepExecutor,
-  createPipelineExitHandler,
-  createPipelineMetrics,
-  // ADR-115 × ADR-101: вложения прогона — derive для text-only модели шага.
-  createPipelineAttachmentDerive,
-  // ADR-101 §9 / ADR-116: артефакты прогонов — blob-порт + `blob_refs`.
-  PipelineArtifactStore,
-  ensureBuiltinPipelines,
-  // ADR-101 §4 × `AgentDefinition`: провайдер агентского шага.
-  resolvePipelineStepProvider,
-  modelProvidersOf,
+  // ADR-090 (Ф3а): `ProviderFactory`/`toCoreProviderConfig` — провайдер
+  // aux-модели derive вложений (`createPipelineAttachmentDerive` живёт в
+  // `app/pipeline-services.ts`, обвязка Gateway — общая).
   toCoreProviderConfig,
   ProviderFactory,
   // ADR-090 (Ф3а) / §5, §10 (Ф5б-1): общий реестр блоков
@@ -107,12 +93,9 @@ import {
   createInlinePluginLoader,
   createRemotePluginLoader,
   resolvePluginLayout,
-  type BaseProvider,
   type AutomationRuntime,
-  type PipelinePermissionDeps,
   type PipelineRunRecord,
   type PluginEmbedFn,
-  type StepExecutionContext,
   type StorageContext,
   // ADR-153 §6: перенос проектных секретов вместе с сессией.
   createSecretTransferService,
@@ -192,6 +175,11 @@ import { createSessionLifecycle } from './session-lifecycle.js';
 // доменный сборщик (`app/queue-services.ts`), чтобы контейнер зависимостей не
 // разрастался.
 import { createQueueServices } from './queue-services.js';
+// ADR-095 (шаг 9): движок пайплайнов и его зависимости (права шага, провайдер
+// шага через Gateway, корень рабочих каталогов, артефакты, сам движок и сид
+// встроенных шаблонов) — отдельный доменный сборщик (`app/pipeline-services.ts`),
+// чтобы контейнер зависимостей не разрастался.
+import { createPipelineServices } from './pipeline-services.js';
 // ADR-157: бюджеты — оценщик расхода (роллапы + дельта) и служба-шов.
 import { BudgetEvaluator } from '../../budgets/evaluator.js';
 import { BudgetService } from '../../budgets/service.js';
@@ -2148,186 +2136,65 @@ export async function createStandaloneDeps(
     attachments: eventAttachmentService,
   });
 
-  // ADR-101 (Э5): движок пайплайнов — второй движок рядом с оркестратором
-  // (ADR-101 §1). Собирается в точке сборки (никаких глобальных синглтонов):
-  // шаг пайплайна не сессия, но окружение то же — порты хранилища (ADR-096),
-  // permission-слой (ADR-029), промпт (ADR-070), Gateway (ADR-036).
-  //
-  // HTTP-роутов у движка нет (Э6): он живёт в `deps` и используется
-  // вызывающим кодом (запуск прогона/возобновление — Э6).
-  const pipelinePermissions: PipelinePermissionDeps = {
-    permissionConfig: permissionSettings.getConfig(),
-    runtimeDeps,
-    // Журнал решений по правам (`scope:'permission'`) — тот же шов, что у
-    // оркестратора: решения по правилам шага видны в общем журнале инстанса.
-    audit: permissionAuditSink,
-  };
-  // ADR-036/ADR-101: провайдер шага — **всегда** через `GatewayProvider`
-  // (обёртка оркестратора: та же точка, что у пула провайдеров). Провайдер
-  // не кэшируется — обёртка подхватывает live-конфиг LLM Gateway.
-  // ADR-101 §4 × `AgentDefinition`: провайдер/модель/температура/sampling
-  // агента шага (`ctx.step.agent`) приоритетнее дефолтов инстанса — резолвер
-  // общий с managed-точкой сборки (`resolvePipelineStepProvider`).
-  const resolvePipelineProvider = (ctx: StepExecutionContext): Promise<BaseProvider | null> =>
-    resolvePipelineStepProvider(ctx, {
-      resolveLlmDefaults,
-      loadProviderConfig: providerLoader,
-      // Пара агента шага авторитетна (тот же шов, что у хода/саб-агента):
-      // «модель без провайдера» резолвится по каталогу моделей инстанса.
-      resolveModelProviders: (modelName: string) => modelProvidersOf(modelCache.values(), modelName),
-      toProviderConfig: (shared, model) =>
-        toCoreProviderConfig(shared, model, undefined, resolveModelCompatibility(shared.name, model)),
-      createProvider: (name, config, temperature, topP, topK) =>
-        ProviderFactory.create(name, config, temperature, topP, topK),
-      wrapProvider: (provider) => orchestrator.wrapProviderWithGateway(provider),
-      // ADR-101 §4 × (ACL/allowlist/`MODEL_DISABLED`): пара и агент шага
-      // проверяются **до** создания провайдера — теми же резолверами, что у хода
-      // (принципал — владелец проекта прогона). Иначе шаг ходил бы в LLM мимо
-      // запретов, которые ход соблюдает.
-      access: {
-        resolveModelEnabled,
-        modelAccess: modelAccessGate,
-      },
-    });
-  const pipelineWorkspacesRoot = config.workspacesRoot ?? join(dataDir, 'workspaces');
-  // ADR-101 §9 / ADR-116: артефакты прогонов — байты в общем blob-порте,
-  // отдельного хранилища артефактов нет (решение 2026-10-27). Тот же инстанс
-  // получают выход `file` (запись) и HTTP-раздача артефактов (`GET
-  // /pipeline-runs/:runId/artifacts/:name`).
-  const pipelineArtifacts = new PipelineArtifactStore({
-    blobs: storageContext.blobs,
-    blobRefs: storageContext.blobRefs,
-  });
-  const pipelineEngine = new PipelineEngine({
-    // ADR-096: порты спецификаций пайплайнов и прогонов — из контекста хранения.
-    pipelines: storageContext.projectPipelines,
-    runs: storageContext.pipelineRuns,
-    // ADR-101 §4: исполнители видов шага (tool/script/human/agent).
-    executors: [
-      createToolStepExecutor({ toolRegistry, permissions: pipelinePermissions }),
-      createScriptStepExecutor({ toolRegistry, permissions: pipelinePermissions }),
-      createHumanStepExecutor(),
-      createAgentStepExecutor({ toolRegistry, permissions: pipelinePermissions }),
-    ],
-    // ADR-101 §9: выходы пайплайна — сессия/файл/шлюз/none.
-    exits: [
-      createPipelineExitHandler({
-        sessionManager,
-        projectStore,
-        eventBus,
-        ingress: eventIngress,
-        // ADR-155 п. 2: результат шага — только каналом доставки (тот же
-        // нотификатор, что у фоновых прогонов): ход идёт — steer, иначе
-        // очередь + автоход. Прямой записи в историю нет.
-        notify: notifyBackgroundParent,
-        // ADR-116: выход `file` дополнительно кладёт байты в blob-порт.
-        artifacts: pipelineArtifacts,
-        workspacesRoot: pipelineWorkspacesRoot,
-        resolveLlmDefaults,
-        // ADR-089: владелец сессии, созданной выходом, — человек-владелец
-        // инстанса (standalone — `local`); у проекта — владелец проекта.
-        resolveOwnerId: () => 'local',
-        // ADR-089/инвариант 18: хабы подписывают владельца сами — уведомляем
-        // WS-хаб standalone о материализованной сессии.
-        onSessionMaterialized: async (session) => {
-          const owner = await localOwnerResolver.normalizeOwner(
-            session.ownerId ?? session.userId,
-          );
-          if (owner) await accessors.onSessionMaterialized?.(owner, session.id);
-        },
-      }),
-    ],
-    // ADR-101 §2.12: инстансные события прогона (новая шина не заводится).
-    eventBus,
-    // ADR-094: метрики прогонов (`synth_pipeline_*`).
-    metrics: metrics ? createPipelineMetrics(metrics) : undefined,
-    // ADR-101 §4/ADR-070: промпт шага — тем же сборщиком, что у сессий.
-    composer: orchestrator.getComposer(),
-    // IPI шага (ADR-101): тот же фильтр контента тулов, что у хода и
-    // саб-агента. Конфиг — **живой** геттер оркестратора (runtime-настройка
-    // безопасности применяется без рестарта), словари — порт инстанса.
-    securityContentFilter: {
-      getConfig: () => orchestrator.getSecurityConfig(),
-      dictionaryStore,
-    },
-    // ADR-135/PROP-135: среда исполнения шага — та же, что у сессий.
-    environmentKind: orchestrator.getEnvironmentKind(),
-    resolveProvider: resolvePipelineProvider,
-    resolveLlmDefaults,
-    // ADR-115 × ADR-101: вложения прогона — тот же сервис вложений, что у
-    // приёма событий (чтение `attachments/…`, sidecar-метаданные, лимиты) и
-    // тот же blob-порт артефактов, что у HTTP-раздачи (`artifacts/…`).
-    attachments: eventAttachmentService,
-    artifacts: pipelineArtifacts,
-    resolveModalities: resolveModelModalities,
-    deriveAttachment: createPipelineAttachmentDerive({
-      config: () => attachmentsSettings.getConfig(),
-      attachments: eventAttachmentService,
+  // ADR-095 (шаг 9): движок пайплайнов и его зависимости — отдельный доменный
+  // сборщик (`app/pipeline-services.ts`): права шага (ADR-029/ADR-078), провайдер
+  // шага через `GatewayProvider` (ADR-036), корень рабочих каталогов, артефакты
+  // прогонов (ADR-101 §9/ADR-116), сам движок (ADR-101 §1) и сид встроенных
+  // шаблонов. Порядок «права → провайдер → корень → артефакты → движок → сид»,
+  // дефолты и проверки — прежние (поведение не меняется). Движок — второй рядом
+  // с оркестратором (ADR-101 §1); собирается в точке сборки (никаких глобальных
+  // синглтонов): шаг пайплайна не сессия, но окружение то же — порты хранилища
+  // (ADR-096), permission-слой (ADR-029), промпт (ADR-070), Gateway (ADR-036).
+  // HTTP-роутов у движка нет (Э6): его получают рантайм автоматизации, шедулер
+  // (`mode:'pipeline'`) и роут прогонов.
+  const { pipelineArtifacts, pipelineEngine } = await createPipelineServices({
+    config,
+    dataDir,
+    // Порты слоя хранения (ADR-096): спецификации пайплайнов проекта, прогоны и
+    // blob-порт артефактов с их ссылками.
+    storage: {
+      projectPipelines: storageContext.projectPipelines,
+      pipelineRuns: storageContext.pipelineRuns,
       blobs: storageContext.blobs,
-      // Инвариант 3: LLM-вызов только через gateway — провайдер aux-модели
-      // обёрнут той же обвязкой, что и провайдер шага.
-      resolveProvider: async (provider, model) => {
-        try {
-          const sharedConfig = providerLoader(provider);
-          if (!sharedConfig) return null;
-          return orchestrator.wrapProviderWithGateway(
-            ProviderFactory.create(
-              provider,
-              toCoreProviderConfig(sharedConfig, model, undefined, resolveModelCompatibility(provider, model)),
-            ),
-          );
-        } catch {
-          return null;
-        }
-      },
-      hasFfmpeg: () => isFfmpegAvailable(executionPort).catch(() => false),
-      executionPort,
-      workspacesRoot: pipelineWorkspacesRoot,
-      promptTemplate: (language) => contextConfig.getMediaDeriveTemplate(language),
-      language: 'ru',
-      log: (message) => console.warn(message),
-    }),
-    attachmentsNoticeTemplate: (language) => contextConfig.getAttachmentsDroppedTemplate(language),
-    // ADR-101 §10: контекст шага — те же объекты, что собраны для сессий.
-    projectStore,
-    toolRegistry,
-    mcpManager,
-    instructionsResolver: orchestrator.getInstructionsResolver(),
-    agentRegistry,
-    skillsCatalog: skillService,
+      blobRefs: storageContext.blobRefs,
+    },
+    storageDegraded,
+    metrics,
     runtimeDeps,
-    workspacesRoot: pipelineWorkspacesRoot,
-    // ADR-077/PROP-135: контур исполнения шага — те же порт и роутер, что у
-    // сессий: плагинный тул получает `ctx.runtime` (PROP-138), `sandbox_exec`
-    // находит пул по классу `sandbox`, а per-project монтирование PVC —
-    // `executionWorkspaceSubPath` (движок считает его от `workspacesRoot`).
+    permissionSettings,
+    permissionAuditSink,
+    resolveLlmDefaults,
+    providerLoader,
+    modelCache,
+    resolveModelCompatibility,
+    resolveModelEnabled,
+    modelAccessGate,
+    resolveModelModalities,
+    attachmentsSettings,
+    contextConfig,
+    dictionaryStore,
+    orchestrator,
+    toolRegistry,
+    agentRegistry,
+    skillService,
+    mcpManager,
+    sessionManager,
+    projectStore,
+    eventBus,
+    eventIngress,
+    eventAttachmentService,
+    notifyBackgroundParent,
+    localOwnerResolver,
     executionPort,
     executionRouter,
+    // ADR-089/инвариант 18: хабы подписывают владельца сами — уведомляем WS-хаб
+    // standalone о материализованной сессии.
+    onSessionMaterialized: accessors.onSessionMaterialized,
   });
 
   // ADR-101/ADR-051: движок пайплайнов появился — отдаём его тулам
   // `pipeline_*` через рантайм автоматизации (late-bound).
   automationRuntime.engine = pipelineEngine;
-
-  // ADR-101: встроенные шаблоны пайплайнов инстанса (сид при старте).
-  // Идемпотентно: существующий шаблон не перезаписывается. Ошибка сидирования
-  // **не** роняет старт — только предупреждение в лог. В деградированном
-  // режиме (ADR-098) хранилище read-only — запись не выполняется вовсе.
-  if (!storageDegraded) {
-    try {
-      await ensureBuiltinPipelines({
-        pipelines: storageContext.projectPipelines,
-        logger: {
-          info: (message) => console.log(message),
-          warn: (message) => console.warn(message),
-        },
-      });
-    } catch (err) {
-      console.warn(
-        `[pipelines] не удалось засеять встроенные шаблоны: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-  }
 
   // ADR-051 (срез) / ADR-089: планировщик публикует cron-события через ingress.
   // `start()` гейтится конфигом; остановка — на shutdown (`stopScheduler`).

@@ -67,7 +67,7 @@
 | Файл сегодня | В решении (2026-10-15) | Факт (2026-12-11) | Что произошло |
 |---|---|---|---|
 | `core/src/engine/orchestrator.ts` | 3 777 | 12 522 | +8 745 — тот же файл; `_processMessage` снова 1 404 строки (было ~980) |
-| `core/src/server/app/deps.ts` | 380 (`core/server/app.ts` после выноса) | 2 796 | «центр тяжести» переехал в контейнер зависимостей |
+| `core/src/server/app/deps.ts` | 380 (`core/server/app.ts` после выноса) | 2 663 | «центр тяжести» переехал в контейнер зависимостей |
 | `backend/src/app/deps.ts` | 286 (`backend/src/app.ts` после выноса) | 3 516 | то же в backend |
 | `core/src/server/routes/sessions.ts` | — (в таблицу решения не входил) | 6 783 | роут-фабрика сессий: новый объект |
 | `ui/src/stores/transportStore.ts` | — (в таблицу решения не входил) | 5 564 | стор транспорта: новый объект |
@@ -82,7 +82,7 @@
 <!-- code-metrics: packages/core/src/server/routes/sessions.ts = 6783 -->
 <!-- code-metrics: packages/ui/src/stores/transportStore.ts = 5564 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/run-cycle.ts = 4186 -->
-<!-- code-metrics: packages/core/src/server/app/deps.ts = 2796 -->
+<!-- code-metrics: packages/core/src/server/app/deps.ts = 2663 -->
 <!-- code-metrics: packages/backend/src/app/deps.ts = 3516 -->
 
 **Правило с 2026-12-11:** рост этих файлов выше потолка запрещён (`pnpm size`), а заявленная здесь
@@ -174,6 +174,29 @@ PROP-097; доставка завершения родителю ADR-111/ADR-113
 (`recoverOnStart` в `runBootRecovery`), служба бюджета ADR-157 и потребители
 шины/очереди остались в `deps.ts`.
 
+**Декомпозиция (шаг 9):** движок пайплайнов и его зависимости (второй движок
+инстанса ADR-101 §1: правила прав шага — конфиг инстанса ADR-029, зависимости
+окружения ADR-078 и журнал решений `scope:'permission'`; провайдер шага
+**всегда** через `GatewayProvider` ADR-036 общим резолвером точек сборки
+`resolvePipelineStepProvider` — пара агента шага приоритетнее дефолтов
+инстанса ADR-101 §4, ACL/allowlist/`MODEL_DISABLED` проверяются до создания
+провайдера; корень рабочих каталогов шага; артефакты прогонов — байты в общем
+blob-порте ADR-116; сам движок — исполнители шагов tool/script/human/agent,
+обработчик выходов с доставкой результата каналом доставки ADR-155 п. 2, шина
+событий прогона ADR-101 §2.12, метрики `synth_pipeline_*` ADR-094, композер и IPI
+шага ADR-070/ADR-146, вложения прогона ADR-115 и контур исполнения ADR-077;
+сид встроенных шаблонов `ensureBuiltinPipelines`) вынесен в доменный сборщик
+`app/pipeline-services.ts` (`createPipelineServices`) — 2 663 строки вместо 2 796
+(новый модуль — 426), потолок снижен тем же диффом. Порядок остался прежним:
+сборщик вызывается в том же месте, сид шаблонов идёт внутри него (проверка
+`!storageDegraded`, ошибка не роняет старт), а заполнение late-bound ссылки
+`automationRuntime.engine = pipelineEngine` по-прежнему делается в `deps.ts` —
+сразу после вызова и до первого потребителя (тулы `pipeline_*`, шедулер
+`mode:'pipeline'`, роут прогонов). Оркестратор, каталог провайдеров, реестры,
+менеджер сессий, шина и ingress собираются **выше** блока, поэтому late-bound
+геттеров не потребовалось. Шедулер, таймеры и перенос сессий (шаги 10–11)
+остались в `deps.ts`.
+
 ### Исторический итог решения (2026-10-15)
 
 ✅ Реализовано (2026-10-15). Итог по объектам (было → стало) и состояние на 2026-12-11:
@@ -183,7 +206,7 @@ PROP-097; доставка завершения родителю ADR-111/ADR-113
 | `ui/lib/api/synthApi.ts` | 2 596 | 161 | 865 | `lib/api/*` (32 домена) + barrel; контрактный тест; фасад подрос, но под порогом |
 | `shared/types/index.ts` | 1 452 | 51 | 149 | `types/*` (12 модулей) + barrel; экспорты идентичны |
 | `ui/panels/LeftPanel.tsx` | 2 230 | 59 | 63 | `panels/left-panel/*` — шов держится |
-| `core/server/app.ts` | 2 014 | 380 | 951 | `server/app/*` (7 модулей); основная масса переехала в `app/deps.ts` (2 796) |
+| `core/server/app.ts` | 2 014 | 380 | 951 | `server/app/*` (7 модулей); основная масса переехала в `app/deps.ts` (2 663) |
 | `backend/app.ts` | 1 738 | 286 | 615 | `backend/src/app/*` (5 модулей); то же — `app/deps.ts` (3 516) |
 | `core/engine/tools/task.ts` | 1 926 | 29 | 32 | `engine/tools/task/*` (7 модулей); вынесенное стало `task/run-cycle.ts` (4 186) |
 | `core/engine/orchestrator.ts` | 5 393 | 3 777 | 12 522 | `engine/orchestrator/*` (9 модулей) + `phases/*`; `_processMessage` 1 668 → ~980 → 1 404 |

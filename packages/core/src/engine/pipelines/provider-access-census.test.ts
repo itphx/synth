@@ -19,10 +19,12 @@
  *    allowlist:
  *    `gated` — путь проходит проверку пары (маркер проверяется, иначе запись
  *    allowlist — ложь), `exception` — осознанное исключение с причиной.
- * 2. Обе точки сборки (`server/app/deps.ts` ядра и `backend/app/deps.ts`)
+ * 2. Обе точки сборки (движок пайплайнов ядра и `backend/app/deps.ts`)
  *    обязаны связывать резолвер шага с проверкой (`access` с
  *    `resolveModelEnabled` и `modelAccess`) — иначе проверка есть, но выключена
- *    во всём инстансе.
+ *    во всём инстансе. Точка сборки ядра с ADR-095 (шаг 9) — доменный сборщик
+ *    `server/app/pipeline-services.ts` (раньше — `server/app/deps.ts`): перепись
+ *    следит за местом проводки, а не за именем файла-контейнера.
  *
  * Новый файл с созданием провайдера/LLM-вызовом в контуре пайплайна → тест
  * красный: либо проведи его через `resolvePipelineStepProvider`, либо внеси в
@@ -41,7 +43,9 @@ const SCAN_ROOTS = ['packages/core/src/engine/pipelines'] as const;
 
 /** Точки сборки: резолвер шага обязан получить политику доступа. */
 const ASSEMBLY_ROOTS = [
-  'packages/core/src/server/app/deps.ts',
+  // ADR-095 (шаг 9): движок пайплайнов ядра и его резолвер шага собираются в
+  // доменном сборщике `app/pipeline-services.ts` (раньше — `server/app/deps.ts`).
+  'packages/core/src/server/app/pipeline-services.ts',
   'packages/backend/src/app/deps.ts',
 ] as const;
 
