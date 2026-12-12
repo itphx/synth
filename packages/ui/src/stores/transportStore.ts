@@ -1,29 +1,22 @@
-// Стор транспорта: состояние соединения, действия клиента (отправка, стоп,
-// переключение транспорта) и публичная поверхность осей, вынесенных из этого
-// файла декомпозицией ADR-095 — `transport/history.ts` (T1),
-// `transport/live-turn.ts` (T2), `transport/queue.ts` (T3),
-// `transport/dispatcher/*` + `transport/event-seq.ts` (T4). Публичные имена
-// осей реэкспортируются ниже: потребители (`Header`, `ChatTab`, `ProjectsTab`,
-// `MessageList`, `useStaleTurnGuard`) импортируют их отсюда же.
+// Стор транспорта: state-контракт (`TransportState`), действия клиента
+// (отправка, «Стоп», ответы на подтверждения, отметки открытых сессий),
+// единственный `TransportClient` (ADR-024) и реэкспорт публичной поверхности
+// осей/диспетчера/подключения, вынесенных декомпозицией ADR-095:
+// `transport/history.ts` (T1), `transport/live-turn.ts` (T2),
+// `transport/queue.ts` (T3), `transport/dispatcher/*` + `transport/event-seq.ts`
+// (T4), `transport/connection.ts` (T5). Потребители (`Header`, `ChatTab`,
+// `ProjectsTab`, `MessageList`, `useStaleTurnGuard`, `BackendConnection`)
+// импортируют имена отсюда же — публичная поверхность не менялась.
 import { useChatStore } from './chatStore'
-import { useInstanceCapabilitiesStore } from './instanceCapabilitiesStore'
 import { usePermissionStore } from './permissionStore'
-import { useSessionsStore } from './sessionsStore'
-import { createDispatcher } from './transport/dispatcher'
-import { maxEventSeq } from './transport/event-seq'
-import { applyHistoryPage, restoreLiveTurnFromHistory } from './transport/history'
-import { isTurnActive, restoreLiveTurnFromSession } from './transport/live-turn'
+import { connectTransport, disconnectTransport, registerConnectionStore, restartTransport, wsTransportClient } from './transport/connection'
+import { restoreLiveTurnFromHistory } from './transport/history'
+import { isTurnActive } from './transport/live-turn'
 import { messageFromSnapshot } from './transport/queue'
-import { useUIStore } from './useUIStore'
-import { notifyMessage } from '@/hooks/useNotification'
-import { MESSAGES_PAGE_LIMIT } from '@/lib/api/messages'
-import { expireSession } from '@/lib/api/sessionPulse'
 import { sessionsApi } from '@/lib/api/sessions'
 import { synthApi } from '@/lib/api/synthApi'
-import { MESSAGE_MODEL_UNSUPPORTED_CLOSE_CODE, TransportClient } from '@/lib/api/transport'
-import { i18nText } from '@/lib/i18n/text'
-import { MESSAGE_MODEL_VERSION, supportsMessageModel } from '@itphx/synth-shared/types'
 import { create } from 'zustand'
+import type { ConnectionPhase } from './transport/connection'
 import type { TransportMode } from './useUIStore'
 import type { TerminalPromptContext } from '@/lib/api/sessions'
 import type { TransportDisconnectReason, TransportKind } from '@/lib/api/transport'
@@ -68,6 +61,18 @@ export {
   scheduleTreeRefresh,
 } from './transport/dispatcher/support'
 
+// Подключение, реконнект и готовность вынесены в `transport/connection.ts`
+// (ADR-095, шаг T5): там `TransportClient`, фоллбек WS→SSE, фазы связи,
+// auth-коды канала (4401 → разлогин), ресинк после реконнекта и сетевые
+// слушатели браузера. Фасад оставляет действия стора и state-контракт.
+export {
+  __detachConnectionPhaseListenersForTests,
+  __resetTransportResyncForTests,
+  isTransportConnected,
+  resyncAfterReconnect,
+} from './transport/connection'
+export type { ConnectionPhase } from './transport/connection'
+
 /**
  * Идентификатор отправки: уходит и в WS-кадр `send_message`, и в HTTP-тело
  * `POST /prompt` (`messageId`), поэтому серверный `message_id` (и `stream_id`
@@ -77,64 +82,6 @@ let sendSeq = 0
 function nextStreamId(): string {
   sendSeq += 1
   return `stream-${sendSeq}-${Date.now()}`
-}
-
-/**
- * Ресинк после восстановления транспорта (PWA вернулась из фона / реконнект).
- *
- * Пока связи не было, другие клиенты могли удалить сессии и сообщения —
- * события об этом потеряны. После переподключения:
- * 1. перечитываем список сессий;
- * 2. закрываем center-tab'ы `chat-*`, чьих сессий больше нет (и чистим ленту);
- * 3. активному чату перечитываем историю — состав ленты приходит из снимка
- *    (`mergeServerMessages` убирает удалённые сообщения).
- *
- * Ошибки глушим: ресинк — уточнение, а не источник правды о ходе.
- *
- * Экспортируется для юнит-теста реконнекта (`resyncAfterReconnect` дёргается
- * только из `noteConnected`, поднять полноценный сокет в тесте нельзя).
- */
-export async function resyncAfterReconnect(): Promise<void> {
-  if (useTransportStore.getState().versionMismatch) return
-  await useSessionsStore.getState().loadSessions()
-  if (useTransportStore.getState().versionMismatch) return
-
-  const known = new Set(useSessionsStore.getState().sessions.map((s) => s.id))
-  for (const tab of [...useUIStore.getState().centerTabs]) {
-    if (!tab.id.startsWith('chat-')) continue
-    const sessionId = tab.id.slice('chat-'.length)
-    if (!sessionId || known.has(sessionId)) continue
-    useUIStore.getState().closeTab(tab.id)
-    useChatStore.getState().clearSession(sessionId)
-  }
-
-  const activeTabId = useUIStore.getState().activeCenterTabId
-  if (!activeTabId || !activeTabId.startsWith('chat-')) return
-  const activeSessionId = activeTabId.slice('chat-'.length)
-  if (!activeSessionId || !known.has(activeSessionId)) return
-  try {
-    const r = await synthApi.getSessionMessages(activeSessionId, { limit: MESSAGES_PAGE_LIMIT })
-    applyHistoryPage(activeSessionId, r)
-  } catch {
-    // история недоступна — оставляем живое состояние ленты
-  }
-  // После реконнекта серверные признаки хода — источник истины: если маркеры
-  // остались от убитого процесса, `restoreLiveTurnFromSession` закроет
-  // зависший ход (иначе UI вечно показывал бы активность).
-  //
-  // Обратное тоже верно — и это отдельный класс дефекта (репорт): журнал
-  // событий живёт в памяти процесса и рестарт его **не переживает**,
-  // `turn.started`/`step.started` повторно не приходят, а ход на сервере
-  // продолжается. Без снимка DTO клиент не открывает ни ход, ни шаг, и все
-  // дельты молча отбрасываются (`ensureLiveMessage` → `undefined`). Поэтому
-  // снимок читается **всегда** для активной chat-вкладки, а не только на
-  // открытии вкладки (`ChatTab` → `restoreLiveTurnFromSession`).
-  try {
-    const session = await synthApi.getSession(activeSessionId)
-    restoreLiveTurnFromSession(activeSessionId, session)
-  } catch {
-    // данные сессии недоступны — живое состояние не трогаем
-  }
 }
 
 /**
@@ -163,14 +110,6 @@ function isRestoredApproval(sessionId: string, approvalId: string): boolean {
   const requests = usePermissionStore.getState().requestsBySession[sessionId];
   return !!requests?.some((r) => r.approvalId === approvalId && r.restored === true);
 }
-
-/**
- * Фаза связи — источник истины для индикации в UI. `connected` оставлен без
- * изменения семантики (на нём завязаны Header и тесты), но он не различает
- * «первое подключение» и «потеря связи», поэтому для баннера/индикатора
- * используется `phase`.
- */
-export type ConnectionPhase = 'connecting' | 'online' | 'reconnecting' | 'offline'
 
 interface TransportState {
   transportMode: TransportMode
@@ -237,90 +176,13 @@ interface TransportState {
   markSessionClosed: (sid: string) => void
 }
 
-let transport: TransportClient | null = null
-let transportReady = false
-// Эффективный транспорт текущего клиента: 'ws' | 'sse' пока идёт подключение
-// или соединение живо; null — клиент сброшен (disconnect/разрыв). Вместе с
-// transport.getTransport() даёт идемпотентность connect() к тому же транспорту.
-let activeKind: 'ws' | 'sse' | null = null
-/**
- * Синхронный резерв режима на время асинхронного старта (ADR-118 §8).
- *
- * `connect()` сначала спрашивает `GET /api/v2/meta` и только потом зовёт
- * `client.connect()`, поэтому до этого момента `client.getTransport()` ещё
- * `disconnected` и guard идемпотентности его не видел. Двойной вызов в этом
- * окне (dev: StrictMode / профиль-настройка транспорта приходит после первого
- * маунта) создавал **второй** клиент, а первый оставался жить и доставлял те же
- * события второй раз (чанки применялись дважды). Резерв закрывает окно: пока
- * `connectingKind === actualMode`, повторный connect к тому же транспорту
- * пропускается.
- */
-let connectingKind: 'ws' | 'sse' | null = null
-/**
- * Было ли соединение в этой загрузке страницы. Первое подключение — обычный
- * старт; все следующие (после обрыва/возврата из фона/`restart`) — реконнект,
- * после которого нужен ресинк ленты и списка сессий.
- */
-let everConnected = false
-/** Ресинк уже запущен в текущем эпизоде соединения (WS: `onConnect` + `onBackendReady`). */
-let resyncDoneThisEpisode = false
+// Соединение (connect/restart/ресинк/фазы) вынесено в `transport/connection.ts`
+// (ADR-095, шаг T5). Модуль не импортирует фасад (цикл «фасад ↔ модуль») — он
+// получает доступ к публичному состоянию через регистрацию ниже.
+export const useTransportStore = create<TransportState>()((set, get) => {
+  registerConnectionStore({ get, set })
 
-/** Сброс модульного состояния ресинка (тесты; между наборами держится модулем). */
-export function __resetTransportResyncForTests(): void {
-  everConnected = false
-  resyncDoneThisEpisode = false
-}
-
-/** Перевести фазу связи, не сбрасывая `phaseSince`, если фаза не изменилась. */
-function setPhaseIfChanged(next: ConnectionPhase): void {
-  const state = useTransportStore.getState()
-  if (state.phase === next) return
-  useTransportStore.setState({ phase: next, phaseSince: Date.now() })
-}
-
-/** Успешное подключение: `online` и признак «связь уже была». */
-function markOnline(): void {
-  const state = useTransportStore.getState()
-  const patch: Partial<TransportState> = { hasEverConnected: true }
-  if (state.phase !== 'online') {
-    patch.phase = 'online'
-    patch.phaseSince = Date.now()
-  }
-  useTransportStore.setState(patch)
-}
-
-/** Зафиксировать успешное подключение: первый раз — запомнить, дальше — ресинк. */
-function noteConnected(): void {
-  if (!everConnected) {
-    everConnected = true
-    resyncDoneThisEpisode = true
-    return
-  }
-  if (resyncDoneThisEpisode) return
-  resyncDoneThisEpisode = true
-  void resyncAfterReconnect().catch(() => {})
-}
-
-export function isTransportConnected(): boolean {
-  return transportReady
-}
-
-// Очистка при HMR (hot module replacement)
-if (import.meta.hot) {
-  import.meta.hot.dispose(() => {
-    transport?.disconnect();
-    transport = null;
-    transportReady = false;
-    activeKind = null;
-    connectingKind = null;
-    if (typeof window !== 'undefined') {
-      window.removeEventListener('offline', onBrowserOffline);
-      window.removeEventListener('online', onBrowserOnline);
-    }
-  });
-}
-
-export const useTransportStore = create<TransportState>()((set, get) => ({
+  return {
   transportMode: 'auto',
   activeTransport: 'disconnected',
   connected: false,
@@ -330,212 +192,11 @@ export const useTransportStore = create<TransportState>()((set, get) => ({
   versionMismatch: false,
   openSessions: new Set(),
 
-  connect: (mode: TransportMode, override?: 'ws' | 'sse') => {
-    const actualMode = override || (mode === 'sse' ? 'sse' as const : 'ws' as const)
+  connect: (mode, override) => connectTransport(mode, override),
 
-    // Идемпотентность: к тому же эффективному транспорту уже подключаемся или
-    // подключены. Раньше это пересоздавало клиент и закрывало CONNECTING-сокет
-    // (auto→ws + сохранённый prefs ws = один и тот же транспорт — см. ADR-024).
-    // `connectingKind` закрывает окно асинхронного старта (проверка `/meta`):
-    // клиент уже создан и зарезервирован, но `getTransport()` ещё `disconnected`.
-    if (
-      transport
-      && activeKind === actualMode
-      && (connectingKind === actualMode || transport.getTransport() === actualMode)
-    ) {
-      console.debug('[TransportStore] connect skipped (already', actualMode, ')')
-      return
-    }
+  disconnect: (reason) => disconnectTransport(reason),
 
-    transport?.disconnect()
-    transport = null
-    transportReady = false
-    activeKind = null
-    connectingKind = null
-    resyncDoneThisEpisode = false
-
-    // Первое подключение — `connecting`, любое следующее — `reconnecting`
-    // (связь уже была, значит это восстановление, а не старт приложения).
-    const startPhase: ConnectionPhase = get().hasEverConnected ? 'reconnecting' : 'connecting'
-    // `connecting` — всегда новый эпизод старта (в т.ч. поздний логин после
-    // долгого простоя на экране входа): отметку времени обновляем, иначе
-    // баннер «нет связи» вспыхнул бы сразу из-за старого phaseSince.
-    if (get().phase !== startPhase || startPhase === 'connecting') {
-      set({ phase: startPhase, phaseSince: Date.now() })
-    }
-
-    console.debug('[TransportStore] Connecting:', actualMode, '(mode=', mode, ')')
-    const dispatcher = createDispatcher()
-
-    const client = new TransportClient({
-      // События покинутого клиента (обрыв/пересоздание/асинхронный старт в
-      // пользу нового) не применяем: иначе одно событие доезжает дважды —
-      // дельты складываются в задвоенный текст.
-      onEvent: (event) => {
-        if (transport !== client) return
-        dispatcher(event)
-      },
-      onConnect: () => {
-        if (transport !== client) return
-        activeKind = actualMode
-        if (actualMode === 'sse') {
-          transportReady = true
-          set({ connected: true, activeTransport: 'sse' })
-          console.debug('[TransportStore] Connected (SSE):', client.getTransport())
-          // SSE готов уже на `onopen`; WS ждёт кадр `connected` от backend.
-          markOnline()
-        } else {
-          // WS: сокет открыт, но backend ещё не зарегистрировал клиента —
-          // `online` только по `onBackendReady` (ниже).
-          set({ connected: true })
-          console.debug('[TransportStore] WS socket open, waiting for backend ready...')
-        }
-        noteConnected()
-      },
-      onBackendReady: () => {
-        if (transport !== client) return
-        activeKind = actualMode
-        transportReady = true
-        set({ connected: true, activeTransport: 'ws' })
-        console.debug('[TransportStore] Backend ready:', client.getTransport())
-        markOnline()
-        noteConnected()
-      },
-      onDisconnect: (reason, closeCode) => {
-        if (transport !== client) return
-        // Обрыв/ручное закрытие: клиент больше не считается «активным» —
-        // иначе форс-реконнект (ConnectionStatus) и auto-fallback WS→SSE
-        // блокировались бы guard'ом идемпотентности.
-        activeKind = null
-        connectingKind = null
-        transportReady = false
-        // Следующее успешное подключение — новый эпизод: ресинк нужен снова.
-        resyncDoneThisEpisode = false
-        set({ connected: false })
-        console.debug('[TransportStore] Disconnected:', reason)
-
-        if (reason === 'manual') {
-          // Выход из аккаунта: это не «потеря связи», а штатная остановка.
-          setPhaseIfChanged('connecting')
-          return
-        }
-        if (reason === 'auth') {
-          // Канал закрыт сервером: `4401` — истёкшая сессия, `1008` —
-          // несовместимый клиент. Реконнект и фоллбэк WS→SSE по этим причинам
-          // **не** делаем: они не лечатся переподключением (сессию обновляет
-          // только вход, версию — перезагрузка).
-          if (closeCode === MESSAGE_MODEL_UNSUPPORTED_CLOSE_CODE) {
-            // Не истёкшая сессия: разлогинивать нельзя. Но и «online» показывать
-            // нечего — честная фаза потери связи, баннер даёт «Повторить».
-            setPhaseIfChanged('reconnecting')
-            return
-          }
-          // Идемпотентно: параллельные 401/закрытия дают один разлогин и одно
-          // уведомление (`authPhase` уже `guest` при повторном входе сюда),
-          // а транспорт останавливается через `disconnect('auth')`.
-          expireSession()
-          return
-        }
-        if (reason !== 'restart') {
-          // network | heartbeat и прочие обрывы — восстанавливаемся.
-          setPhaseIfChanged('reconnecting')
-        }
-
-        const failed = transport
-        const failedKind = failed?.getTransport()
-
-        // Одноразовый fallback WS→SSE в режиме auto. Для SSE (и когда транспорта
-        // нет) НЕ пересоздаём клиент — TransportClient сам переподключается через
-        // scheduleReconnect() с экспоненциальным backoff.
-        if (get().transportMode === 'auto' && failedKind === 'ws' && failed) {
-          console.debug('[TransportStore] Auto-fallback: switching to SSE')
-          transport = null
-          failed.disconnect()
-          get().connect('auto', 'sse')
-        }
-      },
-    })
-
-    activeKind = actualMode
-    connectingKind = actualMode
-    transport = client
-    // ADR-118 §8: **fail-closed** сверка версий модели сообщений. Сначала
-    // возможности инстанса (`GET /api/v2/meta` — через
-    // `instanceCapabilitiesStore`, единственную точку обращения к `/meta`);
-    // при несовпадении — отказ подключения с понятным сообщением (тихая
-    // деградация запрещена).
-    const startTransport = (since: number | undefined) => {
-      connectingKind = null
-      // Без точки догона второй аргумент не передаём (чистый контракт connect).
-      if (since === undefined) client.connect(actualMode)
-      else client.connect(actualMode, { since })
-    }
-    void Promise.resolve()
-      // `force: true` — сверка версий идёт против **живого** сервера: кэш
-      // (60 с) мог бы скрыть обновление `messageModel` и привести к циклу
-      // переподключений (сервер отклоняет клиента с 1008).
-      .then(() => useInstanceCapabilitiesStore.getState().load({ force: true }))
-      .then((caps) => {
-        // Пока шла проверка, клиент мог быть заменён/сброшен — стартовать
-        // покинутый клиент нельзя (иначе он жил бы параллельно с новым).
-        if (transport !== client) return
-        // Мета недоступна (`caps === null`) — подключаемся: гейт на сервере всё
-        // равно отклонит несовместимый клиент.
-        if (caps && !supportsMessageModel(caps)) {
-          connectingKind = null
-          activeKind = null
-          transportReady = false
-          set({ connected: false, activeTransport: 'disconnected', versionMismatch: true })
-          notifyMessage({
-            text: i18nText('chat.error.messageModelMismatch', {
-              client: String(MESSAGE_MODEL_VERSION),
-              server: String(caps?.messageModel ?? '?'),
-            }),
-            type: 'error',
-            category: 'error',
-          })
-          client.disconnect()
-          return
-        }
-        set({ versionMismatch: false })
-        startTransport(maxEventSeq())
-      })
-      .catch(() => {
-        if (transport !== client) return
-        // Неожиданная ошибка загрузки возможностей (сам стор глотает ошибку
-        // сети и отдаёт `null`) — подключаемся: гейт `messageModel=2` на
-        // сервере всё равно откажет несовместимый клиент.
-        set({ versionMismatch: false })
-        startTransport(maxEventSeq())
-      })
-  },
-
-  disconnect: (reason: TransportDisconnectReason = 'manual') => {
-    transport?.disconnect(reason)
-    transport = null
-    transportReady = false
-    activeKind = null
-    connectingKind = null
-    set({ connected: false, activeTransport: 'disconnected' })
-    setPhaseIfChanged('connecting')
-  },
-
-  restart: () => {
-    // Текущий эффективный транспорт: в режиме `auto` это фактический ws/sse
-    // (после fallback — sse), а не «auto» — перезапускаем ровно его.
-    const kind = activeKind
-    console.debug('[TransportStore] Restart transport:', kind)
-    transport?.disconnect('restart')
-    transport = null
-    transportReady = false
-    activeKind = null
-    connectingKind = null
-    resyncDoneThisEpisode = false
-    set({ connected: false, activeTransport: 'disconnected' })
-    // `restart` сам по себе не «потеря»: фазу выставит `connect()` —
-    // `reconnecting`, если связь уже была (phaseSince сохранится, если фаза та же).
-    get().connect(get().transportMode, kind ?? undefined)
-  },
+  restart: () => restartTransport(),
 
   setTransportMode: (mode: TransportMode) => {
     const state = get()
@@ -648,9 +309,11 @@ export const useTransportStore = create<TransportState>()((set, get) => ({
     // Запрос подтверждения больше не актуален: «Стоп» снимает ожидание на
     // бэкенде (ask отменяется вместе с ходом), полоса должна исчезнуть сразу.
     usePermissionStore.getState().clearSession(sessionId)
-    if (transport && transportReady && transport.getTransport() === 'ws') {
+    // Клиент спрашиваем у модуля соединения: WS-кадр уходит только при живом WS.
+    const ws = wsTransportClient()
+    if (ws) {
       console.debug('[TransportStore] cancel via WS:', sessionId)
-      transport.cancel(sessionId)
+      ws.cancel(sessionId)
     } else {
       console.debug('[TransportStore] cancel via HTTP POST:', sessionId)
       synthApi.stopGeneration(sessionId).catch(() => {})
@@ -662,9 +325,10 @@ export const useTransportStore = create<TransportState>()((set, get) => ({
     // по HTTP — WS-кадр о таких ожиданиях не знает (реестр подтверждений в
     // памяти процесса, привязки нет).
     const restored = isRestoredApproval(sessionId, approvalId);
-    if (!restored && transport && transportReady && transport.getTransport() === 'ws') {
+    const ws = wsTransportClient()
+    if (!restored && ws) {
       console.debug('[TransportStore] sendPermissionReply via WS:', sessionId, approvalId, approved, once)
-      transport.sendPermissionReply(sessionId, approvalId, approved, once)
+      ws.sendPermissionReply(sessionId, approvalId, approved, once)
       return true
     }
     // WS нет (SSE/фоллбек после разрыва): отвечаем HTTP-путём — иначе запрос
@@ -686,9 +350,10 @@ export const useTransportStore = create<TransportState>()((set, get) => ({
   },
 
   sendPermissionHold: async (sessionId, approvalId) => {
-    if (transport && transportReady && transport.getTransport() === 'ws') {
+    const ws = wsTransportClient()
+    if (ws) {
       console.debug('[TransportStore] sendPermissionHold via WS:', sessionId, approvalId)
-      transport.sendPermissionHold(sessionId, approvalId)
+      ws.sendPermissionHold(sessionId, approvalId)
       return true
     }
     try {
@@ -718,34 +383,5 @@ export const useTransportStore = create<TransportState>()((set, get) => ({
     next.delete(sid)
     set({ openSessions: next })
   },
-}))
-
-/**
- * Фаза связи по событиям сети браузера: `offline` при уже потерянной связи —
- * `offline` (сервер точно недоступен), `online` — `reconnecting` и немедленная
- * попытка (её делает `TransportClient.resume()` на том же событии; здесь только
- * фаза, чтобы UI не ждал следующего backoff-тика).
- */
-function onBrowserOffline(): void {
-  const state = useTransportStore.getState()
-  if (state.phase === 'online') setPhaseIfChanged('reconnecting')
-  else if (state.phase !== 'offline') setPhaseIfChanged('offline')
-}
-
-function onBrowserOnline(): void {
-  if (useTransportStore.getState().phase === 'online') return
-  setPhaseIfChanged('reconnecting')
-}
-
-if (typeof window !== 'undefined') {
-  window.addEventListener('offline', onBrowserOffline)
-  window.addEventListener('online', onBrowserOnline)
-}
-
-/** Снять сетевые слушатели (HMR/тесты): без этого при перезагрузке модуля они дублируются. */
-export function __detachConnectionPhaseListenersForTests(): void {
-  if (typeof window === 'undefined') return
-  window.removeEventListener('offline', onBrowserOffline)
-  window.removeEventListener('online', onBrowserOnline)
-}
-
+  }
+})

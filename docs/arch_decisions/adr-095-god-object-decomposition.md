@@ -83,7 +83,8 @@
 
 <!-- code-metrics: packages/core/src/engine/orchestrator.ts = 12522 -->
 <!-- code-metrics: packages/core/src/server/routes/sessions.ts = 2129 -->
-<!-- code-metrics: packages/ui/src/stores/transportStore.ts = 751 -->
+<!-- code-metrics: packages/ui/src/stores/transportStore.ts = 387 -->
+<!-- code-metrics: packages/ui/src/stores/transport/connection.ts = 486 -->
 <!-- code-metrics: packages/ui/src/stores/transport/event-seq.ts = 34 -->
 <!-- code-metrics: packages/ui/src/stores/transport/dispatcher/index.ts = 394 -->
 <!-- code-metrics: packages/ui/src/stores/transport/dispatcher/context.ts = 365 -->
@@ -1359,6 +1360,60 @@ single-flight загрузка (`mergeHistory`/`fetchHistory`/`runHistoryMergeLo
 `3855 → 751` тем же диффом; новые модули (34…445 строк) ниже порога 800, поэтому записей
 бюджета не требуют — их потолок держит общий порог `pnpm size`, а обязательные строки
 `code-metrics` закреплены выше.
+
+**Декомпозиция (transportStore, шаг T5):** **подключение, реконнект и готовность** вынесены
+из `ui/src/stores/transportStore.ts` в `ui/src/stores/transport/connection.ts` (751 → **387**
+строк у фасада, 486 у модуля):
+
+- **единственный клиент и идемпотентность** — `TransportClient` (ADR-024: второго
+  WebSocket/EventSource не заводим), guard `connect()` к тому же транспорту и синхронный
+  резерв `connectingKind` на время асинхронной сверки версии модели сообщений (ADR-118 §8,
+  `GET /api/v2/meta` через `instanceCapabilitiesStore`, fail-closed отказ с тостом
+  `chat.error.messageModelMismatch`);
+- **фоллбек WS→SSE** в режиме `auto` — одноразовый переход при обрыве WS (ADR-008/ADR-009),
+  новый канал не появляется: и WS, и SSE идут через тот же `TransportClient` (`/ws/events`);
+- **фазы связи** `connecting | online | reconnecting | offline` + `phaseSince`
+  (ADR-123): `markOnline`/`setPhaseIfChanged`/`noteConnected`, `isTransportConnected`,
+  сетевые слушатели браузера (`offline`/`online`) и их снятие
+  (`__detachConnectionPhaseListenersForTests`), HMR-dispose;
+- **auth-коды канала** (auth B2): `1008`
+  (`MESSAGE_MODEL_UNSUPPORTED_CLOSE_CODE`) — не истёкшая сессия, разлогина **нет** (честная
+  фаза `reconnecting`, лечится перезагрузкой); `4401`/`reason: 'auth'` — сессия истекла,
+  идемпотентный `expireSession()` (глобальный разлогин), реконнекта и фоллбека по этим
+  причинам не делаем. Пульс сессии — независимый, живёт в `lib/api/sessionPulse.ts` и от
+  состояния связи не зависит;
+- **ресинк после реконнекта** — `resyncAfterReconnect` (`__resetTransportResyncForTests` для
+  тестов): перечитывание списка сессий, закрытие табов удалённых сессий с очисткой ленты,
+  история активного чата через `applyHistoryPage` и границы живого хода из снимка DTO
+  (`restoreLiveTurnFromSession`) — журнал событий рестарт не переживает, поэтому снимок
+  читается всегда, а не только при открытии вкладки.
+
+**Состояние — без циклов.** Процессное состояние связи (`transport`, `transportReady`,
+`activeKind`, `connectingKind`, `everConnected`, `resyncDoneThisEpisode`) живёт в модуле;
+**публичное** состояние (`phase`/`connected`/`hasEverConnected`/`versionMismatch`) — в сторе
+фасада. Обратного импорта `connection → transportStore` нет: фасад регистрирует стор вызовом
+`registerConnectionStore({ get, set })` при создании, а модуль обращается к нему через `api()`
+(структурный тип `ConnectionStateView`, а не импорт `TransportState`). Действия
+`connect`/`disconnect`/`restart` в фасаде стали однострочными делегатами
+(`connectTransport`/`disconnectTransport`/`restartTransport`), а WS-путь отправки
+(`cancel`, `sendPermissionReply`, `sendPermissionHold`) спрашивает клиента швом
+`wsTransportClient()` (живой WS или HTTP-фоллбек) — проверка «жив ли WS» больше не дублируется
+в трёх местах.
+
+**Публичная поверхность не изменилась** — **31 имя до и после, набор совпадает** (`diff`
+переписи по AST пуст); `ConnectionPhase` остаётся публичным типом фасада
+(`export type { ConnectionPhase } from './transport/connection'`). 73 тест-файла
+`transportStore.*.test.ts` (595 тестов), включая `connect`/`reconnect`/`session-expired`,
+не правились.
+
+**Дословность** (сверка построчным `diff`): перенесённые 352 непустые строки совпадают с
+исходными с точностью до механических замен — `useTransportStore.getState()/setState(` →
+`api().get()/set(`, замыкания действий `set(`/`get()` → `api().set()`/`api().get()`,
+`Partial<TransportState>` → `Partial<ConnectionStateView>`, деиндент тел действий на 2
+(они переехали из объекта стора в функции модуля), плюс шапка модуля, интерфейсы
+`ConnectionStateView`/`ConnectionStore`, `registerConnectionStore`/`api()` и шов
+`wsTransportClient()`. Потолок фасада снижен `751 → 387` тем же диффом, новый модуль
+закреплён строкой `code-metrics` (486 — ниже порога бюджета).
 
 ✅ Реализовано (2026-10-15). Итог по объектам (было → стало) и состояние на 2026-12-11:
 
