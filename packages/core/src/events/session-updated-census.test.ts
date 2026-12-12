@@ -64,6 +64,10 @@ const KNOWN_PUBLISHERS: readonly string[] = [
   'packages/core/src/engine/orchestrator.ts',
   'packages/core/src/queue/processor.ts',
   'packages/core/src/server/routes/sessions.ts',
+  // ADR-095 шаг S5: оптимизация контекста уехала в под-фабрику — тот же сайт
+  // публикации (`PATCH /:id/optimization` — сводка с `SUMMARY_SERIALIZE_OPTS`),
+  // сменился только файл и имя фабрики. Поведение не менялось.
+  'packages/core/src/server/routes/sessions-optimization.ts',
   // Единая публикация сводки (`publishSessionSummary`): один сайт на все
   // контуры, которым нужен `session.updated` документом (архив/отметка
   // «завершена», ToDo-хук, очередь). Появился при разборе PROP-154 вместо

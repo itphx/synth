@@ -82,7 +82,7 @@
 Метрики-гейт этих файлов (потолки — в `scripts/size-budget.json`, сверка — `scripts/adr-check.mjs`):
 
 <!-- code-metrics: packages/core/src/engine/orchestrator.ts = 12522 -->
-<!-- code-metrics: packages/core/src/server/routes/sessions.ts = 6148 -->
+<!-- code-metrics: packages/core/src/server/routes/sessions.ts = 5981 -->
 <!-- code-metrics: packages/ui/src/stores/transportStore.ts = 5564 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/run-cycle.ts = 4186 -->
 <!-- code-metrics: packages/core/src/server/app/deps.ts = 1824 -->
@@ -794,6 +794,27 @@ VALIDATION_ERROR`, `404 NOT_FOUND`, `204`), события
 исторического минимума S1; потолок снижен тем же диффом; перепись публикаций
 переведена на новый файл и имя фабрики.
 
+**Декомпозиция (сессии, шаг S5):** оптимизация контекста (ADR-119:
+`GET|PATCH /:id/optimization`, `POST /:id/optimization/check`,
+`POST /:id/optimization/cancel-summarization`) вынесена в под-фабрику
+`routes/sessions-optimization.ts` (`createSessionOptimizationRoutes`) — тем же
+способом (монтирование внутрь на прежнем месте): пути, коды (`502
+REMOTE_UNAVAILABLE`, `404 NOT_FOUND`), DTO вкладки
+(`buildSessionOptimizationPayload` уехал с роутами — его единственный
+потребитель), `mutateMeta` с `touchUpdatedAt:false` и публикации
+`session.updated` (в т.ч. короткая форма при отмене суммаризации) не менялись.
+Осознанное отличие от S1–S4: гибридный провод у этой группы **свой** — ветки
+смотрят на `getRemoteClient` напрямую (`hasRemoteGetter`/`resolveClient` —
+зеркало помощников фабрики, как в `routes/fs.ts`/`routes/messages.ts`), а не на
+`SessionRemoteForward`: набор методов клиента и форма ответа
+(`updateSessionOptimization` с телом, `toRemote` на ответе) отличаются от
+панельных, и перевод на общий шов изменил бы тела роутов. Узкий интерфейс
+`SessionOptimizationRoutesDeps` (`requireAuth`, `sessionManager`, `eventBus`,
+`agentRegistry`, тексты группы `SessionOptimizationRouteMessages`,
+`contextOptimizer`, `getRemoteClient`). 5 981 строка вместо 6 148 (новый
+модуль — 292), потолок снижен тем же диффом; перепись публикаций переведена на
+новый файл и имя фабрики.
+
 ✅ Реализовано (2026-10-15). Итог по объектам (было → стало) и состояние на 2026-12-11:
 
 | Объект | Было | Стало | Сегодня | Результат |
@@ -828,10 +849,11 @@ VALIDATION_ERROR`, `404 NOT_FOUND`, `204`), события
    `plugin-services`, `event-ingress`, `orchestrator-services`). В `deps.ts` остались швы
    композиционного корня: хранилище, `processMessage`, `resumeAfterQuestion`, отложенное
    boot-восстановление, Authority-слой, `live`-аксессоры и `return {…}`.
-2. `core/src/server/routes/sessions.ts` (6 783 → **6 148**, волна S идёт: шаг S1 —
+2. `core/src/server/routes/sessions.ts` (6 783 → **5 981**, волна S идёт: шаг S1 —
    вопросы сессии `routes/sessions-questions.ts`, шаг S2 — заметки `routes/sessions-notes.ts`,
    шаг S3 — ссылки/merge `routes/sessions-references.ts`, шаг S4 — жизненный цикл
-   `routes/sessions-lifecycle.ts`) —
+   `routes/sessions-lifecycle.ts`, шаг S5 — оптимизация контекста
+   `routes/sessions-optimization.ts`) —
    по группам роутов (CRUD, сообщения/очередь, архив,
    перенос, экспорт); риск ниже среднего (есть матрица доступа `session-idor-matrix.test.ts`) (~2 д).
 3. `ui/src/stores/transportStore.ts` (5 564) — по осям состояния (сообщения/сокет/очередь/индикаторы);

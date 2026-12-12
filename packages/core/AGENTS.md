@@ -872,7 +872,10 @@
   фабрике сессий и передаётся модулю явно, инвариант 32), жизненный цикл
   (`fork`/`archive`/`unarchive`/`complete`/`pin`) — `routes/sessions-lifecycle.ts`
   (`createSessionLifecycleRoutes`, шаг S4; вместе с роутами уехали их швы
-  `requireSessionManage` и `ensureSessionProjectNotArchived` — ADR-154):
+  `requireSessionManage` и `ensureSessionProjectNotArchived` — ADR-154),
+  оптимизация контекста (`optimization*`) — `routes/sessions-optimization.ts`
+  (`createSessionOptimizationRoutes`, шаг S5; гибрид у неё свой: `getRemoteClient`
+  напрямую, а не `SessionRemoteForward`):
   монтируются **внутрь** `createSessionRoutes` на прежних местах, шов форварда
   передаётся им явно — тип один (`SessionRemoteForward` в `routes/remote-forward.ts`).
 - LLM локальных сессий в гибриде — через `RemoteProvider` →
