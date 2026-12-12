@@ -184,10 +184,10 @@ const RESOURCES: Readonly<Record<Resource, ResourceSpec>> = {
       // `memory_consolidate`/`memory_index`), а через них — и за мутации
       // портала, которые исполняет тул плагина.
       'engine/plugins/scoped-memory.ts',
-      // Проводка шины от точки сборки до scoped-обёртки.
+      // Проводка шины от точки сборки (`app/plugin-services.ts` — ADR-095 шаг 13, перенесено из `deps.ts`) до scoped-обёртки.
       'engine/plugins/plugin-host.ts',
       'engine/plugins/runtime.ts',
-      'server/app/deps.ts',
+      'server/app/plugin-services.ts',
     ],
     // Одна точка в каждой точке сборки (core standalone + managed backend):
     // портал памяти (`/api/v2/memory`) монтируется ровно один раз на приложение.

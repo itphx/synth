@@ -82,7 +82,7 @@
 <!-- code-metrics: packages/core/src/server/routes/sessions.ts = 6783 -->
 <!-- code-metrics: packages/ui/src/stores/transportStore.ts = 5564 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/run-cycle.ts = 4186 -->
-<!-- code-metrics: packages/core/src/server/app/deps.ts = 2461 -->
+<!-- code-metrics: packages/core/src/server/app/deps.ts = 2402 -->
 <!-- code-metrics: packages/backend/src/app/deps.ts = 3516 -->
 
 **Правило с 2026-12-11:** рост этих файлов выше потолка запрещён (`pnpm size`), а заявленная здесь
@@ -283,6 +283,41 @@ preflight'а архивации вынесены в доменный сборщ�
 каскад архивации проекта, HTTP-роуты и объект зависимостей не переезжали.
 Оркестратор, плагины, событийный контур и возвращаемый объект (шаг 13) остались
 в `deps.ts`.
+
+**Декомпозиция (шаг 13):** контур плагинов — слой расширений со стороны хоста —
+вынесен в доменный сборщик `app/plugin-services.ts` (`createPluginServices`).
+Тема одна: это три зависимости **одного** объекта `PluginRuntime`, и две из них
+живут ровно для него, поэтому наружу из `deps.ts` уходит только сам рантайм. Что
+вынесено: `pluginProcessManager` (`PluginProcessManager`, Ф4б-2) — транспорты
+исполнения плагина (`inline` — код в процессе core, `remote` — отдельный процесс
+на loopback): менеджер нужен и хосту (выбор транспорта), и рантайму (гашение
+процессов в `dispose` → `stopAll()`); секреты — `{dataDir}/secrets` плюс vault-порт
+(PROP-145 фаза 5c: токен плагинов — запись vault, файл `secrets/plugin-token` —
+материализация для реплик на общем PVC); `pluginEmbed` (`PluginEmbedFn`, ADR-090
+WP-F) — сервис эмбеддингов фасада `facade.embed`: провайдер создаётся
+`ProviderFactory`, оборачивается `GatewayProvider`
+(`orchestrator.wrapProviderWithGateway`), поэтому работают guard'ы, обфускация,
+rate-limit, аудит и embedding-фаза `llmFilters` (инвариант 3, ADR-036; батча в v1
+нет — цикл по текстам); `pluginRuntime` (`PluginRuntime`, Ф5б-1) —
+старт-активация установленного (`plugins.lock.json` — источник истины), статус
+активации и точки `activate`/`deactivate` для HTTP API/CLI (Ф5б-2/3) на **тех
+же** реестрах, что у оркестратора (блоки промпта `promptBlocks`, фильтры
+`getLlmFilters()`, инструменты `toolRegistry`); `executionEnabled=false` (дефолт) →
+`activateInstalled()` — no-op; порты памяти (PROP-047 §2.1) отдаются фасаду
+**scoped**, телеметрия recall — ADR-107, `memoryEvents: eventBus` — инвариант 27,
+серверная политика гибрида — Ф7 (ADR-090, Уровень 1 — cooperative) — 2 402
+строки вместо 2 461 (новый модуль — 280), потолок снижен тем же диффом. Порядок
+остался прежним: сборщик вызывается на месте прежнего блока (после
+восстановления ожиданий подтверждения ADR-029, до `processMessage`), слияние
+эффективного конфига слоя (`mergePluginsConfig`, Ф5б-2) **не** переезжало — оно
+делается выше (бюджеты `promptBlockMaxChars`/`llmFilterTimeoutMs` нужны
+композеру и реестру фильтров при сборке оркестратора), поэтому в сборщик
+приходит готовый снимок `pluginsConfig`, а не `config`; динамика сохранена
+прежними замыканиями (`providerLoader` читается в момент вызова
+`facade.embed` — политика зеркал гибрида живая; `getServerPluginPolicy`
+передаётся функцией — политика сервера спрашивается при каждой активации).
+`processMessage`/`resumeAfterQuestion`, оркестратор (`orchestrator`), событийный
+контур, HTTP-роуты плагинов/пакетов и объект зависимостей не переезжали.
 
 ### Исторический итог решения (2026-10-15)
 
