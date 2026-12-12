@@ -27,18 +27,15 @@ import type { ArchiveLookupDeps } from '../../sessions/archive-preflight.js';
 // ADR-092: «Стоп» сессии — единая семантика (`POST /:id/abort` и инстансный тул
 // `synth_session_stop`), поэтому прокладка тулов собирается здесь же.
 import { abortSessionTurn } from '../../sessions/turn-abort.js';
-// F-P4 (REPORT.md): удаление сессии материализует её унаследованные правила
-// в живых детей (иначе fail-open резолвера молча ослаблял бы их политику).
-import { materializeInheritedPolicyForChildren } from '../../sessions/parent-policy.js';
 import type { InstanceRuntimeMeta } from '../../engine/instance/meta.js';
 import type { RemoteBackendClient } from '../../remote/client.js';
 
 import {
-  SessionManager, EventBus, QueueProcessorManager,
+  EventBus, QueueProcessorManager,
   ContextBuilder, ContextOptimizer, ChatOrchestrator,
   enqueueUserMessage, createToolRegistry, createAgentRegistry,
   DEFAULT_AGENT_ID, registerStoredAgents, migrateLegacyStoredAgents,
-  detectRuntimeDeps, HookBus, startEphemeralSweeper,
+  detectRuntimeDeps,
   isFfmpegAvailable,
   EventRouter, RequestSessionService, EventIngress, eventToMessage,
   addEventAttachmentRefs, AttachmentService,
@@ -79,9 +76,6 @@ import {
   // ADR-115 × ADR-077: медиа-раннер (ffmpeg inline/remote) и серверные миниатюры.
   createMediaRunner,
   ThumbnailService,
-  attachAnalyticsActivityHooks,
-  startAnalyticsRollupPruner,
-  sessionAxes,
   createStorageContextAsync,
   // PROP-141 (Часть B): метрики таймеров (`synth_timer_*`, ADR-094).
   createTimerMetrics,
@@ -147,7 +141,6 @@ import {
   createApprovalCoverageResolver,
 } from '../../engine/authority/approval.js';
 import { ApprovalRegistry } from '../../engine/permission/approval.js';
-import { recordPermissionAudit } from '../../engine/permission/permission-audit.js';
 import { applyStartupMigrations, applyPendingRestore } from '../../maintenance/startup.js';
 // ADR-155 п. 9: проверка `tool-pairs` — история через порт сессий (ADR-096).
 import { createSessionRepositoryHistorySource } from '../../maintenance/tool-pairs.js';
@@ -193,6 +186,11 @@ import { attachExecutorMcpServices, createMcpServices } from './mcp-services.js'
 // (ADR-104) и бюджет автовосстановления (ADR-149/ADR-150) — отдельный доменный
 // сборщик (`app/background-runs.ts`), чтобы контейнер зависимостей не разрастался.
 import { createBackgroundRuns } from './background-runs.js';
+// ADR-095 (шаг 7): менеджер сессий и его жизненный цикл (шина хуков, колбэки
+// удаления, авто-архивация ephemeral, шов аналитики и retention роллапов) —
+// отдельный доменный сборщик (`app/session-lifecycle.ts`), чтобы контейнер
+// зависимостей не разрастался.
+import { createSessionLifecycle } from './session-lifecycle.js';
 // ADR-157: бюджеты — оценщик расхода (роллапы + дельта) и служба-шов.
 import { BudgetEvaluator } from '../../budgets/evaluator.js';
 import { BudgetService } from '../../budgets/service.js';
@@ -480,103 +478,37 @@ export async function createStandaloneDeps(
   const runtimeDecision = await settingsStore.getDecision();
   let effectiveDecisionSettings = mergeDecisionConfig(config.decisionConfig, runtimeDecision);
 
-  // ADR-036: паттерны детекции секретов и ADR-075 защищённые пути — из контекста
-  // хранения (собраны выше); ADR-030: ядровая шина хуков — общий инстанс для
-  // SessionManager и оркестратора (эмиты жизненного цикла агента).
-  const hooks = new HookBus();
-  // PROP-141 (Часть B): каскад удаления сессии — снятие её таймеров/будильников.
-  // Сервис таймеров собирается ниже (после ingress'а), поэтому ссылка
-  // late-bound: шов один — `SessionManager.deleteSession` (инвариант 16).
-  const timerServiceRef: { service?: TimerService } = {};
-  // PROP-141 (Часть D): сервис переноса сессии — тоже late-bound (собирается
-  // после движка таймеров, а оркестратор/extra тулов читают его на лету).
-  const moveServiceRef: { service?: SessionMoveService } = {};
-  // F-P4 (REPORT.md): шина событий собирается ниже (после менеджера сессий), а
-  // хук удаления обязан опубликовать `session.updated` изменённым детям —
-  // ссылка late-bound (инвариант 27: мутация видна другим клиентам).
-  const sessionDeleteEventBusRef: { bus?: EventBus } = {};
-  const sessionManager = new SessionManager(fileStore, {
-    mcpSettingsProvider: () => settingsStore.getMcpSettings(),
-    projectStore,
-    hooks,
-    // PROP-141: удаление сессии снимает её автоматизации (таймеры/будильники).
-    onSessionDeleted: async (sessionId: string) => {
-      await timerServiceRef.service?.onSessionDeleted(sessionId);
+  // ADR-095 (шаг 7): менеджер сессий и его жизненный цикл (шина хуков, колбэки
+  // удаления, авто-архивация ephemeral, шов аналитики и retention роллапов) —
+  // отдельный доменный сборщик (`app/session-lifecycle.ts`). Порядок «хуки →
+  // ссылки → менеджер → sweeper → хуки аналитики → pruner» — прежний (поведение
+  // не меняется); ссылки сборки (`timerServiceRef`/`moveServiceRef`/
+  // `sessionDeleteEventBusRef`) отдаются наружу и заполняются ниже по файлу.
+  const {
+    hooks, sessionManager, timerServiceRef, moveServiceRef, sessionDeleteEventBusRef,
+    stopEphemeralSweeper, detachAnalyticsHooks, stopAnalyticsRollupPruner,
+  } = createSessionLifecycle({
+    config,
+    storageDegraded,
+    // Порты слоя хранения (ADR-096): сессии (менеджер), проекты (снапшоты
+    // `defaultOn`), настройки, реестр MCP (системные дефолты), vault-секреты
+    // (проверка живости ссылок при форке), security-аудит (журнал решений) и
+    // роллапы аналитики (retention).
+    storage: {
+      sessions: fileStore,
+      projects: projectStore,
+      settings: settingsStore,
+      mcpRegistry: mcpRegistryStore,
+      secrets: storageContext.secrets,
+      securityAudit,
+      analyticsRollups,
     },
-    // F-P4 (REPORT.md): удаление сессии не должно молча снимать унаследованную
-    // политику с живых детей (ADR-029: живое наследование по `parentId`, на
-    // висячем родителе резолв fail-open). Материализуем правила предков в детей
-    // снимком на момент удаления; каждому изменённому ребёнку — событие
-    // (`session.updated`) и запись в журнал решений (`scope:'permission'`).
-    // Актор — `local`: действие системное, не пользовательское (конвенция
-    // проекта для не-пользовательских действий, см. `permission-audit.ts`).
-    onSessionDeleting: async (sessionId: string) => {
-      await materializeInheritedPolicyForChildren({
-        sessionManager,
-        parentId: sessionId,
-        onApplied: async (childId, settings) => {
-          sessionDeleteEventBusRef.bus?.publish(childId, 'session.updated', {
-            session_id: childId,
-            settings,
-          });
-          await recordPermissionAudit(
-            { repository: storageDegraded ? undefined : securityAudit },
-            {
-              action: 'update',
-              actor: 'local',
-              before: null,
-              after: {
-                reason: 'parent_deleted',
-                parentId: sessionId,
-                sessionId: childId,
-                rules: settings.permission?.rules ?? {},
-              },
-            },
-          );
-        },
-      });
-    },
-    // Дефолты оптимизации контекста новых сессий (`context.defaults` + runtime).
-    contextDefaults: () => contextDefaultsSettings.getDefaults(),
-    // ADR-102: точка персиста сообщения инкрементирует `activity`
-    // (`messages_assistant`/`messages_tool`); пользовательские — в процессоре.
+    contextDefaultsSettings,
     analytics,
-    // ADR-071 §2.4 / ADR-126 §11: системные дефолты для сессий без проекта.
-    // Список MCP-серверов — из реестра (источник истины, ADR-071 §2.5).
-    systemDefaultsProvider: async () => ({
-      mcpDefaultOn: await mcpRegistryStore.toDefaultServers(),
-      skillsDefaultOn: (await resolveProjectSkillSeed(
-        skillService,
-        await settingsStore.getSkillsDisabledForNewProjects(),
-      )).enabled,
-    }),
-    // ADR-153 §6: форк наследует ссылки на записи vault (дефект «ветвление
-    // теряет адреса»); порт здесь — чтобы отбросить ссылки на уже удалённые
-    // записи (без порта форк копирует ссылки как есть).
-    vaultSecrets: storageContext.secrets,
+    // `skillService` создаётся ниже (после движка скиллов) — геттер читается в
+    // момент вызова `systemDefaultsProvider` (снимок дал бы TDZ).
+    getSkillService: () => skillService,
   });
-  // ADR-089: авто-архивация ephemeral-сессий по TTL. Таймер `unref`-ится
-  // (тесты/короткоживущие процессы не держатся); остановка — на shutdown
-  // через возвращаемый хэндл `stopEphemeralSweeper`.
-  const stopEphemeralSweeper = storageDegraded ? () => {} : startEphemeralSweeper(sessionManager);
-  // ADR-102: шов записи `activity` через hook-шину (ADR-030): жизненный цикл
-  // сессии/инструментов/саб-агентов → инкременты роллапов. Оси `user`/`project`
-  // берутся из контекста хука либо резолвятся по id сессии.
-  const detachAnalyticsHooks = analytics
-    ? attachAnalyticsActivityHooks(hooks, {
-        recorder: analytics,
-        // ADR-148: оси роллапов — только `userId`/`projectId` (`sessionAxes`).
-        resolveSessionAxes: async (sessionId) =>
-          sessionAxes(await sessionManager.getSessionMeta(sessionId)),
-      })
-    : () => {};
-  // ADR-102 §8: retention суточных роллапов (сразу + каждые 6 ч, `unref`).
-  const stopAnalyticsRollupPruner =
-    storageDegraded || !analytics
-      ? () => {}
-      : startAnalyticsRollupPruner(analyticsRollups, {
-          getRetentionDays: () => config.analyticsConfig?.retentionDays ?? 400,
-        });
   // ADR-095 (шаг 5): MCP-контур — менеджер соединений, сид реестра и его карты,
   // авторизация коннекторов (ADR-071 §2.4/§2.5/§2.3.1, ADR-105 Ф3/Ф4, PROP-145)
   // — отдельный доменный сборщик (`app/mcp-services.ts`). Порядок «сид реестра →
