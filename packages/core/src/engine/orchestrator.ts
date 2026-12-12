@@ -25,7 +25,7 @@ import type { LLMMessage, LLMAttachment, CancellationToken, BaseProvider, System
 import { ProviderFactory, resolveProviderCompatibility } from '../providers/base.js';
 import { ContextBuilder } from './context/builder.js';
 import { ContextOptimizer } from './context/optimizer.js';
-import type { ContextOptimizerGatewayHooks, CompressionMode } from './context/optimizer.js';
+import type { ContextOptimizerGatewayHooks } from './context/optimizer.js';
 import type { ContextFileRepository } from '../storage/ports/context-file-repository.js';
 import { SystemPromptComposer, type ComposerContext, type ComposerInstructions, type ComposerMcpServer, type ComposerMcpServerStatus } from './context/composer.js';
 import type { PromptBlockRegistry } from './context/prompt-block-registry.js';
@@ -88,7 +88,7 @@ import { MicroPipeline } from './router/micro/index.js';
 import { TaskClassifier } from './router/micro/task-classifier.js';
 import { RulesModel, EmbeddingModel, MicroLlmModel, DecisionModel } from './router/micro/models/index.js';
 import type { MicroModel } from './router/micro/models/base.js';
-import { PermissionEvaluator, extractPaths, resolveScriptRule } from './permission/evaluator.js';
+import { PermissionEvaluator, extractPaths } from './permission/evaluator.js';
 import { computeToolAvailability } from './permission/availability.js';
 import {
   PermissionApprovalManager,
@@ -174,10 +174,6 @@ import { ActiveRunRegistry } from './background/active-runs.js';
 import type { ProcessService } from './processes/service.js';
 // ADR-126 §5: реестр скриптов проекта (`!`-запуск).
 import type { ScriptService } from './scripts/service.js';
-// ADR-126 §5: коды ошибок доменного слоя скриптов → локальный ответ.
-import { ScriptError, type ScriptErrorCode } from './scripts/types.js';
-// ADR-126 §5: разбор аргументов скрипта (число аргументов — только для аудита).
-import { splitScriptArguments } from './scripts/args.js';
 import type { BlobRefRepository } from '../storage/ports/blob-ref-repository.js';
 
 import { ALL_RUNTIME_DEPS_AVAILABLE, RUNTIME_DEP_BINARY, TOOL_RUNTIME_DEP, isFfmpegAvailable, refreshRuntimeDeps, type RuntimeDeps } from './tools/runtime-deps.js';
@@ -198,7 +194,6 @@ import {
   commandFromToolArgs,
   isCommandAuditTool,
   prepareCommandForAudit,
-  sha256Hex,
 } from './security/command-audit.js';
 import type { CommandAuditLog } from './security/command-audit.js';
 // PROP-136b (слайс 136b-2a): зеркальный внешний чекер команд — ранний отказ/UX
@@ -214,7 +209,6 @@ import type { SecretPatternRepository } from '../storage/ports/secret-pattern-re
 import type { MetricsRegistry } from '../metrics/registry.js';
 import type { ProviderLoadRegistry } from './llm/concurrency.js';
 import type { AuthorityGateHook, AuthorityShadowHook } from './authority/hook.js';
-import { resolveTurnPrincipal } from './authority/principal.js';
 import type { AuthorityTurnContext } from './authority/turn.js';
 import { t as sm, i18n as i18nMeta } from './system-messages.js';
 import {
@@ -226,12 +220,6 @@ import { appendStopRecord } from './stop-record.js';
 import type { BudgetGate, BudgetStepVerdict } from '../budgets/types.js';
 // ADR-041 × opencode `tool.input-incomplete`: аргументы tool-call'а, оборванные
 // лимитом вывода, не исполняются — модели возвращается причина с подсказкой.
-import { runInlineShell } from './commands/inline-shell.js';
-import { TEMPLATE_SHELL_MAX_BYTES } from './commands/template.js';
-// ADR-126 §3: единственный пользовательский вызов скилла — `$name` в тексте
-// сообщения (резолвер `engine/commands/dollar-skills.ts`; `/skill-name` удалён).
-import { resolveDollarSkills } from './commands/dollar-skills.js';
-import { parseInput } from './input-surface/parser.js';
 // ADR-095 (шаг 6a): вынесенные модули оркестратора (тонкие делегации).
 import { computeMessageCost, resolveMessageModel, estimateUsage, estimatePromptChars as estimatePromptCharsFn, aggregateSubagentStats } from './orchestrator/usage.js';
 import { recordAuxUsage, type AuxUsageInput } from './usage-accounting.js';
@@ -292,6 +280,14 @@ import type { AnalyticsRecorder } from '../analytics/recorder.js';
 import type { EventType } from '@itphx/synth-shared';
 import { runToolLoopExecute, type ToolLoopExecuteDeps } from './orchestrator/phases/tool-loop-execute.js';
 import { createToolCallRuntime } from './orchestrator/phases/tool-loop-result.js';
+// ADR-095 (шаг O5b-1): ранний путь ввода — `/`-команды, `$name`-скиллы и
+// `!name`-скрипты — вынесен вместе со своими хелперами (ADR-126).
+import {
+  handleCommand,
+  handleDollarSkills,
+  handleScriptRun,
+  type CommandHandlerDeps,
+} from './orchestrator/command-handlers.js';
 
 import { toCoreProviderConfig } from './router/index.js';
 
@@ -307,62 +303,6 @@ import { toCoreProviderConfig } from './router/index.js';
 const MAX_MID_TURN_COMPRESSIONS = LOOP_MAX_MID_TURN_COMPRESSIONS;
 /** Порог заполненности контекстного окна (%), после которого публикуем context.limit_warning. */
 const CONTEXT_LIMIT_WARNING_PERCENT = 90;
-
-/**
- * ADR-126 §5: префикс вызова скрипта в локальном ответе (`!name`).
- *
- * Имя команды в `metadata.commandName` — с префиксом, чтобы UI отрисовал
- * вызов как команду, а не как текст.
- */
-const SCRIPT_COMMAND_PREFIX = '!';
-
-/**
- * ADR-126 §5: ключи локального ответа по `!`-скрипту.
- *
- * Ответ всегда локальный (ход LLM не запускается) — ключ берётся из
- * `shared/i18n` (ADR-041).
- */
-type ScriptReplyKey =
-  | 'script.plan_blocked'
-  | 'script.gateway_unsupported'
-  | 'script.tool.deps_unavailable'
-  | 'script.not_found'
-  | 'script.untrusted'
-  | 'script.denied'
-  | 'script.args_not_allowed'
-  | 'script.args_invalid'
-  | 'script.cwd_outside'
-  | 'script.background_disabled';
-
-/**
- * ADR-126 §5: таблица кодов доменной ошибки скриптов → ключ локального ответа.
- *
- * Единственное место маппинга: сервис знает коды, но не знает форму ответа.
- */
-const SCRIPT_ERROR_I18N: Record<ScriptErrorCode, ScriptReplyKey> = {
-  script_not_found: 'script.not_found',
-  script_untrusted: 'script.untrusted',
-  script_args_not_allowed: 'script.args_not_allowed',
-  script_args_invalid: 'script.args_invalid',
-  script_cwd_outside: 'script.cwd_outside',
-  script_background_disabled: 'script.background_disabled',
-};
-
-/**
- * ADR-136: число аргументов скрипта — только для аудита (сами аргументы не
- * пишутся).
- *
- * Разбор лексером скриптов: неразобранные аргументы дают `0` — сервис вернёт
- * ошибку разбора отдельно.
- */
-function countScriptArguments(args: string | undefined): number {
-  if (!args || !args.trim()) return 0;
-  try {
-    return splitScriptArguments(args).length;
-  } catch {
-    return 0;
-  }
-}
 
 /**
  * ADR-115 §«Медиа из инструментов»: сколько вложений тулов вставляется в ход.
@@ -3855,201 +3795,13 @@ export class ChatOrchestrator {
    * - template/skill/bundle — рендер подставляется в пользовательское сообщение
    *   как явный контекст, управление возвращается обычному пути (LLM);
    * - `/summary` — прямая ручная суммаризация; `null` — не команда.
+   *
+   * ADR-095 (шаг O5b-1): тело вынесено в `orchestrator/command-handlers.ts`
+   * (`handleCommand`); сигнатура (`ProcessCommandArgs` — тот же ранний пролог) и
+   * результат те же — метод остаётся тонким делегатом.
    */
-  private async _handleCommand(args: {
-    session: Session;
-    message: Message;
-    signal: AbortSignal;
-    publishChunk: (event: string, data: Record<string, unknown>) => void;
-    debugCollector: DebugCollector;
-    streamId: string;
-    effectiveAgentRole: string | undefined;
-    workingDir: string;
-    /** ADR-114: периметр сессии (рабочий каталог + корень проекта). */
-    allowedRoots?: readonly string[];
-    /** ADR-126 §15: evaluator для inline shell — тот же, что в tool-loop. */
-    permissionEvaluator: PermissionEvaluator;
-    sessionMode: SessionMode;
-    planMode: PlanMode;
-    planApproved: boolean;
-    attempt?: number;
-    /**
-     * ADR-106 Ф4 (шаг B2): контекст хода (потолок + оси, посчитанные один раз
-     * на ход) — для inline shell (тот же permission-слой, тот же потолок).
-     */
-    authorityTurn?: AuthorityTurnContext;
-  }): Promise<ProcessMessageResult | null> {
-    if (!this._commandRuntime) return null;
-    const { session, message, signal, publishChunk, debugCollector, streamId, effectiveAgentRole, workingDir, allowedRoots, permissionEvaluator, sessionMode, planMode, planApproved, attempt, authorityTurn } = args;
-    const input = (message.content ?? '').trim();
-    if (!input.startsWith('/')) return null;
-
-    const agentDef = this._resolveAgentDefinition(effectiveAgentRole);
-    const permissionConfig = await this._effectivePermission(session);
-
-    // ADR-126 §15: inline shell `` !`cmd` `` исполняется только через
-    // PermissionEvaluator (ADR-029) — как обычный `execute_shell`. allow —
-    // исполняем; deny/ask — отказ БЕЗ интерактива: inline shell не поднимает
-    // диалог одобрения, а молчаливый auto-approve `ask` был бы обходом прав.
-    // Аудит — событие `command.inline_shell` (рядом с `command.invoked`).
-    const runShell = async (command: string): Promise<{ output: string; isError: boolean }> => {
-      const decision = permissionEvaluator.check({
-        toolName: 'execute_shell',
-        params: { command },
-        workingDir,
-        // ADR-114: тот же периметр, что у обычных тулов (worktree + корень проекта).
-        ...(allowedRoots ? { allowedRoots } : {}),
-        sessionMode,
-        planMode,
-        planApproved,
-        // ADR-106 Ф1: контекст хода для shadow-наблюдения (на решение не влияет).
-        authorityContext: {
-          sessionId: session.id,
-          // ADR-106 Ф4: принципал хода — зафиксирован при приёме ввода
-          // (на сообщении); для старых сообщений — владелец сессии.
-          principal: resolveTurnPrincipal(session, args.message),
-          ...(effectiveAgentRole ? { agentId: effectiveAgentRole } : {}),
-          turnId: streamId,
-          // ADR-106 Ф4 (шаг B2): потолок хода — один раз на ход.
-          ...(authorityTurn ? { turnContext: authorityTurn } : {}),
-        },
-        shellPolicy: this._getProtectedPaths() ?? undefined,
-        protectedPaths: this._getProtectedPaths() ?? undefined,
-        protectedPathsEnabled: this._getProtectedPathsEnabled(),
-        runtimeDeps: this._runtimeDeps,
-      });
-      // Журнал решений по правам (`scope:'permission'`, режим `all`): inline
-      // shell решается **только** правилами (интерактива нет), поэтому это
-      // решение по правилу (`outcome:'rule'`). `ask` записью не является: он
-      // здесь и не является решением (ниже трактуется как отказ).
-      if (decision.action !== 'ask') {
-        this._permissionAudit?.rule({
-          sessionId: session.id,
-          toolName: 'execute_shell',
-          action: decision.action,
-          ...(decision.matchedRule ? { matchedRule: decision.matchedRule } : {}),
-          turnId: streamId,
-          command,
-        });
-      }
-      if (decision.action !== 'allow') {
-        this._eventBus.publish(session.id, 'command.inline_shell', {
-          session_id: session.id,
-          command,
-          denied: true,
-          reason: decision.reason,
-        });
-        return {
-          output: sm('command.inline_shell_denied', { command, reason: decision.reason }),
-          isError: true,
-        };
-      }
-      const exec = await runInlineShell({ command, workingDir, abortSignal: signal, execution: this._executionPort });
-      this._eventBus.publish(session.id, 'command.inline_shell', {
-        session_id: session.id,
-        command,
-        exitCode: exec.exitCode,
-        truncated: Buffer.byteLength(exec.output, 'utf-8') > TEMPLATE_SHELL_MAX_BYTES,
-        ...(exec.isError ? { failed: true } : {}),
-      });
-      // fs.changed: inline shell мог изменить файлы workspace — обновляем UI.
-      if (!exec.isError) {
-        this._publishFsChange(session, 'execute_shell', { isError: false }, workingDir, { command });
-      }
-      return { output: exec.output, isError: exec.isError };
-    };
-
-    let result;
-    try {
-      result = await this._commandRuntime.resolve(input, {
-        projectWorkspace: workingDir,
-        capabilities: agentDef?.capabilities,
-        agent: { id: effectiveAgentRole, groups: agentDef?.groups },
-        sessionEnabled: session.settings.skills,
-        sessionDisabled: session.settings.skillsDisabled,
-        permissionConfig,
-        runShell,
-      });
-    } catch {
-      return null;
-    }
-    if (!result) return null;
-
-    this._eventBus.publish(session.id, 'command.invoked', {
-      session_id: session.id,
-      command: result.name,
-      args: result.args,
-      actor: message.source === 'cli' ? 'cli' : 'user',
-    });
-
-    // `/summary` и `/compact` — ручной запуск сжатия контекста (ADR-119).
-    // Профиль задан командой (`compressionMode`): `summarization` — итоги
-    // беседы, `compaction` — рабочее состояние по коду/проекту (ADR-126 §1).
-    if (result.status === 'summarization') {
-      const mode: CompressionMode = result.compressionMode === 'compaction' ? 'compaction' : 'summarization';
-      if (!this._canRunManualCompression(session, mode)) {
-        const unavailableKey = mode === 'compaction'
-          ? 'command.compact_unavailable' as const
-          : 'command.summary_unavailable' as const;
-        return this._finishLocalCommand(
-          session,
-          message,
-          publishChunk,
-          sm(unavailableKey),
-          streamId,
-          { name: result.name, args: result.args, i18nKey: unavailableKey },
-        );
-      }
-      const sysMsg: Message = {
-        id: generateId(),
-        role: MessageRole.SYSTEM,
-        seq: 0,
-        origin: 'local',
-        parts: [{ id: generateId(), type: 'text', data: '' }],
-        content: '',
-        createdAt: nowISO(),
-        disabled: false,
-        pinned: false,
-        hidden: false,
-        metadata: { type: 'summarization_request', reason: 'manual', mode, stream_id: streamId },
-      };
-      return this._handleSummarization(session, sysMsg, signal, publishChunk, debugCollector, streamId, attempt);
-    }
-
-    // template/skill/bundle: инжектируем рендер в пользовательское сообщение.
-    if (result.prompt !== undefined) {
-      message.content = result.prompt;
-      message.parts = [makeTextPart(result.prompt)];
-      message.metadata = {
-        ...(message.metadata ?? {}),
-        command: { name: result.name, kind: result.kind, args: result.args },
-      };
-      const idx = session.messages.findIndex((m) => m.id === message.id);
-      if (idx >= 0) session.messages[idx] = { ...session.messages[idx]!, ...message };
-      // Точечная запись реплики (только `content`/`parts`/`metadata`): полная
-      // запись снимка теряла параллельные точки истории. `updatedAt` двигается
-      // (паритет с прежним `updateSession`) — инжект команды меняет сообщение.
-      await this._sessionManager.mutateMessage(session.id, message.id, (target) => {
-        target.content = message.content;
-        target.parts = message.parts;
-        target.metadata = message.metadata;
-      }).catch(() => {});
-      for (const skillName of result.skills ?? []) {
-        this._eventBus.publish(session.id, 'skill.invoked', {
-          session_id: session.id,
-          name: skillName,
-          source: 'user',
-          ...(effectiveAgentRole ? { agent: effectiveAgentRole } : {}),
-          ...(result.kind === 'bundle' ? { bundle: result.name } : {}),
-        });
-      }
-      return null;
-    }
-
-    return this._finishLocalCommand(session, message, publishChunk, result.output ?? '', streamId, {
-      name: result.name,
-      args: result.args,
-    });
+  private async _handleCommand(args: ProcessCommandArgs): Promise<ProcessMessageResult | null> {
+    return handleCommand(args, this._commandHandlerDeps());
   }
 
   /**
@@ -4063,69 +3815,12 @@ export class ChatOrchestrator {
    *
    * Вызывается только для обычного сообщения пользователя: в `/`-шаблонах
    * `$ARGUMENTS`/`$1` — не токен скилла (ADR-126 §3).
+   *
+   * ADR-095 (шаг O5b-1): тело вынесено в `orchestrator/command-handlers.ts`
+   * (`handleDollarSkills`); метод — тонкий делегат.
    */
   private async _handleDollarSkills(args: ProcessCommandArgs): Promise<ProcessMessageResult | null> {
-    if (!this._skillRuntime) return null;
-    const { session, message, effectiveAgentRole, workingDir } = args;
-    const text = message.content ?? '';
-    if (!text) return null;
-    // `$`-токенов нет — резолвер не зовём (обычный текст — обычный путь).
-    if (parseInput(text).skills.length === 0) return null;
-
-    const agentDef = this._resolveAgentDefinition(effectiveAgentRole);
-    const permissionConfig = await this._effectivePermission(session);
-    const project = await this._loadProject(session);
-
-    const result = await resolveDollarSkills({
-      text,
-      projectWorkspace: workingDir,
-      capabilities: agentDef?.capabilities,
-      agent: { id: effectiveAgentRole, groups: agentDef?.groups },
-      sessionEnabled: session.settings.skills,
-      sessionDisabled: session.settings.skillsDisabled,
-      permissionConfig,
-      skillRuntime: this._skillRuntime,
-      scope: this._skillScopeFor(session, project),
-    });
-
-    if (result.unavailable.length > 0) {
-      const details = Object.entries(result.reasons ?? {})
-        .map(([name, reason]) => `${name}:${reason}`)
-        .join(', ');
-      warning(
-        'ORCHESTRATOR',
-        `ADR-126: скиллы по $ недоступны — ${details || result.unavailable.join(', ')}`,
-      );
-    }
-    if (!result.prompt || result.skills.length === 0) return null;
-
-    // Блок скилла — перед исходным текстом; текст пользователя не меняется.
-    const content = `${result.prompt}\n\n${text}`;
-    message.content = content;
-    message.parts = replaceTextPart(message.parts, content);
-    message.metadata = {
-      ...(message.metadata ?? {}),
-      dollarSkills: { names: result.skills },
-    };
-    const idx = session.messages.findIndex((m) => m.id === message.id);
-    if (idx >= 0) session.messages[idx] = { ...session.messages[idx]!, ...message };
-    // Точечная запись реплики (только `content`/`parts`/`metadata`); `updatedAt`
-    // двигается — паритет с прежним `updateSession`.
-    await this._sessionManager.mutateMessage(session.id, message.id, (target) => {
-      target.content = message.content;
-      target.parts = message.parts;
-      target.metadata = message.metadata;
-    }).catch(() => {});
-
-    for (const skillName of result.skills) {
-      this._eventBus.publish(session.id, 'skill.invoked', {
-        session_id: session.id,
-        name: skillName,
-        source: 'user',
-        ...(effectiveAgentRole ? { agent: effectiveAgentRole } : {}),
-      });
-    }
-    return null;
+    return handleDollarSkills(args, this._commandHandlerDeps());
   }
 
   /**
@@ -4143,180 +3838,48 @@ export class ChatOrchestrator {
    * - **внешний канал** (мессенджер/шедулер) — `!` это действие человека в
    *   UI: ограничение по источнику сообщения, а не по тексту;
    * - **нет сервиса скриптов** — контур недоступен в этой сборке.
+   *
+   * ADR-095 (шаг O5b-1): тело вынесено в `orchestrator/command-handlers.ts`
+   * (`handleScriptRun`); метод — тонкий делегат.
    */
   private async _handleScriptRun(args: ProcessCommandArgs): Promise<ProcessMessageResult | null> {
-    const {
-      session, message, publishChunk, streamId, workingDir, allowedRoots,
-      sessionMode, planMode, planApproved,
-    } = args;
-    const text = message.content ?? '';
-    if (!text) return null;
-
-    // ADR-126 §5: `!name` — первый непробельный токен сообщения; `!` в
-    // середине текста — обычный символ (токена нет → обычный путь).
-    const scriptRun = parseInput(text).scriptRun;
-    if (!scriptRun) return null;
-
-    const { name } = scriptRun;
-    const scriptArgs = scriptRun.args;
-
-    /** Локальный ответ по ключу i18n (ADR-041) + имя/аргументы команды. */
-    const reply = (
-      key: ScriptReplyKey,
-      params?: Record<string, string>,
-    ): Promise<ProcessMessageResult> => this._finishLocalCommand(
-      session,
-      message,
-      publishChunk,
-      sm(key, params),
-      streamId,
-      {
-        name: `${SCRIPT_COMMAND_PREFIX}${name}`,
-        args: scriptArgs,
-        i18nKey: key,
-        ...(params ? { i18nParams: params } : {}),
-        metadata: { script: name },
-      },
-    );
-
-    // В режиме плана скрипты не запускаются (ADR-126 §5: «в `plan` — только
-    // список»). Явный режим сессии — всегда; строгий режим (`strict`) — пока
-    // план не утверждён (ADR-025).
-    if (sessionMode === 'plan' || (planMode === 'strict' && !planApproved)) {
-      return reply('script.plan_blocked');
-    }
-
-    // ADR-126 §5: `!` из мессенджеров не исполняется — действие человека в
-    // UI. Признак внешнего источника — metadata сообщения (ADR-089/ADR-051).
-    const metadata = message.metadata;
-    if (
-      metadata?.principal_id
-      || metadata?.chat_key
-      || metadata?.thread_key
-      || metadata?.scheduler
-    ) {
-      return reply('script.gateway_unsupported');
-    }
-
-    const service = this._scriptService;
-    if (!service) {
-      return reply('script.tool.deps_unavailable');
-    }
-
-    const detail = await service.get(name, { projectWorkspace: workingDir });
-    if (!detail) {
-      return reply('script.not_found', { name });
-    }
-    // Недоверенный каталог источника: скрипт виден, но не запускается
-    // (ADR-126 §9) — причина «trusted», отдельная от запрета правилом прав.
-    if (detail.trusted === false) {
-      return reply('script.untrusted', { name });
-    }
-    // Право `permission.rules.script = deny` (ADR-029) — скрипт запрещён.
-    const permissionConfig = await this._effectivePermission(session);
-    const denied = resolveScriptRule(permissionConfig, name)?.action === 'deny'
-      || detail.available === false;
-    if (denied) {
-      return reply('script.denied', { name });
-    }
-
-    // ADR-136: журнал исполнений — запись `started` **до** запуска (пара
-    // `started`/`finished` одним `execution_id`). Только метаданные: имя
-    // скрипта, cwd, число аргументов, origin.
-    //
-    // `execution_id` — один на пару: тот же id уходит в запись реестра прогона
-    // (`metadata.audit_id`), по нему терминальный переход дописывает парную
-    // запись `finished`.
-    //
-    // В отличие от HTTP-роута (`server/routes/session-scripts.ts`) ошибка
-    // записи **не** превращается в отказ запуска: это контур сессии, а не
-    // HTTP-ответ (503 там — fail-closed по контракту роута). Здесь след в логе
-    // обязателен, запуск продолжается.
-    const audit = this._commandAudit;
-    let auditId: string | undefined;
-    if (audit && audit.enabled) {
-      const executionId = randomUUID();
-      auditId = executionId;
-      const description = `script.run name=${name} args=${countScriptArguments(scriptArgs)} origin=user`;
-      try {
-        await audit.append({
-          id: executionId,
-          ts: new Date().toISOString(),
-          sessionId: session.id,
-          ...(session.projectId ? { projectId: session.projectId } : {}),
-          ...(session.ownerId ?? session.userId
-            ? { actor: session.ownerId ?? session.userId }
-            : {}),
-          tool: 'script.run',
-          command: description,
-          commandHash: sha256Hex(description),
-          cwd: workingDir,
-          background: true,
-          decision: 'allow',
-          decidedBy: 'permission',
-          phase: 'started',
-        });
-      } catch (auditErr) {
-        const reason = auditErr instanceof Error ? auditErr.message : String(auditErr);
-        warning(
-          'ORCHESTRATOR',
-          `Command audit write failed for script "${name}": ${reason} — script run continues`,
-        );
-      }
-    }
-
-    try {
-      const result = await service.run({
-        name,
-        args: scriptArgs,
-        sessionId: session.id,
-        ...(session.projectId ? { projectId: session.projectId } : {}),
-        workingDir,
-        ...(allowedRoots ? { allowedRoots: [...allowedRoots] } : {}),
-        // ADR-126 §5: запуск человеком — origin `user` (агент не будится).
-        origin: 'user',
-        projectWorkspace: workingDir,
-        ...(auditId ? { auditId } : {}),
-      });
-      return this._finishLocalCommand(
-        session,
-        message,
-        publishChunk,
-        sm('script.started', { name, run: result.log_path }),
-        streamId,
-        {
-          name: `${SCRIPT_COMMAND_PREFIX}${name}`,
-          args: scriptArgs,
-          i18nKey: 'script.started',
-          i18nParams: { name, run: result.log_path },
-          metadata: { script: name },
-        },
-      );
-    } catch (err) {
-      // Неизвестная ошибка — пробросить как есть (не подменять «не найден»).
-      if (!(err instanceof ScriptError)) throw err;
-      return reply(SCRIPT_ERROR_I18N[err.code], { name });
-    }
+    return handleScriptRun(args, this._commandHandlerDeps());
   }
 
   /**
-   * ADR-119: доступен ли ручной запуск сжатия контекста в указанном профиле.
+   * ADR-095 (шаг O5b-1): зависимости вынесенных обработчиков команд и скриптов
+   * (`orchestrator/command-handlers.ts`).
    *
-   * Профиль задан явно (`/summary` — `summarization`, `/compact` —
-   * `compaction`, ADR-126 §1), поэтому проверка **не зависит** от
-   * авто-стратегии сессии (`contextOptimization`): явная команда пользователя
-   * работает всегда, когда есть что покрывать, и не меняет настройки сессии.
-   * Провайдер/модель нужны для вызова сжатия — без них сжимать нечем.
+   * Собираются на каждый вызов: значения читаются здесь и сейчас, поэтому
+   * позднее связывание (живые права сессии, тумблеры, каталог скриптов)
+   * ведёт себя ровно как прежнее обращение к `this._X` внутри метода.
+   * Функции-швы приходят замыканиями, чтобы модуль не знал класса.
    */
-  private _canRunManualCompression(session: Session, mode: CompressionMode): boolean {
-    const optimizer = this._optimizer;
-    if (!optimizer) return false;
-    if (!session.settings.provider || !session.settings.model) return false;
-    if (typeof optimizer.canCompress === 'function') {
-      return optimizer.canCompress(session, mode);
-    }
-    // Старый оптимизатор без mode-aware проверки — прежний гейт.
-    return optimizer.canSummarize(session);
+  private _commandHandlerDeps(): CommandHandlerDeps {
+    return {
+      commandRuntime: this._commandRuntime,
+      skillRuntime: this._skillRuntime,
+      scriptService: this._scriptService,
+      commandAudit: this._commandAudit,
+      permissionAudit: this._permissionAudit,
+      eventBus: this._eventBus,
+      executionPort: this._executionPort,
+      runtimeDeps: this._runtimeDeps,
+      sessionManager: this._sessionManager,
+      optimizer: this._optimizer,
+      resolveAgentDefinition: (agentRole) => this._resolveAgentDefinition(agentRole),
+      effectivePermission: (session) => this._effectivePermission(session),
+      loadProject: (session) => this._loadProject(session),
+      publishFsChange: (session, toolName, toolResult, workingDir, toolArgs) =>
+        this._publishFsChange(session, toolName, toolResult, workingDir, toolArgs),
+      getProtectedPaths: () => this._getProtectedPaths(),
+      getProtectedPathsEnabled: () => this._getProtectedPathsEnabled(),
+      finishLocalCommand: (session, userMessage, publishChunk, output, streamId, command) =>
+        this._finishLocalCommand(session, userMessage, publishChunk, output, streamId, command),
+      handleSummarization: (session, message, signal, publishChunk, debugCollector, streamId, attempt) =>
+        this._handleSummarization(session, message, signal, publishChunk, debugCollector, streamId, attempt),
+      skillScopeFor: (session, project) => this._skillScopeFor(session, project),
+    };
   }
 
   /**
@@ -9262,18 +8825,4 @@ export class ChatOrchestrator {
 
     return next;
   }
-}
-
-/**
- * Заменяет текстовую часть сообщения, сохраняя медиа-части (ADR-115):
- * вложение — отдельная часть, её нельзя терять при подстановке блока
- * скилла в текст сообщения (ADR-126 §3).
- */
-function replaceTextPart(parts: Part[] | undefined, content: string): Part[] {
-  const list = parts ?? [];
-  const index = list.findIndex((p) => p.type === 'text');
-  if (index === -1) return [makeTextPart(content), ...list];
-  const next = [...list];
-  next[index] = { ...next[index]!, data: content };
-  return next;
 }

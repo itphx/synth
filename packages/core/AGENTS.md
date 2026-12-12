@@ -610,7 +610,10 @@ reasoning; исход — union `ok`/`cancelled`/`interrupted`/`error`), `tool-l
 `engine/orchestrator/tool-loop/cycle-state.ts` (`ToolLoopState`/`createToolLoopState`, ADR-095 шаг
 O4a): в `_processMessage` один `const st = ...`, обращения — `st.foo`. Сборка
 `ToolContext` — `engine/orchestrator/tool-context.ts` (единственная точка, 86 зависимостей
-явно). Правило одно: в `orchestrator.ts` остаётся класс и скелет цикла, а шаг/фаза —
+явно). Ранний путь ввода (кроме системных сообщений и micro-first) —
+`engine/orchestrator/command-handlers.ts` (`handleCommand`/`handleDollarSkills`/`handleScriptRun`:
+`/`-команды`, `$name`-скиллы, `!name args`-скрипты + их константы/хелперы, ADR-126).
+Правило одно: в `orchestrator.ts` остаётся класс и скелет цикла, а шаг/фаза —
 модуль с явным объектом депсов, без замыканий на `this` (замыкания разрешены только в
 сборщике депсов на стороне фасада).
 
@@ -2301,7 +2304,8 @@ O4a): в `_processMessage` один `const st = ...`, обращения — `st
   порядка; гейты — ADR-126 §9 trust, §11 scope, §3 `user-invocable`, §9 binding,
   §10 capabilities, §10 `permission.rules.skill` —
   недоступный скилл не грузится, а попадает в `unavailable`. Вызов — из раннего пути
-  (`orchestrator/phases/process-early.ts`, `handleDollarSkills`): **только обычное user-сообщение,
+  (`engine/orchestrator/command-handlers.ts`, `handleDollarSkills`; точка вызова фазы —
+  `orchestrator/phases/process-early.ts`): **только обычное user-сообщение,
   не `/`-команда** (в шаблонах `$ARGUMENTS` — не токен скилла); тело скилла (`<skill_content>`)
   добавляется к сообщению (исходный текст сохраняется, медиа-части — нет), событие
   `skill.invoked` (`source:'user'`). Тесты — `engine/commands/dollar-skills.test.ts`,
@@ -2328,7 +2332,7 @@ O4a): в `_processMessage` один `const st = ...`, обращения — `st
   скрывает); запуск человеком не будит агента (`origin:'user'`). HTTP — `server/routes/session-scripts.ts`
   (`createSessionScriptRoutes` монтируется **внутрь** `createSessionRoutes`, доступ решает
   prefix-guard, `remote:`-сессия форвардится); вход `!name args` — `engine/input-surface/parser.ts`
-  (`ParsedInput.scriptRun`, только первый токен) и `orchestrator/phases/process-early.ts`
+  (`ParsedInput.scriptRun`, только первый токен) и `engine/orchestrator/command-handlers.ts`
   (`handleScriptRun`, без хода LLM, локальный ответ через `finishLocalCommand`; гейты plan /
   внешний канал / trust / deny). Тулы — `engine/tools/scripts.ts` (`script_list`/`script_run`,
   capability `shell`, группа `script`). Тесты — `engine/scripts/*.test.ts`,

@@ -81,7 +81,7 @@
 
 Метрики-гейт этих файлов (потолки — в `scripts/size-budget.json`, сверка — `scripts/adr-check.mjs`):
 
-<!-- code-metrics: packages/core/src/engine/orchestrator.ts = 9279 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator.ts = 8828 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-plan.ts = 796 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-commit.ts = 674 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-execute.ts = 503 -->
@@ -93,6 +93,7 @@
 <!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-outcome.ts = 729 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-call.ts = 630 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/tool-context.ts = 678 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator/command-handlers.ts = 657 -->
 <!-- code-metrics: packages/core/src/server/routes/sessions.ts = 2129 -->
 <!-- code-metrics: packages/ui/src/stores/transportStore.ts = 387 -->
 <!-- code-metrics: packages/ui/src/stores/transport/connection.ts = 486 -->
@@ -2070,6 +2071,45 @@ continuation: инструкция продолжить обрезанный о�
 вызов через деструктурированный хелпер (`publish(sid, 'permission.replied', …)`), а не
 только `bus.publish(…)` — иначе публикация могла уйти мимо переписи при таком переносе;
 файл-источник записи переведён на `phases/tool-loop-commit.ts` (решение то же).
+
+**Декомпозиция (orchestrator, шаг O5b-1):** ранний путь ввода вынесен в
+`orchestrator/command-handlers.ts` (**657**; `orchestrator.ts` `9 279` → **`8 828`**) — `/`-команды,
+`$name`-скиллы и `!name args`-скрипты вместе с их приватными хелперами единственного
+потребителя. Границы — по естественному шву «раннее распознавание пользовательского ввода»:
+
+- `handleCommand` (ADR-126 §1) — builtin/unknown/denied/unavailable дают локальный ответ
+  (`user`+`assistant` помечаются `ephemeral`), template/skill/bundle инжектируют рендер в
+  сообщение и возвращают управление обычному пути, `/summary`/`/compact` — прямая ручная
+  суммаризация (ADR-119, гейт `canRunManualCompression` переехал сюда же);
+- `handleDollarSkills` (§3) — тело скилла добавляется к user-сообщению с сохранением текста и
+  медиа-частей (`replaceTextPart`, ADR-115), гейты trust/scope/binding/capabilities — через
+  `resolveDollarSkills`;
+- `handleScriptRun` (§5) — гейты режима плана, внешнего канала, trust и `permission.rules.script`,
+  журнал исполнений ADR-136 (`started`/`finished` одним `execution_id`, только метаданные) и
+  локальный ответ по таблице кодов доменной ошибки (`ScriptError` → ключ i18n).
+
+`handleCommand`/`handleDollarSkills`/`handleScriptRun` в классе — тонкие делегаты с теми же
+сигнатурами (вход — `ProcessCommandArgs`: дублирующая копия его формы в фасаде снята, тип
+остался один — в `phases/process-early.ts`), среда едет явно (`CommandHandlerDeps`, 19 полей:
+порты `commandRuntime`/`skillRuntime`/`scriptService`, журналы `commandAudit`/`permissionAudit`,
+шина, порт исполнения, `runtimeDeps`, `sessionManager`, `optimizer`, резолверы
+агента/прав/проекта/scope'ов и швы `publishFsChange`/`finishLocalCommand`/`handleSummarization`).
+Контур прав не менялся: inline shell `` !`cmd` `` решается **только** `PermissionEvaluator` хода
+(тот же периметр `allowedRoots`, тот же потолок authority), `ask` трактуется как отказ, а
+неразрешённый вызов в журнал решений не пишется.
+
+Константы и хелперы переехали к единственному читателю: `SCRIPT_COMMAND_PREFIX`,
+`ScriptReplyKey`, `SCRIPT_ERROR_I18N`, `countScriptArguments`, `canRunManualCompression` (стал
+функцией модуля, как и `replaceTextPart`), поэтому из фасада ушли 8 импортов и ставшая
+лишней `CompressionMode`. Дословность: нормализованный `diff` (снятие отступа члена класса,
+комментариев и квалификации `this._X` → `deps.X`, канонические заголовки сигнатур) — по
+**363** строкам кода с обеих сторон **пуст** (`tmp/proof-o5b1.py`). Поверхность фасада
+(AST) — без изменений: экспорты и публичные члены `ChatOrchestrator` те же, приватные —
+надмножество (добавлен `_commandHandlerDeps`, снят `_canRunManualCompression`, у которого не
+осталось потребителей в фасаде). Переписи `events/*-census` не тронуты (публикации
+`command.invoked`/`command.inline_shell`/`skill.invoked` переехали байт-в-байт и в реестрах
+событий не значатся); тесты `src/engine/orchestrator*` не правились; гейты 0/OK. Потолок
+`orchestrator.ts` снижен `9 279 → 8 828` тем же диффом.
 
 ### Что осталось (волна декомпозиции)
 
