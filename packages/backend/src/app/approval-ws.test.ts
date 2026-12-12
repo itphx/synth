@@ -297,8 +297,10 @@ const SERVER_PUBLICATION_POINTS = [
   'packages/core/src/engine/permission/approval.ts',
   // Авто-одобрение соседнего запроса грантом (основной ход).
   'packages/core/src/engine/orchestrator.ts',
-  // Авто-одобрение соседнего запроса грантом (ход саб-агента).
-  'packages/core/src/engine/tools/task/run-cycle.ts',
+  // Авто-одобрение соседнего запроса грантом (ход саб-агента). ADR-095 шаг K3b:
+  // батч тулов разложен по шагам — публикация переехала вместе с коммитом
+  // результатов (`task/phases/tools/run.ts`); сменился файл, решение то же.
+  'packages/core/src/engine/tools/task/phases/tools/run.ts',
 ];
 
 /** Корень монорепозитория (по расположению этого файла). */

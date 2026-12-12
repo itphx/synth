@@ -6,7 +6,7 @@ import type { ResolvedExecutionConfig } from '@itphx/synth-shared';
 import { autoTitleConfigSchema } from '@itphx/synth-shared/config';
 import { autoTitleSession } from '../sessions/auto-title.js';
 import { isServiceUserMessage } from '../sessions/user-messages.js';
-import { join, isAbsolute, normalize, relative, resolve } from 'node:path';
+import { join, isAbsolute, normalize, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { resolvePath } from './tools/path-utils.js';
 import { mkdir, stat } from 'node:fs/promises';
@@ -90,7 +90,7 @@ import { MicroPipeline } from './router/micro/index.js';
 import { TaskClassifier } from './router/micro/task-classifier.js';
 import { RulesModel, EmbeddingModel, MicroLlmModel, DecisionModel } from './router/micro/models/index.js';
 import type { MicroModel } from './router/micro/models/base.js';
-import { PermissionEvaluator, extractPaths, isPlanRestricted, resolveScriptRule, type PermissionCheckInput } from './permission/evaluator.js';
+import { PermissionEvaluator, extractPaths, resolveScriptRule, type PermissionCheckInput } from './permission/evaluator.js';
 import { computeToolAvailability } from './permission/availability.js';
 import {
   PermissionApprovalManager,
@@ -111,10 +111,9 @@ import { emptyPermissionConfig } from './permission/derive.js';
 import { resolveEffectivePermission } from './permission/effective.js';
 import { createFileStorage } from '../storage/storage-context.js';
 import type { SSHKeyRepository } from '../storage/ports/ssh-key-repository.js';
-import { createSshSecretsResolver } from './ssh/access.js';
 import type { ProjectStoreLike } from '../storage/project-store.js';
 import { GitService } from '../git/git-service.js';
-import { DEFAULT_DOOM_LOOP_MODE, DoomLoopStopError, MAX_DOOM_LOOP_COUNT, LLM_MAX_ATTEMPTS, LLM_RETRY_DELAYS_MS, clampMaxAttempts, type DoomLoopMode } from './llm-error.js';
+import { DEFAULT_DOOM_LOOP_MODE, DoomLoopStopError, MAX_DOOM_LOOP_COUNT, type DoomLoopMode } from './llm-error.js';
 // Финальный шаг по лимиту шагов (общая механика opencode с циклом саб-агента):
 // инструкция «только текст» — assistant-сообщением в запрос.
 import { buildMaxStepsPrompt, maxStepsAssistantMessage } from './llm/max-steps.js';
@@ -126,7 +125,6 @@ import {
   hasPendingMedia,
   prepareRequestMessages,
   type MediaPrepareTarget,
-  type PrepareRequestMedia,
   type PrepareRequestOptions,
 } from './attachments/prepare.js';
 import { deriveModalityText, deriveVideoAudioText, type DeriveDeps } from './attachments/derive.js';
@@ -258,6 +256,10 @@ import type { SteerRequeueResult } from './steering/apply.js';
 import { saveAssistantMessage, getAssistantSecrets, resolveAssistantStatus, hasVisibleStepContent, type SaveAssistantMessageDeps, type AssistantMessageStatus, type AssistantMessageStep, type ExistingMessageRef } from './orchestrator/persistence.js';
 import { StreamMessageDraft, type StreamMessageRef } from './orchestrator/stream-persistence.js';
 import { StreamTiming } from './orchestrator/stream-stats.js';
+// ADR-095 (шаг O1): единственная сборка `ToolContext` вызова тула — вынесена
+// вместе со своими входами (`ToolContextDeps`). `resolveWorkspaceSubPath` —
+// публичная точка входа фасада, реализация переехала туда же.
+import { buildToolContext, resolveWorkspaceSubPath as workspaceSubPathOf, type ToolContextDeps } from './orchestrator/tool-context.js';
 // ADR-118 §1/§4: единая точка публикации `turn.*`/`step.*`/`part.*` и
 // детерминированных идентификаторов частей (`msg:text:N`, `callId`).
 import {
@@ -710,19 +712,9 @@ export function resolveWorkspaceSubPath(
   workspacesRoot: string,
   workingDir: string,
 ): string | undefined {
-  const root = (workspacesRoot ?? '').trim();
-  const dir = (workingDir ?? '').trim();
-  if (root === '' || dir === '') return undefined;
-  const rel = relative(root, dir);
-  // Пусто — рабочий каталог и есть корень; абсолютный путь — разные диски/тома.
-  if (rel === '' || isAbsolute(rel)) return undefined;
-  // Обратный слэш — не разделитель Linux-пути, а подозрительный символ.
-  if (rel.includes('\\')) return undefined;
-  const segments = rel.split('/');
-  if (segments.some((segment) => segment === '' || segment === '.' || segment === '..')) {
-    return undefined;
-  }
-  return rel;
+  // ADR-095 (шаг O1): реализация вынесена вместе со сборкой `ToolContext`
+  // (`orchestrator/tool-context.ts`) — публичная точка входа остаётся здесь.
+  return workspaceSubPathOf(workspacesRoot, workingDir);
 }
 
 /**
@@ -5504,455 +5496,120 @@ export class ChatOrchestrator {
     }
   }
 
-/**
- * ADR-095/ADR-090/PROP-135: **единственная** сборка `ToolContext` вызова тула.
- *
- * Вынесена из цикла шага без изменения поведения (тот же объект, тот же порядок
- * полей): контекст собирается на каждый вызов (PROP-127) и живёт только в нём.
- * Входы — то, что известно на момент подготовки вызова (провайдер хода,
- * принципал, снимок прав, рабочий каталог/worktree, профили контура исполнения).
- *
- * Переиспользуется доигрыванием открытых вызовов в начале хода
- * (`_repairOpenCallsDeps`): переисполнение обязано идти в том же контексте, что
- * и обычный вызов тула, иначе результат отличался бы от исходного (вторая копия
- * сборки разъехалась бы с этой на первом же новом поле `extra`).
- */
+  /**
+   * ADR-095 (шаг O1): сборка `ToolContext` вызова тула вынесена в
+   * `orchestrator/tool-context.ts` (`buildToolContext`) вместе с её входами;
+   * сигнатура и результат те же — метод остаётся тонким делегатом.
+   *
+   * Контекст собирается на каждый вызов (PROP-127) и живёт только в нём;
+   * переиспользуется доигрыванием открытых вызовов в начале хода
+   * (`_repairOpenCallsDeps`) — переисполнение обязано идти в том же контексте.
+   */
   private _buildToolContext(params: ToolContextInput): ToolContext {
-    const {
-      session,
-      message,
-      streamId,
-      projectForState,
-      workingDir,
-      allowedRoots,
-      sessionWorktree,
-      provider,
-      providerName,
-      modelName,
-      toolPrincipal,
-      effectiveAgentRole,
-      projectInstructions,
-      activeMcpServers,
-      executionProfileResolution,
-      browserProfileResolution,
-      workspaceReady,
-      publishChunk,
-      tcId,
-      permissionRef,
-      outboundParts,
-      sessionMode,
-      planMode,
-      planApproved,
-      toolAbortController,
-    } = params;
-    // п.13: ограничения проекта — один резолв на сборку extra (агент/модель).
-    const taskProjectLlm = resolveProjectConstraints(projectForState);
+    return buildToolContext(params, this._toolContextDeps(params.session));
+  }
+  /**
+   * ADR-095 (шаг O1): зависимости сборки `ToolContext` — вынесенной в
+   * `orchestrator/tool-context.ts` (`buildToolContext`).
+   *
+   * Собираются на каждый вызов: значения читаются здесь и сейчас, поэтому
+   * позднее связывание (тумблеры фоновых прогонов, живые секреты, счётчики
+   * саб-агентов) ведёт себя ровно как прежнее обращение к `this._X` внутри
+   * метода. Функции-швы приходят замыканиями, чтобы модуль не знал класса.
+   */
+  private _toolContextDeps(session: Session): ToolContextDeps {
     return {
-      sessionId: session.id,
-      messageId: (message.metadata?.stream_id as string) || streamId,
-      // Проект сессии — метаданные хода: плагинный тул (память)
-      // ограничивает себя данными проекта (ADR-107).
-      ...(session.projectId ? { projectId: session.projectId } : {}),
-      // Живой сигнал отмены: абортится как по /abort (cancel()),
-      // так и по cancelRetry (внешний signal). Без этого тулы
-      // (task/сабагент) не узнают о «Стоп» до своего завершения.
-      abortSignal: toolAbortController.signal,
-      agentRole: effectiveAgentRole,
-      workingDir,
-      // ADR-114: perimeter сессии — containment по рабочему каталогу
-      // worktree **и** корню проекта; относительные пути — от worktree.
-      ...(allowedRoots ? { allowedRoots } : {}),
-      // ADR-114: привязка к worktree — containment от каталога
-      // worktree (git-тулы: `repo_path` только `.`) и поиск записи
-      // реестра `project.repos` по `worktreeRepoPath` (каталог
-      // worktree лежит вне `project.workspace`).
-      ...(sessionWorktree
-        ? {
-          worktreeId: sessionWorktree.worktreeId,
-          // Репозиторий worktree относительно `project.workspace`;
-          // `.` — репозиторий в корне workspace.
-          worktreeRepoPath: sessionWorktree.repoPath ?? '.',
-        }
-        : {}),
-      extra: {
-        provider,
-        // Пакет «индивидуальные параметры провайдера»: саб-агент получает
-        // эффективное число попыток хода (durable-поле сессии, записанное
-        // процессором на старте хода → запись провайдера → глобальный
-        // `llm.maxRetries` → `LLM_MAX_ATTEMPTS`); лестница пауз — единая
-        // (`LLM_RETRY_DELAYS_MS`), `delaysMs` записи — когда задан явно.
-        // Канал `extra.retry` существовал (config.retry ?? extra.retry в
-        // run-cycle), но никто его не заполнял — теперь заполнен.
-        retry: {
-          maxRetries: clampMaxAttempts(
-            session.retryPolicy?.maxAttempts ?? provider?.retry?.maxAttempts ?? this._llmMaxRetries ?? LLM_MAX_ATTEMPTS,
-          ),
-          delaysMs: provider?.retry?.delaysMs ?? LLM_RETRY_DELAYS_MS,
-        },
-        agentRegistry: this._agentRegistry,
-        // Реестр агентов как порт хранения: тулы `synth_agent_*` читают и
-        // пишут те же записи, что HTTP-роуты (`createAgentRoutes`).
-        agentStore: this._agentStore ?? undefined,
-        // ADR-091/ADR-092: обслуживание инстанса (`synth_maintenance_*`,
-        // `synth_backup_*`, `synth_restore_*`, `synth_restart_request`) —
-        // каталог данных, аудит-журнал и backend хранения из точки сборки.
-        maintenance: this._maintenance ?? undefined,
-        // ADR-092: сессии инстанса (`synth_sessions_active`,
-        // `synth_session_stop`, `synth_session_resume`) — прокладка на
-        // точки сборки (тот же шов «Стоп», что у HTTP-роута).
-        sessionControl: this._sessionControl ?? undefined,
-        // Диагностика сессии (только чтение): порты журнала решений и
-        // ожиданий подтверждения + база правил инстанса. В деградированном
-        // режиме порты не передаются (fail-closed).
-        diagnostics: this._diagnostics ?? undefined,
-        sessionManager: this._sessionManager,
-        // ADR-089: funnel создания дочерней сессии (late-bound, если подключён).
-        getRequestSessionService: this._getRequestSessionService ?? undefined,
-        // ADR-101/ADR-051: рантайм пайплайнов/расписаний (late-bound).
-        automation: this._getAutomationRuntime?.() ?? undefined,
-        projectStore: this._projectStore ?? undefined,
-        // Онбординг: тул `profile_update` сохраняет ответы интервью.
-        profilesStore: this._profilesStore ?? undefined,
-        // Проекты/сессии: принципал хода и elevated-признак для
-        // видимости (чужие проекты не показываются, ADMIN/LEAD видят всё).
-        principal: toolPrincipal,
-        isElevatedPrincipal: toolPrincipal.roles.some(
-          (role) => role.toUpperCase() === 'ADMIN' || role.toUpperCase() === 'LEAD',
-        ),
-        workspacesRoot: this._workspacesRoot,
-        // ADR-075/ADR-076: тулы управления проектом (workspace, репозитории).
-        gitService: this._gitService,
-        // ADR-076: таймауты git-тулов по классу операции (локальные
-        // изменяющие / сетевые). Не заданы — дефолт тула.
-        ...(this._gitLocalTimeoutMs !== undefined
-          ? { gitLocalTimeoutMs: this._gitLocalTimeoutMs }
-          : {}),
-        ...(this._gitNetworkTimeoutMs !== undefined
-          ? { gitNetworkTimeoutMs: this._gitNetworkTimeoutMs }
-          : {}),
-        // Общий предел вывода тулов (`tools.outputMaxLines`/
-        // `tools.outputMaxBytes`) — применяется в `executeToolDef`.
-        ...(this._toolOutputLimits !== undefined
-          ? { toolOutputLimits: this._toolOutputLimits }
-          : {}),
-        workspaceManaged: this._workspaceManaged,
-        getWorkspaceOutsideRootPolicy: this._getWorkspaceOutsideRootPolicy ?? undefined,
-        // ADR-076 §T6: сетевые git-тулы резолвят SSH-ключ по реестру проекта.
-        sshKeyStore: this._sshKeyStore ?? undefined,
-        // PROP-124 §2: секреты вызова для `execute_shell` (режим
-        // `ssh-агента`): ключи роли агента уходят в вызов **значением**
-        // (эфемерный `ssh-agent` у точки исполнения). Политика —
-        // здесь (режим инстанса, роль агента, plan-режим); тул только
-        // спрашивает список ключей. В plan-режиме ключ не выдаётся.
-        sshSecrets: createSshSecretsResolver({
-          ...(this._sshKeyStore ? { store: this._sshKeyStore } : {}),
-          getMode: () => this._getSshMode?.() ?? 'tools',
-          // Роль — геттер: читается в момент вызова (ACL ключа —
-          // `agentIds`, привязка к роли **исполняющего** вызов).
-          agentRole: () => effectiveAgentRole,
-          isPlan: () => isPlanRestricted(sessionMode, planMode, planApproved),
-        }),
-        // Сборка резолвера для **другой** роли: сабагент исполняет
-        // вызовы от своего лица, ключ родителя ему не принадлежит
-        // (`engine/tools/task/run-cycle.ts`).
-        sshSecretsFor: (opts: { agentRole?: string; isPlan?: boolean }) =>
-          createSshSecretsResolver({
-            ...(this._sshKeyStore ? { store: this._sshKeyStore } : {}),
-            getMode: () => this._getSshMode?.() ?? 'tools',
-            agentRole: () => opts.agentRole,
-            isPlan: () => opts.isPlan === true,
-          }),
-        eventBus: this._eventBus,
-        // ADR-030: шина хуков — `task`/`task-resume` эмитят
-        // agent_spawned/agent_completed/agent_failed в саб-агенте.
-        hooks: this._hooks ?? undefined,
-        contextOptimizer: this._optimizer ?? undefined,
-        // ADR-119: авто-компактификация дочерней сессии саб-агента
-        // (граница шага) — резюме сохраняется тем же швом, что у
-        // основного цикла (usage/счётчики сессии ребёнка).
-        saveSummary: createCompressionSummarySaver(this._saveAssistantMessage.bind(this)),
-        // ADR-126 §5: тул `skill` получает рантайм через ToolContext.extra
-        // (в ToolContext нет dataDir); саб-агенты — тот же объект.
-        skillRuntime: this._skillRuntime ?? undefined,
-        // Этап 1 roadmap 0.13 (блок 3): сервис вопросов пользователю —
-        // тул `question` задаёт вопрос и ждёт ответа.
-        questionService: this._questionService ?? undefined,
-        // Этап 1 roadmap 0.13 (блок 4): реестр фоновых прогонов —
-        // тул `task` с `background: true` регистрирует фонового
-        // саб-агента и возвращает управление сразу.
-        backgroundService: this._backgroundService ?? undefined,
-        // Живой геттер: контекст собирается на **каждый** вызов
-        // инструмента, поэтому тумблер `background.enabled` из
-        // админки действует без рестарта (снимок — fallback).
-        backgroundEnabled: this._getBackgroundEnabled
-          ? this._getBackgroundEnabled()
-          : this._backgroundEnabled,
-        // Предохранитель по объёму промпта саб-агента (не окно модели).
-        subagentMaxInputTokens: this._getSubagentMaxInputTokens?.() ?? this._subagentMaxInputTokens,
-        // Лимит глубины вложенности саб-агентов (`agents.subagentDepth`).
-        subagentDepth: this._subagentDepth,
-        // ADR-149 (авто): бюджет автовозобновления саб-агента — тот же,
-        // что у boot-recovery; без него авто-возобновление выключено.
-        ...(this._getRecoveryBudget ? { getRecoveryBudget: this._getRecoveryBudget } : {}),
-        // Режим doom-loop (`llm.doomLoop.mode`) — цикл саб-агента
-        // останавливается в `hard` так же, как основная сессия.
-        doomLoopMode: this._doomLoopMode,
-        // ADR-111 §detach: реестр активных (блокирующих) прогонов —
-        // `task` регистрирует в нём хэндл, `POST /sessions/:id/background`
-        // переводит прогон в фон.
-        activeRuns: this.activeRuns,
-        // PROP-097 (блок 5b): сервис фоновых шелл-процессов —
-        // тул `execute_shell` с `background: true` запускает команду
-        // в фоне и возвращает управление сразу.
-        processService: this._processService ?? undefined,
-        // ADR-126 §5: сервис реестра скриптов проекта — тулы
-        // `script_list`/`script_run` (`!`-запуск).
-        scriptService: this._scriptService ?? undefined,
-        // ADR-136: журнал исполнений — запись `script.run`
-        // (только метаданные) из тула `script_run`.
-        commandAudit: this._commandAudit ?? undefined,
-        // ADR-126 §5: правила прав сессии — deny-скрипты скрываются
-        // из списка (резолвер тот же, что у permission-слоя).
-        // Снимок по ссылке — см. `get permissionConfig()` выше.
-        // PROP-132 (Ф5): сервис интерактивных терминалов — тулы
-        // `terminal_list`/`terminal_open`/`terminal_read`/
-        // `terminal_write`/`terminal_close`.
-        terminalService: this._terminalService ?? undefined,
-        // PROP-141 (Часть D): сервис переноса сессии между проектами
-        // (единый шов для `project_attach`/`project_create`).
-        moveService: this._getMoveService?.() ?? undefined,
-        // PROP-141 (этап 6): движок таймеров/будильников и порт
-        // реестра — тулы `timer`/`alarm` (создание/правка/отмена/список).
-        timerService: this._getTimerService?.() ?? undefined,
-        timers: this._timerRepository ?? undefined,
-        // ADR-115: привязка файла из workspace к диалогу — сервис
-        // вложений, live-конфиг (ранние проверки), доставка
-        // user-сообщения (очередь + автоход) и учёт ссылок на blob.
-        attachmentService: this._getAttachmentService(),
-        attachmentsConfig: this._attachmentsConfig ?? undefined,
-        // ADR-115: единственный шов доставки медиа перед вызовом
-        // провайдера — цикл саб-агента зовёт его сам (своя модель,
-        // свой язык и рабочий каталог), правила доставки — здесь.
-        prepareRequestMedia: ((messages, target) =>
-          this._prepareRequestMedia(messages, session, target)) satisfies PrepareRequestMedia,
-        // ADR-115: модальности **текущей** модели хода — тул
-        // `attach_workspace_file` не доставляет заведомо отбрасываемое
-        // вложение (иначе модель повторяла привязку и уходила в цикл).
-        // Источник тот же, что у гидратации; `undefined` — модальности
-        // неизвестны (фильтра нет).
-        modelModalities: this._resolveModalities?.(
-          providerName,
-          provider.model || modelName || session.settings.model || '',
-        ),
-        // ADR-115 (outbound): коллектор медиа-частей ответа хода —
-        // тул `send_attachment` кладёт часть, финализация добавляет её
-        // к финальному сообщению. Не отправка сразу: при отмене/ошибке
-        // хода ничего не уходит (объект остаётся в blob до GC).
-        outboundAttachments: {
-          add: (part: Part) => {
-            outboundParts.push(part);
-          },
-        },
-        // ADR-115: каталог моделей инстанса — тул `list_models`
-        // (модальности, текущая пара, назначения aux-моделей) и
-        // валидация явной пары `task({provider, model})` (TaskExtra).
-        listModels: this._listModels ?? undefined,
-        // ACL модели: `task` проверяет пару саб-агента (после
-        // `resolveSubagentProvider` и явных `params.provider/model`) **до**
-        // создания ребёнка — принципал тот же (владелец сессии), иначе остался
-        // бы «пустой» ребёнок и ход, который упадёт уже в движке.
-        ...(this._resolveModelAccess
-          ? {
-              canUseModel: (pair: ModelPairRef) =>
-                this._findForbiddenModelAccess(session, message, [pair]),
-            }
-          : {}),
-        blobRefs: this._blobRefs ?? undefined,
-        // ADR-114: сервис worktree — тулы `git_worktree_*`.
-        worktreeService: this._worktreeService ?? undefined,
-        // Регистрация cancel-токена фонового прогона: `POST
-        // /sessions/<child>/abort` останавливает фонового ребёнка
-        // через общую карту токенов оркестратора (по streamId).
-        registerCancelToken: (id: string, token: CancellationToken) => {
-          this.registerCancelToken(id, token);
-        },
-        unregisterCancelToken: (id: string) => {
-          this.unregisterCancelToken(id);
-        },
-        // ADR-126 §11: scope-гейты скиллов (система/проект/сессия).
-        skillScope: this._skillScopeFor(session, projectForState),
-        // ADR-069 §7: уже резолвленные проектные инструкции — в extra,
-        // чтобы `task`/`task-resume` не резолвили их повторно в ребёнке.
-        projectInstructions: projectInstructions?.content,
-        // п.13: агент/модель вне списков проекта — тот же резолвер, что у хода и
-        // HTTP-границы. `task` спрашивает `allowedAgents` до создания ребёнка
-        // (дефект аудита 0.14.0: саб-агент запускался агентом, исключённым из
-        // проекта, — проверка жила только на ходе родителя).
-        ...(taskProjectLlm ? { projectLlmConstraints: taskProjectLlm } : {}),
-        callerAgentRole: effectiveAgentRole,
-        parentSessionSettings: session.settings,
-        // ADR-071 §2.1: саб-агент наследует MCP-скоуп родителя.
-        mcpServers: activeMcpServers,
-        // Workstream A1: read-only тулы инстанса/MCP — реестр, статусы,
-        // эффективный scope и сетевая политика (без секретов).
-        mcpManager: this._mcpManager ?? undefined,
-        getRemoteClient: this._getRemoteClient ?? undefined,
-        mcpRegistry: this._mcpRegistry ?? undefined,
-        vaultSecrets: this._vaultSecrets ?? undefined,
-        // ADR-151: тулы `synth_secret_*` — источники обратного индекса
-        // ссылок и журнал безопасности (`scope:'vault'`).
-        ...(this._secretRefs ? { secretRefs: this._secretRefs } : {}),
-        ...(this._securityAudit ? { securityAudit: this._securityAudit } : {}),
-        // PROP-145 (фаза 5d): сужающий слой Authority — тот же шов
-        // `canUseSecret`, что у HTTP-границы и кэша значений.
-        secretAuthority: this._secretAuthority ?? undefined,
-        // PROP-145 (шаг 4a): кэш значений vault — тулы восстанавливают
-        // плейсхолдеры-ссылки в точках потребления; без кэша — только
-        // прямое чтение порта (адаптер-резолвер в `tools/obfuscation`).
-        secretValues: this._secretValues ?? undefined,
-        getMcpNetworkPolicy: this._getMcpNetworkPolicy ?? undefined,
-        instanceMeta: this._instanceMeta ?? undefined,
-        resolveMcpServers: () => this.resolveMcpServers(session),
-        resolveMcpServersFor: (target: Session) => this.resolveMcpServers(target),
-        modelRouter: this._router ?? undefined,
-        routerConfig: this._routerConfig ?? undefined,
-        // Резервный резолв явной пары `task({provider, model})`: пул
-        // роутера спрашивается первым, а при `null` провайдер
-        // собирается напрямую из реестра (`providerLoader`). Без этого
-        // при выключенном роутере любая не-родительская пара с
-        // работающей моделью отвергалась как «провайдер не настроен».
-        providerLoader: this._providerLoader,
-        resolveModelCompatibility: this._resolveModelCompatibility ?? undefined,
-        // Окно модели — резервный путь `task` собирает провайдера мимо пула:
-        // без `num_ctx` локальный раннер подставил бы дефолтный контекст.
-        resolveContextWindow: this._resolveContextWindow ?? undefined,
-        // Инвариант 3: провайдер, собранный в обход пула, всё равно
-        // идёт через `GatewayProvider` (та же пул-обвязка, без сессии).
-        wrapProviderWithGateway: (provider: BaseProvider) => this.wrapProviderWithGateway(provider),
-        contextConfig: this._contextConfig ?? undefined,
-        // ADR-135/PROP-135: среда исполнения — саб-агент получает тот же
-        // блок `[СРЕДА ИСПОЛНЕНИЯ]`, что и основная сессия.
-        environmentKind: this._environmentKind,
-        securityConfig: this._securityConfig,
-        // IPI: словарь детекции — цикл саб-агента применяет тот же слой
-        // фильтрации контента, что и основной ход.
-        dictionaryStore: this._dictionaryStore,
-        language: session.settings.language || 'ru',
-        publish: (type: string, data: Record<string, unknown>) =>
-          publishChunk(type as never, data),
-        streamId,
-        sessionId: session.id,
-        // ID собственного tool-вызова — для вложенности вызовов
-        // саб-агента под блоком `task` в родительском стриме.
-        callId: tcId,
-        toolRegistry: this._toolRegistry,
-        // Права вызова — снимок на момент подготовки вызова: грант
-        // «Разрешить в сессии» из вызова N+1 не должен попасть в
-        // контекст вызова N (как в последовательном цикле).
-        // PROP-127 (этап T5): значение читается из снимка по ссылке —
-        // грант обновляет снимок у вызовов, идущих после него.
-        get permissionConfig() { return permissionRef.config; },
-        // Журнал решений по правам (`scope:'permission'`) — тот же шов,
-        // что у основного цикла: тул `task` отдаёт его менеджеру
-        // ожиданий саб-агента (`onDecision`) и его permission-слою
-        // (`rule`, режим `all`). Не задан — журнала у ребёнка нет.
-        permissionAudit: this._permissionAudit ?? undefined,
-        // ADR-029/ADR-155 (аддендум B2): хранилище ожиданий подтверждения —
-        // менеджер ожиданий саб-агента пишет туда durable-копию ask'а (ask
-        // публикуется в сессию родителя, поэтому и запись живёт в её скоупе).
-        // Без него ожидание ребёнка не переживает рестарт: резолверу начала
-        // хода нечего перевзводить, и открытый вызов закрывался бы tombstone'ом.
-        pendingApprovalRepository: this._pendingApprovalRepository ?? undefined,
-        // ADR-155 (аддендум B2) × ADR-029: «Разрешить в сессии» для
-        // восстановленного ожидания — **тот же** шов, что у основного хода
-        // (`grantSessionToolAllow`: пути, shell-паттерны по `trigger`,
-        // fail-closed для `execute_shell` без виновника). Саб-агент передаёт
-        // сессию ребёнка — правило пишется туда (и наследуется родителем через
-        // `parentId` там же, внутри шва).
-        grantRestoredSessionAllow: async (input: GrantRestoredSessionAllowInput) => {
-          const target = await this._sessionManager.getSession(input.sessionId);
-          if (!target) throw new Error(`Session ${input.sessionId} not found`);
-          await this._grantRestoredSessionAllow(target, input.record);
-        },
-        // ADR-070 §2.9.1: доступность внешних программ (git/rg/sh) —
-        // в permission-слой саб-агента (enforce `dependency`) и его
-        // `[НЕДОСТУПНЫЕ ТУЛЫ]`.
-        runtimeDeps: this._runtimeDeps,
-        // ADR-077: порт исполнения команд — тулы (shell/rg/git)
-        // ходят в него вместо прямого `execFile`.
-        // PROP-135 Ф4a: порт выбирает роутер по профилю сессии
-        // (`session.settings.executorProfile`); без роутера —
-        // instance-порт.
-        // PROP-135 Ф4b-1: при `provider: http` роутер строит ключ
-        // пула по области (`projectId`/`sessionId`) — без них пул
-        // не адресуем (фоллбэк решает роутер).
-        executionPort: this._executionRouter.portFor({
-          // PROP-135 Ф6a: профиль вычислен по binding'у хода
-          // (сессия → агент → проект → дефолт), а не сырой
-          // `session.settings.executorProfile`; allowlist проверен,
-          // пустое значение — роутер возьмёт профиль по умолчанию.
-          profile: executionProfileResolution.profile || undefined,
-          projectId: session.projectId,
-          sessionId: session.id,
-          // PROP-135 Ф4b-2b-2a: per-project монтирование PVC — пул
-          // получает только каталог проекта (или каталог worktree,
-          // если сессия к нему привязана). Рабочий каталог вне
-          // `workspacesRoot` (standalone с ручным выбором) даёт
-          // `undefined` → provisioner монтирует том целиком.
-          workspaceSubPath: resolveWorkspaceSubPath(
-            this._workspacesRoot,
-            workingDir,
-          ),
-        }),
-        // PROP-135 слайс 5a: роутер портов — тулам, которые выбирают
-        // порт **по своему классу пула**, а не по профилю сессии
-        // (`sandbox_exec` → класс `sandbox`). Без роутера такой тул
-        // отказывает понятной ошибкой, а не уходит в inline.
-        executionRouter: this._executionRouter,
-        // PROP-135 Ф6a: эффективный профиль исполнения хода (exec) —
-        // его показывают тулы, читающие среду исполнения сессии
-        // (`get_session_info`). Пусто — профилей нет (потолки
-        // отклонили всех кандидатов).
-        executionProfile: executionProfileResolution.profile || undefined,
-        // PROP-135 (браузерный контур): эффективный браузерный
-        // профиль хода — его прокидывает тул `browser_*` в
-        // `portFor({class:'browser'})`. Не задан — роутер берёт
-        // `execution.remote.browserProfile` (прежнее поведение).
-        executionBrowserProfile: browserProfileResolution.profile || undefined,
-        // Каталог браузерных профилей — саб-агент проверяет профиль
-        // по нему до создания дочерней сессии (как `task` для exec).
-        ...(this._browserProfileCatalog
-          ? { executionBrowserProfileCatalog: this._browserProfileCatalog }
-          : {}),
-        // PROP-135 Ф6a: каталог профилей — тул `task` проверяет явный
-        // `executor_profile` до создания дочерней сессии (существование
-        // в `execution.remote.profiles`; allowlist проекта/агента — там же).
-        ...(this._executionProfileCatalog
-          ? { executionProfileCatalog: this._executionProfileCatalog }
-          : {}),
-        // Тот же subPath, что у порта сессии: песочный пул монтируется
-        // в тот же каталог проекта/worktree (класс пула в ключ входит,
-        // subPath — нет).
-        executionWorkspaceSubPath: resolveWorkspaceSubPath(
-          this._workspacesRoot,
-          workingDir,
-        ),
-        // ADR-075: гейт `workspace` наследуется саб-агентом —
-        // его permission-слой не даёт обойти отсутствие рабочего каталога.
-        workspaceReady,
-        shellPolicy: this._getProtectedPaths() ?? undefined,
-        protectedPaths: this._getProtectedPaths() ?? undefined,
-        protectedPathsEnabled: this._getProtectedPathsEnabled(),
-        // ADR-070: live-стоимость саб-агента тем же загрузчиком цен.
-        modelPriceLoader: this._modelPriceLoader ?? undefined,
-        // ADR-071: калиброванный chars-per-token модели — бюджет
-        // промпта саб-агента оценивается тем же ratio, что у родителя.
-        loadTokenRatio: (model: string | undefined) => this._loadTokenRatio(model),
-        // ADR-102: aux-расход fork-summary — в аналитику дочерней сессии.
-        analytics: this._analytics ?? undefined,
-      },
+      llmMaxRetries: this._llmMaxRetries,
+      agentRegistry: this._agentRegistry,
+      agentStore: this._agentStore,
+      maintenance: this._maintenance,
+      sessionControl: this._sessionControl,
+      diagnostics: this._diagnostics,
+      sessionManager: this._sessionManager,
+      getRequestSessionService: this._getRequestSessionService,
+      getAutomationRuntime: this._getAutomationRuntime,
+      projectStore: this._projectStore,
+      profilesStore: this._profilesStore,
+      workspacesRoot: this._workspacesRoot,
+      gitService: this._gitService,
+      gitLocalTimeoutMs: this._gitLocalTimeoutMs,
+      gitNetworkTimeoutMs: this._gitNetworkTimeoutMs,
+      toolOutputLimits: this._toolOutputLimits,
+      workspaceManaged: this._workspaceManaged,
+      getWorkspaceOutsideRootPolicy: this._getWorkspaceOutsideRootPolicy,
+      sshKeyStore: this._sshKeyStore,
+      getSshMode: this._getSshMode,
+      eventBus: this._eventBus,
+      hooks: this._hooks,
+      optimizer: this._optimizer,
+      saveAssistantMessage: this._saveAssistantMessage.bind(this),
+      skillRuntime: this._skillRuntime,
+      questionService: this._questionService,
+      backgroundService: this._backgroundService,
+      getBackgroundEnabled: this._getBackgroundEnabled,
+      backgroundEnabled: this._backgroundEnabled,
+      getSubagentMaxInputTokens: this._getSubagentMaxInputTokens,
+      subagentMaxInputTokens: this._subagentMaxInputTokens,
+      subagentDepth: this._subagentDepth,
+      getRecoveryBudget: this._getRecoveryBudget,
+      doomLoopMode: this._doomLoopMode,
+      activeRuns: this.activeRuns,
+      processService: this._processService,
+      scriptService: this._scriptService,
+      commandAudit: this._commandAudit,
+      terminalService: this._terminalService,
+      getMoveService: this._getMoveService,
+      getTimerService: this._getTimerService,
+      timerRepository: this._timerRepository,
+      getAttachmentService: () => this._getAttachmentService(),
+      attachmentsConfig: this._attachmentsConfig,
+      prepareRequestMedia: (messages, target) => this._prepareRequestMedia(messages, session, target),
+      resolveModalities: this._resolveModalities,
+      listModels: this._listModels,
+      resolveModelAccess: this._resolveModelAccess,
+      findForbiddenModelAccess: (session, message, pairs) => this._findForbiddenModelAccess(session, message, pairs),
+      toolRegistry: this._toolRegistry,
+      blobRefs: this._blobRefs,
+      worktreeService: this._worktreeService,
+      registerCancelToken: (streamId, token) => this.registerCancelToken(streamId, token),
+      unregisterCancelToken: (streamId) => this.unregisterCancelToken(streamId),
+      skillScopeFor: (session, project) => this._skillScopeFor(session, project),
+      mcpManager: this._mcpManager,
+      getRemoteClient: this._getRemoteClient,
+      mcpRegistry: this._mcpRegistry,
+      vaultSecrets: this._vaultSecrets,
+      secretRefs: this._secretRefs,
+      securityAudit: this._securityAudit,
+      secretAuthority: this._secretAuthority,
+      secretValues: this._secretValues,
+      getMcpNetworkPolicy: this._getMcpNetworkPolicy,
+      instanceMeta: this._instanceMeta,
+      resolveMcpServers: (target) => this.resolveMcpServers(target),
+      router: this._router,
+      routerConfig: this._routerConfig,
+      providerLoader: this._providerLoader,
+      resolveModelCompatibility: this._resolveModelCompatibility,
+      resolveContextWindow: this._resolveContextWindow,
+      wrapProviderWithGateway: (provider) => this.wrapProviderWithGateway(provider),
+      contextConfig: this._contextConfig,
+      environmentKind: this._environmentKind,
+      securityConfig: this._securityConfig,
+      dictionaryStore: this._dictionaryStore,
+      permissionAudit: this._permissionAudit,
+      pendingApprovalRepository: this._pendingApprovalRepository,
+      grantRestoredSessionAllow: (target, record) => this._grantRestoredSessionAllow(target, record),
+      runtimeDeps: this._runtimeDeps,
+      executionRouter: this._executionRouter,
+      browserProfileCatalog: this._browserProfileCatalog,
+      executionProfileCatalog: this._executionProfileCatalog,
+      getProtectedPaths: () => this._getProtectedPaths(),
+      getProtectedPathsEnabled: () => this._getProtectedPathsEnabled(),
+      modelPriceLoader: this._modelPriceLoader,
+      loadTokenRatio: (model) => this._loadTokenRatio(model),
+      analytics: this._analytics,
     };
   }
+
 
   /**
    * ADR-155 (аддендум): закрыть открытые tool-вызовы в начале хода — доменный

@@ -2917,8 +2917,9 @@
   `ssh_exec` до 120 с): `orchestrator/phases/process-setup.ts` (шаг `repairOpenCalls`, до state-сообщений и
   оптимизатора — сборка идёт по перечитанной истории) и `task/run-cycle.ts` (своя сессия ребёнка).
   Исполнение идёт **обычным путём** (`orchestrator._buildToolContext` + permission-слой хода) — второй
-  сборки `ToolContext` быть не должно; переисполняются только read-only тулы (`recovery: 'replay'`,
-  гейт — `engine/tools/recovery-census.test.ts`).
+  сборки `ToolContext` быть не должно (единственная сборка — `orchestrator/tool-context.ts`,
+  ADR-095 шаг O1; метод класса — тонкий делегат); переисполняются только read-only тулы
+  (`recovery: 'replay'`, гейт — `engine/tools/recovery-census.test.ts`).
   `turn-repair-resolvers.ts` — **доменные резолверы** (ADR-155, аддендум B1/B2): `createQuestionResolver`
   (запись вопроса: `answered` → результат из записи, `pending` → перевзвод `rearmPending`,
   `cancelled` → причина) и `createApprovalResolver` (ожидание подтверждения: перевзвод по durable-записи

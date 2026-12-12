@@ -81,7 +81,8 @@
 
 Метрики-гейт этих файлов (потолки — в `scripts/size-budget.json`, сверка — `scripts/adr-check.mjs`):
 
-<!-- code-metrics: packages/core/src/engine/orchestrator.ts = 12522 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator.ts = 12179 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator/tool-context.ts = 678 -->
 <!-- code-metrics: packages/core/src/server/routes/sessions.ts = 2129 -->
 <!-- code-metrics: packages/ui/src/stores/transportStore.ts = 387 -->
 <!-- code-metrics: packages/ui/src/stores/transport/connection.ts = 486 -->
@@ -1865,6 +1866,48 @@ chunk.model` → `setSubagentModel(chunk.model)` и чтение `getSubagentMod
 
 **Осознанный остаток (6b-2):** тело цикла Tool Use внутри `_processMessage` (~980 строк: hooks/permissions/doom-loop/IPI/lazy/`plan_*`/`project_*`). Отложено по решению: часть максимально связана локальным состоянием и обработчиками, риск изменения поведения выше пользы. При настоящей волне декомпозиции разбирать первым — это самый дорогой участок.
 
+**Декомпозиция (orchestrator, шаг O1):** сборка `ToolContext` вынесена из
+`core/src/engine/orchestrator.ts` (`12 522` → **`12 179`** строк) в
+`orchestrator/tool-context.ts` (**678**):
+
+- `buildToolContext(params, deps)` — прежний `_buildToolContext` (**454** строки) с
+  телом дословно; `ToolContextInput` (входы вызова) остался в фасаде, а
+  `ToolContextDeps` (**86** полей) — всё, что метод читал у `this`. Метод класса стал
+  тонким делегатом: `_toolContextDeps(session)` собирает зависимости в момент вызова,
+  `_buildToolContext` — три строки, сигнатура и возвращаемый тип те же.
+- `resolveWorkspaceSubPath` — реализация переехала туда же (её значение уходит в два
+  поля `extra`: порт исполнения и песочный пул, оба считаются от `workspacesRoot` и
+  рабочего каталога хода); публичная точка входа фасада осталась прежней и делегирует.
+
+**Как передано состояние.** Зависимости — явным объектом `ToolContextDeps`, значения
+читаются в момент сборки контекста (как раньше — обращением внутри метода): живые
+геттеры (`getBackgroundEnabled`, `getSubagentMaxInputTokens`, `getRecoveryBudget`,
+`getSshMode`, `getWorkspaceOutsideRootPolicy`, `getProtectedPaths`/`…Enabled`,
+`getMcpNetworkPolicy`, `getAutomationRuntime`/`getMoveService`/`getTimerService`,
+`getRequestSessionService`) вызываются поздно, снимки-поля (`securityConfig`,
+`runtimeDeps`, `activeRuns`, `workspaceManaged`, …) едут значениями, функции-швы
+(`prepareRequestMedia`, `findForbiddenModelAccess`, `skillScopeFor`,
+`grantRestoredSessionAllow`, `resolveMcpServers`, `wrapProviderWithGateway`,
+`register/unregisterCancelToken`, `saveAssistantMessage`) — замыканиями, поэтому модуль
+не знает класса и не создаёт состояния. Секреты и сессии не материализуются: в deps
+едут порты и резолверы, как и раньше.
+
+**Дословность** (построчный `diff` с нормализацией отступа тела метода): совпадает
+байт-в-байт, кроме **двух** механических мест, и оба объявлены — доступ к членам
+(`this._X` → `deps.X`) и `createCompressionSummarySaver(this._saveAssistantMessage.bind(this))`
+→ `createCompressionSummarySaver(deps.saveAssistantMessage)` (`.bind(this)` переехал в
+сборщик deps — та же функция-объект). Плюс в шве медиа `session` замкнут в deps
+(`prepareRequestMedia: (messages, target) => this._prepareRequestMedia(messages, session, target)`),
+поэтому вызов в модуле стал `(messages, target)` — набор и порядок аргументов шва те же.
+
+**Публичная поверхность не изменилась** — перепись по AST (экспорты модуля + публичные
+члены `ChatOrchestrator` с сигнатурами) до/после: `diff` пуст. `ToolContextInput` и
+`ModelPricing` остались объявлены в фасаде; модуль берёт их **только типом**
+(`import type`), рантайм-цикла модулей нет. Тесты `src/engine/orchestrator*` не
+правились; гейты `typecheck`/`lint`/`warnings`/`size`/`layers`/`adr-check` — 0/OK.
+Потолок `orchestrator.ts` снижен `12 522 → 12 179` тем же диффом; `tool-context.ts`
+(678) ниже порога 800, в бюджет не попадает.
+
 ### Что осталось (волна декомпозиции)
 
 Гейт и честный статус — сделано; сама декомпозиция идёт волной. Порядок (риск × польза, по
@@ -1921,8 +1964,9 @@ chunk.model` → `setSubagentModel(chunk.model)` и чтение `getSubagentMod
    остаток (скелет цикла: связка cancel-токена, режимная фильтрация тулов, retry-цикл
    провайдера, решения по исходу шага) держит потолок бюджета и разбирается отдельным шагом
    (K4 — следующий); риск средний (~1–2 д).
-5. `core/src/engine/orchestrator.ts` (12 522) — **последним**, фазами под тестами, начиная с остатка 6b-2;
-   риск высокий (~3–5 д).
+5. `core/src/engine/orchestrator.ts` (12 522 → **12 179**, волна O идёт: шаг O1 — сборка
+   `ToolContext` вынесена в `orchestrator/tool-context.ts`) — **последним**, фазами под
+   тестами, начиная с остатка 6b-2; риск высокий (~3–5 д).
 
 Каждый файл держит свой потолок в `scripts/size-budget.json`; потолок снижается в том же коммите,
 который уменьшает файл (ратчет виден в диффе).
