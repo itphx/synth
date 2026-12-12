@@ -82,7 +82,7 @@
 Метрики-гейт этих файлов (потолки — в `scripts/size-budget.json`, сверка — `scripts/adr-check.mjs`):
 
 <!-- code-metrics: packages/core/src/engine/orchestrator.ts = 12522 -->
-<!-- code-metrics: packages/core/src/server/routes/sessions.ts = 5289 -->
+<!-- code-metrics: packages/core/src/server/routes/sessions.ts = 5012 -->
 <!-- code-metrics: packages/ui/src/stores/transportStore.ts = 5564 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/run-cycle.ts = 4186 -->
 <!-- code-metrics: packages/core/src/server/app/deps.ts = 1824 -->
@@ -888,6 +888,41 @@ fail-closed для `remote:`-сессии (живого хэндла прого�
 снижен тем же диффом; перепись публикаций переведена на новый файл и имя
 фабрики.
 
+**Декомпозиция (сессии, шаг S9):** история сообщений сессии и durable-метки
+просмотра (`GET /:id/messages`, `GET /:id/messages/:messageId`, `POST /:id/clear`
+и `POST /:id/view`, `POST /:id/dismiss-error`) вынесены в под-фабрики
+`routes/sessions-messages.ts` (`createSessionMessagesRoutes` и
+`createSessionViewStateRoutes`) — тем же способом (монтирование внутрь на
+прежнем месте): пути, коды (`400 VALIDATION_ERROR`, `404
+NOT_FOUND`/`MESSAGE_NOT_FOUND`, `502 REMOTE_UNAVAILABLE`), DTO и гибридные ветки
+не менялись. Поведение дословное: **пагинация истории** — ADR-148 этап 2
+(`limit` 200/500, непрозрачный курсор `before`, страница операцией порта
+`getMessagesPage`, а не нарезкой полного документа), ремонт
+незафинализированного черновика остаётся **узким** (`isStaleStreamingDraft` —
+полный документ читается только если черновик попал в отданную страницу и
+активного стрима нет); **view-state-метки** пишутся точечной мутацией меты с
+`touchUpdatedAt:false` — служебная отметка чтения не двигает `updated_at` и
+разрешена в архивной сессии (PROP-154 Ф1, whitelist `allowArchivedWrite` и
+`forceReadAccess` остались в `server/session-access-guard.ts` — вид доступа
+`read` по-прежнему решает граница, инвариант 16). Осознанное отличие от S1–S8:
+модуль даёт **две** под-фабрики, потому что между группами в `sessions.ts`
+стоит `POST /:id/abort` (свой шаг волны) — общая фабрика сдвинула бы порядок
+регистрации роутов, а два монтирования сохраняют его дословно (проверено
+скриптом развёртки `app.route('/', …)` в список «метод + путь»: 58 маршрутов,
+0 расхождений). Узкие интерфейсы `SessionMessagesRoutesDeps` (`requireAuth`,
+`scope`, `forwardRemoteSession`, `sessionManager`, `eventBus`, `agentRegistry`,
+тексты группы `SessionMessagesRouteMessages`, `resolveCanRevealSecrets` —
+правило раскрытия секретов одно на чтение сессии и историю, `contextOptimizer`,
+`getRemoteClient` — у списка свой провод: `getSessionMessages` + локальная
+нарезка) и `SessionViewStateRoutesDeps` (`requireAuth`, `scope`,
+`forwardRemoteSession`, `sessionManager`, `eventBus`, `agentRegistry`, текст
+`SessionViewStateRouteMessages`, `hasRemoteGetter`). Вместе с роутами уехали их
+единственные потребители: `DEFAULT_MESSAGES_LIMIT`/`MAX_MESSAGES_LIMIT` и
+`isStaleStreamingDraft`. 5 012 строк вместо 5 289 (новый модуль — 508, под
+порогом бюджета), потолок снижен тем же диффом; переписи переведены на новый
+файл и имена фабрик: публикаций (`publish-census` — `clear`/`view`/
+`dismiss-error`) и `session.updated` (`session-updated-census`).
+
 ✅ Реализовано (2026-10-15). Итог по объектам (было → стало) и состояние на 2026-12-11:
 
 | Объект | Было | Стало | Сегодня | Результат |
@@ -922,14 +957,15 @@ fail-closed для `remote:`-сессии (живого хэндла прого�
    `plugin-services`, `event-ingress`, `orchestrator-services`). В `deps.ts` остались швы
    композиционного корня: хранилище, `processMessage`, `resumeAfterQuestion`, отложенное
    boot-восстановление, Authority-слой, `live`-аксессоры и `return {…}`.
-2. `core/src/server/routes/sessions.ts` (6 783 → **5 289**, волна S идёт: шаг S1 —
+2. `core/src/server/routes/sessions.ts` (6 783 → **5 012**, волна S идёт: шаг S1 —
    вопросы сессии `routes/sessions-questions.ts`, шаг S2 — заметки `routes/sessions-notes.ts`,
    шаг S3 — ссылки/merge `routes/sessions-references.ts`, шаг S4 — жизненный цикл
    `routes/sessions-lifecycle.ts`, шаг S5 — оптимизация контекста
    `routes/sessions-optimization.ts`, шаг S6 — подтверждения прав
    `routes/sessions-permissions.ts`, шаг S7 — сжатие контекста
    `routes/sessions-compact.ts`, шаг S8 — фоновые действия и восстановление
-   `routes/sessions-recovery.ts`) —
+   `routes/sessions-recovery.ts`, шаг S9 — история сообщений и durable-метки
+   просмотра `routes/sessions-messages.ts`) —
    по группам роутов (CRUD, сообщения/очередь, архив,
    перенос, экспорт); риск ниже среднего (есть матрица доступа `session-idor-matrix.test.ts`) (~2 д).
 3. `ui/src/stores/transportStore.ts` (5 564) — по осям состояния (сообщения/сокет/очередь/индикаторы);

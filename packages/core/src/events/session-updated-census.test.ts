@@ -68,6 +68,10 @@ const KNOWN_PUBLISHERS: readonly string[] = [
   // публикации (`PATCH /:id/optimization` — сводка с `SUMMARY_SERIALIZE_OPTS`),
   // сменился только файл и имя фабрики. Поведение не менялось.
   'packages/core/src/server/routes/sessions-optimization.ts',
+  // ADR-095 шаг S9: durable-метки просмотра уехали в под-фабрику — тот же сайт
+  // публикации сводки (`POST /:id/view` → `serializeSession(fresh,
+  // SUMMARY_SERIALIZE_OPTS)`), сменился только файл и имя фабрики.
+  'packages/core/src/server/routes/sessions-messages.ts',
   // Единая публикация сводки (`publishSessionSummary`): один сайт на все
   // контуры, которым нужен `session.updated` документом (архив/отметка
   // «завершена», ToDo-хук, очередь). Появился при разборе PROP-154 вместо

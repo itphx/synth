@@ -29,7 +29,7 @@ import {
   toRemoteSessionMemory,
 } from '../../remote/aggregate.js';
 // Гибридный merge списков: общий порядок миров + нарезка страницы после merge.
-import { localEntries, remoteEntries, sortHybridList, sliceRemoteMessages } from './hybrid-list.js';
+import { localEntries, remoteEntries, sortHybridList } from './hybrid-list.js';
 import type { HybridListEntry } from './hybrid-list.js';
 import { RemoteError } from '../../remote/types.js';
 import type { RemoteBackendClient } from '../../remote/client.js';
@@ -57,9 +57,6 @@ import {
 import type { ScopeGuardFactory } from '../service-scope.js';
 import { createSessionAccessGuard, createSessionAccessPredicate } from '../session-access-guard.js';
 import type { ArchiveBlocker } from '../../sessions/archive-preflight.js';
-// Инвариант 27 / ADR-148: единая публикация сводки сессии (`session.updated` без
-// истории) — вместо копий `getSessionMeta → serializeSession → publish` по роутам.
-import { publishSessionSummary } from '../../sessions/session-events.js';
 import type { UserSettingsRepository } from '../../storage/ports/user-settings-repository.js';
 import type { SessionAccessKind } from '../session-access-guard.js';
 import { createSessionModeGuard, getSessionModeDecision } from '../session-mode-guard.js';
@@ -75,12 +72,6 @@ import { MEMORY_NAMESPACE } from '../../engine/plugins/memory-namespace.js';
 // Семантика «Стоп» (`POST /:id/abort`) — единая реализация: тот же путь
 // использует инстансный тул `synth_session_stop` (ADR-092).
 import { abortSessionTurn } from '../../sessions/turn-abort.js';
-// Ключ исхода последнего хода для серверной метки «просмотрено» (тот же формат,
-// что у клиентского `turnKey` в `session-badge-state.ts`).
-import { lastTurnKeyOf } from '../../engine/orchestrator/last-turn.js';
-// ADR-118 §4 / ADR-148 этап 2: нарезка страницы истории — доменный помощник
-// (`sessions/message-page.ts`), общий с фоллбеком `SessionManager.getMessagesPage`.
-import { selectMessagePage } from '../../sessions/message-page.js';
 // ADR-041: строки движка — через ключи `shared/i18n` (не литералы).
 import { t as sm, i18n as i18nMeta } from '../../engine/system-messages.js';
 import { publishQueueState, queueCounts } from '../../queue/processor.js';
@@ -146,6 +137,7 @@ import { createSessionOptimizationRoutes } from './sessions-optimization.js';
 import { createSessionPermissionsRoutes } from './sessions-permissions.js';
 import { createSessionCompactRoutes } from './sessions-compact.js';
 import { createSessionRecoveryRoutes } from './sessions-recovery.js';
+import { createSessionMessagesRoutes, createSessionViewStateRoutes } from './sessions-messages.js';
 // ADR-126 §5: реестр скриптов проекта (`!`-запуск) — HTTP-контур в контуре сессии.
 import { createSessionScriptRoutes } from './session-scripts.js';
 import type { SessionScriptRouteMessages } from './session-scripts.js';
@@ -193,31 +185,8 @@ export const MAX_SESSIONS_LIMIT = 500;
  */
 export const NO_PROJECT_FILTER = 'none';
 
-/**
- * Размер страницы истории сообщений по умолчанию и максимум
- * (`GET /api/v2/sessions/:id/messages`).
- */
-export const DEFAULT_MESSAGES_LIMIT = 200;
-export const MAX_MESSAGES_LIMIT = 500;
-
 /** Тип middleware, совпадающий с core/backend AuthKit (оба на createMiddleware). */
 type Middleware = ReturnType<typeof createMiddleware>;
-
-/**
- * Незафинализированный черновик шага в истории (ADR-118 §5): assistant-сообщение
- * осталось в статусе `streaming` (или с `metadata.streaming`), хотя активного
- * стрима нет. UI принимает такое сообщение за живой ход — индикатор «идёт»,
- * «Стоп», запись «прилипает» к концу ленты.
- *
- * Используется **узким** путём ремонта в `GET /:id/messages` (ADR-148 этап 2):
- * ремонт правит историю и требует полного документа, поэтому выполняется только
- * когда черновик реально попал в отдаваемую страницу — нет черновика, нет и
- * полной загрузки.
- */
-function isStaleStreamingDraft(m: Message): boolean {
-  return m.role === MessageRole.ASSISTANT
-    && (m.status === 'streaming' || m.metadata?.streaming === true);
-}
 
 /** Минимальный auth-контракт фабрики: в core и backend общий (структурно, как в providers.ts). */
 export interface SessionRoutesAuth {
@@ -4664,177 +4633,38 @@ export function createSessionRoutes(
     }, 202);
   });
 
-  app.get('/:id/messages', auth.requireAuth, scoped('sessions:read'), async (c) => {
-    const id = c.req.param('id');
-    // Пагинация истории: `limit` (по умолчанию 200, максимум 500) и `before` —
-    // исключающий **непрозрачный** курсор из `next_before` (сообщения строго
-    // старше указанного; это значение ключа, не обязательно `seq`).
-    const limit = parseBoundedInt(c.req.query('limit'), DEFAULT_MESSAGES_LIMIT, MAX_MESSAGES_LIMIT);
-    if (limit === null) {
-      return c.json({ error: { code: 'VALIDATION_ERROR', message: 'limit должен быть целым числом' } }, 400);
-    }
-    const beforeRaw = c.req.query('before');
-    let before: number | undefined;
-    if (beforeRaw !== undefined && beforeRaw.trim() !== '') {
-      const parsed = Number(beforeRaw);
-      if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 0) {
-        return c.json({ error: { code: 'VALIDATION_ERROR', message: 'before должен быть целым неотрицательным числом' } }, 400);
-      }
-      before = parsed;
-    }
-    if (hasRemoteGetter && isRemoteRef(id)) {
-      const remoteClient = resolveClient();
-      if (!remoteClient) {
-        return c.json({ error: { code: 'REMOTE_UNAVAILABLE', message: 'Гибридный режим не настроен' } }, 502);
-      }
-      try {
-        // Параметры пагинации пробрасываются в удалённый мир. Ограничение:
-        // старый удалённый сервер их игнорирует и отдаёт **всю** историю —
-        // тогда нарезка по `seq`/`before`/`limit` делается локально (см.
-        // `sliceRemoteMessages`), иначе клиент получил бы всю историю целиком.
-        const remotePage = await remoteClient.getSessionMessages(toLocalId(id), { limit, before });
-        const { page, hasMore, nextBefore } = sliceRemoteMessages(
-          remotePage.messages,
-          limit,
-          before,
-          remotePage.has_more,
-          remotePage.next_before,
-        );
-        // session_id в ответе — ссылка на сущность: приводим к remote-ref.
-        const sessionId = typeof remotePage.session_id === 'string'
-          ? toRemoteRef(remotePage.session_id)
-          : toRemoteRef(toLocalId(id));
-        return c.json({
-          messages: page,
-          session_id: sessionId,
-          has_more: hasMore,
-          next_before: nextBefore,
-        });
-      } catch (err) {
-        const mapped = mapRemoteError(c, err);
-        if (mapped) return mapped;
-        throw err;
-      }
-    }
-    // ADR-148 этап 2: страница истории — операция порта (`getMessagesPage`), а не
-    // нарезка полного документа: метаданные + страница прямо из таблицы
-    // (PostgreSQL) либо фоллбек на прежний путь (file/memory/remote).
-    const meta = await sessionManager.getSessionMeta(id);
-    if (!meta) {
-      return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
-    }
-    const messagesDenied = checkServiceProjectProjection(c, meta.projectId);
-    if (messagesDenied) return messagesDenied;
-    const pageResult = await sessionManager.getMessagesPage(id, { limit, ...(before !== undefined ? { before } : {}) });
-    if (!pageResult) {
-      // Сессию удалили между чтениями — тот же ответ, что и выше.
-      return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
-    }
-    let page = pageResult;
-    // История могла остаться с незафинализированным шагом (`status: 'streaming'`):
-    // UI принимает такое сообщение за живой ход (индикатор «идёт», «Стоп»,
-    // запись «прилипает» к концу ленты). Ремонт — только при отсутствии активного
-    // стрима, идемпотентно; сбой не должен ломать чтение.
-    //
-    // Это **узкий** путь: ремонт правит историю и требует полного документа,
-    // поэтому выполняется лишь когда черновик реально попал в отдаваемую
-    // страницу (незавершённый шаг — последнее/почти последнее сообщение
-    // истории, т.е. он в хвосте первой страницы). Нет черновика в странице —
-    // полной загрузки не происходит вовсе.
-    if (!meta.currentStream && page.messages.some(isStaleStreamingDraft)) {
-      try {
-        const repaired = await sessionManager.repairStaleStreamingMessages(id);
-        // Ремонт вернул свежий документ — страницу берём уже из него.
-        if (repaired.session) page = selectMessagePage(repaired.session.messages, limit, before);
-      } catch { /* best-effort */ }
-    }
-    // ADR-036: тот же носитель секретов, что и в `GET /:id` — право раскрытия
-    // то же (решается в одной точке — `resolveCanRevealSecrets`); метаданных
-    // сессии для решения достаточно (`ownerId`/`userId`).
-    const canReveal = await resolveCanRevealSecrets(c, meta);
-    return c.json({
-      // `index` — позиция в **полной** истории (не в странице): клиент
-      // склеивает страницы по нему.
-      messages: page.messages.map((m, i) => serializeMessage(m, page.startIndex + i, { redactSecrets: !canReveal })),
-      session_id: meta.id,
-      has_more: page.hasMore,
-      next_before: page.nextBefore,
-    });
-  });
-
-  // GET /:id/messages/:messageId — одно сообщение истории (целевая загрузка).
-  app.get('/:id/messages/:messageId', auth.requireAuth, scoped('sessions:read'), async (c) => {
-    const id = c.req.param('id');
-    const messageId = c.req.param('messageId');
-    // Гибрид: сообщение ищется в истории своей сессии; его id не префиксуется.
-    const forwarded = await forwardRemoteSession(
-      c, id, (client, localId) => client.getSessionMessage(localId, messageId),
-    );
-    if (forwarded) return forwarded;
-    const session = await sessionManager.getSession(id);
-    if (!session) {
-      return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
-    }
-    const messagesDenied = checkServiceProjectProjection(c, session.projectId);
-    if (messagesDenied) return messagesDenied;
-    const index = session.messages.findIndex((m) => m.id === messageId);
-    if (index < 0) {
-      return c.json(
-        { error: { code: 'MESSAGE_NOT_FOUND', message: messages.messageNotFound(c) } },
-        404,
-      );
-    }
-    // ADR-036: то же право раскрытия секретов, что у списка (одна точка —
-    // `resolveCanRevealSecrets`), DTO — как у элемента `GET /:id/messages`.
-    const canReveal = await resolveCanRevealSecrets(c, session);
-    return c.json(serializeMessage(session.messages[index]!, index, { redactSecrets: !canReveal }));
-  });
-
-  app.post('/:id/clear', auth.requireAuth, async (c) => {
-    const id = c.req.param('id');
-    // Гибрид: очистка истории — операция сессии её мира; ответ — её DTO.
-    const cleared = await forwardRemoteSession(
-      c, id, (client, localId) => client.clearSession(localId),
-      (result) => toRemote(result as Record<string, unknown>),
-    );
-    if (cleared) return cleared;
-    const existing = await sessionManager.getSession(id);
-    if (!existing) {
-      return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
-    }
-    // Правка — точечная (`mutateHistory`): свежий документ читается под локом
-    // порта, поэтому конкурентная правка/дозапись сообщений не затирается
-    // снимком clear (lost update). `updatedAt` двигается (паритет с
-    // `withLock`+`updateSession`).
-    const clearedResult = await sessionManager.mutateHistory(id, (s) => {
-      s.messages = s.messages.filter((m) => m.pinned);
-      s.pendingMessages = [];
-      s.inputTokens = 0;
-      s.outputTokens = 0;
-      s.totalTokens = 0;
-      s.inputCost = 0;
-      s.outputCost = 0;
-      s.cacheReadCost = 0;
-      s.cacheWriteCost = 0;
-    });
-    if (!clearedResult.ok) {
-      return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
-    }
-    // Точечный ответ — сводка **после** мутации (история уже очищена).
-    const session = (await sessionManager.getSession(id)) ?? existing;
-    // ADR-118 §4: история очищена (кроме закреплённых) — другие клиенты
-    // перечитывают ленту; очередь сброшена (`pendingMessages = []`).
-    eventBus.publish(id, 'session.messages.cleared', { session_id: id });
-    publishQueueState(eventBus, id, { pendingCount: 0, steerCount: 0, items: [] });
-    // ADR-119: `context_usage` — занятость контекста «прямо сейчас».
-    return c.json(
-      serializeSession(session, {
-        agentRegistry,
-        ...SUMMARY_SERIALIZE_OPTS,
-        contextOptimizer: deps.contextOptimizer,
-      }),
-    );
-  });
+  // ===========================================================================
+  // ADR-095 шаг S9: история сообщений сессии — `GET /:id/messages`,
+  // `GET /:id/messages/:messageId` и `POST /:id/clear` — под-фабрика
+  // `routes/sessions-messages.ts` (`createSessionMessagesRoutes`).
+  //
+  // Монтируется **внутрь** приложения сессий на прежнем месте (порядок
+  // регистрации роутов не менялся), то есть под тем же prefix-guard'ом доступа
+  // (инвариант 16: проверок доступа в обработчиках нет). Пагинация истории
+  // (ADR-148 этап 2: `limit`/`before`, страница — операцией порта
+  // `getMessagesPage`, узкий ремонт незафинализированного черновика) и событие
+  // `session.messages.cleared` уехали дословно.
+  // ===========================================================================
+  app.route(
+    '/',
+    createSessionMessagesRoutes({
+      requireAuth: auth.requireAuth,
+      scope: scoped,
+      forwardRemoteSession,
+      sessionManager,
+      eventBus,
+      agentRegistry,
+      // Дефолты `DEFAULT_MESSAGES` подставлены выше (слияние `opts.messages`) —
+      // здесь тексты уже разрешены.
+      messages: {
+        sessionNotFound: messages.sessionNotFound,
+        messageNotFound: messages.messageNotFound,
+      },
+      resolveCanRevealSecrets,
+      ...(deps.contextOptimizer ? { contextOptimizer: deps.contextOptimizer } : {}),
+      ...(deps.getRemoteClient ? { getRemoteClient: deps.getRemoteClient } : {}),
+    }),
+  );
 
   // POST /api/v2/sessions/:id/abort — «Стоп».
   //
@@ -4900,138 +4730,31 @@ export function createSessionRoutes(
     });
   });
 
-  // POST /api/v2/sessions/:id/view — серверная метка «исход последнего хода
-  // просмотрен» (ADR-118 §1).
+  // ===========================================================================
+  // ADR-095 шаг S9: durable-метки просмотра (`POST /:id/view`,
+  // `POST /:id/dismiss-error`, ADR-118 §1, PROP-154) — под-фабрика
+  // `routes/sessions-messages.ts` (`createSessionViewStateRoutes`).
   //
-  // Зачем: цвет названия сессии (жёлтый `warning` = «активность прекратилась,
-  // исход не просмотрен», зелёный `success` = «работы завершены») снимается
-  // меткой «просмотрено». Локальная метка (`ackedTurnKey` в notificationStore)
-  // живёт per-browser — на другом устройстве/в другом браузере цвет не снимался.
-  // Серверная метка (`status.viewedTurnKey`, durable, пишется точечной мутацией
-  // меты как `lastTurn`) делает «просмотрено» видимым у ВСЕХ клиентов: событие
-  // `session.updated` со сводкой разносит поле до дерева без перезагрузки.
-  //
-  // Идемпотентно: ключ текущего исхода уже равен `status.viewedTurnKey` — 200
-  // без записи и события. Исхода нет (ход ни разу не завершался) — 200
-  // `{viewed_turn_key: null}`, отмечать нечего. Сессии нет — 404, нет доступа —
-  // 403 (граничный prefix-guard; вид доступа принудительно `read` — см.
-  // `forceReadAccess` в `session-access-guard.ts`).
-  //
-  // Старый сервер без эндпоинта отвечает 404 — клиент трактует как «метка не
-  // записана» (локальная метка остаётся быстрым предпутём и фолбэком).
-  app.post('/:id/view', auth.requireAuth, scoped('sessions:read'), async (c) => {
-    const id = c.req.param('id');
-    // Гибрид: у удалённой сессии локальной записи нет (метка живёт на
-    // удалённой стороне). 404 — клиент no-op, локальная метка работает.
-    if (hasRemoteGetter && isRemoteRef(id)) {
-      return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
-    }
-    const session = await sessionManager.getSessionMeta(id);
-    if (!session) {
-      return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
-    }
-    const viewedTurnKey = lastTurnKeyOf(session.status.lastTurn);
-    // Исхода нет — отмечать нечего (и ключа для сравнения нет).
-    if (viewedTurnKey === null) {
-      return c.json({ viewed_turn_key: null });
-    }
-    if (session.status.viewedTurnKey === viewedTurnKey) {
-      // Уже отмечено: ни записи, ни события (идемпотентность).
-      return c.json({ viewed_turn_key: viewedTurnKey });
-    }
-    const result = await sessionManager.mutateMeta(id, (meta) => {
-      meta.status.viewedTurnKey = viewedTurnKey;
-    }, { touchUpdatedAt: false });
-    if (!result.found) {
-      return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
-    }
-    const fresh = await sessionManager.getSessionMeta(id);
-    if (fresh) {
-      eventBus.publish(fresh.id, 'session.updated', serializeSession(fresh, SUMMARY_SERIALIZE_OPTS));
-    }
-    return c.json({ viewed_turn_key: viewedTurnKey });
-  });
-
-  // POST /api/v2/sessions/:id/dismiss-error — серверная метка «плашка ошибки
-  // последнего хода снята человеком» (`status.dismissedErrorTurnKey`).
-  //
-  // Зачем: плашка финальной ошибки — **проекция** серверного `status.lastTurn`
-  // (`outcome: 'error'` + повторяемая причина), поэтому её нельзя «убрать»
-  // локально: она вернулась бы следующим рендером. Снять её может только смена
-  // исхода, а в сценарии `POST /:id/recovery/retry` → `200
-  // {status:'nothing_to_resume'}` сервер исход **не** меняет (повторять нечего:
-  // у реплики нет `metadata.stream_id` либо причина неповторяема). Локальная
-  // отметка клиента (`dismissedDurableErrorBySession`) жила per-browser — на
-  // другом устройстве и после перезагрузки плашка появлялась снова, хотя
-  // человек уже нажал «Повторить» и повторять было нечего.
-  //
-  // Почему ключ исхода, а не время/флаг: `turnKey` (`"<outcome>|<at>"`,
-  // `lastTurnKeyOf`) — идентичность записи. Новый исход последнего хода даёт
-  // другой ключ, поэтому отметка перестаёт действовать **сама**: плашка снова
-  // показывается («исчезла до смены исхода» — ровно нужный контракт). Булев флаг
-  // пришлось бы сбрасывать отдельной точкой (и он терялся бы при рестарте), а
-  // время клиента разъезжается с серверным `at` (часы, кэш ответа).
-  //
-  // Доступ — **чтение** сессии, а не запись: метка «человек снял плашку этого
-  // исхода» — durable view-state, как `viewedTurnKey`, а не изменение
-  // содержимого сессии. Отсюда же следствия:
-  //  - `VIEWER` проекта (читатель) снимает плашку — иначе инвариант «любой
-  //    клиент, открывший чат, гасит плашку у всех» не выполнялся бы;
-  //  - **архивная** сессия разрешена (PROP-154, архив read-only): запрос не
-  //    пишет историю/имя/проект, только метку просмотра — путь добавлен в
-  //    `allowArchivedWrite` (проверка архива в guard'е идёт по HTTP-методу).
-  //
-  // Scope — «**или**»: `sessions:read` (паритет с `/view`: читатель снимает
-  // плашку) **или** `sessions:prompt` (совместимость scoped-ключей: ключ с
-  // правом на промпты уже умел слать сообщения в сессию и не должен получить
-  // `403 SCOPE_REQUIRED` на снятии плашки её же ошибки; `requireScope`
-  // поддерживает «хотя бы один из», `required.some`). RBAC-уровень при этом
-  // решает граничный guard (`forceReadAccess` → вид доступа `read`), а не
-  // scope'ы: ослабления доступа нет.
-  //
-  // Идемпотентно: ключ уже равен — 200 без записи и без события. Исхода нет
-  // (ход ни разу не завершался) — 200 `{dismissed_turn_key: null}`, снимать
-  // нечего. Сессии нет — 404, нет доступа на чтение — 403 (граничный
-  // prefix-guard; вид доступа принудительно `read` — см. `forceReadAccess`).
-  //
-  // Гибрид: метка живёт на стороне владельца данных — `remote:`-сессия
-  // форвардится на её backend (как `recovery/retry`). Старый удалённый сервер
-  // без эндпоинта ответит 404 — клиент трактует это как «метка не записана»
-  // (остаётся локальная отметка `dismissDurableError`); новый пишет метку у
-  // владельца данных, и она видна всем клиентам его мира.
-  //
-  // Старый локальный сервер без эндпоинта отвечает 404 — та же трактовка.
-  app.post('/:id/dismiss-error', auth.requireAuth, scoped('sessions:read', 'sessions:prompt'), async (c) => {
-    const id = c.req.param('id');
-    // Гибрид: запись метки — на стороне владельца данных (форвард).
-    const forwarded = await forwardRemoteSession(
-      c, id, (client, localId) => client.dismissSessionError(localId), undefined, 200,
-    );
-    if (forwarded) return forwarded;
-    const session = await sessionManager.getSessionMeta(id);
-    if (!session) {
-      return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
-    }
-    const dismissedTurnKey = lastTurnKeyOf(session.status.lastTurn);
-    // Исхода нет — снимать нечего (и сравнивать не с чем).
-    if (dismissedTurnKey === null) {
-      return c.json({ dismissed_turn_key: null });
-    }
-    if (session.status.dismissedErrorTurnKey === dismissedTurnKey) {
-      // Уже снято этим исходом: ни записи, ни события (идемпотентность).
-      return c.json({ dismissed_turn_key: dismissedTurnKey });
-    }
-    const result = await sessionManager.mutateMeta(id, (meta) => {
-      meta.status.dismissedErrorTurnKey = dismissedTurnKey;
-    }, { touchUpdatedAt: false });
-    if (!result.found) {
-      return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
-    }
-    // Сводка без истории (инвариант 27): отметка доезжает до всех клиентов
-    // одним швом `publishSessionSummary`, а не копией ритуала по месту.
-    await publishSessionSummary(eventBus, sessionManager, id, { agentRegistry });
-    return c.json({ dismissed_turn_key: dismissedTurnKey });
-  });
+  // Второе монтирование того же модуля: `POST /:id/abort` между группами
+  // остаётся на своём месте (свой шаг волны), поэтому общая фабрика сдвинула бы
+  // порядок регистрации роутов. Монтируется **внутрь** приложения сессий на
+  // прежнем месте — под тем же prefix-guard'ом (инвариант 16: доступ решает он;
+  // вид доступа `read` — `forceReadAccess`/`allowArchivedWrite`).
+  // ===========================================================================
+  app.route(
+    '/',
+    createSessionViewStateRoutes({
+      requireAuth: auth.requireAuth,
+      scope: scoped,
+      forwardRemoteSession,
+      sessionManager,
+      eventBus,
+      agentRegistry,
+      // Дефолты `DEFAULT_MESSAGES` подставлены выше (слияние `opts.messages`).
+      messages: { sessionNotFound: messages.sessionNotFound },
+      hasRemoteGetter,
+    }),
+  );
 
   // ===========================================================================
   // ADR-095 шаг S6: подтверждения прав в сессии — `POST /:id/permissions/

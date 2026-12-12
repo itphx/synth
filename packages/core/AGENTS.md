@@ -884,7 +884,13 @@
   компактизация — `compactSessionContext` без хода, у обоих — шов бюджета ADR-157),
   detach/восстановление (`background`, `resume-subagent`, `recovery/retry`) —
   `routes/sessions-recovery.ts` (`createSessionRecoveryRoutes`, шаг S8; правила
-  продолжания/восстановления — только в шве `sessions/continue-work.ts`):
+  продолжания/восстановления — только в шве `sessions/continue-work.ts`),
+  история сообщений (`messages`, `messages/:messageId`, `clear`) и durable-метки
+  просмотра (`view`, `dismiss-error`) — `routes/sessions-messages.ts`
+  (`createSessionMessagesRoutes` и `createSessionViewStateRoutes`, шаг S9; две
+  под-фабрики в одном модуле — между группами стоит `POST /:id/abort`, поэтому
+  два монтирования сохраняют порядок регистрации; пагинация — порт
+  `getMessagesPage` ADR-148, view-state-метки — `touchUpdatedAt:false`, PROP-154):
   монтируются **внутрь** `createSessionRoutes` на прежних местах, шов форварда
   передаётся им явно — тип один (`SessionRemoteForward` в `routes/remote-forward.ts`).
 - LLM локальных сессий в гибриде — через `RemoteProvider` →
