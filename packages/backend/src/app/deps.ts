@@ -107,14 +107,11 @@ import {
   killOrphanProcesses,
   // ADR-126 §5: сервис реестра скриптов проекта (`!`-запуск).
   ScriptService,
-  // ADR-115: GC осиротевших вложений сообщений.
-  startAttachmentPruner,
+  // ADR-115: GC осиротевших вложений сообщений. Уборка вложений и временных
+  // каталогов медиа — в `app/telemetry.ts` (ADR-095, шаг B3).
   // ADR-115 × ADR-077: медиа-раннер (ffmpeg inline/remote) и серверные миниатюры.
   createMediaRunner,
   ThumbnailService,
-  // ADR-115 × ADR-077: уборка временных каталогов медиа-раннера
-  // (`{workspacesRoot}/.synth-media/*`) — после жёсткого kill они остаются.
-  startMediaTempPruner,
   // ADR-114: сервис worktree (per-session рабочий каталог) + публикация
   // `worktree.updated` в каналы сессий проекта.
   WorktreeService,
@@ -125,38 +122,13 @@ import {
   createStorageContextAsync,
   initTlsTrust,
   applyStartupProxyConfig,
-  attachBusMetrics,
-  startSessionMetrics,
-  startStorageMetrics,
-  // ADR-094/PROP-047: метрики памяти (`synth_memory_*`).
-  startMemoryMetrics,
-  // ADR-107: телеметрия контекста памяти и recall (`synth_memory_context_*`,
-  // `synth_memory_recall_*`).
-  createMemoryTelemetry,
-  registerDecisionMetrics,
-  createSchedulerMetrics,
   // ADR-094/ADR-077: метрики пула исполнителей (`synth_executor_*`).
   createExecutorMetricsCollector,
-  createWebhookMetrics,
-  createEventMetrics,
   // PROP-141 (Часть B): метрики таймеров (`synth_timer_*`, ADR-094).
   createTimerMetrics,
-  // ADR-094/ADR-115: метрики вложений (`synth_attachment_*`) + установка их
-  // sink'а (сервис вложений собирается внутри фабрики роутов сессий).
-  createAttachmentMetrics,
-  setAttachmentMetricsHook,
-  // ADR-106 Ф1/Ф2: счётчик решений Authority-слоя (`synth_authority_decisions_total`)
-  // и guard-слоя (решение считается; в enforced-режиме — применяется).
-  createAuthorityMetrics,
-  // PROP-136 (слайс 136a): журнал исполнений команд + его метрики.
-  createCommandAuditLog,
-  createCommandAuditMetrics,
   // ADR-136/ADR-126 §5: парная запись `finished` по терминальному переходу
   // фонового скрипта.
   createScriptRunAuditFinisher,
-  // PROP-136b (слайс 136b-2a): зеркальный чекер команд (провайдер + метрики).
-  createCommandPolicyMetrics,
-  createCommandPolicyProvider,
   AuthorityGuard,
   // PROP-145 (фаза 5d): Authority-слой как **сужающее** подкрепление шва
   // `canUseSecret` (действие `use` × цель `secret`) — гейт собирается из того же
@@ -171,7 +143,6 @@ import {
   materializeInheritedPolicyForChildren,
   buildApprovalResponderProfile,
   createApprovalCoverageResolver,
-  startEventJournalMetrics,
   // ADR-101 (Э5): движок пайплайнов, исполнители шагов, обработчики выходов.
   PipelineArtifactStore,
   PipelineEngine,
@@ -272,6 +243,9 @@ import { createEgressPolicies, createRuntimePolicies } from './runtime-policies.
 // ADR-095 (шаг B2): MCP-контур — менеджер соединений, сид реестра и доступ
 // коннекторов (`app/mcp-services.ts`).
 import { createMcpAccessServices, createMcpServices } from './mcp-services.js';
+// ADR-095 (шаг B3): телеметрия, метрики, журналы исполнений и политик —
+// доменные сборщики (`app/telemetry.ts`).
+import { createCommandPolicyTelemetry, createTelemetry } from './telemetry.js';
 
 /**
  * ADR-096 (W2.4): единая точка сборки слоя хранения backend — `app.ts` строит
@@ -1098,87 +1072,33 @@ export async function createBackendDeps(
         // Живой резолвер: retention-настройка применяется на каждом тике.
         getRetentionDays: () => backgroundSettings.getRetentionDays(),
       });
-  // ADR-094/ADR-115: метрики вложений (`synth_attachment_*`) — создаются до GC,
-  // чтобы счётчик удалённых объектов был доступен при первом прогоне.
-  const attachmentMetrics = metrics ? createAttachmentMetrics(metrics) : undefined;
-  // ADR-115: GC осиротевших вложений (нет ссылок `blob_refs` + объект старше
-  // `attachments.gcDays`; `<= 0` — без ограничения).
-  const stopAttachmentPruner = storageDegraded
-    ? () => {}
-    : startAttachmentPruner({
-        blobs: storageContext.blobs,
-        blobRefs: storageContext.blobRefs,
-        gcDays: () => attachmentsSettings.getConfig().gcDays,
-        ...(attachmentMetrics ? { metrics: attachmentMetrics } : {}),
-      });
-
-  // ADR-115 × ADR-077: уборка временных каталогов медиа-раннера
-  // (`{workspacesRoot}/.synth-media/<uuid>`). После жёсткого kill раннер не
-  // успевает убрать каталог (`finally` не выполняется) — такие каталоги
-  // копятся на общем томе. TTL 1 ч, интервал 6 ч, best-effort: каталога нет —
-  // нечего убирать (создавать его не надо). В деградированном режиме
-  // хранилища уборка не нужна (медиа не обрабатывается).
-  const stopMediaTempPruner = storageDegraded
-    ? () => {}
-    : startMediaTempPruner({ workspacesRoot: config.workspacesRoot });
-
-  // ADR-094: доменные коллекторы. `metrics` приходит только при
-  // `metrics.enabled=true` — иначе реестр остаётся пустым (`/metrics` → 404).
-  // Фоновые таймеры `unref`-ятся; остановка — `stopMetricsCollectors` на
-  // graceful shutdown (`app.ts`/`main.ts`).
-  const stopMetricsCollectors: Array<() => void> = [];
-  // ADR-094: доменные хуки (колбэки сервисов) — создаются только при включённых метриках.
-  const schedulerJobMetrics = metrics ? createSchedulerMetrics(metrics) : undefined;
-  const webhookDeliveryMetrics = metrics ? createWebhookMetrics(metrics) : undefined;
-  const eventMetrics = metrics ? createEventMetrics(metrics) : undefined;
-  // ADR-106 Ф1: решения Authority-слоя (`synth_authority_decisions_total`) —
-  // лейблы только `action`/`effect`/`source`, без id (ADR-094).
-  const authorityMetrics = metrics ? createAuthorityMetrics(metrics) : undefined;
-  // PROP-136 (слайс 136a): append-only журнал исполнений `execute_shell`/
-  // `sandbox_exec`. Managed-профиль включает его по умолчанию
-  // (`security.commandAudit.enabled`, `loadBackendConfig`).
-  const commandAuditMetrics = metrics ? createCommandAuditMetrics(metrics) : undefined;
-  const commandAuditLog = createCommandAuditLog({
+  // ADR-095 (шаг B3): контур наблюдаемости (метрики вложений и их sink-хук,
+  // GC осиротевших вложений, уборка временных каталогов медиа-раннера, доменные
+  // коллекторы ADR-094, телеметрия памяти ADR-107 и append-only журнал
+  // исполнений команд PROP-136) вынесен в доменный сборщик `app/telemetry.ts`.
+  // Собирается на прежнем месте: ниже хуки получают webhooks, планировщик,
+  // Authority-слой, оркестратор и терминалы.
+  const {
+    stopAttachmentPruner,
+    stopMediaTempPruner,
+    stopMetricsCollectors,
+    schedulerJobMetrics,
+    webhookDeliveryMetrics,
+    eventMetrics,
+    authorityMetrics,
+    memoryTelemetry,
+    commandAuditLog,
+  } = await createTelemetry({
+    config: config.synth,
+    workspacesRoot: config.workspacesRoot,
     dataDir,
-    ...(config.synth.security?.commandAudit ? { config: config.synth.security.commandAudit } : {}),
-    ...(commandAuditMetrics ? { metrics: commandAuditMetrics } : {}),
+    storage: storageContext,
+    storageDegraded,
+    metrics,
+    eventBus,
+    sessionManager,
+    attachmentsSettings,
   });
-  if (metrics) {
-    // ADR-115: сервис вложений собирается внутри фабрики роутов сессий, куда
-    // метрики не прокинуть — ставим хуки в sink коллектора (снимается на stop).
-    stopMetricsCollectors.push(setAttachmentMetricsHook(attachmentMetrics ?? null));
-    stopMetricsCollectors.push(attachBusMetrics(metrics, eventBus));
-    stopMetricsCollectors.push(startSessionMetrics(metrics, sessionManager));
-    stopMetricsCollectors.push(
-      startStorageMetrics(metrics, {
-        sessions: fileStore,
-        projects: projectStore,
-        providers: providerStore,
-        models: modelStore,
-        agents: agentStore,
-        webhooks: webhookStore,
-        schedules: scheduleStore,
-        eventBindings: eventBindingStore,
-        eventRoutes: routeRuleStore,
-        dataDir,
-        backend: storageContext.kind,
-        degraded: () => Boolean(storageContext.degraded),
-      }),
-    );
-    stopMetricsCollectors.push(registerDecisionMetrics(metrics));
-    // ADR-094: размер журнала внешних событий (фон, раз в 5 минут).
-    stopMetricsCollectors.push(startEventJournalMetrics(metrics, eventJournal));
-    // ADR-094/PROP-047: метрики памяти (`synth_memory_*`) — пересчёт на скрейпе.
-    stopMetricsCollectors.push(startMemoryMetrics(metrics, {
-      facts: storageContext.memoryFacts,
-      indexes: storageContext.memoryIndexes,
-    }));
-  }
-
-  // ADR-107: телеметрия памяти — блоки памяти в промпте хода и recall-запросы
-  // плагина памяти. Метрики выключены — телеметрии нет (плагин и ход работают
-  // как раньше).
-  const memoryTelemetry = metrics ? createMemoryTelemetry(metrics) : undefined;
 
   // ADR-052 (этап II): исходящие webhooks — реестр подписок (signing-секрет
   // `whsec_…` шифруется at-rest мастер-ключом), append-only журнал доставок и
@@ -1339,15 +1259,15 @@ export async function createBackendDeps(
       runtimeSecurity.promptInjection,
     ).config;
   }
-  // PROP-136b (слайс 136b-2a): зеркальный чекер команд (`security.commandPolicy`).
-  // Managed-профиль поднимает `failMode` до `closed` (`loadBackendConfig`);
-  // `enabled: true` без адреса — ошибка старта (fail-closed).
-  const commandPolicyMetrics = metrics ? createCommandPolicyMetrics(metrics) : undefined;
-  const commandPolicyProvider = securityConfig?.commandPolicy
-    ? createCommandPolicyProvider(securityConfig.commandPolicy, {
-        ...(commandPolicyMetrics ? { metrics: commandPolicyMetrics } : {}),
-      })
-    : null;
+  // ADR-095 (шаг B3): зеркальный чекер команд (`security.commandPolicy`) —
+  // второй этап `app/telemetry.ts`: эффективная секция `security` мёржится здесь,
+  // ниже блока метрик, поэтому чекер строится на прежнем месте. Managed-профиль
+  // поднимает `failMode` до `closed` (`loadBackendConfig`); `enabled: true` без
+  // адреса — ошибка старта (fail-closed, PROP-136b).
+  const { commandPolicyProvider } = createCommandPolicyTelemetry({
+    securityConfig,
+    metrics,
+  });
   // ADR-071 §2.3: runtime-политика встроенных инструментов (админка) приоритетнее config.yaml
   const runtimeToolsPolicy = await settingsStore.getToolsPolicy();
   const toolsPolicy = runtimeToolsPolicy ?? config.synth.tools.policy;
