@@ -82,7 +82,7 @@
 Метрики-гейт этих файлов (потолки — в `scripts/size-budget.json`, сверка — `scripts/adr-check.mjs`):
 
 <!-- code-metrics: packages/core/src/engine/orchestrator.ts = 12522 -->
-<!-- code-metrics: packages/core/src/server/routes/sessions.ts = 5674 -->
+<!-- code-metrics: packages/core/src/server/routes/sessions.ts = 5553 -->
 <!-- code-metrics: packages/ui/src/stores/transportStore.ts = 5564 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/run-cycle.ts = 4186 -->
 <!-- code-metrics: packages/core/src/server/app/deps.ts = 1824 -->
@@ -839,6 +839,31 @@ REMOTE_UNAVAILABLE`), payload'ы `permission.replied`/`permission.hold` и DTO
 публикаций (`publish-census`) и мест принятия решений
 (`backend/src/app/approval-ws.test.ts`, `DECISION_POINTS`).
 
+**Декомпозиция (сессии, шаг S7):** сжатие контекста (ADR-119/ADR-157:
+`POST /:id/summarize`, `POST /:id/context/compact`) вынесено в под-фабрику
+`routes/sessions-compact.ts` (`createSessionCompactRoutes`) — тем же способом
+(монтирование внутрь на прежнем месте): пути, коды (`400
+INVALID_REQUEST`/`VALIDATION_ERROR`, `404 NOT_FOUND`, `429
+BUDGET_EXHAUSTED`/`QUEUE_FULL`, `500 INTERNAL_ERROR`, `502
+REMOTE_UNAVAILABLE`), формы ответов (`{status:'enqueued', stream_id}`,
+`{compressed, before_tokens?, after_tokens?, reason?}`) и гибридные ветки не
+менялись. Поведение дословно прежнее: суммаризация кладёт в очередь служебное
+сообщение (`metadata.type:'summarization_request'`, `reason:'manual'`, профиль
+`mode`) через `enqueueUserMessage` с принципалом инициатора (ADR-106 Ф4) и
+снимком групп (ADR-140 Ф2), шаг сжатия в ленте и обработка
+`finish_reason: length` остаются в движке; компактизация идёт поверх
+`orchestrator.compactSessionContext` (тот же `forceCompression`, что у
+overflow-восстановления) без сообщения и хода; оба пути спрашивают шов бюджета
+до траты токенов. Узкий интерфейс `SessionCompactRoutesDeps` (`requireAuth`,
+`scope`, `chainMiddleware`, `forwardRemoteSession`, `sessionManager`,
+`eventBus`, `queueManager`, `processMessage`, `orchestrator`, тексты группы
+`SessionCompactRouteMessages`, `contextOptimizer`, `budgetAdmission`,
+`resolveAuthor`, `resolveUserId`, `resolveUserGroups`, `getRemoteClient` — у
+`summarize` свой провод: профиль сжатия уезжает аргументом клиента).
+5 553 строки вместо 5 674 (новый модуль — 312), потолок снижен тем же диффом;
+перепись публикаций переведена на новый файл и имя фабрики (`session-updated`
+в этих путях не публикуется — списки не менялись).
+
 ✅ Реализовано (2026-10-15). Итог по объектам (было → стало) и состояние на 2026-12-11:
 
 | Объект | Было | Стало | Сегодня | Результат |
@@ -873,12 +898,13 @@ REMOTE_UNAVAILABLE`), payload'ы `permission.replied`/`permission.hold` и DTO
    `plugin-services`, `event-ingress`, `orchestrator-services`). В `deps.ts` остались швы
    композиционного корня: хранилище, `processMessage`, `resumeAfterQuestion`, отложенное
    boot-восстановление, Authority-слой, `live`-аксессоры и `return {…}`.
-2. `core/src/server/routes/sessions.ts` (6 783 → **5 674**, волна S идёт: шаг S1 —
+2. `core/src/server/routes/sessions.ts` (6 783 → **5 553**, волна S идёт: шаг S1 —
    вопросы сессии `routes/sessions-questions.ts`, шаг S2 — заметки `routes/sessions-notes.ts`,
    шаг S3 — ссылки/merge `routes/sessions-references.ts`, шаг S4 — жизненный цикл
    `routes/sessions-lifecycle.ts`, шаг S5 — оптимизация контекста
    `routes/sessions-optimization.ts`, шаг S6 — подтверждения прав
-   `routes/sessions-permissions.ts`) —
+   `routes/sessions-permissions.ts`, шаг S7 — сжатие контекста
+   `routes/sessions-compact.ts`) —
    по группам роутов (CRUD, сообщения/очередь, архив,
    перенос, экспорт); риск ниже среднего (есть матрица доступа `session-idor-matrix.test.ts`) (~2 д).
 3. `ui/src/stores/transportStore.ts` (5 564) — по осям состояния (сообщения/сокет/очередь/индикаторы);

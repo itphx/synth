@@ -878,7 +878,10 @@
   напрямую, а не `SessionRemoteForward`), подтверждения прав (`permissions*`) —
   `routes/sessions-permissions.ts` (`createSessionPermissionsRoutes`, шаг S6;
   ответ пользователя принимает только реестр — `ApprovalRegistry.claim`, ADR-106 Ф3;
-  шаг реестра и публикации `permission.replied`/`permission.hold` уехали с роутами):
+  шаг реестра и публикации `permission.replied`/`permission.hold` уехали с роутами),
+  сжатие контекста (`summarize`, `context/compact`) — `routes/sessions-compact.ts`
+  (`createSessionCompactRoutes`, шаг S7; суммаризация — служебное сообщение в очередь,
+  компактизация — `compactSessionContext` без хода, у обоих — шов бюджета ADR-157):
   монтируются **внутрь** `createSessionRoutes` на прежних местах, шов форварда
   передаётся им явно — тип один (`SessionRemoteForward` в `routes/remote-forward.ts`).
 - LLM локальных сессий в гибриде — через `RemoteProvider` →

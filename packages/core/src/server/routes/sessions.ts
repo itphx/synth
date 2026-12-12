@@ -3,7 +3,6 @@ import type { Context } from 'hono';
 import { stripServerOwnedMetadata } from '../message-metadata.js';
 import type { createMiddleware } from 'hono/factory';
 import type { SessionManager, EventBus, QueueProcessorManager, ChatOrchestrator, ContextOptimizer, RequestSessionService } from '../../index.js';
-import type { CompressionMode } from '../../engine/context/optimizer.js';
 import type { SessionTree } from '../../sessions/manager.js';
 import { MessageRole, SESSION_MODES, generateStreamId, nowISO, sessionUpdateSchema, sessionMcpUpdateSchema, createResolveAuthorName, PROJECT_ICON_KEYS, PROJECT_COLOR_KEYS, isProjectIconKey, isProjectColorKey, isSteerMode, DEFAULT_STEER_MODE, MAX_STEER_INJECTIONS_PER_TURN, STEERING_ERROR_CODES, SUBAGENT_INPUT_BLOCKED_CODE, isSubagentChildSession } from '@itphx/synth-shared';
 import type { Message, Project, Session, SessionMeta, SessionWorktree, AttachmentsConfig, StickyNotesLimits, AgentDefinition } from '@itphx/synth-shared';
@@ -146,6 +145,7 @@ import { createSessionReferencesRoutes } from './sessions-references.js';
 import { createSessionLifecycleRoutes } from './sessions-lifecycle.js';
 import { createSessionOptimizationRoutes } from './sessions-optimization.js';
 import { createSessionPermissionsRoutes } from './sessions-permissions.js';
+import { createSessionCompactRoutes } from './sessions-compact.js';
 // ADR-126 §5: реестр скриптов проекта (`!`-запуск) — HTTP-контур в контуре сессии.
 import { createSessionScriptRoutes } from './session-scripts.js';
 import type { SessionScriptRouteMessages } from './session-scripts.js';
@@ -5370,160 +5370,39 @@ export function createSessionRoutes(
     }
   });
 
-  app.post('/:id/summarize', auth.requireAuth, async (c) => {
-    const id = c.req.param('id');
-    // ADR-119: профиль сжатия (`summarization` — итоги беседы, `compaction` —
-    // рабочее состояние по коду/проекту). Тело или query; по умолчанию —
-    // `summarization` (значение по умолчанию).
-    const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
-    const rawMode = typeof body.mode === 'string' && body.mode !== ''
-      ? body.mode
-      : (c.req.query('mode') ?? '');
-    let mode: CompressionMode = 'summarization';
-    if (rawMode !== '') {
-      if (rawMode !== 'summarization' && rawMode !== 'compaction') {
-        return c.json({ error: { code: 'VALIDATION_ERROR', message: 'mode должен быть "summarization" или "compaction"' } }, 400);
-      }
-      mode = rawMode;
-    }
-    if (hasRemoteGetter && isRemoteRef(id)) {
-      const remoteClient = resolveClient();
-      if (!remoteClient) {
-        return c.json({ error: { code: 'REMOTE_UNAVAILABLE', message: 'Гибридный режим не настроен' } }, 502);
-      }
-      try {
-        const result = await remoteClient.summarizeSession(toLocalId(id), mode);
-        return c.json(result);
-      } catch (err) {
-        const mapped = mapRemoteError(c, err);
-        if (mapped) return mapped;
-        throw err;
-      }
-    }
-    const session = await sessionManager.getSession(id);
-    if (!session) {
-      return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
-    }
-    if (!deps.contextOptimizer) {
-      return c.json({ error: { code: 'INTERNAL_ERROR', message: 'Context optimizer not configured' } }, 500);
-    }
-    if (!session.settings.provider || !session.settings.model) {
-      return c.json({ error: { code: 'INVALID_REQUEST', message: 'No provider/model configured for session' } }, 400);
-    }
-    // Профиль задан явно — проверка по нему, а не по эффективному режиму
-    // сессии: ручной запуск работает независимо от авто-стратегии (ADR-119).
-    const canCompress = typeof deps.contextOptimizer.canCompress === 'function'
-      ? deps.contextOptimizer.canCompress(session, mode)
-      : deps.contextOptimizer.canSummarize(session);
-    if (!canCompress) {
-      return c.json({ error: { code: 'INVALID_REQUEST', message: 'No messages to compress (need at least one full turn before the tail)' } }, 400);
-    }
-
-    const streamId = generateStreamId();
-    const sysMsg: Message = {
-      id: streamId,
-      role: MessageRole.SYSTEM,
-      seq: 0,
-      origin: 'local',
-      parts: [{ id: generateStreamId(), type: 'text', data: '' }],
-      content: '',
-      createdAt: nowISO(),
-      disabled: false,
-      pinned: false,
-      hidden: false,
-      author: await resolveAuthor(c),
-      metadata: { type: 'summarization_request', reason: 'manual', mode, stream_id: streamId },
-    };
-
-    // ADR-106 Ф4: принципал инициатора (ручная суммаризация — ввод от
-    // пользователя, а не системный ход).
-    // ADR-140 Ф2: снимок групп пользователя — вместе с принципалом.
-    const summarizerPrincipal = resolveUserPrincipal(await resolveUserId(c), [], resolveUserGroups(c));
-    let result: Awaited<ReturnType<typeof enqueueUserMessage>>;
-    try {
-      result = await enqueueUserMessage(
-        sessionManager, eventBus, session.id, sysMsg, queueManager, processMessage,
-        undefined,
-        {
-          ...(summarizerPrincipal ? { principal: summarizerPrincipal } : {}),
-          // ADR-157: ручная суммаризация — **LLM-ход** (движок зовёт модель через
-          // `handleSummarization`), поэтому приём спрашивает тот же шов бюджета,
-          // что и `POST /:id/prompt` (дефект аудита 0.14.0: суммаризация жгла
-          // токены при исчерпанном hard-лимите). Отказ — до постановки в очередь.
-          ...(deps.budgetAdmission
-            ? { admission: (sid: string, msg: Message) => deps.budgetAdmission!(sid, msg) }
-            : {}),
-        },
-      );
-    } catch (err) {
-      if (err instanceof BudgetExhaustedError) {
-        return c.json({
-          error: { code: err.code, message: err.message, details: err.details },
-        }, 429);
-      }
-      throw err;
-    }
-    if (!result) {
-      return c.json({ error: { code: 'QUEUE_FULL', message: 'Queue is full' } }, 429);
-    }
-    return c.json({ status: 'enqueued', stream_id: streamId });
-  });
-
-  // POST /api/v2/sessions/:id/context/compact — ручная компактизация контекста.
+  // ===========================================================================
+  // ADR-095 шаг S7: сжатие контекста сессии — `POST /:id/summarize` и
+  // `POST /:id/context/compact` — под-фабрика `routes/sessions-compact.ts`.
   //
-  // Служебная операция обслуживания («Сжать контекст» в плашке заполнения):
-  // **сообщение не отправляется** и ход не начинается — в отличие от
-  // `POST /:id/summarize` (там в очередь кладётся служебный запрос). Работа
-  // идёт поверх того же `forceCompression`, что у overflow-восстановления
-  // (`orchestrator.compactSessionContext`), — второго пути сжатия нет.
-  //
-  // Доступ — prefix-guard `/:id` (мутация: владелец/участник с правом
-  // редактирования/ADMIN/LEAD). Ошибки сжатия — не 500: штатный ответ
-  // `{compressed: false, reason}` (нечего сжимать, режим выключен, провайдер
-  // недоступен).
-  app.post('/:id/context/compact', chainMiddleware([auth.requireAuth, scoped('sessions:prompt')]), async (c) => {
-    const id = c.req.param('id');
-    // Гибрид: сжатие выполняет сторона сессии (у неё история и провайдер).
-    // Контракт ответа — тот же (`{compressed, before_tokens?, after_tokens?,
-    // reason?}`): роут есть только в новом ядре, старое ответит 404 —
-    // ошибка удалённой стороны отдаётся как есть (`mapRemoteError`).
-    const forwarded = await forwardRemoteSession(
-      c, id,
-      (client, localId) => client.request<unknown>(
-        'POST',
-        `/api/v2/sessions/${encodeURIComponent(localId)}/context/compact`,
-      ),
-    );
-    if (forwarded) return forwarded;
-
-    // ADR-157: ручная компактизация — тоже **LLM-ход** (`forceCompression`
-    // зовёт модель), хотя сообщения в очередь не кладёт. Значит, шов бюджета
-    // спрашивается здесь — до вызова сжатия: при исчерпанном hard-лимите
-    // токены не тратятся, ответ — `429 BUDGET_EXHAUSTED` с плоскими `details`
-    // (тот же отказ, что у `POST /:id/prompt`/`/:id/summarize`).
-    if (deps.budgetAdmission) {
-      const rejection = await deps.budgetAdmission(id);
-      if (rejection) {
-        const exhausted = rejection instanceof BudgetExhaustedError ? rejection : null;
-        return c.json({
-          error: {
-            code: exhausted?.code ?? 'BUDGET_EXHAUSTED',
-            message: rejection.message,
-            ...(exhausted ? { details: exhausted.details } : {}),
-          },
-        }, 429);
-      }
-    }
-
-    if (typeof orchestrator.compactSessionContext !== 'function') {
-      // Минимальный оркестратор (тесты/иная сборка) — сервис сжатия недоступен,
-      // но это не ошибка клиента: отвечаем штатной формой.
-      return c.json({ compressed: false, reason: 'unavailable' });
-    }
-
-    const result = await orchestrator.compactSessionContext(id);
-    return c.json(result);
-  });
+  // Монтируется **внутрь** приложения сессий на прежнем месте (порядок
+  // регистрации роутов не менялся), то есть под тем же prefix-guard'ом доступа
+  // (инвариант 16: проверок доступа в обработчиках нет). Поведение дословно
+  // прежнее: суммаризация ставит в очередь служебный запрос
+  // (`summarization_request`) через общий funnel `enqueueUserMessage` с
+  // принципалом и шагом бюджета (ADR-157), компактизация работает поверх
+  // `orchestrator.compactSessionContext` без сообщения и хода.
+  // ===========================================================================
+  app.route(
+    '/',
+    createSessionCompactRoutes({
+      requireAuth: auth.requireAuth,
+      scope: scoped,
+      chainMiddleware,
+      forwardRemoteSession,
+      sessionManager,
+      eventBus,
+      queueManager,
+      processMessage,
+      orchestrator,
+      messages,
+      ...(deps.contextOptimizer ? { contextOptimizer: deps.contextOptimizer } : {}),
+      ...(deps.budgetAdmission ? { budgetAdmission: deps.budgetAdmission } : {}),
+      resolveAuthor,
+      resolveUserId,
+      resolveUserGroups,
+      ...(deps.getRemoteClient ? { getRemoteClient: deps.getRemoteClient } : {}),
+    }),
+  );
 
   app.get('/:id/children', auth.requireAuth, async (c) => {
     const id = c.req.param('id');
