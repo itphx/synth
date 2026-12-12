@@ -99,7 +99,9 @@
 <!-- code-metrics: packages/ui/src/stores/transport/history.ts = 728 -->
 <!-- code-metrics: packages/ui/src/stores/transport/live-turn.ts = 761 -->
 <!-- code-metrics: packages/ui/src/stores/transport/queue.ts = 432 -->
-<!-- code-metrics: packages/core/src/engine/tools/task/run-cycle.ts = 4186 -->
+<!-- code-metrics: packages/core/src/engine/tools/task/run-cycle.ts = 4144 -->
+<!-- code-metrics: packages/core/src/engine/tools/task/retry-policy.ts = 110 -->
+<!-- code-metrics: packages/core/src/engine/tools/task/queue-drain.ts = 66 -->
 <!-- code-metrics: packages/core/src/server/app/deps.ts = 1824 -->
 <!-- code-metrics: packages/backend/src/app/deps.ts = 1875 -->
 <!-- code-metrics: packages/backend/src/app/orchestrator-services.ts = 923 -->
@@ -1415,6 +1417,49 @@ single-flight загрузка (`mergeHistory`/`fetchHistory`/`runHistoryMergeLo
 `wsTransportClient()`. Потолок фасада снижен `751 → 387` тем же диффом, новый модуль
 закреплён строкой `code-metrics` (486 — ниже порога бюджета).
 
+**Декомпозиция (run-cycle, шаг K1):** **политика повторов** и **дренаж очереди дочерней
+сессии** вынесены из `core/src/engine/tools/task/run-cycle.ts` (`4 186` → **4 144** строк):
+
+- `task/retry-policy.ts` (**110**) — `SUBAGENT_MAX_ATTEMPTS`, `SUBAGENT_RETRY_DELAYS_MS`,
+  `SUBAGENT_EMPTY_RESPONSE_MAX_ATTEMPTS`, `sleepAbortable` (перенесены дословно) плюс два
+  шва, которые раньше были россыпью в теле цикла: `resolveSubagentRetryPolicy`
+  (`config.retry` → `extra.retry` → `LLM_*`-дефолт, кламп 0..10, лестница пауз) и
+  `subagentRetryDelayMs` (сборка `retryDelayMs` из классификации ошибки + `Retry-After`);
+- `task/queue-drain.ts` (**66**) — `MAX_CHILD_QUEUE_DRAIN` и `runSubagentWithQueueDrain`
+  (ADR-149: ровно один проход дренажа после успешного прогона, новый `streamId` второго
+  прохода).
+
+**Классификация и эскалация пауз не дублировались:** их источник — единый модуль политики
+(`engine/llm-error.ts`, ADR-041) — `classifyLlmErrorFor`, `isLlmErrorRecoverable`,
+`retryDelayMs` (`Retry-After` приоритетнее лестницы, для `rate_limit` — эскалация
+5→15→45→120 с, иначе базовая лестница с jitter ±25 %), `retryAfterMsFromError`. Своей копии
+правил в `retry-policy.ts` нет — он лишь слой саб-агента поверх них (так и записано в шапке
+модуля). Инварианты ADR-041 («Стабильность провайдеров 1» — honour `Retry-After` + jitter +
+эскалация; «Стабильность провайдеров 2» — автовозобновление под бюджетом `recovery` через
+`auto-resume.ts`; пустой ответ модели ≠ успех) держатся на перенесённых константах без
+изменения значений: `run-cycle.test.ts` проверяет `SUBAGENT_MAX_ATTEMPTS`/`_DELAYS`/
+`_EMPTY_RESPONSE_MAX_ATTEMPTS` и весь путь ретраев/пустого финала — зелёный без правок.
+
+**Публичная поверхность не изменилась** — **8 имён до и после, набор совпадает** (`diff`
+переписи по AST пуст): `runSubagent`, `SubagentRunConfig`, `SUBAGENT_MAX_ATTEMPTS`,
+`SUBAGENT_RETRY_DELAYS_MS`, `SUBAGENT_EMPTY_RESPONSE_MAX_ATTEMPTS`, `sleepAbortable`,
+`runSubagentWithQueueDrain`, `MAX_CHILD_QUEUE_DRAIN`. Ни один тест не правился
+(`run-cycle*.test.ts`, `detachable.ts`, `tool.test.ts`).
+
+**Состояние — без циклов.** Дренаж вызывается **после** прогона и должен звать `runSubagent`,
+а `run-cycle.ts` реэкспортирует дренаж (поверхность неизменна) — статический импорт в
+обратную сторону дал бы цикл `run-cycle ↔ queue-drain`. Поэтому прогон передаётся в шов
+**явным параметром** (`runSubagentWithQueueDrain(config, runSubagent)`), а фасад даёт
+однострочный делегат `runSubagentWithQueueDrain(config)` через импорт-алиас
+`drainChildQueue`; тип конфига едет `import type` (в рантайме не существует).
+
+**Дословность** (построчный `diff`): тела перенесённого совпадают с исходными
+строка-в-строку — расхождения только механические: сигнатура шва дренажа (добавлен параметр
+`runSubagent`, остальное тело включая `const result = await runSubagent(config)` — без правок:
+имя параметра совпало с прежним вызовом), блоки импортов и шапки модулей. Потолок
+`run-cycle.ts` снижен `4186 → 4144` тем же диффом; новые модули (110 и 66 строк) ниже порога
+800, их потолок держит общий порог `pnpm size`, обязательные строки `code-metrics` — выше.
+
 ✅ Реализовано (2026-10-15). Итог по объектам (было → стало) и состояние на 2026-12-11:
 
 | Объект | Было | Стало | Сегодня | Результат |
@@ -1475,7 +1520,9 @@ single-flight загрузка (`mergeHistory`/`fetchHistory`/`runHistoryMergeLo
    `stores/transport/live-turn.ts`, 761; шаг T3 — ось «очередь клиента»
    `stores/transport/queue.ts`, 432) — по осям состояния (сообщения/сокет/очередь/индикаторы);
    риск средний (UI-состояние, e2e тонкое) (~1.5–2 д).
-4. `core/src/engine/tools/task/run-cycle.ts` (4 186) — цикл саб-агента на фазы; риск средний (~1–2 д).
+4. `core/src/engine/tools/task/run-cycle.ts` (4 186 → **4 144**, волна R идёт: шаг K1 —
+   политика повторов `task/retry-policy.ts` и дренаж очереди `task/queue-drain.ts`) — цикл
+   саб-агента на фазы; риск средний (~1–2 д).
 5. `core/src/engine/orchestrator.ts` (12 522) — **последним**, фазами под тестами, начиная с остатка 6b-2;
    риск высокий (~3–5 д).
 

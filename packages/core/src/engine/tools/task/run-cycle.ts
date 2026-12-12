@@ -6,7 +6,7 @@
  * (`task-resume.ts`). ADR-095 (шаг 5): вынесено из `task.ts` без изменения
  * поведения.
  */
-import { MessageRole, nowISO, generateId, generateStreamId, makeTextPart, appendReasoningBlock, effortForReasoningLevel } from '@itphx/synth-shared';
+import { MessageRole, nowISO, generateId, makeTextPart, appendReasoningBlock, effortForReasoningLevel } from '@itphx/synth-shared';
 import type { Message, ReasoningBlock, SessionMode, PlanMode, TokenUsage, ToolContext, ToolForLLM, ToolResult, ToolDefinition, LLMReasoningBlock, ReasoningLevel, EffortLevel, MessageDeliveredPayload, StepFinishedPayload, EventType, PermissionDecision, TodoItem, LlmFinishReason, PermissionConfig } from '@itphx/synth-shared';
 import type { BaseProvider, LLMMessage, CancellationToken } from '../../../providers/base.js';
 import { buildChatOptions } from '../../../providers/base.js';
@@ -14,7 +14,8 @@ import { EventBus } from '../../../events/bus.js';
 import { buildDenyResult, executeToolDef } from '../tool-execution.js';
 import { errorText } from '../error-text.js';
 import { runToolBatch, type ToolBatchOutcome } from '../tool-batch.js';
-import { classifyLlmErrorFor, DEFAULT_DOOM_LOOP_MODE, doomLoopStopText, isLlmErrorRecoverable, LLM_MAX_ATTEMPTS, LLM_RETRY_DELAYS_MS, MAX_DOOM_LOOP_COUNT, clampMaxAttempts, retryAfterMsFromError, retryDelayMs, type DoomLoopMode } from '../../llm-error.js';
+import { classifyLlmErrorFor, DEFAULT_DOOM_LOOP_MODE, doomLoopStopText, isLlmErrorRecoverable, MAX_DOOM_LOOP_COUNT, retryAfterMsFromError, type DoomLoopMode } from '../../llm-error.js';
+import { runSubagentWithQueueDrain as drainChildQueue } from './queue-drain.js';
 import { computeUsageCost } from '../../../providers/usage.js';
 import type { UsageCost } from '../../../providers/usage.js';
 import { applySubagentRoleDenies } from '../../permission/derive.js';
@@ -34,7 +35,6 @@ import { buildMaxStepsPrompt, maxStepsAssistantMessage } from '../../llm/max-ste
 import { t as sm, i18n as i18nMeta } from '../../system-messages.js';
 import { debug, info, warning } from '../../../logger.js';
 import { appendChildMessage, createChildSessionLifecycle } from './child-session.js';
-import { resumeInitialMessages } from './resume-target.js';
 import {
   publishPartDelta,
   publishPartUpdated,
@@ -96,19 +96,24 @@ import { applyToolContentFilter } from '../../security/tool-content.js';
 import { resolveBrowserProfile } from '../../../execution/profile-binding.js';
 import type { ContextMode, SubagentRetryConfig, TaskExtra } from './types.js';
 
-/** Retry саб-агента: максимум попыток LLM-вызова (единая политика — LLM_MAX_ATTEMPTS). */
-export const SUBAGENT_MAX_ATTEMPTS = LLM_MAX_ATTEMPTS;
-/** Backoff между попытками (единая политика — LLM_RETRY_DELAYS_MS). */
-export const SUBAGENT_RETRY_DELAYS_MS = LLM_RETRY_DELAYS_MS;
+import {
+  resolveSubagentRetryPolicy,
+  subagentRetryDelayMs,
+  sleepAbortable,
+  SUBAGENT_EMPTY_RESPONSE_MAX_ATTEMPTS,
+} from './retry-policy.js';
+
 /**
- * Максимум попыток на **пустой финальный ответ** модели (ADR-041 × ADR-150).
- *
- * Отдельный счётчик (не `LLM_MAX_ATTEMPTS` провайдерного пути): пустой ответ —
- * не ошибка транспорта, а результат, который надо диагностировать и попросить
- * модель исправить. Повтор считается **циклом**, провайдерный retry-путь для
- * класса `empty_completion` не тратит попытки (иначе получилось бы 3×3 вызовов).
+ * Политика повторов саб-агента вынесена в `task/retry-policy.ts` (ADR-095, шаг K1):
+ * константы попыток/backoff, разрешение retry-параметров прогона и пауза
+ * `sleepAbortable`. Поверхность модуля прежняя — реэкспорт.
  */
-export const SUBAGENT_EMPTY_RESPONSE_MAX_ATTEMPTS = LLM_MAX_ATTEMPTS;
+export {
+  SUBAGENT_MAX_ATTEMPTS,
+  SUBAGENT_RETRY_DELAYS_MS,
+  SUBAGENT_EMPTY_RESPONSE_MAX_ATTEMPTS,
+  sleepAbortable,
+} from './retry-policy.js';
 
 /**
  * ADR-118 §1: запись вызова инструмента — одна и та же форма у
@@ -194,18 +199,6 @@ export interface SubagentRunConfig {
   ctx: ToolContext;
   /** Override retry-параметров (иначе extra.retry или дефолт 3 попытки / 5-15-30с). */
   retry?: SubagentRetryConfig;
-}
-
-/** Пауза backoff порциями с проверкой отмены. Возвращает true, если отмена. */
-export async function sleepAbortable(ms: number, isAborted: () => boolean): Promise<boolean> {
-  const SLICE_MS = 200;
-  let waited = 0;
-  while (waited < ms) {
-    if (isAborted()) return true;
-    await new Promise((resolve) => setTimeout(resolve, Math.min(SLICE_MS, ms - waited)));
-    waited += SLICE_MS;
-  }
-  return isAborted();
 }
 
 /**
@@ -473,10 +466,8 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
   // — единая (`LLM_RETRY_DELAYS_MS`), `delaysMs` записи — когда задан явно.
   // Кламп 0..10: 0 — без ретраев (терминальный отказ с первого сбоя), как у
   // основной сессии; прежнее `Math.max(1, …)` запрещало 0.
-  const retryCfg = config.retry ?? extra.retry
-    ?? { maxRetries: LLM_MAX_ATTEMPTS, delaysMs: LLM_RETRY_DELAYS_MS };
-  const retryMaxAttempts = clampMaxAttempts(retryCfg.maxRetries ?? LLM_MAX_ATTEMPTS);
-  const retryDelaysMs = retryCfg.delaysMs && retryCfg.delaysMs.length > 0 ? retryCfg.delaysMs : LLM_RETRY_DELAYS_MS;
+  const { maxAttempts: retryMaxAttempts, delaysMs: retryDelaysMs } =
+    resolveSubagentRetryPolicy(config.retry, extra.retry);
 
   // ─── Permissions дочерней сессии (ADR-029): живое наследование по цепочке `parentId` ──
   // Правила родителя не копируются в ребёнка: они читаются сейчас по цепочке,
@@ -2245,10 +2236,10 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
           // приоритетнее лестницы, для `rate_limit` — нарастающая эскалация
           // (5→15→45→120 с), иначе — базовая лестница (`retryDelaysMs` из настроек
           // саб-агента, обратная совместимость) с jitter ±25 %.
-          const delay = retryDelayMs({
+          const delay = subagentRetryDelayMs({
             attempt,
             errorType,
-            retryAfterMs: retryAfterMsFromError(err),
+            error: err,
             baseDelaysMs: retryDelaysMs,
           });
           publish?.('subagent.retry', {
@@ -4139,48 +4130,15 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
 }
 
 /**
- * Потолок дренажа очереди ребёнка за один проход (ADR-149): «один проход
- * на пачку, без накопления» — забираем не больше этого числа сообщений,
- * остаток ждёт следующей доставки.
- */
-export const MAX_CHILD_QUEUE_DRAIN = 5;
-
-/**
- * Прогон саб-агента **с дренажем очереди** дочерней сессии (ADR-149).
+ * Дренаж очереди дочерней сессии (ADR-149) вынесен в `task/queue-drain.ts`
+ * (ADR-095, шаг K1): поверхность модуля прежняя — `MAX_CHILD_QUEUE_DRAIN` и
+ * `runSubagentWithQueueDrain` остаются его экспортами.
  *
- * У дочерней сессии нет `QueueProcessor`: сообщение, доставленное занятому
- * ребёнку с `delivery: 'queue'` (ADR-149), лежит в `pendingMessages` и
- * ждёт. После текущего прогона ребёнок сам делает **ровно один** проход
- * продолжения: сообщения переносятся в историю, история уходит в LLM — и цикл
- * идёт снова. Больше одного прохода не делаем (остаток очереди ждёт следующей
- * доставки) — иначе ребёнок «накапливал» бы ввод.
- *
- * Дренаж — только после **успешного** завершения прогона: после провала
- * провайдера или «Стопа» очередь не продолжаем (пользователь/ошибка важнее
- * доставленного уточнения).
+ * Цикл прогона передаётся в шов **явно** (а не импортом из этого модуля):
+ * `queue-drain` реэкспортируется отсюда, и статический импорт в обратную
+ * сторону дал бы цикл `run-cycle ↔ queue-drain`. Тело шва от этого не менялось.
  */
-export async function runSubagentWithQueueDrain(config: SubagentRunConfig): Promise<ToolResult> {
-  const result = await runSubagent(config);
-  // Провал или «Стоп» — очередь ребёнка не продолжаем.
-  if (result.isError || result.metadata?.stopped_by === 'user') return result;
+export { MAX_CHILD_QUEUE_DRAIN } from './queue-drain.js';
 
-  const sessionManager = config.extra.sessionManager;
-  const childSessionId = config.childSessionId;
-  // Чистый `none`-контекст (без дочерней сессии) — очереди нет.
-  if (!sessionManager || !childSessionId) return result;
-
-  // Пачка сообщений очереди → история ребёнка (атомарно, порт).
-  const pending = await sessionManager.takePendingMessages(childSessionId, MAX_CHILD_QUEUE_DRAIN);
-  // Очередь пуста — продолжать нечем.
-  if (pending.length === 0) return result;
-
-  // Сессия могла быть удалена — второй проход не делаем.
-  const fresh = await sessionManager.getSession(childSessionId);
-  if (!fresh) return result;
-
-  // Новый `streamId` второго прохода: иначе запись причины остановки
-  // (`dedupeKey`) и маркер `currentStream` совпали бы с первым прогоном.
-  const extra: TaskExtra = { ...config.extra, streamId: generateStreamId() };
-  // Ровно один повторный проход — остаток очереди ждёт следующей доставки.
-  return runSubagent({ ...config, initialMessages: resumeInitialMessages(fresh), extra });
-}
+export const runSubagentWithQueueDrain = (config: SubagentRunConfig): Promise<ToolResult> =>
+  drainChildQueue(config, runSubagent);
