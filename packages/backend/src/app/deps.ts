@@ -6,7 +6,7 @@ import { mkdir } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type {
-  ToolsDisabledConfig, DecisionConfig, Message,
+  ToolsDisabledConfig, DecisionConfig,
 } from '@itphx/synth-shared';
 import {
   ensureDataDir, parsePrincipalId, resolveDefaultWorkspace, resolveSecretKey, resolveStorageBackend,
@@ -23,12 +23,10 @@ import type { ResolvedExecutionConfig } from '@itphx/synth-shared';
 import { DEFAULT_TOOL_OUTPUT_MAX_BYTES, DEFAULT_TOOL_OUTPUT_MAX_LINES } from '@itphx/synth-shared/config';
 import type { InstanceRuntimeMeta } from '@itphx/synth-core';
 import {
-  ContextBuilder, ContextOptimizer, ChatOrchestrator,
+  ContextOptimizer, ChatOrchestrator,
   enqueueUserMessage,
-  // ADR-157: бюджеты — оценщик расхода (роллапы + дельта) и служба-шов.
-  BudgetEvaluator,
-  BudgetService,
-  createAdmissionMetrics,
+  // ADR-157: бюджеты — оценщик расхода (роллапы + дельта) и служба-шов
+  // собираются в `app/budget-services.ts` (шаг B10).
   createToolRegistry, createAgentRegistry,
   // Планировщик обращений к провайдерам (п.9): единый реестр загрузки на процесс.
   ProviderLoadRegistry,
@@ -207,6 +205,9 @@ import { createPipelineServices } from './pipeline-services.js';
 // ADR-095 (шаг B9): автоматизации инстанса (вебхуки, шедулер, таймеры) —
 // доменные сборщики (`app/automation-services.ts`).
 import { createSchedulerServices, createWebhookServices } from './automation-services.js';
+// ADR-095 (шаг B10): контекст сессии и бюджеты — доменный сборщик
+// (`app/budget-services.ts`).
+import { createBudgetServices } from './budget-services.js';
 
 /**
  * ADR-096 (W2.4): единая точка сборки слоя хранения backend — `app.ts` строит
@@ -492,51 +493,24 @@ export async function createBackendDeps(
   // late-bound — шина создаётся после менеджера сессий).
   sessionDeleteEventBusRef.bus = eventBus;
 
-  // ADR-157: бюджеты (лимиты по стоимости/токенам) — один оценщик и одна служба
-  // на процесс (кеш расхода 30 с + дельта текущих ходов общие для HTTP, WS,
-  // cron/таймеров и движка). В managed-режиме права разграничивает backend
-  // (ADMIN/LEAD на чтение, ADMIN на запись), а решение о лимите — общее ядро.
-  const admissionMetrics = metrics ? createAdmissionMetrics(metrics) : undefined;
-  const budgetEvaluator = new BudgetEvaluator({
-    repo: analyticsRollups,
-    log: (message) => console.warn(message),
-  });
-  const budgetService = new BudgetService({
-    evaluator: budgetEvaluator,
-    settings: settingsStore,
-    sessionMeta: async (sessionId) => {
-      try {
-        const meta = await sessionManager.getSessionMeta(sessionId);
-        if (!meta) return null;
-        return {
-          ...(meta.ownerId ? { ownerId: meta.ownerId } : {}),
-          ...(meta.userId ? { userId: meta.userId } : {}),
-          ...(meta.projectId ? { projectId: meta.projectId } : {}),
-        };
-      } catch {
-        return null;
-      }
+  // ADR-095 (шаг B10): контекст сессии и бюджеты — доменный сборщик
+  // `app/budget-services.ts`: `ContextBuilder` (ADR-070), метрика отказов приёма
+  // (ADR-094), один оценщик и одна служба бюджета на процесс (ADR-157) и шов
+  // hard-лимита. Собран на прежнем месте: `budgetAdmission` читает геттер
+  // очереди (шаг B7), `budgets`/`contextBuilder` уходят в объект зависимостей.
+  const { contextBuilder, budgetService, budgetAdmission } = createBudgetServices({
+    dataDir,
+    // Порты слоя хранения (ADR-096): файлы контекста, профили (роли владельца),
+    // настройки (правила лимитов) и роллапы аналитики (источник расхода).
+    storage: {
+      contextFiles: contextConfig,
+      profiles: profilesStore,
+      settings: settingsStore,
+      analyticsRollups,
     },
-    ownerRoles: async (ownerId) => (await profilesStore.loadProfile(ownerId))?.roles,
-    ...(admissionMetrics ? { onRejected: admissionMetrics } : {}),
+    metrics,
+    sessionManager,
   });
-  /**
-   * ADR-157: шов hard-бюджета — до постановки в очередь (HTTP, WS, cron,
-   * таймеры, фоновые уведомления). Bypass — восстановление/ремонт
-   * (`metadata.resumed`): это не новый запрос человека, а доигрывание
-   * принятого хода, иначе остались бы незакрытые `tool_call_id` (ADR-155).
-   */
-  const budgetAdmission = async (sessionId: string, message?: Message): Promise<Error | null> => {
-    try {
-      if (message?.metadata?.resumed === true) return null;
-      return await budgetService.admit({ sessionId });
-    } catch (err) {
-      console.warn(
-        `[budgets] проверка не удалась (${sessionId}): ${err instanceof Error ? err.message : String(err)}`,
-      );
-      return null;
-    }
-  };
 
   // ADR-095 (шаг B6): фоновые прогоны и уведомления — отдельный доменный
   // сборщик (`app/background-runs.ts`): доставка завершения фонового прогона
@@ -827,13 +801,6 @@ export async function createBackendDeps(
     eventBus,
     webhookDeliveryMetrics,
     egressResolver,
-  });
-
-  // Context builder
-  const contextBuilder = new ContextBuilder(contextConfig, {
-    profilesStore,
-    projectDataDir: `${dataDir}/projects`,
-    defaultLanguage: 'ru',
   });
 
   // ADR-095 (шаг B4): каталог провайдеров/моделей и резолверы доступа (снимки
