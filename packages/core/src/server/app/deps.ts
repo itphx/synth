@@ -82,14 +82,12 @@ import {
   // ADR-149 × ADR-150: единый шов авто-возобновления прерванного хода
   // (info-блок `restart_resumed` + метка `superseded_by_resume`) — общий с backend.
   resumeInterruptedTurn,
-  // PROP-097 (блок 5b): сервис фоновых шелл-процессов + retention логов.
-  ProcessService,
+  // PROP-097 (блок 5b): retention логов фоновых шелл-процессов (сам сервис
+  // собирается в `app/execution-services.ts`, ADR-095 шаг 2).
   startProcessLogPruner,
   // PROP-097 × ADR-150: добивание осиротевших фоновых процессов по pid
   // (реестр пометил прогон `orphaned`, но сам процесс остался жить в ОС).
   killOrphanProcesses,
-  // ADR-126 §5: сервис реестра скриптов проекта (`!`-запуск).
-  ScriptService,
   // ADR-115: GC осиротевших вложений сообщений (blob-хранилище + `blob_refs`).
   startAttachmentPruner,
   // ADR-115 × ADR-077: медиа-раннер (ffmpeg inline/remote) и серверные миниатюры.
@@ -98,11 +96,6 @@ import {
   // ADR-115 × ADR-077: уборка временных каталогов медиа-раннера
   // (`{workspacesRoot}/.synth-media/*`) — после жёсткого kill они остаются.
   startMediaTempPruner,
-  // ADR-114: сервис worktree (per-session рабочий каталог) + публикация
-  // `worktree.updated` в каналы сессий проекта.
-  WorktreeService,
-  publishWorktreeUpdated,
-  startWorktreeSweeper,
   attachAnalyticsActivityHooks,
   startAnalyticsRollupPruner,
   sessionAxes,
@@ -131,16 +124,10 @@ import {
   createCommandAuditMetrics,
   // PROP-136: append-only журнал исполнений `execute_shell`/`sandbox_exec`.
   createCommandAuditLog,
-  // ADR-136/ADR-126 §5: парная запись `finished` по терминальному переходу
-  // фонового скрипта.
-  createScriptRunAuditFinisher,
   // PROP-136b (слайс 136b-2a): метрики зеркального чекера команд
   // (`synth_command_policy_*`) и сам провайдер.
   createCommandPolicyMetrics,
   createCommandPolicyProvider,
-  // ADR-094/ADR-077: метрики пула исполнителей (`synth_executor_*`) — приёмник
-  // для клиента удалённого порта.
-  createExecutorMetricsCollector,
   startEventJournalMetrics,
   // ADR-036: общий AuditLogger LLM Gateway (оркестратор + HTTP-роут аудита).
   AuditLogger,
@@ -162,15 +149,6 @@ import {
   createAgentStepExecutor,
   createPipelineExitHandler,
   createPipelineMetrics,
-  // PROP-132 (Ф3в): сервис терминалов инстанса + настройки секции `terminal`
-  // (env > runtime > config > default, по каждому полю).
-  createTerminalService,
-  resolveTerminalSettings,
-  // PROP-135: порт терминала — тем же роутером, что и порт тулов.
-  createTerminalPortResolver,
-  // PROP-132 (Ф5): сообщение-уведомление о завершении запуска команды в
-  // терминале (точка сборки — тот же нотификатор, что у фоновых процессов).
-  buildTerminalRunNotification,
   // ADR-115 × ADR-101: вложения прогона — derive для text-only модели шага.
   createPipelineAttachmentDerive,
   // ADR-101 §9 / ADR-116: артефакты прогонов — blob-порт + `blob_refs`.
@@ -203,12 +181,7 @@ import {
 import { syncProvidersFromEnv } from '../../providers/sync-from-env.js';
 // PROP-145 (шаг 3b): ключи провайдеров — единый резолвер (env > vault > legacy).
 import { ProviderApiKeyCache } from '../../security/provider-api-key.js';
-import { createInstanceExecutionPort } from '../../execution/factory.js';
-import { createExecutionRouter } from '../../execution/router.js';
-import {
-  attachExecutorMcpSource,
-  createExecutorMcpPoolResolver,
-} from '../../engine/mcp/executor-mcp-source.js';
+import { attachExecutorMcpSource } from '../../engine/mcp/executor-mcp-source.js';
 import {
   mergeLlmGatewayConfig, mergeSecurityConfig,
   mergeEventsConfig, mergeDecisionConfig, mergePluginsConfig,
@@ -253,6 +226,10 @@ import { createLocalOwnerResolver, LOCAL_USER_ID } from '../local-owner.js';
 // ADR-095 (шаг 1): живые runtime-политики + egress — отдельный доменный сборщик
 // (`app/runtime-policies.ts`), чтобы контейнер зависимостей не разрастался.
 import { createRuntimePolicies } from './runtime-policies.js';
+// ADR-095 (шаг 2): контур исполнения (порт/роутер исполнения, терминалы,
+// фоновые процессы, скрипты, worktrees) — отдельный доменный сборщик
+// (`app/execution-services.ts`), чтобы контейнер зависимостей не разрастался.
+import { createExecutionServices } from './execution-services.js';
 // ACL моделей: единый резолвер доступа (роли/пользователи/группы) и его шов для
 // точек входа — HTTP, WS и движок спрашивают один и тот же объект.
 import { resolveSessionModelAccessPrincipal, type ModelAccessGate, type ModelAccessPrincipal } from '../../models/model-access.js';
@@ -1684,202 +1661,37 @@ export async function createStandaloneDeps(
     bundleStore,
   });
 
-  // ADR-077: порт исполнения команд. Режим (`inline`/`remote`) — параметр
-  // запуска процесса (инвариант 24), поэтому порт собирается здесь, при
-  // старте, и не переинициализируется на лету. Выбор режима — фабрика
-  // `execution/factory.ts` (`remote` → удалённый порт, fail-closed).
-  //
-  // ADR-094: удалённому порту передаётся приёмник метрик исполнения
-  // (`synth_executor_*`): очередь, занятость пула, ожидание и исход команд.
-  // Реестр метрик в пакет исполнителя не попадает — только узкий интерфейс.
-  const executorMetrics = metrics ? createExecutorMetricsCollector(metrics) : undefined;
-  // PROP-135 Ф4b-1: при `provider: http` адреса исполнителей приходят от
-  // provisioner'а — instance-порт собирается **лениво** (на instance-пул),
-  // статический `execution.remote.url` не требуется.
-  const executionPort = await createInstanceExecutionPort(
+  // ADR-095 (шаг 2): контур исполнения — порт и роутер исполнения, терминалы,
+  // фоновые процессы, реестр скриптов и worktrees — отдельный доменный сборщик
+  // (`app/execution-services.ts`). Порядок сборки, проверки `storageDegraded`/
+  // `backgroundService`, console-логи и порядок восстановления снимков
+  // терминалов — прежние (поведение не меняется).
+  const {
+    executionPort, executionRouter, executorMcpResolvePool,
+    terminalService, processService, scriptService, worktreeService,
+  } = await createExecutionServices({
+    config,
+    dataDir,
+    // Порты слоя хранения (ADR-096): настройки, проекты, блобы, worktrees.
+    storage: {
+      settings: settingsStore,
+      projects: projectStore,
+      blobs: storageContext.blobs,
+      worktrees: storageContext.worktrees,
+    },
+    storageDegraded,
+    metrics,
     effectiveExecutionConfig,
-    executorMetrics ? { metricsSink: executorMetrics } : undefined,
-  );
-
-  // PROP-135 Ф4a: роутер портов исполнения (пулы/профили). Порты профилей
-  // создаются **на старте** (инвариант 24: `execution.*` — параметр запуска),
-  // поэтому роутер синхронен: `portFor(profile)` отдаёт порт профиля.
-  // Instance-порт переиспользуется (второй клиент удалённого пула не нужен).
-  const executionRouter = await createExecutionRouter({
-    config: effectiveExecutionConfig,
-    ...(executorMetrics ? { metricsSink: executorMetrics } : {}),
-    instancePort: executionPort,
-  });
-
-  // PROP-135 слайс 5b-2: резолвер **проектного** (браузерного) пула для
-  // вызовов MCP-инструментов исполнителя: по `projectId` цели — адреса и
-  // токен пула `project:<id>:browser:<profile>`. Роутер не умеет отдавать
-  // ссылку (`poolRefFor` нет — `inline`/вырожденный роутер) → резолвера нет,
-  // вызовы идут с инстанс-пула (прежнее поведение).
-  const executorMcpResolvePool = createExecutorMcpPoolResolver(executionRouter);
-
-  // PROP-132 (Ф3в): сервис терминалов инстанса — **один экземпляр на процесс**
-  // (реестр живых терминалов, поток вывода, ввод, лимиты, аудит, метрики).
-  //
-  // Жизненный цикл — здесь, а не в `mount-routes.ts`: сервис гасится на
-  // graceful shutdown (`stopTerminalService`), а мастер-выключатель
-  // `terminal.enabled` применяется **live** (`setEnabled`): живые терминалы
-  // закрываются, создание новых запрещается — рестарт не нужен.
-  //
-  // Зависимости: порт исполнения (PTY открывается на точке исполнения,
-  // ADR-077), шина сессий (метаданные терминала), журнал исполнений команд
-  // (ADR-136 — только метаданные), реестр метрик (ADR-094) и менеджер
-  // сессий (правило idle: живой терминал не убиваем, пока в сессии идёт ход).
-  //
-  // PROP-135: порт терминала выбирается **тем же** роутером, что и порт тулов
-  // (профиль по binding'у + область пула + `workspaceSubPath`) — терминал живёт
-  // на той же точке исполнения, что и ход сессии.
-  const terminalPortResolver = createTerminalPortResolver({
-    router: executionRouter,
-    // ADR-148: резолвер профиля читает только `settings` сессии.
-    sessions: { getSession: (id: string) => sessionManager.getSessionMeta(id) },
-    projects: { load: (id: string) => projectStore.load(id) },
-    agents: { get: (role: string) => agentRegistry.get(role) },
-    workspacesRoot: config.workspacesRoot ?? join(dataDir, 'workspaces'),
-  });
-  // Эффективные настройки секции `terminal` (env > runtime > config > default,
-  // по каждому полю): читаются **до** сборки сервиса — параметры выполнения
-  // (`idleMinutes`/`maxPerProject`/`maxPerInstance`), оболочка новых терминалов
-  // и журналирование ввода приезжают стартовыми значениями, а дальше меняются
-  // live из `/api/v2/settings/terminal`.
-  const terminalRuntime = await settingsStore.getTerminal();
-  const terminalSettings = resolveTerminalSettings({
-    ...(config.terminalConfig ? { config: config.terminalConfig } : {}),
-    runtime: terminalRuntime,
-    env: process.env,
-  });
-  const terminalService = createTerminalService({
-    port: executionPort,
-    resolvePort: terminalPortResolver,
-    blobs: storageContext.blobs,
+    sessionManager,
+    agentRegistry,
     eventBus,
     commandAuditLog,
-    ...(metrics ? { metrics } : {}),
-    // ADR-148: правило idle терминала смотрит только `currentStream`.
-    sessions: { getSession: (id: string) => sessionManager.getSessionMeta(id) },
-    limits: {
-      idleMs: terminalSettings.idleMinutes * 60_000,
-      maxPerProject: terminalSettings.maxPerProject,
-      maxPerInstance: terminalSettings.maxPerInstance,
-    },
-    defaultShell: terminalSettings.shell,
-    auditInput: terminalSettings.auditInput,
-    // PROP-132 (Ф5): результат запуска команды в терминале приходит в сессию
-    // **сообщением** — тем же нотификатором, что у фоновых шелл-процессов
-    // (ADR-113): ровно одна копия (steer при активном ходе, иначе очередь).
-    onRunFinished: async (run, terminal) => {
-      const sessionId = terminal?.sessionId ?? run.sessionId;
-      if (!sessionId) {
-        // Терминал без привязки к сессии — уведомлять некуда (только лог).
-        console.warn(
-          `[terminal] терминал ${run.terminalId} не привязан к сессии — результат запуска ${run.runId} не доставлен`,
-        );
-        return;
-      }
-      await notifyBackgroundParent(sessionId, buildTerminalRunNotification(run));
-    },
+    notifyBackgroundParent,
+    backgroundService,
+    backgroundSettings,
+    effectiveSkillsTrustedProjectDirs,
+    defaultWorkingDir,
   });
-  // PROP-132: восстановление терминалов из снимков — тот же порядок
-  // приоритета. Значение применяется **до** восстановления: выключенное
-  // восстановление → снимки не поднимаются (их уберёт reaper).
-  terminalService.setAutoRestore(terminalSettings.autoRestore);
-  // Снимки терминалов поднимаются **до** применения мастер-выключателя:
-  // восстановление поднимает **процесс** (новый PTY) для терминалов, живых на
-  // момент остановки, — при выключенном контуре они сразу закрываются
-  // (`setEnabled(false)`), при включённом возвращаются с сохранённой историей
-  // вывода.
-  const restoredTerminals = await terminalService.restoreFromSnapshots();
-  if (restoredTerminals > 0) {
-    console.log(`[terminal] восстановлено терминалов из снимков: ${restoredTerminals}`);
-  }
-  terminalService.setEnabled(terminalSettings.enabled);
-
-  // PROP-097 (блок 5b): сервис фоновых шелл-процессов.
-  //
-  // Тот же порт исполнения, что у тулов (ADR-077): фон — это лишь способ
-  // ожидания, а не отдельный путь исполнения. Учёт прогона — общий реестр
-  // фоновых прогонов (`kind: 'process'`), лог — blob-хранилище (ADR-096).
-  // В деградированном режиме хранилища сервиса нет (писать некуда).
-  //
-  // Логгер сервиса: предупреждения — в вывод процесса (в journal — консоль).
-  const processLogger = { warn: (message: string) => console.warn(message) };
-  const processService = backgroundService
-    ? new ProcessService({
-        executionPort,
-        background: backgroundService,
-        blobs: storageContext.blobs,
-        eventBus,
-        // Снимок — fallback; живой предел лога читается при создании лога.
-        limits: { maxLogBytes: config.backgroundConfig?.logMaxBytes ?? 10_485_760 },
-        getMaxLogBytes: () => backgroundSettings.getMaxLogBytes(),
-        logger: processLogger,
-        // ADR-136/ADR-126 §5: терминальный переход фонового процесса
-        // дописывает в журнал исполнений парную запись `finished`
-        // (только метаданные — вывод процесса не пишется).
-        onFinished: createScriptRunAuditFinisher({
-          audit: commandAuditLog,
-          logger: processLogger,
-        }),
-      })
-    : undefined;
-
-  // ADR-126 §5: сервис реестра скриптов проекта (`!`-запуск).
-  //
-  // Тот же экземпляр получают HTTP-роуты `/api/v2/sessions/:id/scripts*` и
-  // тулы `script_list`/`script_run`. Создаётся только вместе с
-  // `processService`: запускать скрипты негде (фоновые процессы в
-  // деградированном режиме хранилища не создаются — писать прогоны некуда).
-  const scriptService = processService
-    ? new ScriptService({
-        config: {
-          dataDir,
-          scriptsPaths: config.scriptsConfig?.paths ?? [],
-          trustedProjectDirs: effectiveSkillsTrustedProjectDirs,
-        },
-        processService,
-      })
-    : undefined;
-
-  // ADR-114: сервис worktree (per-session рабочий каталог).
-  //
-  // Один инстанс на процесс: его получают HTTP-роуты проектов
-  // (`/projects/:id/worktrees*`), тулы `git_worktree_*` и привязка сессии
-  // (`PATCH /sessions/:id { worktreeId }`). Порт инвентаря — из контекста
-  // хранения (ADR-096); git-команды — через порт исполнения (ADR-077);
-  // `onUpdated` публикует `worktree.updated` в каналы сессий проекта
-  // (ADR-114 §6, ADR-024). В деградированном режиме хранилища сервиса нет
-  // (писать некуда — split-brain).
-  const worktreeService = storageDegraded
-    ? undefined
-    : new WorktreeService({
-        repository: storageContext.worktrees,
-        workspacesRoot: config.workspacesRoot ?? join(dataDir, 'workspaces'),
-        execution: executionPort,
-        defaultWorkingDir,
-        // Привязанная живая сессия — по полю `session.worktree` (ADR-114 §1.3).
-        resolveAttachedSession: async (worktreeId: string) => {
-          const sessions = await sessionManager.listSessions(undefined);
-          return sessions.find((s) => s.worktree?.worktreeId === worktreeId)?.id;
-        },
-        onUpdated: (projectId: string, detail) => {
-          void publishWorktreeUpdated({ eventBus, sessionStore: sessionManager }, {
-            projectId,
-            ...(detail.worktreeId !== undefined ? { worktreeId: detail.worktreeId } : {}),
-            action: detail.action,
-          });
-        },
-      });
-
-  // ADR-114 §7.4: sweep осиротевших записей worktree при старте процесса
-  // (записи без каталога — их чистит и prune проекта, §7.3). Фоново: старт
-  // **не блокируется**, ошибка — в лог, процесс продолжает жить. В деградированном
-  // режиме хранилища сервиса нет — вычищать нечего.
-  if (worktreeService) startWorktreeSweeper(worktreeService);
 
   // ADR-077 (шаг B2): в split-режиме MCP-серверы поднимаются **в исполнителе**
   // (браузерные/tier-4 тулы) — control plane забирает их состав и инструменты
