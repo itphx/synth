@@ -863,6 +863,10 @@
   (`server/routes/sessions.ts`): ответы нормализуются в `remote:`, вложенные id —
   `toLocalId`. Список задач сессии (`todos*`) форвардится отдельно — своей
   фабрикой `createSessionTodoRoutes` (см. «План/ToDo/журнал/инварианты»).
+  Вопросы сессии (`questions*`) вынесены под-фабрикой
+  `routes/sessions-questions.ts` (`createSessionQuestionsRoutes`, ADR-095 шаг S1):
+  монтируется **внутрь** `createSessionRoutes` на прежнем месте, шов форварда
+  передаётся ей явно — тип один (`SessionRemoteForward` в `routes/remote-forward.ts`).
 - LLM локальных сессий в гибриде — через `RemoteProvider` →
   `POST /api/v2/llm/chat/completions` (`providers/remote.ts`); режим — `remote.llm`
   (`server` | `local` | `auto`). Токен берётся у `RemoteSession.getToken()`

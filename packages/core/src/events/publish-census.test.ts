@@ -681,8 +681,8 @@ const OUT_OF_SCOPE_WRITE_PATHS: readonly SkippedWritePath[] = [
   { file: 'server/routes/sessions.ts', key: 'createSessionRoutes POST /:id/references', why: 'контур `session.reference.added` (ссылка; не реестр инстанса)' },
   { file: 'server/routes/sessions.ts', key: 'createSessionRoutes DELETE /:id/references/:refSid', why: 'контур `session.reference.removed` (ссылка; не реестр инстанса)' },
   { file: 'server/routes/sessions.ts', key: 'createSessionRoutes POST /:id/messages/merge', why: 'контур `session.messages.merged` (слияние истории; не реестр инстанса)' },
-  { file: 'server/routes/sessions.ts', key: 'createSessionRoutes POST /:id/questions/:qid/answer', why: 'ответ на вопрос хода (`message.added`; не реестр инстанса)' },
-  { file: 'server/routes/sessions.ts', key: 'createSessionRoutes POST /:id/questions/:qid/cancel', why: 'отмена вопроса хода (без мутации реестра; не реестр инстанса)' },
+  { file: 'server/routes/sessions-questions.ts', key: 'createSessionQuestionsRoutes POST /:id/questions/:qid/answer', why: 'ответ на вопрос хода (`message.added`; не реестр инстанса)' },
+  { file: 'server/routes/sessions-questions.ts', key: 'createSessionQuestionsRoutes POST /:id/questions/:qid/cancel', why: 'отмена вопроса хода (без мутации реестра; не реестр инстанса)' },
 
   // ── ToDo тулы: мутации контура `session.updated` (публикация в колбэке сервиса) ──
   // PROP-154 (Ф3): авто-снятие отметки «завершена» — шов `engine/todo/service.ts`

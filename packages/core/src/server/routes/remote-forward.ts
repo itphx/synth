@@ -23,6 +23,28 @@ import { remoteErrorToHttp } from '../../remote/aggregate.js';
 export type RemoteForwardMethod = 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
 
 /**
+ * Форвард запроса к `remote:`-сессии через **типизированный** клиент
+ * (`RemoteBackendClient.<method>(localId, …)`), а не сырым HTTP-путём.
+ *
+ * Отличие от `forwardRemoteRequest`: `run` получает **локальный** id (без
+ * префикса `remote:`), а `map` переписывает id в ответе обратно в `remote:`
+ * (инвариант 7). Возвращает `null`, если запрос локальный (гибрид не настроен
+ * или id не `remote:`), иначе — готовый HTTP-ответ (в т.ч. ошибку удалённой
+ * стороны).
+ *
+ * Тип объявлен здесь, потому что шов **один** на все группы роутов сессий:
+ * под-фабрика получает его явным параметром (`sessions-questions.ts`), а не
+ * собирает собственный форвард.
+ */
+export type SessionRemoteForward = (
+  c: Context,
+  id: string,
+  run: (client: RemoteBackendClient, localId: string) => Promise<unknown>,
+  map?: (result: unknown) => unknown,
+  status?: 200 | 201 | 202 | 204,
+) => Promise<Response | null>;
+
+/**
  * Статусы, которые фабрика может вернуть: стандартный набор API v2.
  * `204` обрабатывается отдельно — без тела (`c.body(null, 204)`).
  */

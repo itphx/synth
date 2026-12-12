@@ -6,7 +6,7 @@ import type { SessionManager, EventBus, QueueProcessorManager, ChatOrchestrator,
 import type { CompressionMode } from '../../engine/context/optimizer.js';
 import type { SessionTree } from '../../sessions/manager.js';
 import { MessageRole, SESSION_MODES, generateStreamId, nowISO, sessionUpdateSchema, sessionMcpUpdateSchema, createResolveAuthorName, PROJECT_ICON_KEYS, PROJECT_COLOR_KEYS, isProjectIconKey, isProjectColorKey, isSteerMode, DEFAULT_STEER_MODE, MAX_STEER_INJECTIONS_PER_TURN, STEERING_ERROR_CODES, SUBAGENT_INPUT_BLOCKED_CODE, isSubagentChildSession } from '@itphx/synth-shared';
-import type { Message, Project, Session, SessionMeta, QuestionStatus, SessionWorktree, AttachmentsConfig, StickyNotesLimits, AgentDefinition } from '@itphx/synth-shared';
+import type { Message, Project, Session, SessionMeta, SessionWorktree, AttachmentsConfig, StickyNotesLimits, AgentDefinition } from '@itphx/synth-shared';
 import type { ProfileStore } from '@itphx/synth-shared';
 import { enqueueUserMessage, enqueueSteerMessage, DEFAULT_AGENT_ID, SubagentResumeError, computeSessionStats } from '../../index.js';
 import {
@@ -95,14 +95,10 @@ import { continueWork } from '../../sessions/continue-work.js';
 import type { RecoveryBudgetConfig } from '../../sessions/recovery.js';
 import type { MemoryFactRepository } from '../../storage/ports/memory-fact-repository.js';
 import type { MemoryIndexRepository } from '../../storage/ports/memory-index-repository.js';
-// Этап 1 roadmap 0.13 (блок 3): «вопрос пользователю» (`ask_user`).
-import { questionAnswerSchema, questionCancelSchema } from '@itphx/synth-shared';
+// Этап 1 roadmap 0.13 (блок 3): «вопрос пользователю» (`ask_user`) — сервис
+// нужен типу зависимостей; сами роуты вынесены в `sessions-questions.ts`
+// (ADR-095 шаг S1).
 import type { QuestionService } from '../../engine/question/service.js';
-import {
-  QuestionAlreadySettledError,
-  QuestionInvalidAnswerError,
-  QuestionNotFoundError,
-} from '../../engine/question/types.js';
 import type { WorktreeService } from '../../engine/worktree/service.js';
 import { publishWorktreeUpdated, type WorktreeUpdatedInput } from '../../engine/worktree/events.js';
 // ADR-126 §4: сниппеты (`#`) — раскрытие в приёме промпта (до очереди).
@@ -148,6 +144,7 @@ import {
 } from '../../engine/attachments/service.js';
 import { createAttachmentRoutes } from './attachments.js';
 import { createSessionTodoRoutes } from './session-todos.js';
+import { createSessionQuestionsRoutes } from './sessions-questions.js';
 // ADR-126 §5: реестр скриптов проекта (`!`-запуск) — HTTP-контур в контуре сессии.
 import { createSessionScriptRoutes } from './session-scripts.js';
 import type { SessionScriptRouteMessages } from './session-scripts.js';
@@ -6574,210 +6571,26 @@ export function createSessionRoutes(
   });
 
   // ===========================================================================
-  // Этап 1 roadmap 0.13 (блок 3): вопросы пользователю (`ask_user`).
+  // Этап 1 roadmap 0.13 (блок 3) / ADR-095 шаг S1: вопросы пользователю
+  // (`ask_user`) — под-фабрика `routes/sessions-questions.ts`.
   //
-  // Вопрос — персистентная запись сессии: агент задал вопрос и ждёт ответа.
-  // Ответ приходит по `id` вопроса (`POST /:id/questions/:qid/answer`), поэтому
-  // маршруты живут внутри фабрики сессий — под тем же prefix-guard'ом доступа
-  // (инвариант 16: проверок доступа в обработчиках нет).
-  //
-  // Вид доступа выводится из HTTP-метода самим guard'ом:
-  // - `GET /:id/questions` — **чтение** (владелец сессии, ADMIN/LEAD, участник
-  //   проекта с правом чтения);
-  // - `POST /:id/questions/:qid/answer|cancel` — **write** (владелец сессии,
-  //   ADMIN/LEAD, участник проекта с правом изменения содержимого).
-  //
-  // Осознанное решение: ответ на вопрос отнесён к write-уровню, хотя сам
-  // ответ не меняет проект — это действие **пользователя** в ходе сессии
-  // (как `POST /:id/prompt`), поэтому VIEWER-участник проекта не отвечает.
+  // Монтируется **внутрь** приложения сессий на прежнем месте (порядок
+  // регистрации роутов не менялся), то есть под тем же prefix-guard'ом доступа
+  // (инвариант 16: проверок доступа в обработчиках нет). Вид доступа выводит
+  // сам guard по HTTP-методу: `GET /:id/questions` — чтение,
+  // `POST /:id/questions/:qid/answer|cancel` — запись.
   // ===========================================================================
-
-  /** Статусы вопроса в фильтре `GET /:id/questions`. */
-  const QUESTION_STATUSES: readonly QuestionStatus[] = ['pending', 'answered', 'cancelled'];
-  /** Дефолтный лимит выборки вопросов. */
-  const DEFAULT_QUESTIONS_LIMIT = 50;
-  /** Верхняя граница лимита выборки вопросов. */
-  const MAX_QUESTIONS_LIMIT = 200;
-
-  /** Ответ 503 — сервис вопросов не подключён (сборка без подсистемы). */
-  const questionsUnavailable = (c: Context) =>
-    c.json({ error: { code: 'QUESTION_UNAVAILABLE', message: 'Вопросы пользователю недоступны' } }, 503);
-
-  /** Вопрос удалённой сессии: `sessionId`/`session_id` → `remote:` (id вопроса — как есть). */
-  const toRemoteQuestion = (question: unknown): unknown => {
-    if (!question || typeof question !== 'object' || Array.isArray(question)) return question;
-    const out = { ...(question as Record<string, unknown>) };
-    if (typeof out.sessionId === 'string') out.sessionId = toRemoteRef(out.sessionId);
-    if (typeof out.session_id === 'string') out.session_id = toRemoteRef(out.session_id);
-    return out;
-  };
-
-  // GET /api/v2/sessions/:id/questions — вопросы сессии.
-  app.get('/:id/questions', auth.requireAuth, scoped('sessions:read'), async (c) => {
-    const id = c.req.param('id');
-    const status = c.req.query('status');
-    const limitRaw = c.req.query('limit');
-    // Гибрид: вопросы и их ожидание живут на стороне сессии; query — как есть
-    // (валидацию делает удалённая сторона, локальная проверка ниже не меняется).
-    const forwarded = await forwardRemoteSession(
-      c, id, (client, localId) => client.listSessionQuestions(localId, {
-        ...(status !== undefined ? { status } : {}),
-        ...(limitRaw !== undefined ? { limit: limitRaw } : {}),
-      }),
-      (result) => {
-        const dto = (result ?? {}) as Record<string, unknown>;
-        return {
-          ...dto,
-          questions: Array.isArray(dto.questions) ? dto.questions.map(toRemoteQuestion) : [],
-        };
-      },
-    );
-    if (forwarded) return forwarded;
-    const questionService = deps.questionService;
-    if (!questionService) return questionsUnavailable(c);
-
-    if (status !== undefined && !QUESTION_STATUSES.includes(status as QuestionStatus)) {
-      return c.json({
-        error: { code: 'VALIDATION_ERROR', message: `Недопустимый status: ${status}` },
-      }, 400);
-    }
-    let limit = DEFAULT_QUESTIONS_LIMIT;
-    if (limitRaw !== undefined) {
-      const parsedLimit = Number(limitRaw);
-      if (!Number.isFinite(parsedLimit) || parsedLimit < 1) {
-        return c.json({
-          error: { code: 'VALIDATION_ERROR', message: 'limit должен быть положительным числом' },
-        }, 400);
-      }
-      limit = Math.min(Math.floor(parsedLimit), MAX_QUESTIONS_LIMIT);
-    }
-
-    const questions = await questionService.list({
-      sessionId: id,
-      ...(status ? { status: status as QuestionStatus } : {}),
-      limit,
-    });
-    return c.json({ questions });
-  });
-
-  // POST /api/v2/sessions/:id/questions/:qid/answer — ответ пользователя.
-  app.post('/:id/questions/:qid/answer', auth.requireAuth, scoped('sessions:prompt'), async (c) => {
-    const sessionId = c.req.param('id');
-    const questionId = c.req.param('qid');
-    const body = await c.req.json().catch(() => null);
-    // Гибрид: ответ принимает сторона, где ждёт вопрос (до проверки сервиса —
-    // иначе удалённая сессия получила бы 503).
-    const forwarded = await forwardRemoteSession(
-      c, sessionId,
-      (client, localId) => client.answerSessionQuestion(localId, questionId, (body ?? {}) as Record<string, unknown>),
-      (result) => {
-        const dto = (result ?? {}) as Record<string, unknown>;
-        return { ...dto, ...(dto.question ? { question: toRemoteQuestion(dto.question) } : {}) };
-      },
-    );
-    if (forwarded) return forwarded;
-    const questionService = deps.questionService;
-    if (!questionService) return questionsUnavailable(c);
-
-    const parsed = questionAnswerSchema.safeParse(body);
-    if (!parsed.success) {
-      return c.json({
-        error: { code: 'VALIDATION_ERROR', message: 'answers должен быть массивом массивов строк' },
-      }, 400);
-    }
-
-    // Вопрос другой сессии не виден — 404 (не 403: не выдаём факт существования).
-    const record = await questionService.get(questionId);
-    if (!record || record.sessionId !== sessionId) {
-      return c.json({ error: { code: 'NOT_FOUND', message: 'Вопрос не найден' } }, 404);
-    }
-
-    try {
-      const answeredBy = await resolveUserId(c);
-      const question = await questionService.answer(questionId, parsed.data.answers, answeredBy);
-      // ADR-155 (аддендум B1): ответ сам ход не поднимает — его ждёт только живой
-      // waiter. После рестарта ожидание могло быть перевзведено без хода (или не
-      // перевзведено вовсе): если процессора нет и вызов `question` в истории
-      // всё ещё открыт, поднимаем ход штатным funnel'ом очереди — иначе агент
-      // никогда не узнает ответ. Сбой шва не превращает принятый ответ в 500.
-      if (deps.resumeAfterQuestion) {
-        try {
-          await deps.resumeAfterQuestion(sessionId);
-        } catch (err) {
-          warning(
-            'ROUTES',
-            `продолжение хода после ответа на вопрос ${questionId} не запущено: ${err instanceof Error ? err.message : String(err)}`,
-          );
-        }
-      }
-      return c.json({ question });
-    } catch (err) {
-      if (err instanceof QuestionAlreadySettledError) {
-        return c.json({
-          error: { code: 'CONFLICT', message: 'Вопрос уже закрыт (отвечен или отменён)' },
-        }, 409);
-      }
-      if (err instanceof QuestionInvalidAnswerError) {
-        return c.json({
-          error: { code: 'VALIDATION_ERROR', message: `Некорректный ответ: ${err.reason}` },
-        }, 400);
-      }
-      if (err instanceof QuestionNotFoundError) {
-        return c.json({ error: { code: 'NOT_FOUND', message: 'Вопрос не найден' } }, 404);
-      }
-      throw err;
-    }
-  });
-
-  // POST /api/v2/sessions/:id/questions/:qid/cancel — отмена вопроса.
-  app.post('/:id/questions/:qid/cancel', auth.requireAuth, scoped('sessions:prompt'), async (c) => {
-    const sessionId = c.req.param('id');
-    const questionId = c.req.param('qid');
-    const body = await c.req.json().catch(() => ({}));
-    // Гибрид: отмена — на стороне сессии (до проверки сервиса).
-    const forwarded = await forwardRemoteSession(
-      c, sessionId,
-      (client, localId) => client.cancelSessionQuestion(localId, questionId, body as Record<string, unknown>),
-      (result) => {
-        const dto = (result ?? {}) as Record<string, unknown>;
-        return { ...dto, ...(dto.question ? { question: toRemoteQuestion(dto.question) } : {}) };
-      },
-    );
-    if (forwarded) return forwarded;
-    const questionService = deps.questionService;
-    if (!questionService) return questionsUnavailable(c);
-
-    const parsed = questionCancelSchema.safeParse(body);
-    if (!parsed.success) {
-      return c.json({
-        error: { code: 'VALIDATION_ERROR', message: 'reason должен быть строкой' },
-      }, 400);
-    }
-
-    const record = await questionService.get(questionId);
-    if (!record || record.sessionId !== sessionId) {
-      return c.json({ error: { code: 'NOT_FOUND', message: 'Вопрос не найден' } }, 404);
-    }
-
-    try {
-      const question = await questionService.cancel(
-        questionId,
-        parsed.data.reason ?? 'user',
-        await resolveUserId(c),
-      );
-      return c.json({ question });
-    } catch (err) {
-      if (err instanceof QuestionAlreadySettledError) {
-        return c.json({
-          error: { code: 'CONFLICT', message: 'Вопрос уже закрыт (отвечен или отменён)' },
-        }, 409);
-      }
-      if (err instanceof QuestionNotFoundError) {
-        return c.json({ error: { code: 'NOT_FOUND', message: 'Вопрос не найден' } }, 404);
-      }
-      throw err;
-    }
-  });
+  app.route(
+    '/',
+    createSessionQuestionsRoutes({
+      requireAuth: auth.requireAuth,
+      scope: scoped,
+      forwardRemoteSession,
+      questionService: deps.questionService,
+      resumeAfterQuestion: deps.resumeAfterQuestion,
+      resolveUserId,
+    }),
+  );
 
   return app;
 }

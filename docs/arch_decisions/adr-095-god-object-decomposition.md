@@ -82,7 +82,7 @@
 Метрики-гейт этих файлов (потолки — в `scripts/size-budget.json`, сверка — `scripts/adr-check.mjs`):
 
 <!-- code-metrics: packages/core/src/engine/orchestrator.ts = 12522 -->
-<!-- code-metrics: packages/core/src/server/routes/sessions.ts = 6783 -->
+<!-- code-metrics: packages/core/src/server/routes/sessions.ts = 6596 -->
 <!-- code-metrics: packages/ui/src/stores/transportStore.ts = 5564 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/run-cycle.ts = 4186 -->
 <!-- code-metrics: packages/core/src/server/app/deps.ts = 1824 -->
@@ -721,6 +721,23 @@ ADR-084) и boot-восстановление ожиданий подтверж�
 **Итог backend-волны:** `createBackendDeps` 3 516 → 1 875 строк за 14 шагов
 (B1–B14), каждый — отдельный коммит с построчной сверкой переноса.
 
+**Декомпозиция (сессии, шаг S1):** вопросы сессии (`GET /:id/questions`,
+`POST /:id/questions/:qid/answer|cancel`) вынесены из
+`core/src/server/routes/sessions.ts` в под-фабрику `routes/sessions-questions.ts`
+(`createSessionQuestionsRoutes`), которая монтируется **внутрь** той же
+фабрики на прежнем месте (`app.route('/', …)`): пути, scope-гейты
+(`sessions:read`/`sessions:prompt`), форвард гибрида (`remote:`-сессии), коды
+ответов и порядок регистрации роутов не менялись. Зависимости переданы узким
+явным объектом `SessionQuestionsRoutesDeps` (`requireAuth`, `scope`,
+`forwardRemoteSession`, `questionService`, `resumeAfterQuestion`,
+`resolveUserId`) — не замыканием на десятки переменных фабрики; тип шва
+форварда объявлен один раз (`SessionRemoteForward` в `routes/remote-forward.ts`).
+Паттерн отличен от доменных сборщиков `app/*.ts`: здесь выносится
+**регистрация роутов**, а не создание зависимостей. 6 596 строк вместо 6 783
+(новый модуль — 274 строки, под порогом бюджета), потолок
+`scripts/size-budget.json` снижен тем же диффом; перепись публикаций
+(`events/publish-census.test.ts`) переведена на новый файл и имя фабрики.
+
 ### Исторический итог решения (2026-10-15)
 
 ✅ Реализовано (2026-10-15). Итог по объектам (было → стало) и состояние на 2026-12-11:
@@ -757,7 +774,8 @@ ADR-084) и boot-восстановление ожиданий подтверж�
    `plugin-services`, `event-ingress`, `orchestrator-services`). В `deps.ts` остались швы
    композиционного корня: хранилище, `processMessage`, `resumeAfterQuestion`, отложенное
    boot-восстановление, Authority-слой, `live`-аксессоры и `return {…}`.
-2. `core/src/server/routes/sessions.ts` (6 783) — по группам роутов (CRUD, сообщения/очередь, архив,
+2. `core/src/server/routes/sessions.ts` (6 783 → **6 596**, волна S идёт: шаг S1 —
+   вопросы сессии, `routes/sessions-questions.ts`) — по группам роутов (CRUD, сообщения/очередь, архив,
    перенос, экспорт); риск ниже среднего (есть матрица доступа `session-idor-matrix.test.ts`) (~2 д).
 3. `ui/src/stores/transportStore.ts` (5 564) — по осям состояния (сообщения/сокет/очередь/индикаторы);
    риск средний (UI-состояние, e2e тонкое) (~1.5–2 д).
