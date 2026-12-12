@@ -46,7 +46,10 @@ const ASSEMBLY_ROOTS = [
   // ADR-095 (шаг 9): движок пайплайнов ядра и его резолвер шага собираются в
   // доменном сборщике `app/pipeline-services.ts` (раньше — `server/app/deps.ts`).
   'packages/core/src/server/app/pipeline-services.ts',
-  'packages/backend/src/app/deps.ts',
+  // ADR-095 (backend, шаг B8): та же проводка в managed-контуре переехала из
+  // `backend/src/app/deps.ts` в свой доменный сборщик — перепись следит за
+  // местом проводки, а не за именем файла-контейнера.
+  'packages/backend/src/app/pipeline-services.ts',
 ] as const;
 
 /** Артефакты сборки и мусор — не заходим. */
