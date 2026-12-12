@@ -2479,7 +2479,12 @@
   `shell-detachable.ts`); фоновый запуск — по умолчанию сутки. Тул `task` (ADR-095 шаг 5) разбит на
   `engine/tools/task/*`: `tool.ts` (`taskTool`), `fork.ts` (fork/контекст-режимы ADR-026 +
   permissions), `child-session.ts` (создание/сообщения/события), `run-cycle.ts` (общий
-  tool-loop `runSubagent`, используемый и `task-resume.ts`), `prompt.ts`, `args.ts`, `types.ts`;
+  tool-loop `runSubagent`, используемый и `task-resume.ts`), `cycle-state.ts` (объект
+  состояния цикла `SubagentCycleState` — все мутабельные накопления прогона/шага,
+  ADR-095 шаг K2a), `phases/context.ts` (хелперы тела цикла: секреты/фильтр контента/
+  задачи ребёнка/`todoMetadata`/бюджет восстановления/эффективные права) и
+  `phases/tool-plan.ts` (типы плана вызова) — тоже K2a, `retry-policy.ts` и `queue-drain.ts`
+  (K1), `prompt.ts`, `args.ts`, `types.ts`;
   `task.ts` — фасад-реэкспорт. **Управление сабагентом на ходу (ADR-149).** `args.ts` —
   `prompt`/`subagent_type` обязательны **только без `task_id`**; `delivery: 'steer'|'queue'`
   (default `steer`) применим к занятому ребёнку; `background` работает и с `task_id`. Фоновая ветка

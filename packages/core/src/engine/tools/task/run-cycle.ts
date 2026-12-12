@@ -7,7 +7,7 @@
  * поведения.
  */
 import { MessageRole, nowISO, generateId, makeTextPart, appendReasoningBlock, effortForReasoningLevel } from '@itphx/synth-shared';
-import type { Message, ReasoningBlock, SessionMode, PlanMode, TokenUsage, ToolContext, ToolForLLM, ToolResult, ToolDefinition, LLMReasoningBlock, ReasoningLevel, EffortLevel, MessageDeliveredPayload, StepFinishedPayload, EventType, PermissionDecision, TodoItem, LlmFinishReason, PermissionConfig } from '@itphx/synth-shared';
+import type { Message, ReasoningBlock, SessionMode, PlanMode, TokenUsage, ToolContext, ToolForLLM, ToolResult, ToolDefinition, LLMReasoningBlock, ReasoningLevel, EffortLevel, MessageDeliveredPayload, StepFinishedPayload, EventType, LlmFinishReason } from '@itphx/synth-shared';
 import type { BaseProvider, LLMMessage, CancellationToken } from '../../../providers/base.js';
 import { buildChatOptions } from '../../../providers/base.js';
 import { EventBus } from '../../../events/bus.js';
@@ -17,19 +17,11 @@ import { runToolBatch, type ToolBatchOutcome } from '../tool-batch.js';
 import { classifyLlmErrorFor, DEFAULT_DOOM_LOOP_MODE, doomLoopStopText, isLlmErrorRecoverable, MAX_DOOM_LOOP_COUNT, retryAfterMsFromError, type DoomLoopMode } from '../../llm-error.js';
 import { runSubagentWithQueueDrain as drainChildQueue } from './queue-drain.js';
 import { computeUsageCost } from '../../../providers/usage.js';
-import type { UsageCost } from '../../../providers/usage.js';
 import { applySubagentRoleDenies } from '../../permission/derive.js';
-import { resolveEffectivePermission } from '../../permission/effective.js';
-import type { PermissionChainSession } from '../../permission/effective.js';
 import { PermissionEvaluator, isPlanRestricted, type PermissionCheckInput } from '../../permission/evaluator.js';
-import {
-  PermissionApprovalManager,
-  type ApprovalRequest,
-  type ApprovalWaiter,
-} from '../../permission/approval.js';
+import { PermissionApprovalManager, type ApprovalRequest } from '../../permission/approval.js';
 import { buildPermissionPreview } from '../../permission/preview.js';
 import type { PermissionDecisionAuditEvent } from '../../permission/permission-audit.js';
-import { ObfuscationMapStore } from '../../gateway/obfuscation-map-store.js';
 import { estimatePromptChars, estimateTokens } from '../../context/token-ratio.js';
 import { buildMaxStepsPrompt, maxStepsAssistantMessage } from '../../llm/max-steps.js';
 import { t as sm, i18n as i18nMeta } from '../../system-messages.js';
@@ -85,14 +77,12 @@ import {
   OUTPUT_LIMIT_NOTICE_TYPE,
 } from '../../output-limit-notice.js';
 import { requeueMessages } from '../../../queue/processor.js';
-import { resetRecoveryState } from '../../../sessions/recovery.js';
 // ADR-155 п. 8: защитный слой tool-пар на отправке (независимость от обёртки шлюзом).
 import { repairToolPairing } from '../../../providers/tool-pairing.js';
 import { renderTodosSection } from '../todo.js';
 // ADR-041 × opencode `tool.input-incomplete`: аргументы tool-call'а, оборванные
 // лимитом вывода, не исполняются — модели возвращается причина с подсказкой.
 import { inputIncompleteResult, isIncompleteToolCall } from '../incomplete-call.js';
-import { applyToolContentFilter } from '../../security/tool-content.js';
 import { resolveBrowserProfile } from '../../../execution/profile-binding.js';
 import type { ContextMode, SubagentRetryConfig, TaskExtra } from './types.js';
 
@@ -115,21 +105,20 @@ export {
   sleepAbortable,
 } from './retry-policy.js';
 
-/**
- * ADR-118 §1: запись вызова инструмента — одна и та же форма у
- * `allSubagentToolCalls` (сводка вызовов прогона в `task`-результате) и у
- * `metadata.tool_results` сообщения **своего** шага ребёнка (карточки
- * инструментов в ленте дочерней сессии).
- */
-type SubagentToolCallRecord = {
-  name: string;
-  args: Record<string, unknown>;
-  id?: string;
-  result?: { content: string; isError?: boolean };
-  started_at?: string;
-  completed_at?: string;
-  iteration: number;
-};
+import { createCycleState, type SubagentToolCallRecord } from './cycle-state.js';
+import {
+  applySubagentContentFilter,
+  loadSubagentSecretsMap,
+  readChildTodos,
+  resetChildRecoveryBudget,
+  resolveChildEffectivePermission,
+  todoMetadata,
+} from './phases/context.js';
+import type {
+  SubagentToolEvents,
+  SubagentToolExecution,
+  SubagentToolPlan,
+} from './phases/tool-plan.js';
 
 /**
  * runSubagent — цикл выполнения саб-агента, общий для тула `task` и для
@@ -202,20 +191,6 @@ export interface SubagentRunConfig {
 }
 
 /**
- * Карта обфускации **родительской** сессии (ADR-036) — ею маскируются реальные
- * значения секретов в диффе превью. Карта может отсутствовать (gateway выключен)
- * или не читаться — тогда маскировать нечего.
- */
-async function loadSubagentSecretsMap(extra: TaskExtra): Promise<Record<string, string>> {
-  try {
-    if (!extra.sessionManager || !extra.sessionId) return {};
-    return await new ObfuscationMapStore(extra.sessionManager).get(extra.sessionId);
-  } catch {
-    return {};
-  }
-}
-
-/**
  * Текст «только текст» для шага-лимита — общий модуль механики opencode
  * (`engine/llm/max-steps.ts`): его же использует основной цикл оркестратора.
  */
@@ -223,224 +198,6 @@ async function loadSubagentSecretsMap(extra: TaskExtra): Promise<Record<string, 
  * Текст «только текст» для шага-лимита — общий модуль механики opencode
  * (`engine/llm/max-steps.ts`): его же использует основной цикл оркестратора.
  */
-
-/**
- * Список задач дочерней сессии (ADR-039) — источник секции `<todos>` в
- * результате прогона. Ошибка/отсутствие сессии не фатальны: пустой список
- * (секция просто не добавляется).
- */
-async function readChildTodos(
-  sessionManager: TaskExtra['sessionManager'],
-  childSessionId: string | undefined,
-): Promise<TodoItem[]> {
-  if (!sessionManager || !childSessionId) return [];
-  try {
-    // ADR-148: нужен только список задач — метаданные без истории.
-    const child = await sessionManager.getSessionMeta(childSessionId);
-    return child?.todos ?? [];
-  } catch {
-    return [];
-  }
-}
-
-/**
- * IPI: слой фильтрации контента инструмента в цикле саб-агента.
- *
- * Гейт — `securityConfig.promptInjection.enabled` **и** заданный словарь;
- * без зависимости поведение прежнее (fail-open — прогон идёт как раньше).
- * Слой общий с основным ходом и шагом пайплайна
- * (`engine/security/tool-content.ts`), своей копии логики здесь нет.
- */
-function applySubagentContentFilter(
-  extra: TaskExtra,
-  toolName: string,
-  args: Record<string, unknown>,
-  result: ToolResult,
-  ctx: ToolContext,
-): ToolResult {
-  const config = extra.securityConfig?.promptInjection;
-  if (!config?.enabled || !extra.dictionaryStore) return result;
-  const filtered = applyToolContentFilter({
-    toolName,
-    toolDef: extra.toolRegistry?.get(toolName),
-    args,
-    content: result.content,
-    isError: result.isError === true,
-    metadata: result.metadata,
-    workingDir: ctx.workingDir,
-    allowedRoots: ctx.allowedRoots,
-    config,
-    dictionaryStore: extra.dictionaryStore,
-    language: extra.language ?? 'ru',
-  });
-  return {
-    ...result,
-    content: filtered.content,
-    isError: filtered.isError,
-    ...(filtered.metadata !== undefined ? { metadata: filtered.metadata } : {}),
-  };
-}
-
-/**
- * `metadata` результата по списку todo: полный массив (без капа — данные для
- * UI/аналитики) и числа пунктов. Пустой список → пустой объект (поля не
- * появляются, поведение прежнее).
- */
-function todoMetadata(todos: TodoItem[]): Record<string, unknown> {
-  if (todos.length === 0) return {};
-  return {
-    todos,
-    todos_total: todos.length,
-    todos_unfinished: todos.filter(
-      (todo) => todo.status === 'pending' || todo.status === 'in_progress',
-    ).length,
-  };
-}
-
-/**
- * Сброс бюджета автовосстановления дочерней сессии (ADR-149): успешный
- * финал прогона закрывает ход ребёнка — «попытки на ход» не должны копиться
- * между прогонами (иначе после нескольких нормальных прогонов автовосстановление
- * ребёнка упёрлось бы в бюджет).
- *
- * Счётчик живёт в `status.recovery` метаданных сессии; сброс — точечная
- * мутация (`resetRecoveryState`, ADR-144). Поля нет — записи не происходит
- * (сброс идемпотентен), ошибка — предупреждение в лог: успешный прогон
- * ребёнка не должен из-за этого падать.
- */
-async function resetChildRecoveryBudget(
-  sessionManager: TaskExtra['sessionManager'],
-  childSessionId: string | undefined,
-): Promise<void> {
-  if (!sessionManager || !childSessionId) return;
-  try {
-    await resetRecoveryState(sessionManager, childSessionId);
-  } catch (err) {
-    warning(
-      'TASK',
-      `сброс бюджета восстановления ребёнка ${childSessionId} не выполнен: ${err instanceof Error ? err.message : String(err)}`,
-    );
-  }
-}
-
-/**
- * ADR-118: события вызова публикуются по факту, а не по фазам шага.
- *
- * `tool_call.started` — вызов **реально стартовал** (обёртка исполнения),
- * `tool_call.result` — готов **исход этого вызова** (там же: после IPI-обёртки,
- * тем же контентом, что уйдёт в историю). Вызовы, которые не исполняются
- * (`step-limit`, `short-circuit`, `doom`, отказ прав), получают событийную
- * пару в фазе фиксации: без неё UI оставил бы карточку без результата.
- */
-interface SubagentToolEvents {
-  started: boolean;
-  result: boolean;
-}
-
-/**
- * Исход исполнения вызова в батче: результат и признак того, что он уже
- * прошёл финальную обработку (IPI-обёртка) в фазе исполнения.
- */
-interface SubagentToolExecution {
-  result: ToolResult;
-  finalized: boolean;
-}
-
-/**
- * PROP-127 (этап T3): план одного вызова инструмента в цикле саб-агента.
- *
- * - `step-limit` — вызов, запрещённый лимитом шагов: не исполняется, но
- *   событийная пара публикуется в фазе фиксации (ADR-118).
- * - `doom` — вызов, остановленный защитой от зацикливания: в историю пишется
- *   парный tool-результат, но в `tool_calls` вызов не попадает; события — в
- *   фазе фиксации (ADR-118).
- * - `resolved` — вызов, решённый без исполнения (отказ прав, отсутствующий
- *   тул): результат известен, общий хвост фазы фиксации выполняется.
- * - `ask` — вызов, ждущий подтверждения пользователя (PROP-127 T5): решение
- *   принимается в параллельной фазе, затем вызов становится `execute`
- *   (одобрен) или `resolved` (отказ/таймаут/каскад).
- * - `execute` — вызов, исполняемый в фазе исполнения батча; у него свой
- *   `ToolContext` и свой исполнитель.
- */
-interface SubagentToolPlanBase {
-  /** id вызова — привязка результата, пары assistant→tool и событий. */
-  tcId: string;
-  /** Имя тула в событии и истории. */
-  name: string;
-  /** Аргументы вызова (в истории/метаданных). */
-  args: Record<string, unknown>;
-  /** Что уже опубликовано по этому вызову (см. `SubagentToolEvents`). */
-  events: SubagentToolEvents;
-  /** Момент начала вызова — в `tool_calls.started_at`. */
-  startedAt: string;
-  /**
-   * Вызов изменил правила прав ребёнка («Разрешить в сессии») — **барьер**:
-   * следующий вызов обязан видеть новое правило, поэтому он готовится уже
-   * после фиксации этого вызова.
-   */
-  grantsSession: boolean;
-}
-
-type SubagentToolPlan =
-  | (SubagentToolPlanBase & { kind: 'step-limit'; result: ToolResult })
-  // Результат известен без исполнения и без аргументов: аргументы вызова
-  // оборваны лимитом вывода (`tool.input_incomplete`, ADR-041).
-  | (SubagentToolPlanBase & { kind: 'short-circuit'; result: ToolResult })
-  | (SubagentToolPlanBase & { kind: 'doom'; content: string })
-  | (SubagentToolPlanBase & { kind: 'resolved'; result: ToolResult; userDenied: boolean })
-  | (SubagentToolPlanBase & {
-      kind: 'ask';
-      /** Ожидание подтверждения (публикуется и ждётся в параллельной фазе). */
-      waiter: ApprovalWaiter;
-      /** Запрос подтверждения — публикуется как `permission.asked`. */
-      approval: ApprovalRequest;
-      /** Вход проверки прав — переоценка после гранта «в сессии». */
-      checkInput: PermissionCheckInput;
-      /** Решение permission-слоя — для текста отказа. */
-      permissionDecision: PermissionDecision;
-      /** Исполнитель вызова (тот же, что у `execute`). */
-      run: () => Promise<SubagentToolExecution>;
-    })
-  | (SubagentToolPlanBase & { kind: 'execute'; run: () => Promise<SubagentToolExecution> });
-
-/**
- * ADR-029 (chain-no-copy): эффективные правила прав дочернего прогона.
- *
- * Живой резолв по цепочке `parentId` — от сессии ребёнка (если дочерней сессии
- * нет — от родительской) к корню; `fallback` — конфиг инстанса
- * (`extra.permissionConfig`). Копии правил родителя в сессии ребёнка больше
- * нет: поэтому грант/отзыв у родителя виден ребёнку со следующего прогона, а
- * `deny`-дополнения роли добавляет `deriveSubagentPermission` **после**
- * резолва.
- *
- * Отсутствие менеджера/сессии и ошибка загрузки не фатальны: резолвер работает
- * с тем, что удалось собрать (fail-open, как и в основной сессии).
- */
-async function resolveChildEffectivePermission(
-  extra: TaskExtra,
-  childSessionId?: string,
-): Promise<PermissionConfig> {
-  const manager = extra.sessionManager;
-  const startId = childSessionId ?? extra.sessionId;
-  // ADR-148: цепочке нужны только `settings.permission`/`parentId` — метаданные
-  // без истории.
-  const getSession = (id: string): Promise<PermissionChainSession | null> => (
-    manager ? manager.getSessionMeta(id) : Promise.resolve(null)
-  );
-  let session: PermissionChainSession | null = null;
-  if (startId) {
-    try {
-      session = await getSession(startId);
-    } catch {
-      // не фатально — считаем от fallback'а инстанса
-    }
-  }
-  return resolveEffectivePermission({
-    session: session ?? { id: startId ?? 'subagent-inline', settings: {} },
-    getSession,
-    ...(extra.permissionConfig ? { fallback: extra.permissionConfig } : {}),
-  });
-}
 
 export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult> {
   const {
@@ -454,6 +211,13 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
   const tools = toolsInput;
   let routingDecisionInfo = config.routingDecisionInfo;
   const publish = extra.publish;
+  /**
+   * ADR-095 (K2a): состояние цикла (накопления usage/стоимости, идентичность и
+   * аккумуляторы шага, опубликованные префиксы стрима, исход прогона, счётчики)
+   * — `task/cycle-state.ts`. Объявлений этих переменных в теле больше нет:
+   * обращение к ним — через `st`.
+   */
+  const st = createCycleState();
 
   const effectiveMaxSteps = (!maxSteps || maxSteps === 0)
     ? Number.POSITIVE_INFINITY
@@ -492,16 +256,9 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
 
   const cancelToken: CancellationToken = { cancelled: false, cancel: () => { cancelToken.cancelled = true; } };
 
-  // ADR-070 §2.6: usage саб-агента для rollup в статистике родителя. Собирается
-  // по всем итерациям LLM-стрима и пишется в финальное assistant-сообщение
-  // дочерней сессии (промежуточные tool-chain — без usage, чтобы не удваивать).
-  const subagentUsage: TokenUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
-  /**
-   * ADR-102: был ли usage текущей итерации уже включён в `subagentUsage`
-   * (финальный чанк). Нужно ветке отмены: частичный ответ несёт usage своего
-   * шага, но накапливается он ровно один раз.
-   */
-  let iterationUsageCommitted = false;
+  // ADR-095 (K2a): usage прогона (accumulateUsage/commit), стоимость шага и флаг
+  // «usage итерации уже включён» живут в объекте состояния цикла — `st`,
+  // `task/cycle-state.ts` (описание полей там же).
   /** ADR-102: встретились разные валюты стоимости — стоимость по каталогу. */
   let subagentCostMixed = false;
   /** ADR-102: длительность последнего вызова LLM (для `step_duration_ms`). */
@@ -562,22 +319,22 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
   /** Накопить usage одного LLM-ответа саб-агента (все итерации суммируются). */
   const accumulateUsage = (usage: TokenUsage | undefined): void => {
     if (!usage) return;
-    subagentUsage.inputTokens += usage.inputTokens || 0;
-    subagentUsage.outputTokens += usage.outputTokens || 0;
-    subagentUsage.totalTokens += usage.totalTokens || 0;
-    if (usage.cacheReadTokens) subagentUsage.cacheReadTokens = (subagentUsage.cacheReadTokens || 0) + usage.cacheReadTokens;
-    if (usage.cacheWriteTokens) subagentUsage.cacheWriteTokens = (subagentUsage.cacheWriteTokens || 0) + usage.cacheWriteTokens;
-    if (usage.reasoningTokens) subagentUsage.reasoningTokens = (subagentUsage.reasoningTokens || 0) + usage.reasoningTokens;
+    st.subagentUsage.inputTokens += usage.inputTokens || 0;
+    st.subagentUsage.outputTokens += usage.outputTokens || 0;
+    st.subagentUsage.totalTokens += usage.totalTokens || 0;
+    if (usage.cacheReadTokens) st.subagentUsage.cacheReadTokens = (st.subagentUsage.cacheReadTokens || 0) + usage.cacheReadTokens;
+    if (usage.cacheWriteTokens) st.subagentUsage.cacheWriteTokens = (st.subagentUsage.cacheWriteTokens || 0) + usage.cacheWriteTokens;
+    if (usage.reasoningTokens) st.subagentUsage.reasoningTokens = (st.subagentUsage.reasoningTokens || 0) + usage.reasoningTokens;
     // ADR-102: провайдерская стоимость — суммируем в одной валюте; разные
     // валюты не складываем (тогда стоимость — по каталогу).
     if (usage.cost) {
       if (subagentCostMixed) {
         // уже смешали валюты — стоимость не частичная
-      } else if (!subagentUsage.cost) subagentUsage.cost = { ...usage.cost };
-      else if (subagentUsage.cost.currency === usage.cost.currency) {
-        subagentUsage.cost.amount += usage.cost.amount;
+      } else if (!st.subagentUsage.cost) st.subagentUsage.cost = { ...usage.cost };
+      else if (st.subagentUsage.cost.currency === usage.cost.currency) {
+        st.subagentUsage.cost.amount += usage.cost.amount;
       } else {
-        subagentUsage.cost = undefined;
+        st.subagentUsage.cost = undefined;
         subagentCostMixed = true;
       }
     }
@@ -621,9 +378,9 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
     estimatePromptChars(messages, llmSystemPrompt || undefined, tools);
 
   /**
-   * Live-usage саб-агента: накопленный `subagentUsage` (завершённые итерации)
+   * Live-usage саб-агента: накопленный `st.subagentUsage` (завершённые итерации)
    * + точный usage текущего чанка либо best-effort оценка текущей итерации.
-   * Финальный чанк уже включён в `subagentUsage` (accumulateUsage вызван до).
+   * Финальный чанк уже включён в `st.subagentUsage` (accumulateUsage вызван до).
    *
    * Точным считаем usage с output>0/reasoning (ADR-070 §2.6, как в оркестраторе).
    * Anthropic отдаёт input/cache в `message_start` (output ещё 0): сохраняем
@@ -639,8 +396,8 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
     const hasExactOutput = !!usage
       && (usage.outputTokens > 0 || (usage.reasoningTokens ?? 0) > 0);
     if (hasExactOutput) {
-      if (chunk.isFinal) return { usage: { ...subagentUsage }, estimated: false };
-      return { usage: addUsage(subagentUsage, usage!), estimated: false };
+      if (chunk.isFinal) return { usage: { ...st.subagentUsage }, estimated: false };
+      return { usage: addUsage(st.subagentUsage, usage!), estimated: false };
     }
 
     const outputChars = accumulatedContent.length + reasoning.length;
@@ -652,13 +409,13 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
         outputTokens: estOutput,
         totalTokens: (usage.inputTokens || 0) + estOutput,
       };
-      return { usage: addUsage(subagentUsage, current), estimated: true };
+      return { usage: addUsage(st.subagentUsage, current), estimated: true };
     }
 
     const promptChars = estimateSubagentPromptChars();
     const estInput = Math.ceil(promptChars / 4);
     return {
-      usage: addUsage(subagentUsage, {
+      usage: addUsage(st.subagentUsage, {
         inputTokens: estInput,
         outputTokens: estOutput,
         totalTokens: estInput + estOutput,
@@ -976,7 +733,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
     childSessionId,
     parentSessionId,
     extra,
-    usage: subagentUsage,
+    usage: st.subagentUsage,
     getModel: () => subagentModel,
   });
   const finalizeChildSession = childLifecycle.finalize;
@@ -1235,14 +992,12 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
     : null;
 
   try {
-    let finalContent = '';
+    // ADR-095 (K2a): накопления прогона — финальный текст, сводка вызовов,
+    // отказ прав, doom-loop, счётчики повторов и сжатий — в объекте состояния
+    // цикла (`st`, `task/cycle-state.ts`); здесь остаются локальные величины
+    // шага и управление циклом (`iteration`, `stepLimitStepDone`, префиксы
+    // продолжения).
     let iteration = 0;
-    /**
-     * ADR-119: сколько раз за прогон уже сжали контекст ребёнка (граница
-     * шага). Потолок — `MAX_SUBAGENT_MID_TURN_COMPRESSIONS`; сжатие не шаг,
-     * лимит шагов агента оно не расходует.
-     */
-    let childCompactions = 0;
     const doomTracker = new Map<string, number>();
     /**
      * Режим защиты от зацикливания (`llm.doomLoop.mode`). `soft` — прежнее
@@ -1251,14 +1006,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
      * «Продолжить»/resume).
      */
     const doomMode: DoomLoopMode = extra.doomLoopMode ?? DEFAULT_DOOM_LOOP_MODE;
-    /**
-     * Hard-остановка по doom-loop: инструмент и счётчик повторов. Заполняется в
-     * фазе подготовки вызова, терминальный исход — после фиксации шага (парный
-     * tool-результат к вызову уже записан — контракт провайдера не рвётся).
-     */
-    let doomHardStop: { tool: string; count: number } | undefined;
     let subagentReasoning = '';
-    let subagentDenied = false;
     /**
      * Anthropic: подпись thinking-блока финального сообщения ребёнка. Заполняется,
      * только пока `reasoning` — текст одного блока (см. родительский цикл).
@@ -1267,7 +1015,6 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
 
     let allSubagentReasoning: ReasoningBlock[] = [];
     const allSubagentIntermediateTexts: Array<{ text: string; iteration: number }> = [];
-    const allSubagentToolCalls: SubagentToolCallRecord[] = [];
 
     /**
      * Финальный шаг по лимиту шагов (механика opencode): ещё один обычный шаг
@@ -1280,36 +1027,10 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
     let stepLimitStepDone = false;
     /** Отчёт по лимиту шагов не получен (пустой или пробельный ответ). */
     let reportMissing = false;
-    /**
-     * Сколько раз за прогон модель вернула **пустой финальный ответ** (нет ни
-     * текста, ни вызовов инструментов) — ADR-041 × ADR-150.
-     *
-     * Счётчик свой (не провайдерный `LLM_MAX_ATTEMPTS`): пустой ответ — не
-     * ошибка транспорта, его лечит повтор с диагностикой в диалоге ребёнка.
-     * Общий на прогон, а не на шаг: пустой финал завершает прогон, поэтому
-     * сбрасывать его нечему.
-     */
-    let emptyResponseAttempts = 0;
     /** Причина завершения последнего LLM-вызова (для диагностики пустого финала). */
     let emptyFinishReason: LlmFinishReason | undefined;
     /** Расход последнего LLM-вызова (для `task.output_limit` и метаданных). */
     let emptyUsage: TokenUsage | undefined;
-    /**
-     * ADR-041 × continuation: сколько финальных ответов ребёнка за прогон
-     * осталось **срезанным лимитом вывода** (`finish: 'max_tokens'|'length'`).
-     *
-     * Счётчик **свой**, с `emptyResponseAttempts` не смешивается: обрезанный
-     * ответ — не «молчание модели», у него другая причина и другое лечение
-     * (инструкция продолжить, а не «дай хоть какой-то отчёт»). Растёт только
-     * на шаге, который завершился финальным ответом **без** tool-call'ов и с
-     * признаком обрезки; обрезанный tool-call ведёт обычный путь шага.
-     *
-     * Предел серии — `MAX_OUTPUT_LIMIT_STREAK` (`продолжений + 1`): на нём
-     * прогон завершается исходом `output_limit`, а не выдаёт третий обрезок
-     * за готовый ответ. Общий на прогон: продолжение не расходует шаг агента
-     * (`iteration` не растёт), сбрасывать счётчик нечему.
-     */
-    let outputLimitStreak = 0;
     /**
      * Текст, уже написанный в предыдущих (срезанных) попытках того же ответа.
      *
@@ -1477,7 +1198,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
           stepIndex,
           status: status === 'cancelled' ? 'cancelled' : status === 'error' ? 'error' : 'completed',
           // ADR-102: сообщение шага несёт расход своего вызова; сумма по
-          // сообщениям прогона = счётчики дочерней сессии (`subagentUsage`).
+          // сообщениям прогона = счётчики дочерней сессии (`st.subagentUsage`).
           ...(usage ? { usage } : {}),
           // ADR-118 §1: reasoning — только этого шага (тексты прошлых шагов
           // живут в своих сообщениях, дублей в финале нет).
@@ -1513,7 +1234,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
     /**
      * ADR-118 §1 / ADR-144: `metadata.tool_results` сообщения **своего** шага
      * дочерней сессии — вызовы этой итерации (та же форма, что у
-     * `allSubagentToolCalls`: `name`/`args`/`id`/`result`/`started_at`/
+     * `st.allSubagentToolCalls`: `name`/`args`/`id`/`result`/`started_at`/
      * `completed_at`/`iteration`). Карточки инструментов живут на своём шаге,
      * а не в финальном агрегате: UI скрывает assistant-шаг без видимого текста
      * (`tool_chain`), пока у него нет `tool_results` — без этой записи в ленте
@@ -1736,9 +1457,9 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
     ): Promise<ToolResult> => {
       // 1. Частичный стрим оборванной итерации — в историю дочерней сессии
       if (partialContent || partialUsage) {
-        if (partialUsage && !iterationUsageCommitted) {
+        if (partialUsage && !st.iterationUsageCommitted) {
           accumulateUsage(partialUsage);
-          iterationUsageCommitted = true;
+          st.iterationUsageCommitted = true;
         }
         await addChildMessage({
           id: generateId(),
@@ -1788,8 +1509,8 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
       await finalizeChildSession('cancelled');
 
       // 4. tool_result родителю: маркер отмены + частичный текст + шаги + id сессии
-      const stepsCompleted = allSubagentToolCalls.length > 0
-        ? allSubagentToolCalls.map((t) => t.name).join(', ')
+      const stepsCompleted = st.allSubagentToolCalls.length > 0
+        ? st.allSubagentToolCalls.map((t) => t.name).join(', ')
         : 'none';
       // ADR-039: актуальный список задач ребёнка — тоже часть результата
       // (частичный вывод при отмене): заголовок + капнутый рендер.
@@ -1816,9 +1537,9 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
           stopped_by: 'user',
           interrupted: true,
           // ADR-070 §2.6: per-message статистика сабагентов (попап сообщения).
-          subagent_usage: subagentUsage,
+          subagent_usage: st.subagentUsage,
           subagent_model: subagentModel,
-          tool_calls: allSubagentToolCalls.length > 0 ? allSubagentToolCalls : undefined,
+          tool_calls: st.allSubagentToolCalls.length > 0 ? st.allSubagentToolCalls : undefined,
           partial_output: partialContent || undefined,
           ...todoMetadata(childTodos),
         },
@@ -1833,27 +1554,27 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
 
       // Лимит исчерпан — этот шаг финальный: инструменты остаются в запросе
       // (кэшированный префикс провайдера), но вызов запрещён `toolChoice`.
-      const stepLimitStep = Number.isFinite(effectiveMaxSteps) && iteration + 1 >= effectiveMaxSteps;
-      if (stepLimitStep) stepLimitStepDone = true;
+      st.stepLimitStep = Number.isFinite(effectiveMaxSteps) && iteration + 1 >= effectiveMaxSteps;
+      if (st.stepLimitStep) stepLimitStepDone = true;
       // ADR-118 §4: id сообщения шага. Assistant-сообщение шага создаётся
       // уже во время стрима (`step.finished` несёт его `messageId`), поэтому
       // id выдаётся ЗДЕСЬ, до LLM-вызова, и переиспользуется при записи
       // сообщения в историю ребёнка.
-      const stepMessageId = generateId();
+      st.stepMessageId = generateId();
       /**
        * ADR-118 §1: результаты вызовов **этого** шага — аккумулятор итерации
-       * (создаётся свежим на каждом шаге рядом со `stepMessageId`).
+       * (создаётся свежим на каждом шаге рядом со `st.stepMessageId`).
        * `commitSubagentToolCall` кладёт запись и в сводку прогона
-       * (`allSubagentToolCalls` — `task`-результат), и сюда; после батча они
+       * (`st.allSubagentToolCalls` — `task`-результат), и сюда; после батча они
        * точечно пишутся в сообщение шага
        * (`persistChildStepToolResults`).
        */
-      const stepToolResults: SubagentToolCallRecord[] = [];
+      st.stepToolResults = [];
       // ADR-118 §1/§4: шаг ребёнка начался — его UI создаёт assistant-сообщение
       // шага (`status: 'streaming'`) и держит индикатор до `step.finished`.
       publishStepStarted(
         publishChildEvent,
-        { turnId: childSessionId ?? '', stepIndex: iteration, messageId: stepMessageId },
+        { turnId: childSessionId ?? '', stepIndex: iteration, messageId: st.stepMessageId },
       );
       // ADR-104: инъекции в дочернюю сессию применяются на границе шага —
       // ДО формирования запроса к LLM, поэтому сообщение попадает в текущую
@@ -1870,20 +1591,20 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
       //
       // Шаг-лимит имеет приоритет: финальный шаг-отчёт opencode не сжимаем.
       // Сжатие — не шаг: `iteration`/`toolIteration` не растут.
-      if (!stepLimitStep && childCompactions < MAX_SUBAGENT_MID_TURN_COMPRESSIONS) {
+      if (!st.stepLimitStep && st.childCompactions < MAX_SUBAGENT_MID_TURN_COMPRESSIONS) {
         const rebuilt = await tryCompactChildSession({
           extra,
           childSessionId,
           subagentType,
           provider: effectiveProvider,
           cancelToken,
-          attempts: childCompactions,
+          attempts: st.childCompactions,
           isAborted,
         });
         if (rebuilt) {
           messages.length = 0;
           messages.push(...rebuilt);
-          childCompactions += 1;
+          st.childCompactions += 1;
           info(
             'CONTEXT',
             `Subagent compression applied: ${rebuilt.length} messages in request, `
@@ -1898,7 +1619,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
       // ─── Предохранитель бюджета контекста (agents.subagentMaxInputTokens) ──
       // Шаг-лимит имеет приоритет: финальный шаг-отчёт механики opencode не
       // считается превышением бюджета (иначе отчёт вообще не был бы получен).
-      if (!stepLimitStep && subagentMaxInputTokens > 0) {
+      if (!st.stepLimitStep && subagentMaxInputTokens > 0) {
         const estimatedTokens = await estimatePromptTokens();
         // Оценка недоступна/пуста — не блокируем (fail-open).
         if (estimatedTokens > 0 && estimatedTokens > subagentMaxInputTokens) {
@@ -1907,18 +1628,18 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
           const unfinished = await collectUnfinishedTasks();
           // Детерминированный отчёт (без LLM): выполняем шаги и незавершённые
           // задачи, без пересказа результатов инструментов.
-          finalContent = sm('task.context_budget', {
+          st.finalContent = sm('task.context_budget', {
             tokens: String(estimatedTokens),
             steps: String(iteration),
             tasks: unfinished,
           });
           // Отчёт — обычный assistant-ответ дочерней сессии (статус `completed`:
           // работа частично сделана), с метаданными срабатывания.
-          await persistChildAssistantMessage(finalContent, {
+          await persistChildAssistantMessage(st.finalContent, {
             context_budget_exceeded: true,
             context_budget_tokens: estimatedTokens,
             steps: iteration,
-          }, stepMessageId);
+          }, st.stepMessageId);
           // ADR-150: durable-запись причины остановки (`context_budget`) —
           // предохранитель сработал, прогон завершён без LLM. Запись идёт
           // после отчёта: лента читается сверху вниз.
@@ -1959,7 +1680,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
       }
 
       // Инструкция «только текст» — assistant-сообщением в запрос, не в историю.
-      const requestMessages = stepLimitStep
+      const requestMessages = st.stepLimitStep
         ? [
           ...messages,
           maxStepsAssistantMessage(
@@ -1983,8 +1704,8 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
       let iterationReasoningBlocks: LLMReasoningBlock[] | undefined;
       // Опубликованные префиксы текста/размышлений **этой итерации** — по ним
       // считается приращение для `subagent.progress` (дельта, а не полный текст).
-      let lastPublishedReasoning = '';
-      let lastPublishedContent = '';
+      st.lastPublishedReasoning = '';
+      st.lastPublishedContent = '';
       /**
        * Префиксы, уже опубликованные **ребёнку** (`part.delta`/`part.updated`).
        * Считаются независимо от троттлинга `subagent.progress`: у ребёнка
@@ -2001,11 +1722,11 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
        * шага ребёнка навсегда оставалось `streaming`, а usage/стоимость
        * терялись).
        */
-      let stepUsage: TokenUsage | undefined;
+      st.stepUsage = undefined;
       /**
        * ADR-102/ADR-118: расход **этого** вызова провайдера (последний
        * `chunk.usage` итерации; провайдеры отдают накопительный usage за
-       * итерацию — суммировать по чанкам нельзя). В отличие от `subagentUsage`
+       * итерацию — суммировать по чанкам нельзя). В отличие от `st.subagentUsage`
        * (сумма по всем итерациям) это расход ровно своего шага — он идёт в
        * сообщение шага/`step.finished`, а сумма по шагам = расход прогона.
        */
@@ -2017,10 +1738,10 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
        * паритет с основной сессией (`orchestrator/phases/process-finalize.ts`).
        */
       let stepFinishReason: LlmFinishReason | undefined;
-      iterationUsageCommitted = false;
+      st.iterationUsageCommitted = false;
       // ADR-102: начало вызова LLM итерации — `metadata.step_duration_ms`.
       const iterationStartedAt = Date.now();
-      let stepCost: UsageCost | null = null;
+      st.stepCost = null;
       let stepModel: string | undefined;
       let stepProvider: string | undefined;
 
@@ -2045,7 +1766,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
             tools as Record<string, unknown>[] | undefined,
             undefined,
             cancelToken,
-            buildChatOptions(effort, stepLimitStep ? 'none' : undefined),
+            buildChatOptions(effort, st.stepLimitStep ? 'none' : undefined),
           )) {
             if (isAborted()) break;
             if (chunk.isFinal) {
@@ -2069,7 +1790,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
             // несёт итог своей итерации.
             if (chunk.isFinal) {
               accumulateUsage(chunk.usage);
-              if (chunk.usage) iterationUsageCommitted = true;
+              if (chunk.usage) st.iterationUsageCommitted = true;
             }
             // ADR-102: расход своего вызова — для сообщения шага/`step.finished`.
             if (chunk.usage) iterationUsage = chunk.usage;
@@ -2086,10 +1807,10 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
               ? computeUsageCost(liveUsage.usage, extra.modelPriceLoader(liveModel))
               : null;
             // Последние значения итерации — для `step.finished` ребёнка (публикуется
-            // после завершения LLM-вызова, вне троттлинга дельт). `stepUsage` —
+            // после завершения LLM-вызова, вне троттлинга дельт). `st.stepUsage` —
             // расход **своего** шага (`iterationUsage`), не накопленный.
-            stepUsage = iterationUsage;
-            stepCost = iterationUsage && liveModel && extra.modelPriceLoader
+            st.stepUsage = iterationUsage;
+            st.stepCost = iterationUsage && liveModel && extra.modelPriceLoader
               ? computeUsageCost(iterationUsage, extra.modelPriceLoader(liveModel))
               : null;
             stepModel = liveModel;
@@ -2101,11 +1822,11 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
             // (в т.ч. `isFinal`-чанк с полным текстом итерации), поэтому дельта —
             // это хвост, которого ещё не было. Префикс не совпал (рестарт/новый
             // текст) — публикуем весь текст: потребитель допишет его к блоку.
-            const reasoningDelta = liveReasoning.startsWith(lastPublishedReasoning)
-              ? liveReasoning.slice(lastPublishedReasoning.length)
+            const reasoningDelta = liveReasoning.startsWith(st.lastPublishedReasoning)
+              ? liveReasoning.slice(st.lastPublishedReasoning.length)
               : liveReasoning;
-            const contentDelta = liveContent.startsWith(lastPublishedContent)
-              ? liveContent.slice(lastPublishedContent.length)
+            const contentDelta = liveContent.startsWith(st.lastPublishedContent)
+              ? liveContent.slice(st.lastPublishedContent.length)
               : liveContent;
 
             // ADR-118 §4: живой ход **дочерней** сессии — дельта текста шага и
@@ -2120,7 +1841,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
                 publishPartDelta(
                   publishChildEvent,
                   {
-                    messageId: stepMessageId,
+                    messageId: st.stepMessageId,
                     partId: textPartId(0),
                     field: 'text',
                     delta: childContentDelta,
@@ -2133,7 +1854,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
                 publishPartUpdated(
                   publishChildEvent,
                   {
-                    messageId: stepMessageId,
+                    messageId: st.stepMessageId,
                     partId,
                     part: { id: partId, type: 'reasoning', data: liveReasoning },
                   },
@@ -2144,7 +1865,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
               setLiveStreamSnapshot(childSessionId, {
                 streamId: runStreamId(),
                 turnId: childSessionId,
-                messageId: stepMessageId,
+                messageId: st.stepMessageId,
                 stepIndex: iteration,
                 content: liveContent,
                 ...(liveReasoning ? { reasoning: liveReasoning } : {}),
@@ -2163,8 +1884,8 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
               && nowLive - liveUsageLastPublishedAt >= SUBAGENT_USAGE_THROTTLE_MS
             ) {
               liveUsageLastPublishedAt = nowLive;
-              lastPublishedReasoning = liveReasoning;
-              lastPublishedContent = liveContent;
+              st.lastPublishedReasoning = liveReasoning;
+              st.lastPublishedContent = liveContent;
 
               const deltaChars = reasoningDelta.length + contentDelta.length;
               if (progressCharsPublished + deltaChars > SUBAGENT_PROGRESS_MAX_CHARS) {
@@ -2266,12 +1987,12 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
           reasoning = '';
           toolCalls = [];
           iterationUsage = undefined;
-          iterationUsageCommitted = false;
-          stepUsage = undefined;
+          st.iterationUsageCommitted = false;
+          st.stepUsage = undefined;
           stepFinishReason = undefined;
-          stepCost = null;
-          lastPublishedReasoning = '';
-          lastPublishedContent = '';
+          st.stepCost = null;
+          st.lastPublishedReasoning = '';
+          st.lastPublishedContent = '';
           lastChildContent = '';
           lastChildReasoning = '';
         }
@@ -2291,7 +2012,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
           publishPartUpdated(
             publishChildEvent,
             {
-              messageId: stepMessageId,
+              messageId: st.stepMessageId,
               partId: callId,
               part: toolCallPart(callId, tc),
             },
@@ -2320,16 +2041,16 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
         const stepPayload: StepFinishedPayload = {
           turnId: childSessionId,
           stepIndex: iteration,
-          messageId: stepMessageId,
+          messageId: st.stepMessageId,
           status: 'completed',
-          ...(stepUsage ? { usage: stepUsage } : {}),
+          ...(st.stepUsage ? { usage: st.stepUsage } : {}),
           agentRole: subagentType,
           ...(stepModel ? { model: stepModel } : {}),
           ...(stepProvider ? { provider: stepProvider } : {}),
-          ...(stepCost
+          ...(st.stepCost
             ? {
-              costUsd: stepCost.costUsd,
-              costCurrency: stepCost.currency,
+              costUsd: st.stepCost.costUsd,
+              costCurrency: st.stepCost.currency,
             }
             : {}),
         };
@@ -2427,9 +2148,9 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
             // Пауза провайдера (`Retry-After`), если он её назвал — аддитивно.
             ...(retryAfterMs !== undefined ? { retry_after_ms: retryAfterMs } : {}),
             // ADR-070 §2.6: per-message статистика сабагентов (попап сообщения).
-            subagent_usage: subagentUsage,
+            subagent_usage: st.subagentUsage,
             subagent_model: subagentModel,
-            tool_calls: allSubagentToolCalls.length > 0 ? allSubagentToolCalls : undefined,
+            tool_calls: st.allSubagentToolCalls.length > 0 ? st.allSubagentToolCalls : undefined,
             ...todoMetadata(failureTodos),
           },
         };
@@ -2495,24 +2216,24 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
         // Шаг-лимит — отчёт о проделанной работе. Пустой/пробельный ответ —
         // потерянный отчёт (работа выполнена), а не провал прогона: прогон
         // остаётся `completed` с маркером `task.steps_limit_empty`.
-        if (stepLimitStep) {
+        if (st.stepLimitStep) {
           const reportText = accumulatedContent.trim();
           stepLimitReached = true;
           if (reportText) {
-            finalContent = reportText;
+            st.finalContent = reportText;
             if (reasoning) subagentReasoning = reasoning;
             // Отчёт — финальный ответ саб-агента: в историю дочерней сессии
             // тем же путём, что и обычный финальный ответ (+ метка лимита шагов).
             // Отчёт — сообщение **этого** шага (tool calls в итерации не было),
             // поэтому id шага свободен и остаётся за ним. Статус — `limit`:
             // прогон остановлен по лимиту шагов (как у родителя).
-            await persistChildAssistantMessage(reportText, { ...stepLimitMeta(), ...stepDurationMeta() }, stepMessageId, 'limit', stepUsage, iteration, reasoning);
+            await persistChildAssistantMessage(reportText, { ...stepLimitMeta(), ...stepDurationMeta() }, st.stepMessageId, 'limit', st.stepUsage, iteration, reasoning);
           } else {
             reportMissing = true;
-            finalContent = sm('task.steps_limit_empty', { limit: stepLimitValue });
+            st.finalContent = sm('task.steps_limit_empty', { limit: stepLimitValue });
             // Детерминированный текст — в историю ребёнка: пустой отчёт иначе
             // оставлял дочернюю сессию без финального ответа вовсе.
-            await persistChildAssistantMessage(finalContent, { ...stepLimitMeta(), ...stepDurationMeta() }, stepMessageId, 'limit', stepUsage, iteration, reasoning);
+            await persistChildAssistantMessage(st.finalContent, { ...stepLimitMeta(), ...stepDurationMeta() }, st.stepMessageId, 'limit', st.stepUsage, iteration, reasoning);
           }
           // ADR-150: durable-запись причины остановки (`steps_limit`) —
           // прогон остановлен по лимиту шагов. Запись идёт после отчёта:
@@ -2533,14 +2254,14 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
         // Порядок веток важен: обрезанный ответ приоритетнее пустого. У
         // reasoning-моделей весь бюджет уходит на размышления и видимого текста
         // не остаётся вовсе — это обрезка, а не «модель промолчала», поэтому
-        // счётчик `emptyResponseAttempts` такие ответы не трогает (иначе один
+        // счётчик `st.emptyResponseAttempts` такие ответы не трогает (иначе один
         // и тот же класс диагностировался бы дважды).
         //
-        // `!subagentDenied` — как у пустого финала: при отказе прав причину
+        // `!st.subagentDenied` — как у пустого финала: при отказе прав причину
         // точнее ставит ветка `denied` (фоллбек `task.stopped_by_deny`), и
         // продолжение обрезанного ответа её не заменяет.
-        if (!subagentDenied && isOutputLimitFinish(stepFinishReason)) {
-          outputLimitStreak += 1;
+        if (!st.subagentDenied && isOutputLimitFinish(stepFinishReason)) {
+          st.outputLimitStreak += 1;
           if (reasoning) subagentReasoning = reasoning;
 
           // P4: «reasoning-only» обрезка — видимого текста нет вовсе, а
@@ -2550,7 +2271,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
           // сразу — причина та же (`output_limit`), но в записи аддитивно
           // помечено `reasoning_only`/`reasoning_tokens` (паритет с основным
           // циклом).
-          const stepReasoningTokens = stepUsage?.reasoningTokens ?? 0;
+          const stepReasoningTokens = st.stepUsage?.reasoningTokens ?? 0;
           const reasoningOnly = accumulatedContent.trim() === ''
             && (stepReasoningTokens > 0 || (reasoning ?? '').trim() !== '');
 
@@ -2563,10 +2284,10 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
             await persistChildAssistantMessage(accumulatedContent, {
               ...stepDurationMeta(),
               output_limit: true,
-              output_limit_attempt: outputLimitStreak,
+              output_limit_attempt: st.outputLimitStreak,
               ...(stepFinishReason ? { finish_reason: stepFinishReason } : {}),
-              ...(stepUsage ? { usage: stepUsage } : {}),
-            }, stepMessageId, 'limit', stepUsage, iteration, reasoning);
+              ...(st.stepUsage ? { usage: st.stepUsage } : {}),
+            }, st.stepMessageId, 'limit', st.stepUsage, iteration, reasoning);
             messages.push({
               id: '',
               role: 'assistant',
@@ -2590,11 +2311,11 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
           // прогон не завершаем (шаг агента не потрачен). «Reasoning-only» —
           // исключение: продолжать нечего (модель не начала ответ, бюджет уже
           // израсходован на размышления), сразу терминальный исход ниже.
-          if (!reasoningOnly && outputLimitStreak < MAX_OUTPUT_LIMIT_STREAK) {
+          if (!reasoningOnly && st.outputLimitStreak < MAX_OUTPUT_LIMIT_STREAK) {
             await appendOutputLimitNotice({
-              attempt: outputLimitStreak,
+              attempt: st.outputLimitStreak,
               max: MAX_OUTPUT_LIMIT_CONTINUATIONS,
-              ...(stepUsage ? { usage: stepUsage } : {}),
+              ...(st.stepUsage ? { usage: st.stepUsage } : {}),
               ...(stepFinishReason ? { finishReason: stepFinishReason } : {}),
             });
             continue;
@@ -2611,16 +2332,16 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
             ? 'session.output_limit_reasoning' as const
             : 'session.output_limit_exhausted' as const;
           const limitParams = reasoningOnly ? { tokens: String(stepReasoningTokens) } : undefined;
-          finalContent = sm(limitKey, limitParams);
+          st.finalContent = sm(limitKey, limitParams);
           // Диагностика — отдельной записью: срезанный хвост последней попытки
           // (если он есть) уже сохранён выше своим сообщением, а `usage` и
           // размышления принадлежат ему — здесь они дали бы дубль в счётчиках
           // сессии и в ленте.
-          await persistChildAssistantMessage(finalContent, {
+          await persistChildAssistantMessage(st.finalContent, {
             ...stepDurationMeta(),
             output_limit: true,
-            output_limit_attempts: outputLimitStreak,
-            attempts: outputLimitStreak,
+            output_limit_attempts: st.outputLimitStreak,
+            attempts: st.outputLimitStreak,
             max_attempts: MAX_OUTPUT_LIMIT_CONTINUATIONS,
             ...(reasoningOnly
               ? { reasoning_only: true, reasoning_tokens: stepReasoningTokens }
@@ -2630,8 +2351,8 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
             // пустого финала: машиночитаемо для аналитики/UI).
             ...(partialSaved ? {} : { report_missing: true }),
             i18n: i18nMeta(limitKey, limitParams),
-          }, partialSaved ? undefined : stepMessageId, 'error',
-          partialSaved ? undefined : stepUsage,
+          }, partialSaved ? undefined : st.stepMessageId, 'error',
+          partialSaved ? undefined : st.stepUsage,
           iteration,
           partialSaved ? undefined : reasoning);
 
@@ -2641,7 +2362,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
           await writeStopRecord({
             reason: 'output_limit',
             ...(stepFinishReason ? { finishReason: stepFinishReason } : {}),
-            attempts: outputLimitStreak,
+            attempts: st.outputLimitStreak,
             maxRetries: MAX_OUTPUT_LIMIT_CONTINUATIONS,
             ...(reasoningOnly
               ? { reasoningOnly: true, reasoningTokens: stepReasoningTokens }
@@ -2657,8 +2378,8 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
           if (extra.hooks && childSessionId) {
             extra.hooks.emitAsync('agent_failed', {
               agentId: childSessionId,
-              error: finalContent,
-              retries: outputLimitStreak,
+              error: st.finalContent,
+              retries: st.outputLimitStreak,
             });
           }
           const limitTodos = await readChildTodos(extra.sessionManager, childSessionId);
@@ -2671,12 +2392,12 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
               `<summary>${description}</summary>`,
               '<status>error</status>',
               ...(childSessionId ? [`<child_session_id>${childSessionId}</child_session_id>`] : []),
-              `<attempts>${outputLimitStreak}</attempts>`,
+              `<attempts>${st.outputLimitStreak}</attempts>`,
               ...(limitTodosSection ? [limitTodosSection] : []),
               // Собранный текст всех попыток — родитель видит, что успело
               // написать (в истории ребёнка фрагменты лежат своими сообщениями).
               ...(partialSaved ? [`<partial_output>\n${outputLimitPrefix}\n</partial_output>`] : []),
-              finalContent,
+              st.finalContent,
               '</task_result>',
             ].join('\n'),
             isError: true,
@@ -2688,8 +2409,8 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
               child_session_id: childSessionId,
               error: true,
               output_limit: true,
-              output_limit_attempts: outputLimitStreak,
-              attempts: outputLimitStreak,
+              output_limit_attempts: st.outputLimitStreak,
+              attempts: st.outputLimitStreak,
               max_attempts: MAX_OUTPUT_LIMIT_CONTINUATIONS,
               // Видимого текста в последней попытке не было — отчёта нет (тот
               // же маркер, что у пустого финала/лимита шагов).
@@ -2698,11 +2419,11 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
                 ? { reasoning_only: true, reasoning_tokens: stepReasoningTokens }
                 : {}),
               ...(stepFinishReason ? { finish_reason: stepFinishReason } : {}),
-              ...(stepUsage ? { usage: stepUsage } : {}),
-              final_content: finalContent,
+              ...(st.stepUsage ? { usage: st.stepUsage } : {}),
+              final_content: st.finalContent,
               i18n: i18nMeta(limitKey, limitParams),
               // ADR-070 §2.6: per-message статистика сабагентов (попап сообщения).
-              subagent_usage: subagentUsage,
+              subagent_usage: st.subagentUsage,
               subagent_model: subagentModel,
               ...todoMetadata(limitTodos),
             },
@@ -2716,7 +2437,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
         // завершение. Теперь в историю ребёнка пишется ответ со статусом
         // `error` и маркером `empty_response`, а причина остановки фиксируется
         // durable-записью (`empty`).
-        // `!subagentDenied` — при отказе прав пустой финал не «молчание модели»,
+        // `!st.subagentDenied` — при отказе прав пустой финал не «молчание модели»,
         // а следствие отказа: причину ставит ветка `denied` ниже (`task.stopped_by_deny`
         // + durable-запись `denied`) — она точнее и не должна перебиваться.
         //
@@ -2724,10 +2445,10 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
         // ответы ведёт ветка продолжения выше (приоритет у обрезки). Разбор
         // причины в `truncated` оставлен защитой на случай обхода той ветки
         // (например, при отказе прав).
-        if (accumulatedContent.trim() === '' && !subagentDenied) {
-          emptyResponseAttempts += 1;
+        if (accumulatedContent.trim() === '' && !st.subagentDenied) {
+          st.emptyResponseAttempts += 1;
           emptyFinishReason = stepFinishReason;
-          emptyUsage = stepUsage;
+          emptyUsage = st.stepUsage;
           if (reasoning) subagentReasoning = reasoning;
 
           // `max_tokens`/`length` — ответ срезан лимитом вывода: у
@@ -2736,10 +2457,10 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
           // подсказываем, что делать; иначе — модель действительно промолчала.
           const truncated = stepFinishReason === 'max_tokens' || stepFinishReason === 'length';
           const limitParams = {
-            limit: String(stepUsage?.outputTokens ?? 0),
-            reasoning: String(stepUsage?.reasoningTokens ?? 0),
+            limit: String(st.stepUsage?.outputTokens ?? 0),
+            reasoning: String(st.stepUsage?.reasoningTokens ?? 0),
           };
-          finalContent = truncated
+          st.finalContent = truncated
             ? sm('task.output_limit', limitParams)
             : sm('task.empty_response');
           const emptyI18nKey = truncated ? 'task.output_limit' as const : 'task.empty_response' as const;
@@ -2749,30 +2470,30 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
           // повтором в диалог ребёнка кладётся служебное сообщение с причиной,
           // расходом и указанием, что именно изменить. Повтор не расходует шаг
           // агента (`iteration` не растёт) — это тот же финальный шаг.
-          if (emptyResponseAttempts < SUBAGENT_EMPTY_RESPONSE_MAX_ATTEMPTS) {
+          if (st.emptyResponseAttempts < SUBAGENT_EMPTY_RESPONSE_MAX_ATTEMPTS) {
             await appendEmptyResponseNotice({
-              attempt: emptyResponseAttempts,
+              attempt: st.emptyResponseAttempts,
               max: SUBAGENT_EMPTY_RESPONSE_MAX_ATTEMPTS,
               truncated,
-              usage: stepUsage,
+              usage: st.stepUsage,
               finishReason: stepFinishReason,
             });
             continue;
           }
 
           // Попытки исчерпаны — прогон **провален** (а не «успешен с плейсхолдером»).
-          await persistChildAssistantMessage(finalContent, {
+          await persistChildAssistantMessage(st.finalContent, {
             ...stepDurationMeta(),
             empty_response: true,
             ...(stepFinishReason ? { finish_reason: stepFinishReason } : {}),
-            ...(stepUsage ? { usage: stepUsage } : {}),
-            attempts: emptyResponseAttempts,
+            ...(st.stepUsage ? { usage: st.stepUsage } : {}),
+            attempts: st.emptyResponseAttempts,
             max_attempts: SUBAGENT_EMPTY_RESPONSE_MAX_ATTEMPTS,
             // `report_missing` — «текстового отчёта нет»: тот же маркер, что у
             // пустого отчёта шага-лимита (машиночитаемо для аналитики/UI).
             report_missing: true,
             i18n: i18nMeta(emptyI18nKey, truncated ? limitParams : {}),
-          }, stepMessageId, 'error', stepUsage, iteration, reasoning);
+          }, st.stepMessageId, 'error', st.stepUsage, iteration, reasoning);
 
           // ADR-150: durable-запись причины остановки (`empty`) — пустой финал
           // не должен выглядеть успехом после reload. Запись идёт после
@@ -2780,7 +2501,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
           await writeStopRecord({
             reason: 'empty',
             ...(stepFinishReason ? { finishReason: stepFinishReason } : {}),
-            attempts: emptyResponseAttempts,
+            attempts: st.emptyResponseAttempts,
             maxRetries: SUBAGENT_EMPTY_RESPONSE_MAX_ATTEMPTS,
           });
 
@@ -2793,8 +2514,8 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
           if (extra.hooks && childSessionId) {
             extra.hooks.emitAsync('agent_failed', {
               agentId: childSessionId,
-              error: finalContent,
-              retries: emptyResponseAttempts,
+              error: st.finalContent,
+              retries: st.emptyResponseAttempts,
             });
           }
           const emptyTodos = await readChildTodos(extra.sessionManager, childSessionId);
@@ -2805,9 +2526,9 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
               `<summary>${description}</summary>`,
               '<status>error</status>',
               ...(childSessionId ? [`<child_session_id>${childSessionId}</child_session_id>`] : []),
-              `<attempts>${emptyResponseAttempts}</attempts>`,
+              `<attempts>${st.emptyResponseAttempts}</attempts>`,
               ...(emptyTodosSection ? [emptyTodosSection] : []),
-              finalContent,
+              st.finalContent,
               '</task_result>',
             ].join('\n'),
             isError: true,
@@ -2820,25 +2541,25 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
               error: true,
               empty_response: true,
               report_missing: true,
-              attempts: emptyResponseAttempts,
+              attempts: st.emptyResponseAttempts,
               max_attempts: SUBAGENT_EMPTY_RESPONSE_MAX_ATTEMPTS,
               ...(stepFinishReason ? { finish_reason: stepFinishReason } : {}),
-              ...(stepUsage ? { usage: stepUsage } : {}),
-              final_content: finalContent,
+              ...(st.stepUsage ? { usage: st.stepUsage } : {}),
+              final_content: st.finalContent,
               i18n: i18nMeta(emptyI18nKey, truncated ? limitParams : {}),
               // ADR-070 §2.6: per-message статистика сабагентов (попап сообщения).
-              subagent_usage: subagentUsage,
+              subagent_usage: st.subagentUsage,
               subagent_model: subagentModel,
               ...todoMetadata(emptyTodos),
             },
           };
         }
 
-        finalContent = `${outputLimitPrefix}${accumulatedContent}`;
+        st.finalContent = `${outputLimitPrefix}${accumulatedContent}`;
         if (reasoning) subagentReasoning = reasoning;
 
         // Сохранить финальный ответ ассистента в дочернюю сессию
-        await persistChildAssistantMessage(accumulatedContent, stepDurationMeta(), stepMessageId, 'completed', stepUsage, iteration, reasoning);
+        await persistChildAssistantMessage(accumulatedContent, stepDurationMeta(), st.stepMessageId, 'completed', st.stepUsage, iteration, reasoning);
         break;
       }
 
@@ -2864,7 +2585,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
             includeReasoning: false,
           });
           const assistantMsg: Message = {
-            id: stepMessageId,
+            id: st.stepMessageId,
             role: MessageRole.ASSISTANT,
             seq: 0,
             origin: 'local',
@@ -2883,7 +2604,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
             status: 'completed',
             // ADR-102/ADR-118: расход **своего** шага — в сообщение шага;
             // сумма по сообщениям прогона = счётчики дочерней сессии.
-            ...(stepUsage ? { usage: stepUsage } : {}),
+            ...(st.stepUsage ? { usage: st.stepUsage } : {}),
             reasoning: reasoning || undefined,
             // Anthropic: подпись thinking-блока этой итерации (tool-loop
             // отвергается API, если thinking не возвращён в историю).
@@ -2898,11 +2619,11 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
               stream_id: extra.streamId,
               ...(stepVisible ? {} : { tool_chain: true }),
               step_duration_ms: iterationDurationMs,
-              ...(stepCost
+              ...(st.stepCost
                 ? {
-                    cost_usd: stepCost.costUsd,
-                    cost_currency: stepCost.currency,
-                    cost_breakdown: stepCost.breakdown,
+                    cost_usd: st.stepCost.costUsd,
+                    cost_currency: st.stepCost.currency,
+                    cost_breakdown: st.stepCost.breakdown,
                   }
                 : {}),
             },
@@ -2949,7 +2670,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
        *     исключение тула — результат тула (`tool.exec_error`), а не
        *     падение прогона.
        *  3. **Фиксация** (последовательно, порядок вызовов модели):
-       *     публикация `tool_call.result`, `allSubagentToolCalls`,
+       *     публикация `tool_call.result`, `st.allSubagentToolCalls`,
        *     tool-сообщение в LLM-контексте ребёнка и запись результата в
        *     историю дочерней сессии.
        *
@@ -3134,7 +2855,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
         // Шаг-лимит (паритет с opencode): вызов запрещён `toolChoice: 'none'`,
         // но провайдер его вернул. Не исполняем — пишем парный error-результат,
         // чтобы assistant(tool_calls) не остался без `tool`.
-        if (stepLimitStep) {
+        if (st.stepLimitStep) {
           const toolName = func?.name || 'unknown';
           const limitParams = { tool: toolName, limit: stepLimitValue };
           const limited: ToolResult = {
@@ -3200,7 +2921,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
           // Hard-режим: прогон завершается после фиксации этого вызова (ниже).
           // Счётчик/инструмент нужны и для durable-записи (`metadata.doom_loop`),
           // и для конверта `task_result` родителю.
-          if (doomMode === 'hard') doomHardStop = { tool: toolName, count: doomCount };
+          if (doomMode === 'hard') st.doomHardStop = { tool: toolName, count: doomCount };
           return {
             kind: 'doom',
             tcId,
@@ -3415,7 +3136,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
       /**
        * PROP-127 (этап T3): фиксация вызова — последовательно, в порядке
        * вызовов модели. Здесь `messages` (LLM-контекст ребёнка), история
-       * дочерней сессии и `allSubagentToolCalls` получают результаты в том же
+       * дочерней сессии и `st.allSubagentToolCalls` получают результаты в том же
        * порядке, что и вызовы модели: провайдерский контракт требует одного
        * tool-результата на каждый `tool_call` (ADR-117).
        */
@@ -3543,8 +3264,8 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
           completed_at: new Date().toISOString(),
           iteration: stepIteration,
         };
-        allSubagentToolCalls.push(toolCallRecord);
-        stepToolResults.push(toolCallRecord);
+        st.allSubagentToolCalls.push(toolCallRecord);
+        st.stepToolResults.push(toolCallRecord);
 
         messages.push({
           id: '', role: 'tool',
@@ -3567,7 +3288,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
         // инструмент. Флаг нужен только для фоллбек-текста `task.stopped_by_deny`,
         // если содержательного ответа не будет.
         if (plan.kind === 'resolved' && plan.userDenied) {
-          subagentDenied = true;
+          st.subagentDenied = true;
         }
       };
 
@@ -3768,8 +3489,8 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
       // делает шаг видимым в ленте ребёнка (`tool_chain` без `tool_results`
       // UI скрывает). Шаг без вызовов (и ветки без батча — отчёт по лимиту,
       // отмена, ошибка провайдера) записи не делает: массив пуст.
-      if (stepToolResults.length > 0) {
-        await persistChildStepToolResults(stepMessageId, stepToolResults);
+      if (st.stepToolResults.length > 0) {
+        await persistChildStepToolResults(st.stepMessageId, st.stepToolResults);
       }
 
       // ─── Doom-loop в hard-режиме: прогон останавливается ─────────────
@@ -3778,9 +3499,9 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
       // уже записан (контракт провайдера не рвётся), а причина остановки —
       // `internal` (она `resumable` в таблице причин: человек/родитель
       // продолжает «Продолжить»/resume). `metadata.doom_loop` — диагностика.
-      if (doomHardStop) {
-        const doomText = doomLoopStopText(doomHardStop.count);
-        await writeStopRecord({ reason: 'internal', error: doomText, retryable: true, doomLoop: doomHardStop });
+      if (st.doomHardStop) {
+        const doomText = doomLoopStopText(st.doomHardStop.count);
+        await writeStopRecord({ reason: 'internal', error: doomText, retryable: true, doomLoop: st.doomHardStop });
         await dropChildSteerInjections('turn_ended');
         await commitChildUsage();
         await finalizeChildSession('error');
@@ -3817,10 +3538,10 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
             // автоматического ретрая нет: следующий прогон начинает счётчик
             // doom-loop заново — это отдельный ход.
             retryable: true,
-            doom_loop: { ...doomHardStop },
-            subagent_usage: subagentUsage,
+            doom_loop: { ...st.doomHardStop },
+            subagent_usage: st.subagentUsage,
             subagent_model: subagentModel,
-            tool_calls: allSubagentToolCalls.length > 0 ? allSubagentToolCalls : undefined,
+            tool_calls: st.allSubagentToolCalls.length > 0 ? st.allSubagentToolCalls : undefined,
             ...todoMetadata(doomTodos),
           },
         };
@@ -3828,21 +3549,21 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
 
       // Шаг-лимит: вызовы не исполнялись — цикл завершаем отчётом (механика
       // opencode). Парные tool-результаты выше уже в истории дочерней сессии.
-      if (stepLimitStep) {
+      if (st.stepLimitStep) {
         const reportText = accumulatedContent.trim();
         stepLimitReached = true;
         if (reportText) {
-          finalContent = reportText;
+          st.finalContent = reportText;
           if (reasoning) subagentReasoning = reasoning;
           // Отчёт — **новая** запись: assistant(tool_calls) этого шага уже
-          // сохранён с id `stepMessageId`, поэтому отчёт получает свой id
+          // сохранён с id `st.stepMessageId`, поэтому отчёт получает свой id
           // (иначе в истории ребёнка были бы две записи с одним id, а UI
           // пропустил бы сообщение с уже занятым id — live-отчёт не появился бы).
           await persistChildAssistantMessage(reportText, { ...stepLimitMeta(), ...stepDurationMeta() }, undefined, 'limit', undefined, Math.max(0, iteration - 1), reasoning);
         } else {
           reportMissing = true;
-          finalContent = sm('task.steps_limit_empty', { limit: stepLimitValue });
-          await persistChildAssistantMessage(finalContent, { ...stepLimitMeta(), ...stepDurationMeta() }, undefined, 'limit', undefined, Math.max(0, iteration - 1), reasoning);
+          st.finalContent = sm('task.steps_limit_empty', { limit: stepLimitValue });
+          await persistChildAssistantMessage(st.finalContent, { ...stepLimitMeta(), ...stepDurationMeta() }, undefined, 'limit', undefined, Math.max(0, iteration - 1), reasoning);
         }
         // ADR-150: durable-запись причины остановки (`steps_limit`) —
         // прогон остановлен по лимиту шагов (шаг-отчёт получен, вызовы
@@ -3867,15 +3588,15 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
       return await finishAborted('', '');
     }
 
-    if (subagentDenied && !finalContent) {
-      finalContent = sm('task.stopped_by_deny');
+    if (st.subagentDenied && !st.finalContent) {
+      st.finalContent = sm('task.stopped_by_deny');
       // ADR-150: durable-запись причины остановки (`denied`) — отказ прав
       // остановил прогон (содержательного ответа модели нет). Запись идёт
       // после фоллбек-текста: лента читается сверху вниз.
       await writeStopRecord({ reason: 'denied' });
     }
 
-    const output = finalContent || sm('task.empty_response');
+    const output = st.finalContent || sm('task.empty_response');
     // `[steps_limit]` — страховка (модель могла проигнорировать требование):
     // короткая причина + лимит, идёт ПОСЛЕ отчёта и не дублирует его.
     const stepsLimitBlock = stepLimitReached
@@ -3890,9 +3611,9 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
     const sessionEscalation = extra.parentSessionSettings?.routingEscalation;
     const escalationEnabled = sessionEscalation?.enabled ?? escalationCfg?.enabled ?? false;
 
-    if (extra.modelRouter && escalationEnabled && finalContent && routingDecisionInfo && !contextBudgetExceeded) {
+    if (extra.modelRouter && escalationEnabled && st.finalContent && routingDecisionInfo && !contextBudgetExceeded) {
       try {
-        const qaResult = await extra.modelRouter.checkQuality(finalContent, {
+        const qaResult = await extra.modelRouter.checkQuality(st.finalContent, {
           providerName: routingDecisionInfo.providerName,
           modelName: routingDecisionInfo.modelName,
           reason: routingDecisionInfo.strategy,
@@ -3957,7 +3678,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
                   false,
                 );
                 if (fbResponse.content) {
-                  finalContent = fbResponse.content;
+                  st.finalContent = fbResponse.content;
                   qualityOutput = fbResponse.content;
                   qaPass = true;
                   qaReason = sm('router.escalation', { provider: fallbackProvider, model: fallbackModel, reason: qaResult.reason });
@@ -4043,9 +3764,9 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
         // помог — прогон успешен, но диагностика остаётся в метаданных:
         // `empty_retries` и причина последней пустой попытки. Служебные
         // сообщения повтора в результат родителя не входят (они — история ребёнка).
-        ...(emptyResponseAttempts > 0
+        ...(st.emptyResponseAttempts > 0
           ? {
-            empty_retries: emptyResponseAttempts,
+            empty_retries: st.emptyResponseAttempts,
             ...(emptyFinishReason ? { finish_reason: emptyFinishReason } : {}),
             ...(emptyUsage ? { usage: emptyUsage } : {}),
           }
@@ -4053,7 +3774,7 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
         // ADR-041 × continuation: прогон всё-таки дописал ответ после N
         // продолжений по лимиту вывода — прогон успешен, но факт обрезки
         // остаётся в метаданных (паритет с `empty_retries`).
-        ...(outputLimitStreak > 0 ? { output_limit_retries: outputLimitStreak } : {}),
+        ...(st.outputLimitStreak > 0 ? { output_limit_retries: st.outputLimitStreak } : {}),
         // Предохранитель бюджета контекста: прогон завершён детерминированным
         // отчётом (статус `completed`), работа частично сделана.
         ...(contextBudgetExceeded
@@ -4062,15 +3783,15 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
         reasoning: subagentReasoning || undefined,
         reasoning_blocks: allSubagentReasoning.length > 0 ? allSubagentReasoning : undefined,
         intermediate_text_blocks: allSubagentIntermediateTexts.length > 0 ? allSubagentIntermediateTexts : undefined,
-        tool_calls: allSubagentToolCalls.length > 0 ? allSubagentToolCalls : undefined,
-        final_content: finalContent || undefined,
+        tool_calls: st.allSubagentToolCalls.length > 0 ? st.allSubagentToolCalls : undefined,
+        final_content: st.finalContent || undefined,
         qa_pass: qaPass,
         qa_reason: qaReason || undefined,
         routing_strategy: routingDecisionInfo?.strategy,
         routing_provider: routingDecisionInfo?.providerName,
         routing_model: routingDecisionInfo?.modelName,
         // ADR-070 §2.6: per-message статистика сабагентов (попап сообщения).
-        subagent_usage: subagentUsage,
+        subagent_usage: st.subagentUsage,
         subagent_model: subagentModel,
         ...todoMetadata(resultTodos),
       },

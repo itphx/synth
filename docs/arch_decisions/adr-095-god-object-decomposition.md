@@ -99,7 +99,10 @@
 <!-- code-metrics: packages/ui/src/stores/transport/history.ts = 728 -->
 <!-- code-metrics: packages/ui/src/stores/transport/live-turn.ts = 761 -->
 <!-- code-metrics: packages/ui/src/stores/transport/queue.ts = 432 -->
-<!-- code-metrics: packages/core/src/engine/tools/task/run-cycle.ts = 4144 -->
+<!-- code-metrics: packages/core/src/engine/tools/task/run-cycle.ts = 3865 -->
+<!-- code-metrics: packages/core/src/engine/tools/task/cycle-state.ts = 177 -->
+<!-- code-metrics: packages/core/src/engine/tools/task/phases/context.ts = 172 -->
+<!-- code-metrics: packages/core/src/engine/tools/task/phases/tool-plan.ts = 93 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/retry-policy.ts = 110 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/queue-drain.ts = 66 -->
 <!-- code-metrics: packages/core/src/server/app/deps.ts = 1824 -->
@@ -1459,6 +1462,50 @@ single-flight загрузка (`mergeHistory`/`fetchHistory`/`runHistoryMergeLo
 имя параметра совпало с прежним вызовом), блоки импортов и шапки модулей. Потолок
 `run-cycle.ts` снижен `4186 → 4144` тем же диффом; новые модули (110 и 66 строк) ниже порога
 800, их потолок держит общий порог `pnpm size`, обязательные строки `code-metrics` — выше.
+
+**Декомпозиция (run-cycle, шаг K2a):** объект состояния цикла и модульные хелперы тела
+вынесены из `core/src/engine/tools/task/run-cycle.ts` (`4 144` → **3 865** строк):
+
+- `task/cycle-state.ts` (**177**) — интерфейс `SubagentCycleState` (все мутабельные
+  накопления прогона/шага: `subagentUsage`, `iterationUsageCommitted`, `stepUsage`,
+  `stepCost`, `stepMessageId`, `lastPublishedReasoning`/`lastPublishedContent`,
+  `finalContent`, `subagentDenied`, `doomHardStop`, `allSubagentToolCalls`,
+  `stepToolResults`, `stepLimitStep`, `emptyResponseAttempts`, `outputLimitStreak`,
+  `childCompactions`) и `createCycleState()`; тип `SubagentToolCallRecord` переехал сюда же
+  (им типизированы оба аккумулятора вызовов);
+- `task/phases/context.ts` (**172**) — `loadSubagentSecretsMap`,
+  `applySubagentContentFilter`, `readChildTodos`, `todoMetadata`,
+  `resetChildRecoveryBudget`, `resolveChildEffectivePermission`: у всех явные входы, ни
+  одного замыкания на локальные переменные цикла (это условие будущих фаз, K2b+);
+- `task/phases/tool-plan.ts` (**93**) — типы плана вызова `SubagentToolEvents`,
+  `SubagentToolExecution`, `SubagentToolPlanBase`, `SubagentToolPlan`.
+
+**Тело цикла — только `st.`-квалификация.** Объявления накоплений заменены одним
+`const st = createCycleState()`; обращения идут через `st.<поле>`. Семь полей шага
+переинициализируются в начале итерации там же, где стояли объявления (`st.stepLimitStep = …`,
+`st.stepMessageId = generateId()`, `st.stepToolResults = []`, `st.lastPublished* = ''`,
+`st.stepUsage = undefined`, `st.stepCost = null`) — порядок, условия и выражения те же,
+поэтому семантика повторов/сбросов не сдвинулась.
+
+**Вне `SubagentCycleState` осознанно остались:** ресурсы и хендлы (`cancelToken`,
+`childEvaluator`, `childApprovalManager`, `childLifecycle`, `childHeartbeat`, провайдер),
+производные конфигурации (`effectiveMaxSteps`, `derivedPermission`, `retryMaxAttempts`/
+`retryDelaysMs`, `subagentMaxInputTokens`, `doomMode`), история запроса `messages` (её
+меняют все фазы — переедет вместе с подготовкой хода, K2b) и чистые локальные величины
+итерации, не пересекающие границу фазы (`accumulatedContent`, `toolCalls`, `reasoning`,
+`iterationUsage`, `stepFinishReason`, `stepModel`/`stepProvider`, `llmFailure`,
+`outputLimitPrefix`, `stepLimitStepDone`).
+
+**Дословность** (две автоматические сверки): (1) перенесённые 11 единиц совпадают
+байт-в-байт с исходными, кроме добавленного `export`; (2) после снятия `st.`, возврата
+семи объявлений шага и снятия перечисленных импортов файл совпадает с исходным построчно
+(3 833 строки) — то есть иных правок в теле нет.
+
+**Публичная поверхность не изменилась** — те же **8 имён** (`diff` переписи по AST пуст):
+`runSubagent`, `SubagentRunConfig`, `SUBAGENT_MAX_ATTEMPTS`, `SUBAGENT_RETRY_DELAYS_MS`,
+`SUBAGENT_EMPTY_RESPONSE_MAX_ATTEMPTS`, `sleepAbortable`, `runSubagentWithQueueDrain`,
+`MAX_CHILD_QUEUE_DRAIN`. Тесты не правились (419 в `src/engine/tools/task/`, полный core
+зелёный), гейты `typecheck`/`lint`/`warnings`/`layers`/`size`/`adr-check` — 0/OK.
 
 ✅ Реализовано (2026-10-15). Итог по объектам (было → стало) и состояние на 2026-12-11:
 
