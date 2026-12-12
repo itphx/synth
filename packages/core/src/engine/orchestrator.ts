@@ -1,4 +1,4 @@
-import type { Message, Project, Session, ProviderConfig as SharedProviderConfig, TokenUsage, AgentDefinition, PromptMeta, PromptManifest, PromptState, PromptHistoryInfo, PromptToolDetail, ToolsPolicy, ToolsDisabledConfig, McpServerEffective, McpToolDetail, McpNetworkPolicy, SkillsDisabledRequest, ProfileStore, SessionWorktree, AttachmentModality, AttachmentFamily, AttachmentsConfig, ModelConfig, MediaPartData, Part, ToolAttachmentRef, ModelCompatibility, LLMReasoningBlock, LlmFinishReason, ReasoningBlock, ContextWindowPolicy, ToolContext, ToolDefinition, CommandAuditEntry, CommandAuditTool, AuthorityPrincipal } from '@itphx/synth-shared';
+import type { Message, Project, Session, ProviderConfig as SharedProviderConfig, TokenUsage, AgentDefinition, PromptMeta, PromptManifest, PromptState, PromptHistoryInfo, PromptToolDetail, ToolsPolicy, ToolsDisabledConfig, McpServerEffective, McpToolDetail, McpNetworkPolicy, SkillsDisabledRequest, ProfileStore, SessionWorktree, AttachmentModality, AttachmentFamily, AttachmentsConfig, ModelConfig, MediaPartData, Part, ToolAttachmentRef, ModelCompatibility, LLMReasoningBlock, LlmFinishReason, ContextWindowPolicy, ToolContext, ToolDefinition, CommandAuditEntry, CommandAuditTool, AuthorityPrincipal } from '@itphx/synth-shared';
 import { MessageRole, nowISO, generateId, makeMediaPart, makeTextPart, generateStreamId, stripNullBytes, stripNullBytesDeep, STEER_INTERRUPTED_METADATA_KEY, appendReasoningBlock, attachmentsConfigSchema, appendMediaPlaceholders, mediaTypeOfMime, effortForReasoningLevel, nativeAudioFormatForMime } from '@itphx/synth-shared';
 import type { RouterConfig, PermissionConfig, PermissionRule, PlanMode, SessionMode, SecurityConfig, LLMGatewayConfig, ReasoningLevel, PermissionDecision, PermissionPreview, Currency, InstructionsConfig, WorkspaceOutsideRootPolicy, DecisionConfig, SshMode } from '@itphx/synth-shared';
 import type { AutoTitleConfig } from '@itphx/synth-shared/config';
@@ -253,7 +253,7 @@ import { publishFsChange } from './orchestrator/fs-change.js';
 import { applySteerInjections } from './steering/apply.js';
 import type { SteerRequeueResult } from './steering/apply.js';
 import { saveAssistantMessage, getAssistantSecrets, resolveAssistantStatus, hasVisibleStepContent, type SaveAssistantMessageDeps, type AssistantMessageStatus, type AssistantMessageStep, type ExistingMessageRef } from './orchestrator/persistence.js';
-import { StreamMessageDraft, type StreamMessageRef } from './orchestrator/stream-persistence.js';
+import { StreamMessageDraft } from './orchestrator/stream-persistence.js';
 import { StreamTiming } from './orchestrator/stream-stats.js';
 // ADR-095 (шаг O1): единственная сборка `ToolContext` вызова тула — вынесена
 // вместе со своими входами (`ToolContextDeps`). `resolveWorkspaceSubPath` —
@@ -306,6 +306,8 @@ import { runProcessSetup, withoutMemoryPluginTools, type ProcessSetupDeps, type 
 import { runToolLoopPrepare, MAX_MID_TURN_COMPRESSIONS as LOOP_MAX_MID_TURN_COMPRESSIONS, type ToolLoopPrepareDeps } from './orchestrator/phases/tool-loop-prepare.js';
 // ADR-095 (шаг O3): пролог хода — принципал/проект/права/профили и ранние выходы.
 import { runToolLoopStart, type ToolLoopStartDeps } from './orchestrator/phases/tool-loop-start.js';
+// ADR-095 (шаг O4a): состояние хода — единый объект накоплений (`st`).
+import { createToolLoopState } from './orchestrator/tool-loop/cycle-state.js';
 import type { AnalyticsRecorder } from '../analytics/recorder.js';
 import { toCoreProviderConfig } from './router/index.js';
 
@@ -7225,178 +7227,50 @@ export class ChatOrchestrator {
         cancelToken, toolAbortController,
       } = setup.state;
       /**
-       * Начальная выборка сообщений хода. После mid-turn сжатия она
-       * пересобирается (`baseLlmMessages = [...currentMessages]`): старый
-       * префикс покрыт резюме и в запросе больше не нужен.
+       * ADR-095 (шаг O4a): состояние хода — накопления прогона и шага (история
+       * и инструменты шага, счётчики шагов и сжатий, аккумуляторы финального
+       * ответа, исход хода, записи шагов стрима, предохранитель бюджета) —
+       * `orchestrator/tool-loop/cycle-state.ts` (`ToolLoopState`).
+       * Объявлений этих переменных в теле больше нет: обращение — через `st`;
+       * ниже — те же присваивания в прежнем порядке и с прежними значениями.
        */
-      let baseLlmMessages: LLMMessage[] = setup.state.baseLlmMessages;
-      let tools = setup.state.tools;
+      const st = createToolLoopState();
+
+      st.baseLlmMessages = setup.state.baseLlmMessages;
+      st.tools = setup.state.tools;
 
       // 6. Tool loop — stream LLM, execute tools, continue until no tool calls
-      /** Индекс шага хода (ADR-118 §1: шаг = один вызов LLM = одно сообщение). */
-      let toolIteration = 0;
-      /**
-       * ADR-041 × continuation: счётчик **шагов агента** — то, что расходует
-       * лимит шагов (`AgentDefinition.maxSteps`).
-       *
-       * Отличается от `toolIteration` (индекс шага) ровно на продолжения
-       * обрезанных ответов: продолжение — новый вызов LLM и новый `stepIndex`
-       * (два сообщения с одним `stepIndex` в одном ходе сломали бы адресацию
-       * шага в UI), но **не** шаг агента: серия `length` не должна съедать
-       * бюджет `maxSteps` агента и превращать ход в `session.steps_limit`.
-       */
-      let agentSteps = 0;
-      /**
-       * ADR-041 × continuation: сколько assistant-ответов **подряд**
-       * завершились лимитом вывода (`finish: 'length'`/`max_tokens`) без
-       * вызовов инструментов. Серия ограничена `MAX_OUTPUT_LIMIT_STREAK`:
-       * до предела — продолжение (`output_limit_notice`), на пределе — исход
-       * `output_limit` (durable-запись причины, ADR-150).
-       */
-      let outputLimitStreak = 0;
-      /**
-       * Один принудительный повтор после переполнения контекста за ход.
-       * Второй `context_length` (или неудачное сжатие) — штатная ошибка.
-       */
-      let overflowRecoveryAttempted = false;
-      /**
-       * ADR-119: сколько раз за ход уже сжали контекст ПОСРЕДИ хода (граница
-       * шага). Потолок — `MAX_MID_TURN_COMPRESSIONS`; сжатие не шаг, лимит
-       * шагов агента оно не расходует.
-       */
-      let midTurnCompressions = 0;
-      const currentMessages: LLMMessage[] = [...baseLlmMessages];
-      // ADR-115 (outbound): медиа-части ответа хода — их складывает тул
-      // `send_attachment`, а к финальному сообщению добавляет финализация
-      // (оттуда — в `stream.done.attachments`). Живёт ровно один ход.
-      const outboundParts: Part[] = [];
-      const doomLoopTracker: Map<string, number> = new Map();
-      /**
-       * Doom-loop в `hard`-режиме (`llm.doomLoop.mode`): инструмент и счётчик
-       * повторов, на котором исчерпан порог. Заполняется в фазе подготовки
-       * вызова, терминальный исход — после фиксации шага (парный tool-результат
-       * к вызову уже записан — контракт провайдера не рвётся).
-       */
-      let doomHardStop: { tool: string; count: number } | undefined;
-      let finalContent = '';
-      let allReasoning: ReasoningBlock[] = [];
-      /**
-       * Мягкий гейт «утверждает действие без tool-вызовов».
-       *
-       * `toolErrorRemarkSent` — одноразовость engine-ремарки: она добавляется в
-       * следующий запрос НЕ более одного раза за ход, иначе цикл ошибок получил
-       * бы нарастающий хвост одинаковых замечаний (и сам раздувал бы контекст).
-       */
-      let toolErrorRemarkSent = false;
-      /**
-       * Ремарка о провале инструмента ждёт **следующего** запроса (ставится после
-       * пачки тулов, вставляется на границе следующего шага — после инъекций
-       * steer, чтобы вклинивание пользователя оставалось сразу за результатом
-       * инструмента).
-       */
-      let pendingToolErrorRemark = false;
-      /**
-       * Legacy: сводка текстов промежуточных шагов. Для сообщений **хода**
-       * (`step.turnId` задан) она не пишется — тексты шагов живут в сообщениях
-       * своих шагов (ADR-118 §1). Основной ход её не собирает (мёртвый
-       * сбор); осталась для legacy-путей (сообщения без хода).
-       */
-      const allIntermediateTexts: Array<{ text: string; iteration: number }> = [];
-      let finalUsage: TokenUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
-      /**
-       * ADR-102: расход **хода** — сумма расходов всех шагов (итераций) хода.
-       *
-       * С ADR-118 шаг = отдельный вызов LLM, поэтому `finalUsage` (последний
-       * usage от провайдера) — это расход только последней итерации: в
-       * финальное сообщение, счётчики сессии и аналитику попадала лишь его
-       * часть, а расход промежуточных шагов терялся.
-       *
-       * Накопление — ровно один раз за итерацию (`iterationUsage` — последний
-       * usage, присланный провайдером в этой итерации): провайдеры шлют usage
-       * в разных чанках, суммировать по чанкам нельзя (двойной счёт).
-       */
-      let turnUsage: TokenUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
-      /**
-       * ADR-102: стоимость хода по **каждому шагу его моделью** (валюта → сумма)
-       * и компонентная разбивка для счётчиков сессии. `turnUsage` считает
-       * токены; цена шага зависит от модели этого шага (смена модели/эскалация).
-       */
-      const turnCostByCurrency: Record<string, number> = {};
-      const turnCostBreakdown: UsageCostBreakdown = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-      let finalModel: string | undefined;
-      /**
-       * Причина завершения финального ответа (нормализованный словарь
-       * `LlmFinishReason`). Нужна эпилогу, чтобы отличить «модель ничего не
-       * ответила» от «ответ срезан лимитом вывода» (`max_tokens`): у
-       * reasoning-моделей весь бюджет `max_tokens` может уйти в thinking, и
-       * `content` приходит пустым.
-       */
-      let finalFinishReason: LlmFinishReason | undefined;
-      // Модель последнего завершённого стрима итерации: нужна ветке отмены
-      // во время тула, где `chunkModel` уже вне области видимости, а
-      // `finalModel` ещё не обновлён (ADR-070 §2.6, Bug 2).
-      let lastChunkModel: string | undefined;
-      const allToolCalls: Array<Record<string, unknown>> = [];
-      /** metadata.i18n подставленного финального фоллбека (лимит итераций / deny / пустой ответ). */
-      let fallbackI18n: ReturnType<typeof i18nMeta> | undefined;
-      /** Были ли deny-отказы за цикл (для осмысленного fallback пустого ответа). */
-      let hadDeny = false;
-      /**
-       * Был ли отказ именно **ролевой** (`matchedRule: 'role.unavailable'`):
-       * тул не для этого агента, а не нарушение политики. Ход **не**
-       * останавливается — модель получает `tool_result` с причиной и может
-       * выбрать другой инструмент. Флаг нужен только для фоллбек-текста
-       * (`session.role_tool_blocked`), если содержательного ответа так и не
-       * последовало.
-       */
-      let roleBlocked = false;
-      /**
-       * Защита от бесконечного повтора одинаковых deny-вызовов. Doom-loop
-       * намеренно не трогает deny (каждая попытка получает объяснение), а
-       * у агента может не быть лимита шагов (`DEFAULT_MAX_ITERATIONS` —
-       * `Infinity`). После {@link MAX_REPEATED_DENY_COUNT} одинаковых отказов
-       * подряд ход завершается фоллбек-текстом (`session.denied_blocked`).
-       */
-      let denyRepeatKey: string | undefined;
-      let denyRepeatCount = 0;
-      let denyLoopExceeded = false;
-      let roleBlockedTool: string | undefined;
-      let roleBlockedAgent: string | undefined;
-      /** Отмена до финального сохранения (до входа в итерацию, во время тула) —
-       *  завершать обработку как отмену, а не как пустой ответ. */
-      let cancelledBeforeFinal = false;
-      /**
-       * Шаг 2б: ссылка на черновик последней **незавершённой** итерации. Если
-       * итерация закончилась без toolCalls — финальное сообщение обновляет
-       * черновик (без дубля); если с toolCalls (зафиксирован как tool_chain) или
-       * чанков не было (`ref() === null`) — финал добавляется как раньше.
-       */
-      let currentDraft: StreamMessageRef | null = null;
-      /**
-       * ADR-118 §1: запись сообщения **шага-лимита** (шаг с вызовами
-       * инструментов) — уже сохранена; финализация хода её дополняет
-       * (статус/usage/metadata), а не создаёт вторую запись с тем же текстом.
-       */
-      let stepLimitStepRecord: StreamMessageRef | null = null;
-      // ADR-118 §4: тайминги последнего шага хода — в `step.finished` финального
-      // шага (эпилог `process-finalize`).
-      let lastStepTiming: StreamTiming | undefined;
-      // ADR-118 §1: идентификатор сообщения последнего шага хода.
-      let lastStepMessageId: string | undefined;
-      /** ADR-102: начало последнего вызова LLM (для ветки отмены). */
-      let lastStepStartedAt: number | undefined;
-      /** ADR-102: длительность последнего вызова LLM (для `step_duration_ms`). */
-      let lastStepDurationMs: number | undefined;
+      st.toolIteration = 0;
+      st.agentSteps = 0;
+      st.outputLimitStreak = 0;
+      st.overflowRecoveryAttempted = false;
+      st.midTurnCompressions = 0;
+      st.currentMessages = [...st.baseLlmMessages];
+      st.outboundParts = [];
+      st.doomLoopTracker = new Map();
+      st.finalContent = '';
+      st.allReasoning = [];
+      st.toolErrorRemarkSent = false;
+      st.pendingToolErrorRemark = false;
+      st.allIntermediateTexts = [];
+      st.finalUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
+      st.turnUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
+      st.turnCostByCurrency = {};
+      st.turnCostBreakdown = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+      st.allToolCalls = [];
+      st.hadDeny = false;
+      st.roleBlocked = false;
+      st.denyRepeatCount = 0;
+      st.denyLoopExceeded = false;
+      st.cancelledBeforeFinal = false;
+      st.currentDraft = null;
+      st.stepLimitStepRecord = null;
 
       // ADR-118 §4: live-статистика расхода удалена вместе с `stream.usage` —
       // расход шага публикуется в `step.finished` (usage/модель/стоимость).
 
-      // Стартовая оценка input сразу после сборки сообщений — чтобы панель
-      // статистики не пустовала до первого чанка провайдера.
-      // ADR-071 §2.6: размер промпта считаем один раз при старте и на входе
-      // каждой итерации; переиспользуем в live-оценке и путях отмены.
-      let lastIterationPromptChars = this._estimatePromptChars(
-        currentMessages, finalSystemPrompt, tools as Record<string, unknown>[] | undefined,
+      st.lastIterationPromptChars = this._estimatePromptChars(
+        st.currentMessages, finalSystemPrompt, st.tools as Record<string, unknown>[] | undefined,
       );
 
       // ADR-115: id модели хода для шва доставки медиа (`_prepareRequestMedia`) —
@@ -7406,54 +7280,39 @@ export class ChatOrchestrator {
       // Предупреждение о заполненности контекстного окна (fire-and-forget, не блокирует вызов)
       this._publishContextLimitWarning(session.id, modelName, messagesForLlm);
 
-      // Условие цикла: обычные шаги до лимита агента + ОДИН дополнительный
-      // шаг-лимит (механика opencode). `DEFAULT_MAX_ITERATIONS` — Infinity,
-      // лимит наступает только при явном `maxSteps` агента.
-      let stepLimitStepDone = false;
-      /**
-       * Шаг-лимит действительно исполнялся (в запросе был синтетический
-       * assistant-префилл). Эпилог по этому флагу подставляет отчёт
-       * `session.steps_limit` и помечает `step_limit_reached` — иначе пустой
-       * ответ отдавался бы как «лимит итераций» без связи с реальным шагом.
-       */
-      let stepLimitExecuted = false;
-      /**
-       * ADR-157: исчерпанный на границе шага бюджет (soft/hard). Ход НЕ рвётся —
-       * модель получает уведомление «заверши работу», а после финала пишутся
-       * durable-причина `budget_exhausted` и `status.queueStopped`. Заполняется
-       * один раз за ход (повторные уведомления копились бы в контексте).
-       */
-      let budgetStop: BudgetStepVerdict | null = null;
-      while (agentSteps < maxIterations || !stepLimitStepDone) {
+      st.stepLimitStepDone = false;
+      st.stepLimitExecuted = false;
+      st.budgetStop = null;
+      while (st.agentSteps < maxIterations || !st.stepLimitStepDone) {
         // ADR-095 (шаг O2): первая фаза хода — проверка отмены, авто-сжатие
         // посреди хода, инъекции steering, бюджет, ремарка о провале тула,
         // шаг-лимит, медиа (ADR-115) и сборка запроса — вынесена в
         // `orchestrator/phases/tool-loop-prepare.ts`; порядок прежний.
         const prepared = await runToolLoopPrepare({
           session, provider, publishChunk, streamId, turnId,
-          effectiveAgentRole, author, cancelToken, currentMessages, baseLlmMessages,
-          agentSteps, toolIteration, maxIterations,
+          effectiveAgentRole, author, cancelToken, currentMessages: st.currentMessages, baseLlmMessages: st.baseLlmMessages,
+          agentSteps: st.agentSteps, toolIteration: st.toolIteration, maxIterations,
           providerName, modelName, stepModelId, language, workingDir, workspaceReady,
-          finalSystemPrompt, tools,
-          stepLimitStepDone, stepLimitExecuted, budgetStop,
-          toolErrorRemarkSent, pendingToolErrorRemark, midTurnCompressions,
-          lastIterationPromptChars,
+          finalSystemPrompt, tools: st.tools,
+          stepLimitStepDone: st.stepLimitStepDone, stepLimitExecuted: st.stepLimitExecuted, budgetStop: st.budgetStop,
+          toolErrorRemarkSent: st.toolErrorRemarkSent, pendingToolErrorRemark: st.pendingToolErrorRemark, midTurnCompressions: st.midTurnCompressions,
+          lastIterationPromptChars: st.lastIterationPromptChars,
         }, this._toolLoopPrepareDeps(session));
         if (prepared.kind === 'stop') {
           // Отмена хода: прежний `break` из головы цикла — тот же исход.
-          cancelledBeforeFinal = true;
+          st.cancelledBeforeFinal = true;
           break;
         }
         // Фаза вернула обновлённое состояние шага: те же значения, что получила
         // на входе, плюс изменения этого шага (сжатие/бюджет/ремарка/шаг-лимит).
-        stepLimitStepDone = prepared.stepLimitStepDone;
-        stepLimitExecuted = prepared.stepLimitExecuted;
-        budgetStop = prepared.budgetStop;
-        toolErrorRemarkSent = prepared.toolErrorRemarkSent;
-        pendingToolErrorRemark = prepared.pendingToolErrorRemark;
-        midTurnCompressions = prepared.midTurnCompressions;
-        lastIterationPromptChars = prepared.lastIterationPromptChars;
-        baseLlmMessages = prepared.baseLlmMessages;
+        st.stepLimitStepDone = prepared.stepLimitStepDone;
+        st.stepLimitExecuted = prepared.stepLimitExecuted;
+        st.budgetStop = prepared.budgetStop;
+        st.toolErrorRemarkSent = prepared.toolErrorRemarkSent;
+        st.pendingToolErrorRemark = prepared.pendingToolErrorRemark;
+        st.midTurnCompressions = prepared.midTurnCompressions;
+        st.lastIterationPromptChars = prepared.lastIterationPromptChars;
+        st.baseLlmMessages = prepared.baseLlmMessages;
         const stepLimitStep = prepared.stepLimitStep;
         const stepMessages: LLMMessage[] = prepared.stepMessages;
 
@@ -7486,27 +7345,27 @@ export class ChatOrchestrator {
         // Размер промпта этой итерации (символы) — считаем один раз и
         // переиспользуем для best-effort оценки input, пока нет точных токенов.
         // Для первой итерации берём стартовое значение (сообщения не менялись).
-        const iterationPromptChars = toolIteration === 0
-          ? lastIterationPromptChars
+        const iterationPromptChars = st.toolIteration === 0
+          ? st.lastIterationPromptChars
           : this._estimatePromptChars(
-            stepMessages, finalSystemPrompt, tools as Record<string, unknown>[] | undefined,
+            stepMessages, finalSystemPrompt, st.tools as Record<string, unknown>[] | undefined,
           );
-        lastIterationPromptChars = iterationPromptChars;
+        st.lastIterationPromptChars = iterationPromptChars;
 
         // ADR-118 §1: шаг = один вызов LLM = одно assistant-сообщение.
         // Идентификатор сообщения шага известен ДО первого чанка — по нему
         // публикуются `step.started`, `part.delta` и `part.updated`.
-        const stepIndex = toolIteration;
+        const stepIndex = st.toolIteration;
         const stepMessageId = generateId();
         // Тайминги шага (число чанков, моменты первого/последнего) — в
         // `step.finished.timings` (ADR-118 §4).
         const stepTiming = new StreamTiming(streamStartedAt);
-        lastStepTiming = stepTiming;
-        lastStepMessageId = stepMessageId;
+        st.lastStepTiming = stepTiming;
+        st.lastStepMessageId = stepMessageId;
         // ADR-102: начало вызова LLM — для `metadata.step_duration_ms`
         // (длительность **своего** шага; `duration_ms` остаётся длительностью хода).
         const stepStartedAt = Date.now();
-        lastStepStartedAt = stepStartedAt;
+        st.lastStepStartedAt = stepStartedAt;
         // Шаг 2б: черновик частичного стрима этой итерации. Запись создаётся
         // при первом непустом контенте/рассуждении и далее обновляется с
         // троттлингом — стрим не блокируется.
@@ -7523,7 +7382,7 @@ export class ChatOrchestrator {
             provider: providerName,
             agentRole: effectiveAgentRole,
             usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
-            model: this._resolveMessageModel(undefined, finalModel, provider, session),
+            model: this._resolveMessageModel(undefined, st.finalModel, provider, session),
             // ADR-118 §1/§5: сообщение шага несёт ход и индекс шага; статус
             // `streaming` меняется на терминальный в финале шага.
             turnId,
@@ -7615,7 +7474,7 @@ export class ChatOrchestrator {
           for await (const chunk of provider.chatAsync(
             stepMessages,
             finalSystemPrompt,
-            tools as Record<string, unknown>[] | undefined,
+            st.tools as Record<string, unknown>[] | undefined,
             debugCollector,
             cancelToken,
             buildChatOptions(llmEffort, stepLimitStep ? 'none' : undefined),
@@ -7648,14 +7507,14 @@ export class ChatOrchestrator {
               iterationReasoningBlocks = chunk.reasoningBlocks;
             }
             if (chunk.usage) {
-              finalUsage = chunk.usage;
+              st.finalUsage = chunk.usage;
               iterationUsage = chunk.usage;
             }
             if (chunk.model) chunkModel = chunk.model;
             // Причина завершения (финальный чанк): `max_tokens` — ответ срезан
             // лимитом вывода, даже если текст пуст.
             if (chunk.finishReason) {
-              finalFinishReason = chunk.finishReason;
+              st.finalFinishReason = chunk.finishReason;
               stepFinishReason = chunk.finishReason;
             }
 
@@ -7716,8 +7575,8 @@ export class ChatOrchestrator {
           // System prompt не пересобираем — чекпоинт и хвост идут в `stepMessages`.
           const isOverflow = e instanceof ContextLengthExceededError
             || classifyLlmError(rawErrorText) === 'context_length';
-          if (isOverflow && !overflowRecoveryAttempted) {
-            overflowRecoveryAttempted = true;
+          if (isOverflow && !st.overflowRecoveryAttempted) {
+            st.overflowRecoveryAttempted = true;
             // Частичный текст уже записан — порядок не восстановить безопасно.
             if (draft.ref() === null) {
               const recovered = await this._tryOverflowRecovery({
@@ -7726,8 +7585,8 @@ export class ChatOrchestrator {
                 effectiveAgentRole,
                 providerName,
                 model: provider.model || modelName || session.settings.model || '',
-                currentMessages,
-                baseLlmMessages,
+                currentMessages: st.currentMessages,
+                baseLlmMessages: st.baseLlmMessages,
               });
               if (recovered) {
                 await draft.dispose();
@@ -7744,15 +7603,15 @@ export class ChatOrchestrator {
                   ...(chunkModel ? { model: chunkModel } : {}),
                   ...(effectiveAgentRole ? { agentRole: effectiveAgentRole } : {}),
                 });
-                toolIteration += 1;
+                st.toolIteration += 1;
                 // Повтор после сжатия — шаг агента (прежнее поведение: лимит
                 // шагов такой повтор расходует).
-                agentSteps += 1;
+                st.agentSteps += 1;
                 // Следующая итерация должна оценивать уже сжатый промпт.
-                lastIterationPromptChars = this._estimatePromptChars(
-                  currentMessages,
+                st.lastIterationPromptChars = this._estimatePromptChars(
+                  st.currentMessages,
                   finalSystemPrompt,
-                  tools as Record<string, unknown>[] | undefined,
+                  st.tools as Record<string, unknown>[] | undefined,
                 );
                 warning('ORCHESTRATOR', 'Контекст сжатия применён после context_length — повтор шага');
                 continue;
@@ -7791,8 +7650,8 @@ export class ChatOrchestrator {
             // пишется как aux `llm-error`; счётчики получают предыдущие шаги
             // (`turnUsage`) + этот вызов.
             usage: iterationUsage,
-            turnUsage,
-            model: this._resolveMessageModel(chunkModel, finalModel, provider, session),
+            turnUsage: st.turnUsage,
+            model: this._resolveMessageModel(chunkModel, st.finalModel, provider, session),
             providerName,
             agentRole: effectiveAgentRole,
             content: accumulatedContent,
@@ -7802,18 +7661,18 @@ export class ChatOrchestrator {
 
         // Стрим итерации завершён — фиксируем модель до возможной отмены
         // (в т.ч. во время исполнения тулов ниже).
-        lastChunkModel = chunkModel;
+        st.lastChunkModel = chunkModel;
         // ADR-102: длительность **своего** вызова (без инструментов/QA/эскалации).
-        lastStepDurationMs = Math.max(0, Date.now() - stepStartedAt);
+        st.lastStepDurationMs = Math.max(0, Date.now() - stepStartedAt);
         // ADR-102: `finalUsage` — расход **текущей** итерации. Если провайдер
         // не прислал usage, не оставляем значение прошлого шага (иначе
         // сообщение шага получило бы чужой расход).
-        finalUsage = iterationUsage ?? { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
+        st.finalUsage = iterationUsage ?? { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
 
         if (cancelToken.cancelled) {
           // Bug 2: модель для cost — провайдеры отдают `model` только в финале,
           // поэтому fallback на provider.model/session.settings.model.
-          const cancelModel = this._resolveMessageModel(chunkModel, finalModel, provider, session);
+          const cancelModel = this._resolveMessageModel(chunkModel, st.finalModel, provider, session);
 
           // Завершённые итерации и их tool-результаты уже записаны пошагово
           // (шаг 2а) — повторная персистенция tool-chain не нужна.
@@ -7841,17 +7700,17 @@ export class ChatOrchestrator {
             iterationPromptChars,
             partialContent.length,
           );
-          const cancelTurnUsage = addTokenUsage(turnUsage, cancelStepUsage.usage);
+          const cancelTurnUsage = addTokenUsage(st.turnUsage, cancelStepUsage.usage);
           const cancelCost = this._computeMessageCost(cancelModel, cancelStepUsage.usage);
           const cancelTurnCost = this._computeMessageCost(cancelModel, cancelTurnUsage);
           // ADR-102: стоимость отменённого шага — в общую стоимость хода.
           if (cancelCost) {
-            turnCostByCurrency[cancelCost.currency] =
-              (turnCostByCurrency[cancelCost.currency] ?? 0) + cancelCost.costUsd;
-            turnCostBreakdown.input += cancelCost.breakdown.input;
-            turnCostBreakdown.output += cancelCost.breakdown.output;
-            turnCostBreakdown.cacheRead += cancelCost.breakdown.cacheRead;
-            turnCostBreakdown.cacheWrite += cancelCost.breakdown.cacheWrite;
+            st.turnCostByCurrency[cancelCost.currency] =
+              (st.turnCostByCurrency[cancelCost.currency] ?? 0) + cancelCost.costUsd;
+            st.turnCostBreakdown.input += cancelCost.breakdown.input;
+            st.turnCostBreakdown.output += cancelCost.breakdown.output;
+            st.turnCostBreakdown.cacheRead += cancelCost.breakdown.cacheRead;
+            st.turnCostBreakdown.cacheWrite += cancelCost.breakdown.cacheWrite;
           }
 
           // Шаг 2б: останавливаем таймер/дожидаемся записи; черновик этой
@@ -7868,11 +7727,11 @@ export class ChatOrchestrator {
           await this._saveAssistantMessage(
             session.id, partialContent, streamId, effectiveAgentRole,
             cancelStepUsage.usage, cancelModel, accumulatedReasoning, debugCollector, true, providerName,
-            MessageRole.ASSISTANT, undefined, false, allToolCalls, undefined,
+            MessageRole.ASSISTANT, undefined, false, st.allToolCalls, undefined,
             undefined, undefined,
             {
               duration_ms: cancelDurationMs,
-              step_duration_ms: lastStepDurationMs ?? Math.max(0, Date.now() - stepStartedAt),
+              step_duration_ms: st.lastStepDurationMs ?? Math.max(0, Date.now() - stepStartedAt),
               ...(cancelStepUsage.estimated ? { usage_estimated: true } : {}),
             },
             promptMeta,
@@ -7903,8 +7762,8 @@ export class ChatOrchestrator {
             // ADR-102: счётчики/аналитика — расход хода.
             cancelTurnUsage,
             cancelTurnCost,
-            turnCostByCurrency,
-            turnCostBreakdown,
+            st.turnCostByCurrency,
+            st.turnCostBreakdown,
           );
 
           publishChunk('stream.cancelled', {
@@ -7951,7 +7810,7 @@ export class ChatOrchestrator {
           // Модель текущей итерации: до прерывания `finalModel` ещё от
           // прошлой итерации — иначе финальное сообщение хода (ход НЕ
           // завершается) увидит не ту модель.
-          finalModel = chunkModel ?? finalModel;
+          st.finalModel = chunkModel ?? st.finalModel;
           await this._handleInterruptedGeneration({
             session,
             streamId,
@@ -7975,11 +7834,11 @@ export class ChatOrchestrator {
                   }]
                   : []),
               ]),
-            model: finalModel,
+            model: st.finalModel,
             providerName,
             agentRole: effectiveAgentRole,
             usage: iterationUsage,
-            iteration: toolIteration,
+            iteration: st.toolIteration,
             startedAt: streamStartedAt,
             promptChars: iterationPromptChars,
             debugCollector,
@@ -7998,16 +7857,16 @@ export class ChatOrchestrator {
         // доходит: её расход уже записан в сообщение прерванного шага —
         // иначе двойной счёт (и в счётчиках сессии, и в аналитике).
         if (iterationUsage) {
-          turnUsage = addTokenUsage(turnUsage, iterationUsage);
+          st.turnUsage = addTokenUsage(st.turnUsage, iterationUsage);
           // ADR-102: стоимость шага — по модели **этого** вызова (не финальной).
-          const stepCost = this._computeMessageCost(chunkModel ?? finalModel, iterationUsage);
+          const stepCost = this._computeMessageCost(chunkModel ?? st.finalModel, iterationUsage);
           if (stepCost) {
-            turnCostByCurrency[stepCost.currency] =
-              (turnCostByCurrency[stepCost.currency] ?? 0) + stepCost.costUsd;
-            turnCostBreakdown.input += stepCost.breakdown.input;
-            turnCostBreakdown.output += stepCost.breakdown.output;
-            turnCostBreakdown.cacheRead += stepCost.breakdown.cacheRead;
-            turnCostBreakdown.cacheWrite += stepCost.breakdown.cacheWrite;
+            st.turnCostByCurrency[stepCost.currency] =
+              (st.turnCostByCurrency[stepCost.currency] ?? 0) + stepCost.costUsd;
+            st.turnCostBreakdown.input += stepCost.breakdown.input;
+            st.turnCostBreakdown.output += stepCost.breakdown.output;
+            st.turnCostBreakdown.cacheRead += stepCost.breakdown.cacheRead;
+            st.turnCostBreakdown.cacheWrite += stepCost.breakdown.cacheWrite;
           }
           // ADR-157: дельта-учёт бюджета — расход шага учитывается **сразу**, не
           // дожидаясь записи роллапа аналитики (иначе лимит не видит расход
@@ -8026,7 +7885,7 @@ export class ChatOrchestrator {
           }
         }
 
-        finalModel = chunkModel ?? finalModel;
+        st.finalModel = chunkModel ?? st.finalModel;
 
         // Блоки reasoning итерации: провайдер отдаёт их со своими подписями
         // (мульти-блочный ответ Anthropic), иначе — legacy fallback на одно поле
@@ -8053,7 +7912,7 @@ export class ChatOrchestrator {
           for (const block of iterationBlocks) {
             // Накопление через общий с UI хелпер: провайдер шлёт reasoning
             // кумулятивно, повтор в новой итерации не должен дать дубль.
-            allReasoning = appendReasoningBlock(allReasoning, block.text, toolIteration, {
+            st.allReasoning = appendReasoningBlock(st.allReasoning, block.text, st.toolIteration, {
               ...(block.signature !== undefined ? { signature: block.signature } : {}),
               ...(block.redacted !== undefined ? { redacted: block.redacted } : {}),
             });
@@ -8088,9 +7947,9 @@ export class ChatOrchestrator {
            * выбрасывается.
            */
           if (isOutputLimitFinish(stepFinishReason) && !stepLimitStep) {
-            outputLimitStreak += 1;
-            const truncatedModel = chunkModel ?? finalModel;
-            const truncatedUsage = iterationUsage ?? finalUsage;
+            st.outputLimitStreak += 1;
+            const truncatedModel = chunkModel ?? st.finalModel;
+            const truncatedUsage = iterationUsage ?? st.finalUsage;
             const truncatedCost = this._computeMessageCost(truncatedModel, truncatedUsage);
             // P4: «reasoning-only» обрезка — видимого текста нет вовсе, а
             // размышления были: весь бюджет вывода ушёл в thinking
@@ -8143,7 +8002,7 @@ export class ChatOrchestrator {
             // Следующий вызов — новый шаг хода (уникальный `stepIndex`), но НЕ
             // шаг агента: `agentSteps` не растёт, лимит `maxSteps` продолжение
             // не расходует.
-            toolIteration += 1;
+            st.toolIteration += 1;
 
             // «Reasoning-only» — исключение из серии: продолжать нечего
             // (модель не начала ответ, бюджет уже израсходован на
@@ -8154,25 +8013,25 @@ export class ChatOrchestrator {
                 'ORCHESTRATOR',
                 `Ответ обрезан лимитом вывода и весь ушёл в размышления (${stepReasoningTokens} токенов) — продолжения не делаем, ход завершается исходом output_limit`,
               );
-              finalContent = sm('session.output_limit_reasoning', {
+              st.finalContent = sm('session.output_limit_reasoning', {
                 tokens: String(stepReasoningTokens),
               });
-              fallbackI18n = i18nMeta('session.output_limit_reasoning', {
+              st.fallbackI18n = i18nMeta('session.output_limit_reasoning', {
                 tokens: String(stepReasoningTokens),
               });
-              await this._appendOutputLimitStopRecord(session, streamId, outputLimitStreak, {
+              await this._appendOutputLimitStopRecord(session, streamId, st.outputLimitStreak, {
                 reasoningOnly: true,
                 reasoningTokens: stepReasoningTokens,
               });
               break;
             }
 
-            if (outputLimitStreak < MAX_OUTPUT_LIMIT_STREAK) {
+            if (st.outputLimitStreak < MAX_OUTPUT_LIMIT_STREAK) {
               // Инструкция продолжения — в историю и в контекст следующего
               // вызова (`attempt` = номер продолжения 1…
               // `MAX_OUTPUT_LIMIT_CONTINUATIONS`).
-              await this._appendOutputLimitNotice(session, language, currentMessages, streamId, {
-                attempt: outputLimitStreak,
+              await this._appendOutputLimitNotice(session, language, st.currentMessages, streamId, {
+                attempt: st.outputLimitStreak,
                 max: MAX_OUTPUT_LIMIT_CONTINUATIONS,
                 ...(iterationUsage
                   ? {
@@ -8188,20 +8047,20 @@ export class ChatOrchestrator {
             // Серия исчерпана: третий обрезанный ответ — не финальный ответ.
             info(
               'ORCHESTRATOR',
-              `Серия обрезанных ответов (${outputLimitStreak}) — ход завершается исходом output_limit`,
+              `Серия обрезанных ответов (${st.outputLimitStreak}) — ход завершается исходом output_limit`,
             );
-            finalContent = sm('session.output_limit_exhausted');
-            fallbackI18n = i18nMeta('session.output_limit_exhausted');
-            await this._appendOutputLimitStopRecord(session, streamId, outputLimitStreak);
+            st.finalContent = sm('session.output_limit_exhausted');
+            st.fallbackI18n = i18nMeta('session.output_limit_exhausted');
+            await this._appendOutputLimitStopRecord(session, streamId, st.outputLimitStreak);
             break;
           }
-          finalContent = accumulatedContent;
+          st.finalContent = accumulatedContent;
           // ADR-102: расход финальной итерации уже в `turnUsage` (накопление
           // выше) — в финальное сообщение уйдёт сумма расходов всех шагов.
           // Шаг 2б: дожидаемся последней записи, запоминаем черновик — финальное
           // сообщение обновит его (не добавит второй assistant в историю).
           await draft.flush();
-          currentDraft = draft.ref();
+          st.currentDraft = draft.ref();
           await draft.dispose();
           // ADR-118 §4: `step.finished` финального шага публикует эпилог
           // (`process-finalize`) — там уже известны вложения ответа, отладочные
@@ -8232,8 +8091,8 @@ export class ChatOrchestrator {
           || toolCalls.length > 0;
         // ADR-102/ADR-118: расход **своего** шага — в сообщение шага и
         // `step.finished`; стоимость сообщения — от этого же usage.
-        const toolStepModel = chunkModel ?? finalModel;
-        const toolStepUsage = iterationUsage ?? finalUsage;
+        const toolStepModel = chunkModel ?? st.finalModel;
+        const toolStepUsage = iterationUsage ?? st.finalUsage;
         const toolStepCost = this._computeMessageCost(toolStepModel, toolStepUsage);
         const finalizedStepRef = await draft.finalize({
           content: accumulatedContent,
@@ -8265,7 +8124,7 @@ export class ChatOrchestrator {
          * дубль «шаг + финал»). Для обычных шагов запись не переиспользуется:
          * ход продолжается следующим шагом.
          */
-        if (stepLimitStep) stepLimitStepRecord = finalizedStepRef;
+        if (stepLimitStep) st.stepLimitStepRecord = finalizedStepRef;
 
         // ADR-118 §1/§4: вызовы инструментов — части сообщения шага
         // (`part.updated`, `partId` = `callId` провайдера).
@@ -8300,11 +8159,11 @@ export class ChatOrchestrator {
 
         // Tool calls detected — execute them
         debugCollector.captureRawModelResponse(
-          `[tool_calls iteration ${toolIteration}]: ${JSON.stringify(toolCalls)}`,
+          `[tool_calls iteration ${st.toolIteration}]: ${JSON.stringify(toolCalls)}`,
         );
 
         // Add assistant message with tool calls to currentMessages
-        currentMessages.push({
+        st.currentMessages.push({
           id: '',
           role: 'assistant',
           content: accumulatedContent || '',
@@ -8423,24 +8282,24 @@ export class ChatOrchestrator {
             messageId: args.decision.messageId,
             params: args.decision.params as Record<string, string> | undefined,
           });
-          hadDeny = true;
+          st.hadDeny = true;
           // ADR-070 §2.9.1 (обновлено 2026-10-29): отказ — ролевой,
           // пользовательский или политики — возвращается модели как обычный
           // `tool_result`; следующая LLM-итерация запускается штатно, модель
           // может выбрать другой инструмент. Ролевой отказ запоминаем только
           // для фоллбек-текста, если содержательного ответа не будет.
           if (args.decision.matchedRule === 'role.unavailable') {
-            roleBlocked = true;
-            roleBlockedTool = args.toolName;
-            roleBlockedAgent = effectiveAgentRole;
+            st.roleBlocked = true;
+            st.roleBlockedTool = args.toolName;
+            st.roleBlockedAgent = effectiveAgentRole;
           }
           // Предохранитель от бесконечного повтора одного и того же
           // deny-вызова (doom-loop такие вызовы намеренно не считает).
           const denyKey = `${args.toolName}:${JSON.stringify(args.toolArgs)}`;
-          denyRepeatCount = denyRepeatKey === denyKey ? denyRepeatCount + 1 : 1;
-          denyRepeatKey = denyKey;
-          if (denyRepeatCount >= MAX_REPEATED_DENY_COUNT) {
-            denyLoopExceeded = true;
+          st.denyRepeatCount = st.denyRepeatKey === denyKey ? st.denyRepeatCount + 1 : 1;
+          st.denyRepeatKey = denyKey;
+          if (st.denyRepeatCount >= MAX_REPEATED_DENY_COUNT) {
+            st.denyLoopExceeded = true;
           }
           return denyResult;
         };
@@ -8463,7 +8322,7 @@ export class ChatOrchestrator {
             call_id: callId,
             name,
             arguments: args,
-            iteration: toolIteration,
+            iteration: st.toolIteration,
           });
         };
 
@@ -8479,7 +8338,7 @@ export class ChatOrchestrator {
             call_id: callId,
             name,
             result,
-            iteration: toolIteration,
+            iteration: st.toolIteration,
           });
         };
 
@@ -8503,7 +8362,7 @@ export class ChatOrchestrator {
             session_id: session.id,
             call_id: callId,
             name,
-            iteration: toolIteration,
+            iteration: st.toolIteration,
             elapsed_ms: elapsedMs,
           });
         };
@@ -8856,8 +8715,8 @@ export class ChatOrchestrator {
             && !isReadOnlyToolCall(toolName, toolArgs)
           ) {
             const doomKey = `${toolName}:${JSON.stringify(toolArgs)}`;
-            const doomCount = (doomLoopTracker.get(doomKey) || 0) + 1;
-            doomLoopTracker.set(doomKey, doomCount);
+            const doomCount = (st.doomLoopTracker.get(doomKey) || 0) + 1;
+            st.doomLoopTracker.set(doomKey, doomCount);
 
             if (doomCount >= MAX_DOOM_LOOP_COUNT) {
               warning('ORCHESTRATOR', `Doom loop detected: ${toolName} called ${doomCount} times with same args`);
@@ -8865,7 +8724,7 @@ export class ChatOrchestrator {
               // Hard-режим: ход завершается после фиксации этого вызова (ниже по
               // циклу) — `short-circuit`-результат пишется в историю как обычно,
               // чтобы пара assistant(tool_calls) → tool не порвалась.
-              if (this._doomLoopMode === 'hard') doomHardStop = { tool: toolName, count: doomCount };
+              if (this._doomLoopMode === 'hard') st.doomHardStop = { tool: toolName, count: doomCount };
               const doomResult = {
                 content: sm('tool.doom_loop', doomParams),
                 isError: true,
@@ -9072,8 +8931,8 @@ export class ChatOrchestrator {
           // повторяющихся отказов сбрасываем. Для вызова с подтверждением
           // сброс — после решения (в параллельной фазе).
           if (!askWaiter) {
-            denyRepeatKey = undefined;
-            denyRepeatCount = 0;
+            st.denyRepeatKey = undefined;
+            st.denyRepeatCount = 0;
           }
 
           if (toolDef) {
@@ -9110,7 +8969,7 @@ export class ChatOrchestrator {
                 sessionWorktree, provider, providerName, modelName, toolPrincipal,
                 effectiveAgentRole, projectInstructions, activeMcpServers,
                 executionProfileResolution, browserProfileResolution, workspaceReady,
-                publishChunk, tcId, permissionRef, outboundParts, sessionMode, planMode,
+                publishChunk, tcId, permissionRef, outboundParts: st.outboundParts, sessionMode, planMode,
                 planApproved, toolAbortController,
               });
             } catch (err) {
@@ -9379,7 +9238,7 @@ export class ChatOrchestrator {
               plan.events.started = true;
               publishToolCallStarted(plan.tcId, plan.name, plan.args);
             }
-            currentMessages.push({
+            st.currentMessages.push({
               id: '',
               role: 'tool',
               content: plan.result.content,
@@ -9398,7 +9257,7 @@ export class ChatOrchestrator {
             // («tool_calls must be followed by tool messages»).
             await this._persistToolResult(
               session.id, streamId, providerName, effectiveAgentRole,
-              chunkModel ?? finalModel, plan.name, plan.args, plan.tcId, plan.result,
+              chunkModel ?? st.finalModel, plan.name, plan.args, plan.tcId, plan.result,
             );
             return;
           }
@@ -9412,14 +9271,14 @@ export class ChatOrchestrator {
           // дальнейшие тулы/итерации — обработка завершится как отмена (ниже),
           // а не как обычное завершение с «ответ модели пуст».
           if (cancelled) {
-            allToolCalls.push({
+            st.allToolCalls.push({
               name: toolName,
               args: toolArgs,
               id: plan.tcId,
               result: toolResult,
               started_at: plan.startedAt,
               completed_at: new Date().toISOString(),
-              iteration: toolIteration,
+              iteration: st.toolIteration,
             });
             // События — если вызов не дошёл до обёртки исполнения (отказ в
             // подтверждении с отменой): пара в порядке публикации.
@@ -9435,9 +9294,9 @@ export class ChatOrchestrator {
             // assistant(tool_calls)) — отмена ниже не должна его потерять.
             await this._persistToolResult(
               session.id, streamId, providerName, effectiveAgentRole,
-              chunkModel ?? finalModel, toolName, toolArgs, plan.tcId, toolResult,
+              chunkModel ?? st.finalModel, toolName, toolArgs, plan.tcId, toolResult,
             );
-            cancelledBeforeFinal = true;
+            st.cancelledBeforeFinal = true;
             return;
           }
 
@@ -9472,7 +9331,7 @@ export class ChatOrchestrator {
           // чтобы порядок в истории был assistant(tool_calls) → tool → state.
           await this._persistToolResult(
             session.id, streamId, providerName, effectiveAgentRole,
-            chunkModel ?? finalModel, toolName, toolArgs, plan.tcId, toolResult,
+            chunkModel ?? st.finalModel, toolName, toolArgs, plan.tcId, toolResult,
           );
 
           // classify_conversation: сохраняем категорию в настройках сессии (ADR-034).
@@ -9573,7 +9432,7 @@ export class ChatOrchestrator {
             const rebuiltPlugin = projectForState?.memory?.enabled === false
               ? withoutMemoryPluginTools(rebuiltSelection.plugin ?? [])
               : (rebuiltSelection.plugin ?? []);
-            tools = this._toolRegistry
+            st.tools = this._toolRegistry
               ? [
                 ...rebuiltSelection.builtin,
                 ...rebuiltPlugin,
@@ -9605,19 +9464,19 @@ export class ChatOrchestrator {
           // refresh workspace — projectId/workingDir актуальны).
           this._publishFsChange(session, toolName, toolResult, workingDir, toolArgs);
 
-          allToolCalls.push({
+          st.allToolCalls.push({
             name: toolName,
             args: toolArgs,
             id: plan.tcId,
             result: toolResult,
             started_at: plan.startedAt,
             completed_at: new Date().toISOString(),
-            iteration: toolIteration,
+            iteration: st.toolIteration,
           });
 
           debugCollector.captureToolCall(toolName, toolArgs, toolResult as Record<string, unknown>);
 
-          currentMessages.push({
+          st.currentMessages.push({
             id: '',
             role: 'tool',
             content: toolResult.content,
@@ -9728,8 +9587,8 @@ export class ChatOrchestrator {
                 }
               }
               // Счётчик повторяющихся отказов сбрасываем (вызов разрешён).
-              denyRepeatKey = undefined;
-              denyRepeatCount = 0;
+              st.denyRepeatKey = undefined;
+              st.denyRepeatCount = 0;
               resolved.push({
                 kind: 'execute',
                 tcId: plan.tcId,
@@ -9860,7 +9719,7 @@ export class ChatOrchestrator {
 
           // Отмена завершает ход: следующие сегменты не готовятся и не
           // исполняются (уже исполненные вызовы сегмента зафиксированы выше).
-          if (cancelledBeforeFinal) break;
+          if (st.cancelledBeforeFinal) break;
         }
 
         // ADR-118 §1: результаты вызовов шага — в сообщении шага
@@ -9878,7 +9737,7 @@ export class ChatOrchestrator {
           await this._persistStepToolResults(
             session.id,
             stepMessageId,
-            allToolCalls.filter((tc) => tc.iteration === toolIteration),
+            st.allToolCalls.filter((tc) => tc.iteration === st.toolIteration),
           );
         } finally {
           publishStepToolsFinished(publishChunk, {
@@ -9894,15 +9753,15 @@ export class ChatOrchestrator {
         // продолжил цикл. Жёсткий — терминальный исход: ошибка уходит в
         // штатную обработку (`reason: 'internal'`, `metadata.doom_loop`),
         // человек продолжает ход кнопкой «Продолжить»/resume.
-        if (doomHardStop) {
-          throw new DoomLoopStopError(doomHardStop.tool, doomHardStop.count);
+        if (st.doomHardStop) {
+          throw new DoomLoopStopError(st.doomHardStop.tool, st.doomHardStop.count);
         }
 
         // Шаг-лимит: вызовы не исполнялись — ход завершается сразу после
         // парных tool-результатов. Текст ответа модели (если был) становится
         // отчётом; пустой — `session.steps_limit` (см. process-finalize).
         if (stepLimitStep) {
-          finalContent = accumulatedContent;
+          st.finalContent = accumulatedContent;
           break;
         }
 
@@ -9912,7 +9771,7 @@ export class ChatOrchestrator {
         // `<system-state>` тоже дописывается здесь — в текущий диалог.
         if (modeChangePending) {
           await this._appendModeChangeState(
-            session, sessionMode, planMode, planApproved, language, currentMessages,
+            session, sessionMode, planMode, planApproved, language, st.currentMessages,
             this._collectUnavailableTools(
               session, sessionMode, planMode, planApproved, agentDef, activeMcpServers,
               { builtin: toolsPolicy !== 'available', mcp: mcpPolicy !== 'available' },
@@ -9926,20 +9785,20 @@ export class ChatOrchestrator {
         // «я всё сделал», не исправив вызов. Сама ремарка добавляется на
         // **границе следующего шага** (`pendingToolErrorRemark`), после инъекций
         // steer: она уходит только в запрос, а история не правится.
-        const stepToolError = allToolCalls.some((call) => {
-          if (call.iteration !== toolIteration) return false;
+        const stepToolError = st.allToolCalls.some((call) => {
+          if (call.iteration !== st.toolIteration) return false;
           const result = call.result as { isError?: boolean } | undefined;
           return result?.isError === true;
         });
         if (stepToolError) {
-          if (!toolErrorRemarkSent) pendingToolErrorRemark = true;
+          if (!st.toolErrorRemarkSent) st.pendingToolErrorRemark = true;
         }
 
         // Отмена между тулами итерации (например во время IPI-обработки) —
         // тоже завершаем как отмену, а не идём на следующую LLM-итерацию.
         // «Стоп» приоритетнее любого deny: ход завершается как отмена.
         if (cancelToken.cancelled || toolAbortController.signal.aborted) {
-          cancelledBeforeFinal = true;
+          st.cancelledBeforeFinal = true;
           break;
         }
 
@@ -9947,10 +9806,10 @@ export class ChatOrchestrator {
         // итерации уже в истории (пары assistant(tool_use) → tool не рвутся),
         // следующую LLM-итерацию не запускаем. Финальный текст — фоллбек
         // `session.denied_blocked` (hadDeny), см. process-finalize.
-        if (denyLoopExceeded) {
+        if (st.denyLoopExceeded) {
           warning(
             'ORCHESTRATOR',
-            `Повторяющиеся deny-вызовы (${denyRepeatCount} подряд) — ход завершается`,
+            `Повторяющиеся deny-вызовы (${st.denyRepeatCount} подряд) — ход завершается`,
           );
           break;
         }
@@ -9964,9 +9823,9 @@ export class ChatOrchestrator {
           // Накопленные результаты хода (`allToolCalls`), а не сырые
           // `toolCalls` ответа модели: у последних нет ни `result`, ни
           // `iteration` — инъекция не увидела бы ни одного вложения.
-          toolCalls: allToolCalls,
-          iteration: toolIteration,
-          currentMessages,
+          toolCalls: st.allToolCalls,
+          iteration: st.toolIteration,
+          currentMessages: st.currentMessages,
           providerName,
           modelId: provider.model || modelName || session.settings.model || '',
           language,
@@ -9980,12 +9839,12 @@ export class ChatOrchestrator {
         publishChunk('tool_call.loop', {
           stream_id: streamId,
           session_id: session.id,
-          iteration: toolIteration,
+          iteration: st.toolIteration,
           total_tool_calls: toolCalls.length,
         });
 
-        toolIteration++;
-        agentSteps++;
+        st.toolIteration++;
+        st.agentSteps++;
       }
 
       // Этап 1 roadmap 0.13 (блок 3): конец хода — снимаем вопросы **этого**
@@ -9997,34 +9856,34 @@ export class ChatOrchestrator {
       // сообщение, `stream.done`, авто-тайтл, триггеры оптимизации контекста)
       // вынесен в `orchestrator/phases/process-finalize.ts`.
       const finalizeOutcome = await runProcessFinalize(
-        { session, streamId, publishChunk, debugCollector, streamStartedAt, streamTiming: lastStepTiming },
+        { session, streamId, publishChunk, debugCollector, streamStartedAt, streamTiming: st.lastStepTiming },
         {
-          cancelledBeforeFinal, lastChunkModel, finalModel, finalUsage, finalContent, fallbackI18n,
+          cancelledBeforeFinal: st.cancelledBeforeFinal, lastChunkModel: st.lastChunkModel, finalModel: st.finalModel, finalUsage: st.finalUsage, finalContent: st.finalContent, fallbackI18n: st.fallbackI18n,
           // Причина завершения финального ответа: `max_tokens` при пустом
           // `content` — исчерпанный лимит вывода, а не пустой ответ модели.
-          finishReason: finalFinishReason,
+          finishReason: st.finalFinishReason,
           // ADR-102: расход хода (сумма шагов) — в счётчики сессии и аналитику;
           // `finalUsage` — расход последнего вызова.
-          turnUsage,
-          turnCostByCurrency,
-          turnCostBreakdown,
-          hadDeny, toolIteration, maxIterations, stepLimitExecuted,
-          roleBlocked, roleBlockedTool, roleBlockedAgent,
-          lastIterationPromptChars, allReasoning, allIntermediateTexts, allToolCalls,
-          currentMessages, promptMeta, loadedTokenRatio, routingDecision,
+          turnUsage: st.turnUsage,
+          turnCostByCurrency: st.turnCostByCurrency,
+          turnCostBreakdown: st.turnCostBreakdown,
+          hadDeny: st.hadDeny, toolIteration: st.toolIteration, maxIterations, stepLimitExecuted: st.stepLimitExecuted,
+          roleBlocked: st.roleBlocked, roleBlockedTool: st.roleBlockedTool, roleBlockedAgent: st.roleBlockedAgent,
+          lastIterationPromptChars: st.lastIterationPromptChars, allReasoning: st.allReasoning, allIntermediateTexts: st.allIntermediateTexts, allToolCalls: st.allToolCalls,
+          currentMessages: st.currentMessages, promptMeta, loadedTokenRatio, routingDecision,
           provider, providerName, effectiveAgentRole, effectiveReasoningLevel, finalSystemPrompt,
-          currentDraft,
+          currentDraft: st.currentDraft,
           // ADR-118 §1/§4: ход и финальный шаг (сообщение/индекс).
           turnId,
-          finalStepIndex: toolIteration,
-          finalStepMessageId: lastStepMessageId,
-          finalStepStartedAt: lastStepStartedAt,
-          finalStepDurationMs: lastStepDurationMs,
+          finalStepIndex: st.toolIteration,
+          finalStepMessageId: st.lastStepMessageId,
+          finalStepStartedAt: st.lastStepStartedAt,
+          finalStepDurationMs: st.lastStepDurationMs,
           // ADR-118 §1: запись шага-лимита (если шаг закрыт вызовами) —
           // финализация дополняет её, а не создаёт дубль с тем же текстом.
-          stepLimitStepRecord,
+          stepLimitStepRecord: st.stepLimitStepRecord,
           // ADR-115 (outbound): медиа-части ответа (`send_attachment`).
-          outboundParts,
+          outboundParts: st.outboundParts,
         },
         this._processFinalizeDeps({
           session,
@@ -10037,15 +9896,15 @@ export class ChatOrchestrator {
       // (лента и контекст читаются сверху вниз: сначала «что успели», потом
       // «почему остановилось») и `queueStopped`, чтобы следующий ход не
       // стартовал без человека. Ошибки записи финализацию не отменяют.
-      if (budgetStop) {
+      if (st.budgetStop) {
         await this._applyBudgetStop({
           sessionId: session.id,
           streamId,
           turnId,
           providerName,
-          model: finalModel ?? session.settings.model,
+          model: st.finalModel ?? session.settings.model,
           agentRole: effectiveAgentRole,
-          verdict: budgetStop,
+          verdict: st.budgetStop,
         });
       }
       return finalizeOutcome;

@@ -596,7 +596,10 @@
 (пролог хода: принципал/проект/разрешённые агенты, каталог-worktree и периметр, режимы, хук
 `message_received`, права, профили исполнения/браузера, `refreshRuntimeDeps`, ранние выходы),
 `tool-loop-prepare`
-(начало шага цикла Tool Use: отмена/сжатие/steering/бюджет/медиа-шов). Сборка
+(начало шага цикла Tool Use: отмена/сжатие/steering/бюджет/медиа-шов). Состояние хода
+(43 накопителя прогона/шага: usage/стоимость, аккумуляторы шага, флаги исхода, счётчики) —
+`engine/orchestrator/tool-loop/cycle-state.ts` (`ToolLoopState`/`createToolLoopState`, ADR-095 шаг
+O4a): в `_processMessage` один `const st = ...`, обращения — `st.foo`. Сборка
 `ToolContext` — `engine/orchestrator/tool-context.ts` (единственная точка, 86 зависимостей
 явно). Правило одно: в `orchestrator.ts` остаётся класс и скелет цикла, а шаг/фаза —
 модуль с явным объектом депсов, без замыканий на `this` (замыкания разрешены только в

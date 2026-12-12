@@ -81,7 +81,8 @@
 
 Метрики-гейт этих файлов (потолки — в `scripts/size-budget.json`, сверка — `scripts/adr-check.mjs`):
 
-<!-- code-metrics: packages/core/src/engine/orchestrator.ts = 11902 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator.ts = 11761 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator/tool-loop/cycle-state.ts = 298 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-start.ts = 484 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-prepare.ts = 411 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/tool-context.ts = 678 -->
@@ -1957,6 +1958,31 @@ chunk.model` → `setSubagentModel(chunk.model)` и чтение `getSubagentMod
 Поверхность фасада (AST) — без изменений; тесты `src/engine/orchestrator*` не
 правились; гейты 0/OK.
 
+**Декомпозиция (orchestrator, шаг O4a):** объект состояния хода вынесен в
+`orchestrator/tool-loop/cycle-state.ts` (**298**; `orchestrator.ts` `11 902` → **`11 761`**)
+по образцу `task/cycle-state.ts` (K2a): `ToolLoopState` — **43** накопителя хода
+(история и инструменты шага, счётчики шагов/сжатий/повторов, аккумуляторы
+финального ответа — текст/размышления/usage/стоимость/медиа, исход хода и
+фоллбеки, deny-петля и doom-loop, записи шагов стрима, предохранитель бюджета) и
+`createToolLoopState()` — начальные значения без поведения. В `_processMessage` —
+один `const st = createToolLoopState()` и квалификация обращений (`st.foo`).
+**Механическая замена, логика байт-в-байт**: у каждого объявления снято
+`let`/`const` и типовая аннотация (`let X: T = INIT;` → `st.X = INIT;`),
+объявления без инициализатора удалены (значение даёт фабрика), shorthand-свойства
+объектов (`{ finalUsage }`) стали `{ finalUsage: st.finalUsage }` (позиции — из
+AST), тексты комментариев-доков переехали в модуль — единый источник. Порядок
+присваиваний и условия прежние. Вне состояния осознанно остались флаг
+жизненного цикла `turnStarted` (`try`/`finally`, объявлен до создания `st`),
+производные константы (`turnId`, `stepModelId`), ресурсы/хендлы (`cancelToken`,
+`toolAbortController`, `permissionEvaluator`, `debugCollector`) и чистые
+локальные величины итерации.
+Доказательство: нормализованный `diff` тела `_processMessage` (HEAD ↔ факт, по
+**1 950** строк кода после снятия комментариев; объявленные нормализации —
+снятие `st.`/shorthand-формы на новой стороне, `let/const`+тип — на старой) —
+**пуст** (`tmp/norm-o4a.py`). Поверхность фасада (AST) — без изменений;
+перепись `events/publish-census`/`session-updated-census` не тронута (пути
+публикаций не двигались); тесты не правились; гейты 0/OK.
+
 ### Что осталось (волна декомпозиции)
 
 Гейт и честный статус — сделано; сама декомпозиция идёт волной. Порядок (риск × польза, по
@@ -2006,12 +2032,12 @@ chunk.model` → `setSubagentModel(chunk.model)` и чтение `getSubagentMod
    K2c `call-provider`; K2d `execute-tools`; K2e `finalize-turn`; K3a `phases/finalize/` по исходам;
    K3b `phases/tools/` по шагам). Все модули в норме 800 (макс. 599); сам `run-cycle.ts` остался
    скелетом (1 998, потолок бюджета) — кандидаты K4 перечислены в шапке модуля.
-5. `core/src/engine/orchestrator.ts` (12 522 → **11 902**, волна O идёт: шаг O1 — `ToolContext`
+5. `core/src/engine/orchestrator.ts` (12 522 → **11 761**, волна O идёт: шаг O1 — `ToolContext`
    вынесен в `orchestrator/tool-context.ts` (678); шаг O2 — подготовка шага вынесена в
    `orchestrator/phases/tool-loop-prepare.ts` (411). Шаг O3 — пролог хода вынесен в
-   `orchestrator/phases/tool-loop-start.ts` (484). Следующие: O4a — объект состояния хода
-   (`orchestrator/tool-loop/cycle-state.ts`, по образцу `task/cycle-state.ts`), O4b — вызов
-   провайдера, O5 — батч тулов, O6 — исход шага и финал) — **последним**,
+   `orchestrator/phases/tool-loop-start.ts` (484); шаг O4a — объект состояния хода —
+   `orchestrator/tool-loop/cycle-state.ts` (298). Следующие: O4b — вызов провайдера,
+   O5 — батч тулов, O6 — исход шага и финал) — **последним**,
    фазами под тестами; риск высокий (~3–5 д).
 
 Каждый файл держит свой потолок в `scripts/size-budget.json`; потолок снижается в том же коммите,
