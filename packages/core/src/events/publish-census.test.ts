@@ -650,7 +650,7 @@ const OUT_OF_SCOPE_WRITE_PATHS: readonly SkippedWritePath[] = [
   { file: 'server/routes/sessions-optimization.ts', key: 'createSessionOptimizationRoutes PATCH /:id/optimization', why: 'настройки оптимизации сессии (не реестр инстанса)' },
   { file: 'server/routes/sessions-optimization.ts', key: 'createSessionOptimizationRoutes POST /:id/optimization/check', why: 'контур `session.updated` (проверка оптимизации меняет метаданные)' },
   { file: 'server/routes/sessions-optimization.ts', key: 'createSessionOptimizationRoutes POST /:id/optimization/cancel-summarization', why: 'контур `session.updated` (отмена суммаризации меняет метаданные)' },
-  { file: 'server/routes/sessions.ts', key: 'createSessionRoutes PUT /:id/mcp', why: 'проектный MCP-скоуп сессии (состав скоупа; не реестр инстанса)' },
+  { file: 'server/routes/sessions-scope.ts', key: 'createSessionScopeRoutes PUT /:id/mcp', why: 'проектный MCP-скоуп сессии, шаг S12 (состав скоупа; не реестр инстанса)' },
   { file: 'server/routes/sessions-notes.ts', key: 'createSessionNotesRoutes POST /:id/notes', why: 'контур `context.sticky_note_added` (заметка; не реестр инстанса)' },
   { file: 'server/routes/sessions-notes.ts', key: 'createSessionNotesRoutes PATCH /:id/notes/:noteId', why: 'контур `context.sticky_note_updated` (заметка; не реестр инстанса)' },
   { file: 'server/routes/sessions-notes.ts', key: 'createSessionNotesRoutes DELETE /:id/notes/:noteId', why: 'контур `context.sticky_note_deleted` (заметка; не реестр инстанса)' },

@@ -63,7 +63,11 @@ const KNOWN_PUBLISHERS: readonly string[] = [
   'packages/backend/src/routes/sessions.ts',
   'packages/core/src/engine/orchestrator.ts',
   'packages/core/src/queue/processor.ts',
-  'packages/core/src/server/routes/sessions.ts',
+  // ADR-095 шаг S12: MCP-скоуп сессии уехал в под-фабрику — тот же сайт
+  // публикации сводки (`PUT /:id/mcp` → `serializeSession(updatedSession,
+  // SUMMARY_SERIALIZE_OPTS)`); в самой фабрике сессий публикаций документа
+  // больше нет (только под-фабрики), поэтому `routes/sessions.ts` из списка снят.
+  'packages/core/src/server/routes/sessions-scope.ts',
   // ADR-095 шаг S11: CRUD сессии уехал в под-фабрику — тот же сайт публикации
   // сводки (`PATCH /:id` → `serializeSession(resultSession,
   // SUMMARY_SERIALIZE_OPTS)`), сменился только файл и имя фабрики.

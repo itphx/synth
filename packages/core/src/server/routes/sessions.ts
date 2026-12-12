@@ -2,23 +2,14 @@ import { Hono } from 'hono';
 import type { Context } from 'hono';
 import type { createMiddleware } from 'hono/factory';
 import type { SessionManager, EventBus, QueueProcessorManager, ChatOrchestrator, ContextOptimizer, RequestSessionService } from '../../index.js';
-import type { SessionTree } from '../../sessions/manager.js';
-import { sessionMcpUpdateSchema } from '@itphx/synth-shared';
 import type { Message, Project, Session, SessionMeta, AttachmentsConfig, StickyNotesLimits } from '@itphx/synth-shared';
 import type { ProfileStore } from '@itphx/synth-shared';
 import { DEFAULT_AGENT_ID } from '../../index.js';
-import {
-  serializeSession,
-  redactSessionSecretValues,
-  SUMMARY_SERIALIZE_OPTS,
-} from '../serialize.js';
+import { serializeSession } from '../serialize.js';
 import type { SerializeSessionOptions } from '../serialize.js';
-// PROP-145 (закрытие долга): DTO `GET /:id/secrets` — один шов для core и backend
-// (плейсхолдеры с источником + значения только по `?with_secrets=1`).
-import { buildSessionSecretsPayload, wantsSessionSecretValues } from '../session-secrets.js';
 import type { ProjectStoreLike } from '../../storage/project-store.js';
 import type { ExecutionProfileCatalog } from '../../execution/profile-binding.js';
-import { isRemoteRef, toLocalId, toRemoteRef, toRemote, remoteErrorToHttp } from '../../remote/aggregate.js';
+import { isRemoteRef, toLocalId, remoteErrorToHttp } from '../../remote/aggregate.js';
 import type { RemoteBackendClient } from '../../remote/client.js';
 import { requireScope } from '../service-scope.js';
 import type { AgentModelPairResolution } from '../../engine/orchestrator/routing.js';
@@ -93,6 +84,9 @@ import {
   createSessionStatsRoutes,
   createSessionSummaryRoutes,
 } from './sessions-crud.js';
+// ADR-095 шаг S12: MCP-скоуп сессии, карта обфускации и дерево — под-фабрики
+// `routes/sessions-scope.ts` (два монтирования: группы разделены под-фабриками).
+import { createSessionScopeRoutes, createSessionTreeRoutes } from './sessions-scope.js';
 // Таблицы allow-правил (журнал решений) и константы пагинации списка уехали
 // вместе с роутами в модуль шага S11; реэкспорт сохраняет прежние точки импорта
 // (константы фабрики и тест `sessions-permission-audit.test.ts`).
@@ -1643,172 +1637,36 @@ export function createSessionRoutes(
     }),
   );
 
-  // ===== ADR-071 §2.4: MCP-скоуп сессии (вкладка «Сессия»/MCP) =====
-  //
-  // Общая реализация для standalone/гибрида. Managed backend регистрирует
-  // собственные `/:id/mcp` РАНЬШЕ core-фабрики и сохраняет прежнюю, более
-  // строгую политику (владелец|ADMIN) — порядок регистрации оставляет её в силе.
-  // Доступ core-версии — prefix-guard ресурса (инвариант 16).
-
-  /** Эффективный MCP-скоуп сессии (включая отключённые серверы с причиной). */
-  const buildSessionMcpPayload = async (session: Session) => {
-    const servers = await orchestrator.resolveMcpServers(session);
-    return {
-      servers,
-      enabled: servers.filter((s) => s.enabled).map((s) => s.name),
-      disabled: servers.filter((s) => !s.enabled).map((s) => s.name),
-      mcpServers: session.settings.mcpServers ?? [],
-      mcpDisabledServers: session.settings.mcpDisabledServers ?? [],
-    };
-  };
-
-  app.get('/:id/mcp', auth.requireAuth, async (c) => {
-    const id = c.req.param('id');
-    if (hasRemoteGetter && isRemoteRef(id)) {
-      const remoteClient = resolveClient();
-      if (!remoteClient) {
-        return c.json({ error: { code: 'REMOTE_UNAVAILABLE', message: 'Гибридный режим не настроен' } }, 502);
-      }
-      try {
-        const remote = await remoteClient.getSessionMcp(toLocalId(id));
-        return c.json(remote as Record<string, unknown>);
-      } catch (err) {
-        const mapped = mapRemoteError(c, err);
-        if (mapped) return mapped;
-        throw err;
-      }
-    }
-    // ADR-148 этап 2: MCP-скоуп считается по настройкам/проекту сессии — истории
-    // не требует (метаданные с очередью вместо полного документа).
-    const session = await sessionManager.getSessionMeta(id);
-    if (!session) {
-      return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
-    }
-    return c.json(await buildSessionMcpPayload(session));
-  });
-
-  app.put('/:id/mcp', auth.requireAuth, async (c) => {
-    const id = c.req.param('id');
-    if (hasRemoteGetter && isRemoteRef(id)) {
-      const remoteClient = resolveClient();
-      if (!remoteClient) {
-        return c.json({ error: { code: 'REMOTE_UNAVAILABLE', message: 'Гибридный режим не настроен' } }, 502);
-      }
-      const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
-      try {
-        const remote = await remoteClient.updateSessionMcp(toLocalId(id), body);
-        return c.json(remote as Record<string, unknown>);
-      } catch (err) {
-        const mapped = mapRemoteError(c, err);
-        if (mapped) return mapped;
-        throw err;
-      }
-    }
-    const session = await sessionManager.getSession(id);
-    if (!session) {
-      return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
-    }
-
-    const body = await c.req.json().catch(() => ({}));
-    const parsed = sessionMcpUpdateSchema.safeParse(body);
-    if (!parsed.success) {
-      return c.json({ error: { code: 'VALIDATION_ERROR', message: parsed.error.message } }, 400);
-    }
-
-    const { name, enabled, mcpServers, mcpDisabledServers } = parsed.data;
-    const known = new Set((await orchestrator.resolveMcpServers(session)).map((s) => s.name));
-    const toValidate = name !== undefined
-      ? [name]
-      : [...(mcpServers ?? []), ...(mcpDisabledServers ?? [])];
-    for (const serverName of toValidate) {
-      if (!known.has(serverName)) {
-        return c.json({
-          error: { code: 'VALIDATION_ERROR', message: `MCP-сервер "${serverName}" не найден` },
-        }, 400);
-      }
-    }
-
-    // Тоггл/список — метаданные сессии: точечная правка под локом порта
-    // (история и очередь не перезаписываются). `updatedAt` двигается — паритет
-    // с прежним `updateSession` (вкладка MCP меняет состояние хода).
-    const scoped = await sessionManager.mutateMeta(id, (meta) => {
-      if (name !== undefined) {
-        // Точечный toggle: enabled → session.enabled; disabled → opt-out.
-        const enabledList = new Set(meta.settings.mcpServers ?? []);
-        const disabledList = new Set(meta.settings.mcpDisabledServers ?? []);
-        if (enabled === false) {
-          enabledList.delete(name);
-          disabledList.add(name);
-        } else {
-          enabledList.add(name);
-          disabledList.delete(name);
-        }
-        meta.settings.mcpServers = [...enabledList];
-        meta.settings.mcpDisabledServers = [...disabledList];
-      } else {
-        if (mcpServers !== undefined) meta.settings.mcpServers = mcpServers;
-        if (mcpDisabledServers !== undefined) meta.settings.mcpDisabledServers = mcpDisabledServers;
-      }
-      return meta.settings;
-    });
-    if (!scoped.found) {
-      return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
-    }
-    // Свежий снимок — для события и ответа (запись могла пройти после чтения).
-    const updatedSession = (await sessionManager.getSession(id)) ?? session;
-    eventBus.publish(updatedSession.id, 'session.updated', serializeSession(updatedSession, { agentRegistry, ...SUMMARY_SERIALIZE_OPTS }));
-    return c.json(await buildSessionMcpPayload(updatedSession));
-  });
-
-  // ===== ADR-036: карта обфускации сессии (вкладка «Безопасность») =====
-  //
-  // Managed backend регистрирует собственный `/:id/secrets` раньше core-фабрики
-  // (`createSessionSecretsGuard` — владелец|ADMIN значения, +AUDITOR маски) и
-  // сохраняет эту политику. Core-версия обслуживает standalone/гибрид: право —
-  // `resolveCanReadSecretMasks` (маски) и `resolveCanRevealSecrets` (значения).
-  // Нет права на маски → 403; нет права на значения при `?with_secrets=1` → 403.
-  //
-  // PROP-145 (закрытие долга): форма ответа — `{sessionId, placeholders[], secrets}`
-  // (`server/session-secrets.ts`, тот же шов у backend): по умолчанию `secrets`
-  // содержит маски для legacy-значений и пусто для vault-ссылок; значения — только
-  // по явному `?with_secrets=1` И при праве раскрытия (ADR-151, аудит F-4:
-  // `with_secrets` — намерение, а не право).
-  app.get('/:id/secrets', auth.requireAuth, async (c) => {
-    const id = c.req.param('id');
-    const withSecrets = wantsSessionSecretValues(c.req.query('with_secrets'));
-    if (hasRemoteGetter && isRemoteRef(id)) {
-      const remoteClient = resolveClient();
-      if (!remoteClient) {
-        return c.json({ error: { code: 'REMOTE_UNAVAILABLE', message: 'Гибридный режим не настроен' } }, 502);
-      }
-      try {
-        // Право раскрытия удалённой сессии решает её стор (там же и её роли);
-        // `sessionId` в ответе — ссылка на сущность удалённого мира.
-        const remote = (await remoteClient.getSessionSecrets(toLocalId(id), { withSecrets })) as Record<string, unknown>;
-        return c.json({ ...remote, sessionId: toRemoteRef(toLocalId(id)) });
-      } catch (err) {
-        const mapped = mapRemoteError(c, err);
-        if (mapped) return mapped;
-        throw err;
-      }
-    }
-    const session = await sessionManager.getSession(id);
-    if (!session) {
-      return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
-    }
-    // Две привилегии (инвариант 16: проверка — на границе, а не в сборке ответа).
-    const canReadMasks = await resolveCanReadSecretMasks(c, session);
-    if (!canReadMasks) {
-      return c.json({ error: { code: 'FORBIDDEN', message: messages.forbidden(c) } }, 403);
-    }
-    const canReveal = await resolveCanRevealSecrets(c, session);
-    if (withSecrets && !canReveal) {
-      return c.json({ error: { code: 'FORBIDDEN', message: messages.forbidden(c) } }, 403);
-    }
-    return c.json(buildSessionSecretsPayload(session, { withSecrets: withSecrets && canReveal }));
-  });
-
   // ===========================================================================
+  // ADR-095 шаг S12: MCP-скоуп сессии и карта обфускации — `GET/PUT /:id/mcp`,
+  // `GET /:id/secrets` — под-фабрика `routes/sessions-scope.ts`
+  // (`createSessionScopeRoutes`).
+  //
+  // Монтируется **внутрь** приложения сессий на прежнем месте (порядок
+  // регистрации роутов не менялся), то есть под тем же prefix-guard'ом доступа
+  // (инвариант 16: проверок доступа к сессии в обработчиках нет). Дословно
+  // прежними остались: эффективный MCP-скоуп сессии (`resolveMcpServers` +
+  // `settings.mcpServers`/`mcpDisabledServers`, публикация сводки
+  // `session.updated` после записи — инвариант 27) и две привилегии карты
+  // обфускации (инвариант 36: маски — владелец/`ADMIN`/`AUDITOR`, значения —
+  // только владелец/`ADMIN` по `?with_secrets=1`; ADR-151, аудит F-4).
+  // ===========================================================================
+  app.route(
+    '/',
+    createSessionScopeRoutes({
+      requireAuth: auth.requireAuth,
+      sessionManager,
+      orchestrator,
+      eventBus,
+      agentRegistry,
+      messages,
+      hasRemoteGetter,
+      resolveClient,
+      mapRemoteError,
+      resolveCanRevealSecrets,
+      resolveCanReadSecretMasks,
+    }),
+  );
   // ADR-095 шаг S2: заметки сессии (Sticky Notes) — под-фабрика
   // `routes/sessions-notes.ts`.
   //
@@ -2138,60 +1996,28 @@ export function createSessionRoutes(
     }),
   );
 
-  app.get('/:id/children', auth.requireAuth, async (c) => {
-    const id = c.req.param('id');
-    // Гибрид: дети — сущности своего мира, id возвращаются с `remote:`.
-    const forwarded = await forwardRemoteSession(
-      c, id, (client, localId) => client.getSessionChildren(localId),
-      (result) => (Array.isArray(result) ? result : []).map((child) => toRemote(child as Record<string, unknown>)),
-    );
-    if (forwarded) return forwarded;
-    const children = await sessionManager.getChildren(id);
-    // ADR-036: у детей своя привилегия раскрытия (владелец — свой).
-    return c.json(await Promise.all(children.map((s) => serializeForReader(c, s))));
-  });
-
-  app.get('/:id/tree', auth.requireAuth, async (c) => {
-    const id = c.req.param('id');
-    // Гибрид: дерево — сырые сессии удалённого мира. `toRemote` переписывает
-    // `id`, а `projectId`/`parentId` (camelCase сырой сессии) — отдельно.
-    const forwarded = await forwardRemoteSession(
-      c, id, (client, localId) => client.getSessionTree(localId),
-      (result) => {
-        const mapNode = (node: unknown): unknown => {
-          if (!node || typeof node !== 'object' || Array.isArray(node)) return node;
-          const record = { ...(node as Record<string, unknown>) };
-          const raw = record.session;
-          if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-            const session = toRemote(raw as Record<string, unknown>) as Record<string, unknown>;
-            if (typeof session.projectId === 'string') session.projectId = toRemoteRef(session.projectId);
-            if (typeof session.parentId === 'string') session.parentId = toRemoteRef(session.parentId);
-            record.session = session;
-          }
-          if (Array.isArray(record.children)) record.children = record.children.map(mapNode);
-          return record;
-        };
-        return mapNode(result);
-      },
-    );
-    if (forwarded) return forwarded;
-    const tree = await sessionManager.getSessionTree(id);
-    // ADR-036: дерево отдаёт СЫРЫЕ сессии — значения секретов вычищаются
-    // на копии (та же привилегия раскрытия, что и в `GET /:id`).
-    const redactNode = async (node: SessionTree): Promise<SessionTree> => {
-      const session = node.session;
-      let visible = session;
-      if (session) {
-        const canReveal = await resolveCanRevealSecrets(c, session);
-        visible = canReveal ? session : redactSessionSecretValues(session);
-      }
-      return {
-        session: visible,
-        children: await Promise.all(node.children.map(redactNode)),
-      };
-    };
-    return c.json(await redactNode(tree));
-  });
+  // ===========================================================================
+  // ADR-095 шаг S12: дерево сессий — `GET /:id/children`, `GET /:id/tree` —
+  // под-фабрика `routes/sessions-scope.ts` (`createSessionTreeRoutes`).
+  //
+  // Монтируется **внутрь** приложения сессий на прежнем месте (порядок
+  // регистрации роутов не менялся), то есть под тем же prefix-guard'ом доступа
+  // (инвариант 16). Лёгкие ответы: дети — через `serializeForReader` (у каждого
+  // ребёнка своя привилегия раскрытия, ADR-036), дерево — **сырые** сессии с
+  // вычищенными значениями секретов (та же привилегия, что у `GET /:id`);
+  // гибрид форвардится на сторону сессии, id ответа нормализуются в `remote:`
+  // (инвариант 7).
+  // ===========================================================================
+  app.route(
+    '/',
+    createSessionTreeRoutes({
+      requireAuth: auth.requireAuth,
+      sessionManager,
+      forwardRemoteSession,
+      serializeForReader,
+      resolveCanRevealSecrets,
+    }),
+  );
 
   // ===========================================================================
   // ADR-095 шаг S4: жизненный цикл сессии — `POST /:id/fork|archive|unarchive|

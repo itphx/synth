@@ -82,7 +82,7 @@
 Метрики-гейт этих файлов (потолки — в `scripts/size-budget.json`, сверка — `scripts/adr-check.mjs`):
 
 <!-- code-metrics: packages/core/src/engine/orchestrator.ts = 12522 -->
-<!-- code-metrics: packages/core/src/server/routes/sessions.ts = 2287 -->
+<!-- code-metrics: packages/core/src/server/routes/sessions.ts = 2113 -->
 <!-- code-metrics: packages/ui/src/stores/transportStore.ts = 5564 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/run-cycle.ts = 4186 -->
 <!-- code-metrics: packages/core/src/server/app/deps.ts = 1824 -->
@@ -998,6 +998,30 @@ memory|stats`, `POST /:id/abort` — ~1 390 строк тел) вынесены 
 публикаций (`publish-census`), `session.updated` (`session-updated-census`) и
 проектной проекции service-key (`service-projection-census`).
 
+**Декомпозиция (сессии, шаг S12):** MCP-скоуп сессии (`GET/PUT /:id/mcp`),
+карта обфускации (`GET /:id/secrets`) и дерево (`GET /:id/children`,
+`GET /:id/tree`) вынесены в под-фабрики `routes/sessions-scope.ts`
+(`createSessionScopeRoutes` — mcp+secrets, `createSessionTreeRoutes` —
+children+tree: группы разделены монтированием `compact`/`lifecycle`, порядок
+регистрации сохранён и сверен разворотом в список «метод + путь»). **Дословность**
+(сверка построчным `diff`): единственное расхождение — `auth.requireAuth` →
+`requireAuth` (auth-контракт передан полем `…RoutesDeps`). Поведение дословно:
+две привилегии карты обфускации (инвариант 36 — маски владельцу/`ADMIN`/
+`AUDITOR`, значения только владельцу/`ADMIN` по `?with_secrets=1`, форма ответа —
+общий шов `server/session-secrets.ts`; ADR-151, аудит F-4), MCP-скоуп через
+`orchestrator.resolveMcpServers` с точечной правкой `settings.mcpServers`/
+`mcpDisabledServers` (`mutateMeta`) и публикацией сводки `session.updated`
+(инвариант 27; `mcpToolSettings` — security-поле, инвариант 33: в managed
+backend собственный `/:id/mcp` регистрируется раньше и сохраняет политику
+владелец|ADMIN), дети — `serializeForReader` (у каждого своя привилегия
+раскрытия, ADR-036), дерево — сырые сессии с вычищенными значениями
+(`redactSessionSecretValues`), гибрид — форвард с нормализацией id в `remote:`
+(инвариант 7). 2 113 строк вместо 2 287 (новый модуль — 360, под порогом
+бюджета), потолок `sessions.ts` снижен тем же диффом; переписи обновлены
+(`publish-census` — `PUT /:id/mcp`, `session-updated-census` — новый файл,
+`routes/sessions.ts` из списка публикующих снят: в самой фабрике публикаций
+документа больше нет).
+
 ✅ Реализовано (2026-10-15). Итог по объектам (было → стало) и состояние на 2026-12-11:
 
 | Объект | Было | Стало | Сегодня | Результат |
@@ -1032,7 +1056,7 @@ memory|stats`, `POST /:id/abort` — ~1 390 строк тел) вынесены 
    `plugin-services`, `event-ingress`, `orchestrator-services`). В `deps.ts` остались швы
    композиционного корня: хранилище, `processMessage`, `resumeAfterQuestion`, отложенное
    boot-восстановление, Authority-слой, `live`-аксессоры и `return {…}`.
-2. `core/src/server/routes/sessions.ts` (6 783 → **2 287**, волна S идёт: шаг S1 —
+2. `core/src/server/routes/sessions.ts` (6 783 → **2 113**, волна S идёт: шаг S1 —
    вопросы сессии `routes/sessions-questions.ts`, шаг S2 — заметки `routes/sessions-notes.ts`,
    шаг S3 — ссылки/merge `routes/sessions-references.ts`, шаг S4 — жизненный цикл
    `routes/sessions-lifecycle.ts`, шаг S5 — оптимизация контекста
@@ -1042,7 +1066,8 @@ memory|stats`, `POST /:id/abort` — ~1 390 строк тел) вынесены 
    `routes/sessions-recovery.ts`, шаг S9 — история сообщений и durable-метки
    просмотра `routes/sessions-messages.ts`, шаг S10 — приём сообщения
    `routes/sessions-prompt.ts`, шаг S11 — CRUD/сводки/«Стоп»
-   `routes/sessions-crud.ts`) —
+   `routes/sessions-crud.ts`, шаг S12 — MCP-скоуп/секреты/дерево
+   `routes/sessions-scope.ts`) —
    по группам роутов (CRUD, сообщения/очередь, архив,
    перенос, экспорт); риск ниже среднего (есть матрица доступа `session-idor-matrix.test.ts`) (~2 д).
 3. `ui/src/stores/transportStore.ts` (5 564) — по осям состояния (сообщения/сокет/очередь/индикаторы);
