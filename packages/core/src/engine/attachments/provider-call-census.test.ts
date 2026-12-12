@@ -86,14 +86,14 @@ const ALLOWED_CALL_SITES: Readonly<Record<string, CallSiteRule>> = {
     kind: 'seam',
     reason: 'основной цикл: `_prepareRequestMedia` перед каждым `chatAsync`',
   },
-  'packages/core/src/engine/tools/task/run-cycle.ts': {
-    kind: 'delegated',
-    reason: 'цикл саб-агента: запрос готовит фаза `phases/prepare-turn.ts`, там и стоит шов `extra.prepareRequestMedia`',
-    seamFile: 'packages/core/src/engine/tools/task/phases/prepare-turn.ts',
-  },
   'packages/core/src/engine/tools/task/phases/call-provider.ts': {
     kind: 'delegated',
     reason: 'фаза вызова провайдера: запрос и медиа подготовлены `phases/prepare-turn.ts` (шов `extra.prepareRequestMedia`)',
+    seamFile: 'packages/core/src/engine/tools/task/phases/prepare-turn.ts',
+  },
+  'packages/core/src/engine/tools/task/phases/finalize-turn.ts': {
+    kind: 'delegated',
+    reason: 'QA-эскалация (ADR-034) перевызывает fallback-модель по последнему user-запросу прогона: контекст и медиа собраны фазой `phases/prepare-turn.ts`, своей сборки контекста здесь нет',
     seamFile: 'packages/core/src/engine/tools/task/phases/prepare-turn.ts',
   },
   'packages/core/src/engine/orchestrator/phases/process-finalize.ts': {

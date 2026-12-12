@@ -71,7 +71,7 @@
 | `backend/src/app/deps.ts` | 286 (`backend/src/app.ts` после выноса) | 3 516 | то же в backend |
 | `core/src/server/routes/sessions.ts` | — (в таблицу решения не входил) | 6 783 | роут-фабрика сессий: новый объект |
 | `ui/src/stores/transportStore.ts` | — (в таблицу решения не входил) | 5 564 | стор транспорта: новый объект |
-| `core/src/engine/tools/task/run-cycle.ts` | 29 (`engine/tools/task.ts` после выноса) | 4 186 | вынесенный цикл саб-агента вырос сам; волна R: 2 582 после K2d |
+| `core/src/engine/tools/task/run-cycle.ts` | 29 (`engine/tools/task.ts` после выноса) | 4 186 | вынесенный цикл саб-агента вырос сам; волна R: 1 998 после K2e |
 
 Пути сокращены: `core/…` = `packages/core/src/…`, `backend/…` = `packages/backend/src/…`,
 `ui/…` = `packages/ui/src/…`, `shared/…` = `packages/shared/src/…`.
@@ -99,8 +99,9 @@
 <!-- code-metrics: packages/ui/src/stores/transport/history.ts = 728 -->
 <!-- code-metrics: packages/ui/src/stores/transport/live-turn.ts = 761 -->
 <!-- code-metrics: packages/ui/src/stores/transport/queue.ts = 432 -->
-<!-- code-metrics: packages/core/src/engine/tools/task/run-cycle.ts = 2582 -->
+<!-- code-metrics: packages/core/src/engine/tools/task/run-cycle.ts = 1998 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/phases/execute-tools.ts = 1003 -->
+<!-- code-metrics: packages/core/src/engine/tools/task/phases/finalize-turn.ts = 1081 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/cycle-state.ts = 177 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/phases/context.ts = 172 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/phases/tool-plan.ts = 93 -->
@@ -1464,6 +1465,76 @@ single-flight загрузка (`mergeHistory`/`fetchHistory`/`runHistoryMergeLo
 `run-cycle.ts` снижен `4186 → 4144` тем же диффом; новые модули (110 и 66 строк) ниже порога
 800, их потолок держит общий порог `pnpm size`, обязательные строки `code-metrics` — выше.
 
+**Декомпозиция (run-cycle, шаг K2e):** фаза «финализация хода» вынесена из
+`core/src/engine/tools/task/run-cycle.ts` (`2 582` → **1 998** строк). Волна R на этом
+закрыта: `run-cycle.ts` — тонкий оркестратор прогона (скелет `try`/`while`, ресурсы,
+retry-цикл и решения по исходу шага).
+
+- `task/phases/finalize-turn.ts` (**1 081**) — ресурсы прогона `FinalizeEnv` (собираются
+  один раз: `st`, `extra`, дочерняя сессия, роль/описание/режим контекста, ленивое чтение
+  `subagentModel`, `accumulateUsage`, `addChildMessage`/`commitChildUsage`/
+  `finalizeChildSession`/`buildChildAssistantMetadata`/`persistChildAssistantMessage`,
+  `dropChildSteerInjections`, `writeStopRecord`) и восемь исходов: `writeSubagentStopRecord`
+  (ADR-150), `finalizeAbortedTurn` (отмена пользователем), `finalizeProviderErrorTurn`
+  (ошибка провайдера после ретраев), `finalizeOutputLimitTurn` (серия обрезок исчерпана),
+  `finalizeEmptyResponseTurn` (пустой финал), `finalizeDoomStopTurn` (hard doom-loop),
+  `finalizeCompletedTurn` (успех: фоллбек отказа прав, метка лимита шагов, QA-эскалация
+  ADR-034, финализация сессии и `<task_result>`) и `finalizeCrashedTurn` (жёсткий сбой).
+
+**Что в фазе.** Durable-запись причины остановки (`stopped_by_user`/`provider_error`/
+`output_limit`/`empty`/`internal`/`denied`/`steps_limit` — один писатель, ADR-150);
+Quality check и эскалация на fallback-модель с перевызовом `chat` (ADR-034 Фаза 4) и
+пометкой `qa_pass`/`qa_reason` в последнем assistant-сообщении ребёнка через `mutateMessage`
+(ADR-144, без перезаписи истории); финализация дочерней сессии (снятие очереди инъекций
+ADR-104, `commitChildUsage`, статус хода, сброс бюджета автовосстановления ADR-149);
+метаданные результата (`subagent_usage`/`subagent_model`/`tool_calls`/`final_content`/
+`empty_retries`/`output_limit_retries`/`context_budget_exceeded`/`qa_*`/`routing_*`, ADR-039
+todos) и публикация финальных событий жёсткого сбоя (`turn.finished`, `stream.ended`,
+снятие маркера `currentStream` — только своего `streamId`, ADR-118 §10).
+
+**Инварианты фазы.** ADR-155: служебная запись пишется только там, где пары
+`tool_calls` → `tool` закрыты (батч K2d пишет парный результат на каждый вызов, провал до
+батча `assistant(toolCalls)` в историю не попадает); жёсткий сбой записи **не** делает и
+парность не «чинит» — открытые вызовы закрывает шов `turn-repair`
+(`repairOpenCallsBeforeTurn`) на входе следующего прогона (в финализации открытых вызовов
+не появляется, поведение прежнее). ADR-149: результат ребёнка возвращается вызывающему
+значением `ToolResult`, в историю родителя напрямую ничего не пишется — все записи фазы
+адресованы дочерней сессии. «Лимит с отчётом ≠ ошибка»: остановка по лимиту шагов остаётся
+`completed` с маркерами `step_limit_reached`/`report_missing`; `isError` — только у
+реальных отказов (провайдер, исчерпанная серия обрезок, пустой финал, doom-loop).
+
+**Порядок — прежний.** В каждой ветке сохранены порядок записи (сначала отчёт/диагностика,
+потом durable-запись — лента читается сверху вниз), порядок снятия очереди инъекций, расход
+и статус сессии, затем публикация `agent_failed`/`agent_completed` и сборка результата.
+Внутри цикла остались только **продолжения** (`continue` на повторе пустого ответа и на
+инструкции продолжить после обрезки, `break` на отчёте шага-лимита) — терминальные исходы
+стали вызовами фазы, а не `break`/`return` из вынесенного кода.
+
+**Дословность** (программная сверка переноса): все восемь тел входят в модуль непрерывными
+подпоследовательностями после равномерного снятия отступа; расхождения — только объявленные
+механические замены: `effectiveProvider?.name`/`subagentModel`/`stopDedupeKey` → поля
+`SubagentStopRecordRequest` (писатель), `st.doomHardStop` → поле входа `doomHardStop`
+(сужение типа в цикле не переезжает — условие вызова осталось там), `config.temperature`/
+`config.topP`/`config.topK` → поля входа `temperature`/`topP`/`topK` (fallback-модель пула).
+Сверка остального файла: `diff` с исходным даёт ровно ожидаемые куски — удалённые тела,
+восемь вызовов фазы, сборка `FinalizeEnv`, список импортов (21 имя ушло в модуль) и
+`routingDecisionInfo` стал `const` (эскалация, которая его меняла, переехала в фазу).
+
+**Перепись вызовов провайдера.** Единственный вызов провайдера, оставшийся в файле после
+K2c (QA-эскалация), переехал в `finalize-turn.ts` — запись allowlist переставлена: у
+`run-cycle.ts` записи больше нет (мёртвая запись валила гейт), у `finalize-turn.ts` —
+`delegated` с `seamFile: phases/prepare-turn.ts` (контекст и медиа собирает фаза
+подготовки хода, своей сборки у эскалации нет). Число тестов переписи не менялось (7).
+
+**Публичная поверхность не изменилась** — те же **8 имён** (`diff` переписи по AST пуст):
+`runSubagent`, `SubagentRunConfig`, `SUBAGENT_MAX_ATTEMPTS`, `SUBAGENT_RETRY_DELAYS_MS`,
+`SUBAGENT_EMPTY_RESPONSE_MAX_ATTEMPTS`, `sleepAbortable`, `runSubagentWithQueueDrain`,
+`MAX_CHILD_QUEUE_DRAIN`. Тесты `src/engine/tools/task/` не правились (419 зелёных,
+`run-cycle.test.ts` — 147), полный core зелёный (15 747 без пропущенных); гейты
+`typecheck`/`lint`/`warnings`/`size`/`layers`/`adr-check` — 0/OK. Потолок `run-cycle.ts`
+снижен `2 582 → 1 998` тем же диффом; `finalize-turn.ts` (1 081) выше порога 800 —
+закреплён строкой в `scripts/size-budget.json` и `code-metrics`.
+
 **Декомпозиция (run-cycle, шаг K2d):** фаза «батч тулов» вынесена из
 `core/src/engine/tools/task/run-cycle.ts` (`3 448` → **2 582** строк):
 
@@ -1750,12 +1821,13 @@ chunk.model` → `setSubagentModel(chunk.model)` и чтение `getSubagentMod
    `stores/transport/live-turn.ts`, 761; шаг T3 — ось «очередь клиента»
    `stores/transport/queue.ts`, 432) — по осям состояния (сообщения/сокет/очередь/индикаторы);
    риск средний (UI-состояние, e2e тонкое) (~1.5–2 д).
-4. `core/src/engine/tools/task/run-cycle.ts` (4 186 → **2 582**, волна R идёт: шаг K1 —
+4. `core/src/engine/tools/task/run-cycle.ts` (4 186 → **1 998**, волна R идёт: шаг K1 —
    политика повторов `task/retry-policy.ts` и дренаж очереди `task/queue-drain.ts`; шаг K2a —
    объект состояния `task/cycle-state.ts` + хелперы `task/phases/context.ts`; шаг K2b —
    фаза подготовки хода `task/phases/prepare-turn.ts`; шаг K2c — фаза вызова провайдера
    `task/phases/call-provider.ts`; шаг K2d — фаза батча тулов
-   `task/phases/execute-tools.ts`) — цикл
+   `task/phases/execute-tools.ts`; шаг K2e — финализация хода
+   `task/phases/finalize-turn.ts`) — цикл
    саб-агента на фазы; риск средний (~1–2 д).
 5. `core/src/engine/orchestrator.ts` (12 522) — **последним**, фазами под тестами, начиная с остатка 6b-2;
    риск высокий (~3–5 д).
