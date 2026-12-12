@@ -7,14 +7,13 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type {
   ToolsPolicy, ToolsDisabledConfig, WorkspaceOutsideRootPolicy, WebhooksConfig, Session, Message,
-  PluginServerPolicy, BackgroundRunRecord,
+  PluginServerPolicy,
 } from '@itphx/synth-shared';
 import { ensureDataDir, parsePrincipalId, readTlsRuntimeSettings, resolveStorageRecovery, SYNTH_VERSION } from '@itphx/synth-shared';
 import { DEFAULT_TOOL_OUTPUT_MAX_BYTES, DEFAULT_TOOL_OUTPUT_MAX_LINES } from '@itphx/synth-shared/config';
 // ADR-135: применение runtime-каталога профилей исполнения (runtime > config,
 // env/CLI выше — их разрешает `resolveExecutionConfig`, ADR-023).
 import { applyExecutionRuntimeSettings, resolvePromptInjection } from '@itphx/synth-shared/config';
-import { setSummaryRecoveryBudget } from '../serialize.js';
 // PROP-141 (Часть D): сервис переноса сессии между проектами (единый шов).
 import { SessionMoveService } from '../../sessions/move-service.js';
 import {
@@ -37,7 +36,7 @@ import type { RemoteBackendClient } from '../../remote/client.js';
 import {
   SessionManager, EventBus, QueueProcessorManager,
   ContextBuilder, ContextOptimizer, ChatOrchestrator,
-  enqueueUserMessage, requeueMessages, createToolRegistry, createAgentRegistry,
+  enqueueUserMessage, createToolRegistry, createAgentRegistry,
   DEFAULT_AGENT_ID, registerStoredAgents, migrateLegacyStoredAgents,
   detectRuntimeDeps, HookBus, startEphemeralSweeper,
   isFfmpegAvailable,
@@ -61,31 +60,22 @@ import {
   // перевзвести ожидание возобновляемых сессий) и шов «ответ → продолжение хода».
   recoverQuestionsOnBoot,
   createQuestionAnswerContinuation,
-  // Этап 1 roadmap 0.13 (блок 4): единый реестр фоновых прогонов (PROP-096).
-  BackgroundRunService,
+  // Этап 1 roadmap 0.13 (блок 4): retention записей единого реестра фоновых
+  // прогонов (сам реестр собирается в `app/background-runs.ts`, ADR-095 шаг 6).
   startBackgroundRunPruner,
-  createBackgroundParentNotifier,
-  // ADR-150: durable-запись о прогоне, потерянном при рестарте.
-  appendLostRunRecords,
   // ADR-149: бюджет автовосстановления + планировщик boot-восстановления.
   recordRecoveryAttempt,
   planBootRecovery,
-  resolveRecoveryBudgetFrom,
   // ADR-155 п. 6: применение плана — дерево от корня (общий шов с backend).
   applyBootRecoveryPlan,
   buildBootRecoveryInput,
   type BootRecoveryPlan,
-  // ADR-150: durable-запись причины остановки хода (след отказа по бюджету).
-  appendStopRecord,
   // ADR-149 × ADR-150: единый шов авто-возобновления прерванного хода
   // (info-блок `restart_resumed` + метка `superseded_by_resume`) — общий с backend.
   resumeInterruptedTurn,
   // PROP-097 (блок 5b): retention логов фоновых шелл-процессов (сам сервис
   // собирается в `app/execution-services.ts`, ADR-095 шаг 2).
   startProcessLogPruner,
-  // PROP-097 × ADR-150: добивание осиротевших фоновых процессов по pid
-  // (реестр пометил прогон `orphaned`, но сам процесс остался жить в ОС).
-  killOrphanProcesses,
   // ADR-115 × ADR-077: медиа-раннер (ffmpeg inline/remote) и серверные миниатюры.
   createMediaRunner,
   ThumbnailService,
@@ -198,6 +188,11 @@ import { createProviderCatalog } from './provider-catalog.js';
 // авторизация коннекторов, источник серверов исполнителя) — отдельный доменный
 // сборщик (`app/mcp-services.ts`), чтобы контейнер зависимостей не разрастался.
 import { attachExecutorMcpServices, createMcpServices } from './mcp-services.js';
+// ADR-095 (шаг 6): фоновые прогоны (реестр PROP-096 и его восстановление),
+// доставка завершения родителю (ADR-111/ADR-113), возврат steer-очереди
+// (ADR-104) и бюджет автовосстановления (ADR-149/ADR-150) — отдельный доменный
+// сборщик (`app/background-runs.ts`), чтобы контейнер зависимостей не разрастался.
+import { createBackgroundRuns } from './background-runs.js';
 // ADR-157: бюджеты — оценщик расхода (роллапы + дельта) и служба-шов.
 import { BudgetEvaluator } from '../../budgets/evaluator.js';
 import { BudgetService } from '../../budgets/service.js';
@@ -662,216 +657,36 @@ export async function createStandaloneDeps(
         getRetentionDays: () => config.questionsConfig?.retentionDays ?? 14,
       });
 
-  // Этап 1 roadmap 0.13 (блок 4): единый реестр фоновых прогонов (PROP-096).
-  //
-  // Один инстанс на процесс: его получают тул `task` (фоновый запуск
-  // саб-агента) и HTTP-точки обслуживания реестра. Порт записи — из контекста
-  // хранения (ADR-096); лимиты — из конфигурации `background.*`.
-  //
-  // Уведомление родителя о завершении фонового прогона (ADR-111): ОДИН путь —
-  // постановка в очередь (`enqueueUserMessage`); процессор добавит сообщение в
-  // историю сам и опубликует `message.added` (двух копий больше нет).
-  // `processMessage` собирается ниже (после оркестратора) — нотификатор
-  // создаётся лениво, при первом вызове колбэка (он приходит только из
-  // фонового прогона, т.е. уже после старта).
-  /**
-   * ADR-111/ADR-113: идёт ли ход в сессии. Активный ход → уведомление
-   * вклинивается в него (`steerInbox`), иначе — обычная очередь + автоход.
-   * `currentStream.cancelled` — ход уже отменяется, инъекция не нужна.
-   * Одна функция на нотификатор и матрицу ретрансляции (ниже).
-   */
-  const isBackgroundTurnActive = async (sid: string): Promise<boolean> => {
-    if (queueManager.isRunning(sid)) return true;
-    // ADR-148: нужны только `currentStream`/`status` — метаданные.
-    const current = await sessionManager.getSessionMeta(sid);
-    const stream = current?.currentStream;
-    if (!stream || stream.cancelled) return false;
-    return current?.status?.cancelRequested !== true;
-  };
-
-  /**
-   * Корень дерева сессий (обход `parentId` вверх, глубина ≤ 5, защита от
-   * циклов) — для ретрансляции результата фонового прогона из дочерней сессии.
-   * Возвращает `{id, title}`; ошибка/нет сессии → `null` (fail-safe: доставим
-   * владельцу, как раньше).
-   */
-  const resolveRootSession = async (
-    sessionId: string,
-  ): Promise<{ id: string; title?: string } | null> => {
-    // ADR-148: обход дерева читает только `id`/`parentId`/`title` — до 5 полных
-    // чтений документа здесь были чистой платой за историю.
-    let current = await sessionManager.getSessionMeta(sessionId);
-    if (!current) return null;
-    const seen = new Set<string>([current.id]);
-    for (let depth = 0; depth < 5 && current.parentId; depth += 1) {
-      if (seen.has(current.parentId)) break;
-      const parent = await sessionManager.getSessionMeta(current.parentId);
-      if (!parent) break;
-      seen.add(parent.id);
-      current = parent;
-    }
-    return { id: current.id, ...(current.title ? { title: current.title } : {}) };
-  };
-
-  let backgroundNotifier: ReturnType<typeof createBackgroundParentNotifier> | null = null;
-  const notifyBackgroundParent = async (
-    sessionId: string,
-    message: Message,
-  ): Promise<void> => {
-    backgroundNotifier ??= createBackgroundParentNotifier({
-      sessionManager,
-      eventBus,
-      processorManager: queueManager,
-      processMessage,
-      isTurnActive: isBackgroundTurnActive,
-    });
-    await backgroundNotifier(sessionId, message);
-  };
-
-  /**
-   * ADR-104 × ADR-111/ADR-113: остаток steer-очереди в конце хода не теряется —
-   * **все** сообщения (пользовательский ввод и уведомления фоновых прогонов)
-   * возвращаются в `pendingMessages`; `autostart` поднимает ход (нормальное
-   * завершение), при «Стопе» — нет (ждём пользователя).
-   * `processMessage` объявлен ниже — вызов происходит уже в рантайме.
-   */
-  const requeueSteerMessages = async (
-    sessionId: string,
-    messages: Message[],
-    autostart: boolean,
-  ): Promise<{ requeued: number; dropped: number }> => {
-    return requeueMessages({
-      sessionManager,
-      eventBus,
-      sessionId,
-      messages,
-      ...(autostart
-        ? { autostart: { processorManager: queueManager, processMessage, eventBus } }
-        : {}),
-    });
-  };
-  const backgroundService = storageDegraded
-    ? undefined
-    : new BackgroundRunService({
-        repository: storageContext.backgroundRuns,
-        eventBus,
-        // Снимок — fallback; живой резолвер читается на каждый запуск
-        // (runtime-настройка применяется без рестарта).
-        limits: {
-          maxSubagentsPerSession: config.backgroundConfig?.maxSubagentsPerSession ?? 2,
-          // PROP-097: лимит одновременных фоновых шелл-процессов на сессию.
-          maxProcessesPerSession: config.backgroundConfig?.maxProcessesPerSession ?? 5,
-          maxRunsPerSession: config.backgroundConfig?.maxRunsPerSession ?? 10,
-        },
-        getLimits: () => backgroundSettings.getLimits(),
-        // Точка сборки уведомления — здесь (глобальных синглтонов нет).
-        onNotifyParent: notifyBackgroundParent,
-        // ADR-111/ADR-113: матрица доставки — если прогон запущен в дочерней
-        // сессии и её ход не идёт, результат ретранслируется в корень.
-        isTurnActive: isBackgroundTurnActive,
-        resolveRootSessionId: resolveRootSession,
-        // «Стоп» сессии останавливает и живые прогоны детей (ADR-111 §detach,
-        // решение 2026-10-28): дерево обходит сам сервис (глубина ≤ 5).
-        getChildSessionIds: async (parentId) =>
-          (await sessionManager.getChildren(parentId, { light: true })).map((s) => s.id),
-      });
-  // Старт: прогоны прошлого процесса не пережили рестарт (хэндлы отмены — в
-  // памяти) — помечаем их `orphaned`. Best-effort: ошибка не роняет старт.
-  if (backgroundService) {
-    let recovered: BackgroundRunRecord[] = [];
-    try {
-      recovered = await backgroundService.recoverOnStart();
-    } catch (err) {
-      console.warn(
-        `[background] восстановление фоновых прогонов не удалось: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-    // ADR-150 п.3: факт прерывания возвращается в историю сессии-владельца
-    // (durable-запись `execution_stopped`) — иначе о потере прогона знает только
-    // реестр, а не человек/родитель. Ход не запускается — только дозапись.
-    if (recovered.length) {
-      try {
-        const written = await appendLostRunRecords({
-          sessionManager,
-          eventBus,
-          records: recovered,
-          logger: { warn: (message: string) => console.warn(message) },
-        });
-        console.log(
-          `[background] фоновые прогоны прерваны рестартом: осиротело ${recovered.length}, записей в историю добавлено ${written}`,
-        );
-      } catch (err) {
-        console.warn(
-          `[background] записи о прерванных прогонах не добавлены: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
-    }
-    // PROP-097 × ADR-150: реестр пометил прогоны `orphaned`, но **сами процессы**
-    // остались жить в ОС (PID не убивался) — они держат порты и пишут в лог.
-    // Гасим по pid с проверкой идентичности (SIGTERM → пауза → SIGKILL);
-    // чужой/переиспользованный PID не трогаем. Best-effort: ошибка не роняет старт.
-    if (recovered.length) {
-      try {
-        const killed = await killOrphanProcesses(recovered);
-        if (killed.killed > 0 || killed.failed > 0) {
-          console.log(
-            `[background] осиротевшие процессы: погашено ${killed.killed}, пропущено ${killed.skipped}, ошибок ${killed.failed}`,
-          );
-        }
-      } catch (err) {
-        console.warn(
-          `[background] добивание осиротевших процессов не выполнено: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
-    }
-  }
+  // ADR-095 (шаг 6): фоновые прогоны и уведомления — отдельный доменный
+  // сборщик (`app/background-runs.ts`): доставка завершения фонового прогона
+  // родителю, возврат steer-очереди, реестр прогонов с восстановлением при
+  // старте и бюджет автовосстановления. Порядок «нотификатор → реестр →
+  // восстановление прогонов → бюджет», проверки `storageDegraded` и дефолты —
+  // прежние (поведение не меняется). `processMessage` собирается ниже, поэтому
+  // передаётся геттером (late-bound — ровно как прежние замыкающие ссылки).
+  const {
+    isBackgroundTurnActive,
+    notifyBackgroundParent,
+    requeueSteerMessages,
+    backgroundService,
+    recoveryBudget,
+    recordRecoveryDenied,
+  } = await createBackgroundRuns({
+    config,
+    storageDegraded,
+    storage: { settings: settingsStore, backgroundRuns: storageContext.backgroundRuns },
+    sessionManager,
+    eventBus,
+    queueManager,
+    backgroundSettings,
+    getProcessMessage: () => processMessage,
+  });
   // Session-маркеры хода/блокировки переживают рестарт: процесс, убитый при
   // rolling update, не успевает снять `currentStream`/`status.blocked`, а
   // процессор очереди такую сессию считает занятой и не стартует — UI вечно
   // показывает активность. Восстановление отложено на 60 с, чтобы старый под
   // успел умереть, а живые маркеры работающего процесса не были сняты.
   // В деградации хранилище read-only — ничего не пишем и не запускаем.
-  //
-  // ADR-149: автовосстановление — **под бюджетом** (попытки на ход +
-  // детект crash-loop). Бюджет собирается из **всех** слоёв: env > runtime
-  // (`settings.json`/PG, `PUT /api/v2/settings/recovery`) > `config.yaml`
-  // `recovery.*` > дефолт схемы (инвариант 10). Читается **один раз** при
-  // старте — runtime-значение вступает в силу со следующего рестарта
-  // (`restartRequired: true` в API, инвариант 24).
-  const recoveryBudget = resolveRecoveryBudgetFrom({
-    config,
-    runtime: await settingsStore.getRecovery(),
-    env: process.env,
-  });
-  // ADR-149: тот же бюджет — для **сводок** в событиях `session.updated`.
-  // Без него событие летело с `recovery_exhausted: false`, и UI, мержущий
-  // событие поверх записи сессии, терял плашку «Повторить восстановление».
-  setSummaryRecoveryBudget(recoveryBudget);
-  /**
-   * Отказ по бюджету автовосстановления: след в истории (ADR-150) —
-   * durable-запись `execution_stopped` с причиной `orphaned`. Запись
-   * идемпотентна по `dedupeKey` (ход/сессия), ошибка записи не ломает boot.
-   */
-  const recordRecoveryDenied = async (
-    sessionId: string,
-    reason: string,
-    dedupeKey: string,
-  ): Promise<void> => {
-    try {
-      await appendStopRecord({
-        sessionManager,
-        eventBus,
-        sessionId,
-        input: { reason: 'orphaned', error: `recovery budget exhausted (${reason})` },
-        dedupeKey,
-      });
-    } catch (err) {
-      console.warn(
-        `[sessions] запись об отказе восстановления не добавлена: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-    console.warn(`[sessions] восстановление ${sessionId} запрещено бюджетом (${reason})`);
-  };
   /**
    * Планировщик обращений к провайдерам (п.9): **один** реестр загрузки на
    * процесс. Ключ — «физическая» модель `provider:model:num_ctx`; лимит —
