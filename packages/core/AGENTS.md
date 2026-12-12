@@ -2487,6 +2487,10 @@
   фаза «подготовка хода» — `prepareTurn`/`PrepareTurnInput`/`PrepareTurnResult`, шаг-старт
   и инъекции steering, сжатие контекста, предохранитель бюджета, доставка медиа (ADR-115),
   сборка `requestMessages`; остановка прогона — результатом, не `break`),
+  `phases/call-provider.ts` (K2c: фаза «вызов провайдера и разбор ответа» — `callProvider`,
+  `CallProviderResult` (success|aborted|error с типом), носители `SubagentStream`/
+  `SubagentProgress`, `resetSubagentStream`, `buildLiveSubagentUsage`: стрим/дельты,
+  `tool_calls`, usage/`finish_reason`, публикация прогресса; retry-лестница — в цикле),
   `retry-policy.ts` и `queue-drain.ts`
   (K1), `prompt.ts`, `args.ts`, `types.ts`;
   `task.ts` — фасад-реэкспорт. **Управление сабагентом на ходу (ADR-149).** `args.ts` —

@@ -7,16 +7,14 @@
  * поведения.
  */
 import { MessageRole, nowISO, generateId, makeTextPart, appendReasoningBlock, effortForReasoningLevel } from '@itphx/synth-shared';
-import type { Message, ReasoningBlock, SessionMode, PlanMode, TokenUsage, ToolContext, ToolForLLM, ToolResult, ToolDefinition, LLMReasoningBlock, ReasoningLevel, EffortLevel, MessageDeliveredPayload, StepFinishedPayload, EventType, LlmFinishReason } from '@itphx/synth-shared';
+import type { Message, ReasoningBlock, SessionMode, PlanMode, TokenUsage, ToolContext, ToolForLLM, ToolResult, ToolDefinition, ReasoningLevel, EffortLevel, MessageDeliveredPayload, StepFinishedPayload, EventType, LlmFinishReason } from '@itphx/synth-shared';
 import type { BaseProvider, LLMMessage, CancellationToken } from '../../../providers/base.js';
-import { buildChatOptions } from '../../../providers/base.js';
 import { EventBus } from '../../../events/bus.js';
 import { buildDenyResult, executeToolDef } from '../tool-execution.js';
 import { errorText } from '../error-text.js';
 import { runToolBatch, type ToolBatchOutcome } from '../tool-batch.js';
-import { classifyLlmErrorFor, DEFAULT_DOOM_LOOP_MODE, doomLoopStopText, isLlmErrorRecoverable, MAX_DOOM_LOOP_COUNT, retryAfterMsFromError, type DoomLoopMode } from '../../llm-error.js';
+import { DEFAULT_DOOM_LOOP_MODE, doomLoopStopText, isLlmErrorRecoverable, MAX_DOOM_LOOP_COUNT, retryAfterMsFromError, type DoomLoopMode } from '../../llm-error.js';
 import { runSubagentWithQueueDrain as drainChildQueue } from './queue-drain.js';
-import { computeUsageCost } from '../../../providers/usage.js';
 import { applySubagentRoleDenies } from '../../permission/derive.js';
 import { PermissionEvaluator, isPlanRestricted, type PermissionCheckInput } from '../../permission/evaluator.js';
 import { PermissionApprovalManager, type ApprovalRequest } from '../../permission/approval.js';
@@ -27,17 +25,12 @@ import { t as sm, i18n as i18nMeta } from '../../system-messages.js';
 import { debug, info, warning } from '../../../logger.js';
 import { appendChildMessage, createChildSessionLifecycle } from './child-session.js';
 import {
-  publishPartDelta,
   publishPartUpdated,
   publishStepFinished,
   publishTurnStarted,
-  reasoningPartId,
-  textPartId,
   toolCallPart,
-  liveStepParts,
   type PublishEvent,
 } from '../../orchestrator/turn-events.js';
-import { setLiveStreamSnapshot } from '../../live-stream-snapshot.js';
 import { messageToLLMMessage } from './prompt.js';
 import { applySteerInjections, dropSteerInjections } from '../../steering/apply.js';
 // ADR-118 §5 (addendum «живость хода»): heartbeat вызова (ход ребёнка — в
@@ -115,6 +108,11 @@ import {
   prepareTurn,
   startChildHeartbeat,
 } from './phases/prepare-turn.js';
+import {
+  callProvider,
+  createSubagentProgress,
+  createSubagentStream,
+} from './phases/call-provider.js';
 
 /**
  * runSubagent — цикл выполнения саб-агента, общий для тула `task` и для
@@ -337,88 +335,17 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
   };
 
   // ─── ADR-070: live-статистика саб-агента (`stream.usage` + `subagent.progress`) ──
-  // Троттлинг ~300 мс; публикуем **только приращение** текста/размышлений
-  // (`content_delta`/`reasoning_delta`), а не накопленный текст целиком: при
-  // нескольких параллельных саб-агентах полный текст каждые 300 мс давал
-  // мегабайты кадров и задерживал ack отправки сообщений в том же WS-канале.
-  const SUBAGENT_USAGE_THROTTLE_MS = 300;
-  /**
-   * Предел суммарного объёма дельт прогресса на один прогон (символы ≈ байты
-   * для UTF-8-текста). Выше — публикация прогресса прекращается (debug-лог):
-   * гигантские кадры не должны блокировать транспорт. Итоговый отчёт и
-   * `stream.usage` не зависят от этого предела.
-   */
-  const SUBAGENT_PROGRESS_MAX_CHARS = 200_000;
-  let liveUsageLastPublishedAt = 0;
-  let progressCharsPublished = 0;
-  let progressPublishingStopped = false;
-
-  /** Сумма двух usage (running total саб-агента + точный/оценочный текущей итерации). */
-  const addUsage = (a: TokenUsage, b: TokenUsage): TokenUsage => ({
-    inputTokens: (a.inputTokens || 0) + (b.inputTokens || 0),
-    outputTokens: (a.outputTokens || 0) + (b.outputTokens || 0),
-    totalTokens: (a.totalTokens || 0) + (b.totalTokens || 0),
-    ...(a.cacheReadTokens || b.cacheReadTokens
-      ? { cacheReadTokens: (a.cacheReadTokens || 0) + (b.cacheReadTokens || 0) }
-      : {}),
-    ...(a.cacheWriteTokens || b.cacheWriteTokens
-      ? { cacheWriteTokens: (a.cacheWriteTokens || 0) + (b.cacheWriteTokens || 0) }
-      : {}),
-    ...(a.reasoningTokens || b.reasoningTokens
-      ? { reasoningTokens: (a.reasoningTokens || 0) + (b.reasoningTokens || 0) }
-      : {}),
-  });
+  // Троттлинг ~300 мс и предел объёма дельт живут в фазе вызова провайдера
+  // (`phases/call-provider.ts`, K2c): публикуется **только приращение**
+  // текста/размышлений (`content_delta`/`reasoning_delta`), а не накопленный
+  // текст целиком: при нескольких параллельных саб-агентах полный текст
+  // каждые 300 мс давал мегабайты кадров и задерживал ack отправки сообщений
+  // в том же WS-канале. Счётчики — прогона, а не попытки вызова.
+  const progress = createSubagentProgress();
 
   /** Оценка размера промпта саб-агента (символы) — best-effort input-токены. */
   const estimateSubagentPromptChars = (): number =>
     estimatePromptChars(messages, llmSystemPrompt || undefined, tools);
-
-  /**
-   * Live-usage саб-агента: накопленный `st.subagentUsage` (завершённые итерации)
-   * + точный usage текущего чанка либо best-effort оценка текущей итерации.
-   * Финальный чанк уже включён в `st.subagentUsage` (accumulateUsage вызван до).
-   *
-   * Точным считаем usage с output>0/reasoning (ADR-070 §2.6, как в оркестраторе).
-   * Anthropic отдаёт input/cache в `message_start` (output ещё 0): сохраняем
-   * точный input/cache, но output оцениваем из накопленного текста, пока не
-   * придёт `message_delta` с output. Полностью нулевой usage — оценка обоих.
-   */
-  const buildLiveSubagentUsage = (
-    chunk: { usage?: TokenUsage; isFinal: boolean },
-    accumulatedContent: string,
-    reasoning: string,
-  ): { usage: TokenUsage; estimated: boolean } => {
-    const usage = chunk.usage;
-    const hasExactOutput = !!usage
-      && (usage.outputTokens > 0 || (usage.reasoningTokens ?? 0) > 0);
-    if (hasExactOutput) {
-      if (chunk.isFinal) return { usage: { ...st.subagentUsage }, estimated: false };
-      return { usage: addUsage(st.subagentUsage, usage!), estimated: false };
-    }
-
-    const outputChars = accumulatedContent.length + reasoning.length;
-    const estOutput = Math.ceil(outputChars / 4);
-    if (usage && usage.inputTokens > 0) {
-      // Точный input/cache + оценка output текущей итерации.
-      const current: TokenUsage = {
-        ...usage,
-        outputTokens: estOutput,
-        totalTokens: (usage.inputTokens || 0) + estOutput,
-      };
-      return { usage: addUsage(st.subagentUsage, current), estimated: true };
-    }
-
-    const promptChars = estimateSubagentPromptChars();
-    const estInput = Math.ceil(promptChars / 4);
-    return {
-      usage: addUsage(st.subagentUsage, {
-        inputTokens: estInput,
-        outputTokens: estOutput,
-        totalTokens: estInput + estOutput,
-      }),
-      estimated: true,
-    };
-  };
 
   // Связка локального cancel-токена саб-агента с родительским сигналом отмены:
   // «Стоп» в родительской сессии (POST /sessions/:id/abort → orchestrator.cancel
@@ -1526,57 +1453,15 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
       stepLimitStepDone = prepared.stepLimitStepDone;
       const requestMessages = prepared.requestMessages;
 
-      let accumulatedContent = '';
-      let toolCalls: Record<string, unknown>[] | undefined = [];
-      let reasoning = '';
-      // Anthropic: подпись thinking-блока и opaque `redacted_thinking` этой
-      // итерации — без возврата в историю провайдер отвергает следующий вызов.
-      let reasoningSignature: string | undefined;
-      let reasoningRedacted: string[] | undefined;
-      /** Anthropic: блоки reasoning этой итерации (каждый со своей подписью). */
-      let iterationReasoningBlocks: LLMReasoningBlock[] | undefined;
-      // Опубликованные префиксы текста/размышлений **этой итерации** — по ним
-      // считается приращение для `subagent.progress` (дельта, а не полный текст).
-      st.lastPublishedReasoning = '';
-      st.lastPublishedContent = '';
-      /**
-       * Префиксы, уже опубликованные **ребёнку** (`part.delta`/`part.updated`).
-       * Считаются независимо от троттлинга `subagent.progress`: у ребёнка
-       * дельты не троттлятся (это его собственный UI — объём ограничен), и
-       * общий «опубликованный» префикс дал бы дыры в тексте шага.
-       */
-      let lastChildContent = '';
-      let lastChildReasoning = '';
-      /**
-       * ADR-118 §4: расход шага ребёнка — в `step.finished` (usage/модель/
-       * стоимость). Значения последнего чанка итерации запоминаются здесь и
-       * публикуются **после** завершения LLM-вызова: троттлинг дельт не
-       * должен решать, публикуется ли закрытие шага (иначе live-сообщение
-       * шага ребёнка навсегда оставалось `streaming`, а usage/стоимость
-       * терялись).
-       */
-      st.stepUsage = undefined;
-      /**
-       * ADR-102/ADR-118: расход **этого** вызова провайдера (последний
-       * `chunk.usage` итерации; провайдеры отдают накопительный usage за
-       * итерацию — суммировать по чанкам нельзя). В отличие от `st.subagentUsage`
-       * (сумма по всем итерациям) это расход ровно своего шага — он идёт в
-       * сообщение шага/`step.finished`, а сумма по шагам = расход прогона.
-       */
-      let iterationUsage: TokenUsage | undefined;
-      /**
-       * Нормализованная причина завершения ответа этой итерации
-       * (`LLMChunk.finishReason` финального чанка). Нужна, чтобы отличить
-       * «модель промолчала» от «бюджет вывода исчерпан» на пустом финале —
-       * паритет с основной сессией (`orchestrator/phases/process-finalize.ts`).
-       */
-      let stepFinishReason: LlmFinishReason | undefined;
-      st.iterationUsageCommitted = false;
+      // ─── Фаза «вызов провайдера и разбор ответа» (ADR-095, K2c) ──────
+      // Один вызов модели и разбор её ответа (стрим и дельты, `tool_calls`,
+      // usage, `finish_reason`, классификация ошибки) — `callProvider`
+      // (`phases/call-provider.ts`). Накопления попытки живут в потоке
+      // (`stream`), счётчики прогресса прогона — в `progress`; retry-лестница,
+      // паузы и решение, что делать с ошибкой/отменой, остаются здесь.
+      const stream = createSubagentStream();
       // ADR-102: начало вызова LLM итерации — `metadata.step_duration_ms`.
       const iterationStartedAt = Date.now();
-      st.stepCost = null;
-      let stepModel: string | undefined;
-      let stepProvider: string | undefined;
 
       // ─── LLM-вызов с retry (B1, аналог QueueProcessor) ──────────────
       // Recoverable-ошибки (network/timeout/rate_limit/server_error) ретраятся
@@ -1588,248 +1473,113 @@ export async function runSubagent(config: SubagentRunConfig): Promise<ToolResult
       let llmFailure: { error: unknown; errorType: string; attempts: number } | null = null;
       for (let attempt = 1; attempt <= retryMaxAttempts; attempt++) {
         if (isAborted()) break;
-        try {
-          // ADR-117: effort — из явного тира прогона (`agent.effort`/настройки
-          // ребёнка), иначе из `reasoningLevel`; считается на каждый вызов
-          // (смена настройки между вызовами подхватывается, провайдер кэширован).
-          const effort = config.effort ?? effortForReasoningLevel(config.reasoningLevel);
-          for await (const chunk of effectiveProvider.chatAsync(
-            requestMessages,
-            llmSystemPrompt || undefined,
-            tools as Record<string, unknown>[] | undefined,
-            undefined,
-            cancelToken,
-            buildChatOptions(effort, st.stepLimitStep ? 'none' : undefined),
-          )) {
-            if (isAborted()) break;
-            if (chunk.isFinal) {
-              accumulatedContent = chunk.content;
-              reasoning = chunk.reasoning || reasoning;
-            } else {
-              accumulatedContent += chunk.content;
-              const chunkReasoning = chunk.reasoning;
-              if (chunkReasoning) reasoning = chunkReasoning;
-            }
-            if (chunk.toolCalls && chunk.toolCalls.length > 0) {
-              toolCalls = chunk.toolCalls;
-            }
-            if (chunk.reasoningSignature !== undefined) reasoningSignature = chunk.reasoningSignature;
-            if (chunk.reasoningRedacted?.length) reasoningRedacted = chunk.reasoningRedacted;
-            if (chunk.reasoningBlocks?.length) iterationReasoningBlocks = chunk.reasoningBlocks;
-            // ADR-070 §2.6: usage и модель саб-агента для статистики родителя.
-            // Провайдеры отдают в каждом чанке НАКОПИТЕЛЬНЫЙ usage (running total),
-            // поэтому суммируем только финальный чанк итерации — иначе usage
-            // многократно раздувается. Каждый вызов chatAsync в финальном чанке
-            // несёт итог своей итерации.
-            if (chunk.isFinal) {
-              accumulateUsage(chunk.usage);
-              if (chunk.usage) st.iterationUsageCommitted = true;
-            }
-            // ADR-102: расход своего вызова — для сообщения шага/`step.finished`.
-            if (chunk.usage) iterationUsage = chunk.usage;
-            // ADR-041: причина завершения — финальный чанк ответа.
-            if (chunk.finishReason) stepFinishReason = chunk.finishReason;
-            if (chunk.model) subagentModel = chunk.model;
-
-            // ADR-070: live-usage = накопленное + точный/оценка текущей итерации;
-            // стоимость — по ценам модели, если загрузчик передан в extra.
-            const liveUsage = buildLiveSubagentUsage(chunk, accumulatedContent, reasoning);
-            const liveModel = subagentModel || effectiveProvider.model || undefined;
-            const liveProvider = effectiveProvider.name || undefined;
-            const liveCost = liveModel && extra.modelPriceLoader
-              ? computeUsageCost(liveUsage.usage, extra.modelPriceLoader(liveModel))
-              : null;
-            // Последние значения итерации — для `step.finished` ребёнка (публикуется
-            // после завершения LLM-вызова, вне троттлинга дельт). `st.stepUsage` —
-            // расход **своего** шага (`iterationUsage`), не накопленный.
-            st.stepUsage = iterationUsage;
-            st.stepCost = iterationUsage && liveModel && extra.modelPriceLoader
-              ? computeUsageCost(iterationUsage, extra.modelPriceLoader(liveModel))
-              : null;
-            stepModel = liveModel;
-            stepProvider = liveProvider;
-            const liveReasoning = reasoning || '';
-            const liveContent = accumulatedContent || '';
-
-            // Дельты с прошлой публикации. Провайдер отдаёт текст накопительно
-            // (в т.ч. `isFinal`-чанк с полным текстом итерации), поэтому дельта —
-            // это хвост, которого ещё не было. Префикс не совпал (рестарт/новый
-            // текст) — публикуем весь текст: потребитель допишет его к блоку.
-            const reasoningDelta = liveReasoning.startsWith(st.lastPublishedReasoning)
-              ? liveReasoning.slice(st.lastPublishedReasoning.length)
-              : liveReasoning;
-            const contentDelta = liveContent.startsWith(st.lastPublishedContent)
-              ? liveContent.slice(st.lastPublishedContent.length)
-              : liveContent;
-
-            // ADR-118 §4: живой ход **дочерней** сессии — дельта текста шага и
-            // снапшот reasoning (провайдер отдаёт его кумулятивно). Без
-            // троттлинга: это UI самого ребёнка, объём ограничен одним шагом.
-            if (childSessionId) {
-              const childContentDelta = liveContent.startsWith(lastChildContent)
-                ? liveContent.slice(lastChildContent.length)
-                : liveContent;
-              if (childContentDelta) {
-                lastChildContent = liveContent;
-                publishPartDelta(
-                  publishChildEvent,
-                  {
-                    messageId: st.stepMessageId,
-                    partId: textPartId(0),
-                    field: 'text',
-                    delta: childContentDelta,
-                  },
-                );
-              }
-              if (liveReasoning && liveReasoning !== lastChildReasoning) {
-                lastChildReasoning = liveReasoning;
-                const partId = reasoningPartId(0);
-                publishPartUpdated(
-                  publishChildEvent,
-                  {
-                    messageId: st.stepMessageId,
-                    partId,
-                    part: { id: partId, type: 'reasoning', data: liveReasoning },
-                  },
-                );
-              }
-              // ADR-118 §5: снимок живого шага ребёнка — открытая вкладка
-              // саб-агента видит текущий шаг целиком, не дожидаясь дельт.
-              setLiveStreamSnapshot(childSessionId, {
-                streamId: runStreamId(),
-                turnId: childSessionId,
-                messageId: st.stepMessageId,
-                stepIndex: iteration,
-                content: liveContent,
-                ...(liveReasoning ? { reasoning: liveReasoning } : {}),
-                parts: liveStepParts(liveContent, liveReasoning, toolCalls),
-                updatedAt: nowISO(),
-              });
-            }
-
-            // Стримим размышления/промежуточный текст (и usage) саб-агента
-            // РОДИТЕЛЮ, чтобы в блоке `task` (по parent_call_id) всё было видно
-            // во время работы. Троттлинг ~300 мс. Пустые дельты (например,
-            // финальный чанк, где текст не изменился) событие не порождают.
-            const nowLive = Date.now();
-            if (
-              (reasoningDelta.length > 0 || contentDelta.length > 0)
-              && nowLive - liveUsageLastPublishedAt >= SUBAGENT_USAGE_THROTTLE_MS
-            ) {
-              liveUsageLastPublishedAt = nowLive;
-              st.lastPublishedReasoning = liveReasoning;
-              st.lastPublishedContent = liveContent;
-
-              const deltaChars = reasoningDelta.length + contentDelta.length;
-              if (progressCharsPublished + deltaChars > SUBAGENT_PROGRESS_MAX_CHARS) {
-                if (!progressPublishingStopped) {
-                  progressPublishingStopped = true;
-                  debug(
-                    'ORCHESTRATOR',
-                    `SUBAGENT progress publishing stopped: > ${SUBAGENT_PROGRESS_MAX_CHARS} chars `
-                    + `(child_session_id=${childSessionId ?? '-'}, call_id=${extra.callId ?? '-'})`,
-                  );
-                }
-              } else {
-                progressCharsPublished += deltaChars;
-
-                if (publish) {
-                  publish('subagent.progress', {
-                    stream_id: extra.streamId,
-                    session_id: extra.sessionId,
-                    parent_call_id: extra.callId,
-                    reasoning_delta: reasoningDelta,
-                    content_delta: contentDelta,
-                    iteration,
-                    usage: liveUsage.usage,
-                    ...(liveCost ? { cost_usd: liveCost.costUsd, cost_currency: liveCost.currency, cost_breakdown: liveCost.breakdown } : {}),
-                    ...(liveModel ? { model: liveModel } : {}),
-                    ...(liveProvider ? { provider: liveProvider } : {}),
-                    estimated: liveUsage.estimated,
-                  });
-                }
-                // ADR-118 §4: `step.finished` ребёнка публикуется **после**
-                // завершения LLM-вызова итерации (ниже, вне троттлинга) —
-                // троттлинг влияет только на `subagent.progress`.
-              }
-            }
-          }
+        // ADR-117: effort — из явного тира прогона (`agent.effort`/настройки
+        // ребёнка), иначе из `reasoningLevel`; считается на каждый вызов
+        // (смена настройки между вызовами подхватывается, провайдер кэширован).
+        const call = await callProvider({
+          st,
+          stream,
+          progress,
+          iteration,
+          provider: effectiveProvider,
+          requestMessages,
+          systemPrompt: llmSystemPrompt || undefined,
+          tools: tools as Record<string, unknown>[] | undefined,
+          cancelToken,
+          effort: config.effort ?? effortForReasoningLevel(config.reasoningLevel),
+          ...(st.stepLimitStep ? { toolChoice: 'none' as const } : {}),
+          ...(childSessionId ? { childSessionId } : {}),
+          extra,
+          ...(publish ? { publish } : {}),
+          publishChildEvent,
+          accumulateUsage,
+          estimatePromptChars: estimateSubagentPromptChars,
+          getSubagentModel: () => subagentModel,
+          setSubagentModel: (model) => { subagentModel = model; },
+          isAborted,
+          runStreamId,
+        });
+        if (call.kind !== 'error') {
           llmFailure = null;
           break;
-        } catch (err) {
-          // Прерывание пользователем во время стрима (провайдер бросил
-          // AbortError) — не ошибка, обработается через finishAborted ниже.
-          if (isAborted()) break;
-          const rawError = err instanceof Error ? err.message : String(err);
-          const errorType = classifyLlmErrorFor(err);
-          // ADR-041 × решение владельца: пустой completion — **не** провайдерная
-          // ошибка, а «пустой ответ модели»: повторы считает цикл (счётчик
-          // `SUBAGENT_EMPTY_RESPONSE_MAX_ATTEMPTS` и служебное сообщение с
-          // диагностикой). Провайдерный retry-путь его не тратит — иначе один
-          // и тот же класс повторился бы 3×3 раза, накапливая бесконечное время
-          // ожидания. Выходим из retry-цикла без `llmFailure`: обычная ветка
-          // пустого финала ниже сама сделает попытку и, если надо, диагностику.
-          if (errorType === 'empty_completion') {
-            debug(
-              'SUBAGENT',
-              `Пустой completion провайдера — повтор считает цикл `
-              + `(attempt=${attempt}/${retryMaxAttempts}, child=${childSessionId ?? '-'})`,
-            );
-            break;
-          }
-          // `errorType` обязателен: у `RemoteAuthExpiredError`/`RemoteError('AUTH')`
-          // текст может быть русским («Сессия на сервере истекла…») — текстовые
-          // паттерны его не распознают, и без типа саб-агент делал бы бесполезные
-          // ретраи (единая политика с `orchestrator/errors.ts` и agent-step).
-          if (!isLlmErrorRecoverable(err, rawError, errorType) || attempt >= retryMaxAttempts) {
-            // Unrecoverable или попытки исчерпаны — финальная ошибка
-            llmFailure = { error: err, errorType, attempts: attempt };
-            break;
-          }
-          // Пауза — из единой политики (`retryDelayMs`): `Retry-After` провайдера
-          // приоритетнее лестницы, для `rate_limit` — нарастающая эскалация
-          // (5→15→45→120 с), иначе — базовая лестница (`retryDelaysMs` из настроек
-          // саб-агента, обратная совместимость) с jitter ±25 %.
-          const delay = subagentRetryDelayMs({
-            attempt,
-            errorType,
-            error: err,
-            baseDelaysMs: retryDelaysMs,
-          });
-          publish?.('subagent.retry', {
-            stream_id: extra.streamId,
-            session_id: extra.sessionId,
-            child_session_id: childSessionId,
-            parent_call_id: extra.callId,
-            attempt,
-            max_retries: retryMaxAttempts,
-
-            // Аддитивное поле (как `retry_at` в `stream.retry`): **момент**
-            // следующей попытки, а не её длительность. UI считает остаток от
-            // дедлайна, поэтому после перемонтирования (переключение вкладки)
-            // отсчёт продолжается с реального остатка, а не начинается заново
-            // с `retry_in` — иначе плашка «Повтор N/M через 5 с» вечно считала
-            // 5→0 и не гасла (репорт владельца).
-            retry_at: new Date(Date.now() + delay).toISOString(),
-            error_type: errorType,
-            error: rawError,
-          });
-          if (await sleepAbortable(delay, isAborted)) break;
-          // Сброс частичного контекста неудавшейся попытки
-          accumulatedContent = '';
-          reasoning = '';
-          toolCalls = [];
-          iterationUsage = undefined;
-          st.iterationUsageCommitted = false;
-          st.stepUsage = undefined;
-          stepFinishReason = undefined;
-          st.stepCost = null;
-          st.lastPublishedReasoning = '';
-          st.lastPublishedContent = '';
-          lastChildContent = '';
-          lastChildReasoning = '';
         }
+        // Прерывание пользователем во время стрима (провайдер бросил
+        // AbortError) — не ошибка, обработается через finishAborted ниже.
+        if (isAborted()) break;
+        const err = call.error;
+        const rawError = err instanceof Error ? err.message : String(err);
+        const errorType = call.errorType;
+        // ADR-041 × решение владельца: пустой completion — **не** провайдерная
+        // ошибка, а «пустой ответ модели»: повторы считает цикл (счётчик
+        // `SUBAGENT_EMPTY_RESPONSE_MAX_ATTEMPTS` и служебное сообщение с
+        // диагностикой). Провайдерный retry-путь его не тратит — иначе один
+        // и тот же класс повторился бы 3×3 раза, накапливая бесконечное время
+        // ожидания. Выходим из retry-цикла без `llmFailure`: обычная ветка
+        // пустого финала ниже сама сделает попытку и, если надо, диагностику.
+        if (errorType === 'empty_completion') {
+          debug(
+            'SUBAGENT',
+            `Пустой completion провайдера — повтор считает цикл `
+            + `(attempt=${attempt}/${retryMaxAttempts}, child=${childSessionId ?? '-'})`,
+          );
+          break;
+        }
+        // `errorType` обязателен: у `RemoteAuthExpiredError`/`RemoteError('AUTH')`
+        // текст может быть русским («Сессия на сервере истекла…») — текстовые
+        // паттерны его не распознают, и без типа саб-агент делал бы бесполезные
+        // ретраи (единая политика с `orchestrator/errors.ts` и agent-step).
+        if (!isLlmErrorRecoverable(err, rawError, errorType) || attempt >= retryMaxAttempts) {
+          // Unrecoverable или попытки исчерпаны — финальная ошибка
+          llmFailure = { error: err, errorType, attempts: attempt };
+          break;
+        }
+        // Пауза — из единой политики (`retryDelayMs`): `Retry-After` провайдера
+        // приоритетнее лестницы, для `rate_limit` — нарастающая эскалация
+        // (5→15→45→120 с), иначе — базовая лестница (`retryDelaysMs` из настроек
+        // саб-агента, обратная совместимость) с jitter ±25 %.
+        const delay = subagentRetryDelayMs({
+          attempt,
+          errorType,
+          error: err,
+          baseDelaysMs: retryDelaysMs,
+        });
+        publish?.('subagent.retry', {
+          stream_id: extra.streamId,
+          session_id: extra.sessionId,
+          child_session_id: childSessionId,
+          parent_call_id: extra.callId,
+          attempt,
+          max_retries: retryMaxAttempts,
+
+          // Аддитивное поле (как `retry_at` в `stream.retry`): **момент**
+          // следующей попытки, а не её длительность. UI считает остаток от
+          // дедлайна, поэтому после перемонтирования (переключение вкладки)
+          // отсчёт продолжается с реального остатка, а не начинается заново
+          // с `retry_in` — иначе плашка «Повтор N/M через 5 с» вечно считала
+          // 5→0 и не гасла (репорт владельца).
+          retry_at: new Date(Date.now() + delay).toISOString(),
+          error_type: errorType,
+          error: rawError,
+        });
+        if (await sleepAbortable(delay, isAborted)) break;
+        // Сброс частичного контекста неудавшейся попытки — в начале следующей
+        // (`callProvider` → `resetSubagentStream`): частичный ответ, usage шага
+        // и опубликованные префиксы не смешиваются с новой попыткой.
       }
+
+      // Накопления попытки — локальные величины итерации (как и были).
+      const {
+        content: accumulatedContent,
+        reasoning,
+        toolCalls,
+        usage: iterationUsage,
+        finishReason: stepFinishReason,
+        reasoningSignature,
+        reasoningRedacted,
+        reasoningBlocks: iterationReasoningBlocks,
+        model: stepModel,
+        provider: stepProvider,
+      } = stream;
 
       // ADR-102: длительность своего вызова LLM (без исполнения инструментов).
       const iterationDurationMs = Math.max(0, Date.now() - iterationStartedAt);

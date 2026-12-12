@@ -71,7 +71,7 @@
 | `backend/src/app/deps.ts` | 286 (`backend/src/app.ts` после выноса) | 3 516 | то же в backend |
 | `core/src/server/routes/sessions.ts` | — (в таблицу решения не входил) | 6 783 | роут-фабрика сессий: новый объект |
 | `ui/src/stores/transportStore.ts` | — (в таблицу решения не входил) | 5 564 | стор транспорта: новый объект |
-| `core/src/engine/tools/task/run-cycle.ts` | 29 (`engine/tools/task.ts` после выноса) | 4 186 | вынесенный цикл саб-агента вырос сам; волна R: 3 698 после K2b |
+| `core/src/engine/tools/task/run-cycle.ts` | 29 (`engine/tools/task.ts` после выноса) | 4 186 | вынесенный цикл саб-агента вырос сам; волна R: 3 448 после K2c |
 
 Пути сокращены: `core/…` = `packages/core/src/…`, `backend/…` = `packages/backend/src/…`,
 `ui/…` = `packages/ui/src/…`, `shared/…` = `packages/shared/src/…`.
@@ -99,7 +99,7 @@
 <!-- code-metrics: packages/ui/src/stores/transport/history.ts = 728 -->
 <!-- code-metrics: packages/ui/src/stores/transport/live-turn.ts = 761 -->
 <!-- code-metrics: packages/ui/src/stores/transport/queue.ts = 432 -->
-<!-- code-metrics: packages/core/src/engine/tools/task/run-cycle.ts = 3698 -->
+<!-- code-metrics: packages/core/src/engine/tools/task/run-cycle.ts = 3448 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/cycle-state.ts = 177 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/phases/context.ts = 172 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/phases/tool-plan.ts = 93 -->
@@ -1463,6 +1463,56 @@ single-flight загрузка (`mergeHistory`/`fetchHistory`/`runHistoryMergeLo
 `run-cycle.ts` снижен `4186 → 4144` тем же диффом; новые модули (110 и 66 строк) ниже порога
 800, их потолок держит общий порог `pnpm size`, обязательные строки `code-metrics` — выше.
 
+**Декомпозиция (run-cycle, шаг K2c):** фаза «вызов провайдера и разбор ответа» вынесена из
+`core/src/engine/tools/task/run-cycle.ts` (`3 698` → **3 448** строк):
+
+- `task/phases/call-provider.ts` (**500**) — `callProvider` с явными входами
+  `CallProviderInput` и результатом-union `CallProviderResult` (`success` | `aborted` |
+  `error` с типом), плюс носители накоплений: `SubagentStream`/`createSubagentStream`
+  (ответ попытки: текст, размышления, блоки reasoning, `toolCalls`, usage,`finishReason`,
+  модель/провайдер шага, опубликованные ребёнку префиксы), `SubagentProgress`/
+  `createSubagentProgress` (счётчики **прогона**: троттлинг и предел объёма дельт),
+  `resetSubagentStream` (чистая попытка — прежний сброс частичного контекста),
+  `SUBAGENT_USAGE_THROTTLE_MS`/`SUBAGENT_PROGRESS_MAX_CHARS`, `addUsage` и
+  `buildLiveSubagentUsage` (перенесены дословно).
+
+**Что в фазе.** Стрим ответа и агрегация дельт, сборка `toolCalls` (кумулятивно —
+последний непустой чанк побеждает, без допущения о `index`, как и было после фикса
+квадратичной сборки), usage (`ADR-070 §2.6`: накопительный usage провайдера — только
+финальный чанк), стоимость шага (`ADR-102`), `finishReason` (`ADR-041`), публикация
+живого шага **ребёнку** (`part.delta`/`part.updated`/`setLiveStreamSnapshot`, `ADR-118 §4`)
+и троттлинг дельт **родителю** (`subagent.progress`, только приращение). Классификация
+ошибки — тот же единый слой (`classifyLlmErrorFor`, `engine/llm-error.ts`), своей копии
+политики нет; обёртка Gateway осталась снаружи (движок зовёт `effectiveProvider.chatAsync`).
+
+**Что осталось в цикле.** Retry-лестница как была: `attempt`-цикл, `empty_completion`
+(не провайдерная ошибка — повтор считает цикл), `isLlmErrorRecoverable`,
+`subagentRetryDelayMs`/`sleepAbortable`, публикация `subagent.retry`, решение о
+финализации (ошибка/отмена/успех) — то есть поведение повторов, эскалации и
+финализации не менялось. Накопления попытки после цикла читаются из `stream`
+деструктуризацией — имена прежние (`accumulatedContent`, `reasoning`, `toolCalls`,
+`iterationUsage`, `stepFinishReason`, `reasoningSignature`, `reasoningRedacted`,
+`iterationReasoningBlocks`, `stepModel`, `stepProvider`), поэтому тело ниже не правилось.
+
+**Дословность** (нормализованный `diff`): тело стрим-цикла совпадает с исходным
+байт-в-байт после обратной замены квалификаторов `stream.*`/`progress.*` на прежние
+локальные имена — расхождения ровно пять и все механические: `subagentModel =
+chunk.model` → `setSubagentModel(chunk.model)` и чтение `getSubagentModel()` (модель
+прогона — состояние цикла), `effectiveProvider.model/name` → `provider.model/name`
+(поле входа), `buildLiveSubagentUsage(chunk, …)` → `(st, chunk, …, estimatePromptChars)`
+(накопленный usage и оценка промпта — явные аргументы).
+
+**Публичная поверхность не изменилась** — те же **8 имён** (`diff` переписи по AST
+пуст). Тесты `src/engine/tools/task/` не правились (419 зелёных, `run-cycle.test.ts` —
+147), перепись вызовов провайдера зелёная (новая запись — `delegated` для
+`phases/call-provider.ts` с тем же файлом-собственником шва), полный core зелёный;
+гейты `typecheck`/`lint`/`warnings`/`size`/`layers`/`adr-check` — 0/OK. Потолок
+`run-cycle.ts` снижен `3 698 → 3 448` тем же диффом; `call-provider.ts` (500) ниже
+порога 800.
+
+**Остаток волны R:** в теле — `try`/`while`-скелет, ресурсы прогона, retry-цикл и
+решения по исходу; дальше — батч тулов (`K2d`) и финализация/QA-эскалация (`K2e`).
+
 **Декомпозиция (run-cycle, шаг K2b):** фаза «подготовка хода» вынесена из
 `core/src/engine/tools/task/run-cycle.ts` (`3 865` → **3 698** строк):
 
@@ -1633,10 +1683,11 @@ single-flight загрузка (`mergeHistory`/`fetchHistory`/`runHistoryMergeLo
    `stores/transport/live-turn.ts`, 761; шаг T3 — ось «очередь клиента»
    `stores/transport/queue.ts`, 432) — по осям состояния (сообщения/сокет/очередь/индикаторы);
    риск средний (UI-состояние, e2e тонкое) (~1.5–2 д).
-4. `core/src/engine/tools/task/run-cycle.ts` (4 186 → **3 698**, волна R идёт: шаг K1 —
+4. `core/src/engine/tools/task/run-cycle.ts` (4 186 → **3 448**, волна R идёт: шаг K1 —
    политика повторов `task/retry-policy.ts` и дренаж очереди `task/queue-drain.ts`; шаг K2a —
    объект состояния `task/cycle-state.ts` + хелперы `task/phases/context.ts`; шаг K2b —
-   фаза подготовки хода `task/phases/prepare-turn.ts`) — цикл
+   фаза подготовки хода `task/phases/prepare-turn.ts`; шаг K2c — фаза вызова провайдера
+   `task/phases/call-provider.ts`) — цикл
    саб-агента на фазы; риск средний (~1–2 д).
 5. `core/src/engine/orchestrator.ts` (12 522) — **последним**, фазами под тестами, начиная с остатка 6b-2;
    риск высокий (~3–5 д).

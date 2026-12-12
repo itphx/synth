@@ -91,6 +91,11 @@ const ALLOWED_CALL_SITES: Readonly<Record<string, CallSiteRule>> = {
     reason: 'цикл саб-агента: запрос готовит фаза `phases/prepare-turn.ts`, там и стоит шов `extra.prepareRequestMedia`',
     seamFile: 'packages/core/src/engine/tools/task/phases/prepare-turn.ts',
   },
+  'packages/core/src/engine/tools/task/phases/call-provider.ts': {
+    kind: 'delegated',
+    reason: 'фаза вызова провайдера: запрос и медиа подготовлены `phases/prepare-turn.ts` (шов `extra.prepareRequestMedia`)',
+    seamFile: 'packages/core/src/engine/tools/task/phases/prepare-turn.ts',
+  },
   'packages/core/src/engine/orchestrator/phases/process-finalize.ts': {
     kind: 'seam',
     reason: 'fallback-эскалация: контекст проходит `deps.prepareRequestMedia`',
