@@ -82,7 +82,7 @@
 <!-- code-metrics: packages/core/src/server/routes/sessions.ts = 6783 -->
 <!-- code-metrics: packages/ui/src/stores/transportStore.ts = 5564 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/run-cycle.ts = 4186 -->
-<!-- code-metrics: packages/core/src/server/app/deps.ts = 2402 -->
+<!-- code-metrics: packages/core/src/server/app/deps.ts = 2176 -->
 <!-- code-metrics: packages/backend/src/app/deps.ts = 3516 -->
 
 **Правило с 2026-12-11:** рост этих файлов выше потолка запрещён (`pnpm size`), а заявленная здесь
@@ -318,6 +318,46 @@ rate-limit, аудит и embedding-фаза `llmFilters` (инвариант 3,
 передаётся функцией — политика сервера спрашивается при каждой активации).
 `processMessage`/`resumeAfterQuestion`, оркестратор (`orchestrator`), событийный
 контур, HTTP-роуты плагинов/пакетов и объект зависимостей не переезжали.
+
+**Декомпозиция (шаг 14):** событийный контур и ingress вынесены в доменный
+сборщик `app/event-ingress.ts` (`createEventIngress`). Тема одна: это **одна
+цепочка** `EventIngress → RequestSessionService → EventRouter → deliver`, где
+каждый участник живёт ровно для следующего (Router решает, funnel материализует
+сессию, ingress принимает событие и проверяет вложения). Что вынесено:
+эффективные настройки раздела «События» (`mergeEventsConfig`, ADR-089 Блок 3) и
+их живой снимок (`getEventsSettings`/`setEventsSettings` — замыкания
+`onEventsChange`, правка из админки без рестарта); `eventRouter` (`EventRouter`,
+ADR-089) с четырьмя правилами в прежнем порядке приоритета — cron/расписание
+(`SchedulerRuleProvider`, ADR-051), таймеры/будильники (`TimerRuleProvider`,
+PROP-141 Часть B: свой источник `timer`), проектные правила
+(`ProjectRuleProvider`) и decision-маршрутизация на промахе декларативных правил
+(`DecisionRuleProvider`, ADR-084 × ADR-089, fail-safe `null`); `stopEventJournalPruner`
+— retention журнала событий (сразу + каждые 6 ч), в деградации пустая остановка
+(ADR-098); `resolveAgentTemplate` (резолвинг `agentTemplate` через
+`AgentRegistry`, неизвестный/отключённый → `null`); `resolveExternalIdentity`
+(`createExternalIdentityResolver`, `localUserId: 'local'` — инвариант 19);
+`pipelineTracker` (`PipelineTracker`, ADR-089/ADR-100 — автомат публикации по
+решению с `pipeline: {id, step}`); `resolveLlmDefaults` (runtime-пара «Модели» →
+config.yaml `llm`); `requestSessionService` (`RequestSessionService`) — **единый
+funnel создания сессии** (ADR-089/инвариант 15: `POST /sessions`, тул `task`,
+внешние события) с claim-flow идентичности, дефолтным агентом/моделью,
+`project.llm`, материализацией сессии с публикацией `session.created`
+(инвариант 18) и доставкой по режиму: `run` — обычный user-промпт через
+`enqueueUserMessage` с допуском по hard-бюджету (ADR-157), `steer` — как
+завершение фонового прогона (ADR-104/ADR-113/ADR-155 п. 2), `defer` — только
+очередь владельца; `mediaRunner` (`createMediaRunner`, ADR-115 × ADR-077),
+`attachmentThumbnails` (`ThumbnailService`) и `eventAttachmentService`
+(`AttachmentService` — проверка `attachments[]` события и лимиты); `eventIngress`
+(`EventIngress`, ADR-089 Этап 6) — 2 176 строк вместо 2 402 (новый модуль — 576),
+потолок снижен тем же диффом. Порядок инициализации (настройки → Router → pruner
+→ правила → резолверы → трекер → дефолты LLM → funnel → медиа/вложения →
+ingress), проверки и комментарии прежние; динамика сохранена замыканиями
+(`getAdmission`/`getDecisionSettings` — функции, а не снимки: служба бюджета
+собирается ниже, `setDecisionSettings` меняет значение без рестарта;
+`attachmentsSettings.getConfig()` читается в момент вызова). `orchestrator`,
+`processMessage`/`resumeAfterQuestion` (сборка хода), шедулер и движок таймеров,
+движок пайплайнов, HTTP-роуты событий и возвращаемый объект зависимостей не
+переезжали (шаг 15).
 
 ### Исторический итог решения (2026-10-15)
 

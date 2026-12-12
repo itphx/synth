@@ -6,10 +6,10 @@ import { mkdir } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type {
-  ToolsPolicy, ToolsDisabledConfig, WorkspaceOutsideRootPolicy, Session, Message,
+  ToolsPolicy, ToolsDisabledConfig, WorkspaceOutsideRootPolicy, Message,
   PluginServerPolicy,
 } from '@itphx/synth-shared';
-import { ensureDataDir, parsePrincipalId, readTlsRuntimeSettings, resolveStorageRecovery } from '@itphx/synth-shared';
+import { ensureDataDir, readTlsRuntimeSettings, resolveStorageRecovery } from '@itphx/synth-shared';
 import { DEFAULT_TOOL_OUTPUT_MAX_BYTES, DEFAULT_TOOL_OUTPUT_MAX_LINES } from '@itphx/synth-shared/config';
 // ADR-135: применение runtime-каталога профилей исполнения (runtime > config,
 // env/CLI выше — их разрешает `resolveExecutionConfig`, ADR-023).
@@ -30,18 +30,6 @@ import {
   enqueueUserMessage, createToolRegistry, createAgentRegistry,
   DEFAULT_AGENT_ID, registerStoredAgents, migrateLegacyStoredAgents,
   detectRuntimeDeps,
-  EventRouter, RequestSessionService, EventIngress, eventToMessage,
-  addEventAttachmentRefs, AttachmentService,
-  ProjectRuleProvider, DecisionRuleProvider,
-  type DecisionAgentCandidate,
-  PipelineTracker,
-  SchedulerRuleProvider,
-  // PROP-141 (Часть B): правило маршрутизации таймеров и константа источника
-  // события (сам движок таймеров собирается в `app/automation-services.ts`,
-  // шаг 10).
-  TimerRuleProvider, TIMER_EVENT_SOURCE,
-  createExternalIdentityResolver,
-  startEventJournalPruner,
   // ADR-155 (аддендум B1): boot-восстановление вопросов (снять «осиротевшие»,
   // перевзвести ожидание возобновляемых сессий) и шов «ответ → продолжение хода».
   recoverQuestionsOnBoot,
@@ -62,9 +50,6 @@ import {
   // PROP-097 (блок 5b): retention логов фоновых шелл-процессов (сам сервис
   // собирается в `app/execution-services.ts`, ADR-095 шаг 2).
   startProcessLogPruner,
-  // ADR-115 × ADR-077: медиа-раннер (ffmpeg inline/remote) и серверные миниатюры.
-  createMediaRunner,
-  ThumbnailService,
   createStorageContextAsync,
   // ADR-036: общий AuditLogger LLM Gateway (оркестратор + HTTP-роут аудита).
   AuditLogger,
@@ -82,7 +67,7 @@ import {
 import { syncProvidersFromEnv } from '../../providers/sync-from-env.js';
 import {
   mergeLlmGatewayConfig, mergeSecurityConfig,
-  mergeEventsConfig, mergeDecisionConfig, mergePluginsConfig,
+  mergeDecisionConfig, mergePluginsConfig,
   readExecutionRuntimeSettings,
 } from '../../storage/runtime-settings.js';
 import { assertInstanceDataNotTooNew } from '../../storage/instance-meta.js';
@@ -178,8 +163,11 @@ import { createMoveArchiveServices } from './move-archive-services.js';
 // Gateway и рантайм установки/активации) — отдельный доменный сборщик
 // (`app/plugin-services.ts`), чтобы контейнер зависимостей не разрастался.
 import { createPluginServices } from './plugin-services.js';
-// ADR-157: отказ по hard-бюджету пробрасывается как `429 BUDGET_EXHAUSTED`.
-import { BudgetExhaustedError } from '../../budgets/types.js';
+// ADR-095 (шаг 14): событийный контур и ingress (настройки «События», Router с
+// правилами, резолверы агента/идентичности, funnel создания сессии, медиа-раннер
+// и серверные миниатюры, ingress внешних событий) — отдельный доменный сборщик
+// (`app/event-ingress.ts`), чтобы контейнер зависимостей не разрастался.
+import { createEventIngress } from './event-ingress.js';
 import type { MetricsRegistry } from '../../metrics/registry.js';
 import { ProviderLoadRegistry, createBootStartGate } from '../../engine/llm/concurrency.js';
 import type { StandaloneConfig } from '../app.js';
@@ -1736,290 +1724,76 @@ export async function createStandaloneDeps(
       })
     : undefined;
 
-  // ADR-089: ядро маршрутизации внешних событий и единый funnel создания сессий.
-  // Funnel подключён к `POST /sessions` и тулу `task` (Этап 5); приём внешних
-  // событий — на следующих этапах. Сторы bindings/ключей/журнала/правил/claim —
-  // из единого контекста хранения (собраны выше).
-  // ADR-089 (Блок 3): runtime-настройки «События» (админка) поверх config.yaml.
-  // Эффективные значения — единый источник для Router/funnel/pruner/роутов;
-  // live-изменяются через `onEventsChange` без рестарта.
-  const runtimeEvents = await settingsStore.getEvents();
-  const effectiveEvents = mergeEventsConfig(config.eventsConfig, runtimeEvents);
-  let effectiveEventsSettings = effectiveEvents;
-  const eventRouter = new EventRouter({
-    bindingStore: eventBindingStore,
-    journal: eventJournal,
-    hooks,
-    dedupStore,
-    // ADR-094: решения Router (kind; `bind` → `bound`).
-    metrics: eventMetrics,
-    config: {
-      allowedSources: effectiveEvents.allowedSources,
-      defaultMode: effectiveEvents.defaultMode,
-      defaultEphemeralTtl: effectiveEvents.ephemeralTtl,
-      autoBind: effectiveEvents.autoBind,
-      autoBindAgentTemplate: effectiveEvents.autoBindAgentTemplate,
-    },
-  });
-  // ADR-089 (Блок 2): retention-очистка журнала событий (сразу + каждые 6 ч).
-  const stopEventJournalPruner = storageDegraded
-    ? () => {}
-    : startEventJournalPruner(eventJournal, {
-        getRetentionDays: () => effectiveEventsSettings.journalRetentionDays,
-      });
-  // ADR-051 (срез) / ADR-089: правило маршрутизации cron-событий по расписанию.
-  eventRouter.registerRuleProvider(
-    new SchedulerRuleProvider(scheduleStore, effectiveEvents.ephemeralTtl),
-  );
-  // PROP-141 (Часть B): правило маршрутизации срабатываний таймеров/будильников.
-  // Источник свой (`timer`), тип свой (`timer_fired`) — правила cron и внешних
-  // событий не затрагиваются.
-  eventRouter.registerRuleProvider(new TimerRuleProvider());
-  // ADR-089: правила маршрутизации по матчу события (после scheduler — приоритет
-  // cron-правила при совпадении).
-  eventRouter.registerRuleProvider(
-    new ProjectRuleProvider(routeRuleStore, effectiveEvents.ephemeralTtl),
-  );
-  // ADR-084 × ADR-089: decision-маршрутизация при промахе декларативных правил
-  // (opt-in `events.decisionRouting`). Провайдер fail-safe: ошибка/низкая
-  // уверенность → `null`, Router идёт к фоллбеку. Конфиги и агенты читаются
-  // геттерами — `/settings/events` подхватывается live без рестарта.
-  eventRouter.registerRuleProvider(
-    new DecisionRuleProvider({
-      resolver: {
-        getDecisionProvider: (name, model) => orchestrator.getDecisionProvider(name, model),
-      },
-      getEventsConfig: () => ({
-        decisionRouting: effectiveEventsSettings.decisionRouting,
-        defaultEphemeralTtl: effectiveEventsSettings.ephemeralTtl,
-      }),
-      getDecisionConfig: () => effectiveDecisionSettings,
-      getAgentCandidates: (): DecisionAgentCandidate[] =>
-        agentRegistry.list().map((agent) => ({
-          id: agent.id,
-          displayName: agent.displayName,
-          description: agent.description,
-        })),
-      // ADR-102: персистентные decision-метрики (ось provider/model).
-      analytics,
-    }),
-  );
-  // ADR-089: резолвинг `agentTemplate` (события/правила) через `AgentRegistry`:
-  // неизвестный или отключённый агент → `null`.
-  const resolveAgentTemplate = (template: string): string | null => {
-    const agent = agentRegistry.get(template);
-    return agent && agent.enabled ? agent.id : null;
-  };
-  // ADR-089: резолвер внешнего отправителя (профиль `identities`, principalId) в
-  // пользователя инстанса; override `identityMap` — приоритетнее профиля.
-  // `getIdentityMap` читает актуальное значение (live-обновление runtime-настройки).
-  // Вынесен в локальную константу: переиспользуется в `deps` и в `deliver`
-  // (attribution: `displayName` человека приоритетнее имени из `payload.from`).
-  // ADR-089 (standalone): `localUserId: 'local'` — единственный человек-владелец
-  // инстанса (паритет с `resolveUserId`/WS-подпиской `local`). Без этого
-  // сопознанный отправитель становился владельцем-профильным UUID, и сессия
-  // выпадала из `listSessions({ userId: 'local' })` (список/`GET /:id`/WS).
-  const resolveExternalIdentity = createExternalIdentityResolver({
-    profiles: profilesStore,
-    getIdentityMap: () => effectiveEventsSettings.identityMap,
-    localUserId: 'local',
-  });
-  // ADR-089/ADR-051: учёт экземпляров пайплайна (ADR-100) — состояние
-  // автомата публикации живёт в ядре (решение владельца), add-on отдаёт
-  // артефакт по id. Трекер работает через порт `storage.pipelines`.
-  const pipelineTracker = new PipelineTracker({ repository: pipelineStore });
-  // ADR-089: дефолтные `provider`/`model` инстанса — общий seam для funnel'а
-  // сессий и движка пайплайнов (ADR-101): приоритет — runtime-пара «Модели»
-  // (provider+model), затем config.yaml (llm.defaultProvider/defaultModel).
-  // Явные значения сессии/выхода — выше (funnel/выход `session`).
-  const resolveLlmDefaults = async (): Promise<{ provider?: string; model?: string }> => {
-    const pair = await settingsStore.getDefaultModel();
-    if (pair) return { provider: pair.provider, model: pair.model };
-    return {
-      provider: config.llmDefaults?.provider,
-      model: config.llmDefaults?.model,
-    };
-  };
-  const requestSessionService = new RequestSessionService({
-    sessionManager,
+  // ADR-095 (шаг 14): событийный контур и ingress — отдельный доменный сборщик
+  // (`app/event-ingress.ts`): эффективные настройки «События», Router с правилами
+  // (project/decision/scheduler/timer — ADR-089), резолверы шаблона агента и
+  // внешней идентичности (инвариант 19), трекер пайплайнов (ADR-100), дефолты
+  // LLM, единый funnel создания сессии (ADR-089/инвариант 15), медиа-раннер и
+  // сервис вложений (ADR-115 × ADR-077) и ingress внешних событий. Порядок
+  // «настройки → Router → pruner → правила → резолверы → трекер → дефолты →
+  // funnel → медиа/вложения → ingress», проверки и комментарии — прежние
+  // (поведение не меняется).
+  const {
+    effectiveEvents,
+    getEventsSettings,
+    setEventsSettings,
     eventRouter,
-    bindingStore: eventBindingStore,
-    hooks,
-    config: {
-      defaultEphemeralTtl: effectiveEvents.ephemeralTtl,
-      unknownAgentTemplate: effectiveEvents.unknownAgentTemplate,
-    },
+    stopEventJournalPruner,
     resolveAgentTemplate,
-    // ADR-089: маппинг идентичности внешнего отправителя на владельца сессии
-    // (`events.identityMap`) — напр. Telegram-чат → человек.
-    identityMap: effectiveEvents.identityMap,
-    // ADR-089: резолвинг внешнего отправителя → владелец сессии.
-    resolveExternalIdentity,
-    // ADR-089 (claim-flow): неизвестному отправителю выдаём одноразовый код
-    // подтверждения владения идентичностью. `provider`/`externalId` берутся из
-    // `identity.principalId` (серверный разбор), стор — `IdentityClaimStore`.
-    issueIdentityClaim: async (event) => {
-      const principalId = event.identity?.principalId;
-      if (!principalId) return null;
-      const parsed = parsePrincipalId(principalId);
-      if (!parsed) return null;
-      const claim = await identityClaimStore.create({
-        provider: parsed.provider,
-        externalId: parsed.externalId,
-        ...(event.identity?.chatKey ? { chatKey: event.identity.chatKey } : {}),
-        principalId,
-      });
-      return { code: claim.code, expiresAt: claim.expiresAt };
-    },
-    // ADR-089: владелец сессий, материализуемых внешним событием (ephemeral/bind) —
-    // `local` (паритет с `POST /api/v2/sessions`, `resolveUserId` core). Без этого
-    // такие сессии не имели владельца и выпадали из `listSessions({ userId })`.
-    resolveOwnerId: () => 'local',
-    // ADR-089: дефолтные provider/model инстанса — чтобы сессия из внешнего события
-    // (напр. Telegram-шлюз) могла ответить без ручной проставки модели.
-    // Приоритет: runtime-пара «Модели» (provider+model), затем config.yaml
-    // (llm.defaultProvider/defaultModel). Явные значения сессии — выше (funnel).
-    resolveLlmDefaults,
-    // ADR-089: агент по умолчанию инстанса — чтобы сессия из внешнего события
-    // (auto-bind/bind/ephemeral) фиксировала `settings.agentRole` и UI рисовал
-    // бейдж агента (паритет с `POST /api/v2/sessions`). Источник — админка
-    // «Агенты» (`getDefaultAgentId`) поверх `DEFAULT_AGENT_ID`.
-    resolveDefaultAgent: getDefaultAgentId,
-    // п.13: дефолтный агент/модель проекта (`project.llm`) — приоритет выше
-    // инстансных дефолтов и ниже явного запроса. Читается best-effort (проекта
-    // нет/секции нет — инстансный дефолт).
-    resolveProjectLlm: async (projectId: string) =>
-      (await projectStore.load(projectId).catch(() => null))?.llm,
-    // ADR-089/ADR-051: учёт экземпляров пайплайна (ADR-100) — решение с
-    // `pipeline: {id, step}` продвигает автомат пайплайна; учёт best-effort.
-    pipelineTracker,
-    // ADR-089: standalone-паритет с managed — уведомляем WS-хаб (`/ws/events`) о
-    // материализованной сессии **до** доставки события, чтобы клиенты владельца,
-    // подключённые раньше, получали её события (иначе подписка-снимок при
-    // `connect` новые сессии не покрывала). Владелец нормализуется (legacy-UUID
-    // профиля `local` → `local`) — тот же резолвер, что у списков/доступа.
-    onSessionMaterialized: accessors.onSessionMaterialized
-      ? async (session: Session) => {
-          const owner = await localOwnerResolver.normalizeOwner(
-            session.ownerId ?? session.userId,
-          );
-          if (owner) await accessors.onSessionMaterialized!(owner, session.id);
-        }
-      : undefined,
-    // ADR-089: UI-событие после материализации внешнего события.
-    publish: (type, sessionId, data) => eventBus.publish(sessionId, type, data),
-    deliver: async (sessionId, event, mode, context) => {
-      // ADR-051: cron-сообщение — от системного пользователя `Scheduler`, текст
-      // задания — чистый контент сообщения (описание Scheduler — в system-блоке).
-      let message = eventToMessage(event);
-      // ADR-089: для слинкованного человека `displayName` из резолвера приоритетнее
-      // имени из `payload.from` (tg-имя). Cron (`Scheduler`) не переопределяем.
-      // PROP-141: таймер — системный автор `Timer`, его не переопределяем.
-      if (
-        event.source !== 'cron'
-        && event.source !== TIMER_EVENT_SOURCE
-        && event.identity?.principalId
-      ) {
-        try {
-          const linked = await resolveExternalIdentity(event.identity);
-          if (linked?.displayName) message.author = linked.displayName;
-        } catch {
-          // attribution не критична — оставляем автора из `eventToMessage`
-        }
-      }
-      // ADR-089 (этап 5): эффективные роли отправителя — в metadata хода
-      // (permission-слой роль-оси пока не имеет; роли доступны для аудита/UI и
-      // будущего enforcement, см. `engine/events/identity-roles.ts`).
-      if (context) {
-        message.metadata = {
-          ...(message.metadata ?? {}),
-          effective_roles: context.roles,
-          identity_linked: context.linked,
-        };
-      }
-      if (mode === 'run') {
-        // Запускает процессор (постановка + старт) — как обычный user-промпт.
-        // ADR-036: обфускация user-сообщения ДО сохранения в историю (паритет с
-        // prompt-путём — routes/sessions.ts).
-        let queued: Awaited<ReturnType<typeof enqueueUserMessage>> = null;
-        try {
-          queued = await enqueueUserMessage(
-            sessionManager, eventBus, sessionId, message, queueManager, processMessage,
-            (sid, msg) => orchestrator.obfuscateUserMessageForHistory(sid, msg),
-            // ADR-157: cron/таймер идут тем же швом доставки, что и человек:
-            // hard-бюджет не даёт ставить ход в очередь (иначе лимит обходился
-            // бы расписанием). Отказ — в лог, событие остаётся необработанным
-            // (не «молча потерянным»: `event.ingress` отметит ошибку).
-            { admission: (sid: string, msg: Message) => budgetAdmissionRef(sid, msg) },
-          );
-        } catch (err) {
-          if (err instanceof BudgetExhaustedError) {
-            warning(
-              'BUDGETS',
-              `доставка ${event.source} отклонена бюджетом (${sessionId}): `
-                + `${err.details.scope}/${err.details.period} ${err.details.used} >= ${err.details.limit}`,
-            );
-            return;
-          }
-          throw err;
-        }
-        // ADR-115 × ADR-089: ссылки на вложения события — только после успешной
-        // постановки (иначе GC удалит объект, на который сообщение не ссылается).
-        if (queued) {
-          await addEventAttachmentRefs(storageContext.blobRefs, event, message.id);
-        }
-      } else if (mode === 'steer') {
-        // PROP-141 (Часть B, «Доставка»): доставка срабатывания таймера —
-        // **как завершение фонового процесса** (ADR-113/ADR-104): ход идёт —
-        // вклинивание в него на границе шага, хода нет — обычная очередь с
-        // автоходом, фоллбек — запись в историю. Ровно одна копия в истории
-        // гарантирует сам нотификатор (`createBackgroundParentNotifier`).
-        //
-        // Ошибка доставки **пробрасывается наружу**: движок таймеров по ней
-        // ставит `outcome:'error'` (и `lastError` у записи).
-        await notifyBackgroundParent(sessionId, message);
-      } else {
-        // ADR-036: `defer` тоже кладёт сообщение в историю — обфусцируем до
-        // постановки. Старт процессора не выполняем (только очередь владельца).
-        message = await orchestrator.obfuscateUserMessageForHistory(sessionId, message);
-        const queued = await sessionManager.addPendingMessage(sessionId, message);
-        if (queued) {
-          await addEventAttachmentRefs(storageContext.blobRefs, event, message.id);
-        }
-      }
-    },
-  });
-
-  // ADR-089: ingress-точка приёма внешних событий (Этап 6).
-  // ADR-115 × ADR-089: сервис вложений проверяет ссылки `attachments[]` события
-  // (объект есть, метаданные совпадают со sidecar) и даёт лимиты
-  // `attachments.maxFilesPerMessage`/`maxBytesPerFile` (runtime-настройки — живые).
-  // ADR-115 × ADR-077: медиа-раннер — единая точка запуска ffmpeg. Inline —
-  // локально, remote — на исполнителе в общем workspace (`requires: ['ffmpeg']`).
-  const mediaRunner = createMediaRunner({
-    blobs: storageContext.blobs,
-    executionPort,
-    workspacesRoot: config.workspacesRoot ?? join(dataDir, 'workspaces'),
-    log: (message) => console.warn(message),
-  });
-  // ADR-115: серверные миниатюры вложений (content-addressed `.thumbs`).
-  // Настройки (`attachments.thumbnail`: enabled/maxWidthPx) — тот же live-резолвер,
-  // что у `AttachmentService` (runtime-патч применяется без рестарта).
-  const attachmentThumbnails = new ThumbnailService({
-    blobs: storageContext.blobs,
-    runner: mediaRunner,
-    config: () => attachmentsSettings.getConfig().thumbnail,
-    log: (message) => console.warn(message),
-  });
-  const eventAttachmentService = new AttachmentService({
-    blobs: storageContext.blobs,
-    config: () => attachmentsSettings.getConfig(),
-    thumbnails: attachmentThumbnails,
-  });
-  const eventIngress = new EventIngress({
     requestSessionService,
-    metrics: eventMetrics,
-    attachments: eventAttachmentService,
+    eventIngress,
+    eventAttachmentService,
+    attachmentThumbnails,
+    resolveLlmDefaults,
+  } = await createEventIngress({
+    config,
+    dataDir,
+    // Порты слоя хранения (ADR-096): сторы событий, правил и дедупа (ADR-089),
+    // настройки (runtime-секция «События» и пара «Модели»), профили (резолвер
+    // внешнего отправителя), пайплайны (трекер экземпляров), проекты
+    // (`project.llm` и сессия события), расписания (cron-правило) и blobs
+    // (вложения события, медиа-раннер).
+    storage: {
+      settings: settingsStore,
+      eventBindings: eventBindingStore,
+      eventJournal,
+      eventRoutes: routeRuleStore,
+      identityClaims: identityClaimStore,
+      dedup: dedupStore,
+      profiles: profilesStore,
+      pipelines: pipelineStore,
+      projects: projectStore,
+      schedules: scheduleStore,
+      blobs: storageContext.blobs,
+      blobRefs: storageContext.blobRefs,
+    },
+    storageDegraded,
+    eventBus,
+    queueManager,
+    sessionManager,
+    agentRegistry,
+    // ADR-084/ADR-036: decision-провайдер и обфускация user-сообщения до записи в
+    // историю — те же, что у хода.
+    orchestrator,
+    hooks,
+    // ADR-094: метрики решений Router и приёма событий.
+    eventMetrics,
+    // ADR-102: decision-роллапы (в деградированном хранилище сборщика нет).
+    analytics,
+    // ADR-084: живой конфиг decision-слоя — правка из админки без рестарта.
+    getDecisionSettings: () => effectiveDecisionSettings,
+    getDefaultAgentId,
+    processMessage,
+    // ADR-157: допуск по hard-бюджету — ссылка (служба собрана выше).
+    getAdmission: (sessionId, message) => budgetAdmissionRef(sessionId, message),
+    notifyBackgroundParent,
+    localOwnerResolver,
+    // ADR-089/инвариант 18: хаб standalone подписывает владельца сам.
+    ...(accessors.onSessionMaterialized
+      ? { onSessionMaterialized: accessors.onSessionMaterialized }
+      : {}),
+    attachmentsSettings,
+    executionPort,
   });
 
   // ADR-095 (шаг 9): движок пайплайнов и его зависимости — отдельный доменный
@@ -2391,8 +2165,8 @@ export async function createStandaloneDeps(
     requestSessionService,
     eventIngress,
     /** ADR-089: live-настройки раздела «События» (читают роуты, пишет `onEventsChange`). */
-    getEventsSettings: () => effectiveEventsSettings,
-    setEventsSettings: (value: typeof effectiveEventsSettings) => { effectiveEventsSettings = value; },
+    getEventsSettings,
+    setEventsSettings,
     /** ADR-084: live-настройки decision-слоя (пишет `onDecisionChange`). */
     setDecisionSettings: (value: typeof effectiveDecisionSettings) => { effectiveDecisionSettings = value; },
   };
