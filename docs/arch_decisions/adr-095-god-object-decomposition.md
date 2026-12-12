@@ -82,7 +82,7 @@
 <!-- code-metrics: packages/core/src/server/routes/sessions.ts = 6783 -->
 <!-- code-metrics: packages/ui/src/stores/transportStore.ts = 5564 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/run-cycle.ts = 4186 -->
-<!-- code-metrics: packages/core/src/server/app/deps.ts = 2176 -->
+<!-- code-metrics: packages/core/src/server/app/deps.ts = 1824 -->
 <!-- code-metrics: packages/backend/src/app/deps.ts = 3516 -->
 
 **Правило с 2026-12-11:** рост этих файлов выше потолка запрещён (`pnpm size`), а заявленная здесь
@@ -358,6 +358,44 @@ ingress), проверки и комментарии прежние; динам�
 `processMessage`/`resumeAfterQuestion` (сборка хода), шедулер и движок таймеров,
 движок пайплайнов, HTTP-роуты событий и возвращаемый объект зависимостей не
 переезжали (шаг 15).
+
+**Декомпозиция (шаг 15, финальный домен):** сборка оркестратора хода — самый
+связанный блок контейнера — вынесена в доменный сборщик
+`app/orchestrator-services.ts` (`createOrchestratorServices`). Тема одна: это
+**один конструктор и его посадка**, поэтому в модуль ушло ровно то, что без
+конструктора смысла не имеет: `approvalRegistry` (`ApprovalRegistry`, ADR-106 Ф3
+— только в enforced-режиме Authority-слоя, в shadow/выключенном его нет),
+снимок метаданных инстанса `instanceMeta` (`InstanceRuntimeMeta` для read-only
+тула `synth_info`, без секретов) и сам `orchestrator` (`ChatOrchestrator`) со
+всеми зависимостями и колбэками — шов Authority (ADR-106 Ф1/Ф2), сужающий гейт
+`canUseSecret` (PROP-145 фаза 5d), персистентные ожидания (ADR-029/ADR-096),
+порт и роутер исполнения (ADR-077/PROP-135), бюджеты границы шага (ADR-157),
+журнал решений (`scope:'permission'`), тулы обслуживания и сессий
+(ADR-091/ADR-092), диагностика сессии, каталог моделей/ACL/модель-группы
+(ADR-156), vault-секреты (PROP-145/ADR-151), бюджеты слоя плагинов (ADR-090),
+метрики (ADR-094), калибровка токенов (ADR-071), скиллы/команды (ADR-126),
+инструкции проекта (ADR-069), decision-слой (ADR-084) и late-bound ссылки
+сборки (ADR-089/ADR-051/PROP-141); туда же — boot-восстановление ожиданий
+подтверждения после рестарта (ADR-029: best-effort, ошибка не роняет старт, в
+деградированном хранилище не выполняется — ADR-098) — 1 824 строки вместо
+2 176 (новый модуль — 919), потолки (`scripts/size-budget.json`) обновлены тем
+же диффом: `deps.ts` снижен до факта, новый модуль внесён в бюджет. Порядок
+остался прежним: сборщик вызывается на месте прежнего блока (после
+`secretAuthority`, до контура плагинов), а `processMessage`
+(`orchestrator.createProcessMessage()`) по-прежнему собирается в `deps.ts` сразу
+после сборщика и передаётся в него геттером; `resumeAfterQuestion` (ADR-155)
+остался в `deps.ts`. Динамика сохранена прежними замыканиями: `getProcessMessage`
+(обработчик хода объявлен ниже) и `getRequestSessionService` (funnel ADR-089
+собирается в шаге 14) читаются в момент вызова — снимок дал бы TDZ; ссылки
+`moveServiceRef`/`timerServiceRef` и `automationRuntime` приходят **объектами**
+(их поля заполняются ниже по файлу, геттеры читают их в момент хода);
+`storageDegraded`-проверки (`pendingApprovals`, `securityAudit`, `diagnostics`,
+`maintenance`) и все комментарии — прежние. Явная аннотация
+`const orchestrator: ChatOrchestrator` сохранена (замыкания `sessionControl`
+читают сам оркестратор — без аннотации вывод типа зацикливается). Шаг 15
+закрывает домен сборки хода: в `deps.ts` не осталось выносимых блоков, а то, что
+осталось (`processMessage`, `resumeAfterQuestion`, заполнение late-bound ссылок и
+возвращаемый объект), — швы композиционного корня, а не домены.
 
 ### Исторический итог решения (2026-10-15)
 
