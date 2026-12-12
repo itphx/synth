@@ -83,8 +83,9 @@
 
 <!-- code-metrics: packages/core/src/engine/orchestrator.ts = 12522 -->
 <!-- code-metrics: packages/core/src/server/routes/sessions.ts = 2129 -->
-<!-- code-metrics: packages/ui/src/stores/transportStore.ts = 4877 -->
+<!-- code-metrics: packages/ui/src/stores/transportStore.ts = 4204 -->
 <!-- code-metrics: packages/ui/src/stores/transport/history.ts = 728 -->
+<!-- code-metrics: packages/ui/src/stores/transport/live-turn.ts = 761 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/run-cycle.ts = 4186 -->
 <!-- code-metrics: packages/core/src/server/app/deps.ts = 1824 -->
 <!-- code-metrics: packages/backend/src/app/deps.ts = 1875 -->
@@ -1174,6 +1175,58 @@ single-flight загрузка (`mergeHistory`/`fetchHistory`/`runHistoryMergeLo
 строкой (`728`) — чтобы следующий шаг не отрастил шов молча (ровно этот класс регрессии
 и описан выше).
 
+**Декомпозиция (transportStore, шаг T2):** ось **«живой ход»** вынесена из
+`ui/src/stores/transportStore.ts` в `ui/src/stores/transport/live-turn.ts` (4 877 → **4 204**
+строк у фасада, 762 у модуля). Два предмета с одним хозяином — живостью хода:
+
+- **трекинг хода** (ADR-118 §5, addendum «живость хода»): метка любого кадра канала
+  (`lastEventAtBySession` — только диагностика), метка **события хода**
+  (`lastTurnEventAtBySession`), классификация кадра (`isTurnEvent` с семьями
+  `TURN_EVENT_PREFIXES`/`NON_TURN_EVENT_PREFIXES`), тишина хода (`sessionSilenceMs`),
+  окна грации и чужого терминала (`TURN_START_GRACE_MS`,
+  `TURN_FOREIGN_TERMINAL_SILENCE_MS`), предикат свежести (`isTurnFresh`) и снятие
+  плашек повтора (`clearRetryState`). Это источник индикаторов — точка «идёт» в дереве
+  (`lib/sessionBadgeState.ts`), сторож зависших ходов (`hooks/useStaleTurnGuard`) и
+  решение «чей терминал» в диспетчере;
+- **восстановление живого хода из снимка** (ADR-118 §5, ADR-148):
+  `restoreLiveTurnFromSession` (границы хода по `current_stream`/`status.blocked`/`activity`,
+  снимок стримящегося шага `applyLiveStreamSnapshot`, «посев» live-частей выполняющихся
+  вызовов `seedInFlightToolParts`/`restoreToolCalls`/`completedToolCallIds`, дополнение
+  уже восстановленного хода `patchTurnFromSession`), адресация сообщения шага
+  (`stepMessageForTurn`/`messageOrder`/`lastKnownTurnId`), предикат `isTurnActive`,
+  флаг «контент хода начался» (`markTurnContentStarted`) и троттл самолечения
+  потерянного кадра (`requestLiveTurnRestore`, `LIVE_RESTORE_THROTTLE_MS`,
+  `__resetLiveRestoreThrottleForTests`).
+
+**Состояние — без циклов.** Доменное состояние осталось в `useChatStore` (`turnBySession`,
+`messagesBySession`, повторы): модуль пишет в него только аксессорами стора. Своё у оси —
+только карты меток времени и карта троттла: это наблюдение за каналом, а не состояние
+сессии (в стор — каждый кадр будил бы подписчиков, в файл — незачем), поэтому карта
+троттла закрыта швом `forgetLiveRestoreThrottle(sid)` вместо прямого `Map.delete` из
+фасада. Обратного импорта `live-turn → transportStore` нет: фасад импортирует её
+внутренние швы (`requestLiveTurnRestore`, `markTurnContentStarted`, `stepMessageForTurn`,
+`isTurnActive`, `isTurnFresh`, `clearRetryState`, `forgetLiveRestoreThrottle`), смежные
+оси (`transport/history.ts`, `transport/primitives.ts`) читают обе стороны разреза —
+циклов это не создаёт.
+
+**Публичная поверхность не изменилась** — **31 имя до и после, набор совпадает** (`diff`
+переписи поверхностей по AST пуст). В `transportStore.ts` — явные
+`export { … } from './transport/live-turn'` (девять имён: `LIVE_RESTORE_THROTTLE_MS`,
+`TURN_START_GRACE_MS`, `TURN_FOREIGN_TERMINAL_SILENCE_MS`,
+`__resetLiveRestoreThrottleForTests`, `isTurnEvent`, `lastEventAtBySession`,
+`lastTurnEventAtBySession`, `restoreLiveTurnFromSession`, `sessionSilenceMs`; не
+`export *`: трекинг и восстановление остаются внутренними швами фасада). 73 тест-файла
+`transportStore.*.test.ts` и потребители (`useStaleTurnGuard`, `ProjectsTab`, `ChatTab`,
+`sessionBadgeState`) не правились — ни одной правки тестов не потребовалось.
+
+**Дословность** (сверка построчным `diff`): удалённые из фасада 669 непустых строк
+совпадают с телом модуля строка-в-строку; расхождения ровно три — шесть ключевых слов
+`export` у швов, которые импортирует фасад (`isTurnActive`, `requestLiveTurnRestore`,
+`markTurnContentStarted`, `stepMessageForTurn`, `isTurnFresh`, `clearRetryState`),
+новый `forgetLiveRestoreThrottle` (11 строк, шов вместо `Map.delete`) и шапка модуля +
+блок импортов/реэкспорта в фасаде. Потолок фасада снижен `4877 → 4204` тем же диффом,
+новый модуль закреплён строкой бюджета (`761`).
+
 ✅ Реализовано (2026-10-15). Итог по объектам (было → стало) и состояние на 2026-12-11:
 
 | Объект | Было | Стало | Сегодня | Результат |
@@ -1229,8 +1282,9 @@ single-flight загрузка (`mergeHistory`/`fetchHistory`/`runHistoryMergeLo
    ни один файл волны S не выше порога) —
    по группам роутов (CRUD, сообщения/очередь, архив,
    перенос, экспорт); риск ниже среднего (есть матрица доступа `session-idor-matrix.test.ts`) (~2 д).
-3. `ui/src/stores/transportStore.ts` (5 564 → **4 877**, волна T идёт: шаг T1 — ось истории
-   сообщений `stores/transport/history.ts`, 728) — по осям состояния (сообщения/сокет/очередь/индикаторы);
+3. `ui/src/stores/transportStore.ts` (5 564 → **4 204**, волна T идёт: шаг T1 — ось истории
+   сообщений `stores/transport/history.ts`, 728; шаг T2 — ось «живой ход»
+   `stores/transport/live-turn.ts`, 761) — по осям состояния (сообщения/сокет/очередь/индикаторы);
    риск средний (UI-состояние, e2e тонкое) (~1.5–2 д).
 4. `core/src/engine/tools/task/run-cycle.ts` (4 186) — цикл саб-агента на фазы; риск средний (~1–2 д).
 5. `core/src/engine/orchestrator.ts` (12 522) — **последним**, фазами под тестами, начиная с остатка 6b-2;
