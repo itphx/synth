@@ -124,8 +124,9 @@
 
 Метрики-гейт этих файлов (потолки — в `scripts/size-budget.json`, сверка — `scripts/adr-check.mjs`):
 
-<!-- code-metrics: packages/core/src/engine/orchestrator.ts = 6874 -->
-<!-- code-metrics: packages/core/src/engine/orchestrator/deps-wiring.ts = 775 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator.ts = 6190 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator/persistence-turn.ts = 506 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator/deps-wiring.ts = 792 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/deps-wiring-turn.ts = 735 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/types.ts = 217 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/options.ts = 570 -->

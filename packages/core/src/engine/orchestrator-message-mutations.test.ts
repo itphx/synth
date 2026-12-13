@@ -23,6 +23,8 @@ import { EventBus } from '../events/bus.js';
 import { DebugCollector } from '../debug.js';
 import { PermissionEvaluator } from './permission/evaluator.js';
 import { handleLlmFailure } from './orchestrator/errors.js';
+import { markTurnUserMessage } from './orchestrator/persistence-turn.js';
+import type { OrchestratorDepsSource } from './orchestrator/deps-wiring.js';
 import { finishLocalCommand, publishLocalCompletion } from './orchestrator/commands.js';
 import { BaseProvider, ProviderFactory } from '../providers/base.js';
 import { createToolRegistry } from './tools/index.js';
@@ -45,7 +47,6 @@ import { stubContextFiles } from '../test-helpers/storage-stubs.js';
 const OLD_STAMP = '2024-01-01T00:00:00.000Z';
 
 const proto = ChatOrchestrator.prototype as unknown as {
-  _markTurnUserMessage: (sessionId: string, message: Message, turnId: string) => Promise<void>;
   _handleCommand: (args: Record<string, unknown>) => Promise<unknown>;
   _handleDollarSkills: (args: Record<string, unknown>) => Promise<unknown>;
   _grantSessionToolAllow: (
@@ -229,8 +230,11 @@ describe('точечные мутации сообщений оркестрат�
         };
       });
 
-      const ctx = { _sessionManager: sessionManager };
-      await proto._markTurnUserMessage.call(ctx, session.id, reply, 'turn_1');
+      // ADR-095 (шаг O9a): метка хода — модульная функция
+      // `persistence-turn.markTurnUserMessage(source, …)`; снимок полей — тот же
+      // минимальный контекст (`sessionManager`), что раньше давал `this`.
+      const ctx = { sessionManager } as unknown as OrchestratorDepsSource;
+      await markTurnUserMessage(ctx, session.id, reply, 'turn_1');
 
       let loaded = (await sessionManager.getSession(session.id))!;
       expect(loaded.currentStream?.turnId).toBe('turn_1');
@@ -246,13 +250,13 @@ describe('точечные мутации сообщений оркестрат�
       // Повторный вход в тот же ход: ни метка `currentStream`, ни реплика не
       // меняются — строка сессии не пишется.
       const sameSpy = writeSpy();
-      await proto._markTurnUserMessage.call(ctx, session.id, reply, 'turn_1');
+      await markTurnUserMessage(ctx, session.id, reply, 'turn_1');
       expect(sameSpy.mock.calls).toHaveLength(0);
       sameSpy.mockRestore();
 
       // Другой ход: `currentStream` обновляется (служебная запись без бампа),
       // а уже проставленный `turnId` реплики не перезаписывается.
-      await proto._markTurnUserMessage.call(ctx, session.id, reply, 'turn_2');
+      await markTurnUserMessage(ctx, session.id, reply, 'turn_2');
       loaded = (await sessionManager.getSession(session.id))!;
       expect(loaded.currentStream?.turnId).toBe('turn_2');
       expect(loaded.messages[1]!.turnId).toBe('turn_1');

@@ -478,6 +478,23 @@ export interface OrchestratorDepsSource {
   readonly wrapWithGateway: (provider: BaseProvider, session: Session) => BaseProvider;
 }
 
+/**
+ * ADR-095 (шаг O9a): привязка модульной функции шва к снимку полей фасада.
+ *
+ * Модульные функции швов принимают первым аргументом `OrchestratorDepsSource`
+ * (снимок полей фасада). Фасад отдаёт их в `_depsSource()` одной строкой —
+ * `bindSource(fn, () => this._depsSource())` — вместо прежнего
+ * `this._fn.bind(this)`. Снимок берётся **в момент вызова** (как и раньше:
+ * поля фасада читаются при каждом обращении, а не при сборке снимка), поэтому
+ * подмена значения поля (`setGatewayConfig` и пр.) видна следующему вызову.
+ */
+export function bindSource<A extends unknown[], R>(
+  fn: (source: OrchestratorDepsSource, ...args: A) => R,
+  getSource: () => OrchestratorDepsSource,
+): (...args: A) => R {
+  return (...args) => fn(getSource(), ...args);
+}
+
 export function buildAttachmentDerive(
   source: OrchestratorDepsSource,
   session: Session | undefined,

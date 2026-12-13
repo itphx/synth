@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { ChatOrchestrator } from './orchestrator.js';
+import type { OrchestratorDepsSource } from './orchestrator/deps-wiring.js';
 import { SessionManager } from '../sessions/manager.js';
 import { FileStore } from '../storage/file-store.js';
 import { EventBus } from '../events/bus.js';
@@ -175,14 +176,25 @@ async function run(
 /** Счётчик успешных вызовов идемпотентной записи `metadata.tool_results`. */
 function countPersistCalls(h: Harness): { count: () => number } {
   let count = 0;
+  // ADR-095 (шаг O9a): запись шага — модульная функция, шов фасада отдаёт её
+  // через снимок полей (`_depsSource()`). Счётчик ставится на снимок — проверка
+  // та же: сколько раз ход дошёл до идемпотентной записи.
   const target = h.orchestrator as unknown as {
-    _persistStepToolResults: (...args: unknown[]) => Promise<unknown>;
+    _depsSource: () => OrchestratorDepsSource;
   };
-  const original = target._persistStepToolResults.bind(h.orchestrator);
-  target._persistStepToolResults = async (...args: unknown[]) => {
-    const result = await original(...args);
-    count++;
-    return result;
+  const original = target._depsSource.bind(h.orchestrator);
+  target._depsSource = () => {
+    const source = original();
+    return {
+      ...source,
+      persistStepToolResults: async (...args: unknown[]) => {
+        const result = await (source.persistStepToolResults as unknown as (
+          ...a: unknown[]
+        ) => Promise<void>)(...args);
+        count++;
+        return result;
+      },
+    };
   };
   return { count: () => count };
 }

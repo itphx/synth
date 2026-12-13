@@ -1,5 +1,5 @@
-import type { Message, Project, Session, ProviderConfig as SharedProviderConfig, TokenUsage, AgentDefinition, PromptMeta, PromptHistoryInfo, PromptToolDetail, ToolsPolicy, ToolsDisabledConfig, McpServerEffective, McpToolDetail, McpNetworkPolicy, SkillsDisabledRequest, ProfileStore, SessionWorktree, AttachmentModality, AttachmentFamily, AttachmentsConfig, ModelConfig, MediaPartData, Part, ToolAttachmentRef, ModelCompatibility, ContextWindowPolicy, ToolContext, CommandAuditEntry, CommandAuditTool, AuthorityPrincipal } from '@itphx/synth-shared';
-import { MessageRole, nowISO, generateId, makeMediaPart, makeTextPart, STEER_INTERRUPTED_METADATA_KEY, attachmentsConfigSchema, appendMediaPlaceholders, mediaTypeOfMime } from '@itphx/synth-shared';;
+import type { Message, Project, Session, ProviderConfig as SharedProviderConfig, TokenUsage, AgentDefinition, PromptMeta, PromptHistoryInfo, PromptToolDetail, ToolsPolicy, ToolsDisabledConfig, McpServerEffective, McpToolDetail, McpNetworkPolicy, SkillsDisabledRequest, ProfileStore, SessionWorktree, AttachmentModality, AttachmentFamily, AttachmentsConfig, ModelConfig, MediaPartData, ToolAttachmentRef, ModelCompatibility, ContextWindowPolicy, ToolContext, CommandAuditEntry, CommandAuditTool, AuthorityPrincipal } from '@itphx/synth-shared';
+import { MessageRole, nowISO, generateId, makeMediaPart, makeTextPart, attachmentsConfigSchema, appendMediaPlaceholders, mediaTypeOfMime } from '@itphx/synth-shared';;
 import type { RouterConfig, PermissionConfig, PermissionRule, PlanMode, SessionMode, SecurityConfig, LLMGatewayConfig, ReasoningLevel, PermissionDecision, PermissionPreview, InstructionsConfig, WorkspaceOutsideRootPolicy, DecisionConfig, SshMode } from '@itphx/synth-shared';
 import type { AutoTitleConfig } from '@itphx/synth-shared/config';
 import { autoTitleConfigSchema } from '@itphx/synth-shared/config';
@@ -16,10 +16,7 @@ import type { RecoveryBudgetConfig } from '../sessions/recovery.js';
 import type { EventBus } from '../events/bus.js';
 import { DebugCollector } from '../debug.js';
 
-import { computeUsageCost } from '../providers/usage.js';
-import type { UsageCostBreakdown } from '../providers/usage.js';
-
-import type { LLMMessage, CancellationToken, BaseProvider, SystemPromptPayload, CachePolicy } from '../providers/base.js';;
+import type { LLMMessage, CancellationToken, BaseProvider, CachePolicy } from '../providers/base.js';;
 import { resolveProviderCompatibility } from '../providers/base.js';;
 import { ContextBuilder } from './context/builder.js';
 import { ContextOptimizer } from './context/optimizer.js';
@@ -46,8 +43,7 @@ import {
   resolveExecutionEnvironmentKind,
   type ExecutionEnvironmentKind,
 } from './context/environment.js';
-import { createStateMessage, findLastStateMessage, buildModeChangeContent, wrapStateContent, type UnavailableTool } from './context/state-messages.js';
-import type { ReasoningBlockLike } from './reasoning-blocks.js';
+import type { UnavailableTool } from './context/state-messages.js';
 import type { ToolRegistry } from './tools/registry.js';
 import type { AutomationRuntime } from './tools/automation-runtime.js';
 // ADR-091/ADR-092: зависимости тулов обслуживания инстанса — та же прокладка,
@@ -198,24 +194,30 @@ import type { SecretPatternRepository } from '../storage/ports/secret-pattern-re
 import type { MetricsRegistry } from '../metrics/registry.js';
 import type { ProviderLoadRegistry } from './llm/concurrency.js';
 import type { AuthorityGateHook, AuthorityShadowHook } from './authority/hook.js';
-import { t as sm, i18n as i18nMeta } from './system-messages.js';
-import {
-  buildOutputLimitNotice,
-  OUTPUT_LIMIT_NOTICE_TYPE,
-  MAX_OUTPUT_LIMIT_CONTINUATIONS,
-} from './output-limit-notice.js';
+import { t as sm } from './system-messages.js';
 import { appendStopRecord } from './stop-record.js';
 import type { BudgetGate, BudgetStepVerdict } from '../budgets/types.js';
 // ADR-041 × opencode `tool.input-incomplete`: аргументы tool-call'а, оборванные
 // лимитом вывода, не исполняются — модели возвращается причина с подсказкой.
 // ADR-095 (шаг 6a): вынесенные модули оркестратора (тонкие делегации).
-import { computeMessageCost, resolveMessageModel, estimateUsage, estimatePromptChars as estimatePromptCharsFn, aggregateSubagentStats } from './orchestrator/usage.js';
+import { computeMessageCost, resolveMessageModel, estimateUsage, estimatePromptChars as estimatePromptCharsFn } from './orchestrator/usage.js';
 import { recordAuxUsage, type AuxUsageInput } from './usage-accounting.js';
 import { publishFsChange } from './orchestrator/fs-change.js';
 import { applySteerInjections } from './steering/apply.js';
 import type { SteerRequeueResult } from './steering/apply.js';
-import { saveAssistantMessage, getAssistantSecrets, resolveAssistantStatus, type SaveAssistantMessageDeps, type AssistantMessageStatus, type AssistantMessageStep, type ExistingMessageRef } from './orchestrator/persistence.js';
-import { StreamMessageDraft } from './orchestrator/stream-persistence.js';
+import { saveAssistantMessage, getAssistantSecrets, resolveAssistantStatus } from './orchestrator/persistence.js';
+// ADR-095 (шаг O9a): запись в историю по ходу (результаты вызовов/шага, метка
+// хода, прерванная генерация, лимит вывода, state-сообщение смены режима).
+import {
+  appendModeChangeState,
+  appendOutputLimitNotice,
+  appendOutputLimitStopRecord,
+  cancelTurnQuestions,
+  handleInterruptedGeneration,
+  markTurnUserMessage,
+  persistStepToolResults,
+  persistToolResult,
+} from './orchestrator/persistence-turn.js';
 // ADR-095 (шаг O1): единственная сборка `ToolContext` вызова тула — вынесена
 // вместе со своими входами (`ToolContextDeps`). `resolveWorkspaceSubPath` —
 // публичная точка входа фасада, реализация переехала туда же.
@@ -223,11 +225,10 @@ import { buildToolContext, type ToolContextDeps } from './orchestrator/tool-cont
 // ADR-118 §1/§4: единая точка публикации `turn.*`/`step.*`/`part.*` и
 // детерминированных идентификаторов частей (`msg:text:N`, `callId`).
 import {
-  publishStepFinished,
   publishTurnFinished,
   publishTurnStarted,
 } from './orchestrator/turn-events.js';
-import { formatLlmError, errorTypeI18n, handleLlmFailure, type LlmFailureContext } from './orchestrator/errors.js';
+import { handleLlmFailure, type LlmFailureContext } from './orchestrator/errors.js';
 import {
   compressionFailureReason,
   createCompressionSummarySaver,
@@ -283,6 +284,7 @@ import { repairOpenCalls, type RepairOpenCallsDeps } from './orchestrator/resume
 
 // ADR-095 (шаг O8b): сборщики зависимостей швов вынесены (тонкие делегаты ниже).
 import { buildAttachmentCompress, buildAttachmentDerive, buildAuxDeriveDeps, buildMediaPrepareOptions, buildVideoAudioDerive, type OrchestratorDepsSource } from './orchestrator/deps-wiring.js';
+import { bindSource } from './orchestrator/deps-wiring.js';
 import { buildCommandHandlerDeps, buildDebugSystemMessageDeps, buildFinishLocalCommandDeps, buildPersistenceDeps, buildProcessEarlyDeps, buildProcessFinalizeDeps, buildProcessSetupDeps, buildRepairOpenCallsDeps, buildRoutingDeps, buildSubagentResumeDepsSource, buildSummarizationDeps, buildToolContextDeps, buildToolLoopCallDeps, buildToolLoopExecuteDeps, buildToolLoopOutcomeDeps, buildToolLoopPrepareDeps, buildToolLoopStartDeps } from './orchestrator/deps-wiring-turn.js';
 
 
@@ -1013,10 +1015,6 @@ export class ChatOrchestrator {
     return buildRoutingDeps(this._depsSource());
   }
 
-  private _persistenceDeps(): SaveAssistantMessageDeps {
-    return buildPersistenceDeps(this._depsSource());
-  }
-
   /**
    * ADR-095 (шаг O8b): снимок полей фасада для сборщиков зависимостей
    * (`orchestrator/deps-wiring*.ts`). Поля читаются в момент вызова сборщика —
@@ -1029,8 +1027,8 @@ export class ChatOrchestrator {
       agentRegistry: this._agentRegistry,
       agentStore: this._agentStore,
       analytics: this._analytics,
-      appendOutputLimitNotice: this._appendOutputLimitNotice.bind(this),
-      appendOutputLimitStopRecord: this._appendOutputLimitStopRecord.bind(this),
+      appendOutputLimitNotice: bindSource(appendOutputLimitNotice, () => this._depsSource()),
+      appendOutputLimitStopRecord: bindSource(appendOutputLimitStopRecord, () => this._depsSource()),
       applySessionModelPair: this._applySessionModelPair.bind(this),
       applySteerInjections: this._applySteerInjections.bind(this),
       approvalManager: this._approvalManager,
@@ -1060,7 +1058,7 @@ export class ChatOrchestrator {
       commandPolicy: this._commandPolicy,
       commandRuntime: this._commandRuntime,
       composer: this._composer,
-      computeMessageCost: this._computeMessageCost.bind(this),
+      computeMessageCost: (model, usage) => computeMessageCost(model, usage, this._modelPriceLoader),
       contextConfig: this._contextConfig,
       contextWindowPolicy: this._contextWindowPolicy,
       decisionConfig: this._decisionConfig,
@@ -1071,8 +1069,8 @@ export class ChatOrchestrator {
       doomLoopMode: this._doomLoopMode,
       effectivePermission: this._effectivePermission.bind(this),
       environmentKind: this._environmentKind,
-      estimatePromptChars: this._estimatePromptChars.bind(this),
-      estimateUsage: this._estimateUsage.bind(this),
+      estimatePromptChars: estimatePromptCharsFn,
+      estimateUsage,
       eventBus: this._eventBus,
       executionPort: this._executionPort,
       executionProfileCatalog: this._executionProfileCatalog,
@@ -1084,7 +1082,7 @@ export class ChatOrchestrator {
       gatewayPatternStore: this._gatewayPatternStore,
       gatewayPayloadLogPath: this._gatewayPayloadLogPath,
       gatewayRateLimiter: this._gatewayRateLimiter,
-      getAssistantSecrets: this._getAssistantSecrets.bind(this),
+      getAssistantSecrets: (sessionId, content) => getAssistantSecrets(sessionId, content, this._obfMapStore),
       getAttachmentHydrateDeps: this._getAttachmentHydrateDeps.bind(this),
       getAttachmentService: this._getAttachmentService.bind(this),
       getAutomationRuntime: this._getAutomationRuntime,
@@ -1109,7 +1107,7 @@ export class ChatOrchestrator {
       handleCommand: this._handleCommand.bind(this),
       handleDebugSystemMessage: this._handleDebugSystemMessage.bind(this),
       handleDollarSkills: this._handleDollarSkills.bind(this),
-      handleInterruptedGeneration: this._handleInterruptedGeneration.bind(this),
+      handleInterruptedGeneration: bindSource(handleInterruptedGeneration, () => this._depsSource()),
       handleLlmFailure: this._handleLlmFailure.bind(this),
       handleScriptRun: this._handleScriptRun.bind(this),
       handleSummarization: this._handleSummarization.bind(this),
@@ -1141,16 +1139,17 @@ export class ChatOrchestrator {
       pendingApprovalRepository: this._pendingApprovalRepository,
       permissionAudit: this._permissionAudit,
       permissionConfig: this._permissionConfig,
-      persistStepToolResults: this._persistStepToolResults.bind(this),
-      persistToolResult: this._persistToolResult.bind(this),
+      persistStepToolResults: bindSource(persistStepToolResults, () => this._depsSource()),
+      persistToolResult: bindSource(persistToolResult, () => this._depsSource()),
       prepareRequestMedia: this._prepareRequestMedia.bind(this),
       processService: this._processService,
       profilesStore: this._profilesStore,
       projectStore: this._projectStore,
       providerAvailability: this._providerAvailability,
       providerLoader: this._providerLoader,
-      publishFsChange: this._publishFsChange.bind(this),
-      publishLocalCompletion: this._publishLocalCompletion.bind(this),
+      publishFsChange: (session, toolName, toolResult, workingDir, args) =>
+        publishFsChange(session, toolName, toolResult, workingDir, this._eventBus, args),
+      publishLocalCompletion: publishLocalCompletionFn,
       questionService: this._questionService,
       recordAuxUsage: this._recordAuxUsage.bind(this),
       recordDeriveUsage: this._recordDeriveUsage.bind(this),
@@ -1160,14 +1159,14 @@ export class ChatOrchestrator {
       requeueSteerMessages: this._requeueSteerMessages,
       resolveActiveMcpServers: this._resolveActiveMcpServers.bind(this),
       resolveAgentDefinition: this._resolveAgentDefinition.bind(this),
-      resolveAssistantStatus: this._resolveAssistantStatus.bind(this),
+      resolveAssistantStatus,
       resolveAttachmentBlobs: this._resolveAttachmentBlobs.bind(this),
       resolveContextFitReserve: this._resolveContextFitReserve.bind(this),
       resolveContextWindow: this._resolveContextWindow,
       resolveEffectiveAgentRole: this._resolveEffectiveAgentRole.bind(this),
       resolveMcpDecisions: this._resolveMcpDecisions.bind(this),
       resolveMcpServers: this.resolveMcpServers.bind(this),
-      resolveMessageModel: this._resolveMessageModel.bind(this),
+      resolveMessageModel,
       resolveModalities: this._resolveModalities,
       resolveModelAccess: this._resolveModelAccess,
       resolveModelAccessPrincipal: this._resolveModelAccessPrincipal,
@@ -1186,7 +1185,8 @@ export class ChatOrchestrator {
       router: this._router,
       routerConfig: this._routerConfig,
       runtimeDeps: this._runtimeDeps,
-      saveAssistantMessage: this._saveAssistantMessage.bind(this),
+      saveAssistantMessage: (...args) =>
+        saveAssistantMessage(buildPersistenceDeps(this._depsSource()), ...args),
       schedulerCurrentTurn: this._schedulerCurrentTurn.bind(this),
       scriptService: this._scriptService,
       secretAuthority: this._secretAuthority,
@@ -1301,88 +1301,6 @@ export class ChatOrchestrator {
    */
   getModelPricing(modelName: string): ModelPricing | null {
     return this._modelPriceLoader?.(modelName) ?? null;
-  }
-
-  /**
-   * Стоимость usage сообщения по цене модели (в валюте pricing). `null` — цен
-   * нет (в этом случае `metadata.cost_usd`/`cost_currency` не пишутся).
-   */
-  private _computeMessageCost(
-    model: string | undefined,
-    usage: TokenUsage | undefined,
-  ): ReturnType<typeof computeUsageCost> {
-    return computeMessageCost(model, usage, this._modelPriceLoader);
-  }
-
-  /**
-   * ADR-070 §2.6: fallback-цепочка модели сообщения. Провайдеры выставляют
-   * `model` только в финальном чанке (`isFinal`), поэтому при отмене/сбое
-   * `chunkModel`/`finalModel` пусты — берём модель провайдера или настройку
-   * сессии, иначе `_computeMessageCost` вернёт null и `cost_usd` потеряется.
-   */
-  private _resolveMessageModel(
-    chunkModel: string | undefined,
-    finalModel: string | undefined,
-    provider: BaseProvider | undefined,
-    session: Session,
-  ): string | undefined {
-    return resolveMessageModel(chunkModel, finalModel, provider, session);
-  }
-
-  /**
-   * ADR-070 §2.6 (Bug 4): best-effort оценка usage, когда провайдер не успел
-   * отдать финальный чанк (отмена/сбой). Эвристика `chars / 4` (как в
-   * `estTokens`): input — из размера промпта, output — из накопленного
-   * контента. Реальные значения не перетираются; при любой дозаполненной
-   * части `estimated = true` (вызывающий пишет `metadata.usage_estimated`).
-   */
-  private _estimateUsage(
-    usage: TokenUsage | undefined,
-    promptChars: number,
-    outputChars: number,
-  ): { usage: TokenUsage; estimated: boolean } {
-    return estimateUsage(usage, promptChars, outputChars);
-  }
-
-  /**
-   * Оценка размера промпта (символы) для best-effort input-токенов: сообщения
-   * (content + toolUse + reasoning) + system prompt + JSON тулов. Зеркалит
-   * отправку в провайдер, не мутирует данные.
-   */
-  private _estimatePromptChars(
-    messages: LLMMessage[],
-    systemPrompt: SystemPromptPayload | string | undefined,
-    tools?: Record<string, unknown>[],
-  ): number {
-    return estimatePromptCharsFn(messages, systemPrompt, tools);
-  }
-
-  /**
-   * ADR-118 §4: live-публикация расхода шага удалена вместе с `stream.usage` —
-   * расход несёт `step.finished` (usage/модель/стоимость шага), а метрики
-   * (`synth_llm_cost_total`) читают его оттуда.
-   */
-
-  /**
-   * ADR-070 §2.6: агрегация per-message статистики сабагентов из tool-результатов
-   * `task` (`result.metadata.subagent_usage`/`subagent_model`). Возвращает
-   * breakdown для `metadata.subagents` финального assistant-сообщения; `cost_usd`
-   * — номинальная сумма, `cost_by_currency` — разбивка по валютам. `undefined`,
-   * если в сообщении нет ни одного task-результата с usage/child_session_id.
-   */
-  private _aggregateSubagentStats(
-    toolResults: Array<Record<string, unknown>>,
-  ): {
-    sessions: number;
-    input_tokens: number;
-    output_tokens: number;
-    cache_read_tokens: number;
-    cache_write_tokens: number;
-    reasoning_tokens: number;
-    cost_usd: number;
-    cost_by_currency: Record<string, number>;
-  } | undefined {
-    return aggregateSubagentStats(toolResults, (model, usage) => this._computeMessageCost(model, usage));
   }
 
   /**
@@ -3189,33 +3107,6 @@ export class ChatOrchestrator {
    */
 
   /**
-   * ADR-126 §14: завершение локального ответа (builtin/команда/micro-first) теми
-   * же событиями, что обычный стрим — `stream.chunk` + `stream.done`, иначе
-   * SSE-цикл `POST /sessions/:id/prompt` не закрывается (ждёт `stream.done`).
-   */
-  private _publishLocalCompletion(
-    publishChunk: (event: string, data: Record<string, unknown>) => void,
-    streamId: string,
-    content: string,
-    opts?: {
-      model?: string;
-      provider?: string;
-      usage?: TokenUsage;
-      durationMs?: number;
-      metadata?: Record<string, unknown>;
-      /** ADR-126 §14: index/id сохранённого assistant-сообщения — UI не плодит копии. */
-      messageIndex?: number;
-      messageId?: string;
-    },
-  ): void {
-    publishLocalCompletionFn(publishChunk, streamId, content, opts);
-  }
-
-  /** Зависимости локального ответа команды (ADR-095 шаг 6a). */
-
-  /** ADR-095 (шаг 6b-1): зависимости вынесенного раннего пролога `_processMessage`. */
-
-  /**
    * ADR-115: порты чтения вложений. Порт приходит инъекцией из контекста
    * хранения (`StorageContext.blobs`, ADR-096/ADR-116); фоллбэк по `dataDir` —
    * только для тестов и прямого конструирования без порта.
@@ -3423,118 +3314,6 @@ export class ChatOrchestrator {
   }
 
   /**
-   * ADR-041 × continuation: служебное сообщение «продолжай, ответ обрезан
-   * лимитом вывода» — в историю хода и в контекст следующего вызова.
-   *
-   * Роль `user`, автор `System`, `metadata.type: 'output_limit_notice'`:
-   * сообщение видно модели и в ленте, но репликой человека не считается
-   * (`sessions/user-messages.ts`), ход пользователя не открывает и в текст
-   * результата для родителя не попадает.
-   *
-   * Best-effort: сбой записи не должен ронять ход (продолжение важнее).
-   */
-  private async _appendOutputLimitNotice(
-    session: Session,
-    language: string,
-    currentMessages: LLMMessage[],
-    streamId: string,
-    params: { attempt: number; max: number; limit?: number; reasoning?: number; finishReason?: string },
-  ): Promise<void> {
-    const content = buildOutputLimitNotice(this._contextConfig, language, {
-      attempt: params.attempt,
-      max: params.max,
-      ...(params.limit !== undefined ? { limit: params.limit } : {}),
-      ...(params.reasoning !== undefined ? { reasoning: params.reasoning } : {}),
-    });
-    // Следующий вызов обязан увидеть инструкцию — иначе повтор уйдёт с тем же
-    // промптом и упрётся в тот же лимит.
-    currentMessages.push({
-      id: '',
-      role: 'user',
-      content,
-      usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
-      disabled: false,
-      pinned: false,
-      branchId: '',
-    });
-    const message: Message = {
-      id: generateId(),
-      role: MessageRole.USER,
-      seq: 0,
-      origin: 'local',
-      parts: [makeTextPart(content)],
-      content,
-      createdAt: nowISO(),
-      disabled: false,
-      pinned: false,
-      hidden: false,
-      author: 'System',
-      metadata: {
-        type: OUTPUT_LIMIT_NOTICE_TYPE,
-        attempt: params.attempt,
-        max_attempts: params.max,
-        ...(params.finishReason ? { finish_reason: params.finishReason } : {}),
-        stream_id: streamId,
-      },
-    };
-    try {
-      // ADR-148 (этап 1): точечная дозапись — позиция записи = выданный портом
-      // `seq` (он позиционный, `1..n`); полная история для этого не читается.
-      const saved = await this._sessionManager.appendMessage(session.id, message);
-      session.messages.push(message);
-      const idx = Math.max(0, saved.seq - 1);
-      this._eventBus.publish(session.id, 'message.added', {
-        message: serializeMessage(saved, idx),
-        index: idx,
-      });
-    } catch {
-      // служебное сообщение не должно ломать ход
-    }
-  }
-
-  /**
-   * ADR-041 × continuation: исход `output_limit` — серия обрезанных ответов
-   * исчерпала продолжения. Пишет durable-запись причины остановки (ADR-150)
-   * с ключом дедупликации хода; ошибка записи ход не ломает.
-   *
-   * `extra.reasoningOnly` — обрезка «reasoning-only» (весь бюджет вывода ушёл
-   * на размышления, видимого текста нет): причина та же (`output_limit`), но в
-   * `metadata` аддитивно пишутся `reasoning_only`/`reasoning_tokens` — клиент
-   * по ним отличает «модель думала и не ответила» от «ответ обрезан после
-   * продолжений». Конверт `execution_stopped` при этом не меняется.
-   */
-  private async _appendOutputLimitStopRecord(
-    session: Session,
-    streamId: string,
-    attempts: number,
-    extra?: { reasoningOnly?: boolean; reasoningTokens?: number },
-  ): Promise<void> {
-    try {
-      await appendStopRecord({
-        sessionManager: this._sessionManager,
-        eventBus: this._eventBus,
-        sessionId: session.id,
-        input: {
-          reason: 'output_limit',
-          attempts,
-          maxRetries: MAX_OUTPUT_LIMIT_CONTINUATIONS,
-          streamId,
-          ...(extra?.reasoningOnly !== undefined ? { reasoningOnly: extra.reasoningOnly } : {}),
-          ...(extra?.reasoningTokens !== undefined
-            ? { reasoningTokens: extra.reasoningTokens }
-            : {}),
-        },
-        dedupeKey: streamId,
-      });
-    } catch (err) {
-      warning(
-        'ORCHESTRATOR',
-        `Не удалось записать причину остановки output_limit: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-  }
-
-  /**
    * ADR-115: blob-порт обработки вложения (кэш результата aux-модели и
    * производные объекты). Тот же порт, что у гидратации; фоллбэк по `dataDir`
    * — только для тестов/прямого конструирования без порта.
@@ -3651,7 +3430,8 @@ export class ChatOrchestrator {
           optimizer: this._optimizer,
           sessionManager: this._sessionManager,
           eventBus: this._eventBus,
-          saveSummary: createCompressionSummarySaver(this._saveAssistantMessage.bind(this)),
+          saveSummary: createCompressionSummarySaver((...args) =>
+            saveAssistantMessage(buildPersistenceDeps(this._depsSource()), ...args)),
         },
         opts,
       );
@@ -3783,7 +3563,8 @@ export class ChatOrchestrator {
           optimizer,
           sessionManager: this._sessionManager,
           eventBus: this._eventBus,
-          saveSummary: createCompressionSummarySaver(this._saveAssistantMessage.bind(this)),
+          saveSummary: createCompressionSummarySaver((...args) =>
+            saveAssistantMessage(buildPersistenceDeps(this._depsSource()), ...args)),
         },
         { reason: 'auto', cancelToken: args.cancelToken, phase: 'mid_turn' },
       );
@@ -4481,21 +4262,6 @@ export class ChatOrchestrator {
   }
 
   /**
-   * fs.changed: после успешного мутирующего тула публикуем событие для UI
-   * (дерево Files, открытые редакторы, Git-вкладка). Read-only тулы и
-   * неуспешные операции событий не дают (`resolveFsChange` → null).
-   */
-  private _publishFsChange(
-    session: Session,
-    toolName: string,
-    toolResult: { isError?: boolean; metadata?: Record<string, unknown> },
-    workingDir: string,
-    args?: Record<string, unknown>,
-  ): void {
-    publishFsChange(session, toolName, toolResult, workingDir, this._eventBus, args);
-  }
-
-  /**
    * ADR-071 §2.4 + PROP-146: решения по эффективному набору MCP. Модель per-item:
    * системный мастер (`systemEnabled`) → проектный hard-gate (`project.enabled`)
    * → сессионный opt-out → снапшот/явное включение. Проектные записи реестра
@@ -4654,44 +4420,6 @@ export class ChatOrchestrator {
         ...(error ? { error } : {}),
         ...(serverFlags ? { suspicious: { matches: serverFlags.matches } } : {}),
       };
-    });
-  }
-
-  /**
-   * ADR-070 §2.8: смена режима в середине хода — добавляет durable
-   * `mode_change` state-сообщение в историю и синтетическое user-сообщение с
-   * обёрткой `<system-state>` в текущий LLM-диалог (для последующих итераций).
-   * System prompt не пересобирается — смена режима его не меняет.
-   */
-  private async _appendModeChangeState(
-    session: Session,
-    sessionMode: SessionMode,
-    planMode: PlanMode,
-    planApproved: boolean,
-    language: string,
-    currentMessages: LLMMessage[],
-    unavailableTools: UnavailableTool[] = [],
-  ): Promise<void> {
-    const content = buildModeChangeContent(
-      sessionMode, planMode, planApproved, language, this._contextConfig, unavailableTools,
-    );
-    if (!content) return;
-    // Идемпотентно: не дублируем mode_change, если состояние не изменилось
-    // (например, plan_enter при уже активном plan-режиме).
-    const last = findLastStateMessage(session.messages, 'mode_change');
-    if (last && last.content === content) return;
-    const stateMsg = createStateMessage('mode_change', content);
-    // ADR-148 (этап 1): дозапись без чтения всей истории (она здесь не нужна).
-    await this._sessionManager.appendMessage(session.id, stateMsg);
-    session.messages.push(stateMsg);
-    currentMessages.push({
-      id: '',
-      role: 'user',
-      content: wrapStateContent('mode_change', content),
-      usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
-      disabled: false,
-      pinned: false,
-      branchId: '',
     });
   }
 
@@ -5031,7 +4759,7 @@ export class ChatOrchestrator {
         const modelForCheck = setup.state.modelName || session.settings.model || '';
         // Сообщение об ошибке — тот же ключ, что у 409 приёма (ADR-041).
         const turnEstimate = estimateTokens(
-          this._estimatePromptChars(
+          estimatePromptCharsFn(
             setup.state.baseLlmMessages,
             setup.state.finalSystemPrompt,
             setup.state.tools as Record<string, unknown>[] | undefined,
@@ -5114,7 +4842,7 @@ export class ChatOrchestrator {
       // ADR-118 §1/§10: реплика, с которой ход начался, получает `turnId` — по
       // нему UI группирует сегменты хода, а `disabled-turns` гасит ход.
       // Обновление одно на ход (до `turn.started`), уже размеченное не трогаем.
-      await this._markTurnUserMessage(session.id, message, turnId);
+      await markTurnUserMessage(this._depsSource(), session.id, message, turnId);
       // ADR-118 §4: ход начался (реплика пользователя — id её сообщения).
       // Агент/провайдер/модель — аддитивно: `stream.start` несёт их только на
       // первой попытке, а повтор открывает **новый** ход — без этих полей
@@ -5177,7 +4905,7 @@ export class ChatOrchestrator {
       // ADR-118 §4: live-статистика расхода удалена вместе с `stream.usage` —
       // расход шага публикуется в `step.finished` (usage/модель/стоимость).
 
-      st.lastIterationPromptChars = this._estimatePromptChars(
+      st.lastIterationPromptChars = estimatePromptCharsFn(
         st.currentMessages, finalSystemPrompt, st.tools as Record<string, unknown>[] | undefined,
       );
 
@@ -5256,7 +4984,7 @@ export class ChatOrchestrator {
             // (`turnUsage`) + этот вызов.
             usage: called.step.usage,
             turnUsage: st.turnUsage,
-            model: this._resolveMessageModel(called.step.chunkModel, st.finalModel, provider, session),
+            model: resolveMessageModel(called.step.chunkModel, st.finalModel, provider, session),
             providerName,
             agentRole: effectiveAgentRole,
             content: called.step.content,
@@ -5331,7 +5059,8 @@ export class ChatOrchestrator {
         // следующего LLM-вызова. Синтетическое user-сообщение с
         // `<system-state>` тоже дописывается здесь — в текущий диалог.
         if (modeChangePending) {
-          await this._appendModeChangeState(
+          await appendModeChangeState(
+            this._depsSource(),
             session, sessionMode, planMode, planApproved, language, st.currentMessages,
             this._collectUnavailableTools(
               session, sessionMode, planMode, planApproved, agentDef, activeMcpServers,
@@ -5410,7 +5139,7 @@ export class ChatOrchestrator {
 
       // Этап 1 roadmap 0.13 (блок 3): конец хода — снимаем вопросы **этого**
       // хода (оставшиеся `pending`). Вопросы других ходов/сессий не трогаем.
-      await this._cancelTurnQuestions(session.id, streamId);
+      await cancelTurnQuestions(this._depsSource(), session.id, streamId);
 
       // ADR-095 (шаг 6b-1): эпилог (ветка отмены до финального сохранения,
       // фоллбек-тексты, quality-check/escalation, персист tool-chain, финальное
@@ -5571,66 +5300,6 @@ export class ChatOrchestrator {
         `Не удалось остановить очередь после исчерпания бюджета: `
           + `${err instanceof Error ? err.message : String(err)}`,
       );
-    }
-  }
-
-  private async _markTurnUserMessage(
-    sessionId: string,
-    message: Message,
-    turnId: string,
-  ): Promise<void> {
-    if (message.role !== MessageRole.USER) return;
-    try {
-      // ADR-118 §10: метка хода в `currentStream` — UI восстанавливает ход
-      // после перезагрузки страницы (`current_stream.turn_id` в DTO).
-      // `shouldWrite` — только при реальной смене метки: иначе безобидный
-      // повторный вход переписывал бы строку сессии впустую.
-      await this._sessionManager.mutateMeta(sessionId, (meta) => {
-        if (!meta.currentStream || meta.currentStream.turnId === turnId) return false;
-        meta.currentStream.turnId = turnId;
-        return true;
-      }, { touchUpdatedAt: false, shouldWrite: (changed) => changed });
-
-      // Реплику с уже проставленным turnId не перезаписываем (повторный вход в
-      // тот же ход) — метка `currentStream` при этом обновляется.
-      if (message.turnId) return;
-      const marked = await this._sessionManager.mutateMessage(sessionId, message.id, (target) => {
-        if (target.turnId) return false;
-        target.turnId = turnId;
-        return true;
-      }, { touchUpdatedAt: false });
-      // В памяти — как раньше: метка появляется только у реально записанной
-      // реплики (`found:false` — сообщения нет, объект не трогаем).
-      if (marked.found && marked.value) message.turnId = turnId;
-    } catch (err) {
-      warning(
-        'ORCHESTRATOR',
-        `Не удалось проставить turnId реплике пользователя: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-  }
-
-  /**
-   * Этап 1 roadmap 0.13 (блок 3): снять открытые вопросы **этого хода**.
-   *
-   * Вопросы других ходов не трогаем (фильтр по `turnId`): снятие вопроса
-   * соседнего хода сломало бы его ожидание ответа. Ошибки не роняют ход.
-   */
-  private async _cancelTurnQuestions(sessionId: string, turnId: string): Promise<void> {
-    const service = this._questionService;
-    if (!service) return;
-    try {
-      const pending = await service.listPending(sessionId);
-      for (const record of pending) {
-        if (record.turnId !== turnId) continue;
-        try {
-          await service.cancel(record.id, 'turn_ended');
-        } catch {
-          // Уже закрыт (ответ пришёл гонкой) — не мешает.
-        }
-      }
-    } catch (err) {
-      warning('ORCHESTRATOR', `Не удалось снять вопросы хода: ${String(err)}`);
     }
   }
 
@@ -6006,7 +5675,8 @@ export class ChatOrchestrator {
           optimizer,
           sessionManager: this._sessionManager,
           eventBus: this._eventBus,
-          saveSummary: createCompressionSummarySaver(this._saveAssistantMessage.bind(this)),
+          saveSummary: createCompressionSummarySaver((...args) =>
+            saveAssistantMessage(buildPersistenceDeps(this._depsSource()), ...args)),
         },
         { reason: 'manual' },
       );
@@ -6147,132 +5817,6 @@ export class ChatOrchestrator {
   }
 
   /**
-   * ADR-036: возвращает реальные значения секретов для плейсхолдеров
-   * ⟦SYNTH_SECRET_N⟧ в тексте сообщения (из карты обфускации сессии).
-   * Пустой объект если карты нет, плейсхолдеров нет или gateway выключен.
-   */
-  private async _getAssistantSecrets(sessionId: string, content: string): Promise<Record<string, string>> {
-    return getAssistantSecrets(sessionId, content, this._obfMapStore);
-  }
-
-  /** Зависимости персистентности сообщений (ADR-095 шаг 6a: заглушка делегаций). */
-
-  /**
-   * ADR-104 (этап 2): обрыв генерации по запросу `interrupt`.
-   *
-   * Отличие от «Стоп» (`cancel`, ADR-005): ход НЕ завершается и НЕ
-   * отменяется — обрывается только текущая генерация. Частичный ответ
-   * сохраняется отдельным сообщением со статусом `interrupted`
-   * (`metadata.interrupted`), публикуется `stream.interrupted` (а НЕ
-   * `stream.cancelled`), а цикл Tool Use продолжает работу: на ближайшей
-   * границе шага вплетается сообщение пользователя.
-   *
-   * Пары `toolUse`/`toolResult` не рвутся: прерванная генерация не дала
-   * результата (вызов инструмента не выполнялся), поэтому assistant с
-   * `toolCalls` в историю не пишется — «висячей» пары не возникает.
-   * Результаты уже выполненных инструментов в usage/аналитику прерванного
-   * сообщения НЕ включаются: ход продолжается, их usage посчитает итоговое
-   * сообщение хода (иначе — двойной счёт).
-   */
-  private async _handleInterruptedGeneration(args: {
-    session: Session;
-    streamId: string;
-    /** ADR-118 §1: ход, в котором прервана генерация. */
-    turnId: string;
-    draft: StreamMessageDraft;
-    content: string;
-    reasoning: string;
-    /**
-     * Anthropic: подпись thinking-блока и opaque `redacted_thinking` прерванной
-     * генерации — без них следующая итерация tool-loop отвергается API (ход
-     * продолжается, thinking обязан вернуться в историю).
-     */
-    reasoningMeta?: { signature?: string; redacted?: string[] };
-    /**
-     * Anthropic: блоки reasoning прерванной генерации (каждый со своей
-     * подписью) — пишутся в `parts` сообщения.
-     */
-    reasoningBlocks?: ReasoningBlockLike[];
-    model: string | undefined;
-    providerName: string;
-    agentRole: string | undefined;
-    /** Расход текущей итерации (если провайдер успел прислать) — шага. */
-    usage: TokenUsage | undefined;
-    iteration: number;
-    startedAt: number;
-    /** Размер промпта итерации (символы) — для оценки usage. */
-    promptChars: number;
-    debugCollector: DebugCollector;
-    promptMeta: PromptMeta | undefined;
-    publishChunk: (event: string, data: Record<string, unknown>) => void;
-  }): Promise<void> {
-    const {
-      session, streamId, turnId, draft, content, reasoning, model, providerName, agentRole,
-      usage, iteration, startedAt, promptChars, debugCollector, promptMeta, publishChunk,
-      reasoningMeta, reasoningBlocks,
-    } = args;
-
-    // Частичный текст уже лежит в черновике — дожидаемся записи и заменяем её
-    // финальным сообщением (без дубля в истории).
-    await draft.dispose();
-    const interruptedDraft = draft.ref();
-
-    const durationMs = Date.now() - startedAt;
-    // Провайдер при обрыве не отдаёт usage — оцениваем best-effort (как при
-    // отмене): input — из размера промпта, output — из накопленного текста.
-    const estimated = this._estimateUsage(usage, promptChars, content.length);
-    const cost = this._computeMessageCost(model, estimated.usage);
-
-    // Пустой ответ без черновика — сообщение не создаём (иначе в истории
-    // появится пустой assistant). Событие `stream.interrupted` всё равно
-    // публикуется — ход продолжается.
-    if (content || interruptedDraft) {
-      await this._saveAssistantMessage(
-        session.id, content, streamId, agentRole,
-        estimated.usage, model, reasoning, debugCollector,
-        // `isCancelled = false`: прерывание — не отмена хода (ADR-005 «Стоп»).
-        false, providerName,
-        MessageRole.ASSISTANT, undefined, false,
-        // `toolResults` не передаём — итоговое сообщение хода посчитает их usage.
-        undefined, undefined, undefined, undefined,
-        {
-          // Маркер прерванной генерации (ADR-104): UI рисует его отдельным
-          // бейджем, а `resolveAssistantStatus` даёт статус `interrupted`.
-          [STEER_INTERRUPTED_METADATA_KEY]: true,
-          duration_ms: durationMs,
-          ...(estimated.estimated ? { usage_estimated: true } : {}),
-        },
-        promptMeta,
-        cost,
-        interruptedDraft ?? undefined,
-        // ADR-115: медиа-частей ответа в ветке прерывания нет.
-        undefined,
-        // Anthropic: подпись thinking-блока прерванной генерации — ход
-        // продолжается, следующий запрос обязан вернуть thinking в историю.
-        reasoningMeta,
-        reasoningBlocks,
-        // ADR-118 §1/§5: прерванная генерация — сообщение шага (`step.finished`
-        // публикуется со статусом `cancelled` ниже) и часть того же хода.
-        { turnId, stepIndex: iteration, status: 'cancelled', messageId: draft.messageId() },
-      );
-    }
-
-    // ADR-118 §4: прерывание генерации = шаг закрыт статусом `cancelled`
-    // (замена удалённого `stream.interrupted`); ход продолжается.
-    publishStepFinished(publishChunk, {
-      turnId,
-      stepIndex: iteration,
-      messageId: draft.messageId(),
-      status: 'cancelled',
-      usage: estimated.usage,
-      provider: providerName,
-      ...(model ? { model } : {}),
-      ...(cost ? { costUsd: cost.costUsd, costCurrency: cost.currency } : {}),
-      ...(agentRole ? { agentRole } : {}),
-    });
-  }
-
-  /**
    * ADR-104 (этап 2): прервать текущую генерацию, НЕ завершая ход.
    *
    * В отличие от `cancel` («Стоп», ADR-005): ход продолжается — обрывается
@@ -6353,234 +5897,6 @@ export class ChatOrchestrator {
       publishDropped: (event) => publishChunk('steer.dropped', event),
       streamId,
     });
-  }
-
-  /**
-   * Пошаговая персистентность tool-результата (шаг 2а): пишется сразу после
-   * готового результата (IPI-обёртка/ленивые инструкции уже применены),
-   * до `allToolCalls.push` и state-сообщений (`plan_enter`/`plan_exit` и др.),
-   * чтобы порядок в истории был assistant(tool_calls) → tool → state.
-   */
-  private async _persistToolResult(
-    sessionId: string,
-    streamId: string,
-    providerName: string,
-    agentRole: string | undefined,
-    model: string | undefined,
-    toolName: string,
-    toolArgs: Record<string, unknown>,
-    toolCallId: string,
-    toolResult: { content: string; isError?: boolean; metadata?: Record<string, unknown> },
-  ): Promise<boolean> {
-    // Сессия могла исчезнуть (гонка с удалением): для tool-результата это
-    // диагностика, а не падение шага — мягкий `null` (`appendMessage` бросает).
-    const saved = await this._sessionManager
-      .appendMessage(sessionId, {
-        id: generateId(),
-        role: MessageRole.TOOL,
-        seq: 0,
-        origin: 'local',
-        parts: [makeTextPart(toolResult.content)],
-        content: toolResult.content,
-        toolCallId,
-        createdAt: nowISO(),
-        disabled: false,
-        pinned: false,
-        hidden: false,
-        model,
-        provider: providerName,
-        usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
-        agentRole,
-        metadata: {
-          ...(toolResult.metadata ?? {}),
-          stream_id: streamId,
-          tool_chain: true,
-          tool_name: toolName,
-          args: toolArgs,
-        },
-      })
-      .catch(() => null);
-    if (!saved) {
-      // Диагностика: цепочка tool-пар могла остаться разорванной — следующий
-      // ход вылечит её `recoverStreamingMessages`, но факт нужно видеть в логе.
-      warning(
-        'ORCHESTRATOR',
-        `tool_result для вызова ${toolCallId} (${toolName}) не сохранён в истории сессии ${sessionId}`,
-      );
-      return false;
-    }
-    return true;
-  }
-
-  /**
-   * ADR-118 §1: `metadata.tool_results` сообщения **шага** — вызовы этой
-   * итерации (`name`/`args`/`id`/`result`/`started_at`/`completed_at`/
-   * `iteration`, как в `allToolCalls`). Карточки инструментов рисуются на
-   * своём шаге; в финале хода их нет (финал = последний шаг).
-   *
-   * Запись — **точечная** и **под локом сессии** (`withLock`, как
-   * `_markTurnUserMessage`): история целиком не переписывается, поэтому
-   * параллельные append/update других сообщений не теряются. Меняется
-   * только `metadata.tool_results` сообщения с нужным `id`; если ничего не
-   * изменилось — записи нет. Best-effort: ошибка хранилища ход не роняет.
-   * Идемпотентно — повторная запись пишет тот же массив.
-   *
-   * Полная перезапись сессии (`saveSession`) здесь не годится: она писала бы
-   * всю историю на каждом шаге (лишняя загрузка/запись) и затирала бы
-   * параллельные точечные записи других сообщений.
-   *
-   * ⚠️ Окно между `step.finished` шага и этой записью: `step.finished` для
-   * шага с вызовами публикуется **до** запуска тулов (контракт UI: карточка
-   * инструмента остаётся видимой, результат приходит позже через
-   * `tool_call.result` — `packages/ui/AGENTS.md`, «Чат: рендер хода»).
-   * Поэтому после перезагрузки страницы в этом окне карточка тула ещё не
-   * подтянута из истории — live-часть (`tool_call.result`) её показывает.
-   */
-  private async _persistStepToolResults(
-    sessionId: string,
-    messageId: string,
-    toolResults: Array<Record<string, unknown>>,
-  ): Promise<void> {
-    if (toolResults.length === 0) return;
-    try {
-      await this._sessionManager.withLock(sessionId, async (s) => {
-        const target = s.messages.find((m) => m.id === messageId);
-        if (!target) return;
-        const current = target.metadata?.tool_results;
-        // Идемпотентно: тот же набор — перезаписи нет.
-        if (
-          Array.isArray(current)
-          && current.length === toolResults.length
-          && current.every((item, index) => item === toolResults[index])
-        ) {
-          return;
-        }
-        // Точечная запись одного сообщения (порт): историю целиком не
-        // переписываем — параллельные append/update не теряются.
-        await this._sessionManager.updateMessage(sessionId, {
-          ...target,
-          metadata: { ...(target.metadata ?? {}), tool_results: toolResults },
-        });
-      });
-    } catch (err) {
-      warning(
-        'ORCHESTRATOR',
-        `Не удалось записать результаты вызовов в сообщение шага ${messageId}: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-  }
-
-  /**
-   * ADR-070 §2.6: статус ответа по данным сохранения. Централизованно, чтобы
-   * ни один путь (`_saveAssistantMessage`) не пропустил поле `metadata.status`.
-   */
-  private _resolveAssistantStatus(
-    isCancelled: boolean,
-    metadataExtra?: Record<string, unknown>,
-  ): AssistantMessageStatus {
-    return resolveAssistantStatus(isCancelled, metadataExtra);
-  }
-
-  private async _saveAssistantMessage(
-    sessionId: string,
-    content: string,
-    streamId: string,
-    agentRole: string | undefined,
-    usage: TokenUsage,
-    model: string | undefined,
-    reasoning: string | undefined,
-    debugCollector: DebugCollector,
-    isCancelled: boolean,
-    provider?: string,
-    role: MessageRole = MessageRole.ASSISTANT,
-    summaryOf?: number[],
-    skipEvent = false,
-    toolResults?: Array<Record<string, unknown>>,
-    intermediateTextBlocks?: Array<{ text: string; iteration: number }>,
-    qaPass?: boolean,
-    qaReason?: string,
-    /** Дополнительные поля metadata (например metadata.i18n фоллбек-статусов). */
-    metadataExtra?: Record<string, unknown>,
-    /** ADR-070 §2.4: предсказание prompt-cache; cachedTokens/validated — из usage. */
-    promptMeta?: PromptMeta,
-    /**
-     * ADR-070 §2.6: уже посчитанная стоимость сообщения (если вызывающая сторона
-     * считала её для события) — избегаем повторного `_computeMessageCost`.
-     */
-    precomputedCost?: ReturnType<typeof computeUsageCost>,
-    /**
-     * Шаг 2б: обновить существующий черновик частичного стрима вместо append.
-     * ADR-118 §1: `keepContent` — «дополнить существующее сообщение» (шаг-лимит:
-     * содержимое записи шага не перезаписывается).
-     */
-    existing?: ExistingMessageRef,
-    /** ADR-115 (outbound): медиа-части ответа хода (после текста). */
-    extraParts?: Part[],
-    /** Anthropic: подпись thinking-блока и opaque `redacted_thinking`. */
-    reasoningMeta?: { signature?: string; redacted?: string[] },
-    /** Anthropic: все блоки reasoning ответа (пишутся в `parts`). */
-    reasoningBlocks?: ReasoningBlockLike[],
-    /**
-     * ADR-118 §1/§5: ход, шаг и статус сообщения шага. Передаётся **последним**
-     * аргументом — в той же позиции, что и у `persistence.saveAssistantMessage`;
-     * без этого поля `Message.turnId`/`stepIndex`/`status` оставались `null`.
-     */
-    step?: AssistantMessageStep,
-    /** ADR-102: расход хода (счётчики/аналитика) — отдельно от usage сообщения. */
-    turnUsage?: TokenUsage,
-    /** ADR-102: стоимость расхода хода (если уже посчитана). */
-    precomputedTurnCost?: ReturnType<typeof computeUsageCost> | null,
-    /** ADR-102: стоимость хода по шагам (валюта → сумма). */
-    turnCostByCurrency?: Record<string, number>,
-    /** ADR-102: компонентная разбивка стоимости хода для счётчиков. */
-    turnCostBreakdown?: UsageCostBreakdown,
-  ): Promise<string> {
-    return saveAssistantMessage(
-      this._persistenceDeps(),
-      sessionId,
-      content,
-      streamId,
-      agentRole,
-      usage,
-      model,
-      reasoning,
-      debugCollector,
-      isCancelled,
-      provider,
-      role,
-      summaryOf,
-      skipEvent,
-      toolResults,
-      intermediateTextBlocks,
-      qaPass,
-      qaReason,
-      metadataExtra,
-      promptMeta,
-      precomputedCost,
-      existing,
-      extraParts,
-      reasoningMeta,
-      reasoningBlocks,
-      step,
-      turnUsage,
-      precomputedTurnCost,
-      turnCostByCurrency,
-      turnCostBreakdown,
-    );
-  }
-
-  /**
-   * Человекочитаемое описание ошибки LLM (таймаут/обрыв соединения, сетевая
-   * ошибка). Для остальных ошибок — исходный текст. `i18n` — ключ ADR-041 для
-   * metadata (UI локализует сам).
-   */
-  private _formatLlmError(error: unknown): { text: string; i18n?: ReturnType<typeof i18nMeta> } {
-    return formatLlmError(error);
-  }
-
-  /** i18n-ключ по типу ошибки (ADR-041) для metadata assistant-сообщения об ошибке. */
-  private _errorTypeI18n(errorType: string): ReturnType<typeof i18nMeta> | undefined {
-    return errorTypeI18n(errorType);
   }
 
   /**

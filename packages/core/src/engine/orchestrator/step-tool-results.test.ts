@@ -14,6 +14,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ChatOrchestrator } from '../orchestrator.js';
+import type { OrchestratorDepsSource } from './deps-wiring.js';
+import { persistStepToolResults } from './persistence-turn.js';
 import { SessionManager } from '../../sessions/manager.js';
 import { FileStore } from '../../storage/file-store.js';
 import { EventBus } from '../../events/bus.js';
@@ -45,7 +47,7 @@ function makeAssistant(content: string): Message {
   };
 }
 
-/** Прямой доступ к приватному методу оркестратора (как в других тестах). */
+/** Прямой доступ к шву записи результатов шага (как в других тестах). */
 type PersistStepToolResults = (
   sessionId: string,
   messageId: string,
@@ -85,9 +87,14 @@ describe('ADR-118 §1: _persistStepToolResults — точечная запись
   });
 
   function persist(): PersistStepToolResults {
-    return (orchestrator as unknown as {
-      _persistStepToolResults: PersistStepToolResults;
-    })._persistStepToolResults.bind(orchestrator);
+    // ADR-095 (шаг O9a): тело переехало в модульную функцию
+    // `persistence-turn.persistStepToolResults(source, …)` — проверка та же,
+    // снимок полей фасада берётся у реального оркестратора.
+    const source = (orchestrator as unknown as {
+      _depsSource: () => OrchestratorDepsSource;
+    })._depsSource();
+    return (sessionId, messageId, toolResults) =>
+      persistStepToolResults(source, sessionId, messageId, toolResults);
   }
 
   it('пишет только metadata.tool_results у сообщения с нужным id', async () => {

@@ -10,17 +10,20 @@ import { mkdtemp, rm, access } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ChatOrchestrator, type OrchestratorOptions } from '../orchestrator.js';
+import { getAssistantSecrets, saveAssistantMessage } from '../orchestrator/persistence.js';
+import { buildPersistenceDeps } from '../orchestrator/deps-wiring-turn.js';
+import type { OrchestratorDepsSource } from '../orchestrator/deps-wiring.js';
 import { SessionManager } from '../../sessions/manager.js';
 import { FileStore } from '../../storage/file-store.js';
 import { EventBus } from '../../events/bus.js';
 import { ProviderFactory, BaseProvider, resolveSystemPromptText } from '../../providers/base.js';
 import type { LLMMessage, CancellationToken } from '../../providers/base.js';
-import { GatewayProvider, AuditLogger } from './index.js';
+import { GatewayProvider, AuditLogger, type ObfuscationMapStore } from './index.js';
 import { DebugCollector } from '../../debug.js';
 import { ContextConfig } from '../context/config.js';
 import { ContextBuilder } from '../context/builder.js';
 import type { ContextOptimizer, ContextOptimizerGatewayHooks } from '../context/optimizer.js';
-import type { Session, Message, LLMGatewayConfig, TokenUsage, Project } from '@itphx/synth-shared';
+import type { Session, Message, LLMGatewayConfig, Project } from '@itphx/synth-shared';
 import { makeMediaPart, MessageRole, ProjectRole, nowISO } from '@itphx/synth-shared';
 import { enqueueUserMessage, QueueProcessorManager, type ProcessMessageFn } from '../../queue/processor.js';
 import { MemoryVaultSecretRepository } from '../../storage/memory/vault-secrets.js';
@@ -181,24 +184,14 @@ describe('ChatOrchestrator × LLM Gateway (ADR-036)', () => {
       },
     });
 
+    // ADR-095 (шаг O9a): тело переехало в `persistence.saveAssistantMessage`
+    // (первый аргумент — снимок зависимостей персиста), проверка та же.
     const save = (orch as unknown as {
-      _saveAssistantMessage(
-        sessionId: string,
-        content: string,
-        streamId: string,
-        agentRole: string | undefined,
-        usage: TokenUsage,
-        model: string | undefined,
-        reasoning: string | undefined,
-        debugCollector: DebugCollector,
-        isCancelled: boolean,
-        provider?: string,
-        role?: MessageRole,
-      ): Promise<string>;
-    })._saveAssistantMessage;
+      _depsSource: () => OrchestratorDepsSource;
+    })._depsSource();
 
-    await save.call(
-      orch,
+    await saveAssistantMessage(
+      buildPersistenceDeps(save),
       session.id,
       'Подключение с ⟦SYNTH_SECRET_1⟧ установлено',
       'stream-1',
@@ -226,24 +219,14 @@ describe('ChatOrchestrator × LLM Gateway (ADR-036)', () => {
       obfuscationMap: { '⟦SYNTH_SECRET_1⟧': 'sk-abc123' },
     });
 
+    // ADR-095 (шаг O9a): тело переехало в `persistence.saveAssistantMessage`
+    // (первый аргумент — снимок зависимостей персиста), проверка та же.
     const save = (orch as unknown as {
-      _saveAssistantMessage(
-        sessionId: string,
-        content: string,
-        streamId: string,
-        agentRole: string | undefined,
-        usage: TokenUsage,
-        model: string | undefined,
-        reasoning: string | undefined,
-        debugCollector: DebugCollector,
-        isCancelled: boolean,
-        provider?: string,
-        role?: MessageRole,
-      ): Promise<string>;
-    })._saveAssistantMessage;
+      _depsSource: () => OrchestratorDepsSource;
+    })._depsSource();
 
-    await save.call(
-      orch,
+    await saveAssistantMessage(
+      buildPersistenceDeps(save),
       session.id,
       'Обычный ответ без секретов',
       'stream-2',
@@ -271,11 +254,16 @@ describe('ChatOrchestrator × LLM Gateway (ADR-036)', () => {
       },
     });
 
-    const getSecrets = (orch as unknown as {
-      _getAssistantSecrets(sessionId: string, content: string): Promise<Record<string, string>>;
-    })._getAssistantSecrets;
+    // ADR-095 (шаг O9a): `getAssistantSecrets(sessionId, content, obfMapStore)` —
+    // модульная функция, карта обфускации берётся из снимка полей фасада.
+    const getSecrets = (target: ChatOrchestrator) => (sessionId: string, content: string) =>
+      getAssistantSecrets(
+        sessionId,
+        content,
+        (target as unknown as { _obfMapStore: ObfuscationMapStore | null })._obfMapStore,
+      );
 
-    const secrets = await getSecrets.call(orch, session.id, 'Ключ ⟦SYNTH_SECRET_1⟧ в ответе');
+    const secrets = await getSecrets(orch)(session.id, 'Ключ ⟦SYNTH_SECRET_1⟧ в ответе');
     expect(secrets['⟦SYNTH_SECRET_1⟧']).toBe('sk-abc123');
     // Плейсхолдер, которого нет в тексте — не возвращается
     expect(Object.keys(secrets)).not.toContain('⟦SYNTH_SECRET_2⟧');
@@ -287,15 +275,18 @@ describe('ChatOrchestrator × LLM Gateway (ADR-036)', () => {
       obfuscationMap: { '⟦SYNTH_SECRET_1⟧': 'sk-abc123' },
     });
 
-    const getSecrets = (orch as unknown as {
-      _getAssistantSecrets(sessionId: string, content: string): Promise<Record<string, string>>;
-    })._getAssistantSecrets;
+    const getSecrets = (target: ChatOrchestrator) => (sessionId: string, content: string) =>
+      getAssistantSecrets(
+        sessionId,
+        content,
+        (target as unknown as { _obfMapStore: ObfuscationMapStore | null })._obfMapStore,
+      );
 
-    const noPlaceholders = await getSecrets.call(orch, session.id, 'Обычный ответ');
+    const noPlaceholders = await getSecrets(orch)(session.id, 'Обычный ответ');
     expect(Object.keys(noPlaceholders)).toHaveLength(0);
 
     const disabled = makeOrchestrator({ ...makeGatewayConfig(), enabled: false });
-    const disabledSecrets = await getSecrets.call(disabled, session.id, 'Ключ ⟦SYNTH_SECRET_1⟧ в ответе');
+    const disabledSecrets = await getSecrets(disabled)(session.id, 'Ключ ⟦SYNTH_SECRET_1⟧ в ответе');
     expect(Object.keys(disabledSecrets)).toHaveLength(0);
   });
 
@@ -345,24 +336,14 @@ describe('ChatOrchestrator × LLM Gateway (ADR-036)', () => {
     orch.setGatewayConfig(null);
     orch.setGatewayConfig(makeGatewayConfig());
 
+    // ADR-095 (шаг O9a): тело переехало в `persistence.saveAssistantMessage`
+    // (первый аргумент — снимок зависимостей персиста), проверка та же.
     const save = (orch as unknown as {
-      _saveAssistantMessage(
-        sessionId: string,
-        content: string,
-        streamId: string,
-        agentRole: string | undefined,
-        usage: TokenUsage,
-        model: string | undefined,
-        reasoning: string | undefined,
-        debugCollector: DebugCollector,
-        isCancelled: boolean,
-        provider?: string,
-        role?: MessageRole,
-      ): Promise<string>;
-    })._saveAssistantMessage;
+      _depsSource: () => OrchestratorDepsSource;
+    })._depsSource();
 
-    await save.call(
-      orch,
+    await saveAssistantMessage(
+      buildPersistenceDeps(save),
       session.id,
       'Подключение с ⟦SYNTH_SECRET_1⟧ установлено',
       'stream-3',
