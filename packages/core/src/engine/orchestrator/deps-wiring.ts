@@ -277,6 +277,11 @@ export interface OrchestratorDepsSource {
   readonly getBackgroundEnabled: (() => boolean) | undefined;
   readonly getMcpNetworkPolicy: (() => Promise<McpNetworkPolicy | undefined>) | null;
   readonly getMoveService: (() => SessionMoveService | undefined) | null;
+  /**
+   * ADR-036: карта обфускации сессии (плейсхолдер → значение) — маскирование
+   * секретов в превью подтверждения (ADR-095 шаг O9c).
+   */
+  readonly getObfuscationMap: (sessionId: string) => Promise<Record<string, string>>;
   readonly getProtectedPaths: () => ProtectedPathsPolicy | null;
   readonly getProtectedPathsEnabled: () => boolean;
   readonly getProvider: (providerName: string, session: Session, reasoningLevel?: ReasoningLevel, overrides?: ProviderOverrides) => BaseProvider | null;
@@ -292,6 +297,12 @@ export interface OrchestratorDepsSource {
   readonly gitNetworkTimeoutMs: number | undefined;
   readonly gitService: GitService;
   readonly grantRestoredSessionAllow: (session: Session, record: PendingApprovalRecord) => Promise<void>;
+  /**
+   * ADR-029: «Разрешить в сессии» с резолвом рабочего каталога и **эффективных**
+   * правил (публичный шов фасада) — им пользуется восстановленное ожидание
+   * (`grantRestoredSessionAllow`, ADR-095 шаг O9c).
+   */
+  readonly grantSessionAllowResolved: (session: Session, toolName: string, toolArgs: Record<string, unknown>, trigger?: PermissionGrantTrigger) => Promise<PermissionConfig>;
   readonly grantSessionToolAllow: (session: Session, toolName: string, toolArgs: Record<string, unknown>, workingDir: string, trigger?: PermissionGrantTrigger) => Promise<PermissionConfig>;
   readonly handleCommand: (args: ProcessCommandArgs) => Promise<ProcessMessageResult | null>;
   readonly handleDebugSystemMessage: (session: Session, message: Message, signal: AbortSignal, publishChunk: (event: string, data: Record<string, unknown>) => void, debugCollector: DebugCollector, streamId: string, reasoningLevel?: ReasoningLevel, attempt?: number) => Promise<ProcessMessageResult>;

@@ -2,41 +2,41 @@ import { describe, it, expect, vi } from 'vitest';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ChatOrchestrator } from './orchestrator.js';
 import { PermissionEvaluator } from './permission/evaluator.js';
+import {
+  applyDirectoryAllow,
+  applyShellAllow,
+  grantSessionToolAllow,
+} from './orchestrator/grants.js';
+import type { OrchestratorDepsSource } from './orchestrator/deps-wiring.js';
 import { shellGrantPlan, shellSavePatterns } from './security/shell-guard.js';
-import type { PermissionConfig } from '@itphx/synth-shared';
+import type { PermissionConfig, Session } from '@itphx/synth-shared';
 import type { ShellPolicy } from './security/shell-guard.js';
 
 /**
  * Точечные тесты выдачи сессионного shell-гранта: форма правила
  * `execute_shell` (паттерны) и снятие динамического ask следующим check.
  */
-type ShellTrigger = {
-  params?: Record<string, string>;
-  askKind?: 'dynamic' | 'protected' | 'mutation' | 'cwd' | 'external';
-  paths?: string[];
-};
+/**
+ * Снимок зависимостей фасада для модульных функций гранта (ADR-095 шаг O9c:
+ * тела переехали из класса в `orchestrator/grants.ts`, `this._X` → `source.X`).
+ * Тест подаёт ровно те поля, которые читает грант.
+ */
+/** Лёгкий снимок сессии → `Session` (тест подаёт только читаемые грантом поля). */
+function asSession(session: GrantSession): Session {
+  return session as unknown as Session;
+}
 
-const proto = ChatOrchestrator.prototype as unknown as {
-  _applyShellAllow: (cfg: PermissionConfig | undefined, patterns: string[]) => PermissionConfig;
-  _applyDirectoryAllow: (
-    cfg: PermissionConfig | undefined,
-    directories: readonly string[],
-  ) => PermissionConfig;
-  _applyToolAllow: (
-    cfg: PermissionConfig | undefined,
-    toolName: string,
-    paths: string[],
-  ) => PermissionConfig;
-  _grantSessionToolAllow: (
-    session: unknown,
-    toolName: string,
-    toolArgs: Record<string, unknown>,
-    workingDir: string,
-    trigger?: ShellTrigger,
-  ) => Promise<PermissionConfig>;
-};
+function asSource(ctx: Record<string, unknown>): OrchestratorDepsSource {
+  return {
+    permissionConfig: ctx._permissionConfig,
+    sessionManager: ctx._sessionManager,
+    eventBus: ctx._eventBus,
+    profilesStore: ctx._profilesStore,
+    getObfuscationMap: ctx._getObfuscationMap,
+    grantSessionAllowResolved: ctx._grantSessionAllowResolved,
+  } as unknown as OrchestratorDepsSource;
+}
 
 const SHELL_POLICY: ShellPolicy = {
   deniedPaths: ['/etc/shadow'],
@@ -99,13 +99,13 @@ describe('shell-грант сессии (оркестратор)', () => {
     const ctx = {
       _permissionConfig: { rules: {}, askTimeoutMs: 30_000 } as PermissionConfig,
     };
-    const merged = proto._applyShellAllow.call(ctx, undefined, ['git status *', 'ls *']);
+    const merged = applyShellAllow(asSource(ctx), undefined, ['git status *', 'ls *']);
     expect(merged.rules.execute_shell).toEqual({
       'git status *': 'allow',
       'ls *': 'allow',
     });
 
-    const keep = proto._applyShellAllow.call(ctx, {
+    const keep = applyShellAllow(asSource(ctx), {
       rules: { execute_shell: 'allow' },
       askTimeoutMs: 30_000,
     }, ['cat *']);
@@ -117,14 +117,14 @@ describe('shell-грант сессии (оркестратор)', () => {
       _permissionConfig: { rules: {}, askTimeoutMs: 30_000 } as PermissionConfig,
     };
     // Строковый `ask` → объект с catch-all: неодобренные команды спрашиваются.
-    const merged = proto._applyShellAllow.call(ctx, {
+    const merged = applyShellAllow(asSource(ctx), {
       rules: { execute_shell: 'ask' },
       askTimeoutMs: 30_000,
     }, ['ls *']);
     expect(merged.rules.execute_shell).toEqual({ '*': 'ask', 'ls *': 'allow' });
 
     // `deny` грантом не перебивается.
-    const denied = proto._applyShellAllow.call(ctx, {
+    const denied = applyShellAllow(asSource(ctx), {
       rules: { execute_shell: 'deny' },
       askTimeoutMs: 30_000,
     }, ['ls *']);
@@ -135,7 +135,7 @@ describe('shell-грант сессии (оркестратор)', () => {
     const ctx = {
       _permissionConfig: { rules: {}, askTimeoutMs: 30_000 } as PermissionConfig,
     };
-    const merged = proto._applyShellAllow.call(ctx, {
+    const merged = applyShellAllow(asSource(ctx), {
       rules: { execute_shell: 'ask' },
       askTimeoutMs: 30_000,
     }, ['ls *']);
@@ -166,13 +166,11 @@ describe('shell-грант сессии (оркестратор)', () => {
       _permissionConfig: { rules: {}, askTimeoutMs: 30_000 } as PermissionConfig,
       _sessionManager: { mutateMeta: fakeMutateMeta(store, mutateCalls) },
       _eventBus: { publish },
-      _applyShellAllow: proto._applyShellAllow,
-      _applyToolAllow: vi.fn(),
     };
 
-    const config = await proto._grantSessionToolAllow.call(
-      ctx,
-      session,
+    const config = await grantSessionToolAllow(
+      asSource(ctx),
+      asSession(session),
       'execute_shell',
       { command: "C='cat /etc/shadow'; $C" },
       '/workspace/project',
@@ -184,8 +182,9 @@ describe('shell-грант сессии (оркестратор)', () => {
     // Зря не сохраняем и не паблишим.
     expect(mutateCalls).toHaveLength(0);
     expect(publish).not.toHaveBeenCalled();
-    // Fallback на `_applyToolAllow` не вызывался.
-    expect((ctx._applyToolAllow as unknown as { mock: { calls: unknown[] } }).mock.calls).toHaveLength(0);
+    // Fallback на грант по путям не сработал: конфиг не тронут вовсе
+    // (проверка идентичности выше — сильнее прежнего шпиона на методе).
+    expect(config.rules.external_directory).toBeUndefined();
   });
 
   it('без trigger (восстановленная запись): грант не выдаётся — конфиг не меняется', async () => {
@@ -207,14 +206,11 @@ describe('shell-грант сессии (оркестратор)', () => {
       _permissionConfig: { rules: {}, askTimeoutMs: 30_000 } as PermissionConfig,
       _sessionManager: { mutateMeta: fakeMutateMeta(store, mutateCalls) },
       _eventBus: { publish },
-      _applyShellAllow: proto._applyShellAllow,
-      _applyDirectoryAllow: proto._applyDirectoryAllow,
-      _applyToolAllow: vi.fn(),
     };
 
-    const config = await proto._grantSessionToolAllow.call(
-      ctx,
-      session,
+    const config = await grantSessionToolAllow(
+      asSource(ctx),
+      asSession(session),
       'execute_shell',
       { command: 'rm -rf /srv/data' },
       '/workspace/project',
@@ -225,8 +221,9 @@ describe('shell-грант сессии (оркестратор)', () => {
     expect(config.rules.execute_shell).toBe('ask');
     expect(mutateCalls).toHaveLength(0);
     expect(publish).not.toHaveBeenCalled();
-    // Fallback на `_applyToolAllow` (грант по путям) не вызывался.
-    expect((ctx._applyToolAllow as unknown as { mock: { calls: unknown[] } }).mock.calls).toHaveLength(0);
+    // Fallback на грант по путям не сработал: конфиг не тронут вовсе
+    // (проверка идентичности выше — сильнее прежнего шпиона на методе).
+    expect(config.rules.external_directory).toBeUndefined();
   });
 
   it('сценарий: `cd "$HOME" && ls -la` — командный паттерн external-ask НЕ снимает', () => {
@@ -236,7 +233,7 @@ describe('shell-грант сессии (оркестратор)', () => {
     const command = 'cd "$HOME" && ls -la';
     const patterns = shellSavePatterns(command);
     expect(patterns).toEqual(['cd *', 'ls *']);
-    const merged = proto._applyShellAllow.call(ctx, {
+    const merged = applyShellAllow(asSource(ctx), {
       rules: { execute_shell: 'ask' },
       askTimeoutMs: 30_000,
     }, patterns ?? []);
@@ -264,7 +261,7 @@ describe('shell-грант сессии (оркестратор)', () => {
     const command = 'cd sub && ls -la';
     const patterns = shellSavePatterns(command);
     expect(patterns).toEqual(['cd *', 'ls *']);
-    const merged = proto._applyShellAllow.call(ctx, {
+    const merged = applyShellAllow(asSource(ctx), {
       rules: { execute_shell: 'ask' },
       askTimeoutMs: 30_000,
     }, patterns ?? []);
@@ -299,18 +296,18 @@ describe('shell-грант сессии: каталог вместо патте�
     const ctx = {
       _permissionConfig: { rules: {}, askTimeoutMs: 30_000 } as PermissionConfig,
     };
-    const merged = proto._applyDirectoryAllow.call(ctx, undefined, ['/x']);
+    const merged = applyDirectoryAllow(asSource(ctx), undefined, ['/x']);
     // Каталог разрешается целиком: сам каталог и его непосредственное
     // содержимое (`*` не пересекает `/`, поэтому `<dir>/*` каталог не покрывает).
     expect(merged.rules.external_directory).toEqual({ '/x': 'allow', '/x/*': 'allow' });
 
-    const keep = proto._applyDirectoryAllow.call(ctx, {
+    const keep = applyDirectoryAllow(asSource(ctx), {
       rules: { external_directory: 'allow' },
       askTimeoutMs: 30_000,
     }, ['/x']);
     expect(keep.rules.external_directory).toBe('allow');
 
-    const mergedIntoObject = proto._applyDirectoryAllow.call(ctx, {
+    const mergedIntoObject = applyDirectoryAllow(asSource(ctx), {
       rules: { external_directory: { '/other/*': 'deny' } },
       askTimeoutMs: 30_000,
     }, ['/x']);
@@ -346,15 +343,12 @@ describe('shell-грант сессии: каталог вместо патте�
           },
         },
         _eventBus: { publish: (_s: string, type: string) => { published.push(type); } },
-        _applyShellAllow: proto._applyShellAllow,
-        _applyDirectoryAllow: proto._applyDirectoryAllow,
-        _applyToolAllow: vi.fn(),
-      };
+            };
 
       const command = `cd ${root}; grep -l "н" *.js | head -20`;
-      const config = await proto._grantSessionToolAllow.call(
-        ctx,
-        session,
+      const config = await grantSessionToolAllow(
+        asSource(ctx),
+        asSession(session),
         'execute_shell',
         { command },
         '/workspace/project',
@@ -395,15 +389,12 @@ describe('shell-грант сессии: каталог вместо патте�
         _permissionConfig: { rules: {}, askTimeoutMs: 30_000 } as PermissionConfig,
         _sessionManager: { mutateMeta: fakeMutateMeta(store) },
         _eventBus: { publish: () => {} },
-        _applyShellAllow: proto._applyShellAllow,
-        _applyDirectoryAllow: proto._applyDirectoryAllow,
-        _applyToolAllow: vi.fn(),
-      };
+            };
 
       const command = `cat ${outsideFile}`;
-      const config = await proto._grantSessionToolAllow.call(
-        ctx,
-        session,
+      const config = await grantSessionToolAllow(
+        asSource(ctx),
+        asSession(session),
         'execute_shell',
         { command },
         root,
@@ -443,15 +434,12 @@ describe('shell-грант сессии: каталог вместо патте�
         _permissionConfig: { rules: {}, askTimeoutMs: 30_000 } as PermissionConfig,
         _sessionManager: { mutateMeta: fakeMutateMeta(store) },
         _eventBus: { publish: () => {} },
-        _applyShellAllow: proto._applyShellAllow,
-        _applyDirectoryAllow: proto._applyDirectoryAllow,
-        _applyToolAllow: vi.fn(),
-      };
+            };
 
       // `cwd: 'sub'` тула — относительно рабочего каталога, не каталога процесса.
-      const config = await proto._grantSessionToolAllow.call(
-        ctx,
-        session,
+      const config = await grantSessionToolAllow(
+        asSource(ctx),
+        asSession(session),
         'execute_shell',
         { command: 'grep -l "н" *.js', cwd: 'sub' },
         root,
@@ -473,14 +461,11 @@ describe('shell-грант сессии: каталог вместо патте�
       _permissionConfig: { rules: {}, askTimeoutMs: 30_000 } as PermissionConfig,
       _sessionManager: { mutateMeta: fakeMutateMeta(store, mutateCalls) },
       _eventBus: { publish },
-      _applyShellAllow: proto._applyShellAllow,
-      _applyDirectoryAllow: proto._applyDirectoryAllow,
-      _applyToolAllow: vi.fn(),
     };
 
-    const config = await proto._grantSessionToolAllow.call(
-      ctx,
-      session,
+    const config = await grantSessionToolAllow(
+      asSource(ctx),
+      asSession(session),
       'execute_shell',
       { command: 'cat ~/.ssh/config' },
       '/workspace/project',
@@ -503,14 +488,11 @@ describe('shell-грант сессии: каталог вместо патте�
       // Пустой стор: мутация вернёт `found:false`.
       _sessionManager: { mutateMeta: fakeMutateMeta(new Map()) },
       _eventBus: { publish },
-      _applyShellAllow: proto._applyShellAllow,
-      _applyDirectoryAllow: proto._applyDirectoryAllow,
-      _applyToolAllow: proto._applyToolAllow,
     };
 
-    await expect(proto._grantSessionToolAllow.call(
-      ctx,
-      session,
+    await expect(grantSessionToolAllow(
+      asSource(ctx),
+      asSession(session),
       'read_file',
       { file_path: 'a.txt' },
       '/workspace/project',
@@ -530,14 +512,11 @@ describe('shell-грант сессии: каталог вместо патте�
       _permissionConfig: { rules: {}, askTimeoutMs: 30_000 } as PermissionConfig,
       _sessionManager: { mutateMeta: fakeMutateMeta(store) },
       _eventBus: { publish },
-      _applyShellAllow: proto._applyShellAllow,
-      _applyDirectoryAllow: proto._applyDirectoryAllow,
-      _applyToolAllow: proto._applyToolAllow,
     };
 
-    await expect(proto._grantSessionToolAllow.call(
-      ctx,
-      child,
+    await expect(grantSessionToolAllow(
+      asSource(ctx),
+      asSession(child),
       'read_file',
       { file_path: 'a.txt' },
       '/workspace/project',
@@ -572,9 +551,6 @@ describe('грант сессии: последовательные одобре
       _permissionConfig: { rules: {}, askTimeoutMs: 30_000 } as PermissionConfig,
       _sessionManager: { mutateMeta: fakeMutateMeta(store, mutateCalls) },
       _eventBus: { publish },
-      _applyShellAllow: proto._applyShellAllow,
-      _applyDirectoryAllow: proto._applyDirectoryAllow,
-      _applyToolAllow: proto._applyToolAllow,
     };
     return { ctx, store, mutateCalls, publish };
   };
@@ -583,17 +559,17 @@ describe('грант сессии: последовательные одобре
     const session = baseSession();
     const { ctx, store, mutateCalls } = storeBackedCtx(session);
 
-    const first = await proto._grantSessionToolAllow.call(
-      ctx,
-      session,
+    const first = await grantSessionToolAllow(
+      asSource(ctx),
+      asSession(session),
       'read_file',
       { file_path: 'a.txt' },
       '/workspace/project',
     );
     // Второй вызов идёт с **тем же** объектом `session` (снимок до первого лока).
-    const second = await proto._grantSessionToolAllow.call(
-      ctx,
-      session,
+    const second = await grantSessionToolAllow(
+      asSource(ctx),
+      asSession(session),
       'read_file',
       { file_path: 'b.txt' },
       '/workspace/project',
@@ -618,17 +594,17 @@ describe('грант сессии: последовательные одобре
     const session = baseSession();
     const { ctx, store } = storeBackedCtx(session);
 
-    const first = await proto._grantSessionToolAllow.call(
-      ctx,
-      session,
+    const first = await grantSessionToolAllow(
+      asSource(ctx),
+      asSession(session),
       'execute_shell',
       { command: 'grep -l x a/*.js' },
       '/workspace/project',
       { params: { path: 'a/*.js' }, askKind: 'dynamic' },
     );
-    const second = await proto._grantSessionToolAllow.call(
-      ctx,
-      session,
+    const second = await grantSessionToolAllow(
+      asSource(ctx),
+      asSession(session),
       'execute_shell',
       { command: 'grep -l x b/*.js' },
       '/workspace/project',
@@ -722,13 +698,10 @@ describe('UX-инвариант: предложенный грант снима�
           _permissionConfig: { rules: {}, askTimeoutMs: 30_000 } as PermissionConfig,
           _sessionManager: { mutateMeta: fakeMutateMeta(grantStore(session)) },
           _eventBus: { publish: () => {} },
-          _applyShellAllow: proto._applyShellAllow,
-          _applyDirectoryAllow: proto._applyDirectoryAllow,
-          _applyToolAllow: vi.fn(),
-        };
-        const config = await proto._grantSessionToolAllow.call(
-          ctx,
-          session,
+                    };
+        const config = await grantSessionToolAllow(
+          asSource(ctx),
+          asSession(session),
           'execute_shell',
           { command },
           ws,

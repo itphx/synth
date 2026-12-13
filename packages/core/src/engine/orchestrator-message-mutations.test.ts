@@ -24,6 +24,7 @@ import { DebugCollector } from '../debug.js';
 import { PermissionEvaluator } from './permission/evaluator.js';
 import { handleLlmFailure } from './orchestrator/errors.js';
 import { markTurnUserMessage } from './orchestrator/persistence-turn.js';
+import { grantSessionToolAllow } from './orchestrator/grants.js';
 import type { OrchestratorDepsSource } from './orchestrator/deps-wiring.js';
 import { finishLocalCommand, publishLocalCompletion } from './orchestrator/commands.js';
 import { BaseProvider, ProviderFactory } from '../providers/base.js';
@@ -49,12 +50,6 @@ const OLD_STAMP = '2024-01-01T00:00:00.000Z';
 const proto = ChatOrchestrator.prototype as unknown as {
   _handleCommand: (args: Record<string, unknown>) => Promise<unknown>;
   _handleDollarSkills: (args: Record<string, unknown>) => Promise<unknown>;
-  _grantSessionToolAllow: (
-    session: Session,
-    toolName: string,
-    toolArgs: Record<string, unknown>,
-    workingDir: string,
-  ) => Promise<{ rules: Record<string, unknown> }>;
 };
 
 function makeCtxBuilder(): ContextBuilder {
@@ -425,19 +420,24 @@ describe('точечные мутации сообщений оркестрат�
     });
   });
 
-  describe('грант прав сессии (_grantSessionToolAllow)', () => {
+  describe('грант прав сессии (grantSessionToolAllow)', () => {
+    /** Снимок полей фасада — тот же контекст, что раньше давал `this`. */
+    const sourceOf = (orch: ChatOrchestrator): OrchestratorDepsSource =>
+      (orch as unknown as { _depsSource: () => OrchestratorDepsSource })._depsSource();
+
     it('второй грант не затирает первый (правило из свежего settings.permission), updatedAt не двигается', async () => {
       const orch = orchestrator();
+      const source = sourceOf(orch);
       const session = await sessionManager.createSession({ title: 'Grant' });
       await ageSession(session.id);
       // Снимок вызывающего — **до** первого гранта (как у живого хода).
       const staleSnapshot = (await sessionManager.getSession(session.id))!;
 
-      const first = await proto._grantSessionToolAllow.call(
-        orch, staleSnapshot, 'read_file', { file_path: 'a.txt' }, tmpDir,
+      const first = await grantSessionToolAllow(
+        source, staleSnapshot, 'read_file', { file_path: 'a.txt' }, tmpDir,
       );
-      const second = await proto._grantSessionToolAllow.call(
-        orch, staleSnapshot, 'read_file', { file_path: 'b.txt' }, tmpDir,
+      const second = await grantSessionToolAllow(
+        source, staleSnapshot, 'read_file', { file_path: 'b.txt' }, tmpDir,
       );
 
       const expected = {
@@ -463,19 +463,20 @@ describe('точечные мутации сообщений оркестрат�
 
     it('грант дочерней сессии распространяется на родителя: правило из свежего документа, updatedAt не двигается', async () => {
       const orch = orchestrator();
+      const source = sourceOf(orch);
       const parent = await sessionManager.createSession({ title: 'Parent' });
       const child = await sessionManager.createSession({ title: 'Child', parentId: parent.id });
       await ageSession(parent.id);
       await ageSession(child.id);
 
       const childSnapshot = (await sessionManager.getSession(child.id))!;
-      await proto._grantSessionToolAllow.call(
-        orch, childSnapshot, 'read_file', { file_path: 'a.txt' }, tmpDir,
+      await grantSessionToolAllow(
+        source, childSnapshot, 'read_file', { file_path: 'a.txt' }, tmpDir,
       );
       // Второй грант (уже от устаревшего снимка ребёнка) — правило родителя тоже
       // накапливается, а не заменяется.
-      await proto._grantSessionToolAllow.call(
-        orch, childSnapshot, 'read_file', { file_path: 'b.txt' }, tmpDir,
+      await grantSessionToolAllow(
+        source, childSnapshot, 'read_file', { file_path: 'b.txt' }, tmpDir,
       );
 
       const expected = {

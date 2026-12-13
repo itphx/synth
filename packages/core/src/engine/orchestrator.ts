@@ -1,6 +1,6 @@
-import type { Message, Project, Session, ProviderConfig as SharedProviderConfig, TokenUsage, AgentDefinition, PromptMeta, PromptHistoryInfo, PromptToolDetail, ToolsPolicy, ToolsDisabledConfig, McpServerEffective, McpToolDetail, McpNetworkPolicy, SkillsDisabledRequest, ProfileStore, SessionWorktree, AttachmentModality, AttachmentsConfig, ModelConfig, ModelCompatibility, ContextWindowPolicy, ToolContext, CommandAuditEntry, CommandAuditTool, AuthorityPrincipal } from '@itphx/synth-shared';
+import type { Message, Project, Session, ProviderConfig as SharedProviderConfig, TokenUsage, AgentDefinition, PromptMeta, PromptHistoryInfo, PromptToolDetail, ToolsPolicy, ToolsDisabledConfig, McpServerEffective, McpToolDetail, McpNetworkPolicy, SkillsDisabledRequest, ProfileStore, SessionWorktree, AttachmentModality, AttachmentsConfig, ModelConfig, ModelCompatibility, ContextWindowPolicy, ToolContext, CommandAuditEntry, CommandAuditTool } from '@itphx/synth-shared';
 import { MessageRole, nowISO, generateId, makeTextPart } from '@itphx/synth-shared';;
-import type { RouterConfig, PermissionConfig, PermissionRule, PlanMode, SessionMode, SecurityConfig, LLMGatewayConfig, ReasoningLevel, PermissionDecision, PermissionPreview, InstructionsConfig, WorkspaceOutsideRootPolicy, DecisionConfig, SshMode } from '@itphx/synth-shared';
+import type { RouterConfig, PermissionConfig, PermissionRule, PlanMode, SessionMode, SecurityConfig, LLMGatewayConfig, ReasoningLevel, PermissionDecision, InstructionsConfig, WorkspaceOutsideRootPolicy, DecisionConfig, SshMode } from '@itphx/synth-shared';
 import type { AutoTitleConfig } from '@itphx/synth-shared/config';
 import { autoTitleConfigSchema } from '@itphx/synth-shared/config';
 import { autoTitleSession } from '../sessions/auto-title.js';
@@ -81,7 +81,6 @@ import { MicroPipeline } from './router/micro/index.js';
 import { TaskClassifier } from './router/micro/task-classifier.js';
 import { RulesModel, EmbeddingModel, MicroLlmModel, DecisionModel } from './router/micro/models/index.js';
 import type { MicroModel } from './router/micro/models/base.js';
-import { extractPaths } from './permission/evaluator.js';;
 import { computeToolAvailability } from './permission/availability.js';
 import {
   PermissionApprovalManager,
@@ -94,7 +93,6 @@ import type {
   PendingApprovalRecord,
   PendingApprovalRepository,
 } from '../storage/ports/pending-approval-repository.js';
-import { buildPermissionPreview } from './permission/preview.js';
 import { emptyPermissionConfig } from './permission/derive.js';
 import { resolveEffectivePermission } from './permission/effective.js';
 import { createFileStorage } from '../storage/storage-context.js';
@@ -164,7 +162,6 @@ import type { ExecutionProfileCatalog } from '../execution/profile-binding.js';
 import type { InjectionPolicy } from './security/prompt-injection.js';
 import { loadProtectedPaths } from './security/protected-paths.js';
 import type { ProtectedPathsPolicy } from './security/protected-paths.js';
-import { shellGrantPlan } from './security/shell-guard.js';
 // PROP-136 (слайс 136a): append-only аудит исполнений shell/песочных команд.
 import {
   DEFAULT_COMMAND_AUDIT_RETENTION_DAYS,
@@ -286,6 +283,15 @@ import {
   tryMidTurnCompression,
   tryOverflowRecovery,
 } from './orchestrator/media.js';
+// ADR-095 (шаг O9c): права и гранты — принципал хода, превью подтверждения,
+// форма правил и выдача сессионного allow, фиксация пары модели хода.
+import {
+  applySessionModelPair,
+  buildPermissionPreviewForTool,
+  grantRestoredSessionAllow,
+  grantSessionToolAllow as grantSessionToolAllowFn,
+  resolveToolPrincipal,
+} from './orchestrator/grants.js';
 import { buildCommandHandlerDeps, buildDebugSystemMessageDeps, buildFinishLocalCommandDeps, buildPersistenceDeps, buildProcessEarlyDeps, buildProcessFinalizeDeps, buildProcessSetupDeps, buildRepairOpenCallsDeps, buildRoutingDeps, buildSubagentResumeDepsSource, buildSummarizationDeps, buildToolContextDeps, buildToolLoopCallDeps, buildToolLoopExecuteDeps, buildToolLoopOutcomeDeps, buildToolLoopPrepareDeps, buildToolLoopStartDeps } from './orchestrator/deps-wiring-turn.js';
 
 
@@ -949,7 +955,7 @@ export class ChatOrchestrator {
       analytics: this._analytics,
       appendOutputLimitNotice: bindSource(appendOutputLimitNotice, () => this._depsSource()),
       appendOutputLimitStopRecord: bindSource(appendOutputLimitStopRecord, () => this._depsSource()),
-      applySessionModelPair: this._applySessionModelPair.bind(this),
+      applySessionModelPair: bindSource(applySessionModelPair, () => this._depsSource()),
       applySteerInjections: this._applySteerInjections.bind(this),
       approvalManager: this._approvalManager,
       attachmentCaches: this._attachmentCaches,
@@ -967,7 +973,7 @@ export class ChatOrchestrator {
       buildCommandAuditBase: this._buildCommandAuditBase.bind(this),
       buildCommandPolicyInput: this._buildCommandPolicyInput.bind(this),
       buildComposerContext: this._buildComposerContext.bind(this),
-      buildPermissionPreview: this._buildPermissionPreview.bind(this),
+      buildPermissionPreview: bindSource(buildPermissionPreviewForTool, () => this._depsSource()),
       buildToolContext: this._buildToolContext.bind(this),
       buildToolSelection: this._buildToolSelection.bind(this),
       cachePolicy: this._cachePolicy,
@@ -1012,6 +1018,7 @@ export class ChatOrchestrator {
       getBackgroundEnabled: this._getBackgroundEnabled,
       getMcpNetworkPolicy: this._getMcpNetworkPolicy,
       getMoveService: this._getMoveService,
+      getObfuscationMap: this._getObfuscationMap.bind(this),
       getProtectedPaths: this._getProtectedPaths.bind(this),
       getProtectedPathsEnabled: this._getProtectedPathsEnabled.bind(this),
       getProvider: this._getProvider.bind(this),
@@ -1025,8 +1032,9 @@ export class ChatOrchestrator {
       gitLocalTimeoutMs: this._gitLocalTimeoutMs,
       gitNetworkTimeoutMs: this._gitNetworkTimeoutMs,
       gitService: this._gitService,
-      grantRestoredSessionAllow: this._grantRestoredSessionAllow.bind(this),
-      grantSessionToolAllow: this._grantSessionToolAllow.bind(this),
+      grantRestoredSessionAllow: bindSource(grantRestoredSessionAllow, () => this._depsSource()),
+      grantSessionAllowResolved: this.grantSessionToolAllow.bind(this),
+      grantSessionToolAllow: bindSource(grantSessionToolAllowFn, () => this._depsSource()),
       handleCommand: this._handleCommand.bind(this),
       handleDebugSystemMessage: this._handleDebugSystemMessage.bind(this),
       handleDollarSkills: this._handleDollarSkills.bind(this),
@@ -1102,7 +1110,7 @@ export class ChatOrchestrator {
       resolveProjectWorkspace: this._resolveProjectWorkspace.bind(this),
       resolveSchedulerActive: this._resolveSchedulerActive.bind(this),
       resolveSessionWorkingDir: this._resolveSessionWorkingDir.bind(this),
-      resolveToolPrincipal: this._resolveToolPrincipal.bind(this),
+      resolveToolPrincipal: bindSource(resolveToolPrincipal, () => this._depsSource()),
       resolveWorkingDir: this._resolveWorkingDir.bind(this),
       routeProvider: this._routeProvider.bind(this),
       router: this._router,
@@ -1144,7 +1152,6 @@ export class ChatOrchestrator {
     };
   }
 
-
   private _resolveEffectiveAgentRole(agentRole: string | undefined): string | undefined {
     if (!agentRole || !this._agentRegistry) return agentRole;
     if (this._agentRegistry.get(agentRole)) return agentRole;
@@ -1153,32 +1160,6 @@ export class ChatOrchestrator {
     return agentRole;
   }
 
-  /**
-   * Принципал хода для тулов проектов/сессий (`list_projects`, `get_project`,
-   * `list_sessions`, …): id пользователя, роли профиля и группы.
-   *
-   * Владелец сессии — человек: `ownerId` → `userId` → `local` (standalone).
-   * Роли читаются из профиля (`loadProfile`); нет стора/профиля/ошибка чтения —
-   * пустой набор (fail-closed: elevated-права не выдаются «по умолчанию»).
-   *
-   * ADR-140 Ф2: **группы** берутся из принципала хода (`turnPrincipal`) —
-   * это снимок, зафиксированный при приёме ввода (ADR-106 Ф4); из профиля
-   * они не читаются (в core источника групп нет).
-   */
-  private async _resolveToolPrincipal(
-    session: Session,
-    turnPrincipal?: AuthorityPrincipal,
-  ): Promise<{ userId: string; roles: string[]; groups: string[] }> {
-    const userId = session.ownerId || session.userId || 'local';
-    const groups = [...(turnPrincipal?.groups ?? [])];
-    if (!this._profilesStore) return { userId, roles: [], groups };
-    try {
-      const profile = await this._profilesStore.loadProfile(userId);
-      return { userId, roles: profile?.roles ?? [], groups };
-    } catch {
-      return { userId, roles: [], groups };
-    }
-  }
 
   /**
    * Определение агента по роли с фоллбеком на агента по умолчанию.
@@ -1259,30 +1240,6 @@ export class ChatOrchestrator {
   private _securityMessage(decision: PermissionDecision, lang: string): string | undefined {
     if (!decision.messageId) return undefined;
     return this._contextConfig?.getSecurityMessage(decision.messageId, lang, decision.params) ?? undefined;
-  }
-
-  /**
-   * ADR-029 (аддитивно): превью изменений для запроса подтверждения —
-   * unified diff по файлам, которые тул собирается изменить
-   * (`write_file`/`edit_file`/`patch`).
-   *
-   * Считается «по возможности»: бинарный/огромный файл, неоднозначная правка
-   * или сбой расчёта → превью просто отсутствует, запрос подтверждения от
-   * этого не ломается. Секреты в диффе маскируются плейсхолдерами карты
-   * обфускации сессии (ADR-036).
-   */
-  private async _buildPermissionPreview(
-    toolName: string,
-    args: Record<string, unknown>,
-    workingDir: string,
-    sessionId: string,
-  ): Promise<PermissionPreview | undefined> {
-    try {
-      const secretsMap = await this._getObfuscationMap(sessionId);
-      return await buildPermissionPreview({ toolName, args, workingDir, secretsMap });
-    } catch {
-      return undefined;
-    }
   }
 
   /** Карта обфускации сессии (ADR-036): плейсхолдер → реальное значение. */
@@ -2300,7 +2257,7 @@ export class ChatOrchestrator {
         }`,
       );
     }
-    const granted = await this._grantSessionToolAllow(session, toolName, toolArgs, workingDir, trigger);
+    const granted = await grantSessionToolAllowFn(this._depsSource(), session, toolName, toolArgs, workingDir, trigger);
     // ADR-029 (chain-no-copy): наружу — **эффективные** правила (собственные,
     // с грантом, поверх унаследованных по цепочке `parentId`). Без резолва
     // вызывающий получил бы конфиг без правил родителя.
@@ -2308,43 +2265,6 @@ export class ChatOrchestrator {
       ...session,
       settings: { ...session.settings, permission: granted },
     });
-  }
-
-  /**
-   * ADR-155 (аддендум B2): «Разрешить в сессии» для **восстановленного**
-   * ожидания — по durable-записи, а не по снимку в памяти.
-   *
-   * Вызывается резолвером начала хода **после** исполнения подтверждённого
-   * вызова (порядок «исполнение → грант → снятие записи»): человек ответил
-   * `once: false`, и его намерение выдать правило доводится до правил сессии тем
-   * же швом, что живой путь (`grantSessionToolAllow`) — иначе перевзведённое
-   * ожидание исполняло инструмент, но правило не писало, и следующий такой же
-   * вызов спрашивал заново.
-   *
-   * `trigger` — структурный «виновник» из снимка ожидания (`record.trigger`):
-   * только `params`/`askKind`, ровно как у legacy-ветки HTTP-ответа. `paths`
-   * (внешние пути проверки) не durable; для `external` шов берёт путь из
-   * `params.path`, поэтому грант остаётся тем же, что показали человеку. Для
-   * `execute_shell` без trigger'а грант **не выдаётся** — fail-closed внутри шва
-   * (паттерн «на всю команду» шире одобренного, ADR-029).
-   */
-  private async _grantRestoredSessionAllow(
-    session: Session,
-    record: PendingApprovalRecord,
-  ): Promise<void> {
-    const trigger: PermissionGrantTrigger | undefined = record.trigger?.askKind
-      || record.trigger?.params
-      ? {
-        ...(record.trigger.params ? { params: record.trigger.params } : {}),
-        ...(record.trigger.askKind ? { askKind: record.trigger.askKind } : {}),
-      }
-      : undefined;
-    await this.grantSessionToolAllow(
-      session,
-      record.toolName,
-      record.arguments ?? {},
-      trigger,
-    );
   }
 
   /**
@@ -5112,44 +5032,6 @@ export class ChatOrchestrator {
     );
   }
 
-  /**
-   * ADR-156: зафиксировать **фактическую** пару хода в настройках сессии.
-   *
-   * Группа (балансир) выбирает вариант на границе хода; в историю, счётчики и
-   * события обязана попасть именно эта пара, а `settings.modelGroup` остаётся
-   * id группы. Запись — точечная (`mutateMeta`, ADR-144; `touchUpdatedAt:false` —
-   * служебная смена, время сессии не двигается) и только при реальном
-   * изменении. Кэш занятости контекста сбрасывается: он посчитан для окна
-   * прежней модели (ADR-148).
-   */
-  private async _applySessionModelPair(args: {
-    session: Session;
-    groupId: string;
-    provider: string;
-    model: string;
-  }): Promise<void> {
-    const { session, provider, model } = args;
-    const changed = session.settings.provider !== provider || session.settings.model !== model;
-    // Живой объект сессии обновляется всегда: остаток хода читает настройки
-    // отсюда (иначе собрали бы запрос «старой» парой).
-    session.settings.provider = provider;
-    session.settings.model = model;
-    if (!changed) return;
-    try {
-      await this._sessionManager.mutateMeta(session.id, (meta) => {
-        meta.settings.provider = provider;
-        meta.settings.model = model;
-        delete meta.contextTokens;
-        delete meta.contextWindow;
-        return true;
-      }, { touchUpdatedAt: false, shouldWrite: () => true });
-    } catch (e) {
-      // Правка не удалась — ход продолжается фактической парой (она уже в
-      // живом объекте сессии); отказ здесь был бы хуже ответа.
-      warning('ORCHESTRATOR', `не удалось сохранить пару группы ${args.groupId}: ${e}`);
-    }
-  }
-
   static _sessionMessagesToLlm(
     messages: Message[],
     currentAgentRole?: string,
@@ -5302,233 +5184,5 @@ export class ChatOrchestrator {
       getSession: (id) => this._sessionManager.getSession(id),
       fallback: this._permissionConfig,
     });
-  }
-
-  /** Строит permission-конфиг с добавленным грантом для заданной базы правил. */
-  /**
-   * Shell-грант паттернами (`execute_shell: { "git status *": "allow" }`).
-   * Строка `allow` (весь инструмент) не понижается; строка `deny` — грант
-   * не выдаётся вовсе (запрет одобрением не перебивается).
-   */
-  private _applyShellAllow(
-    cfg: PermissionConfig | undefined,
-    patterns: string[],
-  ): PermissionConfig {
-    const base = cfg ?? {
-      rules: { ...this._permissionConfig.rules },
-      askTimeoutMs: this._permissionConfig.askTimeoutMs,
-    };
-    const rules = { ...base.rules };
-    const current = rules.execute_shell;
-    if (current !== 'allow' && current !== 'deny') {
-      const existing = (typeof current === 'object' && current)
-        ? { ...(current as Record<string, string>) }
-        : {};
-      // Строковое `ask` при конвертации в объект теряло catch-all: неодобренные
-      // команды проваливались в дефолт `allow` — это шире одобренного.
-      // Поэтому переносим `ask` в `'*': 'ask'`: одобренные паттерны
-      // разрешены, остальные спрашиваются дальше.
-      if (current === 'ask') existing['*'] = 'ask';
-      for (const pattern of patterns) existing[pattern] = 'allow';
-      rules.execute_shell = existing as PermissionRule;
-    }
-    return { ...base, rules };
-  }
-
-  private _applyToolAllow(
-    cfg: PermissionConfig | undefined,
-    toolName: string,
-    paths: string[],
-  ): PermissionConfig {
-    const base = cfg ?? {
-      rules: { ...this._permissionConfig.rules },
-      askTimeoutMs: this._permissionConfig.askTimeoutMs,
-    };
-    const rules = { ...base.rules };
-    if (paths.length > 0) {
-      if (rules[toolName] !== 'allow') {
-        const existing = (typeof rules[toolName] === 'object' && rules[toolName])
-          ? { ...(rules[toolName] as Record<string, string>) }
-          : {};
-        for (const p of paths) existing[p] = 'allow';
-        rules[toolName] = existing as PermissionRule;
-      }
-    } else {
-      rules[toolName] = 'allow';
-    }
-    return { ...base, rules };
-  }
-
-  /**
-   * Грант каталогом (`permission.rules.external_directory`): `'<dir>/*' → allow'`
-   * и `'<dir>' → allow` (сам каталог).
-   *
-   * Строковый `allow` уже разрешает всё — не понижаем; строковый `deny` грантом
-   * не перебивается. Существующие ключи объекта сохраняются, строковый `ask`
-   * переносится в catch-all `'*': 'ask'` (как у shell-гранта), чтобы
-   * неодобренные внешние пути продолжали спрашиваться.
-   *
-   * Точный паттерн каталога обязателен: `*` не пересекает `/`, поэтому `<dir>/*`
-   * покрывает только **содержимое** каталога. Когда виновник ask'а — сам каталог
-   * (`ls <dir>`, `cd <dir>`, совпадение глоба-каталог), одного `<dir>/*` не
-   * хватало: человек нажимал «Разрешить в сессии», а вопрос возвращался (цикл
-   * одобрений). Гранулярность гранта при этом не расширяется — разрешается
-   * ровно тот каталог, который был одобрен, и его непосредственное содержимое.
-   */
-  private _applyDirectoryAllow(
-    cfg: PermissionConfig | undefined,
-    directories: readonly string[],
-  ): PermissionConfig {
-    const base = cfg ?? {
-      rules: { ...this._permissionConfig.rules },
-      askTimeoutMs: this._permissionConfig.askTimeoutMs,
-    };
-    const rules = { ...base.rules };
-    const current = rules.external_directory;
-    if (directories.length > 0 && current !== 'allow' && current !== 'deny') {
-      const existing = (typeof current === 'object' && current)
-        ? { ...(current as Record<string, string>) }
-        : {};
-      if (current === 'ask') existing['*'] = 'ask';
-      for (const dir of directories) {
-        const normalized = normalize(dir);
-        existing[normalized] = 'allow';
-        const pattern = normalized.endsWith('/') ? `${normalized}*` : `${normalized}/*`;
-        existing[pattern] = 'allow';
-      }
-      rules.external_directory = existing as PermissionRule;
-    }
-    return { ...base, rules };
-  }
-
-  /**
-   * ADR-029: «Разрешить в сессии» (once:false). Если у вызова есть файловые
-   * параметры — одобряет КОНКРЕТНЫЕ абсолютные пути (правило-объект
-   * `rules[tool] = { path: 'allow' }`), иначе (shell/task/mcp) — весь тул.
-   * Если тул уже разрешён полностью ('allow') — не понижает до пути.
-   *
-   * Для shell-гранта `trigger` (вид ask'а + параметры виновника) задаётся
-   * вызывающим, у которого есть решение permission-слоя:
-   *  - `dynamic` — грант **каталогом** (`external_directory`, `<dir>/*`);
-   *  - `protected`/`mutation`/`cwd` — жёсткий слой выше правил (ADR-029),
-   *    грант не выдаётся вообще (`save: []`, без каталогов).
-   *
-   * **Без `trigger` грант для `execute_shell` не выдаётся** (fail-closed):
-   * виновник неизвестен, а паттерн «на всю команду» (legacy `shellSavePatterns`)
-   * шире одобренного — для `rm -rf /srv/data` это вечный `rm *`. Такой случай
-   * — восстановленное после рестарта ожидание, у которого снимок trigger'а
-   * отсутствует (запись старше её появления): одобрение снимает вопрос, но
-   * правило в сессию не пишется. Для не-shell тулов поведение прежнее (грант
-   * по путям).
-   *
-   * Инвариант ADR-029: грант **не** снимает `deny`, `approvalPaths`,
-   * `protected`/`mutation`/`cwd` (жёсткий слой выше правил) и не расширяет
-   * периметр: динамика покрывается каталогом виновника, а не всей командой.
-   */
-  private async _grantSessionToolAllow(
-    session: Session,
-    toolName: string,
-    toolArgs: Record<string, unknown>,
-    workingDir: string,
-    trigger?: PermissionGrantTrigger,
-  ): Promise<PermissionConfig> {
-    const paths = extractPaths(toolName, toolArgs, workingDir);
-    const isShellTool = toolName === 'execute_shell';
-    const shellCommand = isShellTool && typeof toolArgs.command === 'string'
-      ? toolArgs.command
-      : null;
-    // `execute_shell` без команды — грант не выдаём (fail-closed): правило
-    // «по путям» (`_applyToolAllow` пишет ключ-путь, напр. `cwd`) permission-слой
-    // для shell читает как разрешение **всех** команд в этом каталоге — это
-    // шире одобренного. Штатно у shell-вызова команда есть всегда.
-    if (isShellTool && shellCommand === null) {
-      return session.settings.permission ?? this._permissionConfig;
-    }
-    // База для каталогов гранта — то же, что `shellCwd` shell-policy: `cwd`
-    // тула (относительно рабочего каталога) или рабочий каталог сессии.
-    const grantCwd = typeof toolArgs.cwd === 'string' && toolArgs.cwd.trim() !== ''
-      ? resolvePath(toolArgs.cwd, workingDir)
-      : workingDir;
-    // План гранта по сегменту-виновнику (ADR-029): без trigger'а (или при
-    // askKind ≠ 'dynamic') план пуст — грант не выдаётся.
-    const grantPlan = shellCommand !== null
-      ? shellGrantPlan(shellCommand, trigger, { cwd: grantCwd })
-      : null;
-    const shellPatterns = grantPlan !== null && grantPlan.patterns.length > 0
-      ? grantPlan.patterns
-      : null;
-    const shellDirectories = grantPlan?.directories ?? [];
-    // Shell-грант выдаётся ТОЛЬКО паттернами/каталогами: если команда
-    // нерезолвима (`null`) или ни паттернов, ни каталогов нет,
-    // `execute_shell: 'allow'` выдавать нельзя — это шире одобренного. Текущий
-    // вызов уже одобрен один раз, будущие спросят снова; конфиг не меняем и
-    // зря не сохраняем/паблишим.
-    if (shellCommand !== null
-      && (shellPatterns === null || shellPatterns.length === 0)
-      && shellDirectories.length === 0) {
-      return session.settings.permission ?? this._permissionConfig;
-    }
-    const apply = (cfg: PermissionConfig | undefined): PermissionConfig => {
-      if (shellCommand === null) return this._applyToolAllow(cfg, toolName, paths);
-      let next = cfg;
-      if (shellPatterns !== null && shellPatterns.length > 0) {
-        next = this._applyShellAllow(next, shellPatterns);
-      }
-      if (shellDirectories.length > 0) next = this._applyDirectoryAllow(next, shellDirectories);
-      return next ?? this._permissionConfig;
-    };
-    // База правила читается **внутри мутатора** (`meta` — свежий документ из
-    // хранилища), а не из `session`: у живого хода и у HTTP-ответа на
-    // восстановленное ожидание это снимок на момент вызова. Грант от снимка
-    // затирал более свежие правила — при нескольких одобрениях подряд в
-    // «Сессионных одобрениях» оставался только последний пункт.
-    // `touchUpdatedAt:false` — выдача разрешения не «оживляет» сессию в списках
-    // (паритет с прежним `saveSession`).
-    let next: PermissionConfig = session.settings.permission ?? this._permissionConfig;
-
-    const granted = await this._sessionManager.mutateMeta(session.id, (meta) => {
-      const applied = apply(meta.settings.permission);
-      meta.settings = { ...meta.settings, permission: applied };
-      // Настройки возвращаем из мутатора — событие несёт свежий документ.
-      return { next: applied, settings: meta.settings };
-    }, { touchUpdatedAt: false });
-    // Паритет с прежним `withLock`+`saveSession`: отсутствие сессии — ошибка,
-    // а не молчаливый пропуск гранта (вызывающий считает правило записанным).
-    if (!granted.found) throw new Error(`Session ${session.id} not found`);
-    next = granted.value.next;
-    this._eventBus.publish(session.id, 'session.updated', {
-      session_id: session.id,
-      settings: granted.value.settings,
-    });
-
-    // Аудит выдачи shell-гранта больше не пишется отдельным событием
-    // `action:'grant'`: решение «Разрешить в сессии» попадает в журнал решений
-    // (`scope:'permission'`) одним из двух путей — по ответу пользователя
-    // (`onDecision` менеджера ожиданий, `after.granted` из плана гранта),
-    // либо, если ожидание разрешено переоценкой по новому правилу, — по решению
-    // по правилу. Дубля `grant`+`allow` нет.
-
-    // ADR-029: «Разрешить в сессии» для сабагентской (дочерней) сессии
-    // распространяется и на родителя (parentId): путь в правиле — абсолютный
-    // канонический, поэтому грант совпадёт при чтении того же файла и родителем,
-    // и ребёнком. Родительский грант обновляет и effectivePermissionConfig, и
-    // PermissionEvaluator при следующей обработке (сессия сохраняется в store).
-    if (session.parentId) {
-      const parentId = session.parentId;
-      const parentGranted = await this._sessionManager.mutateMeta(parentId, (meta) => {
-        const applied = apply(meta.settings.permission);
-        meta.settings = { ...meta.settings, permission: applied };
-        return { settings: meta.settings };
-      }, { touchUpdatedAt: false });
-      // Паритет с прежним `withLock`: нет родителя — ошибка (грант ребёнка уже
-      // записан, но молча «половина» правила хуже явного сбоя).
-      if (!parentGranted.found) throw new Error(`Session ${parentId} not found`);
-      this._eventBus.publish(parentId, 'session.updated', {
-        session_id: parentId,
-        settings: parentGranted.value.settings,
-      });
-    }
-
-    return next;
   }
 }
