@@ -61,7 +61,11 @@ const SOURCE_EXT = /\.(?:ts|tsx|mts|cts)$/;
  */
 const KNOWN_PUBLISHERS: readonly string[] = [
   'packages/backend/src/routes/sessions.ts',
-  'packages/core/src/engine/orchestrator.ts',
+  // ADR-095 шаг O9d: ручная компактизация контекста уехала в
+  // `orchestrator/context-flow.ts` — тот же сайт публикации сводки
+  // (`serializeSession(meta, SUMMARY_SERIALIZE_OPTS)` после записи кэша
+  // занятости), сменился только файл. Поведение не менялось.
+  'packages/core/src/engine/orchestrator/context-flow.ts',
   // ADR-095 шаг O9b: инъекция медиа результатов тулов уехала в
   // `orchestrator/media.ts` — тот же сайт публикации сводки
   // (`serializeSession(updated, SUMMARY_SERIALIZE_OPTS)` после `addMessage`),

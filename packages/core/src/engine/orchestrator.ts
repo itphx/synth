@@ -17,7 +17,6 @@ import type { EventBus } from '../events/bus.js';
 import { DebugCollector } from '../debug.js';
 
 import type { LLMMessage, CancellationToken, BaseProvider, CachePolicy } from '../providers/base.js';;
-import { resolveProviderCompatibility } from '../providers/base.js';;
 import { ContextBuilder } from './context/builder.js';
 import { ContextOptimizer } from './context/optimizer.js';
 import type { ContextOptimizerGatewayHooks } from './context/optimizer.js';
@@ -32,11 +31,9 @@ import type { SkillRuntime, SkillScopeOptions } from './skills/types.js';
 import type { CommandRuntime } from '@itphx/synth-shared';
 import { calibrateCharsPerToken, estimateTokens, DEFAULT_CHARS_PER_TOKEN } from './context/token-ratio.js';
 // Решение «влезает ли промпт» — единый шов для приёма сообщения и старта хода
-// (правило и источник окна — `context-fit.ts`).
-import { assertContextFits, resolveContextWindowInfo } from './context/context-fit.js';
+// (правило и источник окна — `context-fit.ts`; ADR-095 шаг O9d: реализация —
+// `orchestrator/context-flow.ts`).
 import type { ContextFitResult, ContextWindowProbe } from './context/context-fit.js';
-// ADR-119: занятость контекста — тот же расчёт, что у `context_usage` в DTO.
-import { computeContextUsage } from './context/context-usage.js';
 import { DEFAULT_SUBAGENT_MAX_INPUT_TOKENS, DEFAULT_SUBAGENT_DEPTH } from '@itphx/synth-shared/config';
 import { agentKeyOf } from './context/prompt-state.js';
 import {
@@ -107,8 +104,6 @@ import type { WorktreeService } from './worktree/service.js';
 // ADR-115: ссылки на вложения → байты: единственный шов перед вызовом провайдера
 // (ADR-095 шаг O9b: реализация — `orchestrator/media.ts`).
 
-
-import { serializeSession, SUMMARY_SERIALIZE_OPTS } from '../server/serialize.js';
 
 // ADR-155 п. 4: конверт `<task_result>` продолжения ребёнка — один на все пути.
 // ADR-155 п. 4/6: доигрывание открытых `task`-вызовов (шов `turn-repair`).
@@ -184,14 +179,13 @@ import type { ProviderLoadRegistry } from './llm/concurrency.js';
 import type { AuthorityGateHook, AuthorityShadowHook } from './authority/hook.js';
 import { t as sm } from './system-messages.js';
 import { appendStopRecord } from './stop-record.js';
-import type { BudgetGate, BudgetStepVerdict } from '../budgets/types.js';
+import type { BudgetGate } from '../budgets/types.js';
 // ADR-041 × opencode `tool.input-incomplete`: аргументы tool-call'а, оборванные
 // лимитом вывода, не исполняются — модели возвращается причина с подсказкой.
 // ADR-095 (шаг 6a): вынесенные модули оркестратора (тонкие делегации).
 import { computeMessageCost, resolveMessageModel, estimateUsage, estimatePromptChars as estimatePromptCharsFn } from './orchestrator/usage.js';
 import { recordAuxUsage, type AuxUsageInput } from './usage-accounting.js';
 import { publishFsChange } from './orchestrator/fs-change.js';
-import { applySteerInjections } from './steering/apply.js';
 import type { SteerRequeueResult } from './steering/apply.js';
 import { saveAssistantMessage, getAssistantSecrets, resolveAssistantStatus } from './orchestrator/persistence.js';
 // ADR-095 (шаг O9a): запись в историю по ходу (результаты вызовов/шага, метка
@@ -217,17 +211,12 @@ import {
   publishTurnStarted,
 } from './orchestrator/turn-events.js';
 import { handleLlmFailure, type LlmFailureContext } from './orchestrator/errors.js';
-import {
-  compressionFailureReason,
-  createCompressionSummarySaver,
-  forceCompression,
-} from './orchestrator/compression.js';
 import { resolveModelContextWindow, getEffectiveModel, wrapWithGateway, getProvider, routeProvider, modelGroupTurnKey, type ProviderOverrides, type RouteProviderDeps, type RouteProviderOptions, type RouteProviderResult } from './orchestrator/routing.js';;
 // ACL модели: тот же резолвер доступа, что у HTTP-приёма, WS-канала и тула `task`.
 import { findForbiddenModelPair, type ModelAccessHolder, type ModelAccessPrincipal, type ModelPairRef } from '../models/model-access.js';
 // ADR-156: модель-группы (балансиры) — резолв варианта на границе хода.
 import type { ModelGroupAttemptsTracker, ModelGroupPairKey, ModelGroupResolution } from '../models/model-groups.js';
-import { DEFAULT_MAX_OUTPUT_TOKENS, resolveMaxOutputTokens } from './orchestrator/max-output.js';
+import { DEFAULT_MAX_OUTPUT_TOKENS } from './orchestrator/max-output.js';
 import { sessionMessagesToLlm as sessionMessagesToLlmFn, buildPromptHistoryInfo as buildPromptHistoryInfoFn, lastPromptMeta as lastPromptMetaFn, instructionsMemoKey as instructionsMemoKeyFn, resolveTurnQuery as resolveTurnQueryFn, type CurrentModelPair, type LlmHistoryOptions } from './orchestrator/prompt-info.js';
 import { resolveHistoryNormalization } from './orchestrator/history-normalize.js';
 import { publishLocalCompletion as publishLocalCompletionFn, finishLocalCommand as finishLocalCommandFn, type FinishLocalCommandDeps, type LocalCommandDescriptor } from './orchestrator/commands.js';
@@ -292,11 +281,19 @@ import {
   grantSessionToolAllow as grantSessionToolAllowFn,
   resolveToolPrincipal,
 } from './orchestrator/grants.js';
+// ADR-095 (шаг O9d): контекст, overflow и steering — проверка окна, ручная
+// компактизация, предупреждение о заполненности, остановка по бюджету и
+// применение инъекций на границе шага.
+import {
+  applyBudgetStop,
+  applySteerInjectionsFlow,
+  checkContextFit as checkContextFitFn,
+  compactSessionContext as compactSessionContextFn,
+  publishContextLimitWarning,
+  resolveContextFitReserve,
+} from './orchestrator/context-flow.js';
 import { buildCommandHandlerDeps, buildDebugSystemMessageDeps, buildFinishLocalCommandDeps, buildPersistenceDeps, buildProcessEarlyDeps, buildProcessFinalizeDeps, buildProcessSetupDeps, buildRepairOpenCallsDeps, buildRoutingDeps, buildSubagentResumeDepsSource, buildSummarizationDeps, buildToolContextDeps, buildToolLoopCallDeps, buildToolLoopExecuteDeps, buildToolLoopOutcomeDeps, buildToolLoopPrepareDeps, buildToolLoopStartDeps } from './orchestrator/deps-wiring-turn.js';
 
-
-/** Порог заполненности контекстного окна (%), после которого публикуем context.limit_warning. */
-const CONTEXT_LIMIT_WARNING_PERCENT = 90;
 
 import type { OrchestratorOptions } from './orchestrator/options.js';
 import type {
@@ -956,7 +953,7 @@ export class ChatOrchestrator {
       appendOutputLimitNotice: bindSource(appendOutputLimitNotice, () => this._depsSource()),
       appendOutputLimitStopRecord: bindSource(appendOutputLimitStopRecord, () => this._depsSource()),
       applySessionModelPair: bindSource(applySessionModelPair, () => this._depsSource()),
-      applySteerInjections: this._applySteerInjections.bind(this),
+      applySteerInjections: bindSource(applySteerInjectionsFlow, () => this._depsSource()),
       approvalManager: this._approvalManager,
       attachmentCaches: this._attachmentCaches,
       attachmentsConfig: this._attachmentsConfig,
@@ -1092,7 +1089,7 @@ export class ChatOrchestrator {
       resolveAgentDefinition: this._resolveAgentDefinition.bind(this),
       resolveAssistantStatus,
       resolveAttachmentBlobs: bindSource(resolveAttachmentBlobs, () => this._depsSource()),
-      resolveContextFitReserve: this._resolveContextFitReserve.bind(this),
+      resolveContextFitReserve: bindSource(resolveContextFitReserve, () => this._depsSource()),
       resolveContextWindow: this._resolveContextWindow,
       resolveEffectiveAgentRole: this._resolveEffectiveAgentRole.bind(this),
       resolveMcpDecisions: this._resolveMcpDecisions.bind(this),
@@ -2804,7 +2801,7 @@ export class ChatOrchestrator {
     const model = args.model || args.session.settings.model || '';
     const input = {
       workingDir: args.workingDir,
-      contextWindow: this._resolveModelContextWindow(model),
+      contextWindow: resolveModelContextWindow(model, this._optimizer),
       model,
       language: args.language,
       projectId: args.session.projectId ?? args.project.id,
@@ -4178,7 +4175,7 @@ export class ChatOrchestrator {
       // маршрута → настройка сессии.
       const stepModelId = provider.model || modelName || session.settings.model || '';
       // Предупреждение о заполненности контекстного окна (fire-and-forget, не блокирует вызов)
-      this._publishContextLimitWarning(session.id, modelName, messagesForLlm);
+      publishContextLimitWarning(this._depsSource(), session.id, modelName, messagesForLlm);
 
       st.stepLimitStepDone = false;
       st.stepLimitExecuted = false;
@@ -4451,7 +4448,7 @@ export class ChatOrchestrator {
       // «почему остановилось») и `queueStopped`, чтобы следующий ход не
       // стартовал без человека. Ошибки записи финализацию не отменяют.
       if (st.budgetStop) {
-        await this._applyBudgetStop({
+        await applyBudgetStop(this._depsSource(), {
           sessionId: session.id,
           streamId,
           turnId,
@@ -4502,71 +4499,6 @@ export class ChatOrchestrator {
    * `saveSession`, который его не бампил). Best-effort: сбой записи ход не
    * роняет (метка нужна UI и подавлению, а не самому ответу).
    */
-  /**
-   * ADR-157: зафиксировать исчерпание бюджета после финала хода.
-   *
-   * Два действия, оба best-effort:
-   * 1. **Durable-причина** `budget_exhausted` (`appendStopRecord`) — следующая
-   *    модель видит, почему ход оборвался, а UI рисует плашку по `metadata.reason`.
-   * 2. **`status.queueStopped`** — следующий ход не стартует сам: очередь ждёт
-   *    человека (`POST /queue/:id/resume`) или нового ввода. Без этого очередь
-   *    запускала бы ходы подряд, каждый из которых не мог бы пройти лимит.
-   *
-   * Дедупликация — `streamId` хода: повторный терминальный статус записи не
-   * добавляет. Ошибки не пробрасываются (финализация уже завершена).
-   */
-  private async _applyBudgetStop(args: {
-    sessionId: string;
-    streamId: string;
-    turnId: string;
-    providerName?: string;
-    model?: string;
-    agentRole?: string;
-    verdict: BudgetStepVerdict;
-  }): Promise<void> {
-    const { verdict } = args;
-    try {
-      await appendStopRecord({
-        sessionManager: this._sessionManager,
-        eventBus: this._eventBus,
-        sessionId: args.sessionId,
-        input: {
-          reason: 'budget_exhausted',
-          limit: verdict.limit,
-          budgetScope: verdict.scope,
-          budgetPeriod: verdict.period,
-          budgetUsed: verdict.used,
-          ...(verdict.currency ? { budgetCurrency: verdict.currency } : {}),
-          turnId: args.turnId,
-          streamId: args.streamId,
-          ...(args.providerName ? { provider: args.providerName } : {}),
-          ...(args.model ? { model: args.model } : {}),
-          ...(args.agentRole ? { agentRole: args.agentRole } : {}),
-        },
-        dedupeKey: args.streamId,
-        obfuscate: (m) => this.obfuscateUserMessageForHistory(args.sessionId, m),
-      });
-    } catch (err) {
-      warning(
-        'ORCHESTRATOR',
-        `Не удалось записать причину остановки (budget_exhausted): `
-          + `${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-    try {
-      await this._sessionManager.mutateMeta(args.sessionId, (meta) => {
-        meta.status.queueStopped = true;
-        meta.status.queueStoppedAt = nowISO();
-      }, { touchUpdatedAt: false });
-    } catch (err) {
-      warning(
-        'ORCHESTRATOR',
-        `Не удалось остановить очередь после исчерпания бюджета: `
-          + `${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-  }
-
   cancel(streamId: string): void {
     const token = this._cancellationTokens.get(streamId);
     if (token) token.cancel();
@@ -4782,82 +4714,13 @@ export class ChatOrchestrator {
   }
 
   /**
-   * Размер контекстного окна модели: приоритет у сохранённого значения
-   * (ModelConfig.contextWindow через оптимизатор), иначе справочник.
-   */
-  private _resolveModelContextWindow(modelName: string): number {
-    return resolveModelContextWindow(modelName, this._optimizer);
-  }
-
-  /**
-   * Требует ли модель обязательного reasoning (adaptive thinking в том же
-   * `max_tokens`).
-   *
-   * Источник ровно тот же, что у создания провайдера
-   * (`routing.ts: callMaxOutputTokens`): явное значение модели в каталоге →
-   * явное значение провайдера → эвристика протокола/хоста. Нужен везде, где
-   * считается резерв под вывод (предохранитель окна, pre-flight приёма
-   * сообщения): reasoning-пол `REASONING_MIN_OUTPUT_TOKENS` — часть резерва, и
-   * без него `allowLimit` завышается.
-   */
-  private _resolveRequiresReasoning(providerName: string, modelName: string): boolean {
-    const providerConfig = this._providerLoader(providerName);
-    if (!providerConfig) return false;
-    try {
-      return resolveProviderCompatibility({
-        type: providerConfig.type,
-        name: providerConfig.name,
-        url: providerConfig.baseUrl,
-        model: modelName,
-        compatibility: this._resolveModelCompatibility?.(providerName, modelName)
-          ?? providerConfig.compatibility,
-      }).requireReasoning;
-    } catch {
-      // Эвристика сломаться не должна, но резерв без пола — не повод падать.
-      return false;
-    }
-  }
-
-  /**
-   * Резерв под вывод для проверки окна — единый расчёт для предохранителя в
-   * шаге цикла и для pre-flight приёма сообщения.
-   *
-   * В шаге цикла есть только оценка промпта (точный `usage` предыдущего вызова
-   * — забота провайдера), поэтому `inputMeasuredTokens` не передаётся.
-   * `requireReasoning` обязателен: у reasoning-модели пол
-   * `REASONING_MIN_OUTPUT_TOKENS` входит в фактический `max_tokens` запроса, и
-   * `allowLimit` без него завышается ровно на эту разницу.
-   */
-  private _resolveContextFitReserve(args: {
-    session: Pick<Session, 'settings'>;
-    providerName: string;
-    modelName: string;
-    windowTokens: number;
-    estimatedTokens: number;
-  }): number {
-    return resolveMaxOutputTokens({
-      sessionMax: args.session.settings.maxTokens,
-      modelMax: this._resolveModelMaxOutputTokens?.(args.providerName, args.modelName),
-      configMax: this._defaultMaxOutputTokens,
-      requireReasoning: this._resolveRequiresReasoning(args.providerName, args.modelName),
-      ...(args.windowTokens > 0 ? { contextWindow: args.windowTokens } : {}),
-      ...(args.estimatedTokens > 0 ? { inputEstimatedTokens: args.estimatedTokens } : {}),
-    });
-  }
-
-  /**
    * Pre-flight проверка объёма промпта относительно окна модели — **единый
    * шов** (`assertContextFits`) для приёма сообщения (`POST /sessions/:id/prompt`)
    * и страховки на старте хода.
    *
-   * Оценка: база — либо готовая (`estimatedTokens` — вызывающий уже посчитал
-   * по истории), либо кэш занятости сессии (`contextTokens`, ADR-148 этап 5:
-   * то же значение `estimatePromptTokens`, записанное в конце хода), плюс
-   * оценка новых символов сообщения тем же chars-per-token, что у промпта
-   * (`estimateTokens`).
-   *
-   * Блокировка — только реальное превышение по окну ИЗ КАТАЛОГА и только при
-   * политике `enforce` (решение владельца); «примерное» окно не блокирует.
+   * ADR-095 (шаг O9d): тело вынесено в `orchestrator/context-flow.ts`
+   * (`checkContextFit`); здесь — публичная точка входа фасада с прежней
+   * сигнатурой.
    */
   async checkContextFit(input: {
     session: Pick<Session, 'settings' | 'contextTokens'>;
@@ -4866,53 +4729,15 @@ export class ChatOrchestrator {
     /** Дополнительные символы нового сообщения (оценка `chars / ratio`). */
     incomingChars?: number;
   }): Promise<ContextFitResult> {
-    const policy = this._contextWindowPolicy?.() ?? 'warn';
-    const modelName = input.session.settings.model ?? '';
-    const providerName = input.session.settings.provider ?? '';
-    const windowInfo = resolveContextWindowInfo(this._optimizer, modelName);
-
-    let estimatedTokens = input.estimatedTokens ?? input.session.contextTokens ?? 0;
-    if (!Number.isFinite(estimatedTokens) || estimatedTokens < 0) estimatedTokens = 0;
-    const incomingChars = input.incomingChars ?? 0;
-    if (incomingChars > 0) {
-      const ratio = await this._resolveTokenRatio(modelName);
-      estimatedTokens += estimateTokens(incomingChars, ratio);
-    }
-
-    const reserveTokens = this._resolveContextFitReserve({
-      session: input.session,
-      providerName,
-      modelName,
-      windowTokens: windowInfo.windowTokens,
-      estimatedTokens,
-    });
-
-    return assertContextFits({
-      policy,
-      estimatedTokens,
-      windowTokens: windowInfo.windowTokens,
-      reserveTokens,
-      windowSource: windowInfo.windowSource,
-      ...(modelName ? { model: modelName } : {}),
-    });
+    return checkContextFitFn(this._depsSource(), input);
   }
 
   /**
    * Ручная компактизация контекста сессии (`POST /sessions/:id/context/compact`).
    *
-   * Вызов **не отправляет сообщение** и не начинает ход: это служебная
-   * операция обслуживания контекста (кнопка «Сжать контекст»). Работа идёт
-   * через тот же `forceCompression`, что у overflow-восстановления — второго
-   * пути сжатия не появляется.
-   *
-   * После успеха: кэш занятости (`contextTokens`/`contextWindow`, ADR-148 этап
-   * 5) обновляется точечной мутацией метаданных и в канал сессии уходит
-   * `session.updated` **без истории** (инвариант 27) — иначе DTO показывал бы
-   * до-сжатый уровень до финализации следующего хода.
-   *
-   * Ошибки сжатия (нечего сжимать, выключенный режим, недоступный провайдер,
-   * обрезка лимитом вывода) — не 500: возвращается штатный ответ с
-   * `compressed: false` и машинной причиной.
+   * ADR-095 (шаг O9d): тело вынесено в `orchestrator/context-flow.ts`
+   * (`compactSessionContext`); здесь — публичная точка входа фасада с прежней
+   * сигнатурой.
    */
   async compactSessionContext(sessionId: string): Promise<{
     compressed: boolean;
@@ -4920,86 +4745,7 @@ export class ChatOrchestrator {
     after_tokens?: number;
     reason?: string;
   }> {
-    const optimizer = this._optimizer;
-    if (!optimizer) return { compressed: false, reason: 'unavailable' };
-
-    const session = await this._sessionManager.getSession(sessionId);
-    if (!session) return { compressed: false, reason: 'not_found' };
-
-    const beforeUsage = computeContextUsage(optimizer, session);
-    // M4: выключенный режим сжатия — честная причина, без вызова LLM.
-    if (!optimizer.effectiveMode(session)) {
-      return { compressed: false, before_tokens: beforeUsage.tokens, reason: 'mode_disabled' };
-    }
-
-    try {
-      const result = await forceCompression(
-        session,
-        {
-          optimizer,
-          sessionManager: this._sessionManager,
-          eventBus: this._eventBus,
-          saveSummary: createCompressionSummarySaver((...args) =>
-            saveAssistantMessage(buildPersistenceDeps(this._depsSource()), ...args)),
-        },
-        { reason: 'manual' },
-      );
-
-      const afterUsage = computeContextUsage(optimizer, result.session);
-      // ADR-148 этап 5: кэш занятости — точечная мутация метаданных (ADR-144),
-      // значения те же, что у `context_usage` в DTO (`computeContextUsage`).
-      await this._sessionManager.mutateMeta(sessionId, (s) => {
-        s.contextTokens = afterUsage.tokens;
-        // `estimated` — окно модели неизвестно: в кэш пишем `0` (= неизвестно),
-        // и DTO снова отдаст фолбэк-оценку и `estimated: true`.
-        s.contextWindow = afterUsage.estimated ? 0 : afterUsage.limit;
-      }, { touchUpdatedAt: false });
-
-      // Инвариант 27: занятость контекста видна другому клиенту — сводка без
-      // истории (`SUMMARY_SERIALIZE_OPTS` = `includeMessages: false`).
-      const meta = await this._sessionManager.getSessionMeta(sessionId);
-      if (meta) {
-        this._eventBus.publish(
-          sessionId,
-          'session.updated',
-          serializeSession(meta, SUMMARY_SERIALIZE_OPTS),
-        );
-      }
-
-      return { compressed: true, before_tokens: beforeUsage.tokens, after_tokens: afterUsage.tokens };
-    } catch (e) {
-      // Штатный ответ вместо 500: «сжать нечего», гонка с авто-сжатием,
-      // недоступный провайдер — ожидаемые исходы ручной операции.
-      const reason = compressionFailureReason(e);
-      warning(
-        'CONTEXT',
-        `Manual compaction failed (${reason}): ${e instanceof Error ? e.message : String(e)}`,
-      );
-      return { compressed: false, before_tokens: beforeUsage.tokens, reason };
-    }
-  }
-
-  /**
-   * Публикует context.limit_warning, когда оценка токенов контекста достигла
-   * порога (CONTEXT_LIMIT_WARNING_PERCENT) от окна модели. Уведомление не
-   * блокирует вызов LLM — это fire-and-forget сигнал для UI.
-   */
-  private _publishContextLimitWarning(sessionId: string, modelName: string, messages: Message[]): void {
-    if (!this._optimizer) return;
-    const contextWindow = this._resolveModelContextWindow(modelName);
-    if (!(contextWindow > 0)) return;
-
-    const estimatedTokens = this._optimizer.estimateTokens(messages);
-    if (estimatedTokens <= 0) return;
-
-    const percent = Math.round((estimatedTokens / contextWindow) * 100);
-    if (percent >= CONTEXT_LIMIT_WARNING_PERCENT) {
-      this._eventBus.publish(sessionId, 'context.limit_warning', {
-        percent,
-        context_window: contextWindow,
-        estimated_tokens: estimatedTokens,
-      });
-    }
+    return compactSessionContextFn(this._depsSource(), sessionId);
   }
 
   /**
@@ -5062,67 +4808,6 @@ export class ChatOrchestrator {
     if (token.interrupt) token.interrupt();
     else token.interrupted = true;
     return true;
-  }
-
-  /**
-   * ADR-104: применить очередь инъекций (steering) на границе шага.
-   *
-   * Вызывается в начале итерации цикла Tool Use — МЕЖДУ шагами: результаты
-   * инструментов предыдущей итерации к этому моменту уже дописаны в
-   * `currentMessages`, поэтому пары `toolUse`/`toolResult` не рвутся и модель
-   * получает цепочку инструментов без «висячих» вызовов.
-   *
-   * Инъекция персистится как обычное user-сообщение с `metadata.steer=true`
-   * (автор, время) — значит, она видна в истории и попадает в LLM-контекст
-   * следующих ходов штатно. Текущий ход получает её через `currentMessages`.
-   */
-  private async _applySteerInjections(
-    session: Session,
-    currentMessages: LLMMessage[],
-    publishChunk: (event: string, data: Record<string, unknown>) => void,
-    agentRole: string | undefined,
-    author: string,
-    streamId: string,
-    turnId?: string,
-  ): Promise<void> {
-    // Общая точка применения инъекций (ADR-104) — её же использует цикл
-    // саб-агента (`engine/tools/task/run-cycle.ts`): семантика инъекции
-    // (лимит, порядок, маркеры, payload событий) не должна расходиться
-    // между основной сессией и дочерней.
-    //
-    // ADR-118 §4: `message.injected` удалён без dual-emit — материализация
-    // сообщения в истории публикуется как `message.delivered` (id, `ord`,
-    // роль, автор; без текста — текст в канал сессии не уходит).
-    let deliveredOrd: number | undefined;
-    await applySteerInjections({
-      sessionManager: this._sessionManager,
-      sessionId: session.id,
-      llmMessages: currentMessages,
-      toLlmMessages: (message) => sessionMessagesToLlmFn([message], agentRole, author),
-      persist: async (message) => {
-        const stored = await this._sessionManager
-          .appendMessage(session.id, message)
-          .catch(() => null);
-        // ADR-118 §2: `ord` — монотонный порядок записи в истории.
-        deliveredOrd = stored?.ord ?? message.ord;
-        // Позиция сообщения в истории (0-based) — как в `GET /:id/messages`,
-        // чтобы UI мог добавить его в ленту без полной перезагрузки.
-        return { index: (stored?.seq ?? message.seq) - 1 };
-      },
-      publishInjected: (event) => {
-        publishChunk('message.delivered', {
-          messageId: event.message_id,
-          ord: deliveredOrd ?? 0,
-          role: MessageRole.USER,
-          ...(event.author ? { author: event.author } : {}),
-          // ADR-118 §4 (аддитивно): ход, в который вмешались, — клиент
-          // привязывает инъекцию к нему (группировка по `turn_id`).
-          ...(turnId ? { turnId } : {}),
-        });
-      },
-      publishDropped: (event) => publishChunk('steer.dropped', event),
-      streamId,
-    });
   }
 
   /**

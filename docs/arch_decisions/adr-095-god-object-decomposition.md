@@ -124,7 +124,8 @@
 
 Метрики-гейт этих файлов (потолки — в `scripts/size-budget.json`, сверка — `scripts/adr-check.mjs`):
 
-<!-- code-metrics: packages/core/src/engine/orchestrator.ts = 5188 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator.ts = 4873 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator/context-flow.ts = 419 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/grants.ts = 407 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/persistence-turn.ts = 506 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/media.ts = 630 -->
@@ -2322,6 +2323,36 @@ MCP-скоуп (`resolveMcpDecisions` → активный набор), **оди
    `_grantRestoredSessionAllow`/`_applySessionModelPair` 43) и `*Deps`-сборщики швов.
    До порога 3 000 — ещё ≈2 шага (O9c: права и гранты → `orchestrator/grants.ts`;
    O9d: остаток приватных доменов + `getPromptInfo`).
+   **шаг O9c** — права и гранты вынесены в `orchestrator/grants.ts` (**407**;
+   `orchestrator.ts` `5 534` -> **`5 188`**): выдача сессионного allow
+   (`grantSessionToolAllow` — паттерны shell, каталоги, пути), форма правил
+   (`applyShellAllow`/`applyToolAllow`/`applyDirectoryAllow`), принципал хода
+   (`resolveToolPrincipal`), превью подтверждения (`buildPermissionPreviewForTool`),
+   «Разрешить в сессии» для восстановленного ожидания (`grantRestoredSessionAllow`)
+   и фиксация пары модели хода (`applySessionModelPair`). Инварианты ADR-029
+   сохранены: `deny` грантом не перебивается, строковый `ask` переносится в
+   catch-all `'*': 'ask'`, периметр не расширяется (каталог виновника, а не вся
+   команда), журнал решений `scope:'permission'` атрибутирован запросившим.
+   **шаг O9d** — контекст, overflow и steering вынесены в
+   `orchestrator/context-flow.ts` (**419**; `orchestrator.ts` `5 188` ->
+   **`4 873`**): pre-flight проверка объёма промпта (`checkContextFit` — единый
+   шов `assertContextFits` для приёма сообщения и старта хода), резерв под вывод
+   (`resolveContextFitReserve` + `resolveRequiresReasoning`), ручная
+   компактизация контекста (`compactSessionContext` — тот же `forceCompression`,
+   что у overflow-восстановления), предупреждение о заполненности окна
+   (`publishContextLimitWarning`), фиксация исчерпания бюджета (`applyBudgetStop`,
+   ADR-157) и применение инъекций на границе шага (`applySteerInjectionsFlow`,
+   ADR-104). Публичные члены фасада (`checkContextFit`, `compactSessionContext`)
+   остались тонкими делегатами с теми же сигнатурами. Инварианты ADR-119
+   (mid-turn сжатие — единственный путь), ADR-157 (durable-причина
+   `budget_exhausted` + `status.queueStopped`), ADR-104 (инъекции МЕЖДУ шагами —
+   пары `toolUse`/`toolResult` не рвутся) и ADR-148 (занятость контекста
+   публикуется сводкой `SUMMARY_SERIALIZE_OPTS`) не ослаблены; перепись
+   `session-updated-census` перевела сайт публикации на новый файл — проверки те
+   же. Дословность: нормализованный `diff` тел (7 функций) пуст после трёх
+   объявленных эквивалентных замен (тонкие делегаты фасада инлайнены:
+   `_resolveModelContextWindow`, `_resolveTokenRatio`, `saveAssistantMessage`);
+   поверхность: AST-перепись модуля (50 имён) — `diff` пуст.
 
 Каждый файл держит свой потолок в `scripts/size-budget.json`; потолок снижается в том же коммите,
 который уменьшает файл (ратчет виден в диффе).
