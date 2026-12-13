@@ -245,8 +245,8 @@ describe('ADR-144: census полных записей сессии', () => {
  *    сообщения по `id`, счётчики, ответ роута).
  */
 const ALLOWED_ADD_MESSAGE: Readonly<Record<string, string>> = {
-  'packages/core/src/engine/orchestrator.ts':
-    'инъекция вложения тула: нужен индекс `message.added` и `session.updated` с очередью хода',
+  'packages/core/src/engine/orchestrator/media.ts':
+    'инъекция вложения тула (ADR-095 шаг O9b: переехало из `orchestrator.ts`): нужен индекс `message.added` и `session.updated` с очередью хода',
   'packages/core/src/engine/orchestrator/commands.ts':
     'ответ слэш-команды: поиск индекса user-сообщения по id в полной истории',
 };

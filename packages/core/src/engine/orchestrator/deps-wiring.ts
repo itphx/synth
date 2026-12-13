@@ -140,6 +140,15 @@ export interface OrchestratorDepsSource {
   }) => Promise<void>;
   readonly applySteerInjections: (session: Session, currentMessages: LLMMessage[], publishChunk: (event: string, data: Record<string, unknown>) => void, agentRole: string | undefined, author: string, streamId: string, turnId?: string) => Promise<void>;
   readonly approvalManager: PermissionApprovalManager;
+  /**
+   * ADR-095 (шаг O9b): ленивые кэши портов вложений.
+   *
+   * Живут на фасаде (один объект на инстанс), а не в модуле: снимок полей
+   * создаётся на каждый вызов, поэтому кэш в снимке не пережил бы и одного
+   * обращения. Поля — ровно те, что раньше были приватными полями фасада
+   * (`_attachmentHydrateDeps`/`_attachmentService`/`_attachmentBlobs`).
+   */
+  readonly attachmentCaches: AttachmentCaches;
   readonly attachmentsConfig: (() => AttachmentsConfig) | undefined;
   readonly attachmentsDroppedTemplate: (language: string) => string;
   readonly authorityGate: AuthorityGateHook | undefined;
@@ -148,6 +157,8 @@ export interface OrchestratorDepsSource {
   readonly backgroundEnabled: boolean;
   readonly backgroundService: BackgroundRunService | null;
   readonly blobRefs: BlobRefRepository | null;
+  /** ADR-115: blob-порт инъекции из контекста хранения (`StorageContext.blobs`). */
+  readonly blobs: BlobStore | null;
   readonly browserProfileCatalog: ExecutionProfileCatalog | undefined;
   readonly budgets: Pick<BudgetGate, 'checkStep' | 'recordStepUsage'> | null;
   readonly buildCommandAuditBase: (params: {
@@ -236,6 +247,8 @@ export interface OrchestratorDepsSource {
   readonly computeMessageCost: (model: string | undefined, usage: TokenUsage | undefined) => ReturnType<typeof computeUsageCost>;
   readonly contextConfig: ContextFileRepository | null;
   readonly contextWindowPolicy: (() => ContextWindowPolicy) | undefined;
+  /** Каталог данных инстанса — фоллбэк портов вложений без инъекции (тесты). */
+  readonly dataDir: string;
   readonly decisionConfig: DecisionConfig | null;
   readonly defaultMaxOutputTokens: number;
   readonly defaultPlanMode: PlanMode;
@@ -476,6 +489,18 @@ export interface OrchestratorDepsSource {
   readonly worktreeService: WorktreeService | null;
   readonly wrapProviderWithGateway: (provider: BaseProvider) => BaseProvider;
   readonly wrapWithGateway: (provider: BaseProvider, session: Session) => BaseProvider;
+}
+
+/**
+ * ADR-095 (шаг O9b): ленивые кэши портов вложений (см. `attachmentCaches`).
+ *
+ * `null` — ещё не создан: порт строится при первом обращении и живёт до конца
+ * жизни инстанса (как прежние приватные поля фасада).
+ */
+export interface AttachmentCaches {
+  hydrateDeps: HydrateDeps | null;
+  service: AttachmentService | null;
+  blobs: BlobStore | null;
 }
 
 /**

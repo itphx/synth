@@ -1,5 +1,5 @@
-import type { Message, Project, Session, ProviderConfig as SharedProviderConfig, TokenUsage, AgentDefinition, PromptMeta, PromptHistoryInfo, PromptToolDetail, ToolsPolicy, ToolsDisabledConfig, McpServerEffective, McpToolDetail, McpNetworkPolicy, SkillsDisabledRequest, ProfileStore, SessionWorktree, AttachmentModality, AttachmentFamily, AttachmentsConfig, ModelConfig, MediaPartData, ToolAttachmentRef, ModelCompatibility, ContextWindowPolicy, ToolContext, CommandAuditEntry, CommandAuditTool, AuthorityPrincipal } from '@itphx/synth-shared';
-import { MessageRole, nowISO, generateId, makeMediaPart, makeTextPart, attachmentsConfigSchema, appendMediaPlaceholders, mediaTypeOfMime } from '@itphx/synth-shared';;
+import type { Message, Project, Session, ProviderConfig as SharedProviderConfig, TokenUsage, AgentDefinition, PromptMeta, PromptHistoryInfo, PromptToolDetail, ToolsPolicy, ToolsDisabledConfig, McpServerEffective, McpToolDetail, McpNetworkPolicy, SkillsDisabledRequest, ProfileStore, SessionWorktree, AttachmentModality, AttachmentsConfig, ModelConfig, ModelCompatibility, ContextWindowPolicy, ToolContext, CommandAuditEntry, CommandAuditTool, AuthorityPrincipal } from '@itphx/synth-shared';
+import { MessageRole, nowISO, generateId, makeTextPart } from '@itphx/synth-shared';;
 import type { RouterConfig, PermissionConfig, PermissionRule, PlanMode, SessionMode, SecurityConfig, LLMGatewayConfig, ReasoningLevel, PermissionDecision, PermissionPreview, InstructionsConfig, WorkspaceOutsideRootPolicy, DecisionConfig, SshMode } from '@itphx/synth-shared';
 import type { AutoTitleConfig } from '@itphx/synth-shared/config';
 import { autoTitleConfigSchema } from '@itphx/synth-shared/config';
@@ -106,20 +106,11 @@ import { DEFAULT_DOOM_LOOP_MODE, DoomLoopStopError, type DoomLoopMode } from './
 // собирается фазой подготовки шага (`orchestrator/phases/tool-loop-prepare.ts`).
 import { WorktreeDirectoryMissingError } from './worktree/errors.js';
 import type { WorktreeService } from './worktree/service.js';
-// ADR-115: ссылки на вложения → байты: единственный шов перед вызовом провайдера.
-import { createHydrateDeps, type HydrateDeps, type HydrateOptions } from './attachments/hydrate.js';
-import {
-  hasPendingMedia,
-  prepareRequestMessages,
-  type MediaPrepareTarget,
-  type PrepareRequestOptions,
-} from './attachments/prepare.js';
-import { type DeriveDeps } from './attachments/derive.js';;;
-import { type AttachmentCompressTarget } from './attachments/compress.js';;;
+// ADR-115: ссылки на вложения → байты: единственный шов перед вызовом провайдера
+// (ADR-095 шаг O9b: реализация — `orchestrator/media.ts`).
 
 
-import { AttachmentService, isAttachmentPath } from './attachments/service.js';
-import { serializeMessage, serializeSession, SUMMARY_SERIALIZE_OPTS } from '../server/serialize.js';
+import { serializeSession, SUMMARY_SERIALIZE_OPTS } from '../server/serialize.js';
 
 // ADR-155 п. 4: конверт `<task_result>` продолжения ребёнка — один на все пути.
 // ADR-155 п. 4/6: доигрывание открытых `task`-вызовов (шов `turn-repair`).
@@ -233,10 +224,7 @@ import {
   compressionFailureReason,
   createCompressionSummarySaver,
   forceCompression,
-  publishCompressionFailure,
-  type ForceCompressionResult,
 } from './orchestrator/compression.js';
-import { buildOverflowRetryMessages } from './orchestrator/overflow.js';
 import { resolveModelContextWindow, getEffectiveModel, wrapWithGateway, getProvider, routeProvider, modelGroupTurnKey, type ProviderOverrides, type RouteProviderDeps, type RouteProviderOptions, type RouteProviderResult } from './orchestrator/routing.js';;
 // ACL модели: тот же резолвер доступа, что у HTTP-приёма, WS-канала и тула `task`.
 import { findForbiddenModelPair, type ModelAccessHolder, type ModelAccessPrincipal, type ModelPairRef } from '../models/model-access.js';
@@ -252,7 +240,7 @@ import { type ProcessEarlyDeps, type ProcessCommandArgs } from './orchestrator/p
 import { runProcessFinalize, type ProcessFinalizeDeps } from './orchestrator/phases/process-finalize.js';
 import { runProcessSetup, type ProcessSetupDeps, type MemoryContextEntry, type RepairTurnProvider } from './orchestrator/phases/process-setup.js';
 // ADR-095 (шаг O2): первая фаза цикла Tool Use — подготовка шага хода.
-import { runToolLoopPrepare, MAX_MID_TURN_COMPRESSIONS as LOOP_MAX_MID_TURN_COMPRESSIONS, type ToolLoopPrepareDeps } from './orchestrator/phases/tool-loop-prepare.js';
+import { runToolLoopPrepare, type ToolLoopPrepareDeps } from './orchestrator/phases/tool-loop-prepare.js';
 // ADR-095 (шаг O3): пролог хода — принципал/проект/права/профили и ранние выходы.
 import { runToolLoopStart, type ToolLoopStartDeps } from './orchestrator/phases/tool-loop-start.js';
 // ADR-095 (шаг O4a): состояние хода — единый объект накоплений (`st`).
@@ -283,59 +271,26 @@ import { repairOpenCalls, type RepairOpenCallsDeps } from './orchestrator/resume
 
 
 // ADR-095 (шаг O8b): сборщики зависимостей швов вынесены (тонкие делегаты ниже).
-import { buildAttachmentCompress, buildAttachmentDerive, buildAuxDeriveDeps, buildMediaPrepareOptions, buildVideoAudioDerive, type OrchestratorDepsSource } from './orchestrator/deps-wiring.js';
+import { type AttachmentCaches, type OrchestratorDepsSource } from './orchestrator/deps-wiring.js';
 import { bindSource } from './orchestrator/deps-wiring.js';
+// ADR-095 (шаг O9b): медиа и вложения — порты, инъекция, шов доставки и сжатие
+// контекста посреди хода.
+import {
+  attachmentsDroppedTemplate,
+  getAttachmentHydrateDeps,
+  getAttachmentService,
+  injectToolAttachments,
+  prepareRequestMedia,
+  recordDeriveUsage,
+  resolveAttachmentBlobs,
+  tryMidTurnCompression,
+  tryOverflowRecovery,
+} from './orchestrator/media.js';
 import { buildCommandHandlerDeps, buildDebugSystemMessageDeps, buildFinishLocalCommandDeps, buildPersistenceDeps, buildProcessEarlyDeps, buildProcessFinalizeDeps, buildProcessSetupDeps, buildRepairOpenCallsDeps, buildRoutingDeps, buildSubagentResumeDepsSource, buildSummarizationDeps, buildToolContextDeps, buildToolLoopCallDeps, buildToolLoopExecuteDeps, buildToolLoopOutcomeDeps, buildToolLoopPrepareDeps, buildToolLoopStartDeps } from './orchestrator/deps-wiring-turn.js';
 
 
-/**
- * ADR-119: сколько раз за ход основного цикла разрешено **посреди хода**
- * сжать контекст (граница шага, между вызовами инструментов). Сжатие не
- * шаг: лимит шагов агента (`maxSteps`) оно не расходует.
- *
- * ADR-095 (шаг O2): константа живёт рядом со своим читателем — фазой
- * подготовки шага (`orchestrator/phases/tool-loop-prepare.ts`); здесь — тот же
- * объект под прежним именем (второй копии нет).
- */
-const MAX_MID_TURN_COMPRESSIONS = LOOP_MAX_MID_TURN_COMPRESSIONS;
 /** Порог заполненности контекстного окна (%), после которого публикуем context.limit_warning. */
 const CONTEXT_LIMIT_WARNING_PERCENT = 90;
-
-/**
- * ADR-115 §«Медиа из инструментов»: сколько вложений тулов вставляется в ход.
- *
- * Предел защищает контекст: один `web_fetch` по пяти URL или MCP-сервер с
- * десятком скриншотов не должен раздувать промпт. Лишние ссылки отбрасываются
- * с логом — модель всё равно видит текст результата тула.
- */
-const MAX_TOOL_ATTACHMENTS_PER_TURN = 4;
-/**
- * ADR-115 §«Медиа из инструментов»: бюджет инъекции, если
- * `attachments.maxBytesPerMessage` не задан (20 МиБ — как общий предел
- * base64-вложений запроса, `MAX_ATTACHMENT_BASE64_BYTES`).
- */
-const DEFAULT_TOOL_ATTACHMENT_MAX_BYTES = 20 * 1024 * 1024;
-/** `sha256` ссылки на объект: ровно 64 hex-символа (content-addressed адрес). */
-const TOOL_ATTACHMENT_SHA256_RE = /^[0-9a-f]{64}$/;
-
-/**
- * ADR-115 §«Медиа из инструментов»: проверка ссылки, которую вернул тул.
- *
- * Недоверенный ввод (MCP-сервер/плагин/веб-контент): `blobPath` обязан быть
- * объектом вложений (`attachments/`, без `..`), `sha256` — 64 hex, `mime`
- * непустой, `size` > 0. Иначе ссылка отбрасывается — иначе тул мог бы подсунуть
- * модели произвольный blob (лог процесса, артефакт, чужой объект).
- */
-function isToolAttachmentRefValid(ref: ToolAttachmentRef): boolean {
-  if (!ref || typeof ref !== 'object') return false;
-  if (typeof ref.blobPath !== 'string' || !isAttachmentPath(ref.blobPath)) return false;
-  if (typeof ref.sha256 !== 'string' || !TOOL_ATTACHMENT_SHA256_RE.test(ref.sha256)) return false;
-  if (typeof ref.mime !== 'string' || ref.mime.trim() === '') return false;
-  if (typeof ref.size !== 'number' || !Number.isFinite(ref.size) || ref.size <= 0) return false;
-  if (ref.name !== undefined && typeof ref.name !== 'string') return false;
-  return true;
-}
-
 
 import type { OrchestratorOptions } from './orchestrator/options.js';
 import type {
@@ -687,10 +642,16 @@ export class ChatOrchestrator {
    */
   private readonly _listModels?: () => Promise<ModelConfig[]>;
   /**
-   * ADR-115: порты чтения вложений для гидратации (лениво — поверх blob-порта
-   * по `dataDir`, как ssh-ключи/словари ниже). `null` — ещё не созданы.
+   * ADR-115: ленивые кэши портов вложений (гидратация, сервис вложений,
+   * blob-порт обработки). Один объект на инстанс — снимок полей фасада
+   * (`_depsSource()`) создаётся на каждый вызов, поэтому кэш живёт здесь
+   * (ADR-095 шаг O9b: сами порты — `orchestrator/media.ts`).
    */
-  private _attachmentHydrateDeps: HydrateDeps | null = null;
+  private readonly _attachmentCaches: AttachmentCaches = {
+    hydrateDeps: null,
+    service: null,
+    blobs: null,
+  };
   /** Путь к JSONL полного лога запросов/ответов LLM (передаётся в GatewayProvider). */
   private readonly _gatewayPayloadLogPath: string | undefined;
   /** Внешний audit-logger (backend/runner) — переиспользуется при live-включении gateway. */
@@ -856,17 +817,6 @@ export class ChatOrchestrator {
    */
   private readonly _blobRefs: BlobRefRepository | null;
   /**
-   * ADR-115: сервис вложений для тула `attach_workspace_file` (лениво — поверх
-   * blob-порта, как гидратация: отдельный экземпляр не создаёт состояния).
-   */
-  private _attachmentService: AttachmentService | null = null;
-  /**
-   * ADR-115: blob-порт для обработки вложения aux-моделью (кэш результата и
-   * производные объекты). Тот же порт, что у гидратации; фоллбэк по `dataDir`
-   * создаётся один раз.
-   */
-  private _attachmentBlobs: BlobStore | null = null;
-  /**
    * ADR-114: сервис worktree (null — не задан: тулы `git_worktree_*`
    * недоступны).
    */
@@ -929,31 +879,6 @@ export class ChatOrchestrator {
     return buildProcessEarlyDeps(this._depsSource());
   }
 
-  private _buildAttachmentDerive(session: Session | undefined, language: string): ((input: {
-    blobPath: string;
-    mime: string;
-    name?: string;
-    family: AttachmentFamily;
-  }) => Promise<string | null>) | undefined {
-    return buildAttachmentDerive(this._depsSource(), session, language);
-  }
-
-  private _buildAttachmentCompress(_session: Session | undefined, target: AttachmentCompressTarget): HydrateOptions['compress'] | undefined {
-    return buildAttachmentCompress(this._depsSource(), _session, target);
-  }
-
-  private _buildVideoAudioDerive(session: Session | undefined, language: string): ((input: {
-    blobPath: string;
-    mime: string;
-    name?: string;
-  }) => Promise<string | null>) | undefined {
-    return buildVideoAudioDerive(this._depsSource(), session, language);
-  }
-
-  private _buildAuxDeriveDeps(session: Session | undefined, target: { provider: string; model: string }, hasFfmpeg: boolean): DeriveDeps | null {
-    return buildAuxDeriveDeps(this._depsSource(), session, target, hasFfmpeg);
-  }
-
   private _toolContextDeps(session: Session): ToolContextDeps {
     return buildToolContextDeps(this._depsSource(), session);
   }
@@ -965,11 +890,6 @@ export class ChatOrchestrator {
   private _processSetupDeps(repairTurn?: RepairOpenCallsTurnInput): ProcessSetupDeps {
     return buildProcessSetupDeps(this._depsSource(), repairTurn);
   }
-
-  private _buildMediaPrepareOptions(session: Session | undefined, target: MediaPrepareTarget): PrepareRequestOptions {
-    return buildMediaPrepareOptions(this._depsSource(), session, target);
-  }
-
   private _processFinalizeDeps(media: {
     session: Session;
     language: string;
@@ -1032,14 +952,16 @@ export class ChatOrchestrator {
       applySessionModelPair: this._applySessionModelPair.bind(this),
       applySteerInjections: this._applySteerInjections.bind(this),
       approvalManager: this._approvalManager,
+      attachmentCaches: this._attachmentCaches,
       attachmentsConfig: this._attachmentsConfig,
-      attachmentsDroppedTemplate: this._attachmentsDroppedTemplate.bind(this),
+      attachmentsDroppedTemplate: bindSource(attachmentsDroppedTemplate, () => this._depsSource()),
       authorityGate: this._authorityGate,
       authorityShadow: this._authorityShadow,
       autoTitleAfterEarlyResponse: this._autoTitleAfterEarlyResponse.bind(this),
       backgroundEnabled: this._backgroundEnabled,
       backgroundService: this._backgroundService,
       blobRefs: this._blobRefs,
+      blobs: this._blobs,
       browserProfileCatalog: this._browserProfileCatalog,
       budgets: this._budgets,
       buildCommandAuditBase: this._buildCommandAuditBase.bind(this),
@@ -1061,6 +983,7 @@ export class ChatOrchestrator {
       computeMessageCost: (model, usage) => computeMessageCost(model, usage, this._modelPriceLoader),
       contextConfig: this._contextConfig,
       contextWindowPolicy: this._contextWindowPolicy,
+      dataDir: this._dataDir,
       decisionConfig: this._decisionConfig,
       defaultMaxOutputTokens: this._defaultMaxOutputTokens,
       defaultPlanMode: this._defaultPlanMode,
@@ -1083,8 +1006,8 @@ export class ChatOrchestrator {
       gatewayPayloadLogPath: this._gatewayPayloadLogPath,
       gatewayRateLimiter: this._gatewayRateLimiter,
       getAssistantSecrets: (sessionId, content) => getAssistantSecrets(sessionId, content, this._obfMapStore),
-      getAttachmentHydrateDeps: this._getAttachmentHydrateDeps.bind(this),
-      getAttachmentService: this._getAttachmentService.bind(this),
+      getAttachmentHydrateDeps: bindSource(getAttachmentHydrateDeps, () => this._depsSource()),
+      getAttachmentService: bindSource(getAttachmentService, () => this._depsSource()),
       getAutomationRuntime: this._getAutomationRuntime,
       getBackgroundEnabled: this._getBackgroundEnabled,
       getMcpNetworkPolicy: this._getMcpNetworkPolicy,
@@ -1141,7 +1064,7 @@ export class ChatOrchestrator {
       permissionConfig: this._permissionConfig,
       persistStepToolResults: bindSource(persistStepToolResults, () => this._depsSource()),
       persistToolResult: bindSource(persistToolResult, () => this._depsSource()),
-      prepareRequestMedia: this._prepareRequestMedia.bind(this),
+      prepareRequestMedia: bindSource(prepareRequestMedia, () => this._depsSource()),
       processService: this._processService,
       profilesStore: this._profilesStore,
       projectStore: this._projectStore,
@@ -1152,7 +1075,7 @@ export class ChatOrchestrator {
       publishLocalCompletion: publishLocalCompletionFn,
       questionService: this._questionService,
       recordAuxUsage: this._recordAuxUsage.bind(this),
-      recordDeriveUsage: this._recordDeriveUsage.bind(this),
+      recordDeriveUsage: bindSource(recordDeriveUsage, () => this._depsSource()),
       registerCancelToken: this.registerCancelToken.bind(this),
       repairOpenCalls: this._repairOpenCalls.bind(this),
       replayInFlight: this._replayInFlight,
@@ -1160,7 +1083,7 @@ export class ChatOrchestrator {
       resolveActiveMcpServers: this._resolveActiveMcpServers.bind(this),
       resolveAgentDefinition: this._resolveAgentDefinition.bind(this),
       resolveAssistantStatus,
-      resolveAttachmentBlobs: this._resolveAttachmentBlobs.bind(this),
+      resolveAttachmentBlobs: bindSource(resolveAttachmentBlobs, () => this._depsSource()),
       resolveContextFitReserve: this._resolveContextFitReserve.bind(this),
       resolveContextWindow: this._resolveContextWindow,
       resolveEffectiveAgentRole: this._resolveEffectiveAgentRole.bind(this),
@@ -1209,8 +1132,8 @@ export class ChatOrchestrator {
       timerRepository: this._timerRepository,
       toolOutputLimits: this._toolOutputLimits,
       toolRegistry: this._toolRegistry,
-      tryMidTurnCompression: this._tryMidTurnCompression.bind(this),
-      tryOverflowRecovery: this._tryOverflowRecovery.bind(this),
+      tryMidTurnCompression: bindSource(tryMidTurnCompression, () => this._depsSource()),
+      tryOverflowRecovery: bindSource(tryOverflowRecovery, () => this._depsSource()),
       unregisterCancelToken: this.unregisterCancelToken.bind(this),
       vaultSecrets: this._vaultSecrets,
       workspaceManaged: this._workspaceManaged,
@@ -3106,272 +3029,6 @@ export class ChatOrchestrator {
    * Функции-швы приходят замыканиями, чтобы модуль не знал класса.
    */
 
-  /**
-   * ADR-115: порты чтения вложений. Порт приходит инъекцией из контекста
-   * хранения (`StorageContext.blobs`, ADR-096/ADR-116); фоллбэк по `dataDir` —
-   * только для тестов и прямого конструирования без порта.
-   */
-  private _getAttachmentHydrateDeps(): HydrateDeps {
-    if (!this._attachmentHydrateDeps) {
-      this._attachmentHydrateDeps = createHydrateDeps(
-        this._blobs
-          ?? createFileStorage({ dataDir: this._dataDir, env: process.env }).blobs,
-      );
-    }
-    return this._attachmentHydrateDeps;
-  }
-
-  /**
-   * ADR-115: сервис вложений для тула `attach_workspace_file`.
-   *
-   * Тот же blob-порт, что у гидратации (`StorageContext.blobs`, ADR-096/ADR-116);
-   * конфиг — live-резолвер `attachments.*` (runtime-настройки применяются без
-   * рестарта). Фоллбэк по `dataDir` — только для тестов/прямого конструирования.
-   */
-  private _getAttachmentService(): AttachmentService {
-    if (!this._attachmentService) {
-      this._attachmentService = new AttachmentService({
-        blobs: this._blobs
-          ?? createFileStorage({ dataDir: this._dataDir, env: process.env }).blobs,
-        config: () => this._attachmentsConfig?.() ?? attachmentsConfigSchema.parse({}),
-      });
-    }
-    return this._attachmentService;
-  }
-
-  /**
-   * ADR-115 §«Медиа из инструментов»: вставить медиа-результаты тулов итерации
-   * в **текущий** ход.
-   *
-   * Тул возвращает ссылки (`ToolResult.attachments`), а не байты. Каждая
-   * ссылка становится отдельной user-репликой (`author: 'Tool'`,
-   * `metadata.source: 'tool-attachment'`, при известной роли —
-   * `metadata.agent_role`), которая:
-   *  - персистится в историю (`addMessage`) и публикуется (`message.added`,
-   *    `session.updated`) — чат UI видит вложение сразу;
-   *  - учитывается в `blob_refs` (`ownerKind: 'message'`) — иначе GC счёл бы
-   *    объект сиротой (best-effort);
-   *  - маппится в LLM-сообщение со ссылками на вложения (`mediaRefs`) и
-   *    дописывается в `currentMessages` **после** tool-результатов. Байты
-   *    доставит шов подготовки следующего шага (`_prepareRequestMedia`) — тот
-   *    же, что и для остальной истории: правила доставки в одном месте.
-   *
-   * Порядок обязателен: assistant(tool_use) → tool(tool_result) → user(media).
-   * Anthropic собирает все tool_result итерации в одно user-сообщение, поэтому
-   * media-реплика идёт отдельным сообщением строго после буфера — пары
-   * `tool_use`/`tool_result` не рвутся.
-   *
-   * Сообщение — **служебное** (`isServiceUserMessage`): не реплика человека для
-   * авто-заголовка, не граница автора в статистике и не граница хода в
-   * `suppressDisabledTurns`. В UI оно рисуется системным блоком с подписью
-   * «Агент · <имя> · вложение» (ADR-115), а не user-пузырём: `author: 'Tool'` —
-   * системный актор, имя агента передаётся в `metadata.agent_role`.
-   */
-  private async _injectToolAttachments(args: {
-    session: Session;
-    /** Все tool-вызовы хода (фильтруются по `iteration`). */
-    toolCalls: Array<Record<string, unknown>>;
-    iteration: number;
-    currentMessages: LLMMessage[];
-    providerName: string;
-    modelId: string;
-    language: string;
-    workingDir: string;
-    workspaceReady: boolean;
-    agentRole?: string;
-    author?: string;
-    publishChunk: (event: string, data: Record<string, unknown>) => void;
-  }): Promise<void> {
-    const config = this._attachmentsConfig?.() ?? attachmentsConfigSchema.parse({});
-    const maxBytes = config.maxBytesPerMessage ?? DEFAULT_TOOL_ATTACHMENT_MAX_BYTES;
-    const picked: Array<{ ref: ToolAttachmentRef; tool: string; callId: string }> = [];
-    const seen = new Set<string>();
-    let totalBytes = 0;
-
-    // Сбор — в порядке tool-результатов итерации; дубли по `blobPath` схлопываются
-    // (один и тот же объект из двух тулов — одно вложение), бюджет хода общий.
-    for (const call of args.toolCalls) {
-      if (call.iteration !== args.iteration) continue;
-      const result = call.result as { attachments?: unknown; isError?: boolean } | undefined;
-      // Ошибка тула — вложений не берём: результат не считается доставленным.
-      if (!result || result.isError === true) continue;
-      if (!Array.isArray(result.attachments)) continue;
-      for (const ref of result.attachments as ToolAttachmentRef[]) {
-        if (!isToolAttachmentRefValid(ref)) {
-          warning(
-            'ATTACHMENTS',
-            `вложение тула ${String(call.name ?? '?')} отброшено: невалидная ссылка `
-            + `(${JSON.stringify({ blobPath: ref?.blobPath, mime: ref?.mime, size: ref?.size })})`,
-          );
-          continue;
-        }
-        if (seen.has(ref.blobPath)) continue;
-        if (picked.length >= MAX_TOOL_ATTACHMENTS_PER_TURN) {
-          warning(
-            'ATTACHMENTS',
-            `вложение ${ref.blobPath} отброшено: предел ${MAX_TOOL_ATTACHMENTS_PER_TURN} вложений тулов за ход`,
-          );
-          continue;
-        }
-        if (totalBytes + ref.size > maxBytes) {
-          warning(
-            'ATTACHMENTS',
-            `вложение ${ref.blobPath} отброшено: бюджет хода ${maxBytes} Б превышен `
-            + `(уже ${totalBytes} Б + ${ref.size} Б)`,
-          );
-          continue;
-        }
-        seen.add(ref.blobPath);
-        totalBytes += ref.size;
-        picked.push({ ref, tool: String(call.name ?? ''), callId: String(call.id ?? '') });
-      }
-    }
-    if (picked.length === 0) return;
-
-    for (const item of picked) {
-      const { ref } = item;
-      try {
-        const data: MediaPartData = {
-          blobPath: ref.blobPath,
-          sha256: ref.sha256,
-          mime: ref.mime,
-          size: ref.size,
-          ...(ref.name ? { name: ref.name } : {}),
-        };
-        const parts = [makeMediaPart(mediaTypeOfMime(ref.mime), data)];
-        const message: Message = {
-          id: generateId(),
-          role: MessageRole.USER,
-          seq: 0,
-          origin: 'local',
-          parts,
-          content: appendMediaPlaceholders('', parts),
-          createdAt: nowISO(),
-          disabled: false,
-          pinned: false,
-          hidden: false,
-          author: 'Tool',
-          metadata: {
-            source: 'tool-attachment',
-            tool: item.tool,
-            call_id: item.callId,
-            ...(args.agentRole ? { agent_role: args.agentRole } : {}),
-          },
-        };
-
-        const updated = await this._sessionManager.addMessage(args.session.id, message);
-        if (updated) {
-          const index = updated.messages.length - 1;
-          args.publishChunk('message.added', {
-            message: serializeMessage(updated.messages[index]!, index),
-            index,
-          });
-          args.publishChunk('session.updated', serializeSession(updated, SUMMARY_SERIALIZE_OPTS));
-        }
-        // Учёт ссылки: без него GC удалил бы объект по TTL, хотя сообщение на
-        // него ссылается. Best-effort — вложение уже в истории.
-        if (this._blobRefs) {
-          try {
-            await this._blobRefs.add({
-              blobPath: ref.blobPath,
-              ownerKind: 'message',
-              ownerId: message.id,
-            });
-          } catch {
-            // учёт ссылок — производная: не отменяет вложение и не роняет ход
-          }
-        }
-
-        const llm = sessionMessagesToLlmFn([message], args.agentRole, args.author, {
-          provider: args.providerName,
-          model: args.modelId,
-        });
-        // ADR-115: вложения — ссылками (`mediaRefs`); байты доставит шов
-        // подготовки запроса на следующем шаге (`_prepareRequestMedia`) — с теми
-        // же настройками (модальности/derive/сжатие/материализация), что и
-        // остальная история. Гидратации по месту больше нет: иначе правила
-        // доставки в двух точках расходились бы.
-        args.currentMessages.push(...llm);
-      } catch (err) {
-        // Инъекция вложения — вспомогательный шаг: текст результата тула у
-        // модели уже есть, поэтому ошибка не отменяет ход.
-        warning(
-          'ATTACHMENTS',
-          `вложение тула ${ref.blobPath} не вставлено: `
-          + `${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
-    }
-  }
-
-  /**
-   * ADR-115: шаблон блока «вложения не доставлены» для LLM-сообщения
-   * (`prompts/system/ATTACHMENTS_DROPPED.{lang}.md`). Файла нет / порт его не
-   * отдаёт — пустая строка: гидратация возьмёт техническую строку (en).
-   */
-  private _attachmentsDroppedTemplate(language: string): string {
-    return this._contextConfig?.getAttachmentsDroppedTemplate(language) ?? '';
-  }
-
-  /**
-   * ADR-115: blob-порт обработки вложения (кэш результата aux-модели и
-   * производные объекты). Тот же порт, что у гидратации; фоллбэк по `dataDir`
-   * — только для тестов/прямого конструирования без порта.
-   */
-  private _resolveAttachmentBlobs(): BlobStore {
-    if (!this._attachmentBlobs) {
-      this._attachmentBlobs = this._blobs
-        ?? createFileStorage({ dataDir: this._dataDir, env: process.env }).blobs;
-    }
-    return this._attachmentBlobs;
-  }
-
-  /**
-   * ADR-115 §«Модели обработки по модальностям»: колбэк обработки вложения
-   * aux-моделью для гидратации (native → aux-текст → отброс).
-   *
-   * Модель сессии **не меняется**: aux — отдельный вызов через
-   * `GatewayProvider` (ADR-036), а в диалог попадает текст результата. Модель
-   * обработки резолвится по семейству из live-настроек
-   * (`attachments.modalityModels`), поэтому включение/смена модели в админке
-   * действует без рестарта. Настройки нет — `undefined` (прежний путь
-   * «отброшено + материализация»).
-   *
-   * Ошибки не пробрасываются: `null` + предупреждение в лог — гидратация тогда
-   * идёт обычным путём отброса (ход не падает).
-   */
-
-  /**
-   * ADR-115: сжатие вложения **перед отправкой** провайдеру.
-   *
-   * Оригинал в blob не меняется (content-addressed байты), сжатая копия живёт
-   * в `attachments/.derived/compress/`; `save_attachment` и раздача через API
-   * по-прежнему отдают оригинал. Применяется только на нативном пути:
-   * `image` — всегда, `video` — если транспорт принимает видеофайл
-   * (`supportsNativeVideo`), `audio` — если транспорт принимает целевой
-   * контейнер (`audioFormat`). Иначе работают существующие derive/отброс.
-   *
-   * Мастер-выключатель `attachments.compression.enabled` (live-резолвер) —
-   * `undefined` (сжатие не создаётся вовсе).
-   */
-
-  /**
-   * ADR-115: транскрипт аудиодорожки видео для гидратации.
-   *
-   * `video`-модальность доставляет **только кадры**, поэтому для модели с
-   * `video`, но без `audio`, дорожка извлекается `ffmpeg` и уходит aux-модели
-   * аудио (`attachments.modalityModels.audio`); текст дописывается в `content`
-   * рядом с видео. Модель сессии не меняется; aux не назначена — `undefined`
-   * (прежнее поведение: видео нативно, без транскрипта).
-   */
-
-  /**
-   * ADR-115: зависимости aux-вызова модели обработки — общий шов `derive` и
-   * транскрипта дорожки видео: провайдер через `GatewayProvider` (инвариант 3),
-   * чтение blob, промпт-шаблон и учёт расхода отдельным бакетом аналитики.
-   * `null` — модель обработки не найдена в каталоге провайдеров.
-   */
-
   /** Единая запись aux-расхода (счётчики сессии + роллап `usage`). */
   private _recordAuxUsage(input: AuxUsageInput): Promise<void> {
     return recordAuxUsage(
@@ -3382,268 +3039,6 @@ export class ChatOrchestrator {
       },
       input,
     );
-  }
-
-  /**
-   * ADR-102: расход aux-вызова обработки вложения (best-effort).
-   *
-   * Учитывается общим швом `recordAuxUsage`: счётчики сессии **и** роллап
-   * `usage` (оси aux-модели, `requests=1`, без `messages`) — один раз.
-   * Стоимость — провайдерская (`usage.cost`) либо каталожная.
-   */
-  private _recordDeriveUsage(
-    session: Session | undefined,
-    ref: { provider: string; model: string },
-    usage: TokenUsage | undefined,
-  ): void {
-    if (!session || !usage) return;
-    void recordAuxUsage(
-      {
-        sessionManager: this._sessionManager,
-        analytics: this._analytics,
-        modelPriceLoader: this._modelPriceLoader,
-      },
-      {
-        sessionId: session.id,
-        provider: ref.provider,
-        model: ref.model,
-        usage,
-        source: 'attachment-derive',
-      },
-    );
-  }
-
-  /**
-   * Принудительное сжатие для overflow — только в цикле LLM-вызова (после
-   * `context_length`). Ошибки сжатия не валят ход: возвращается `null`
-   * (вызывающий деградирует к штатной обработке ошибки LLM).
-   */
-  private async _forceCompressForOverflow(
-    session: Session,
-    opts: { reason: 'overflow'; minKeepFromIndex?: number },
-  ): Promise<Session | null> {
-    if (!this._optimizer) return null;
-    try {
-      const result: ForceCompressionResult = await forceCompression(
-        session,
-        {
-          optimizer: this._optimizer,
-          sessionManager: this._sessionManager,
-          eventBus: this._eventBus,
-          saveSummary: createCompressionSummarySaver((...args) =>
-            saveAssistantMessage(buildPersistenceDeps(this._depsSource()), ...args)),
-        },
-        opts,
-      );
-      return result.session;
-    } catch (e) {
-      warning(
-        'CONTEXT',
-        `Forced compression failed: ${e instanceof Error ? e.message : String(e)}`,
-      );
-      // Провал виден пользователю: сжатие не сняло переполнение окна —
-      // сигнал `context.summarization_failed` (фаза `overflow`).
-      // Публикация — best-effort: диагностика не должна менять исходную
-      // ошибку хода (иначе `context_length` превратится в `unknown`).
-      try {
-        const reason = compressionFailureReason(e);
-        const mode = typeof this._optimizer?.effectiveMode === 'function'
-          ? (this._optimizer.effectiveMode(session) ?? 'compaction')
-          : 'compaction';
-        publishCompressionFailure(this._eventBus, session.id, {
-          // Причина не теряется: обрезка лимитом вывода (даже после
-          // shorten-повтора) — честный `output_limit`, а не общий `overflow`.
-          // Прочие причины — прежнее поведение (`overflow`, кроме собственно
-          // `error`).
-          reason: reason === 'error' || reason === 'output_limit' ? reason : 'overflow',
-          message: e instanceof Error ? e.message : String(e),
-          mode,
-          phase: 'overflow',
-        });
-      } catch (publishError) {
-        warning(
-          'CONTEXT',
-          `Не удалось опубликовать провал сжатия: ${publishError instanceof Error ? publishError.message : String(publishError)}`,
-        );
-      }
-      return null;
-    }
-  }
-
-  /**
-   * Собрать `currentMessages` для повтора после overflow: сжать сессию,
-   * перечитать её, взять живой хвост и чекпоинт. `false` — повтор невозможен
-   * (нечего сжимать / разорваны tool-пары) — вызывающий отдаёт исходную ошибку.
-   */
-  private async _tryOverflowRecovery(args: {
-    session: Session;
-    author: string;
-    effectiveAgentRole: string | undefined;
-    providerName: string;
-    model: string;
-    currentMessages: LLMMessage[];
-    baseLlmMessages: LLMMessage[];
-  }): Promise<boolean> {
-    if (!this._optimizer) return false;
-
-    const updated = await this._forceCompressForOverflow(args.session, { reason: 'overflow' });
-    if (!updated) return false;
-
-    const summary = [...updated.messages]
-      .reverse()
-      .find((m) => m.role === MessageRole.SUMMARY && !m.disabled)
-      ?.content ?? '';
-    if (!summary.trim()) return false;
-
-    const live = this._optimizer
-      .getMessagesForLlm(updated)
-      .filter((m) => m.role !== MessageRole.SUMMARY);
-    const tail = sessionMessagesToLlmFn(live, args.effectiveAgentRole, args.author, {
-      provider: args.providerName,
-      model: args.model,
-    });
-
-    // Текущий ход: с его user-реплики (последняя в baseLlmMessages) и до
-    // текущего момента. Пересечение с хвостом схлопывает helper.
-    const turnStart = Math.max(0, args.baseLlmMessages.length - 1);
-    const currentTurn = args.currentMessages.slice(turnStart);
-
-    const rebuilt = buildOverflowRetryMessages({ summary, tail, currentTurn });
-    if (!rebuilt) return false;
-
-    args.currentMessages.length = 0;
-    args.currentMessages.push(...rebuilt);
-    return true;
-  }
-
-  /**
-   * ADR-119: авто-компактизация ПОСРЕДИ хода — на границе шага.
-   *
-   * Сжатие применяется к живой сессии (покрытые сообщения отключаются,
-   * резюме сохраняется), а в текущий запрос подставляется **пересобранная**
-   * выборка: `[CONTEXT CHECKPOINT] + живой хвост`. Системный промпт не
-   * пересобирается — резюме едет чекпоинтом в `currentMessages`.
-   *
-   * Текущий ход **не защищён** (`minKeepFromIndex` не передаётся): иначе
-   * длинный ход не сжать. Хвост срезан по шагу (уже сделано в оптимизаторе),
-   * поэтому пары tool-вызовов не рвутся.
-   *
-   * `null` — сжатие не состоялось (нет триггера / cooldown / потолок
-   * попыток / отмена / ошибка). Тогда ход продолжается как обычно.
-   */
-  private async _tryMidTurnCompression(args: {
-    session: Session;
-    cancelToken: CancellationToken;
-    author: string;
-    effectiveAgentRole: string | undefined;
-    providerName: string;
-    model: string;
-    /** Сколько сжатий уже было за ход (потолок — `MAX_MID_TURN_COMPRESSIONS`). */
-    attempts: number;
-  }): Promise<LLMMessage[] | null> {
-    const optimizer = this._optimizer;
-    if (!optimizer) return null;
-    if (args.attempts >= MAX_MID_TURN_COMPRESSIONS) return null;
-    if (
-      typeof optimizer.isCompressionCoolingDown === 'function'
-      && optimizer.isCompressionCoolingDown(args.session.id)
-    ) {
-      return null;
-    }
-
-    try {
-      const fresh = await this._sessionManager.getSession(args.session.id);
-      if (!fresh) return null;
-      if (!optimizer.shouldCompress(fresh).triggered) return null;
-      if (typeof optimizer.canCompress === 'function' && !optimizer.canCompress(fresh)) return null;
-
-      const result: ForceCompressionResult = await forceCompression(
-        fresh,
-        {
-          optimizer,
-          sessionManager: this._sessionManager,
-          eventBus: this._eventBus,
-          saveSummary: createCompressionSummarySaver((...args) =>
-            saveAssistantMessage(buildPersistenceDeps(this._depsSource()), ...args)),
-        },
-        { reason: 'auto', cancelToken: args.cancelToken, phase: 'mid_turn' },
-      );
-      const updated = result.session;
-
-      const summary = [...updated.messages]
-        .reverse()
-        .find((m) => m.role === MessageRole.SUMMARY && !m.disabled)
-        ?.content ?? '';
-      if (!summary.trim()) {
-        warning('CONTEXT', `Mid-turn compression: пустое резюме, сессия ${args.session.id}`);
-        return null;
-      }
-
-      const live = optimizer
-        .getMessagesForLlm(updated)
-        .filter((m) => m.role !== MessageRole.SUMMARY);
-      const tail = sessionMessagesToLlmFn(live, args.effectiveAgentRole, args.author, {
-        provider: args.providerName,
-        model: args.model,
-      });
-
-      // Текущий ход уже в хвосте (шаги и результаты тулов персистятся), поэтому
-      // отдельный `currentTurn` не нужен — иначе он бы продублировался.
-      const rebuilt = buildOverflowRetryMessages({ summary, tail, currentTurn: [] });
-      if (!rebuilt) {
-        warning(
-          'CONTEXT',
-          `Mid-turn compression: не удалось пересобрать контекст (разорваны tool-пары), сессия ${args.session.id}`,
-        );
-        return null;
-      }
-
-      // Прогресс-гард: сжатие обязано снять порог триггера. Если порог остался
-      // — сжатие не помогло: cooldown, чтобы авто-триггер не звал LLM по кругу.
-      if (optimizer.shouldCompress(updated, { ignoreCooldown: true }).triggered) {
-        if (typeof optimizer.noteCompressionFailure === 'function') {
-          optimizer.noteCompressionFailure(fresh.id);
-        }
-        warning(
-          'CONTEXT',
-          `Mid-turn compression не снял порог триггера, сессия ${args.session.id}`,
-        );
-      }
-
-      return rebuilt;
-    } catch (e) {
-      // Отмена хода — не провал сжатия: cooldown не ставим (иначе следующий
-      // ход не сможет сжаться ещё 10 минут).
-      if (args.cancelToken.cancelled) return null;
-      if (typeof optimizer.noteCompressionFailure === 'function') {
-        optimizer.noteCompressionFailure(args.session.id);
-      }
-      warning(
-        'CONTEXT',
-        `Mid-turn compression failed: ${e instanceof Error ? e.message : String(e)}`,
-      );
-      // Провал виден пользователю: сжатие на границе шага не состоялось —
-      // событие `context.summarization_failed` (фаза `mid_turn`).
-      // Публикация — best-effort: диагностика не должна менять исходную
-      // ошибку хода.
-      try {
-        const mode = typeof optimizer?.effectiveMode === 'function'
-          ? (optimizer.effectiveMode(args.session) ?? 'compaction')
-          : 'compaction';
-        publishCompressionFailure(this._eventBus, args.session.id, {
-          reason: compressionFailureReason(e),
-          message: e instanceof Error ? e.message : String(e),
-          mode,
-          phase: 'mid_turn',
-        });
-      } catch (publishError) {
-        warning(
-          'CONTEXT',
-          `Не удалось опубликовать провал сжатия: ${publishError instanceof Error ? publishError.message : String(publishError)}`,
-        );
-      }
-      return null;
-    }
   }
 
   /**
@@ -3713,57 +3108,6 @@ export class ChatOrchestrator {
       : null;
     return findForbiddenModelPair(pairs, this._resolveModelAccess, principal);
   }
-
-  /**
-   * ADR-095 (шаг 6b-1): зависимости вынесенной подготовки запроса
-   * `_processMessage`. Аргумент оставлен для совместимости вызова (подготовка
-   * больше не гидратирует вложения — это делает шов `_prepareRequestMedia`).
-   */
-
-  /**
-   * ADR-115: опции доставки медиа для конкретного запроса хода.
-   *
-   * Здесь собраны все входы гидратации: модальности модели и её модальности для
-   * блока «не доставлено», модальность/транспортный фильтр, aux-модели
-   * (`derive`/`deriveVideoAudio`), сжатие и материализация отброшенного в
-   * workspace. Вызывается из **единственного шва** (`_prepareRequestMedia`) —
-   * и основным циклом, и циклом саб-агента (через `prepareRequestMedia` в
-   * `ToolContext.extra`). Дублировать эти правила в цикле недопустимо: иначе
-   * режимы доставки разъедутся.
-   */
-
-  /**
-   * ADR-115: единственный шов доставки медиа перед вызовом провайдера.
-   *
-   * Ошибка подготовки не роняет ход: сообщения уходят без новых байтов
-   * (плейсхолдеры `[image: …]` в тексте уже есть), в лог — предупреждение.
-   * Повторный вызов в следующей итерации бесплатен (идемпотентность шва).
-   */
-  private async _prepareRequestMedia(
-    messages: LLMMessage[],
-    session: Session | undefined,
-    target: MediaPrepareTarget,
-  ): Promise<LLMMessage[]> {
-    // Быстрый путь: готовить нечего — не строим зависимости шва (сервис
-    // вложений, лоадер провайдера, derive/сжатие). Иначе каждый шаг любого
-    // хода платил бы за это, хотя медиа в запросе нет вовсе.
-    if (!hasPendingMedia(messages)) return messages;
-    try {
-      return await prepareRequestMessages(
-        messages,
-        this._getAttachmentHydrateDeps(),
-        this._buildMediaPrepareOptions(session, target),
-      );
-    } catch (err) {
-      warning(
-        'ATTACHMENTS',
-        `Не удалось подготовить вложения запроса: ${err instanceof Error ? err.message : String(err)}`,
-      );
-      return messages;
-    }
-  }
-
-  /** ADR-095 (шаг 6b-1): зависимости вынесенного эпилога `_processMessage`. */
 
   /**
    * Авто-именование сессии (ранний триггер): вызывается сразу после
@@ -5108,7 +4452,7 @@ export class ChatOrchestrator {
         // итерации — отдельной user-репликой в текущий ход (после tool-сообщений,
         // до следующего LLM-вызова). Отменённый ход следующую итерацию не
         // запускает — инъекция не нужна; deny-результаты вложений не несут.
-        await this._injectToolAttachments({
+        await injectToolAttachments(this._depsSource(), {
           session,
           // Накопленные результаты хода (`allToolCalls`), а не сырые
           // `toolCalls` ответа модели: у последних нет ни `result`, ни

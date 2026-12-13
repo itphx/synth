@@ -62,6 +62,11 @@ const SOURCE_EXT = /\.(?:ts|tsx|mts|cts)$/;
 const KNOWN_PUBLISHERS: readonly string[] = [
   'packages/backend/src/routes/sessions.ts',
   'packages/core/src/engine/orchestrator.ts',
+  // ADR-095 шаг O9b: инъекция медиа результатов тулов уехала в
+  // `orchestrator/media.ts` — тот же сайт публикации сводки
+  // (`serializeSession(updated, SUMMARY_SERIALIZE_OPTS)` после `addMessage`),
+  // сменился только файл. Поведение не менялось.
+  'packages/core/src/engine/orchestrator/media.ts',
   'packages/core/src/queue/processor.ts',
   // ADR-095 шаг S12: MCP-скоуп сессии уехал в под-фабрику — тот же сайт
   // публикации сводки (`PUT /:id/mcp` → `serializeSession(updatedSession,

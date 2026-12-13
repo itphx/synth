@@ -9,8 +9,9 @@ import { FileStore } from '../storage/file-store.js';
 import { ProjectStore } from '../storage/project-store.js';
 import { SSHKeyStore } from '../storage/ssh-key-store.js';
 import { MemoryBlobStore } from '../storage/memory/content.js';
-import type { HydrateDeps } from './attachments/hydrate.js';
 import type { MediaPrepareTarget } from './attachments/prepare.js';
+import { buildAttachmentDerive, type OrchestratorDepsSource } from './orchestrator/deps-wiring.js';
+import { getAttachmentHydrateDeps, prepareRequestMedia } from './orchestrator/media.js';
 import { sessionMessagesToLlm } from './orchestrator/prompt-info.js';
 import { EventBus } from '../events/bus.js';
 import { ProviderFactory, BaseProvider, resolveSystemPromptText } from '../providers/base.js';
@@ -209,14 +210,16 @@ describe('ChatOrchestrator._resolveWorkingDir', () => {
       projectStore,
       blobs,
     });
-    const deps = (orch as unknown as { _getAttachmentHydrateDeps(): HydrateDeps })
-      ._getAttachmentHydrateDeps();
+    const deps = getAttachmentHydrateDeps(
+      (orch as unknown as { _depsSource(): OrchestratorDepsSource })._depsSource(),
+    );
     await expect(deps.read(blobPath)).resolves.toEqual(Buffer.from('image-bytes'));
 
     // Без инъекции тот же путь не читается (фоллбэк смотрит в `{dataDir}/blobs`).
     const fallback = makeOrchestrator();
-    const fallbackDeps = (fallback as unknown as { _getAttachmentHydrateDeps(): HydrateDeps })
-      ._getAttachmentHydrateDeps();
+    const fallbackDeps = getAttachmentHydrateDeps(
+      (fallback as unknown as { _depsSource(): OrchestratorDepsSource })._depsSource(),
+    );
     await expect(fallbackDeps.read(blobPath)).resolves.toBeNull();
   });
 });
@@ -306,21 +309,16 @@ describe('ChatOrchestrator: attachments.workspaceFallback (ADR-115)', () => {
     });
   }
 
-  /** Вызвать шов доставки медиа (`_prepareRequestMedia`) и вернуть LLM-сообщение. */
+  /** Вызвать шов доставки медиа (`prepareRequestMedia`) и вернуть LLM-сообщение. */
   async function hydrate(orch: ChatOrchestrator): Promise<LLMMessage> {
+    const source = (orch as unknown as { _depsSource(): OrchestratorDepsSource })._depsSource();
     const call = (messages: LLMMessage[], target: MediaPrepareTarget) => (
-      orch as unknown as {
-        _prepareRequestMedia(
-          messages: LLMMessage[],
-          session: undefined,
-          target: MediaPrepareTarget,
-        ): Promise<LLMMessage[]>;
-      }
-    )._prepareRequestMedia(messages, undefined, target);
+      prepareRequestMedia(source, messages, undefined, target)
+    );
 
-    const { source } = makeInput();
+    const { source: history } = makeInput();
     // Ссылки на вложения ставит маппинг истории — как в реальном ходе.
-    const messages = sessionMessagesToLlm(source);
+    const messages = sessionMessagesToLlm(history);
     const result = await call(messages, {
       providerName: 'test',
       modelId: 'text-only',
@@ -2012,19 +2010,14 @@ describe('ChatOrchestrator: derive модальностей (ADR-115)', () => {
   }
 
   async function hydrate(orch: ChatOrchestrator): Promise<LLMMessage> {
+    const source = (orch as unknown as { _depsSource(): OrchestratorDepsSource })._depsSource();
     const call = (messages: LLMMessage[], target: MediaPrepareTarget) => (
-      orch as unknown as {
-        _prepareRequestMedia(
-          messages: LLMMessage[],
-          session: undefined,
-          target: MediaPrepareTarget,
-        ): Promise<LLMMessage[]>;
-      }
-    )._prepareRequestMedia(messages, undefined, target);
+      prepareRequestMedia(source, messages, undefined, target)
+    );
 
-    const { source } = makeInput();
+    const { source: history } = makeInput();
     // Ссылки на вложения ставит маппинг истории — как в реальном ходе.
-    const messages = sessionMessagesToLlm(source);
+    const messages = sessionMessagesToLlm(history);
     const result = await call(messages, {
       providerName: 'test',
       modelId: 'text-only',
@@ -2056,9 +2049,11 @@ describe('ChatOrchestrator: derive модальностей (ADR-115)', () => {
 
   it('настройки нет → derive не строится, прежний путь отброса с путём', async () => {
     const orch = await makeOrchestrator();
-    const build = (orch as unknown as {
-      _buildAttachmentDerive(session?: Session, language?: string): unknown;
-    })._buildAttachmentDerive(undefined, 'en');
+    const build = buildAttachmentDerive(
+      (orch as unknown as { _depsSource(): OrchestratorDepsSource })._depsSource(),
+      undefined,
+      'en',
+    );
     expect(build).toBeUndefined();
 
     const message = await hydrate(orch);

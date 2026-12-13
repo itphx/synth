@@ -124,9 +124,10 @@
 
 Метрики-гейт этих файлов (потолки — в `scripts/size-budget.json`, сверка — `scripts/adr-check.mjs`):
 
-<!-- code-metrics: packages/core/src/engine/orchestrator.ts = 6190 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator.ts = 5534 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/persistence-turn.ts = 506 -->
-<!-- code-metrics: packages/core/src/engine/orchestrator/deps-wiring.ts = 792 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator/media.ts = 630 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator/deps-wiring.ts = 817 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/deps-wiring-turn.ts = 735 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/types.ts = 217 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/options.ts = 570 -->
@@ -2291,6 +2292,35 @@ MCP-скоуп (`resolveMcpDecisions` → активный набор), **оди
    скелет с одной ответственностью. Норма 800 для этого файла требует **разделения самого
    класса** (сервисы резюме/персиста/композиции отдельными объектами), а не очередного шва —
    это отдельное решение, а не шаг волны.
+   **шаг O9a** — запись в историю по ходу вынесена в `orchestrator/persistence-turn.ts`
+   (**506**; `orchestrator.ts` `7 473` -> **`6 190`**): результат вызова инструмента,
+   результаты шага, метка хода реплики, снятие вопросов хода, прерванная генерация,
+   служебное сообщение и durable-запись лимита вывода, state-сообщение смены режима,
+   плюс хелперы оценки usage/стоимости. Методы фасада удалены — вызовы идут напрямую
+   в модуль (`bindSource` в `_depsSource()`).
+   **шаг O9b** — медиа и вложения вынесены в `orchestrator/media.ts` (**630**;
+   `orchestrator.ts` `6 190` -> **`5 534`**): порты вложений
+   (`getAttachmentHydrateDeps`/`getAttachmentService`/`resolveAttachmentBlobs` — ленивые
+   кэши переехали в один объект-держатель `AttachmentCaches` на фасаде, иначе снимок
+   полей не пережил бы и одного обращения), инъекция медиа результатов тулов
+   (`injectToolAttachments`, ADR-115 §«Медиа из инструментов») вместе с проверкой
+   ссылки и пределами, шаблон блока «не доставлено», учёт aux-расхода обработки
+   (`recordDeriveUsage`, ADR-102), единственный шов доставки медиа
+   (`prepareRequestMedia`, ADR-115) и сжатие контекста посреди хода/после переполнения
+   (`forceCompressForOverflow`/`tryOverflowRecovery`/`tryMidTurnCompression`, ADR-119).
+   Инвариант 39 не ослаблен: байты по-прежнему появляются **только** в
+   `prepareRequestMessages`; перепись `attachments/provider-call-census.test.ts` не
+   менялась (новый файл провайдера не зовёт), а переписи `session-updated-census` и
+   `session-write-census` перевели сайт на новый файл — проверки те же.
+   Дословность: нормализованный `diff` тел (10 функций) пуст (`tmp/o9b-literalness.mjs`);
+   поверхность: AST-перепись модуля (12 имён) и класса (51 публичный член) — `diff` пуст.
+   **Остаток после O9b:** `orchestrator.ts` **5 534** — конструктор (387), скелет
+   `_processMessage` (573), публичные члены (1 185, из них `getPromptInfo` 143),
+   приватные домены прав/грантов (`_grantSessionToolAllow` 107, `_applyDirectoryAllow` 50,
+   `_applyShellAllow`/`_applyToolAllow`/`_buildPermissionPreview`/`_resolveToolPrincipal`/
+   `_grantRestoredSessionAllow`/`_applySessionModelPair` 43) и `*Deps`-сборщики швов.
+   До порога 3 000 — ещё ≈2 шага (O9c: права и гранты → `orchestrator/grants.ts`;
+   O9d: остаток приватных доменов + `getPromptInfo`).
 
 Каждый файл держит свой потолок в `scripts/size-budget.json`; потолок снижается в том же коммите,
 который уменьшает файл (ратчет виден в диффе).
