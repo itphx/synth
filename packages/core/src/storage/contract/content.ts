@@ -234,6 +234,26 @@ export function describeDocumentRepository<T>(
       expect((await repo.list()).length).toBe(1);
     });
 
+    /**
+     * `listEntries` — ключи вместе со значениями: у legacy-записей моделей ключ
+     * не совпадает с `value.id` (`models/clef-flash.json` при
+     * `id: 'owu-systemone/clef-flash'`), и без ключей такую запись нельзя ни
+     * переписать, ни удалить по id из списка.
+     */
+    it('listEntries отдаёт ключи вместе со значениями (ключ ≠ value.id)', async () => {
+      const { repo } = await make();
+      await repo.save('legacy-key', makeValue('p1/m1'));
+      await repo.save('p1/m2', makeValue('p1/m2'));
+
+      const entries = await repo.listEntries?.();
+      expect(entries).toBeDefined();
+      const byKey = new Map(entries!.map((entry) => [entry.key, entry.value]));
+      expect([...byKey.keys()].sort()).toEqual(['legacy-key', 'p1/m2']);
+      expect(byKey.get('legacy-key')).toEqual(makeValue('p1/m1'));
+      // `list()` остаётся списком значений — контракт не меняется.
+      expect((await repo.list()).length).toBe(2);
+    });
+
     it('значение независимо от стора: load возвращает новую копию', async () => {
       const { repo } = await make();
       const value = makeValue('c');

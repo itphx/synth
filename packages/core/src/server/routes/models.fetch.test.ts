@@ -9,7 +9,7 @@ import { ProviderFactory } from '../../providers/index.js';
 import { MemoryDocumentRepository } from '../../storage/memory/document-repository.js';
 import type { RemovedModelRecord } from '../../storage/model-removals.js';
 import type { AuthKit } from '../../auth/local.js';
-import type { ModelConfig, ProviderConfig } from '@itphx/synth-shared';
+import type { AgentDefinition, ModelConfig, ProviderConfig } from '@itphx/synth-shared';
 
 function createMockAuth(): AuthKit {
   return {
@@ -132,6 +132,33 @@ describe('routes/models (core): POST /fetch', () => {
     const res = await stores.app.request('/fetch?provider=p1', { method: 'POST' });
     expect(res.status).toBe(200);
     expect((await stores.modelStore.load('p1/m1'))?.modalities).toEqual(['text', 'image']);
+  });
+
+  /**
+   * Окно неизвестно — поля в записи **нет**.
+   *
+   * Прежде писался `contextWindow: 0`, и это ломало `PATCH /models/:id`: он
+   * валидировал перенесённое из записи значение и отвечал `400` на любую правку
+   * (даже на смену одного `displayName`). `0` — не «ноль токенов», а
+   * «неизвестно», поэтому поле просто не заполняется.
+   */
+  it('новая модель без окна: `contextWindow` в записи нет (а не 0)', async () => {
+    vi.spyOn(ProviderFactory, 'create').mockReturnValue({
+      listModelsDetailed: vi.fn().mockResolvedValue([
+        // Имени нет в справочнике окон, провайдер окно не сообщает.
+        { id: 'unknown-window-model-xyz' },
+      ]),
+    } as never);
+
+    const res = await stores.app.request('/fetch?provider=p1', { method: 'POST' });
+    expect(res.status).toBe(200);
+
+    const stored = await stores.modelStore.load('p1/unknown-window-model-xyz');
+    expect(stored).not.toBeNull();
+    expect(stored).not.toHaveProperty('contextWindow');
+    expect(stored?.contextWindow).toBeUndefined();
+    // Кеш каталога — та же запись.
+    expect(stores.modelCache.get('p1/unknown-window-model-xyz')).not.toHaveProperty('contextWindow');
   });
 
   it('?provider= ограничивает синхронизацию одним провайдером', async () => {
@@ -330,5 +357,169 @@ describe('routes/models (core): POST /fetch — ошибки каталога и
     expect(fetchBody.fetched).toBe(1);
     expect(fetchBody.skipped_removed).toBeUndefined();
     await expect(stores.modelStore.load('p1/m1')).resolves.not.toBeNull();
+  });
+});
+
+/**
+ * Prune: модели, которых провайдер больше не отдаёт.
+ *
+ * Решение владельца — **жёсткое удаление** (не мягкий флаг): каталог провайдера —
+ * источник истины. Защита от потери данных:
+ * - prune идёт только при успешно прочитанном **непустом** каталоге (ошибка
+ *   401/сеть или пустой ответ иначе стёрли бы весь каталог провайдера);
+ * - `origin: 'manual'` (создана руками) не удаляется;
+ * - модель в ссылках (агент / дефолт провайдера / дефолт инстанса) не
+ *   удаляется — иначе тихо ломается дефолтная пара или агент; она идёт в
+ *   `skipped_in_use`;
+ * - надгробие **не** пишется: вернувшаяся в каталог модель создаётся заново.
+ */
+describe('routes/models (core): POST /fetch — prune исчезнувших моделей', () => {
+  let tmpDir: string;
+  let removals: MemoryDocumentRepository<RemovedModelRecord>;
+  let agentStore: MemoryDocumentRepository<AgentDefinition>;
+  let stores: Awaited<ReturnType<typeof makeApp>>;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-core-models-prune-'));
+    removals = new MemoryDocumentRepository<RemovedModelRecord>();
+    agentStore = new MemoryDocumentRepository<AgentDefinition>();
+    stores = await makeApp(tmpDir, { removals, agentStore });
+    await stores.providerStore.save('p1', {
+      name: 'p1', type: 'openai', baseUrl: 'http://provider.local', enabled: true,
+    });
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+    vi.restoreAllMocks();
+  });
+
+  /** Запись каталога (по умолчанию — `origin: 'catalog'`). */
+  async function seedModel(id: string, extra: Partial<ModelConfig> = {}): Promise<void> {
+    const name = id.split('/')[1]!;
+    await stores.modelStore.save(id, {
+      id, name, provider: 'p1', enabled: true, origin: 'catalog', ...extra,
+    });
+  }
+
+  it('модель исчезла из каталога → удалена жёстко, removed/removed_ids в ответе', async () => {
+    await seedModel('p1/gone');
+    await seedModel('p1/kept');
+    vi.spyOn(ProviderFactory, 'create').mockReturnValue({
+      listModelsChecked: vi.fn().mockResolvedValue({ models: [{ id: 'kept' }] }),
+    } as never);
+
+    const res = await stores.app.request('/fetch?provider=p1', { method: 'POST' });
+    expect(res.status).toBe(200);
+
+    const body = await res.json() as { removed?: number; removed_ids?: string[] };
+    expect(body.removed).toBe(1);
+    expect(body.removed_ids).toEqual(['p1/gone']);
+
+    await expect(stores.modelStore.load('p1/gone')).resolves.toBeNull();
+    await expect(stores.modelStore.load('p1/kept')).resolves.not.toBeNull();
+    // Кеш каталога очищен — иначе селект модели держал бы удалённую запись.
+    expect(stores.modelCache.has('p1/gone')).toBe(false);
+    // Надгробия нет: вернувшаяся в каталог модель должна создаваться заново.
+    await expect(removals.exists('p1/gone')).resolves.toBe(false);
+  });
+
+  it('`origin: manual` не удаляется (создана руками)', async () => {
+    await seedModel('p1/handmade', { origin: 'manual' });
+    vi.spyOn(ProviderFactory, 'create').mockReturnValue({
+      listModelsChecked: vi.fn().mockResolvedValue({ models: [{ id: 'kept' }] }),
+    } as never);
+
+    const body = await (await stores.app.request('/fetch?provider=p1', { method: 'POST' })).json() as {
+      removed?: number;
+    };
+    expect(body.removed).toBeUndefined();
+    await expect(stores.modelStore.load('p1/handmade')).resolves.not.toBeNull();
+  });
+
+  it('legacy-запись без `origin` трактуется как каталог и удаляется', async () => {
+    await stores.modelStore.save('p1/legacy', {
+      id: 'p1/legacy', name: 'legacy', provider: 'p1', enabled: true,
+    });
+    vi.spyOn(ProviderFactory, 'create').mockReturnValue({
+      listModelsChecked: vi.fn().mockResolvedValue({ models: [{ id: 'kept' }] }),
+    } as never);
+
+    const body = await (await stores.app.request('/fetch?provider=p1', { method: 'POST' })).json() as {
+      removed?: number;
+    };
+    expect(body.removed).toBe(1);
+    await expect(stores.modelStore.load('p1/legacy')).resolves.toBeNull();
+  });
+
+  it('модель в ссылках (агент и дефолт провайдера) не удаляется → skipped_in_use', async () => {
+    await seedModel('p1/agent-model');
+    await seedModel('p1/provider-default');
+    await seedModel('p1/free');
+    await agentStore.save('coder', {
+      id: 'coder', displayName: 'Coder', model: 'agent-model', provider: 'p1',
+    } as AgentDefinition);
+    const provider = await stores.providerStore.load('p1');
+    await stores.providerStore.save('p1', { ...provider!, defaultModel: 'provider-default' });
+    vi.spyOn(ProviderFactory, 'create').mockReturnValue({
+      listModelsChecked: vi.fn().mockResolvedValue({ models: [{ id: 'kept' }] }),
+    } as never);
+
+    const body = await (await stores.app.request('/fetch?provider=p1', { method: 'POST' })).json() as {
+      removed?: number;
+      removed_ids?: string[];
+      skipped_in_use?: string[];
+    };
+
+    // Свободная модель удалена, занятые — нет.
+    expect(body.removed).toBe(1);
+    expect(body.removed_ids).toEqual(['p1/free']);
+    expect(body.skipped_in_use?.sort()).toEqual(['p1/agent-model', 'p1/provider-default']);
+    await expect(stores.modelStore.load('p1/agent-model')).resolves.not.toBeNull();
+    await expect(stores.modelStore.load('p1/provider-default')).resolves.not.toBeNull();
+    await expect(stores.modelStore.load('p1/free')).resolves.toBeNull();
+  });
+
+  it('ошибка каталога (401) → ничего не удаляется', async () => {
+    await seedModel('p1/gone');
+    vi.spyOn(ProviderFactory, 'create').mockReturnValue({
+      listModelsChecked: vi.fn().mockResolvedValue({
+        models: [],
+        error: { kind: 'auth_failed', status: 401, message: 'Incorrect API key provided' },
+      }),
+    } as never);
+
+    const body = await (await stores.app.request('/fetch', { method: 'POST' })).json() as {
+      removed?: number;
+    };
+    expect(body.removed).toBeUndefined();
+    await expect(stores.modelStore.load('p1/gone')).resolves.not.toBeNull();
+  });
+
+  it('пустой каталог → ничего не удаляется (пустой ответ ≠ «моделей нет»)', async () => {
+    await seedModel('p1/gone');
+    vi.spyOn(ProviderFactory, 'create').mockReturnValue({
+      listModelsChecked: vi.fn().mockResolvedValue({ models: [] }),
+    } as never);
+
+    const body = await (await stores.app.request('/fetch', { method: 'POST' })).json() as {
+      removed?: number;
+    };
+    expect(body.removed).toBeUndefined();
+    await expect(stores.modelStore.load('p1/gone')).resolves.not.toBeNull();
+  });
+
+  it('новые модели каталога получают `origin: catalog`, найденные — backfill', async () => {
+    await stores.modelStore.save('p1/legacy', {
+      id: 'p1/legacy', name: 'legacy', provider: 'p1', enabled: true,
+    });
+    vi.spyOn(ProviderFactory, 'create').mockReturnValue({
+      listModelsChecked: vi.fn().mockResolvedValue({ models: [{ id: 'legacy' }, { id: 'fresh' }] }),
+    } as never);
+
+    await stores.app.request('/fetch?provider=p1', { method: 'POST' });
+
+    expect((await stores.modelStore.load('p1/legacy'))?.origin).toBe('catalog');
+    expect((await stores.modelStore.load('p1/fresh'))?.origin).toBe('catalog');
   });
 });

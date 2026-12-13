@@ -201,6 +201,20 @@
   провайдера). Гейты: `server/routes/projects.llm.test.ts`,
   `server/routes/sessions.project-llm.test.ts`, `server/routes/agents.project-llm.test.ts`,
   `server/routes/models.project-llm.test.ts`, `process-setup.test.ts`.
+- **Каталог моделей: `origin` и prune при синхронизации (`server/routes/models.ts`).**
+  `ModelConfig.origin` (`catalog` | `manual`; отсутствие = legacy = `catalog`) — откуда
+  запись появилась: `POST /models/fetch` ставит `catalog` (новым и backfill'ом
+  существующим), `POST /models` — `manual`; `PATCH /:id` поле **не меняет** (иначе
+  правка `displayName` у ручной модели снимала бы `manual` и следующая синхронизация
+  её удалила). `POST /models/fetch` **удаляет жёстко** записи провайдера, которых он
+  больше не отдаёт (`removed`/`removed_ids`/`skipped_in_use` в ответе), но только при
+  успешно прочитанном **непустом** каталоге, не трогая `manual` и модели со ссылками
+  (агент/дефолт провайдера/дефолт инстанса — тот же `collectModelRefs`, что у
+  `DELETE /:id`); надгробие при prune **не** пишется (вернувшаяся модель создаётся
+  заново). Валидация `PATCH`/`bulk` — только по присланным полям: невалидное
+  унаследованное окно (`contextWindow: 0`, так писал `fetch` при неизвестном окне)
+  нормализуется в `undefined`, а не даёт `400`. Гейты: `models.fetch.test.ts`,
+  `models.update.test.ts`, `models.bulk.test.ts`, `models-events.test.ts`.
 - **Модель-группы (балансиры) — вариант выбирается на границе хода, пара агента сильнее группы (ADR-156).**
   `settings.modelGroup` выбирает **не** пару, а id группы (`ModelGroup` из `shared/types/model-group.ts`:
   1..16 уникальных пар `provider+model`, стратегия `priority`/`least_busy`/`round_robin`, ACL группы).
@@ -3855,7 +3869,7 @@ O4a): в `_processMessage` один `const st = ...`, обращения — `st
   вызовами. **В plan-режиме ключ не выдаётся** (`isPlan`): план ничего не выполняет, а
   ключ в окружении планирования утекал бы в текст плана/лог. Ошибка резолвера **не
   роняет вызов** — команда уходит без ключа.
-- `storage/` — **слой хранения (ADR-096):** доменные порты `storage/ports/*` (48 файлов-описаний, `DocumentRepository<T>` даёт три поля; `AnalyticsRollupRepository` — суточные роллапы аналитики, ADR-102;
+- `storage/` — **слой хранения (ADR-096):** доменные порты `storage/ports/*` (48 файлов-описаний, `DocumentRepository<T>` — ключ → документ (`load`/`save`/`delete`/`exists`/`list`) плюс необязательный `listEntries` — ключи вместе со значениями: у legacy-записей моделей ключ ≠ `value.id`, и без ключей такую запись нельзя ни переписать, ни удалить по id из списка; `AnalyticsRollupRepository` — суточные роллапы аналитики, ADR-102;
   `ExternalCredentialRepository` — внешние доступы к коннекторам (ADR-105 Ф1; файловое/в-памяти
   хранилища — `ExternalCredentialStore`, контракт — `storage/contract/external-credential-repository.contract.ts`);
   `VaultSecretRepository` — единый слой секретов (vault; ADR-151: `StorageContext.secrets`, скоуп

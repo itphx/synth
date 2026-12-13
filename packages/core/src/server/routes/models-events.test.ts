@@ -350,6 +350,9 @@ describe('createModelRoutes — событие models.updated на write-пут�
       name: 'm1',
       provider: 'p1',
       enabled: true,
+      // Запись уже полностью синхронизирована, включая `origin`: иначе backfill
+      // (`origin: 'catalog'`) сам по себе был бы изменением и дал бы событие.
+      origin: 'catalog',
       contextWindow: 100,
       contextSource: 'reference',
     });

@@ -202,12 +202,58 @@ function resolveDisplayNameInput(
   return { ok: true, value: trimmed };
 }
 
+/** Снимок источников ссылок на модели: читается один раз на пачку проверок. */
+interface ModelRefsSnapshot {
+  agents: AgentDefinition[];
+  providers: ProviderConfig[];
+  defaultPair: DefaultModelPair | null;
+}
+
+/** Прочитать источники ссылок (агенты, провайдеры, дефолт инстанса) один раз. */
+async function loadModelRefsSnapshot(deps: {
+  agentStore?: DocumentRepository<AgentDefinition>;
+  providerStore: JsonStoreLike<ProviderConfig>;
+  getDefaultModel?: () => DefaultModelPair | null | Promise<DefaultModelPair | null>;
+}): Promise<ModelRefsSnapshot> {
+  return {
+    agents: deps.agentStore ? await deps.agentStore.list() : [],
+    providers: await deps.providerStore.list(),
+    defaultPair: deps.getDefaultModel ? await deps.getDefaultModel() : null,
+  };
+}
+
 /**
- * Собрать ссылки на удаляемую модель: агенты (`model` + `provider`), дефолт
- * провайдера (`ProviderConfig.defaultModel`), runtime-дефолт инстанса.
+ * Ссылки на модель по готовому снимку (без чтения хранилищ).
  *
  * Агент без явного `provider` ссылается на модель по имени — он тоже считается
  * ссылкой: в `process-setup` такая модель берётся с провайдером сессии/сообщения.
+ */
+function modelRefsFromSnapshot(model: ModelConfig, snapshot: ModelRefsSnapshot): ModelRef[] {
+  const refs: ModelRef[] = [];
+
+  for (const agent of snapshot.agents) {
+    if (agent.model !== model.name) continue;
+    if (agent.provider !== undefined && agent.provider !== model.provider) continue;
+    refs.push({ kind: 'agent', id: agent.id });
+  }
+
+  for (const provider of snapshot.providers) {
+    if (provider.name === model.provider && provider.defaultModel === model.name) {
+      refs.push({ kind: 'provider-default', id: provider.name });
+    }
+  }
+
+  const defaultPair = snapshot.defaultPair;
+  if (defaultPair && defaultPair.provider === model.provider && defaultPair.model === model.name) {
+    refs.push({ kind: 'instance-default', id: `${model.provider}/${model.name}` });
+  }
+
+  return refs;
+}
+
+/**
+ * Собрать ссылки на удаляемую модель: агенты (`model` + `provider`), дефолт
+ * провайдера (`ProviderConfig.defaultModel`), runtime-дефолт инстанса.
  */
 async function collectModelRefs(
   model: ModelConfig,
@@ -217,28 +263,7 @@ async function collectModelRefs(
     getDefaultModel?: () => DefaultModelPair | null | Promise<DefaultModelPair | null>;
   },
 ): Promise<ModelRef[]> {
-  const refs: ModelRef[] = [];
-
-  if (deps.agentStore) {
-    for (const agent of await deps.agentStore.list()) {
-      if (agent.model !== model.name) continue;
-      if (agent.provider !== undefined && agent.provider !== model.provider) continue;
-      refs.push({ kind: 'agent', id: agent.id });
-    }
-  }
-
-  for (const provider of await deps.providerStore.list()) {
-    if (provider.name === model.provider && provider.defaultModel === model.name) {
-      refs.push({ kind: 'provider-default', id: provider.name });
-    }
-  }
-
-  const defaultPair = deps.getDefaultModel ? await deps.getDefaultModel() : null;
-  if (defaultPair && defaultPair.provider === model.provider && defaultPair.model === model.name) {
-    refs.push({ kind: 'instance-default', id: `${model.provider}/${model.name}` });
-  }
-
-  return refs;
+  return modelRefsFromSnapshot(model, await loadModelRefsSnapshot(deps));
 }
 
 /**
@@ -302,6 +327,12 @@ function serializeModelDto(
      * `name` — идентификатор модели у провайдера, он уходит на провод.
      */
     ...(m.displayName !== undefined ? { displayName: m.displayName } : {}),
+    /**
+     * Откуда запись появилась: `catalog` — синхронизация с провайдером,
+     * `manual` — создана руками (синхронизация такие не удаляет). Поля нет —
+     * legacy-запись, трактуется как `catalog`.
+     */
+    ...(m.origin ? { origin: m.origin } : {}),
     provider: m.provider,
     description: m.description,
     enabled: m.enabled,
@@ -492,6 +523,35 @@ function resolveOpt<T>(value: T | (() => T) | undefined, fallback: T): T {
   return value ?? fallback;
 }
 
+/**
+ * Найти запись модели по id из URL/тела, даже если ключ порта не совпадает с
+ * `value.id`.
+ *
+ * `GET /models` отдаёт `value.id`, поэтому клиент шлёт именно его. Но в данных
+ * встречаются legacy-записи, у которых ключ другой (`models/clef-flash.json`
+ * при `id: 'owu-systemone/clef-flash'`): `load(id)` по ключу промахивался, и
+ * `PATCH`/`DELETE` отвечали `404 NOT_FOUND` на существующую модель — в UI это
+ * выглядело как «удаление ничего не делает».
+ *
+ * Обычный путь — одно чтение по ключу; перебор с ключами (`listEntries`) —
+ * только на промахе. Совпадений несколько — неоднозначность: `null` (прежний
+ * `404`), угадывать, какую из записей править, нельзя.
+ */
+async function loadModelByAnyKey(
+  store: JsonStoreLike<ModelConfig>,
+  id: string,
+): Promise<{ key: string; model: ModelConfig } | null> {
+  const direct = await store.load(id);
+  if (direct) return { key: id, model: direct };
+  // Хранилище без перечисления ключей: запись под чужим ключом не адресуема.
+  const entries = await store.listEntries?.();
+  if (!entries) return null;
+  const matches = entries.filter((entry) => entry.value.id === id);
+  if (matches.length !== 1) return null;
+  const [match] = matches;
+  return { key: match!.key, model: match!.value };
+}
+
 /** Размер страницы по умолчанию (`GET /models?limit=`). */
 const DEFAULT_MODELS_LIMIT = 100;
 
@@ -500,6 +560,9 @@ const MAX_MODELS_LIMIT = 500;
 
 /** Максимум записей в одном `POST /models/bulk` (инвариант атомарности). */
 const MAX_BULK_MODELS = 200;
+
+/** Сколько id удалённых моделей отдаётся в `removed_ids` (ответ не растёт с каталогом). */
+const MAX_REMOVED_IDS_REPORT = 50;
 
 /**
  * Разбор целочисленного query-параметра страницы.
@@ -529,6 +592,17 @@ function stableModelJson(model: ModelConfig): string {
     .filter(([, value]) => value !== undefined)
     .sort(([a], [b]) => a.localeCompare(b));
   return JSON.stringify(entries);
+}
+
+/**
+ * Положительное конечное число (окно контекста, лимит выходных токенов).
+ *
+ * `0` — не «ноль токенов», а «неизвестно»: так писал `POST /models/fetch`, когда
+ * каталог окна не сообщал. Такое значение невалидно как значение поля, но и
+ * ломать правку соседних полей не должно (см. `applyModelPatch`).
+ */
+function isPositiveNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0;
 }
 
 /**
@@ -616,24 +690,42 @@ function applyModelPatch(existing: ModelConfig, body: Record<string, unknown>): 
   // `windowProvided` — окно пришло **в этом** запросе: только тогда PATCH имеет
   // право трогать `contextSource` (см. сборку `model` ниже).
   const windowProvided = 'context_window' in body || 'contextWindow' in body;
-  const contextWindow = 'context_window' in body
+  const rawContextWindow: unknown = 'context_window' in body
     ? (body.context_window ?? undefined)
-    : ('contextWindow' in body ? (body.contextWindow ?? undefined) : existing.contextWindow);
-  if (contextWindow !== undefined && (typeof contextWindow !== 'number' || !Number.isFinite(contextWindow) || contextWindow <= 0)) {
+    : ('contextWindow' in body ? (body.contextWindow ?? undefined) : undefined);
+  // Валидируется **только присланное**: перенесённое из записи значение не
+  // пере-проверяется. Иначе запись с `contextWindow: 0` (так писал
+  // `POST /models/fetch`, когда окно неизвестно) отвечала `400` на любой PATCH —
+  // даже на правку одного `displayName` (683 записи из 1743 на данных инстанса).
+  if (windowProvided && rawContextWindow !== undefined && !isPositiveNumber(rawContextWindow)) {
     return { ok: false, message: 'context_window должен быть целым > 0 или null' };
   }
-  const maxOutputTokens = 'max_output_tokens' in body
+  // Унаследованное невалидное (`0`, мусор) нормализуется в `undefined`: в
+  // результирующей записи поля не будет — запись чинится лениво этим же PATCH.
+  const contextWindow: number | undefined = windowProvided
+    ? (isPositiveNumber(rawContextWindow) ? rawContextWindow : undefined)
+    : (isPositiveNumber(existing.contextWindow) ? existing.contextWindow : undefined);
+
+  const tokensProvided = 'max_output_tokens' in body || 'maxOutputTokens' in body;
+  const rawMaxOutputTokens: unknown = 'max_output_tokens' in body
     ? (body.max_output_tokens ?? undefined)
-    : ('maxOutputTokens' in body ? (body.maxOutputTokens ?? undefined) : existing.maxOutputTokens);
-  if (maxOutputTokens !== undefined && (typeof maxOutputTokens !== 'number' || !Number.isFinite(maxOutputTokens) || maxOutputTokens <= 0)) {
+    : ('maxOutputTokens' in body ? (body.maxOutputTokens ?? undefined) : undefined);
+  if (tokensProvided && rawMaxOutputTokens !== undefined && !isPositiveNumber(rawMaxOutputTokens)) {
     return { ok: false, message: 'max_output_tokens должен быть целым > 0 или null' };
   }
+  const maxOutputTokens: number | undefined = tokensProvided
+    ? (isPositiveNumber(rawMaxOutputTokens) ? rawMaxOutputTokens : undefined)
+    : (isPositiveNumber(existing.maxOutputTokens) ? existing.maxOutputTokens : undefined);
 
   const model: ModelConfig = {
     id: existing.id,
     name: existing.name,
     provider: existing.provider,
     ...(parsedDisplayName.value !== undefined ? { displayName: parsedDisplayName.value } : {}),
+    // `origin` — не поле правки, а свойство записи: PATCH его сохраняет. Иначе
+    // правка `displayName` у модели, созданной руками, снимала бы `manual` и
+    // следующая синхронизация удалила бы её как «исчезнувшую из каталога».
+    ...(existing.origin !== undefined ? { origin: existing.origin } : {}),
     ...(typeof body.description === 'string'
       ? { description: body.description }
       : (body.description === null
@@ -728,6 +820,10 @@ export function createModelRoutes(
     let totalPriced = 0;
     let totalLimited = 0;
     let totalSkippedRemoved = 0;
+    // Prune: модели, которых провайдер больше не отдаёт (жёстко удалены) и
+    // кандидаты, оставленные из-за ссылок (агент/дефолт провайдера/инстанса).
+    const removedIds: string[] = [];
+    const skippedInUse: string[] = [];
     const errors: string[] = [];
     // Машинный вид ошибок (kind/status/message): `errors[]` остаётся строковым
     // ради обратной совместимости UI, но «fetched: 0» больше не единственный
@@ -827,8 +923,14 @@ export function createModelRoutes(
               description: '',
               enabled: true,
               isDefault: false,
-              contextWindow: resolvedWindow,
-              contextSource: resolvedSource,
+              // Откуда запись: каталог провайдера. Prune ниже удаляет такие
+              // записи, если провайдер их больше не отдаёт.
+              origin: 'catalog',
+              // Окно неизвестно (`0`) — поля не пишем: `0` ломал PATCH
+              // («должно быть > 0») и означал «неизвестно» лишь по соглашению.
+              ...(resolvedWindow > 0
+                ? { contextWindow: resolvedWindow, contextSource: resolvedSource }
+                : {}),
             };
             if (apiMaxOutput !== undefined) {
               newModel.maxOutputTokens = apiMaxOutput;
@@ -855,6 +957,13 @@ export function createModelRoutes(
           }
 
           let changed = false;
+
+          // Backfill: записи, созданные до появления `origin`, считаются
+          // каталогом (legacy) — фиксируем это явно, иначе prune их не увидит.
+          if (existing.origin === undefined) {
+            existing.origin = 'catalog';
+            changed = true;
+          }
 
           if (apiWindow > 0 && existing.contextWindow !== apiWindow) {
             // Провайдер сообщил реальное окно — оно приоритетнее справочника
@@ -909,6 +1018,38 @@ export function createModelRoutes(
             wrote = true;
           }
         }
+
+        // Prune: модели, которых провайдер больше не отдаёт, удаляются **жёстко**
+        // (решение владельца — не мягкий флаг). Только при успешно прочитанном
+        // **непустом** каталоге: ошибка (401/сеть/таймаут) или пустой ответ иначе
+        // стёрли бы весь каталог провайдера.
+        if (!catalog.error && models.length > 0) {
+          const catalogIds = new Set(models.map((model) => `${provider.name}/${model.id}`));
+          const storeModels = await modelStore.list();
+          const candidates = storeModels.filter((model) =>
+            model.provider === provider.name
+            // `manual` — создана руками, синхронизация её не удаляет; отсутствие
+            // `origin` — legacy-запись, трактуется как каталог.
+            && model.origin !== 'manual'
+            && !catalogIds.has(model.id)
+          );
+          if (candidates.length > 0) {
+            // Ссылки читаются один раз на провайдера, а не на каждую запись.
+            const snapshot = await loadModelRefsSnapshot({ agentStore, providerStore, getDefaultModel });
+            for (const candidate of candidates) {
+              // Модель в ссылках (агент/дефолт провайдера/дефолт инстанса) не
+              // удаляется: иначе тихо ломается дефолтная пара или агент.
+              if (modelRefsFromSnapshot(candidate, snapshot).length > 0) {
+                skippedInUse.push(candidate.id);
+                continue;
+              }
+              await modelStore.delete(candidate.id);
+              modelCache.delete(candidate.id);
+              removedIds.push(candidate.id);
+              wrote = true;
+            }
+          }
+        }
       } catch (err) {
         const message = err instanceof Error ? err.message : messages.fetchError(c);
         errors.push(`${provider.name}: ${message}`);
@@ -932,6 +1073,13 @@ export function createModelRoutes(
       limited: totalLimited,
       // Сколько моделей пропущено как удалённые вручную (tombstone).
       ...(totalSkippedRemoved > 0 ? { skipped_removed: totalSkippedRemoved } : {}),
+      // Prune: модели, которых провайдер больше не отдаёт (удалены жёстко).
+      // `removed_ids` ограничен — ответ не должен расти вместе с каталогом.
+      ...(removedIds.length > 0
+        ? { removed: removedIds.length, removed_ids: removedIds.slice(0, MAX_REMOVED_IDS_REPORT) }
+        : {}),
+      // Кандидаты на удаление, оставленные из-за ссылок (агент/дефолт).
+      ...(skippedInUse.length > 0 ? { skipped_in_use: skippedInUse } : {}),
       errors: errors.length ? errors : undefined,
       ...(errorDetails.length ? { error_details: errorDetails } : {}),
     });
@@ -1190,7 +1338,12 @@ export function createModelRoutes(
       return c.json({ error: { code: 'VALIDATION_ERROR', message: messages.idRequired(c) } }, 400);
     }
 
-    const existing = await modelStore.load(modelId);
+    // Upsert: запись могла быть сохранена под ключом, не совпадающим с `id`
+    // (legacy-данные). Без поиска по `value.id` upsert создал бы **вторую**
+    // запись с тем же `id` под каноническим ключом.
+    const found = await loadModelByAnyKey(modelStore, modelId);
+    const existing = found?.model;
+    const saveKey = found?.key ?? modelId;
     const provider = body.provider || existing?.provider || '';
     const resolvedCurrency = parseCurrencyInput(body.currency, existing?.currency);
     if (!resolvedCurrency.ok) {
@@ -1277,19 +1430,27 @@ export function createModelRoutes(
     }
     const displayName = parsedDisplayName.value;
 
+    // Откуда запись: ручное создание помечается `manual` (синхронизация такие не
+    // удаляет); upsert существующей `origin` не меняет (legacy без поля — как есть).
+    const origin: ModelConfig['origin'] = existing ? existing.origin : 'manual';
+
     const model: ModelConfig = {
       id: modelId,
       name: body.name || existing?.name || modelId,
       provider,
       ...(displayName !== undefined ? { displayName } : {}),
+      ...(origin !== undefined ? { origin } : {}),
       description: body.description ?? existing?.description ?? '',
       enabled: body.enabled ?? existing?.enabled ?? true,
       isDefault: body.is_default ?? body.isDefault ?? existing?.isDefault ?? false,
+      // Унаследованное `0` («окно неизвестно» — так писал `POST /models/fetch`)
+      // не переносим: поля в записи не будет (ленивая чистка при upsert).
       contextWindow: 'context_window' in body
         ? (body.context_window ?? undefined)
-        : (body.contextWindow ?? existing?.contextWindow),
+        : (body.contextWindow ?? (isPositiveNumber(existing?.contextWindow) ? existing.contextWindow : undefined)),
       contextSource: body.context_source ?? body.contextSource ?? existing?.contextSource ?? (body.context_window ? 'manual' : 'unknown'),
-      maxOutputTokens: body.max_output_tokens ?? body.maxOutputTokens ?? existing?.maxOutputTokens,
+      maxOutputTokens: body.max_output_tokens ?? body.maxOutputTokens
+        ?? (isPositiveNumber(existing?.maxOutputTokens) ? existing.maxOutputTokens : undefined),
       inputPrice,
       outputPrice,
       cacheReadPrice,
@@ -1302,8 +1463,8 @@ export function createModelRoutes(
       ...(parsedAccessInput.value ? { access: parsedAccessInput.value } : {}),
     };
 
-    await modelStore.save(modelId, model);
-    modelCache.set(modelId, model);
+    await modelStore.save(saveKey, model);
+    modelCache.set(saveKey, model);
     // Явное создание модели снимает надгробие: «пользователь передумал»
     // обслуживается тем же путём, что и раньше (ручная запись документа).
     if (removals) await removals.delete(modelId);
@@ -1363,10 +1524,13 @@ export function createModelRoutes(
     if (deniedPatch) return deniedPatch;
     const id = c.req.param('id');
     const body = await c.req.json().catch(() => ({})) as Record<string, unknown>;
-    const existing = await modelStore.load(id);
-    if (!existing) {
+    // Ключ записи может не совпадать с `id` (legacy-данные): правим ту запись,
+    // которая реально лежит в хранилище, иначе `save` создал бы дубль.
+    const found = await loadModelByAnyKey(modelStore, id);
+    if (!found) {
       return c.json({ error: { code: 'NOT_FOUND', message: messages.modelNotFound(c) } }, 404);
     }
+    const { key, model: existing } = found;
 
     // Вся логика полей — в общем помощнике (он же у `POST /models/bulk`):
     // батч обязан принимать ровно тот же набор полей, что точечная правка.
@@ -1376,8 +1540,8 @@ export function createModelRoutes(
     }
     const model = patched.model;
 
-    await modelStore.save(id, model);
-    modelCache.set(id, model);
+    await modelStore.save(key, model);
+    modelCache.set(key, model);
 
     // Событие каталога: иначе селект модели в чате и админ-панели держат
     // старую строку до перезагрузки страницы (инвариант 27).
@@ -1398,10 +1562,13 @@ export function createModelRoutes(
     const deniedDelete = checkServiceProjectProjection(c);
     if (deniedDelete) return deniedDelete;
     const id = c.req.param('id');
-    const existing = await modelStore.load(id);
-    if (!existing) {
+    // Ключ записи может не совпадать с `id` (legacy-данные): удаляем ту запись,
+    // которая реально лежит в хранилище, а не «ничего» по промаху ключа.
+    const found = await loadModelByAnyKey(modelStore, id);
+    if (!found) {
       return c.json({ error: { code: 'NOT_FOUND', message: messages.modelNotFound(c) } }, 404);
     }
+    const { key, model: existing } = found;
 
     // Ссылки на модель из других ресурсов: агенты (`model`/`provider`),
     // дефолт провайдера и runtime-дефолт инстанса. Без проверки удаление
@@ -1434,11 +1601,12 @@ export function createModelRoutes(
       });
     }
 
-    await modelStore.delete(id);
-    modelCache.delete(id);
+    await modelStore.delete(key);
+    modelCache.delete(key);
     // Надгробие: `POST /models/fetch` больше не воссоздаёт удалённую модель
-    // (иначе удаление откатывалось первым же «Обновить каталог»).
-    if (removals) await removals.save(id, removedModelRecord(existing, nowISO()));
+    // (иначе удаление откатывалось первым же «Обновить каталог»). Ключ надгробия —
+    // канонический id (`existing.id`), его же сверяет синхронизация каталога.
+    if (removals) await removals.save(existing.id, removedModelRecord(existing, nowISO()));
     // Удалённая модель должна исчезнуть и в селекте — `models.updated`.
     onModelsChanged?.({
       ...(existing.provider ? { provider: existing.provider } : {}),

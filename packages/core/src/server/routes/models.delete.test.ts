@@ -258,3 +258,59 @@ describe('routes/models (core): DELETE /:id — ссылки и tombstone', () =
     await expect(env.removals.list()).resolves.toEqual([]);
   });
 });
+
+/**
+ * Ключ записи ≠ `value.id` (legacy-данные).
+ *
+ * `GET /models` отдаёт `value.id`, поэтому клиент шлёт именно его. Но в файловом
+ * каталоге инстанса встречаются записи, сохранённые под старым ключом
+ * (`models/clef-flash.json` при `id: 'owu-systemone/clef-flash'`): `load(id)` по
+ * ключу промахивался, и `DELETE` отвечал `404 NOT_FOUND` на существующую
+ * модель — в UI это выглядело как «удаление ничего не делает».
+ */
+describe('routes/models (core): DELETE /:id — ключ записи ≠ value.id (legacy)', () => {
+  let tmpDir: string;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-core-models-delete-legacy-'));
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+    vi.restoreAllMocks();
+  });
+
+  it('удаление по id из списка находит запись под её фактическим ключом', async () => {
+    const env = await makeApp(tmpDir);
+    await seedProvider(env.providerStore, 'p1');
+    // Legacy-запись: файл под старым ключом, `id` — канонический.
+    const legacy: ModelConfig = { id: 'p1/m1', name: 'm1', provider: 'p1', enabled: true };
+    await env.modelStore.save('legacy-key', legacy);
+    env.modelCache.set('legacy-key', legacy);
+
+    const res = await env.app.request(modelPath('p1/m1'), { method: 'DELETE' });
+
+    expect(res.status).toBe(204);
+    await expect(env.modelStore.load('legacy-key')).resolves.toBeNull();
+    expect(env.modelCache.has('legacy-key')).toBe(false);
+    // Надгробие — по каноническому id: его же сверяет синхронизация каталога.
+    await expect(env.removals.list()).resolves.toEqual([
+      { id: 'p1/m1', provider: 'p1', name: 'm1', removedAt: expect.any(String) },
+    ]);
+    expect(env.published).toEqual([{ action: 'delete', provider: 'p1', modelId: 'm1' }]);
+  });
+
+  it('две записи с одним value.id — неоднозначность: 404, ничего не удалено', async () => {
+    const env = await makeApp(tmpDir);
+    await seedProvider(env.providerStore, 'p1');
+    const legacy: ModelConfig = { id: 'p1/m1', name: 'm1', provider: 'p1', enabled: true };
+    await env.modelStore.save('legacy-key', legacy);
+    await env.modelStore.save('legacy-key-2', legacy);
+
+    const res = await env.app.request(modelPath('p1/m1'), { method: 'DELETE' });
+
+    expect(res.status).toBe(404);
+    expect((await env.modelStore.list()).length).toBe(2);
+    await expect(env.removals.list()).resolves.toEqual([]);
+  });
+});

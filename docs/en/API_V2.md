@@ -1589,11 +1589,11 @@ project read or edit right). Sources — `packages/core/src/server/routes/projec
 
 | Method | Path | Build | RBAC (backend / core) | Purpose |
 |---|---|---|---|---|
-| GET | `/api/v2/models` | both | auth / auth | **Page** of the model catalog: `{models, total, offset, limit, next_offset}`; `?limit=` (default 100, maximum 500), `?offset=` (default 0). Filters: `?provider=` (the exact provider id), `?enabled=true\|false` (only the enabled/disabled ones; the legacy alias `?enabled_only=true` = `enabled=true`), `?search=` (a case-insensitive substring over the id/name/provider), `?modality=` (the input modality: `text`/`image`/`pdf`/`audio`/`video`). The model DTO is a flat object: `id`, `name`, `displayName?`, `provider` (**a string**, not a provider object), `description`, `enabled`, `isDefault`, `orphaned?` (the model's provider is not in the catalog), `contextWindow`, `contextSource`, `maxOutputTokens`, `inputPrice`, `outputPrice`, `cacheReadPrice`, `cacheWritePrice`, `priceSource`, `currency`, `modalities?`, `requiresReasoning?`, `compatibility?`, `access?` (the model ACL — who the model is available to; the field is absent — available to everyone). The list contains **only the models available to the principal**: `total`/`next_offset` are counted **after** the ACL filter. ⚠️ **Breaking change:** the response used to be `{groups:[{provider:{name,type,icon,defaultModel,currency}, models:[…]}]}` — now it is a flat paged list (the client rebuilds the grouping by provider itself) |
+| GET | `/api/v2/models` | both | auth / auth | **Page** of the model catalog: `{models, total, offset, limit, next_offset}`; `?limit=` (default 100, maximum 500), `?offset=` (default 0). Filters: `?provider=` (the exact provider id), `?enabled=true\|false` (only the enabled/disabled ones; the legacy alias `?enabled_only=true` = `enabled=true`), `?search=` (a case-insensitive substring over the id/name/provider), `?modality=` (the input modality: `text`/`image`/`pdf`/`audio`/`video`). The model DTO is a flat object: `id`, `name`, `displayName?`, `origin?` (`catalog` — came from the provider catalog, `manual` — created by hand; the field absent — a legacy record, treated as `catalog`), `provider` (**a string**, not a provider object), `description`, `enabled`, `isDefault`, `orphaned?` (the model's provider is not in the catalog), `contextWindow`, `contextSource`, `maxOutputTokens`, `inputPrice`, `outputPrice`, `cacheReadPrice`, `cacheWritePrice`, `priceSource`, `currency`, `modalities?`, `requiresReasoning?`, `compatibility?`, `access?` (the model ACL — who the model is available to; the field is absent — available to everyone). The list contains **only the models available to the principal**: `total`/`next_offset` are counted **after** the ACL filter. ⚠️ **Breaking change:** the response used to be `{groups:[{provider:{name,type,icon,defaultModel,currency}, models:[…]}]}` — now it is a flat paged list (the client rebuilds the grouping by provider itself) |
 | POST | `/api/v2/models` | both | ADMIN / auth | Create/update (upsert of the whole record; `display_name`/`displayName` — the human-readable label, clears the tombstone) |
 | PATCH | `/api/v2/models/:id` | both | ADMIN / auth | Partial update: **only the given fields** change (publishes `models.updated`) |
 | POST | `/api/v2/models/bulk` | both | ADMIN / auth | Bulk partial update of up to **200** models in one request (atomic; a single `models.updated` event `{action:'bulk'}`) |
-| POST | `/api/v2/models/fetch` | both | ADMIN / auth | Sync with the providers (catalog errors — in `errors[]`/`error_details[]`, manually removed models — in `skipped_removed`) |
+| POST | `/api/v2/models/fetch` | both | ADMIN / auth | Sync with the providers (catalog errors — in `errors[]`/`error_details[]`, manually removed models — in `skipped_removed`, models gone from the catalog are deleted: `removed`/`removed_ids`/`skipped_in_use`) |
 | DELETE | `/api/v2/models/:id` | both | ADMIN / auth | Delete; with references — `409 MODEL_IN_USE` + `details.refs`, `?force=1` clears the references and deletes |
 
 > **The model catalog — paged and flat (owner decision, a breaking change).** `GET /api/v2/models` returns a **page** `{models, total, offset, limit, next_offset}` — **an array is no longer returned** (backward compatibility is not supported). Previously the response was an object `{groups:[{provider:{name,type,icon,defaultModel,currency}, models:[…]}]}`; now it is a flat list of models, each with `provider` — a **string** (the provider id), and the provider metadata block (`type`/`icon`/`defaultModel`/`currency`) is **not** in the response (the provider type/icon/currency — in `GET /api/v2/providers`). The filters and the sorting are applied **before** the pagination: `total` — the number of the selected models (after all the filters), the order — first by provider, then by name (`localeCompare`). The parameter boundaries are **hard** (unlike the soft boundary of the other lists): `limit` outside `1…500` (including `0`) or a non-integer, `offset` non-integer/negative → `400 VALIDATION_ERROR` — a value above 500 is **rejected**, not clamped.
@@ -1618,10 +1618,21 @@ project read or edit right). Sources — `packages/core/src/server/routes/projec
 > `contextWindow`). `id`/`name`/`provider` do not change (record and wire keys). `display_name`: trimmed,
 > an empty string and `null` — reset, longer than **120** characters → `400 VALIDATION_ERROR`. An
 > explicitly given window is marked `contextSource: 'manual'` (otherwise the next sync would overwrite it
-> from the catalog); a window carried over from the record keeps its source. A successful PATCH publishes
+> from the catalog); a window carried over from the record keeps its source. **Only the given fields are
+> validated**: a value carried over from the record is not re-validated, and an invalid inherited one
+> (`contextWindow: 0` — what `POST /models/fetch` used to write when the window is unknown) is normalised
+> to `undefined` (the field is absent from the resulting record). An explicitly given
+> `0`/negative/non-number is still `400 VALIDATION_ERROR` (the input contract is not weakened). A successful PATCH publishes
 > `models.updated` (`{action:'save', provider, modelId}`) — without it the model select in the chat and the
 > admin panel keep the stale row (invariant 27). The response is the same DTO as in the list; 404 for an
 > unknown id.
+>
+> **The `id` in the path is the record's `value.id`, not necessarily the port key.** `GET /models` returns
+> `value.id`, so the client sends exactly that; but for legacy records the storage key may differ
+> (`models/clef-flash.json` with `id: 'owu-systemone/clef-flash'`). Therefore `PATCH`/`DELETE /models/:id`
+> and the `POST /models` upsert, on a `load(id)` miss, look the record up by `value.id` and work with its
+> actual key (the response/event carries the canonical `id`). Several matches — ambiguity, the previous
+> `404 NOT_FOUND` (guessing which record to edit is not allowed).
 
 > **Model deletion: references, `force` and the tombstone (`DELETE /api/v2/models/:id`).** Before deletion
 > the references are collected from three sources: `agent` (`AgentDefinition.model` plus its `provider`;
@@ -1644,6 +1655,29 @@ project read or edit right). Sources — `packages/core/src/server/routes/projec
 > for UI backward compatibility). Manually removed models (tombstones) are **not recreated** by the sync:
 > they are skipped and their number is returned in `skipped_removed` (the field is present only when it is
 > > 0).
+
+> **Catalog prune: models the provider no longer serves (`POST /models/fetch`).**
+> The provider catalog is the source of truth, so a record that exists in the store but has disappeared
+> from the catalog is **deleted hard** (not soft-flagged). The response gains additive fields:
+> `removed` (how many were deleted), `removed_ids` (their ids, at most **50** — the response must not grow
+> with the catalog) and `skipped_in_use` (candidates kept because of references). A field is present only
+> when its value is > 0; the existing fields are unchanged.
+> Four conditions protect against data loss:
+> - the prune runs **only** when the catalog was read successfully (`!catalog.error`) **and is not empty**
+>   (`catalog.models.length > 0`): a 401/network/timeout error or an empty response would otherwise wipe
+>   the whole provider catalog;
+> - `origin: 'manual'` (created by hand via `POST /models`) is **not deleted**; a missing `origin` is a
+>   legacy record treated as `catalog` (so it is deleted when the provider no longer serves it);
+> - a model that has references (`agent` / `provider-default` / `instance-default` — the same three
+>   sources as in `DELETE /models/:id`) is **not deleted** and lands in `skipped_in_use`: otherwise the
+>   default pair or an agent would break silently;
+> - **no tombstone is written** (`StorageContext.modelRemovals` is untouched): a model that comes back to
+>   the catalog must be created anew instead of being blocked by a tombstone.
+> The deletion publishes `models.updated` (`{action:'fetch'}`) — like any catalog write.
+> `origin` is set by the sync (`catalog` — for new records and as a backfill for existing ones without the
+> field) and by manual creation (`manual`); `PATCH /models/:id` does **not** change it (it is a property
+> of the record, not an editable field) — otherwise editing `displayName` of a hand-made model would drop
+> `manual` and the next sync would delete it.
 
 > **Model compatibility — `compatibility` and `requires_reasoning` (ADR-117, 2026-10-30; native media —
 > 2026-11-03).** A model may

@@ -22,4 +22,17 @@ export interface DocumentRepository<T> {
   exists(key: string): Promise<boolean>;
   /** Все документы (включая вложенные ключи). */
   list(): Promise<T[]>;
+  /**
+   * Все документы **вместе с ключами** (порядок — как у `list()`).
+   *
+   * Зачем отдельно от `list()`: ключ документа не всегда совпадает с `value.id`.
+   * У legacy-записей моделей файл лежит под старым ключом
+   * (`models/clef-flash.json` при `id: 'owu-systemone/clef-flash'`), а `list()`
+   * отдаёт только значения — «найти запись по `value.id` и переписать/удалить
+   * её» без ключей невыразимо (роут отвечал `404` на существующую модель).
+   *
+   * Необязателен (как `BaseProvider.listModelsChecked`): реализация без него
+   * остаётся валидной, вызывающий код обязан предусмотреть отсутствие.
+   */
+  listEntries?(): Promise<Array<{ key: string; value: T }>>;
 }

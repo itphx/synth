@@ -86,5 +86,17 @@ export function createDocumentPort<T>(
       );
       return rows.map((row) => row.value);
     },
+
+    /**
+     * То же, что `list()`, но с ключами: ключ документа не всегда совпадает с
+     * `value.id` (legacy-записи моделей), а `list()` отдаёт только значения.
+     */
+    async listEntries(): Promise<Array<{ key: string; value: T }>> {
+      const rows = await conn.query<{ key: string; value: T }>(
+        'SELECT key, value FROM documents WHERE kind = $1 ORDER BY key',
+        [kind],
+      );
+      return rows.map((row) => ({ key: row.key, value: row.value }));
+    },
   };
 }

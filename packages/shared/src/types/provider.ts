@@ -943,6 +943,14 @@ export interface ModelConfig {
    * иначе невозможно. В запрос к провайдеру `displayName` не попадает никогда.
    */
   displayName?: string;
+  /**
+   * Откуда запись появилась: `catalog` — синхронизация с провайдером
+   * (`POST /api/v2/models/fetch`), `manual` — создана руками (`POST /api/v2/models`)
+   * и синхронизацией **не удаляется**. Поля нет — legacy-запись, трактуется как
+   * `catalog` (модель, которой провайдер больше не отдаёт, будет удалена при
+   * следующей синхронизации).
+   */
+  origin?: 'catalog' | 'manual';
   provider: string;
   description?: string;
   enabled: boolean;

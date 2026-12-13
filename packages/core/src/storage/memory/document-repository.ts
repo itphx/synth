@@ -29,8 +29,16 @@ export class MemoryDocumentRepository<T> implements DocumentRepository<T> {
   }
 
   async list(): Promise<T[]> {
+    return (await this.listEntries()).map((entry) => entry.value);
+  }
+
+  /**
+   * То же, что `list()`, но с ключами: ключ документа не всегда совпадает с
+   * `value.id` (legacy-записи моделей), а `list()` отдаёт только значения.
+   */
+  async listEntries(): Promise<Array<{ key: string; value: T }>> {
     return [...this._docs.entries()]
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-      .map(([, value]) => structuredClone(value));
+      .map(([key, value]) => ({ key, value: structuredClone(value) }));
   }
 }

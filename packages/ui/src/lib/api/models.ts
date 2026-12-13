@@ -18,6 +18,12 @@ export interface ModelInfo {
    * Меняется через `PATCH /models/:id`, `name` при этом не трогается.
    */
   displayName?: string
+  /**
+   * Откуда запись появилась: `catalog` — синхронизация с провайдером,
+   * `manual` — создана руками (синхронизация такие **не удаляет**). Поля нет —
+   * legacy-запись, трактуется как `catalog`.
+   */
+  origin?: 'catalog' | 'manual'
   provider: string
   /** Комментарий/описание модели (задаётся вручную в админке). */
   description?: string
@@ -452,6 +458,17 @@ export const modelsApi = {
     limited?: number
     /** Модели, пропущенные как удалённые вручную (tombstone) — не воссоздаются. */
     skipped_removed?: number
+    /**
+     * Prune: сколько моделей провайдер больше не отдаёт и они удалены жёстко.
+     * `removed_ids` — их id (сервер ограничивает список, `removed` — полное число).
+     */
+    removed?: number
+    removed_ids?: string[]
+    /**
+     * Кандидаты на удаление, оставленные из-за ссылок (агент / дефолт
+     * провайдера / дефолт инстанса): удалять их молча нельзя.
+     */
+    skipped_in_use?: string[]
     errors?: string[]
     /** Машинный вид ошибок (`kind`/`status`/`message`) — по провайдеру. */
     error_details?: ModelFetchErrorDetail[]

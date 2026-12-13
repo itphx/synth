@@ -27,6 +27,7 @@ import { Dialog, DialogContent } from '@/components/ui/dialog'
 import { Icon } from '@/components/icon/Icon'
 import { cn } from '@/lib/utils'
 import { useI18n } from '@/lib/i18n'
+import { useNotification } from '@/hooks/useNotification'
 import { useDevice } from '@/hooks/useDevice'
 import { confirm } from '@/lib/confirm'
 import { SelectContent, SelectItem } from '@/components/ui/select'
@@ -107,6 +108,29 @@ function modelTitle(model: ModelInfo): string {
   return display === '' ? model.name : display
 }
 
+/**
+ * Человекочитаемый текст отказа удаления.
+ *
+ * `err.message` — уже локализованное сообщение сервера, его и показываем. Но у
+ * `404 NOT_FOUND` и `403 FORBIDDEN` сам текст («Модель не найдена») без
+ * объяснения выглядит загадкой: непонятно, что делать. Поэтому к таким отказам
+ * добавляется подпись-причина; код берётся машинный (`code`), а `status` —
+ * запасной признак (часть отказов приходит без `code`).
+ */
+function describeDeleteError(err: unknown, t: (key: string) => string): string {
+  const e = err as { message?: unknown; code?: unknown; status?: unknown } | null
+  const message = typeof e?.message === 'string' && e.message !== '' ? e.message : ''
+  const code = typeof e?.code === 'string' ? e.code : ''
+  const status = typeof e?.status === 'number' ? e.status : 0
+  if (code === 'NOT_FOUND' || status === 404) {
+    return `${t('admin.models.deleteErrorNotFound')}${message ? `: ${message}` : ''}`
+  }
+  if (code === 'FORBIDDEN' || code === 'PROJECT_FORBIDDEN' || status === 403) {
+    return `${t('admin.models.deleteErrorForbidden')}${message ? `: ${message}` : ''}`
+  }
+  return message || t('admin.models.deleteError')
+}
+
 /** Плоский список для виртуализации: заголовок группы / строка модели / отступ. */
 type ModelListItem =
   | { kind: 'group'; key: string; provider: ProviderGroup; shown: number; total: number; collapsed: boolean }
@@ -116,6 +140,9 @@ type ModelListItem =
 
 export const ModelsPanel = () => {
   const { t, locale } = useI18n()
+  // Тост — тот же способ уведомления, что у остальных панелей настроек
+  // (`useNotification` → react-toastify), а не свой канал.
+  const { notify } = useNotification()
   // Телефон (≤768px): таблица моделей не помещается в ширину панели, поэтому
   // строка перестраивается в карточку (ADR-044). Планшет и десктоп —
   // без изменений: те же колонки, тот же порядок, те же ширины.
@@ -198,9 +225,12 @@ export const ModelsPanel = () => {
   // Якорь Shift-клика: диапазон выделяется по видимому порядку строк.
   const selectAnchorRef = useRef<number | null>(null)
   // Удаление: `deletingId` — на какой модели висит запрос (спиннер + блокировка
-  // повтора), `deleteError` — видимый в панели отказ (не тост-однодневка).
+  // повтора), `deleteError` — отказ, видимый и тостом, и блоком в панели.
   const [deletingId, setDeletingId] = useState<string | null>(null)
   const [deleteError, setDeleteError] = useState('')
+  // Блок отказа: каталог постраничный и длинный, поэтому после установки ошибки
+  // его прокручивают в видимую область — иначе «нажал удалить и ничего».
+  const deleteErrorRef = useRef<HTMLDivElement | null>(null)
   const debounceTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
 
   // Каталоги для ACL (пользователи/группы) — по признаку `features.users`
@@ -380,6 +410,15 @@ export const ModelsPanel = () => {
       // без этой строки «синхронизировано N» выглядело бы полным успехом.
       if (data.skipped_removed) {
         parts.push(t('admin.models.skippedRemoved', { count: data.skipped_removed }))
+      }
+      // Prune: модели, которых провайдер больше не отдаёт, удалены жёстко —
+      // человек должен видеть, что каталог не только пополнился.
+      if (data.removed) {
+        parts.push(t('admin.models.removed', { count: data.removed }))
+      }
+      // Кандидаты, оставленные из-за ссылок (агент/дефолт): молча не удаляются.
+      if (data.skipped_in_use?.length) {
+        parts.push(t('admin.models.skippedInUse', { ids: data.skipped_in_use.join(', ') }))
       }
       setFetchMsg(parts.join(', '))
       // Причины отказа по провайдерам — машинным кодом, если сервер его отдал
@@ -642,7 +681,9 @@ export const ModelsPanel = () => {
    * Удаление модели: подтверждение → `DELETE` → при `409 MODEL_IN_USE` показ
    * ссылок и повтор с `?force=1` (по явному согласию).
    *
-   * Ошибки больше не глотаются: отказ виден блоком в панели, а «в процессе» всё
+   * Ошибки не глотаются и не теряются: отказ уходит тостом (человек смотрит на
+   * строку в глубине длинного каталога, а не наверх панели) **и** остаётся
+   * блоком в панели, который прокручивается в видимую область. «В процессе» всё
    * это время блокирует повторное удаление и рисует спиннер на строке.
    */
   const handleDelete = async (model: ModelInfo) => {
@@ -673,7 +714,11 @@ export const ModelsPanel = () => {
       }
       await load(queryRef.current)
     } catch (err) {
-      setDeleteError(err instanceof Error ? err.message : t('admin.models.deleteError'))
+      const text = describeDeleteError(err, t)
+      setDeleteError(text)
+      // Тост — чтобы отказ был виден там, где человек смотрит (строка в списке),
+      // а не только в блоке над списком, до которого надо доскроллить.
+      notify({ text, type: 'error', category: 'error' })
     } finally {
       setDeletingId(null)
     }
@@ -729,6 +774,14 @@ export const ModelsPanel = () => {
     const section = document.querySelector('[data-settings-section="models-add-manual"]')
     ;(section as HTMLElement | null)?.scrollIntoView?.({ block: 'start' })
   }, [showAddForm, editingModel])
+
+  // То же для отказа удаления: блок стоит над списком, а нажимают «удалить» в
+  // строке, до которой человек доскроллил (каталог постраничный, 100+ строк).
+  // Без прокрутки ошибка остаётся вне видимой области — «ничего не происходит».
+  useEffect(() => {
+    if (!deleteError) return
+    deleteErrorRef.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [deleteError])
 
   /**
    * Создание (`POST /models`) и правка (`PATCH /models/:id`) — две разные
@@ -1466,6 +1519,21 @@ export const ModelsPanel = () => {
     ) : null
 
   /**
+   * Бейдж «вручную»: запись создана руками (`origin: 'manual'`), поэтому
+   * синхронизация каталога её не удаляет — в отличие от моделей провайдера.
+   */
+  const renderManualBadge = (model: ModelInfo) =>
+    model.origin === 'manual' ? (
+      <span
+        data-testid="model-manual-badge"
+        className="px-1 py-0.5 rounded text-[0.625rem] font-medium bg-interactive-hover text-muted-foreground shrink-0"
+        title={t('admin.models.manualHint')}
+      >
+        {t('admin.models.manualBadge')}
+      </span>
+    ) : null
+
+  /**
    * Комментарий к модели (`description`). Показывается иконкой с подсказкой:
    * в табличной строке нет места для второй строки текста.
    */
@@ -1554,6 +1622,7 @@ export const ModelsPanel = () => {
             )}
           </div>
           {renderOrphanedBadge(model)}
+          {renderManualBadge(model)}
           {renderDescriptionBadge(model)}
           {renderAccessBadge(model)}
           {renderCompatibilityBadge(model)}
@@ -1655,6 +1724,7 @@ export const ModelsPanel = () => {
             {modelTitle(model)}
           </span>
           {renderOrphanedBadge(model)}
+          {renderManualBadge(model)}
           {renderDescriptionBadge(model)}
           {renderAccessBadge(model)}
           {renderCompatibilityBadge(model)}
@@ -1809,9 +1879,12 @@ export const ModelsPanel = () => {
           {fetchError}
         </div>
       )}
-      {/* Ошибка удаления модели — видимый блок в панели, а не тост-однодневка. */}
+      {/* Ошибка удаления модели — видимый блок в панели (плюс тост в момент
+          отказа): блок остаётся, пока его не закроют, и прокручивается в
+          видимую область, чтобы не теряться над длинным каталогом. */}
       {deleteError && (
         <div
+          ref={deleteErrorRef}
           data-testid="models-delete-error"
           role="alert"
           className="flex items-start gap-2 bg-status-error/10 border border-status-error/30 rounded-lg p-3 text-sm text-status-error min-w-0 break-words"

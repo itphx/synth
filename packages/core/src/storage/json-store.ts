@@ -109,28 +109,36 @@ export class JsonStore<T> implements DocumentRepository<T> {
    * игнорируются.
    */
   async list(): Promise<T[]> {
-    const items: T[] = [];
-    await this._collectItems(this._dir(), items);
-    return items;
+    return (await this.listEntries()).map((entry) => entry.value);
   }
 
-  private async _collectItems(dir: string, items: T[]): Promise<void> {
-    let entries: string[];
+  /**
+   * То же, что `list()`, но с ключами: ключ документа не всегда совпадает с
+   * `value.id` (legacy-записи моделей), а `list()` отдаёт только значения.
+   */
+  async listEntries(): Promise<Array<{ key: string; value: T }>> {
+    const entries: Array<{ key: string; value: T }> = [];
+    await this._collectEntries(this._dir(), entries);
+    return entries;
+  }
+
+  private async _collectEntries(dir: string, entries: Array<{ key: string; value: T }>): Promise<void> {
+    let names: string[];
     try {
-      entries = await readdir(dir);
+      names = await readdir(dir);
     } catch {
       return;
     }
-    for (const entry of entries) {
-      const full = join(dir, entry);
-      if (entry.endsWith('.json')) {
+    for (const name of names) {
+      const full = join(dir, name);
+      if (name.endsWith('.json')) {
         const key = full
           .slice(this._dir().length + 1)
           .replace(/\.json$/, '');
-        const item = await this.load(key);
-        if (item) items.push(item);
+        const value = await this.load(key);
+        if (value) entries.push({ key, value });
       } else {
-        await this._collectItems(full, items);
+        await this._collectEntries(full, entries);
       }
     }
   }

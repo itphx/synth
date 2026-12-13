@@ -299,3 +299,232 @@ describe('routes/models (core): PATCH /:id — частичное обновле
     expect((await env.modelStore.load('p1/m1'))?.outputPrice).toBeUndefined();
   });
 });
+
+/**
+ * Записи с `contextWindow: 0` / `maxOutputTokens: 0`.
+ *
+ * `POST /models/fetch` писал `contextWindow: 0`, когда каталог окна не сообщал
+ * (683 записи из 1743 на данных инстанса). PATCH валидировал **перенесённое из
+ * записи** значение, поэтому любой PATCH такой записи — даже правка одного
+ * `displayName` — отвечал `400 VALIDATION_ERROR`. Теперь валидируется только
+ * присланное, а невалидное унаследованное нормализуется в `undefined`.
+ */
+describe('routes/models (core): PATCH /:id — запись с невалидным окном (0)', () => {
+  let tmpDir: string;
+  let env: UpdateEnv;
+
+  /** Запись, как её оставлял `POST /models/fetch` при неизвестном окне. */
+  const ZERO_WINDOW: ModelConfig = {
+    id: 'p1/zero',
+    name: 'zero',
+    provider: 'p1',
+    enabled: true,
+    contextWindow: 0,
+    contextSource: 'unknown',
+  };
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-core-model-zero-window-'));
+    env = await makeApp(tmpDir);
+    await env.providerStore.save('p1', { name: 'p1', type: 'openai', baseUrl: 'http://p1.local', enabled: true });
+    await env.modelStore.save(ZERO_WINDOW.id, { ...ZERO_WINDOW });
+    // Запись с валидным окном — контроль: нормализация не должна трогать
+    // корректные значения.
+    await env.modelStore.save(FULL_MODEL.id, { ...FULL_MODEL });
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+    vi.restoreAllMocks();
+  });
+
+  it('PATCH {displayName} проходит, имя сохранено, `contextWindow` из записи ушёл', async () => {
+    const res = await env.app.request(modelPath('p1/zero'), jsonRequest({ displayName: 'Нулевая' }, 'PATCH'));
+
+    expect(res.status).toBe(200);
+    const stored = await env.modelStore.load('p1/zero');
+    expect(stored?.displayName).toBe('Нулевая');
+    // `0` — не значение, а «неизвестно»: поле нормализовано в `undefined`.
+    expect(stored).not.toHaveProperty('contextWindow');
+    expect(await res.json()).not.toHaveProperty('contextWindow');
+  });
+
+  it('PATCH {displayName} проходит и при `maxOutputTokens: 0`', async () => {
+    await env.modelStore.save('p1/zero-tokens', {
+      id: 'p1/zero-tokens',
+      name: 'zero-tokens',
+      provider: 'p1',
+      enabled: true,
+      maxOutputTokens: 0,
+    });
+
+    const res = await env.app.request(modelPath('p1/zero-tokens'), jsonRequest({ displayName: 'Без лимита' }, 'PATCH'));
+
+    expect(res.status).toBe(200);
+    const stored = await env.modelStore.load('p1/zero-tokens');
+    expect(stored?.displayName).toBe('Без лимита');
+    expect(stored).not.toHaveProperty('maxOutputTokens');
+  });
+
+  it('явно присланный `context_window: 0` по-прежнему 400 (контракт входа не ослаблен)', async () => {
+    const res = await env.app.request(modelPath('p1/zero'), jsonRequest({ context_window: 0 }, 'PATCH'));
+
+    expect(res.status).toBe(400);
+    expect((await res.json() as { error: { code: string } }).error.code).toBe('VALIDATION_ERROR');
+    // Отклонённый запрос запись не тронул.
+    expect(await env.modelStore.load('p1/zero')).toEqual(ZERO_WINDOW);
+    expect(env.published).toEqual([]);
+  });
+
+  it('явно присланный `max_output_tokens: 0` по-прежнему 400', async () => {
+    const res = await env.app.request(modelPath('p1/zero'), jsonRequest({ max_output_tokens: 0 }, 'PATCH'));
+
+    expect(res.status).toBe(400);
+    expect(await env.modelStore.load('p1/zero')).toEqual(ZERO_WINDOW);
+  });
+
+  it('валидное унаследованное окно сохраняется (нормализация не трогает хорошие значения)', async () => {
+    const res = await env.app.request(modelPath('p1/m1'), jsonRequest({ display_name: 'Имя' }, 'PATCH'));
+
+    expect(res.status).toBe(200);
+    const stored = await env.modelStore.load('p1/m1');
+    expect(stored?.contextWindow).toBe(128000);
+    expect(stored?.maxOutputTokens).toBe(8192);
+  });
+});
+
+/**
+ * `origin` записи: откуда она появилась.
+ *
+ * `manual` — создана руками (`POST /models`) и синхронизацией **не удаляется**;
+ * `catalog` — из каталога провайдера (`POST /models/fetch`), такие записи prune
+ * удаляет, когда провайдер их больше не отдаёт. Поля нет — legacy-запись,
+ * трактуется как `catalog`.
+ */
+describe('routes/models (core): origin записи (manual/catalog)', () => {
+  let tmpDir: string;
+  let env: UpdateEnv;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-core-model-origin-'));
+    env = await makeApp(tmpDir);
+    await env.providerStore.save('p1', { name: 'p1', type: 'openai', baseUrl: 'http://p1.local', enabled: true });
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+    vi.restoreAllMocks();
+  });
+
+  it('POST / создаёт запись с `origin: manual` (и отдаёт его в DTO)', async () => {
+    const res = await env.app.request('/', jsonRequest({ id: 'p1/hand', name: 'hand', provider: 'p1' }));
+
+    expect(res.status).toBe(201);
+    expect((await env.modelStore.load('p1/hand'))?.origin).toBe('manual');
+    expect((await res.json() as { origin?: string }).origin).toBe('manual');
+  });
+
+  it('upsert существующей записи `origin` не меняет', async () => {
+    await env.modelStore.save('p1/from-catalog', {
+      id: 'p1/from-catalog', name: 'from-catalog', provider: 'p1', enabled: true, origin: 'catalog',
+    });
+
+    const res = await env.app.request('/', jsonRequest({
+      id: 'p1/from-catalog', name: 'from-catalog', provider: 'p1', display_name: 'Из каталога',
+    }));
+
+    expect(res.status).toBe(200);
+    const stored = await env.modelStore.load('p1/from-catalog');
+    expect(stored?.origin).toBe('catalog');
+    expect(stored?.displayName).toBe('Из каталога');
+  });
+
+  it('upsert legacy-записи без `origin` не выдумывает `manual` (legacy = каталог)', async () => {
+    await env.modelStore.save('p1/legacy', {
+      id: 'p1/legacy', name: 'legacy', provider: 'p1', enabled: true,
+    });
+
+    const res = await env.app.request('/', jsonRequest({
+      id: 'p1/legacy', name: 'legacy', provider: 'p1', enabled: false,
+    }));
+
+    expect(res.status).toBe(200);
+    expect(await env.modelStore.load('p1/legacy')).not.toHaveProperty('origin');
+  });
+
+  it('PATCH `origin` не меняет (поле не входит в набор правки)', async () => {
+    await env.modelStore.save('p1/from-catalog', {
+      id: 'p1/from-catalog', name: 'from-catalog', provider: 'p1', enabled: true, origin: 'catalog',
+    });
+
+    const res = await env.app.request(modelPath('p1/from-catalog'), jsonRequest({
+      origin: 'manual', display_name: 'Имя',
+    }, 'PATCH'));
+
+    expect(res.status).toBe(200);
+    expect((await env.modelStore.load('p1/from-catalog'))?.origin).toBe('catalog');
+  });
+});
+
+/**
+ * Ключ записи ≠ `value.id` (legacy-данные).
+ *
+ * `GET /models` отдаёт `value.id`, поэтому клиент шлёт именно его. Но в файловом
+ * каталоге инстанса встречаются записи, сохранённые под старым ключом
+ * (`models/clef-flash.json` при `id: 'owu-systemone/clef-flash'`): `load(id)` по
+ * ключу промахивался, и `PATCH`/`POST` работали не с той записью — правка
+ * отвечала `404`, а upsert создавал **дубль** под каноническим ключом.
+ */
+describe('routes/models (core): ключ записи ≠ value.id (legacy)', () => {
+  let tmpDir: string;
+  let env: UpdateEnv;
+
+  /** Legacy-запись: файл под старым ключом, `id` — канонический (его отдаёт список). */
+  const LEGACY_KEY = 'legacy-key';
+  const LEGACY_MODEL: ModelConfig = { id: 'p1/m1', name: 'm1', provider: 'p1', enabled: true };
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-core-model-legacy-key-'));
+    env = await makeApp(tmpDir);
+    await env.providerStore.save('p1', { name: 'p1', type: 'openai', baseUrl: 'http://p1.local', enabled: true });
+    await env.modelStore.save(LEGACY_KEY, LEGACY_MODEL);
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+    vi.restoreAllMocks();
+  });
+
+  it('PATCH по id из списка правит запись под её фактическим ключом', async () => {
+    const res = await env.app.request(modelPath('p1/m1'), jsonRequest({ display_name: 'Новое имя' }, 'PATCH'));
+
+    expect(res.status).toBe(200);
+    expect((await res.json() as { displayName?: string }).displayName).toBe('Новое имя');
+    // Запись осталась под исходным ключом: второй (канонической) не появилось.
+    expect((await env.modelStore.list()).length).toBe(1);
+    expect((await env.modelStore.load(LEGACY_KEY))?.displayName).toBe('Новое имя');
+    await expect(env.modelStore.load('p1/m1')).resolves.toBeNull();
+  });
+
+  it('POST / (upsert) обновляет существующую запись, а не создаёт вторую', async () => {
+    const res = await env.app.request('/', jsonRequest({
+      id: 'p1/m1', name: 'm1', provider: 'p1', display_name: 'Обновлено',
+    }));
+
+    // Upsert существующей записи — 200 (201 был бы «создана новая»).
+    expect(res.status).toBe(200);
+    expect((await env.modelStore.list()).length).toBe(1);
+    expect((await env.modelStore.load(LEGACY_KEY))?.displayName).toBe('Обновлено');
+    await expect(env.modelStore.load('p1/m1')).resolves.toBeNull();
+  });
+
+  it('две записи с одним value.id — неоднозначность: 404, ничего не изменено', async () => {
+    await env.modelStore.save('legacy-key-2', LEGACY_MODEL);
+
+    const res = await env.app.request(modelPath('p1/m1'), jsonRequest({ display_name: 'Имя' }, 'PATCH'));
+
+    expect(res.status).toBe(404);
+    expect((await env.modelStore.load(LEGACY_KEY))?.displayName).toBeUndefined();
+    expect((await env.modelStore.load('legacy-key-2'))?.displayName).toBeUndefined();
+  });
+});

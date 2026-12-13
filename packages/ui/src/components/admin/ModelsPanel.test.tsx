@@ -29,6 +29,14 @@ const confirmMock = vi.hoisted(() => vi.fn(async (_opts?: Record<string, unknown
 
 vi.mock('@/lib/confirm', () => ({ confirm: confirmMock }))
 
+// Тост отказа удаления проверяем моком уведомлений (react-toastify в тесте не
+// нужен) — так же, как это делают остальные тесты панелей настроек.
+const notifyMock = vi.hoisted(() => vi.fn())
+
+vi.mock('@/hooks/useNotification', () => ({
+  useNotification: () => ({ notify: notifyMock }),
+}))
+
 const apiMock = vi.hoisted(() => ({
   getModels: vi.fn(),
   /**
@@ -86,6 +94,9 @@ const apiMock = vi.hoisted(() => ({
     priced?: number
     limited?: number
     skipped_removed?: number
+    removed?: number
+    removed_ids?: string[]
+    skipped_in_use?: string[]
     errors?: string[]
     error_details?: Array<{ provider: string; kind: string; status?: number; message: string }>
   }> => ({ fetched: 0, new: 0, enriched: 0 })),
@@ -1387,6 +1398,86 @@ describe('ModelsPanel: удаление модели', () => {
     // Повтор с force не отправлялся: это не 409 MODEL_IN_USE.
     expect(apiMock.deleteModel).toHaveBeenCalledTimes(1)
   })
+
+  it('отказ удаления уходит тостом (виден там, где человек смотрит) и блоком', async () => {
+    apiMock.deleteModel.mockRejectedValueOnce(new Error('Storage is read-only'))
+
+    const container = await renderPanel()
+    await clickDelete(container)
+
+    // Тост — тот же текст, что в блоке: человек нажал «удалить» в строке
+    // глубоко в списке и до блока над списком не доскроллил.
+    expect(notifyMock).toHaveBeenCalledTimes(1)
+    expect(notifyMock).toHaveBeenCalledWith({
+      text: 'Storage is read-only',
+      type: 'error',
+      category: 'error',
+    })
+    expect(container.querySelector('[data-testid="models-delete-error"]')!.textContent).toContain(
+      'Storage is read-only',
+    )
+  })
+
+  it('404 NOT_FOUND и 403 FORBIDDEN получают понятную подпись, а не голый текст сервера', async () => {
+    apiMock.deleteModel.mockRejectedValueOnce(
+      Object.assign(new Error('Model not found'), { status: 404, code: 'NOT_FOUND' }),
+    )
+
+    const container = await renderPanel()
+    await clickDelete(container)
+
+    const text = (notifyMock.mock.calls[0]![0] as { text: string }).text
+    expect(text).toContain('The model was not found')
+    expect(text).toContain('Model not found')
+    expect(container.querySelector('[data-testid="models-delete-error"]')!.textContent).toContain(
+      'The model was not found',
+    )
+
+    // 403 — своя подпись (права), а не «не найдено».
+    notifyMock.mockClear()
+    apiMock.deleteModel.mockRejectedValueOnce(
+      Object.assign(new Error('Forbidden'), { status: 403, code: 'FORBIDDEN' }),
+    )
+    await clickDelete(container)
+
+    const forbidden = (notifyMock.mock.calls[0]![0] as { text: string }).text
+    expect(forbidden).toContain('Not enough permissions')
+    expect(forbidden).not.toContain('was not found')
+  })
+
+  it('успешное удаление тоста не даёт', async () => {
+    const container = await renderPanel()
+    await clickDelete(container)
+
+    expect(apiMock.deleteModel).toHaveBeenCalledTimes(1)
+    expect(notifyMock).not.toHaveBeenCalled()
+    expect(container.querySelector('[data-testid="models-delete-error"]')).toBeNull()
+  })
+
+  it('блок отказа прокручивается в видимую область (иначе он над длинным списком)', async () => {
+    // jsdom не реализует scrollIntoView — подставляем шпион, чтобы увидеть вызов.
+    const scrollSpy = vi.fn()
+    const proto = Element.prototype as unknown as { scrollIntoView?: unknown }
+    const hadOwn = Object.prototype.hasOwnProperty.call(proto, 'scrollIntoView')
+    const original = proto.scrollIntoView
+    proto.scrollIntoView = scrollSpy
+
+    try {
+      apiMock.deleteModel.mockRejectedValueOnce(new Error('Storage is read-only'))
+      const container = await renderPanel()
+      await clickDelete(container)
+
+      const block = container.querySelector('[data-testid="models-delete-error"]')!
+      expect(block).toBeTruthy()
+      expect(scrollSpy).toHaveBeenCalled()
+      // `nearest` — не «прыжок наверх»: блок подтягивается минимально.
+      expect(scrollSpy.mock.contexts).toContain(block)
+      expect(scrollSpy).toHaveBeenCalledWith({ block: 'nearest' })
+    } finally {
+      if (hadOwn) proto.scrollIntoView = original
+      else delete proto.scrollIntoView
+    }
+  })
 })
 
 describe('ModelsPanel: осиротевшие модели', () => {
@@ -1439,6 +1530,49 @@ describe('ModelsPanel: осиротевшие модели', () => {
   })
 })
 
+describe('ModelsPanel: модели, созданные вручную', () => {
+  beforeEach(() => {
+    apiMock.getModelGroups.mockImplementation(defaultGetModelGroups!)
+    apiMock.getModels.mockResolvedValue([
+      {
+        provider: { name: 'itphx', type: 'openai', icon: '', defaultModel: '' },
+        models: [
+          {
+            id: 'itphx/handmade',
+            name: 'handmade',
+            provider: 'itphx',
+            enabled: true,
+            isDefault: false,
+            origin: 'manual',
+          },
+          {
+            id: 'itphx/from-catalog',
+            name: 'from-catalog',
+            provider: 'itphx',
+            enabled: true,
+            isDefault: false,
+            origin: 'catalog',
+          },
+        ],
+      },
+    ])
+  })
+
+  /**
+   * `origin: 'manual'` — запись создана руками, синхронизация каталога её не
+   * удаляет. Без бейджа человек не понимает, почему одна модель переживает
+   * «Обновить каталог», а соседняя исчезает.
+   */
+  it('бейдж «вручную» рендерится только для `origin: manual`', async () => {
+    const container = await renderPanel()
+
+    const badges = container.querySelectorAll('[data-testid="model-manual-badge"]')
+    expect(badges).toHaveLength(1)
+    expect(badges[0]!.textContent).toBe('manual')
+    expect(badges[0]!.getAttribute('title')).toContain('created manually')
+  })
+})
+
 describe('ModelsPanel: результат синхронизации каталога', () => {
   beforeEach(() => {
     apiMock.getModelGroups.mockImplementation(defaultGetModelGroups!)
@@ -1470,6 +1604,35 @@ describe('ModelsPanel: результат синхронизации катал�
     expect(container.textContent).toContain('key rejected')
     expect(container.textContent).toContain('HTTP 401')
     expect(container.textContent).toContain('Unauthorized')
+  })
+
+  /**
+   * Prune каталога: модели, которых провайдер больше не отдаёт, удаляются
+   * жёстко. Человек должен видеть это в сообщении о синхронизации — иначе
+   * «Synced N models» выглядит полным успехом, а каталог молча поредел.
+   */
+  it('показывает число удалённых и пропущенные занятые модели', async () => {
+    apiMock.fetchModels.mockResolvedValueOnce({
+      fetched: 5,
+      new: 0,
+      enriched: 0,
+      removed: 3,
+      removed_ids: ['p1/gone', 'p1/old', 'p1/stale'],
+      skipped_in_use: ['p1/default-model'],
+    })
+
+    const container = await renderPanel()
+    const syncAll = [...container.querySelectorAll('button')].find((b) =>
+      (b.textContent ?? '').includes('Sync all'),
+    ) as HTMLButtonElement
+    expect(syncAll).toBeTruthy()
+    await act(async () => {
+      syncAll.click()
+    })
+    await act(async () => {})
+
+    expect(container.textContent).toContain('removed: 3')
+    expect(container.textContent).toContain('skipped (in use): p1/default-model')
   })
 })
 

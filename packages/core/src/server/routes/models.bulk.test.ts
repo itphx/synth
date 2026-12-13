@@ -295,4 +295,30 @@ describe('routes/models: POST /bulk', () => {
       priceSource: 'manual',
     });
   });
+
+  /**
+   * Запись с `contextWindow: 0` (так писал `POST /models/fetch`, когда каталог
+   * окна не сообщал) не должна ронять батч: валидируется только присланное, а
+   * невалидное унаследованное нормализуется в `undefined`.
+   */
+  it('батч по записи с `contextWindow: 0` проходит и чистит невалидное окно', async () => {
+    await modelStore.save('p1/zero', {
+      id: 'p1/zero',
+      name: 'zero',
+      provider: 'p1',
+      enabled: true,
+      contextWindow: 0,
+      contextSource: 'unknown',
+    });
+
+    const res = await bulk({ ids: ['p1/zero'], patch: { displayName: 'Нулевая' } });
+
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as BulkResponse;
+    expect(body.updated).toBe(1);
+    const stored = await modelStore.load('p1/zero');
+    expect(stored?.displayName).toBe('Нулевая');
+    expect(stored).not.toHaveProperty('contextWindow');
+    expect(published).toEqual([{ action: 'bulk' }]);
+  });
 });
