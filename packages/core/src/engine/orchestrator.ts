@@ -1,4 +1,4 @@
-import type { Message, Project, Session, ProviderConfig as SharedProviderConfig, TokenUsage, AgentDefinition, PromptMeta, PromptHistoryInfo, PromptToolDetail, ToolsPolicy, ToolsDisabledConfig, McpServerEffective, McpToolDetail, McpNetworkPolicy, SkillsDisabledRequest, ProfileStore, SessionWorktree, AttachmentModality, AttachmentsConfig, ModelConfig, ModelCompatibility, ContextWindowPolicy, ToolContext, CommandAuditEntry, CommandAuditTool } from '@itphx/synth-shared';
+import type { Message, Project, Session, ProviderConfig as SharedProviderConfig, TokenUsage, AgentDefinition, PromptMeta, PromptHistoryInfo, ToolsPolicy, ToolsDisabledConfig, McpServerEffective, McpToolDetail, McpNetworkPolicy, SkillsDisabledRequest, ProfileStore, SessionWorktree, AttachmentModality, AttachmentsConfig, ModelConfig, ModelCompatibility, ContextWindowPolicy, ToolContext, CommandAuditEntry, CommandAuditTool } from '@itphx/synth-shared';
 import { MessageRole, nowISO, generateId, makeTextPart } from '@itphx/synth-shared';;
 import type { RouterConfig, PermissionConfig, PermissionRule, PlanMode, SessionMode, SecurityConfig, LLMGatewayConfig, ReasoningLevel, PermissionDecision, InstructionsConfig, WorkspaceOutsideRootPolicy, DecisionConfig, SshMode } from '@itphx/synth-shared';
 import type { AutoTitleConfig } from '@itphx/synth-shared/config';
@@ -21,11 +21,9 @@ import { ContextBuilder } from './context/builder.js';
 import { ContextOptimizer } from './context/optimizer.js';
 import type { ContextOptimizerGatewayHooks } from './context/optimizer.js';
 import type { ContextFileRepository } from '../storage/ports/context-file-repository.js';
-import { SystemPromptComposer, type ComposerContext, type ComposerInstructions, type ComposerMcpServer, type ComposerMcpServerStatus } from './context/composer.js';
+import { SystemPromptComposer } from './context/composer.js';
 import { ProjectInstructionsResolver } from './context/instructions.js';
 import { LazyInstructionsLoader } from './context/lazy-instructions.js';
-import { isMemoryPromptAvailable } from './context/memory-availability.js';
-import { MEMORY_PLUGIN_NAME } from './plugins/memory-namespace.js';
 import type { ComposerSkillsCatalog } from './skills/catalog.js';
 import type { SkillRuntime, SkillScopeOptions } from './skills/types.js';
 import type { CommandRuntime } from '@itphx/synth-shared';
@@ -35,12 +33,10 @@ import { calibrateCharsPerToken, estimateTokens, DEFAULT_CHARS_PER_TOKEN } from 
 // `orchestrator/context-flow.ts`).
 import type { ContextFitResult, ContextWindowProbe } from './context/context-fit.js';
 import { DEFAULT_SUBAGENT_MAX_INPUT_TOKENS, DEFAULT_SUBAGENT_DEPTH } from '@itphx/synth-shared/config';
-import { agentKeyOf } from './context/prompt-state.js';
 import {
   resolveExecutionEnvironmentKind,
   type ExecutionEnvironmentKind,
 } from './context/environment.js';
-import type { UnavailableTool } from './context/state-messages.js';
 import type { ToolRegistry } from './tools/registry.js';
 import type { AutomationRuntime } from './tools/automation-runtime.js';
 // ADR-091/ADR-092: зависимости тулов обслуживания инстанса — та же прокладка,
@@ -65,7 +61,6 @@ import type { DocumentRepository } from '../storage/ports/document-repository.js
 import type { InstanceRuntimeMeta } from './instance/meta.js';
 import { attachExecutorMcpFromDescriptor } from './mcp/executor-mcp-source.js';
 import type { ExecutorMcpPoolResolver } from './mcp/executor-mcp-client.js';
-import { resolveMcpScope, type McpScopeDecision } from './mcp/scope.js';
 import { info, warning } from '../logger.js';
 import { ModelRouter } from './router/router.js';
 import { ContentClassifier } from './router/content-classifier.js';
@@ -78,7 +73,6 @@ import { MicroPipeline } from './router/micro/index.js';
 import { TaskClassifier } from './router/micro/task-classifier.js';
 import { RulesModel, EmbeddingModel, MicroLlmModel, DecisionModel } from './router/micro/models/index.js';
 import type { MicroModel } from './router/micro/models/base.js';
-import { computeToolAvailability } from './permission/availability.js';
 import {
   PermissionApprovalManager,
   toRestoredPendingApproval,
@@ -146,7 +140,7 @@ import type { ProcessService } from './processes/service.js';
 import type { ScriptService } from './scripts/service.js';
 import type { BlobRefRepository } from '../storage/ports/blob-ref-repository.js';
 
-import { ALL_RUNTIME_DEPS_AVAILABLE, RUNTIME_DEP_BINARY, TOOL_RUNTIME_DEP, type RuntimeDeps } from './tools/runtime-deps.js';;;
+import { ALL_RUNTIME_DEPS_AVAILABLE, type RuntimeDeps } from './tools/runtime-deps.js';;;
 import { InlineExecutionPort } from '../execution/inline-execution-port.js';
 import type { ExecutionPort } from '../execution/ports/index.js';
 import type { ExecutionRouter } from '../execution/router.js';
@@ -154,7 +148,6 @@ import { browserProfileCatalog, executionProfileCatalog } from '../execution/rou
 // PROP-135: профили исполнения/браузера хода резолвит пролог
 // (`orchestrator/phases/tool-loop-start.ts`); здесь остались типы каталогов.
 import type { ExecutionProfileCatalog } from '../execution/profile-binding.js';
-import type { InjectionPolicy } from './security/prompt-injection.js';
 import { loadProtectedPaths } from './security/protected-paths.js';
 import type { ProtectedPathsPolicy } from './security/protected-paths.js';
 // PROP-136 (слайс 136a): append-only аудит исполнений shell/песочных команд.
@@ -211,14 +204,13 @@ import {
   publishTurnStarted,
 } from './orchestrator/turn-events.js';
 import { handleLlmFailure, type LlmFailureContext } from './orchestrator/errors.js';
-import { resolveModelContextWindow, getEffectiveModel, wrapWithGateway, getProvider, routeProvider, modelGroupTurnKey, type ProviderOverrides, type RouteProviderDeps, type RouteProviderOptions, type RouteProviderResult } from './orchestrator/routing.js';;
+import { getEffectiveModel, wrapWithGateway, getProvider, routeProvider, modelGroupTurnKey, type ProviderOverrides, type RouteProviderDeps, type RouteProviderOptions, type RouteProviderResult } from './orchestrator/routing.js';;
 // ACL модели: тот же резолвер доступа, что у HTTP-приёма, WS-канала и тула `task`.
 import { findForbiddenModelPair, type ModelAccessHolder, type ModelAccessPrincipal, type ModelPairRef } from '../models/model-access.js';
 // ADR-156: модель-группы (балансиры) — резолв варианта на границе хода.
 import type { ModelGroupAttemptsTracker, ModelGroupPairKey, ModelGroupResolution } from '../models/model-groups.js';
 import { DEFAULT_MAX_OUTPUT_TOKENS } from './orchestrator/max-output.js';
-import { sessionMessagesToLlm as sessionMessagesToLlmFn, buildPromptHistoryInfo as buildPromptHistoryInfoFn, lastPromptMeta as lastPromptMetaFn, instructionsMemoKey as instructionsMemoKeyFn, resolveTurnQuery as resolveTurnQueryFn, type CurrentModelPair, type LlmHistoryOptions } from './orchestrator/prompt-info.js';
-import { resolveHistoryNormalization } from './orchestrator/history-normalize.js';
+import { sessionMessagesToLlm as sessionMessagesToLlmFn, buildPromptHistoryInfo as buildPromptHistoryInfoFn, lastPromptMeta as lastPromptMetaFn, type CurrentModelPair, type LlmHistoryOptions } from './orchestrator/prompt-info.js';
 import { publishLocalCompletion as publishLocalCompletionFn, finishLocalCommand as finishLocalCommandFn, type FinishLocalCommandDeps, type LocalCommandDescriptor } from './orchestrator/commands.js';
 import { handleDebugSystemMessage as handleDebugSystemMessageFn, type DebugSystemMessageDeps } from './orchestrator/debug.js';
 import { handleSummarization as handleSummarizationFn, type SummarizationDeps } from './orchestrator/summarization.js';
@@ -292,6 +284,25 @@ import {
   publishContextLimitWarning,
   resolveContextFitReserve,
 } from './orchestrator/context-flow.js';
+// ADR-095 (шаг O9e): промпт и композер — сборка `ComposerContext`, выборка
+// инструментов, проектные инструкции и read-only диагностика промпта.
+import {
+  availabilityPredicate,
+  buildComposerContext,
+  buildToolSelection,
+  collectComposerMcpServers,
+  getPromptInfo as getPromptInfoFn,
+  instructionsInjectionPolicy,
+  resolveProjectInstructions,
+} from './orchestrator/prompt.js';
+// ADR-095 (шаг O9e): предикаты доступности и MCP-скоуп — `orchestrator/misc.ts`.
+import {
+  collectUnavailableTools,
+  isAdminDisabled,
+  resolveActiveMcpServers,
+  resolveMcpDecisions,
+  resolveMcpServerStatus,
+} from './orchestrator/misc.js';
 import { buildCommandHandlerDeps, buildDebugSystemMessageDeps, buildFinishLocalCommandDeps, buildPersistenceDeps, buildProcessEarlyDeps, buildProcessFinalizeDeps, buildProcessSetupDeps, buildRepairOpenCallsDeps, buildRoutingDeps, buildSubagentResumeDepsSource, buildSummarizationDeps, buildToolContextDeps, buildToolLoopCallDeps, buildToolLoopExecuteDeps, buildToolLoopOutcomeDeps, buildToolLoopPrepareDeps, buildToolLoopStartDeps } from './orchestrator/deps-wiring-turn.js';
 
 
@@ -303,7 +314,6 @@ import type {
   ProcessMessageResult,
   PromptDiagnostics,
   RepairOpenCallsTurnInput,
-  ResolvedProjectInstructions,
   RestoredApprovalOutcome,
   ToolContextInput,
 } from './orchestrator/types.js';
@@ -391,9 +401,6 @@ function defaultSecurityConfig(): SecurityConfig {
  * Подготовленный resume-прогон дочерней сессии (`_beginSubagentResumeRun`):
  * `streamId`/сигнал отмены для прогона и идемпотентное завершение.
  */
-/** Верхняя граница числа сессий в мемо инструкций (простая FIFO-эвикция). */
-const MAX_INSTRUCTIONS_TURN_MEMO = 256;
-
 /** ADR-084: безопасный дефолт gateway-конфига для decision-провайдеров (см. `DISABLED_GATEWAY_CONFIG`). */
 const DEFAULT_DECISION_GATEWAY_CONFIG: LLMGatewayConfig = DISABLED_GATEWAY_CONFIG;
 
@@ -969,16 +976,16 @@ export class ChatOrchestrator {
       budgets: this._budgets,
       buildCommandAuditBase: this._buildCommandAuditBase.bind(this),
       buildCommandPolicyInput: this._buildCommandPolicyInput.bind(this),
-      buildComposerContext: this._buildComposerContext.bind(this),
+      buildComposerContext: bindSource(buildComposerContext, () => this._depsSource()),
       buildPermissionPreview: bindSource(buildPermissionPreviewForTool, () => this._depsSource()),
       buildToolContext: this._buildToolContext.bind(this),
-      buildToolSelection: this._buildToolSelection.bind(this),
+      buildToolSelection: bindSource(buildToolSelection, () => this._depsSource()),
       cachePolicy: this._cachePolicy,
       calibrateTokenRatio: this._calibrateTokenRatio.bind(this),
       cancellationTokens: this._cancellationTokens,
-      collectComposerMcpServers: this._collectComposerMcpServers.bind(this),
+      collectComposerMcpServers: bindSource(collectComposerMcpServers, () => this._depsSource()),
       collectSkillsCatalog: this._collectSkillsCatalog.bind(this),
-      collectUnavailableTools: this._collectUnavailableTools.bind(this),
+      collectUnavailableTools: bindSource(collectUnavailableTools, () => this._depsSource()),
       commandAudit: this._commandAudit,
       commandPolicy: this._commandPolicy,
       commandRuntime: this._commandRuntime,
@@ -990,6 +997,7 @@ export class ChatOrchestrator {
       decisionConfig: this._decisionConfig,
       defaultMaxOutputTokens: this._defaultMaxOutputTokens,
       defaultPlanMode: this._defaultPlanMode,
+      defaultWorkingDir: this._defaultWorkingDir,
       diagnostics: this._diagnostics,
       dictionaryStore: this._dictionaryStore,
       doomLoopMode: this._doomLoopMode,
@@ -1041,7 +1049,9 @@ export class ChatOrchestrator {
       handleSummarization: this._handleSummarization.bind(this),
       hooks: this._hooks,
       instanceMeta: this._instanceMeta,
-      instructionsInjectionPolicy: this._instructionsInjectionPolicy.bind(this),
+      instructionsInjectionPolicy: bindSource(instructionsInjectionPolicy, () => this._depsSource()),
+      instructionsResolver: this._instructionsResolver,
+      instructionsTurnMemo: this._instructionsTurnMemo,
       interviewEligible: this._interviewEligible.bind(this),
       isBackgroundEnabled: this.isBackgroundEnabled.bind(this),
       isCancelRequested: this._isCancelRequested,
@@ -1054,6 +1064,7 @@ export class ChatOrchestrator {
       loadTokenRatio: this._loadTokenRatio.bind(this),
       maintenance: this._maintenance,
       mcpManager: this._mcpManager,
+      mcpPolicy: this._mcpPolicy,
       mcpRegistry: this._mcpRegistry,
       metrics: this._metrics,
       microPipeline: this._microPipeline,
@@ -1073,6 +1084,7 @@ export class ChatOrchestrator {
       processService: this._processService,
       profilesStore: this._profilesStore,
       projectStore: this._projectStore,
+      promptBlockMaxChars: this._promptBlockMaxChars,
       providerAvailability: this._providerAvailability,
       providerLoader: this._providerLoader,
       publishFsChange: (session, toolName, toolResult, workingDir, args) =>
@@ -1085,14 +1097,14 @@ export class ChatOrchestrator {
       repairOpenCalls: this._repairOpenCalls.bind(this),
       replayInFlight: this._replayInFlight,
       requeueSteerMessages: this._requeueSteerMessages,
-      resolveActiveMcpServers: this._resolveActiveMcpServers.bind(this),
+      resolveActiveMcpServers: bindSource(resolveActiveMcpServers, () => this._depsSource()),
       resolveAgentDefinition: this._resolveAgentDefinition.bind(this),
       resolveAssistantStatus,
       resolveAttachmentBlobs: bindSource(resolveAttachmentBlobs, () => this._depsSource()),
       resolveContextFitReserve: bindSource(resolveContextFitReserve, () => this._depsSource()),
       resolveContextWindow: this._resolveContextWindow,
       resolveEffectiveAgentRole: this._resolveEffectiveAgentRole.bind(this),
-      resolveMcpDecisions: this._resolveMcpDecisions.bind(this),
+      resolveMcpDecisions: bindSource(resolveMcpDecisions, () => this._depsSource()),
       resolveMcpServers: this.resolveMcpServers.bind(this),
       resolveMessageModel,
       resolveModalities: this._resolveModalities,
@@ -1103,7 +1115,7 @@ export class ChatOrchestrator {
       resolveModelGroupVariant: this._resolveModelGroupVariant,
       resolveModelMaxOutputTokens: this._resolveModelMaxOutputTokens,
       resolveModelProviders: this._resolveModelProviders,
-      resolveProjectInstructions: this._resolveProjectInstructions.bind(this),
+      resolveProjectInstructions: bindSource(resolveProjectInstructions, () => this._depsSource()),
       resolveProjectWorkspace: this._resolveProjectWorkspace.bind(this),
       resolveSchedulerActive: this._resolveSchedulerActive.bind(this),
       resolveSessionWorkingDir: this._resolveSessionWorkingDir.bind(this),
@@ -1128,6 +1140,7 @@ export class ChatOrchestrator {
       sessionManager: this._sessionManager,
       skillRuntime: this._skillRuntime,
       skillScopeFor: this._skillScopeFor.bind(this),
+      skillsDisabled: this._skillsDisabled,
       sshKeyStore: this._sshKeyStore,
       streamPersistIntervalMs: this._streamPersistIntervalMs,
       streamSessions: this._streamSessions,
@@ -1137,6 +1150,8 @@ export class ChatOrchestrator {
       timerRepository: this._timerRepository,
       toolOutputLimits: this._toolOutputLimits,
       toolRegistry: this._toolRegistry,
+      toolsDisabled: this._toolsDisabled,
+      toolsPolicy: this._toolsPolicy,
       tryMidTurnCompression: bindSource(tryMidTurnCompression, () => this._depsSource()),
       tryOverflowRecovery: bindSource(tryOverflowRecovery, () => this._depsSource()),
       unregisterCancelToken: this.unregisterCancelToken.bind(this),
@@ -2371,19 +2386,6 @@ export class ChatOrchestrator {
   }
 
   /**
-   * ADR-071 §2.6: тул жёстко отключён администратором (`tools.disabled`) — по
-   * capability или по имени. `runtime` неотключаем (защита на API + здесь).
-   */
-  private _isAdminDisabled(tool: { name: string; capabilities: readonly string[] }): boolean {
-    const disabled = this._toolsDisabled;
-    if (disabled.capabilities.length === 0 && disabled.tools.length === 0) return false;
-    // Ядро сессии (plan/todo/project/reference/classify) неотключаемо.
-    if (tool.capabilities.includes('runtime')) return false;
-    if (disabled.tools.includes(tool.name)) return true;
-    return tool.capabilities.some((cap) => disabled.capabilities.includes(cap));
-  }
-
-  /**
    * ADR-071 §2.6: сохранённый chars-per-token модели (без дефолта).
    * `undefined` — калибровки нет (первый семпл EWMA берётся как есть).
    */
@@ -2431,194 +2433,6 @@ export class ChatOrchestrator {
   }
 
   /**
-   * ADR-071 §2.3/§2.6: единый предикат тулов для `selectForSession`.
-   * Всегда исключает admin-disabled; в режиме `available` дополнительно
-   * фильтрует по доступности (mode/role/mcpToolSettings).
-   */
-  private _toolPredicate(
-    availability?: (tool: { name: string; capabilities: readonly string[] }) => boolean,
-  ): (tool: { name: string; capabilities: readonly string[] }) => boolean {
-    return (tool) => {
-      if (this._isAdminDisabled(tool)) return false;
-      if (availability && !availability(tool)) return false;
-      return true;
-    };
-  }
-
-  /**
-   * ADR-071 §2.3/§2.6: единый резолвинг политик и выборки инструментов сессии.
-   * Используется и при сборке запроса (`_processMessage`), и в диагностике
-   * (`getPromptInfo`) — состав tools/mcp.tools не должен расходиться.
-   */
-  private _buildToolSelection(args: {
-    session: Session;
-    agentDef: AgentDefinition | undefined;
-    effectiveAgentRole: string | undefined;
-    activeMcpServers: Iterable<string>;
-    providerType?: string;
-    sessionMode: SessionMode;
-    planMode: PlanMode;
-    planApproved: boolean;
-    /** ADR-075: задан ли рабочий каталог проекта (гейт `workspace` для file/shell/git). */
-    workspaceReady: boolean;
-  }): {
-    toolsPolicy: Exclude<ToolsPolicy, 'auto'>;
-    mcpPolicy: Exclude<ToolsPolicy, 'auto'>;
-    /** Ленивая выборка — вызывается, когда реестр уже содержит MCP-тулы сессии. */
-    select: () => ReturnType<ToolRegistry['selectForSession']>;
-  } {
-    const {
-      session, agentDef, effectiveAgentRole, activeMcpServers,
-      providerType, sessionMode, planMode, planApproved, workspaceReady,
-    } = args;
-    const toolsPolicy = this._resolveToolsPolicy(session, providerType);
-    const mcpPolicy = this._resolveMcpPolicy(session, providerType);
-    // ADR-071 §2.3: встроенные и MCP фильтруются независимо — своя политика на слой.
-    const availabilityPredicate = (toolsPolicy === 'available' || mcpPolicy === 'available')
-      ? this._availabilityPredicate(session, sessionMode, planMode, planApproved, agentDef, workspaceReady)
-      : undefined;
-    // ADR-071 §2.6: admin-disabled исключаются всегда, независимо от политики.
-    // ADR-090: плагинные инструменты — инстанс-локальный слой;
-    // политика у них та же, что у встроенных (`tools.policy`), отдельного
-    // `plugins.policy` нет. Admin-отключение (`tools.disabled`) действует всегда.
-    const toolPredicates = {
-      builtin: this._toolPredicate(toolsPolicy === 'available' ? availabilityPredicate : undefined),
-      plugin: this._toolPredicate(toolsPolicy === 'available' ? availabilityPredicate : undefined),
-      mcp: this._toolPredicate(mcpPolicy === 'available' ? availabilityPredicate : undefined),
-    };
-    const select = (): ReturnType<ToolRegistry['selectForSession']> =>
-      (this._toolRegistry && agentDef && effectiveAgentRole
-        ? this._toolRegistry.selectForSession(activeMcpServers, toolPredicates)
-        : { builtin: [], plugin: [], mcp: [] });
-    return { toolsPolicy, mcpPolicy, select };
-  }
-
-  /**
-   * ADR-107: нужна ли агенту инструкция по памяти в системном промпте.
-   *
-   * Доступность — не «вообще плагин установлен», а **в этой сессии**:
-   * - память проекта не выключена (`project.memory.enabled !== false`);
-   * - у агента есть capability `memory` (иначе тулы ему не предназначены);
-   * - в реестре есть хотя бы один не отключённый админом тул плагина памяти.
-   */
-  private _memoryPromptAvailable(
-    project: Project | null | undefined,
-    agentDef: AgentDefinition | undefined,
-  ): boolean {
-    return isMemoryPromptAvailable({
-      project,
-      agentCapabilities: agentDef?.capabilities,
-      tools: this._toolRegistry?.listPlugin(MEMORY_PLUGIN_NAME) ?? [],
-      isAdminDisabled: (tool) => this._isAdminDisabled(tool),
-    });
-  }
-
-  /**
-   * ADR-070 §2.1/§2.5: единая сборка `ComposerContext` для `compose`/`manifest`.
-   * `toolSelection` (для манифеста `tools`/`plugin.tools`/`mcp.tools`)
-   * передаётся только диагностикой; `project` — уже загруженный проект
-   * (ADR-071 §2.4).
-   */
-  private _buildComposerContext(args: {
-    session: Session;
-    agentDef: AgentDefinition | undefined;
-    effectiveAgentRole: string | undefined;
-    workingDir: string;
-    /** Корень проекта (`project.workspace`, абсолютный) — блок `session.info` (ADR-114). */
-    projectRoot?: string | null;
-    language: string;
-    summaryContent?: string;
-    toolsPolicy: Exclude<ToolsPolicy, 'auto'>;
-    mcpPolicy: Exclude<ToolsPolicy, 'auto'>;
-    tokenRatio: number;
-    mcpServers?: ComposerMcpServer[];
-    project?: Project | null;
-    toolSelection?: ReturnType<ToolRegistry['selectForSession']>;
-    debugCollector?: DebugCollector;
-    /** ADR-126 §5: каталог скиллов (stable/volatile-блоки). */
-    skillsCatalog?: ComposerSkillsCatalog;
-    /** ADR-069 §2.1/§3: проектные инструкции (merged chain AGENTS.md). */
-    instructions?: ComposerInstructions;
-    /** ADR-051: в сессии активно расписание — добавляет статическое описание Scheduler. */
-    schedulerActive?: boolean;
-    /** Интервью уместно в этом ходе (первое сообщение сессии от пользователя). */
-    interviewEligible?: boolean;
-    /** ADR-051: текущий ход инициирован планировщиком. */
-    schedulerCurrentTurn?: boolean;
-    /** ADR-090: «вопрос хода» (текст сообщения пользователя). */
-    query?: string;
-    /** ADR-090: идентификатор хода (`streamId`). */
-    turnId?: string;
-    /** Фоновая работа разрешена (`isBackgroundEnabled()`) — блок `background`. */
-    backgroundAvailable?: boolean;
-  }): ComposerContext {
-    const {
-      session, agentDef, effectiveAgentRole, workingDir, projectRoot, language, summaryContent,
-      toolsPolicy, mcpPolicy, tokenRatio, mcpServers, project, toolSelection, debugCollector,
-      skillsCatalog, instructions, schedulerActive, interviewEligible, schedulerCurrentTurn,
-      query, turnId, backgroundAvailable,
-    } = args;
-    return {
-      session,
-      agentDef,
-      agentRole: effectiveAgentRole,
-      agentContextFile: agentDef?.contextFile,
-      workingDir,
-      // ADR-114: корень проекта — в `session.info` рядом с рабочим каталогом
-      // сессии, если сессия работает в worktree.
-      ...(projectRoot ? { projectRoot } : {}),
-      language,
-      routingEnabled: !!this._router && session.settings.routingEnabled !== false,
-      gatewayEnabled: !!this._gatewayConfig,
-      // Блок `content.rules` — правила защиты от prompt injection: гейт
-      // повторяет включённость защиты (`security.promptInjection.enabled`).
-      // Набор инструментов в запросе **не** гейт: в основном ходе composer
-      // собирается до `select()`, и блок иначе не попадал в промпт.
-      contentRulesEnabled: this._securityConfig.promptInjection.enabled !== false,
-      historyMessages: session.messages,
-      userId: session.userId,
-      showInterview: session.settings.showInterview,
-      interviewEligible,
-      memoryAvailable: this._memoryPromptAvailable(project, agentDef),
-      backgroundAvailable: backgroundAvailable ?? false,
-      stickyNotes: session.stickyNotes,
-      summaryContent: summaryContent || undefined,
-      tools: toolSelection
-        ? toolSelection.builtin as unknown as Array<Record<string, unknown>>
-        : undefined,
-      // ADR-090: слой плагинных тулов (volatile, вне stable-префикса) — та же
-      // выборка, что уходит в запрос (`process-setup`: builtin → plugin → mcp).
-      // Мок/внешняя реализация реестра может не отдавать слой `plugin`.
-      pluginTools: toolSelection && toolSelection.plugin && toolSelection.plugin.length > 0
-        ? toolSelection.plugin as unknown as Array<Record<string, unknown>>
-        : undefined,
-      mcpTools: toolSelection
-        ? toolSelection.mcp as unknown as Array<Record<string, unknown>>
-        : undefined,
-      toolsPolicy,
-      mcpPolicy,
-      // Долги Д3: бюджет символов плагинного блока (иначе — дефолт композера).
-      ...(this._promptBlockMaxChars !== undefined
-        ? { promptBlockMaxChars: this._promptBlockMaxChars }
-        : {}),
-      adminDisabled: this._toolsDisabled,
-      envDeps: this._runtimeDeps,
-      // ADR-135/PROP-135: среда исполнения — блок `[СРЕДА ИСПОЛНЕНИЯ]`.
-      environmentKind: this._environmentKind,
-      tokenRatio,
-      mcpServers,
-      project,
-      debugCollector,
-      skillsCatalog,
-      instructions,
-      schedulerActive,
-      schedulerCurrentTurn,
-      ...(query ? { query } : {}),
-      ...(turnId ? { turnId } : {}),
-    };
-  }
-
-  /**
    * ADR-051: текущий ход инициирован планировщиком. При явном `message` — по его
    * метаданным (`metadata.scheduler === true`); без него (диагностика
    * `getPromptInfo`) — по последнему «разговорному» сообщению (user|assistant).
@@ -2646,8 +2460,9 @@ export class ChatOrchestrator {
   ): boolean {
     const tool = this._toolRegistry?.get('profile_update');
     if (!tool) return false;
-    if (this._isAdminDisabled(tool)) return false;
-    return this._availabilityPredicate(
+    if (isAdminDisabled(this._depsSource(), tool)) return false;
+    return availabilityPredicate(
+      this._depsSource(),
       session, sessionMode, planMode, planApproved, agentDef, workspaceReady,
     )(tool);
   }
@@ -2756,125 +2571,6 @@ export class ChatOrchestrator {
       }
     }
     return false;
-  }
-
-  /**
-   * ADR-069 §5.2: политика threat-scan проектных инструкций — та же, что у
-   * tool-контента (ADR-036), с учётом runtime-тумблера безопасности.
-   */
-  private _instructionsInjectionPolicy(): { enabled: boolean; mode: InjectionPolicy } {
-    const injection = this._securityConfig.promptInjection;
-    return {
-      enabled: injection?.enabled ?? true,
-      mode: (injection?.mode ?? 'flag') as InjectionPolicy,
-    };
-  }
-
-  /**
-   * ADR-069 §2.1/§7: резолвит проектные инструкции для сессии.
-   *
-   * - только при `project.workspace` (ADR-040: сессия без проекта инструкции не грузит);
-   * - `session.settings.systemPrompt` override → инструкции не добавляются (как
-   *   каталог скиллов ADR-126);
-   * - кап — от окна модели (ADR-069 §5.1), окно резолвится как в провайдере;
-   * - ADR-069 §3.5/R5: при заданном `turnId` результат мемоизируется на время
-   *   хода (последний ход на сессию; ключ включает workspace/модель/язык/
-   *   injection/projectId) — повторные вызовы внутри хода не дёргают резолвер.
-   */
-  private async _resolveProjectInstructions(args: {
-    session: Session;
-    project: Project | null;
-    workingDir: string;
-    model?: string;
-    language: string;
-    signal?: AbortSignal;
-    /** ADR-069 §3.5/R5: id хода для мемоизации внутри хода. */
-    turnId?: string;
-  }): Promise<ResolvedProjectInstructions | undefined> {
-    const resolver = this._instructionsResolver;
-    if (!resolver) return undefined;
-    // ADR-040: без project.workspace проектный контекст недоступен.
-    if (!args.project?.workspace) return undefined;
-    // ADR-126 §5/ADR-069 §9.2: override заменяет system prompt целиком.
-    if (args.session.settings.systemPrompt?.trim()) return undefined;
-
-    const model = args.model || args.session.settings.model || '';
-    const input = {
-      workingDir: args.workingDir,
-      contextWindow: resolveModelContextWindow(model, this._optimizer),
-      model,
-      language: args.language,
-      projectId: args.session.projectId ?? args.project.id,
-      injection: this._instructionsInjectionPolicy(),
-      signal: args.signal,
-    };
-
-    if (!args.turnId) return this._resolveProjectInstructionsUncached(resolver, input);
-
-    const memoKey = this._instructionsMemoKey(input);
-    const memo = this._instructionsTurnMemo.get(args.session.id);
-    if (memo && memo.turnId === args.turnId && memo.key === memoKey) return memo.result;
-
-    const result = await this._resolveProjectInstructionsUncached(resolver, input);
-    if (
-      this._instructionsTurnMemo.size >= MAX_INSTRUCTIONS_TURN_MEMO &&
-      !this._instructionsTurnMemo.has(args.session.id)
-    ) {
-      const oldest = this._instructionsTurnMemo.keys().next().value;
-      if (oldest !== undefined) this._instructionsTurnMemo.delete(oldest);
-    }
-    this._instructionsTurnMemo.set(args.session.id, { turnId: args.turnId, key: memoKey, result });
-    return result;
-  }
-
-  /** Ключ мемоизации хода — все входы, влияющие на результат. */
-  private _instructionsMemoKey(input: {
-    workingDir: string;
-    contextWindow: number;
-    model: string;
-    language: string;
-    projectId?: string;
-    injection: { enabled: boolean; mode: InjectionPolicy };
-  }): string {
-    return instructionsMemoKeyFn(input);
-  }
-
-  /** Резолв без per-turn мемоизации (кэш уровня резолвера при этом работает). */
-  private async _resolveProjectInstructionsUncached(
-    resolver: ProjectInstructionsResolver,
-    input: {
-      workingDir: string;
-      contextWindow: number;
-      language: string;
-      projectId?: string;
-      injection: { enabled: boolean; mode: InjectionPolicy };
-      signal?: AbortSignal;
-    },
-  ): Promise<ResolvedProjectInstructions | undefined> {
-    let result;
-    try {
-      result = await resolver.resolve({
-        workspace: input.workingDir,
-        contextWindow: input.contextWindow,
-        language: input.language,
-        projectId: input.projectId,
-        signal: input.signal,
-        injection: input.injection,
-      });
-    } catch (e) {
-      warning('ORCHESTRATOR', `Не удалось загрузить проектные инструкции: ${e instanceof Error ? e.message : String(e)}`);
-      return undefined;
-    }
-    if (!result.content) return undefined;
-
-    const loaded = result.files.filter((file) => !file.blocked);
-    const provenance = loaded.map((file) => file.path).join(', ') || undefined;
-    const status = loaded.some((file) => file.truncated) ? 'truncated' : 'loaded';
-    return {
-      instructions: { content: result.content, provenance, status },
-      content: result.content,
-      files: result.files,
-    };
   }
 
   /**
@@ -3180,86 +2876,6 @@ export class ChatOrchestrator {
   }
 
   /**
-   * ADR-071 §2.3: резолвит эффективную политику **встроенных** инструментов для
-   * сессии. Приоритет: `session.settings.toolsPolicy` → глобальная
-   * (`tools.policy`). `auto` разрешается по провайдеру запроса: локальные
-   * (`ollama`) → `available`, облачные → `consistency`. Флага локальности у
-   * провайдера/модели нет, поэтому признак — тип провайдера `ollama`
-   * (см. ADR-071 §2.3, решение зафиксировано).
-   */
-  private _resolveToolsPolicy(
-    session: Session,
-    providerType?: string,
-  ): Exclude<ToolsPolicy, 'auto'> {
-    return this._resolvePolicy(session.settings.toolsPolicy ?? this._toolsPolicy, providerType);
-  }
-
-  /**
-   * ADR-071 §2.3: резолвит эффективную политику **MCP**-инструментов для сессии.
-   * Приоритет: `session.settings.mcpPolicy` → глобальная (`mcp.policy`).
-   * Независима от `_resolveToolsPolicy`; `auto` разрешается так же — по
-   * провайдеру запроса (`ollama` → `available`, иначе `consistency`).
-   */
-  private _resolveMcpPolicy(
-    session: Session,
-    providerType?: string,
-  ): Exclude<ToolsPolicy, 'auto'> {
-    return this._resolvePolicy(session.settings.mcpPolicy ?? this._mcpPolicy, providerType);
-  }
-
-  /** ADR-071 §2.3: общий резолв `auto` по типу провайдера для обеих политик. */
-  private _resolvePolicy(
-    requested: ToolsPolicy,
-    providerType?: string,
-  ): Exclude<ToolsPolicy, 'auto'> {
-    if (requested === 'auto') {
-      return providerType === 'ollama' ? 'available' : 'consistency';
-    }
-    return requested;
-  }
-
-  /**
-   * ADR-071 §2.3: тип провайдера сессии для резолва `auto` в read-only
-   * диагностике (`getPromptInfo`), где нет объекта провайдера запроса.
-   */
-  private _sessionProviderType(session: Session): string | undefined {
-    const name = session.settings.provider;
-    if (!name) return undefined;
-    return this._providerLoader(name)?.type;
-  }
-
-  /**
-   * ADR-071 §2.3: предикат доступности тула для режима `available` — тот же
-   * `computeToolAvailability`, что использует permission-слой (ADR-070 §2.9.1).
-   * В запрос попадают только тулы с `available: true`.
-   */
-  private _availabilityPredicate(
-    session: Session,
-    sessionMode: SessionMode,
-    planMode: PlanMode,
-    planApproved: boolean,
-    agentDef: AgentDefinition | undefined,
-    workspaceReady: boolean,
-  ): (tool: { name: string; capabilities: readonly string[] }) => boolean {
-    const opts = {
-      sessionMode,
-      planMode,
-      planApproved,
-      mcpToolSettings: session.settings.mcpToolSettings,
-      agentCapabilities: agentDef?.capabilities,
-      runtimeDeps: this._runtimeDeps,
-      workspaceReady,
-      // PROP-124 §0: режим инстанса для SSH-ключей — в слое доступности
-      // (адресные ssh-тулы недоступны в режиме `agent`).
-      getSshMode: () => this._getSshMode?.() ?? 'tools',
-      // PROP-132 (Ф5): мастер-выключатель терминалов (`terminal.enabled`) —
-      // live (runtime-настройка), поэтому геттер, а не снимок.
-      getTerminalEnabled: () => this._terminalService?.isEnabled() ?? true,
-    };
-    return (tool) => computeToolAvailability(tool.name, tool.capabilities, opts).available;
-  }
-
-  /**
    * ADR-036: обфусцирует user-сообщение при сохранении в историю (до отправки в LLM).
    *
    * PROP-145 (закрытие долга): маскировка идёт **тем же путём**, что у input
@@ -3444,74 +3060,6 @@ export class ChatOrchestrator {
     return { workingDir: dir };
   }
 
-  /**
-   * ADR-070 §2.9.1: собирает недоступные сейчас тулы реестра с причиной
-   * (`mode`/`role`) для chronological-сообщений `mode_change`/`agent_switch`.
-   * Список tool-дефинишенов постоянен — фильтрация по режиму/роли здесь только
-   * для информирования модели, а не для скрытия тулов.
-   */
-  private _collectUnavailableTools(
-    session: Session,
-    sessionMode: SessionMode,
-    planMode: PlanMode,
-    planApproved: boolean,
-    agentDef: AgentDefinition | undefined,
-    mcpServers: Iterable<string> = [],
-    /**
-     * ADR-071 §2.3: какие слои включать в подсказки. Слой с политикой
-     * `available` в запросе уже сужен до доступных — подсказки о его
-     * недоступных тулах не нужны.
-     */
-    include: { builtin: boolean; mcp: boolean } = { builtin: true, mcp: true },
-    /**
-     * ADR-075: задан ли рабочий каталог проекта. `false` — file/shell/git-тулы
-     * помечаются причиной `workspace` в подсказках модели.
-     */
-    workspaceReady = true,
-  ): UnavailableTool[] {
-    if (!this._toolRegistry) return [];
-    const unavailable: UnavailableTool[] = [];
-    // ADR-071 §2.1: MCP-тулы вне активных серверов сессии не подсказываем —
-    // глобальный реестр держит их постоянно, но скоуп сессии фильтруется.
-    const activeMcp = new Set(mcpServers);
-    for (const tool of this._toolRegistry.list()) {
-      const source = tool.source ?? 'builtin';
-      if (source === 'mcp') {
-        if (!include.mcp) continue;
-        if (tool.mcpServer == null || !activeMcp.has(tool.mcpServer)) continue;
-      } else if (!include.builtin) {
-        continue;
-      }
-      // ADR-071 §2.6: admin-disabled — не подсказываем (ограничение администратора,
-      // а не режим/роль).
-      if (this._isAdminDisabled(tool)) continue;
-      const availability = computeToolAvailability(tool.name, tool.capabilities, {
-        sessionMode,
-        planMode,
-        planApproved,
-        mcpToolSettings: session.settings.mcpToolSettings,
-        agentCapabilities: agentDef?.capabilities,
-        runtimeDeps: this._runtimeDeps,
-        workspaceReady,
-        // PROP-124 §0: режим инстанса для SSH-ключей (`ssh.mode`).
-        getSshMode: () => this._getSshMode?.() ?? 'tools',
-        // PROP-132 (Ф5): мастер-выключатель терминалов (`terminal.enabled`).
-        getTerminalEnabled: () => this._terminalService?.isEnabled() ?? true,
-      });
-      if (!availability.available && availability.reason) {
-        const dep = availability.reason === 'dependency' ? TOOL_RUNTIME_DEP[tool.name] : undefined;
-        unavailable.push({
-          name: tool.name,
-          reason: availability.reason,
-          ...(dep ? { binary: RUNTIME_DEP_BINARY[dep] } : {}),
-          // ADR-077: деталь недоступности (состав пула исполнителей).
-          ...(availability.detail ? { detail: availability.detail } : {}),
-        });
-      }
-    }
-    return unavailable;
-  }
-
   /** ADR-071 §2.4: загрузка проекта сессии (для проектного MCP-скоупа). */
   private async _loadProject(session: Session): Promise<Project | null> {
     if (!session.projectId || !this._projectStore) return null;
@@ -3523,61 +3071,6 @@ export class ChatOrchestrator {
   }
 
   /**
-   * ADR-071 §2.4 + PROP-146: решения по эффективному набору MCP. Модель per-item:
-   * системный мастер (`systemEnabled`) → проектный hard-gate (`project.enabled`)
-   * → сессионный opt-out → снапшот/явное включение. Проектные записи реестра
-   * (`scopeId` = id проекта сессии) видны только в своём проекте и не проходят
-   * проектный allow-list. Системный мастер — только реестровое `enabled`
-   * (`config.enabled` — сид, не гейт). Уровень по приоритету
-   * `system > project`. Чистый резолвинг — I/O только загрузка проекта
-   * (передаётся снаружи, чтобы не читать дважды).
-   */
-  private _resolveMcpDecisions(session: Session, project: Project | null): McpScopeDecision[] {
-    const manager = this._mcpManager;
-    if (!manager) return [];
-    const config = manager.getConfig();
-    const servers = Object.keys(config).map((name) => ({
-      name,
-      origin: manager.getServerOrigin(name),
-      // PROP-146: скоуп записи реестра — им резолв отсекает проектные записи
-      // чужих проектов (у runtime-серверов исполнителя/гибрида его нет).
-      scopeId: manager.getServerScopeId(name),
-      systemEnabled: manager.isServerSystemEnabled(name),
-      // ADR-077 (шаг B2): серверы пула исполнителей — system-level runtime-записи.
-      ...(manager.isExecutorServer?.(name) === true ? { executor: true } : {}),
-    }));
-    // ADR-077 (шаг B2): серверы исполнителя включены по умолчанию (их состав
-    // задаёт оператор топологии в конфигурации исполнителя); сессионный
-    // opt-out (`mcpDisabledServers`) по-прежнему работает.
-    const executorNames = manager.getExecutorServerNames?.() ?? [];
-    return resolveMcpScope(servers, project, {
-      enabled: [...(session.settings.mcpServers ?? []), ...executorNames],
-      disabled: session.settings.mcpDisabledServers,
-      defaultOn: session.settings.mcpDefaultOn,
-    });
-  }
-
-  /**
-   * ADR-071 §2.2: статус MCP-сервера для API/промпта. Отключённый сервер —
-   * `disabled`; иначе — состояние менеджера (`circuit-open`/`connected`/`error`).
-   */
-  private _resolveMcpServerStatus(name: string, enabled: boolean): ComposerMcpServerStatus {
-    if (!enabled) return 'disabled';
-    const raw = this._mcpManager?.getServerStatus(name);
-    return raw === 'circuit-open' ? 'circuit-open' : raw === 'connected' ? 'connected' : 'error';
-  }
-
-  /**
-   * ADR-071 §2.1: имена активных MCP-серверов сессии (эффективный скоуп).
-   * Используется для наследования MCP-скоупа resumed-саб-агентом от родителя.
-   */
-  private async _resolveActiveMcpServers(session: Session): Promise<string[]> {
-    if (!this._mcpManager) return [];
-    const project = await this._loadProject(session);
-    return this._resolveMcpDecisions(session, project).filter((d) => d.enabled).map((d) => d.name);
-  }
-
-  /**
    * ADR-071 §2.4: эффективный список MCP-серверов сессии (включая отключённые с
    * причиной) — единый источник для API `GET /sessions/:id/mcp` и промпта.
    */
@@ -3585,11 +3078,11 @@ export class ChatOrchestrator {
     const manager = this._mcpManager;
     if (!manager) return [];
     const project = await this._loadProject(session);
-    const decisions = this._resolveMcpDecisions(session, project);
+    const decisions = resolveMcpDecisions(this._depsSource(), session, project);
     // ADR-071 §2.6: единый ratio для оценок токенов (калибровка модели сессии).
     const tokenRatio = await this._resolveTokenRatio(session.settings.model);
     return decisions.map((d) => {
-      const status = this._resolveMcpServerStatus(d.name, d.enabled);
+      const status = resolveMcpServerStatus(this._depsSource(), d.name, d.enabled);
       const rawTools = manager.getServerTools(d.name) ?? [];
       // ADR-071 §2.6: пер-тульные chars/estTokens — по тому же JSON-определению,
       // что уходит в слой `mcp.tools` (имя с префиксом сервера + [MCP:...]).
@@ -3603,7 +3096,7 @@ export class ChatOrchestrator {
             parameters: tool.inputSchema,
           },
         }).length;
-        const adminDisabled = this._isAdminDisabled({ name: fullName, capabilities: ['mcp'] });
+        const adminDisabled = isAdminDisabled(this._depsSource(), { name: fullName, capabilities: ['mcp'] });
         return {
           name: tool.name,
           chars,
@@ -3639,193 +3132,13 @@ export class ChatOrchestrator {
   }
 
   /**
-   * ADR-071 §2.2: данные MCP-серверов для промпта (`mcp.servers` — stable,
-   * `mcp.status` — volatile). Возвращает **все** настроенные серверы, включая
-   * отключённые (с уровнем и причиной), чтобы состав был наблюдаем.
-   * `undefined`, если менеджера нет или список серверов пуст (тогда блоков нет).
-   */
-  private _collectComposerMcpServers(decisions: McpScopeDecision[]): ComposerMcpServer[] | undefined {
-    const manager = this._mcpManager;
-    if (!manager) return undefined;
-    if (decisions.length === 0) return undefined;
-
-    return decisions.map((decision) => {
-      const name = decision.name;
-      const status = this._resolveMcpServerStatus(name, decision.enabled);
-
-      const description = manager.getServerDescription(name);
-      const instructions = manager.getServerInstructions(name);
-      const tools = manager.getServerTools(name) ?? [];
-      // PROP-125: причина недоступности/деградации сервера (без секретов) —
-      // попадает в блок `mcp.status` промпта.
-      const error = manager.getServerError?.(name);
-      // Advisory: признаки prompt injection в контенте MCP (детектор в менеджере);
-      // в промпт идёт только WARN-строка, сам контент не меняется.
-      const serverFlags = manager.getServerContentFlags?.(name);
-
-      return {
-        name,
-        level: decision.level,
-        ...(description ? { description } : {}),
-        ...(instructions ? { instructions } : {}),
-        tools: tools.map((tool) => {
-          const toolFlags = manager.getToolContentFlags?.(`${name}_${tool.name}`);
-          return {
-            name: tool.name,
-            ...(tool.description ? { description: tool.description } : {}),
-            ...(toolFlags ? { suspicious: { matches: toolFlags.matches } } : {}),
-          };
-        }),
-        status,
-        ...(decision.reason ? { disabledReason: decision.reason } : {}),
-        ...(error ? { error } : {}),
-        ...(serverFlags ? { suspicious: { matches: serverFlags.matches } } : {}),
-      };
-    });
-  }
-
-  /**
    * ADR-070 §2.5: read-only диагностика состава системного промпта для API/UI.
-   * Возвращает манифест (тот же обход, что и `compose`), состояние промпта
-   * активного агента и `promptMeta` последнего ответа. Побочных эффектов нет:
-   * `promptStates` не пишется, `captureSystemPromptParts` не вызывается.
+   *
+   * ADR-095 (шаг O9e): тело вынесено в `orchestrator/prompt.ts` (`getPromptInfo`);
+   * здесь — публичная точка входа фасада с прежней сигнатурой.
    */
   async getPromptInfo(session: Session): Promise<PromptDiagnostics> {
-    const effectiveAgentRole = this._resolveEffectiveAgentRole(session.settings.agentRole);
-    const agentDef = this._resolveAgentDefinition(effectiveAgentRole);
-    // ADR-071 §2.4: проект загружаем один раз — для рабочего каталога и Composer.
-    const project = await this._loadProject(session);
-    // ADR-114 §3.2: диагностика **не** должна падать из-за исчезнувшего
-    // каталога worktree (ход — fail-closed, здесь только read-only отчёт):
-    // показываем fallback-каталог, а каталог привязки — в подсказке.
-    let workingDir: string;
-    try {
-      workingDir = await this._resolveWorkingDir(session, project);
-    } catch (e) {
-      if (!(e instanceof WorktreeDirectoryMissingError)) throw e;
-      workingDir = this._defaultWorkingDir;
-    }
-    const projectRoot = await this._resolveProjectWorkspace(session, project);
-    const workspaceReady = projectRoot !== null;
-    const language = session.settings.language || 'ru';
-
-    const optimizedMessages = this._optimizer
-      ? this._optimizer.getMessagesForLlm(session)
-      : session.messages;
-    const summaryContentRaw = optimizedMessages
-      .filter((m) => m.role === MessageRole.SUMMARY)
-      .map((m) => m.content)
-      .join('\n\n');
-    // ADR-119: манифест отражает реальные слои запроса — резюме уходит из
-    // системного блока в user-чекпоинт, когда хвост начинается с assistant
-    // (см. `process-setup`).
-    const summaryContent = resolveHistoryNormalization({
-      messages: optimizedMessages,
-      summaryContent: summaryContentRaw,
-    }).summaryContent;
-
-    // ADR-071 §2.1/§2.3/§2.4: тот же per-session список инструментов, что уходит в
-    // запрос (`_processMessage`) — встроенные + MCP эффективного набора сессии
-    // (instance defaultOn ∪ project defaultOn ∪ session enabled − opt-out);
-    // в режиме `available` — только доступные (mode/role/mcpToolSettings).
-    const mcpDecisions = this._resolveMcpDecisions(session, project);
-    const activeMcpServers = mcpDecisions.filter((d) => d.enabled).map((d) => d.name);
-    const planMode: PlanMode = session.settings.planMode ?? this._defaultPlanMode ?? 'auto';
-    const sessionMode: SessionMode = session.mode ?? 'act';
-    const planApproved = Boolean(session.planApproved);
-    const providerType = this._sessionProviderType(session);
-    const { toolsPolicy, mcpPolicy, select } = this._buildToolSelection({
-      session, agentDef, effectiveAgentRole, activeMcpServers, providerType,
-      sessionMode, planMode, planApproved, workspaceReady,
-    });
-    const toolSelection = select();
-    // ADR-071 §2.6: chars-per-token модели (калибровка) для оценок токенов.
-    const tokenRatio = await this._resolveTokenRatio(session.settings.model);
-
-    // ADR-070 §2.5 + ADR-071 §2.1/§2.3 + ADR-090: манифест отражает реальные
-    // слои запроса — `tools` (встроенные), `plugin.tools` (плагинные тулы) и
-    // `mcp.tools` (MCP сессии); тир `tools` зависит от `tools.policy`, слои
-    // `plugin.tools`/MCP всегда volatile.
-    // ADR-126 §5: каталог скиллов — тем же путём, что и в запросе.
-    const skillsCatalog = await this._collectSkillsCatalog({
-      session,
-      agentDef,
-      effectiveAgentRole,
-      workingDir,
-      permissionConfig: await this._effectivePermission(session),
-      project,
-    });
-    // ADR-069 Фаза 1: те же проектные инструкции, что и в запросе (манифест).
-    const projectInstructions = await this._resolveProjectInstructions({
-      session,
-      project,
-      workingDir,
-      model: session.settings.model,
-      language,
-    });
-    const schedulerActive = await this._resolveSchedulerActive(session);
-    const ctx: ComposerContext = this._buildComposerContext({
-      session, agentDef, effectiveAgentRole, workingDir, projectRoot, language, summaryContent,
-      toolsPolicy, mcpPolicy, tokenRatio,
-      // ADR-071 §2.2: блоки `mcp.servers`/`mcp.status` — все серверы эффективного набора.
-      mcpServers: this._collectComposerMcpServers(mcpDecisions),
-      project,
-      toolSelection,
-      skillsCatalog,
-      instructions: projectInstructions?.instructions,
-      schedulerActive,
-      // Интервью-блок в диагностике — по истории сессии (нет явного хода).
-      interviewEligible: this._interviewEligible(session, undefined, {
-        agentDef, sessionMode, planMode, planApproved, workspaceReady,
-      }),
-      schedulerCurrentTurn: this._schedulerCurrentTurn(session),
-      // ADR-090: в диагностике «вопрос хода» — последнее
-      // пользовательское сообщение истории (явного хода нет).
-      query: resolveTurnQueryFn(session),
-      // Манифест отражает реальный промпт: то же правило фоновой работы.
-      backgroundAvailable: this.isBackgroundEnabled(),
-    });
-
-    const manifest = await this._composer.manifest(ctx);
-    const promptState = session.promptStates?.[agentKeyOf(effectiveAgentRole)] ?? null;
-    const lastPromptMeta = this._lastPromptMeta(session, effectiveAgentRole);
-    const history = this._buildPromptHistoryInfo(session, effectiveAgentRole, tokenRatio);
-    // ADR-071 §2.6: per-tool данные встроенных инструментов для таблицы статистики.
-    // Доступность считается тем же `computeToolAvailability`, что и в запросе;
-    // admin-disabled помечается отдельной причиной и имеет приоритет.
-    const toolsDetail: PromptToolDetail[] = (this._toolRegistry?.listBuiltin() ?? []).map((tool) => {
-      const availability = computeToolAvailability(tool.name, tool.capabilities, {
-        sessionMode,
-        planMode,
-        planApproved,
-        mcpToolSettings: session.settings.mcpToolSettings,
-        agentCapabilities: agentDef?.capabilities,
-        runtimeDeps: this._runtimeDeps,
-        workspaceReady,
-        // PROP-124 §0: режим инстанса для SSH-ключей (`ssh.mode`).
-        getSshMode: () => this._getSshMode?.() ?? 'tools',
-        // PROP-132 (Ф5): мастер-выключатель терминалов (`terminal.enabled`).
-        getTerminalEnabled: () => this._terminalService?.isEnabled() ?? true,
-      });
-      const adminDisabled = this._isAdminDisabled(tool);
-      // chars = JSON.stringify LLM-определения (тот же расчёт, что слой `tools`).
-      const chars = JSON.stringify(this._toolRegistry!.toLLM(tool)).length;
-      const reason: PromptToolDetail['reason'] = adminDisabled
-        ? 'admin_disabled'
-        : availability.reason;
-      return {
-        name: tool.name,
-        capabilities: [...tool.capabilities],
-        available: !adminDisabled && availability.available,
-        ...(reason ? { reason } : {}),
-        source: 'built-in' as const,
-        chars,
-        estTokens: estimateTokens(chars, tokenRatio),
-        ratio: tokenRatio,
-        ...(adminDisabled ? { adminDisabled: true } : {}),
-      };
-    });
-    return { manifest, history, promptState, lastPromptMeta, toolsDetail };
+    return getPromptInfoFn(this._depsSource(), session);
   }
 
   /**
@@ -4323,7 +3636,8 @@ export class ChatOrchestrator {
           await appendModeChangeState(
             this._depsSource(),
             session, sessionMode, planMode, planApproved, language, st.currentMessages,
-            this._collectUnavailableTools(
+            collectUnavailableTools(
+              this._depsSource(),
               session, sessionMode, planMode, planApproved, agentDef, activeMcpServers,
               { builtin: toolsPolicy !== 'available', mcp: mcpPolicy !== 'available' },
               workspaceReady,

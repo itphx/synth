@@ -63,6 +63,7 @@ import { ActiveRunRegistry } from '../background/active-runs.js';
 import type { BackgroundRunService } from '../background/service.js';
 import { SystemPromptComposer } from '../context/composer.js';
 import type { ComposerContext, ComposerInstructions, ComposerMcpServer } from '../context/composer.js';
+import type { ProjectInstructionsResolver } from '../context/instructions.js';
 import type { ExecutionEnvironmentKind } from '../context/environment.js';
 import { LazyInstructionsLoader } from '../context/lazy-instructions.js';
 import { ContextOptimizer } from '../context/optimizer.js';
@@ -86,7 +87,7 @@ import type { MemoryContextEntry, RepairTurnProvider } from './phases/process-se
 import type { ProviderOverrides, RouteProviderOptions, RouteProviderResult } from './routing.js';
 import { StreamMessageDraft } from './stream-persistence.js';
 import type { RepairOpenCallsResult } from './turn-repair-replay.js';
-import type { ModelPricing, PermissionGrantTrigger, ProcessMessageResult, RepairOpenCallsTurnInput, ResolvedProjectInstructions, ToolContextInput } from './types.js';
+import type { InstructionsTurnMemoEntry, ModelPricing, PermissionGrantTrigger, ProcessMessageResult, RepairOpenCallsTurnInput, ResolvedProjectInstructions, ToolContextInput } from './types.js';
 import { PermissionApprovalManager } from '../permission/approval.js';
 import type { PermissionAuditSink } from '../permission/permission-audit.js';
 import type { ProcessService } from '../processes/service.js';
@@ -114,7 +115,7 @@ import type { RuntimeDeps } from '../tools/runtime-deps.js';
 import type { AuxUsageInput } from '../usage-accounting.js';
 import type { WorktreeService } from '../worktree/service.js';
 import { MessageRole, attachmentsConfigSchema, makeMediaPart, nativeAudioFormatForMime } from '@itphx/synth-shared';
-import type { AgentDefinition, AttachmentFamily, AttachmentModality, AttachmentsConfig, AuthorityPrincipal, CommandAuditEntry, CommandRuntime, ContextWindowPolicy, DecisionConfig, LLMGatewayConfig, McpNetworkPolicy, McpServerEffective, MediaPartData, Message, ModelCompatibility, ModelConfig, Part, PermissionConfig, PermissionDecision, PermissionPreview, PlanMode, ProfileStore, Project, PromptMeta, ReasoningLevel, RouterConfig, SecurityConfig, Session, SessionMode, SessionWorktree, ProviderConfig as SharedProviderConfig, SshMode, TokenUsage, ToolContext, ToolsPolicy, WorkspaceOutsideRootPolicy } from '@itphx/synth-shared';
+import type { AgentDefinition, AttachmentFamily, AttachmentModality, AttachmentsConfig, AuthorityPrincipal, CommandAuditEntry, CommandRuntime, ContextWindowPolicy, DecisionConfig, LLMGatewayConfig, McpNetworkPolicy, McpServerEffective, MediaPartData, Message, ModelCompatibility, ModelConfig, Part, PermissionConfig, PermissionDecision, PermissionPreview, PlanMode, ProfileStore, Project, PromptMeta, ReasoningLevel, RouterConfig, SecurityConfig, Session, SessionMode, SessionWorktree, ProviderConfig as SharedProviderConfig, SkillsDisabledRequest, SshMode, TokenUsage, ToolContext, ToolsDisabledConfig, ToolsPolicy, WorkspaceOutsideRootPolicy } from '@itphx/synth-shared';
 
 /**
  * Снимок полей фасада `ChatOrchestrator`, из которого собираются
@@ -252,6 +253,8 @@ export interface OrchestratorDepsSource {
   readonly decisionConfig: DecisionConfig | null;
   readonly defaultMaxOutputTokens: number;
   readonly defaultPlanMode: PlanMode;
+  /** ADR-095 (шаг O9e): фоллбэк-каталог сессии без проекта — диагностика промпта. */
+  readonly defaultWorkingDir: string;
   readonly diagnostics: DiagnosticsDeps | null;
   readonly dictionaryStore: DictionaryRepository;
   readonly doomLoopMode: DoomLoopMode;
@@ -345,6 +348,13 @@ export interface OrchestratorDepsSource {
   readonly hooks: HookBus | null;
   readonly instanceMeta: InstanceRuntimeMeta | null;
   readonly instructionsInjectionPolicy: () => { enabled: boolean; mode: InjectionPolicy };
+  /**
+   * ADR-095 (шаг O9e): резолвер проектных инструкций и мемо на ход
+   * (`MAX_INSTRUCTIONS_TURN_MEMO`) — состояние живёт на фасаде (один объект на
+   * инстанс), снимок полей его не переживёт.
+   */
+  readonly instructionsResolver: ProjectInstructionsResolver | null;
+  readonly instructionsTurnMemo: Map<string, InstructionsTurnMemoEntry>;
   readonly interviewEligible: (session: Session, message: Message | undefined, toolAccess: {
       agentDef: AgentDefinition | undefined;
       sessionMode: SessionMode;
@@ -363,6 +373,7 @@ export interface OrchestratorDepsSource {
   readonly loadTokenRatio: (model: string | undefined) => Promise<number | undefined>;
   readonly maintenance: MaintenanceToolsDeps | null;
   readonly mcpManager: McpManager | null;
+  readonly mcpPolicy: ToolsPolicy;
   readonly mcpRegistry: McpRegistryRepository | null;
   readonly metrics: MetricsRegistry | null;
   readonly microPipeline: MicroPipeline | null;
@@ -383,6 +394,8 @@ export interface OrchestratorDepsSource {
   readonly processService: ProcessService | null;
   readonly profilesStore: ProfileStore | null;
   readonly projectStore: ProjectStoreLike | null;
+  /** ADR-095 (шаг O9e): бюджет символов плагинного блока промпта (долги Д3). */
+  readonly promptBlockMaxChars: number | undefined;
   readonly providerAvailability: ((name: string) => 'ok' | 'missing' | 'disabled') | null;
   readonly providerLoader: (name: string) => SharedProviderConfig | null;
   readonly publishFsChange: (session: Session, toolName: string, toolResult: { isError?: boolean; metadata?: Record<string, unknown> }, workingDir: string, args?: Record<string, unknown>) => void;
@@ -465,6 +478,7 @@ export interface OrchestratorDepsSource {
   readonly sessionManager: SessionManager;
   readonly skillRuntime: SkillRuntime | null;
   readonly skillScopeFor: (session: Session, project: Project | null) => SkillScopeOptions;
+  readonly skillsDisabled: SkillsDisabledRequest;
   readonly sshKeyStore: SSHKeyRepository | null;
   readonly streamPersistIntervalMs: number;
   readonly streamSessions: Map<string, string>;
@@ -474,6 +488,8 @@ export interface OrchestratorDepsSource {
   readonly timerRepository: TimerRepository | null;
   readonly toolOutputLimits: { maxLines: number; maxBytes: number } | undefined;
   readonly toolRegistry: ToolRegistry | null;
+  readonly toolsDisabled: ToolsDisabledConfig;
+  readonly toolsPolicy: ToolsPolicy;
   readonly tryMidTurnCompression: (args: {
     session: Session;
     cancelToken: CancellationToken;

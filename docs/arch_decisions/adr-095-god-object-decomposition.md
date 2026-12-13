@@ -124,12 +124,14 @@
 
 Метрики-гейт этих файлов (потолки — в `scripts/size-budget.json`, сверка — `scripts/adr-check.mjs`):
 
-<!-- code-metrics: packages/core/src/engine/orchestrator.ts = 4873 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator.ts = 4187 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/context-flow.ts = 419 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/grants.ts = 407 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator/misc.ts = 196 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator/prompt.ts = 651 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/persistence-turn.ts = 506 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/media.ts = 630 -->
-<!-- code-metrics: packages/core/src/engine/orchestrator/deps-wiring.ts = 828 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator/deps-wiring.ts = 844 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/deps-wiring-turn.ts = 735 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/types.ts = 217 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/options.ts = 570 -->
@@ -2353,6 +2355,35 @@ MCP-скоуп (`resolveMcpDecisions` → активный набор), **оди
    объявленных эквивалентных замен (тонкие делегаты фасада инлайнены:
    `_resolveModelContextWindow`, `_resolveTokenRatio`, `saveAssistantMessage`);
    поверхность: AST-перепись модуля (50 имён) — `diff` пуст.
+   **шаг O9e** — промпт и композер вынесены в `orchestrator/prompt.ts` (**651**)
+   и `orchestrator/misc.ts` (**196**; `orchestrator.ts` `4 873` -> **`4 187`**):
+   read-only диагностика промпта (`getPromptInfo`, ADR-070 §2.5), единая сборка
+   `ComposerContext` (`buildComposerContext`), выборка инструментов
+   (`buildToolSelection` + политики `resolveToolsPolicy`/`resolveMcpPolicy`/
+   `resolvePolicy` и предикаты `availabilityPredicate`/`toolPredicate`/
+   `isAdminDisabled`), подсказки о недоступных тулах (`collectUnavailableTools`),
+   данные MCP-серверов для блоков `mcp.servers`/`mcp.status`
+   (`collectComposerMcpServers` + `resolveMcpServerStatus`), MCP-скоуп
+   (`resolveMcpDecisions`/`resolveActiveMcpServers`), проектные инструкции с
+   мемоизацией на ход (`resolveProjectInstructions` +
+   `resolveProjectInstructionsUncached` + `instructionsMemoKey` +
+   `instructionsInjectionPolicy`, ADR-069 §3.5/R5) и инструкция по памяти
+   (`memoryPromptAvailable`, ADR-107). Публичный член фасада (`getPromptInfo`)
+   остался тонким делегатом с той же сигнатурой. Мемо инструкций и резолвер
+   живут на фасаде (`instructionsTurnMemo`/`instructionsResolver` в снимке) —
+   состояние на инстанс, снимок полей его не переживёт (тот же приём, что у
+   `AttachmentCaches` в O9b). Инварианты ADR-070/ADR-071/ADR-069/ADR-126 §5 не
+   ослаблены: состав `tools`/`mcp.tools` у запроса и диагностики по-прежнему
+   считается одним швом. Дословность: нормализованный `diff` тел (20 функций)
+   пуст после объявленных эквивалентных замен (тонкие делегаты фасада
+   инлайнены: `resolveMcpDecisions`, `resolvePolicy`, `isAdminDisabled`,
+   `resolveMcpServerStatus`, `sessionProviderType`, `buildToolSelection`,
+   `buildComposerContext`, `collectComposerMcpServers`, `lastPromptMeta`,
+   `buildPromptHistoryInfo`, `resolveTokenRatio`, `isBackgroundEnabled`);
+   поверхность: AST-перепись модуля (50 имён) — `diff` пуст. Тест
+   `orchestrator-instructions.test.ts` (R5) переведён с приватного метода на
+   модульную функцию — проверки те же (шпион на `resolver.resolve`, счёт
+   вызовов, инвалидация по workspace).
 
 Каждый файл держит свой потолок в `scripts/size-budget.json`; потолок снижается в том же коммите,
 который уменьшает файл (ратчет виден в диффе).

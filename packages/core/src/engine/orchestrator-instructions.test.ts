@@ -12,6 +12,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { InstructionsConfig, Message, Project, Session, TokenUsage } from '@itphx/synth-shared';
 import { ChatOrchestrator } from './orchestrator.js';
+// ADR-095 (шаг O9e): резолв проектных инструкций вынесен в модуль — тест
+// проверяет ту же мемоизацию на ход через модульную функцию (проверки те же).
+import { resolveProjectInstructions } from './orchestrator/prompt.js';
+import type { OrchestratorDepsSource } from './orchestrator/deps-wiring.js';
 import { SessionManager } from '../sessions/manager.js';
 import { FileStore } from '../storage/file-store.js';
 import { EventBus } from '../events/bus.js';
@@ -343,16 +347,14 @@ describe('ChatOrchestrator — проектные инструкции (ADR-069 
     const session = await createSession(true);
     const internal = orchestrator as unknown as {
       _instructionsResolver: { resolve: (...args: unknown[]) => Promise<unknown> } | null;
-      _resolveProjectInstructions: (
-        args: Record<string, unknown>,
-      ) => Promise<{ content: string } | undefined>;
+      _depsSource: () => OrchestratorDepsSource;
     };
     const resolver = internal._instructionsResolver!;
     const spy = vi.spyOn(resolver, 'resolve');
     const project = await projectStore.load('p1');
 
     const call = (turnId: string, workingDir = wsDir) =>
-      internal._resolveProjectInstructions({
+      resolveProjectInstructions(internal._depsSource(), {
         session,
         project,
         workingDir,
