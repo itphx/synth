@@ -242,6 +242,20 @@ async function userScroll(el: HTMLElement, top: number): Promise<void> {
 }
 
 /**
+ * Программный сдвиг в низ — клик по кнопке «вниз» (так лента возвращается к
+ * низу после сбоя провайдера: `requestHistoryRefresh` → `mergeHistory` →
+ * перезамер высоты, а позицию доводит `scrollToBottom`).
+ */
+async function clickScrollToBottom(container: ParentNode): Promise<void> {
+  const button = container.querySelector<HTMLElement>('[data-testid="scroll-to-bottom"]')
+  if (!button) throw new Error('кнопка «вниз» не отрисована')
+  await act(async () => {
+    button.click()
+  })
+  await frames(2)
+}
+
+/**
  * Смена сессии с заранее известной высотой её ленты.
  *
  * Контейнер прокрутки при переключении вкладок чата — **тот же DOM-узел**
@@ -319,6 +333,53 @@ describe('MessageList — позиция прокрутки на сессию', 
     el = await switchSession(harness, 's-main', MAIN_MESSAGES, { scrollHeight: 4000, clientHeight: 500 })
     await frames()
 
+    expect(env.scrollTopOf(el)).toBe(1200)
+  })
+
+  it('середина → программный сдвиг в низ → возврат → лента внизу (а не в середине)', async () => {
+    const harness = await renderList('s-main', MAIN_MESSAGES)
+    let el = scrollEl(harness.container)
+    env.setLayout(el, 4000, 500)
+    await frames()
+
+    // Человек ушёл в середину ленты — именно это и запоминается.
+    await userScroll(el, 1200)
+    expect(readChatScroll('s-main')).toEqual({ atBottom: false, scrollTop: 1200 })
+
+    // Программный сдвиг в низ (кнопка «вниз»): событий `scroll` от него нет,
+    // поэтому память обязана получить **целевое** состояние, а не старую середину.
+    await clickScrollToBottom(harness.container)
+    expect(env.scrollTopOf(el)).toBe(3500)
+
+    el = await switchSession(harness, 's-child', CHILD_MESSAGES, { scrollHeight: 800, clientHeight: 500 })
+    await frames()
+
+    el = await switchSession(harness, 's-main', MAIN_MESSAGES, { scrollHeight: 4000, clientHeight: 500 })
+    await frames()
+
+    expect(env.scrollTopOf(el)).toBe(3500)
+  })
+
+  it('уменьшение высоты во время восстановления не обрывает его', async () => {
+    // Запомнена середина ленты.
+    rememberChatScroll('s-main', { atBottom: false, scrollTop: 1200 })
+
+    const harness = await renderList('s-main', MAIN_MESSAGES)
+    const el = scrollEl(harness.container)
+    env.setLayout(el, 4000, 500)
+    await frames(2)
+    expect(env.scrollTopOf(el)).toBe(1200)
+
+    // Высота просела (перезамер виртуализатора) — браузер клипует позицию.
+    // Это не ручная прокрутка: восстановление обязано продолжиться.
+    env.setLayout(el, 1000, 500)
+    el.scrollTop = 1200
+    await frames(2)
+    expect(env.scrollTopOf(el)).toBe(500)
+
+    // Высота вернулась — позиция доведена до запомненной, а не брошена на клипе.
+    env.setLayout(el, 4000, 500)
+    await frames(2)
     expect(env.scrollTopOf(el)).toBe(1200)
   })
 

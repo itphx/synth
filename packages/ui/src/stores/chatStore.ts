@@ -1542,10 +1542,10 @@ export const useChatStore = create<ChatStore>((set) => ({
       const kept: QueuedMessage[] = []
       for (const msg of current) {
         const found = msg.id ? byId.get(msg.id) : undefined
-        if (msg.id && !found && !msg.sending) {
-          // Строки нет в серверном составе — её сняли (обработали/вернули/
-          // очистили). Оптимистичную (`sending`) не трогаем: сервер её ещё не
-          // подтвердил, кадр мог обогнать приём.
+        // Строки нет в серверном составе — её сняли (обработали/вернули/
+        // очистили); `starting` — взята в работу, строки панели у неё нет.
+        // Оптимистичную (`sending`) не трогаем: сервер её не подтвердил.
+        if (msg.id && !msg.sending && (!found || found.status === 'starting')) {
           compositionChanged = true
           continue
         }
@@ -1559,11 +1559,11 @@ export const useChatStore = create<ChatStore>((set) => ({
         kept.push(streamId ? { ...msg, status, streamId } : { ...msg, status })
       }
       // 2. Новые элементы состава: строка-заглушка без текста (текст придёт из
-      //    DTO после перечитывания). Синтетический элемент (`synthetic`) —
-      //    живой стрим без сообщения в очереди: строки панели у него нет.
+      //    DTO после перечитывания). Синтетический (`synthetic`) и взятый в
+      //    работу (`starting`) — не строки панели: пропускаем.
       const known = new Set(kept.map((msg) => msg.id).filter(Boolean) as string[])
       for (const item of items) {
-        if (item.synthetic) continue
+        if (item.synthetic || item.status === 'starting') continue
         const id = typeof item?.id === 'string' ? item.id : ''
         if (!id || known.has(id)) continue
         compositionChanged = true
@@ -1571,7 +1571,7 @@ export const useChatStore = create<ChatStore>((set) => ({
           id,
           content: '',
           agentRole: null,
-          status: item.status === 'starting' ? 'starting' : 'queued',
+          status: 'queued',
           ...(item.streamId ? { streamId: item.streamId } : {}),
         })
       }

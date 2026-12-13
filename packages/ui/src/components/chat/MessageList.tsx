@@ -782,7 +782,7 @@ export function MessageList({
     let frames = 0
     let lastHeight = -1
     let stable = 0
-    /** Позиция, которую выставили мы сами — чужие сдвиги считаем ручными. */
+    /** Позиция, которую выставили мы сами; клип по новой высоте — тоже «наша». */
     let applied: number | null = null
     let done = false
     let observer: ResizeObserver | null = null
@@ -803,8 +803,7 @@ export function MessageList({
      * пересчитать состояние по факту (маска краёв, кнопка «вниз», «приклеен»).
      *
      * Без этого до первого `scroll`/изменения высоты затенение оставалось от
-     * прошлого состояния ленты — именно так лента «не доходила» до низа и
-     * оставалась с маской снизу.
+     * прошлого состояния ленты — лента «не доходила» до низа с маской снизу.
      */
     const finish = () => {
       stop()
@@ -820,13 +819,14 @@ export function MessageList({
         stop()
         return
       }
-      if (applied != null && Math.abs(el.scrollTop - applied) > 1) {
-        // Ленту сдвинули не мы (ручная прокрутка) — не мешаем.
+      const max = Math.max(0, el.scrollHeight - el.clientHeight)
+      const wanted = target == null ? max : Math.min(target, max)
+      // Клип браузера — не ручная прокрутка: обрываем, если позиция не наша и не целевая.
+      const foreign = applied != null && Math.abs(el.scrollTop - applied) > 1
+      if (foreign && Math.abs(el.scrollTop - wanted) > 1) {
         stop()
         return
       }
-      const max = Math.max(0, el.scrollHeight - el.clientHeight)
-      const wanted = target == null ? max : Math.min(target, max)
       if (Math.abs(el.scrollTop - wanted) > 1) el.scrollTop = wanted
       applied = el.scrollTop
 

@@ -61,8 +61,6 @@ export function QueuePanel({
   const [dragIndex, setDragIndex] = useState<number | null>(null)
   const [overIndex, setOverIndex] = useState<number | null>(null)
 
-  if (pending.length === 0 && !isStalled) return null
-
   /**
    * «Ждут обработки»: строки `starting` (взятые в работу текущим ходом) в
    * счётчик **не входят** — они уже обрабатываются, а не стоят в очереди.
@@ -71,6 +69,12 @@ export function QueuePanel({
    * завышал число.
    */
   const waitingCount = pending.filter((msg) => msg.status !== 'starting').length
+
+  // Строка «в работе» — не строка панели (инвариант `splitQueueRows`): если
+  // ждущих строк нет, показывать нечего. Иначе шапка висела бы с «В очереди: 0»
+  // до терминала хода (репорт владельца: панель над композером после первого
+  // сообщения в новой сессии).
+  if (waitingCount === 0 && !isStalled) return null
 
   /**
    * Перетаскивание доступно только на точном указателе (на тач — как в

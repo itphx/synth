@@ -2220,8 +2220,8 @@ function ChatMessageInner({
               hasDebug={hasDebug}
               debugActive={debugActive}
               readOnly={readOnly}
-              hasStats={showStats}
-              // ADR-070 §2.6: статистика ответа — в поповере по кнопке (единый путь).
+              hasStats={showStats && !isLive}
+              // ADR-070 §2.6 + ADR-118 §5: статистика — в поповере; у живого сегмента кнопка в теле.
               statsContent={<MessageStats message={statsSourceMessage ?? message} />}
               onCopy={handleCopy}
               onToggle={handleToggle}

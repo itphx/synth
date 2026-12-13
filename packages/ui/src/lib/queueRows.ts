@@ -15,11 +15,17 @@
  * `starting` — элемент, взятый в работу текущим ходом (в панели не показывается:
  * он уже в ленте); `rows` — остальные, в серверном порядке.
  *
+ * `inWorkId` — элемент, **уже известный** клиенту как «в работе»
+ * (`startingBySession`): устаревший ответ сверки (снимок до claim'а, где элемент
+ * ещё `queued`) не должен возвращать его строку в панель — иначе снятая
+ * `stream.start` строка воскресала бы «В очереди» до терминала хода.
+ *
  * Модуль без зависимостей: правило нужно и компонентам (`ChatTab`,
  * `useSessionComposer`), и стору транспорта (`reconcileQueueFromApi`).
  */
-export function splitQueueRows<T extends { queue_status?: string | null }>(
+export function splitQueueRows<T extends { queue_status?: string | null; id?: string }>(
   pending: readonly T[] | null | undefined,
+  inWorkId?: string | null,
 ): { rows: T[]; starting: T | null } {
   let starting: T | null = null
   const rows: T[] = []
@@ -27,6 +33,12 @@ export function splitQueueRows<T extends { queue_status?: string | null }>(
     // Второй `starting` ядро не присылает; если пришлёт — не теряем его.
     if (item.queue_status === 'starting' && !starting) {
       starting = item
+      continue
+    }
+    // Элемент «в работе» строкой панели не становится даже в устаревшем снимке:
+    // он уже в ленте, а маркер `starting` переживает сверку (нужен реордеру).
+    if (inWorkId && item.id === inWorkId) {
+      if (!starting) starting = item
       continue
     }
     rows.push(item)

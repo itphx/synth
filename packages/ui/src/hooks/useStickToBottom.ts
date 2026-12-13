@@ -97,8 +97,15 @@ export function useStickToBottom({
    */
   const autoScrollRef = useRef(autoScroll)
 
-  /** Последний снимок прокрутки — для памяти сессии (синхронный, см. ниже). */
-  const scrollStateRef = useRef<(ChatScrollState & { sessionId: string }) | null>(null)
+  /**
+   * Снимки прокрутки **по сессиям** — источник записи в память позиции.
+   *
+   * Карта, а не один снимок: при смене сессии пассивный cleanup этого хука
+   * выполняется уже **после** layout-эффекта восстановления новой ленты, и
+   * одиночный снимок к этому моменту принадлежал бы новой сессии — позиция
+   * старой терялась бы. Ключ — `sessionId`, поэтому запись всегда адресная.
+   */
+  const scrollStatesRef = useRef<Map<string, ChatScrollState>>(new Map())
   /** Запланированная запись памяти (троттлинг по кадру). */
   const memoryFrameRef = useRef<number | null>(null)
 
@@ -114,8 +121,8 @@ export function useStickToBottom({
 
   /**
    * Пересчитать состояние прокрутки по фактическим размерам контейнера:
-   * «приклеен к низу», кнопка «вниз», затенение краёв и — опционально — запись
-   * позиции в память сессии.
+   * «приклеен к низу», кнопка «вниз», затенение краёв, снимок позиции сессии и —
+   * при `remember` — запись снимка в глобальную память.
    *
    * Вызывается из обработчика `scroll`, из `ResizeObserver` контента и из
    * `scrollToBottom`: иначе маска и кнопка ждали бы события `scroll`, которого
@@ -133,19 +140,19 @@ export function useStickToBottom({
       setShowScrollBtn(!stick && el.scrollHeight > el.clientHeight + 100)
       applyScrollShadow(el)
 
-      if (!remember || !sessionId) return
-      // Снимок — сразу (его прочтёт размонтирование/скрытие ленты), запись — не
-      // чаще кадра: `scroll` приходит десятками событий в секунду.
-      scrollStateRef.current = { sessionId, atBottom: stick, scrollTop: el.scrollTop }
-      if (memoryFrameRef.current != null) return
+      if (!sessionId) return
+      // Снимок — при **каждом** вызове, в том числе программном: иначе после
+      // «довели до низа» в памяти оставалась старая середина (репорт владельца:
+      // после сбоя провайдера лента возвращалась в середину сессии).
+      scrollStatesRef.current.set(sessionId, { atBottom: stick, scrollTop: el.scrollTop })
+      // Запись в глобальную память — только по реальному `scroll` и не чаще
+      // кадра: программные сдвиги не должны «знакомить» память с сессией.
+      if (!remember || memoryFrameRef.current != null) return
+      const sid = sessionId
       memoryFrameRef.current = requestAnimationFrame(() => {
         memoryFrameRef.current = null
-        const state = scrollStateRef.current
-        if (!state) return
-        rememberChatScroll(state.sessionId, {
-          atBottom: state.atBottom,
-          scrollTop: state.scrollTop,
-        })
+        const state = scrollStatesRef.current.get(sid)
+        if (state) rememberChatScroll(sid, state)
       })
     },
     [scrollRef, sessionId, setAutoScroll],
@@ -169,10 +176,16 @@ export function useStickToBottom({
         // Состояние — сразу: программный сдвиг `scroll` не гарантирует.
         syncScrollState(false)
       }
+      // Целевое состояние пишем явно: у плавной анимации `scroll` придёт только
+      // в конце (а может и не прийти), и промежуточные кадры не должны попасть
+      // в память как «не внизу».
+      if (sessionId) {
+        scrollStatesRef.current.set(sessionId, { atBottom: true, scrollTop: scrollMax(el) })
+      }
       setAutoScroll(true)
       setShowScrollBtn(false)
     },
-    [scrollRef, setAutoScroll, syncScrollState],
+    [scrollRef, sessionId, setAutoScroll, syncScrollState],
   )
 
   /**
@@ -231,9 +244,9 @@ export function useStickToBottom({
   }, [syncScrollState])
 
   /**
-   * Память позиции прокрутки: последний снимок фиксируем синхронно при
-   * размонтировании/смене сессии — запись в память троттлится кадром, и без
-   * снимка последний сдвиг терялся.
+   * Память позиции прокрутки: при смене сессии/размонтировании фиксируем снимок
+   * **старой** сессии из карты и удаляем его — запись в память троттлится
+   * кадром, и без снимка последний сдвиг терялся.
    */
   useEffect(() => {
     const sid = sessionId
@@ -242,12 +255,10 @@ export function useStickToBottom({
         cancelAnimationFrame(memoryFrameRef.current)
         memoryFrameRef.current = null
       }
-      const state = scrollStateRef.current
-      // Снимок мог остаться от прошлой сессии — чужой позиции не приписываем.
-      if (sid && state && state.sessionId === sid) {
-        rememberChatScroll(sid, { atBottom: state.atBottom, scrollTop: state.scrollTop })
-      }
-      scrollStateRef.current = null
+      if (!sid) return
+      const state = scrollStatesRef.current.get(sid)
+      if (state) rememberChatScroll(sid, state)
+      scrollStatesRef.current.delete(sid)
     }
   }, [sessionId])
 

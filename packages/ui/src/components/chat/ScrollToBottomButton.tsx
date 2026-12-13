@@ -13,6 +13,7 @@ export function ScrollToBottomButton({ visible, onClick, left }: ScrollToBottomB
   return (
     <button
       onClick={onClick}
+      data-testid="scroll-to-bottom"
       className={`absolute bottom-4 z-10 rounded-full bg-card border border-border shadow-md p-2 text-muted-foreground hover:text-foreground hover:bg-interactive-hover transition-all animate-in fade-in slide-in-from-bottom-2 ${
         left == null ? 'right-6' : ''
       }`}

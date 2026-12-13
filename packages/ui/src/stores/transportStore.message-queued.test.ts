@@ -86,7 +86,7 @@ describe('transportStore: queue.state → счётчики очереди (ADR-1
     })
   })
 
-  it('items задаёт статус строки: starting применяется по id', () => {
+  it('items задаёт статус строки: starting снимает строку, queued применяется по id', () => {
     useChatStore.getState().setPendingMessages('s1', [
       { id: 'm1', content: 'первое' },
       { id: 'm2', content: 'второе' },
@@ -99,8 +99,10 @@ describe('transportStore: queue.state → счётчики очереди (ADR-1
     }))
 
     const pending = useChatStore.getState().pendingBySession['s1'] ?? []
-    expect(pending[0]).toMatchObject({ id: 'm1', status: 'starting' })
-    expect(pending[1]).toMatchObject({ id: 'm2', status: 'queued' })
+    // Взятый в работу элемент строкой панели не является (он уже в ленте):
+    // иначе шапка висела бы с «В очереди: 0» до терминала хода.
+    expect(pending.map((p) => p.id)).toEqual(['m2'])
+    expect(pending[0]).toMatchObject({ id: 'm2', status: 'queued' })
   })
 
 
@@ -162,8 +164,8 @@ describe('transportStore: queue.state → счётчики очереди (ADR-1
     }))
 
     const pending = useChatStore.getState().pendingBySession['s1'] ?? []
-    expect(pending).toHaveLength(1)
-    expect(pending[0]).toMatchObject({ id: 'msg-notify', status: 'starting' })
+    // Строка снята: элемент «в работе» в панели не показывается (он в ленте).
+    expect(pending).toHaveLength(0)
   })
 
   it('claim сообщения: строка снимается составом, а не понижается до queued', () => {

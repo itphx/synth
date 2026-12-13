@@ -27,7 +27,10 @@ export function StatsPopoverButton({ children }: StatsPopoverButtonProps) {
         side="top"
         sideOffset={12}
         align="start"
-        className="min-h-[34px] w-max max-w-[calc(100vw-2rem)] overflow-x-auto px-2 py-0 flex items-center"
+        // Размер шрифта задаёт шов: поповер рендерится в портал на `document.body`
+        // и не наследует размер из чата — без класса live-содержимое стрима
+        // выходило крупнее стандартной статистики (`MessageStats`).
+        className="text-[0.6875rem] min-h-[34px] w-max max-w-[calc(100vw-2rem)] overflow-x-auto px-2 py-0 flex items-center"
       >
         {children}
       </PopoverContent>

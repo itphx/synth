@@ -135,10 +135,10 @@ export function reconcileQueueFromApi(sid: string): Promise<boolean> {
         chat.clearQueueState(sid)
         return true
       }
-      const { rows, starting } = splitQueueRows(pending)
       // Адреса строк, известные до сверки, переживают её: `queue.state` мог
       // прийти раньше ответа API — и статус (`items[].status`), и поток
-      // (`items[].streamId`).
+      // (`items[].streamId`); элемент «в работе» в панель не возвращается.
+      const { rows, starting } = splitQueueRows(pending, chat.startingBySession[sid])
       const knownById = new Map<string, QueuedMessage>()
       for (const row of chat.pendingBySession[sid] || []) {
         if (row.id) knownById.set(row.id, row)
