@@ -41,6 +41,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT" || die "не удалось перейти в корень репозитория: $ROOT"
 PLUGIN_DIR="$ROOT/packages/plugin-memory"
 PLUGIN_NAME="synth-plugin-memory"
 OUT_DIR="$ROOT/docker/plugins"
