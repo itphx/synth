@@ -14,6 +14,22 @@
  * если файл стал длиннее своего потолка. Семантика ратчета (как у
  * `scripts/warnings-gate.mjs`): снижение закрепляется, рост запрещён.
  *
+ * ## Два уровня (решение владельца, 2026-12-13)
+ *
+ * Один порог не различал «файл великоват» и «файл — god-объект»: при пороге 800
+ * в бюджете оказались 218 файлов, и сигнал потерялся. Теперь:
+ *
+ *   * `threshold` (800) — **предупреждение**: файл длиннее обязан быть в бюджете
+ *     (рост запрещён), но сам размер — повод подумать, а не красный гейт;
+ *   * `errorThreshold` (3000) — **ошибка**: файл длиннее обязан быть в секции
+ *     `exceptions` с **причиной** и потолком-ратчетом. Нет записи — exit 1;
+ *   * исключение для файла, который уже ≤ `errorThreshold`, — тоже exit 1
+ *     (устаревшая запись = ложь, как `KNOWN_DEBT`/`ADDRESSING_ALLOWANCE`).
+ *
+ * Почему исключения, а не «просто поднять порог»: порог 3000 без исключений
+ * вывел бы из-под гейта 67 файлов молча; исключение — осознанный акт с причиной,
+ * видимый в диффе, и он не отменяет ратчет (потолок продолжает падать).
+ *
  * Правила:
  *   1. Любой файл исходников (`.ts .tsx .mts .cts .js .jsx .mjs .cjs`) в дереве
  *      длиннее порога (`threshold` в бюджете) **обязан** иметь строку в бюджете —
@@ -22,9 +38,11 @@
  *      ратчета: его повышение выводит из-под гейта файлы между старым и новым порогом,
  *      поэтому видно в диффе и ревьюится (снижение приветствуется).
  *   2. Файл длиннее своего потолка → exit 1: файл, факт, потолок, дельта, путь к бюджету.
- *   3. Файл короче потолка → exit 0 и подсказка «закрепите: <путь>: <факт>». Авто-снижения
+ *   3. Файл длиннее `errorThreshold` без записи в `exceptions` → exit 1 (с причиной
+ *      и потолком в `exceptions`).
+ *   4. Файл короче потолка → exit 0 и подсказка «закрепите: <путь>: <факт>». Авто-снижения
  *      нет: бюджет меняется **только правкой файла** (видно в диффе, ревьюится).
- *   4. Запись бюджета без файла в дереве → exit 1 (переименование/удаление не должно
+ *   5. Запись бюджета без файла в дереве → exit 1 (переименование/удаление не должно
  *      молча снимать потолок; иначе «разбить файл на части» обходило бы гейт).
  *
  * Что считается и что нет:
@@ -152,6 +170,8 @@ const PRUNE_DIRS = new Set([
 ]);
 /** Секции бюджета: `code` — логика, `tests` — тесты (растут вместе с покрытием). */
 const SECTIONS = ['code', 'tests'];
+/** Минимальная длина причины исключения: «потому что» — не причина. */
+const MIN_EXCEPTION_REASON = 40;
 /** Тестовый файл: `*.test.ts(x)`, `*.spec.ts(x)`, `__tests__/`. */
 const TEST_PATH_RE = /(^|\/)__tests__\/|\.(test|spec)\.[cm]?[jt]sx?$/;
 
@@ -190,15 +210,25 @@ function loadBudget() {
     fail(`${BUDGET_REL()}: ожидался объект`);
   }
   for (const key of Object.keys(raw)) {
-    if (key === '_comment' || key === 'threshold' || SECTIONS.includes(key)) continue;
+    if (key === '_comment' || key === 'threshold' || key === 'errorThreshold' || key === 'exceptions') continue;
+    if (SECTIONS.includes(key)) continue;
     fail(
-      `${BUDGET_REL()}: неизвестный ключ «${key}» — допустимы _comment, threshold, ` +
-        SECTIONS.map((s) => `«${s}»`).join(', '),
+      `${BUDGET_REL()}: неизвестный ключ «${key}» — допустимы _comment, threshold, errorThreshold, ` +
+        `exceptions, ${SECTIONS.map((s) => `«${s}»`).join(', ')}`,
     );
   }
   const threshold = raw.threshold;
   if (!Number.isInteger(threshold) || threshold < 1) {
     fail(`${BUDGET_REL()}: «threshold» — целое ≥ 1 (порог, выше которого файл обязан быть в бюджете)`);
+  }
+
+  // Второй уровень: выше него файл обязан быть в `exceptions` с причиной.
+  const errorThreshold = raw.errorThreshold;
+  if (!Number.isInteger(errorThreshold) || errorThreshold <= threshold) {
+    fail(
+      `${BUDGET_REL()}: «errorThreshold» — целое > threshold (${threshold}); ` +
+        'выше него файл обязан быть в «exceptions» с причиной',
+    );
   }
 
   /** path → { ceiling, section }; дубликат пути между секциями — ошибка. */
@@ -231,7 +261,43 @@ function loadBudget() {
       entries.set(path, { ceiling, section });
     }
   }
-  return { threshold, entries, counts };
+
+  /**
+   * Исключения для файлов выше `errorThreshold`: `{ path: { reason, ceiling } }`.
+   *
+   * Причина обязательна и содержательна (≥ `MIN_EXCEPTION_REASON` символов):
+   * «большой файл» — не причина, а констатация. Потолок — тот же ратчет:
+   * исключение разрешает файлу быть большим, но не расти.
+   */
+  const exceptions = new Map();
+  const rawExceptions = raw.exceptions ?? {};
+  if (rawExceptions === null || typeof rawExceptions !== 'object' || Array.isArray(rawExceptions)) {
+    fail(`${BUDGET_REL()}: секция «exceptions» — объект { "<путь>": { reason, ceiling } }`);
+  }
+  for (const [path, value] of Object.entries(rawExceptions)) {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+      fail(`${BUDGET_REL()}: exceptions → «${path}»: ожидался { reason, ceiling }`);
+    }
+    const { reason, ceiling } = value;
+    if (typeof reason !== 'string' || reason.trim().length < MIN_EXCEPTION_REASON) {
+      fail(
+        `${BUDGET_REL()}: exceptions → «${path}»: причина обязательна и не короче ` +
+          `${MIN_EXCEPTION_REASON} символов (что именно мешает разбить файл)`,
+      );
+    }
+    if (!Number.isInteger(ceiling) || ceiling < 0) {
+      fail(`${BUDGET_REL()}: exceptions → «${path}»: потолок — целое ≥ 0, получено ${JSON.stringify(ceiling)}`);
+    }
+    if (!entries.has(path)) {
+      fail(
+        `${BUDGET_REL()}: exceptions → «${path}»: нет записи в code/tests — ` +
+          'исключение не заменяет ратчет, а дополняет его',
+      );
+    }
+    exceptions.set(path, { reason: reason.trim(), ceiling });
+  }
+
+  return { threshold, errorThreshold, entries, exceptions, counts };
 }
 
 const budget = loadBudget();
@@ -281,9 +347,15 @@ const overBudget = []; // факт > потолок
 const missing = []; // факт > порог, но строки в бюджете нет
 const dangling = []; // строка в бюджете, а файла нет
 const shrink = []; // факт < потолок — подсказка «закрепите»
+const overError = []; // факт > errorThreshold, а исключения нет
+const overException = []; // факт > потолок исключения
+const staleException = []; // исключение для файла ≤ errorThreshold
+const danglingException = []; // исключение для файла, которого нет
+const warnings = []; // факт в (threshold, errorThreshold] — «великоват»
 
 for (const [path, fact] of facts) {
   const entry = budget.entries.get(path);
+  const exception = budget.exceptions.get(path);
   if (!entry) {
     if (fact > budget.threshold) missing.push({ path, fact, section: TEST_PATH_RE.test(path) ? 'tests' : 'code' });
     continue;
@@ -293,18 +365,44 @@ for (const [path, fact] of facts) {
   } else if (fact < entry.ceiling) {
     shrink.push({ path, section: entry.section, fact, ceiling: entry.ceiling, belowThreshold: fact <= budget.threshold });
   }
+  if (fact > budget.errorThreshold) {
+    if (!exception) overError.push({ path, section: entry.section, fact, errorThreshold: budget.errorThreshold });
+    else if (fact > exception.ceiling) {
+      overException.push({ path, fact, ceiling: exception.ceiling, delta: fact - exception.ceiling });
+    }
+  } else if (exception) {
+    staleException.push({ path, fact, errorThreshold: budget.errorThreshold });
+  }
+  if (fact > budget.threshold && fact <= budget.errorThreshold) {
+    warnings.push({ path, section: entry.section, fact });
+  }
 }
 
 for (const [path, entry] of budget.entries) {
   if (!facts.has(path)) dangling.push({ path, section: entry.section, ceiling: entry.ceiling });
+}
+for (const [path, exception] of budget.exceptions) {
+  if (!facts.has(path)) danglingException.push({ path, ceiling: exception.ceiling });
 }
 
 overBudget.sort((a, b) => b.delta - a.delta || a.path.localeCompare(b.path));
 missing.sort((a, b) => b.fact - a.fact || a.path.localeCompare(b.path));
 dangling.sort((a, b) => a.path.localeCompare(b.path));
 shrink.sort((a, b) => b.ceiling - a.ceiling || a.path.localeCompare(b.path));
+overError.sort((a, b) => b.fact - a.fact || a.path.localeCompare(b.path));
+overException.sort((a, b) => b.delta - a.delta || a.path.localeCompare(b.path));
+staleException.sort((a, b) => a.path.localeCompare(b.path));
+danglingException.sort((a, b) => a.path.localeCompare(b.path));
+warnings.sort((a, b) => b.fact - a.fact || a.path.localeCompare(b.path));
 
-const ok = overBudget.length === 0 && missing.length === 0 && dangling.length === 0;
+const ok =
+  overBudget.length === 0 &&
+  missing.length === 0 &&
+  dangling.length === 0 &&
+  overError.length === 0 &&
+  overException.length === 0 &&
+  staleException.length === 0 &&
+  danglingException.length === 0;
 
 // ── Отчёт ──────────────────────────────────────────────────────────────────
 
@@ -314,12 +412,19 @@ if (JSON_MODE) {
       {
         ok,
         threshold: budget.threshold,
+        errorThreshold: budget.errorThreshold,
         budgetPath: BUDGET_REL(),
         scanned: facts.size,
         entries: budget.counts,
+        exceptions: budget.exceptions.size,
         overBudget,
         missing,
         dangling,
+        overError,
+        overException,
+        staleException,
+        danglingException,
+        warnings,
         shrink,
       },
       null,
@@ -332,7 +437,11 @@ if (JSON_MODE) {
 const total = Object.values(budget.counts).reduce((sum, n) => sum + n, 0);
 const sectionSummary = SECTIONS.map((s) => `${s} ${budget.counts[s]}`).join(', ');
 console.log('=== Бюджет размера файлов (scripts/size-budget.mjs) ===');
-console.log(`Порог: ${budget.threshold} строк; бюджет: ${BUDGET_REL()} (${sectionSummary}); просканировано файлов: ${facts.size}\n`);
+console.log(
+  `Пороги: предупреждение ${budget.threshold}, ошибка ${budget.errorThreshold} строк; ` +
+    `бюджет: ${BUDGET_REL()} (${sectionSummary}, исключений ${budget.exceptions.size}); ` +
+    `просканировано файлов: ${facts.size}\n`,
+);
 
 const top = [...budget.entries.keys()]
   .map((path) => ({ path, fact: facts.get(path) ?? 0, ceiling: budget.entries.get(path).ceiling }))
@@ -366,6 +475,54 @@ if (dangling.length) {
   console.error('');
 }
 
+if (overError.length) {
+  console.error(
+    `Файлы выше порога ошибки (${budget.errorThreshold}) без исключения (${overError.length}) — ` +
+      'разбейте файл или внесите его в «exceptions» с причиной:',
+  );
+  for (const item of overError) {
+    console.error(`  ${item.path}: ${item.fact} [${item.section}] — нет записи в exceptions`);
+  }
+  console.error('');
+}
+
+if (overException.length) {
+  console.error(`Рост выше потолка исключения (${overException.length}) — исключение не отменяет ратчет:`);
+  for (const item of overException) {
+    console.error(`  ${item.path}: ${item.fact} > ${item.ceiling} (+${item.delta})`);
+  }
+  console.error('');
+}
+
+if (staleException.length) {
+  console.error(
+    `Устаревшие исключения (${staleException.length}) — файл уже ≤ ${budget.errorThreshold}, ` +
+      'запись врёт, удалите её:',
+  );
+  for (const item of staleException) {
+    console.error(`  ${item.path}: ${item.fact} — исключение больше не нужно`);
+  }
+  console.error('');
+}
+
+if (danglingException.length) {
+  console.error(`Исключения без файла в дереве (${danglingException.length}):`);
+  for (const item of danglingException) {
+    console.error(`  ${item.path} (потолок ${item.ceiling}) — удалите запись или верните файл`);
+  }
+  console.error('');
+}
+
+if (warnings.length) {
+  console.log(
+    `Предупреждения (${warnings.length}) — файлы в диапазоне ${budget.threshold}…${budget.errorThreshold}: ` +
+      'не ошибка, но повод подумать о шве (ADR-095):',
+  );
+  for (const item of warnings.slice(0, 5)) console.log(`  ${item.path}: ${item.fact} [${item.section}]`);
+  if (warnings.length > 5) console.log(`  … и ещё ${warnings.length - 5}`);
+  console.log('');
+}
+
 if (shrink.length) {
   const note = `Уменьшение (${shrink.length}) — закрепите новые значения в ${BUDGET_REL()} (файл правится руками, дифф виден):`;
   console.log(note);
@@ -377,13 +534,16 @@ if (shrink.length) {
 }
 
 const summary =
-  `порог ${budget.threshold}; в бюджете ${total} файлов (${sectionSummary}); ` +
-  `превышений ${overBudget.length}, вне бюджета ${missing.length}, записей без файла ${dangling.length}`;
+  `порог ${budget.threshold}/${budget.errorThreshold}; в бюджете ${total} файлов (${sectionSummary}), ` +
+  `исключений ${budget.exceptions.size}; превышений ${overBudget.length}, вне бюджета ${missing.length}, ` +
+  `записей без файла ${dangling.length}, выше порога ошибки без исключения ${overError.length}, ` +
+  `устаревших исключений ${staleException.length}`;
 if (!ok) {
   console.error(`Итог: ${summary}`);
   console.error(
     '\nЧто делать: уменьшить файл (вынести шов — ADR-095), а не поднимать потолок. ' +
       `Поднять потолок можно только осознанно, правкой ${BUDGET_REL()} в том же PR — тогда рост виден в диффе. ` +
+      'Файл выше порога ошибки без исключения — разбейте его или внесите в «exceptions» с причиной. ' +
       'Разбор по файлам и порядок декомпозиции — docs/arch_decisions/adr-095-god-object-decomposition.md.',
   );
   process.exit(1);
