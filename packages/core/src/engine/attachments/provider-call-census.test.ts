@@ -87,9 +87,10 @@ const ALLOWED_CALL_SITES: Readonly<Record<string, CallSiteRule>> = {
     reason: 'вызов шага основного цикла (ADR-095 O4b): контекст и медиа собраны фазой подготовки шага `phases/tool-loop-prepare.ts` (шов `deps.prepareRequestMedia`), своей сборки контекста здесь нет',
     seamFile: 'packages/core/src/engine/orchestrator/phases/tool-loop-prepare.ts',
   },
-  'packages/core/src/engine/orchestrator.ts': {
+  'packages/core/src/engine/orchestrator/deps-wiring.ts': {
     kind: 'service',
-    reason: 'aux-вызов модели-обработчика вложения (`_deriveAttachment`): байты собираются здесь же из blob, контекста диалога нет (цикл хода вынесен в `phases/tool-loop-call.ts`)',
+    reason:
+      'aux-вызов модели-обработчика вложения (`_deriveAttachment`): байты собираются здесь же из blob, контекста диалога нет (цикл хода вынесен в `phases/tool-loop-call.ts`); ADR-095 шаг O8b — медиа-конвейер переехал из `orchestrator.ts` вместе со сборщиками зависимостей',
   },
   'packages/core/src/engine/tools/task/phases/call-provider.ts': {
     kind: 'delegated',

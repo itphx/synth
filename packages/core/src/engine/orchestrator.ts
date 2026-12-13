@@ -1,5 +1,5 @@
 import type { Message, Project, Session, ProviderConfig as SharedProviderConfig, TokenUsage, AgentDefinition, PromptMeta, PromptHistoryInfo, PromptToolDetail, ToolsPolicy, ToolsDisabledConfig, McpServerEffective, McpToolDetail, McpNetworkPolicy, SkillsDisabledRequest, ProfileStore, SessionWorktree, AttachmentModality, AttachmentFamily, AttachmentsConfig, ModelConfig, MediaPartData, Part, ToolAttachmentRef, ModelCompatibility, ContextWindowPolicy, ToolContext, CommandAuditEntry, CommandAuditTool, AuthorityPrincipal } from '@itphx/synth-shared';
-import { MessageRole, nowISO, generateId, makeMediaPart, makeTextPart, STEER_INTERRUPTED_METADATA_KEY, attachmentsConfigSchema, appendMediaPlaceholders, mediaTypeOfMime, nativeAudioFormatForMime } from '@itphx/synth-shared';
+import { MessageRole, nowISO, generateId, makeMediaPart, makeTextPart, STEER_INTERRUPTED_METADATA_KEY, attachmentsConfigSchema, appendMediaPlaceholders, mediaTypeOfMime } from '@itphx/synth-shared';;
 import type { RouterConfig, PermissionConfig, PermissionRule, PlanMode, SessionMode, SecurityConfig, LLMGatewayConfig, ReasoningLevel, PermissionDecision, PermissionPreview, InstructionsConfig, WorkspaceOutsideRootPolicy, DecisionConfig, SshMode } from '@itphx/synth-shared';
 import type { AutoTitleConfig } from '@itphx/synth-shared/config';
 import { autoTitleConfigSchema } from '@itphx/synth-shared/config';
@@ -19,8 +19,8 @@ import { DebugCollector } from '../debug.js';
 import { computeUsageCost } from '../providers/usage.js';
 import type { UsageCostBreakdown } from '../providers/usage.js';
 
-import type { LLMMessage, LLMAttachment, CancellationToken, BaseProvider, SystemPromptPayload, CachePolicy } from '../providers/base.js';
-import { ProviderFactory, resolveProviderCompatibility } from '../providers/base.js';
+import type { LLMMessage, CancellationToken, BaseProvider, SystemPromptPayload, CachePolicy } from '../providers/base.js';;
+import { resolveProviderCompatibility } from '../providers/base.js';;
 import { ContextBuilder } from './context/builder.js';
 import { ContextOptimizer } from './context/optimizer.js';
 import type { ContextOptimizerGatewayHooks } from './context/optimizer.js';
@@ -85,7 +85,7 @@ import { MicroPipeline } from './router/micro/index.js';
 import { TaskClassifier } from './router/micro/task-classifier.js';
 import { RulesModel, EmbeddingModel, MicroLlmModel, DecisionModel } from './router/micro/models/index.js';
 import type { MicroModel } from './router/micro/models/base.js';
-import { PermissionEvaluator, extractPaths } from './permission/evaluator.js';
+import { extractPaths } from './permission/evaluator.js';;
 import { computeToolAvailability } from './permission/availability.js';
 import {
   PermissionApprovalManager,
@@ -111,20 +111,20 @@ import { DEFAULT_DOOM_LOOP_MODE, DoomLoopStopError, type DoomLoopMode } from './
 import { WorktreeDirectoryMissingError } from './worktree/errors.js';
 import type { WorktreeService } from './worktree/service.js';
 // ADR-115: ссылки на вложения → байты: единственный шов перед вызовом провайдера.
-import { createHydrateDeps, type DroppedAttachmentRef, type HydrateDeps, type HydrateOptions } from './attachments/hydrate.js';
+import { createHydrateDeps, type HydrateDeps, type HydrateOptions } from './attachments/hydrate.js';
 import {
   hasPendingMedia,
   prepareRequestMessages,
   type MediaPrepareTarget,
   type PrepareRequestOptions,
 } from './attachments/prepare.js';
-import { deriveModalityText, deriveVideoAudioText, type DeriveDeps } from './attachments/derive.js';
-import { AttachmentCompressor, resolveCompressTarget, type AttachmentCompressTarget } from './attachments/compress.js';
-import { createMediaRunner } from './media/runner.js';
-import { materializeAttachment } from './attachments/materialize.js';
+import { type DeriveDeps } from './attachments/derive.js';;;
+import { type AttachmentCompressTarget } from './attachments/compress.js';;;
+
+
 import { AttachmentService, isAttachmentPath } from './attachments/service.js';
 import { serializeMessage, serializeSession, SUMMARY_SERIALIZE_OPTS } from '../server/serialize.js';
-import { stripMetadata } from './attachments/strip-metadata.js';
+
 // ADR-155 п. 4: конверт `<task_result>` продолжения ребёнка — один на все пути.
 // ADR-155 п. 4/6: доигрывание открытых `task`-вызовов (шов `turn-repair`).
 // `findOpenToolCallsInHistory` — тот же чистый поиск открытых вызовов, что у шва:
@@ -142,7 +142,7 @@ import {
   type SubagentResumeDepsSource,
   type SubagentResumeRun,
 } from './orchestrator/subagent-resume.js';
-import type { GrantRestoredSessionAllowInput } from './tools/task/types.js';
+
 import type { RepairOpenCallsResult } from './orchestrator/turn-repair-replay.js';
 // ADR-155 (аддендум B2) × ADR-029: тип входа шва «Разрешить в сессии» для
 // восстановленного ожидания — его получает прогон саб-агента через `extra`.
@@ -166,7 +166,7 @@ import type { ProcessService } from './processes/service.js';
 import type { ScriptService } from './scripts/service.js';
 import type { BlobRefRepository } from '../storage/ports/blob-ref-repository.js';
 
-import { ALL_RUNTIME_DEPS_AVAILABLE, RUNTIME_DEP_BINARY, TOOL_RUNTIME_DEP, isFfmpegAvailable, refreshRuntimeDeps, type RuntimeDeps } from './tools/runtime-deps.js';
+import { ALL_RUNTIME_DEPS_AVAILABLE, RUNTIME_DEP_BINARY, TOOL_RUNTIME_DEP, type RuntimeDeps } from './tools/runtime-deps.js';;;
 import { InlineExecutionPort } from '../execution/inline-execution-port.js';
 import type { ExecutionPort } from '../execution/ports/index.js';
 import type { ExecutionRouter } from '../execution/router.js';
@@ -236,7 +236,7 @@ import {
   type ForceCompressionResult,
 } from './orchestrator/compression.js';
 import { buildOverflowRetryMessages } from './orchestrator/overflow.js';
-import { resolveModelContextWindow, getEffectiveModel, wrapWithGateway, getProvider, routeProvider, modelGroupTurnKey, resolveAgentModelPair, type ProviderOverrides, type RouteProviderDeps, type RouteProviderOptions, type RouteProviderResult } from './orchestrator/routing.js';
+import { resolveModelContextWindow, getEffectiveModel, wrapWithGateway, getProvider, routeProvider, modelGroupTurnKey, type ProviderOverrides, type RouteProviderDeps, type RouteProviderOptions, type RouteProviderResult } from './orchestrator/routing.js';;
 // ACL модели: тот же резолвер доступа, что у HTTP-приёма, WS-канала и тула `task`.
 import { findForbiddenModelPair, type ModelAccessHolder, type ModelAccessPrincipal, type ModelPairRef } from '../models/model-access.js';
 // ADR-156: модель-группы (балансиры) — резолв варианта на границе хода.
@@ -247,7 +247,7 @@ import { resolveHistoryNormalization } from './orchestrator/history-normalize.js
 import { publishLocalCompletion as publishLocalCompletionFn, finishLocalCommand as finishLocalCommandFn, type FinishLocalCommandDeps, type LocalCommandDescriptor } from './orchestrator/commands.js';
 import { handleDebugSystemMessage as handleDebugSystemMessageFn, type DebugSystemMessageDeps } from './orchestrator/debug.js';
 import { handleSummarization as handleSummarizationFn, type SummarizationDeps } from './orchestrator/summarization.js';
-import { runProcessEarly, type ProcessEarlyDeps, type ProcessCommandArgs } from './orchestrator/phases/process-early.js';
+import { type ProcessEarlyDeps, type ProcessCommandArgs } from './orchestrator/phases/process-early.js';;
 import { runProcessFinalize, type ProcessFinalizeDeps } from './orchestrator/phases/process-finalize.js';
 import { runProcessSetup, type ProcessSetupDeps, type MemoryContextEntry, type RepairTurnProvider } from './orchestrator/phases/process-setup.js';
 // ADR-095 (шаг O2): первая фаза цикла Tool Use — подготовка шага хода.
@@ -265,9 +265,9 @@ import { runToolLoopOutcome, type ToolLoopOutcomeDeps } from './orchestrator/pha
 import type { AnalyticsRecorder } from '../analytics/recorder.js';
 // ADR-095 (шаг O5a): исполнение батча тулов шага — план вызовов, права и
 // подтверждения, исполнение и фиксация результатов (модули `tool-loop-*`).
-import type { EventType } from '@itphx/synth-shared';
+
 import { runToolLoopExecute, type ToolLoopExecuteDeps } from './orchestrator/phases/tool-loop-execute.js';
-import { createToolCallRuntime } from './orchestrator/phases/tool-loop-result.js';
+
 // ADR-095 (шаг O5b-1): ранний путь ввода — `/`-команды, `$name`-скиллы и
 // `!name`-скрипты — вынесен вместе со своими хелперами (ADR-126).
 import {
@@ -280,7 +280,11 @@ import {
 // (ADR-155) — доменные резолверы, переисполнение и tombstone.
 import { repairOpenCalls, type RepairOpenCallsDeps } from './orchestrator/resume-open-calls.js';
 
-import { toCoreProviderConfig } from './router/index.js';
+
+// ADR-095 (шаг O8b): сборщики зависимостей швов вынесены (тонкие делегаты ниже).
+import { buildAttachmentCompress, buildAttachmentDerive, buildAuxDeriveDeps, buildMediaPrepareOptions, buildVideoAudioDerive, type OrchestratorDepsSource } from './orchestrator/deps-wiring.js';
+import { buildCommandHandlerDeps, buildDebugSystemMessageDeps, buildFinishLocalCommandDeps, buildPersistenceDeps, buildProcessEarlyDeps, buildProcessFinalizeDeps, buildProcessSetupDeps, buildRepairOpenCallsDeps, buildRoutingDeps, buildSubagentResumeDepsSource, buildSummarizationDeps, buildToolContextDeps, buildToolLoopCallDeps, buildToolLoopExecuteDeps, buildToolLoopOutcomeDeps, buildToolLoopPrepareDeps, buildToolLoopStartDeps } from './orchestrator/deps-wiring-turn.js';
+
 
 /**
  * ADR-119: сколько раз за ход основного цикла разрешено **посреди хода**
@@ -330,25 +334,6 @@ function isToolAttachmentRefValid(ref: ToolAttachmentRef): boolean {
   return true;
 }
 
-/**
- * Периметр файловых/shell/git-тулов сессии: рабочий каталог **или** корень
- * проекта.
- *
- * Зачем: сессия, привязанная к git-worktree (ADR-114), работает в каталоге
- * worktree, а основной checkout проекта (`project.workspace`) лежит вне его —
- * но остаётся «своим» (как в opencode: `FileAccess.resolve` считает internal
- * и `location.directory`, и project worktree). Иначе агент в worktree не мог бы
- * прочитать файл основной копии без подтверждения на каждый путь.
- *
- * Возвращает `undefined`, когда дополнительный корень не нужен или дублирует
- * `workingDir` (обычная сессия без worktree — поведение не меняется).
- */
-function resolveAllowedRoots(workingDir: string, projectRoot: string | null): string[] | undefined {
-  if (!projectRoot) return undefined;
-  const root = normalize(projectRoot);
-  if (root === normalize(workingDir)) return undefined;
-  return [root];
-}
 
 import type { OrchestratorOptions } from './orchestrator/options.js';
 import type {
@@ -930,6 +915,313 @@ export class ChatOrchestrator {
    *  - иначе исходная роль: дальше сработает прежний фоллбек `assistant`
    *    (`_resolveAgentDefinition` с предупреждением).
    */
+  private _commandHandlerDeps(): CommandHandlerDeps {
+    return buildCommandHandlerDeps(this._depsSource());
+  }
+
+  private _finishLocalCommandDeps(): FinishLocalCommandDeps {
+    return buildFinishLocalCommandDeps(this._depsSource());
+  }
+
+  private _processEarlyDeps(): ProcessEarlyDeps {
+    return buildProcessEarlyDeps(this._depsSource());
+  }
+
+  private _buildAttachmentDerive(session: Session | undefined, language: string): ((input: {
+    blobPath: string;
+    mime: string;
+    name?: string;
+    family: AttachmentFamily;
+  }) => Promise<string | null>) | undefined {
+    return buildAttachmentDerive(this._depsSource(), session, language);
+  }
+
+  private _buildAttachmentCompress(_session: Session | undefined, target: AttachmentCompressTarget): HydrateOptions['compress'] | undefined {
+    return buildAttachmentCompress(this._depsSource(), _session, target);
+  }
+
+  private _buildVideoAudioDerive(session: Session | undefined, language: string): ((input: {
+    blobPath: string;
+    mime: string;
+    name?: string;
+  }) => Promise<string | null>) | undefined {
+    return buildVideoAudioDerive(this._depsSource(), session, language);
+  }
+
+  private _buildAuxDeriveDeps(session: Session | undefined, target: { provider: string; model: string }, hasFfmpeg: boolean): DeriveDeps | null {
+    return buildAuxDeriveDeps(this._depsSource(), session, target, hasFfmpeg);
+  }
+
+  private _toolContextDeps(session: Session): ToolContextDeps {
+    return buildToolContextDeps(this._depsSource(), session);
+  }
+
+  private _repairOpenCallsDeps(): RepairOpenCallsDeps {
+    return buildRepairOpenCallsDeps(this._depsSource());
+  }
+
+  private _processSetupDeps(repairTurn?: RepairOpenCallsTurnInput): ProcessSetupDeps {
+    return buildProcessSetupDeps(this._depsSource(), repairTurn);
+  }
+
+  private _buildMediaPrepareOptions(session: Session | undefined, target: MediaPrepareTarget): PrepareRequestOptions {
+    return buildMediaPrepareOptions(this._depsSource(), session, target);
+  }
+
+  private _processFinalizeDeps(media: {
+    session: Session;
+    language: string;
+    workingDir: string;
+    workspaceReady: boolean;
+  }): ProcessFinalizeDeps {
+    return buildProcessFinalizeDeps(this._depsSource(), media);
+  }
+
+  private _toolLoopPrepareDeps(session: Session): ToolLoopPrepareDeps {
+    return buildToolLoopPrepareDeps(this._depsSource(), session);
+  }
+
+  private _toolLoopStartDeps(): ToolLoopStartDeps {
+    return buildToolLoopStartDeps(this._depsSource());
+  }
+
+  private _toolLoopCallDeps(): ToolLoopCallDeps {
+    return buildToolLoopCallDeps(this._depsSource());
+  }
+
+  private _toolLoopOutcomeDeps(): ToolLoopOutcomeDeps {
+    return buildToolLoopOutcomeDeps(this._depsSource());
+  }
+
+  private _toolLoopExecuteDeps(): ToolLoopExecuteDeps {
+    return buildToolLoopExecuteDeps(this._depsSource());
+  }
+
+  private _subagentResumeDepsSource(): SubagentResumeDepsSource {
+    return buildSubagentResumeDepsSource(this._depsSource());
+  }
+
+  private _debugSystemMessageDeps(): DebugSystemMessageDeps {
+    return buildDebugSystemMessageDeps(this._depsSource());
+  }
+
+  private _summarizationDeps(): SummarizationDeps {
+    return buildSummarizationDeps(this._depsSource());
+  }
+
+  private _routingDeps(): RouteProviderDeps {
+    return buildRoutingDeps(this._depsSource());
+  }
+
+  private _persistenceDeps(): SaveAssistantMessageDeps {
+    return buildPersistenceDeps(this._depsSource());
+  }
+
+  /**
+   * ADR-095 (шаг O8b): снимок полей фасада для сборщиков зависимостей
+   * (`orchestrator/deps-wiring*.ts`). Поля читаются в момент вызова сборщика —
+   * ровно тогда же, когда их читал прежний сборщик; методы отдаются
+   * привязанными (`bind`), поэтому `this` внутри них тот же.
+   */
+  private _depsSource(): OrchestratorDepsSource {
+    return {
+      activeRuns: this.activeRuns,
+      agentRegistry: this._agentRegistry,
+      agentStore: this._agentStore,
+      analytics: this._analytics,
+      appendOutputLimitNotice: this._appendOutputLimitNotice.bind(this),
+      appendOutputLimitStopRecord: this._appendOutputLimitStopRecord.bind(this),
+      applySessionModelPair: this._applySessionModelPair.bind(this),
+      applySteerInjections: this._applySteerInjections.bind(this),
+      approvalManager: this._approvalManager,
+      attachmentsConfig: this._attachmentsConfig,
+      attachmentsDroppedTemplate: this._attachmentsDroppedTemplate.bind(this),
+      authorityGate: this._authorityGate,
+      authorityShadow: this._authorityShadow,
+      autoTitleAfterEarlyResponse: this._autoTitleAfterEarlyResponse.bind(this),
+      backgroundEnabled: this._backgroundEnabled,
+      backgroundService: this._backgroundService,
+      blobRefs: this._blobRefs,
+      browserProfileCatalog: this._browserProfileCatalog,
+      budgets: this._budgets,
+      buildCommandAuditBase: this._buildCommandAuditBase.bind(this),
+      buildCommandPolicyInput: this._buildCommandPolicyInput.bind(this),
+      buildComposerContext: this._buildComposerContext.bind(this),
+      buildPermissionPreview: this._buildPermissionPreview.bind(this),
+      buildToolContext: this._buildToolContext.bind(this),
+      buildToolSelection: this._buildToolSelection.bind(this),
+      cachePolicy: this._cachePolicy,
+      calibrateTokenRatio: this._calibrateTokenRatio.bind(this),
+      cancellationTokens: this._cancellationTokens,
+      collectComposerMcpServers: this._collectComposerMcpServers.bind(this),
+      collectSkillsCatalog: this._collectSkillsCatalog.bind(this),
+      collectUnavailableTools: this._collectUnavailableTools.bind(this),
+      commandAudit: this._commandAudit,
+      commandPolicy: this._commandPolicy,
+      commandRuntime: this._commandRuntime,
+      composer: this._composer,
+      computeMessageCost: this._computeMessageCost.bind(this),
+      contextConfig: this._contextConfig,
+      contextWindowPolicy: this._contextWindowPolicy,
+      decisionConfig: this._decisionConfig,
+      defaultMaxOutputTokens: this._defaultMaxOutputTokens,
+      defaultPlanMode: this._defaultPlanMode,
+      diagnostics: this._diagnostics,
+      dictionaryStore: this._dictionaryStore,
+      doomLoopMode: this._doomLoopMode,
+      effectivePermission: this._effectivePermission.bind(this),
+      environmentKind: this._environmentKind,
+      estimatePromptChars: this._estimatePromptChars.bind(this),
+      estimateUsage: this._estimateUsage.bind(this),
+      eventBus: this._eventBus,
+      executionPort: this._executionPort,
+      executionProfileCatalog: this._executionProfileCatalog,
+      executionRouter: this._executionRouter,
+      findForbiddenModelAccess: this._findForbiddenModelAccess.bind(this),
+      finishLocalCommand: this._finishLocalCommand.bind(this),
+      gatewayAudit: this._gatewayAudit,
+      gatewayConfig: this._gatewayConfig,
+      gatewayPatternStore: this._gatewayPatternStore,
+      gatewayPayloadLogPath: this._gatewayPayloadLogPath,
+      gatewayRateLimiter: this._gatewayRateLimiter,
+      getAssistantSecrets: this._getAssistantSecrets.bind(this),
+      getAttachmentHydrateDeps: this._getAttachmentHydrateDeps.bind(this),
+      getAttachmentService: this._getAttachmentService.bind(this),
+      getAutomationRuntime: this._getAutomationRuntime,
+      getBackgroundEnabled: this._getBackgroundEnabled,
+      getMcpNetworkPolicy: this._getMcpNetworkPolicy,
+      getMoveService: this._getMoveService,
+      getProtectedPaths: this._getProtectedPaths.bind(this),
+      getProtectedPathsEnabled: this._getProtectedPathsEnabled.bind(this),
+      getProvider: this._getProvider.bind(this),
+      getRecoveryBudget: this._getRecoveryBudget,
+      getRemoteClient: this._getRemoteClient,
+      getRequestSessionService: this._getRequestSessionService,
+      getSshMode: this._getSshMode,
+      getSubagentMaxInputTokens: this._getSubagentMaxInputTokens,
+      getTimerService: this._getTimerService,
+      getWorkspaceOutsideRootPolicy: this._getWorkspaceOutsideRootPolicy,
+      gitLocalTimeoutMs: this._gitLocalTimeoutMs,
+      gitNetworkTimeoutMs: this._gitNetworkTimeoutMs,
+      gitService: this._gitService,
+      grantRestoredSessionAllow: this._grantRestoredSessionAllow.bind(this),
+      grantSessionToolAllow: this._grantSessionToolAllow.bind(this),
+      handleCommand: this._handleCommand.bind(this),
+      handleDebugSystemMessage: this._handleDebugSystemMessage.bind(this),
+      handleDollarSkills: this._handleDollarSkills.bind(this),
+      handleInterruptedGeneration: this._handleInterruptedGeneration.bind(this),
+      handleLlmFailure: this._handleLlmFailure.bind(this),
+      handleScriptRun: this._handleScriptRun.bind(this),
+      handleSummarization: this._handleSummarization.bind(this),
+      hooks: this._hooks,
+      instanceMeta: this._instanceMeta,
+      instructionsInjectionPolicy: this._instructionsInjectionPolicy.bind(this),
+      interviewEligible: this._interviewEligible.bind(this),
+      isBackgroundEnabled: this.isBackgroundEnabled.bind(this),
+      isCancelRequested: this._isCancelRequested,
+      lazyInstructions: this._lazyInstructions,
+      listModels: this._listModels,
+      llmFilters: this._llmFilters,
+      llmMaxRetries: this._llmMaxRetries,
+      loadProject: this._loadProject.bind(this),
+      loadRegistry: this._loadRegistry,
+      loadTokenRatio: this._loadTokenRatio.bind(this),
+      maintenance: this._maintenance,
+      mcpManager: this._mcpManager,
+      mcpRegistry: this._mcpRegistry,
+      metrics: this._metrics,
+      microPipeline: this._microPipeline,
+      modelGroupAttempts: this._modelGroupAttempts,
+      modelGroupHealth: this._modelGroupHealth,
+      modelPriceLoader: this._modelPriceLoader,
+      obfMapStore: this._obfMapStore,
+      obfuscateUserMessageForHistory: this.obfuscateUserMessageForHistory.bind(this),
+      onMemoryContext: this._onMemoryContext,
+      optimizer: this._optimizer,
+      pendingApprovalRepository: this._pendingApprovalRepository,
+      permissionAudit: this._permissionAudit,
+      permissionConfig: this._permissionConfig,
+      persistStepToolResults: this._persistStepToolResults.bind(this),
+      persistToolResult: this._persistToolResult.bind(this),
+      prepareRequestMedia: this._prepareRequestMedia.bind(this),
+      processService: this._processService,
+      profilesStore: this._profilesStore,
+      projectStore: this._projectStore,
+      providerAvailability: this._providerAvailability,
+      providerLoader: this._providerLoader,
+      publishFsChange: this._publishFsChange.bind(this),
+      publishLocalCompletion: this._publishLocalCompletion.bind(this),
+      questionService: this._questionService,
+      recordAuxUsage: this._recordAuxUsage.bind(this),
+      recordDeriveUsage: this._recordDeriveUsage.bind(this),
+      registerCancelToken: this.registerCancelToken.bind(this),
+      repairOpenCalls: this._repairOpenCalls.bind(this),
+      replayInFlight: this._replayInFlight,
+      requeueSteerMessages: this._requeueSteerMessages,
+      resolveActiveMcpServers: this._resolveActiveMcpServers.bind(this),
+      resolveAgentDefinition: this._resolveAgentDefinition.bind(this),
+      resolveAssistantStatus: this._resolveAssistantStatus.bind(this),
+      resolveAttachmentBlobs: this._resolveAttachmentBlobs.bind(this),
+      resolveContextFitReserve: this._resolveContextFitReserve.bind(this),
+      resolveContextWindow: this._resolveContextWindow,
+      resolveEffectiveAgentRole: this._resolveEffectiveAgentRole.bind(this),
+      resolveMcpDecisions: this._resolveMcpDecisions.bind(this),
+      resolveMcpServers: this.resolveMcpServers.bind(this),
+      resolveMessageModel: this._resolveMessageModel.bind(this),
+      resolveModalities: this._resolveModalities,
+      resolveModelAccess: this._resolveModelAccess,
+      resolveModelAccessPrincipal: this._resolveModelAccessPrincipal,
+      resolveModelCompatibility: this._resolveModelCompatibility,
+      resolveModelEnabled: this._resolveModelEnabled,
+      resolveModelGroupVariant: this._resolveModelGroupVariant,
+      resolveModelMaxOutputTokens: this._resolveModelMaxOutputTokens,
+      resolveModelProviders: this._resolveModelProviders,
+      resolveProjectInstructions: this._resolveProjectInstructions.bind(this),
+      resolveProjectWorkspace: this._resolveProjectWorkspace.bind(this),
+      resolveSchedulerActive: this._resolveSchedulerActive.bind(this),
+      resolveSessionWorkingDir: this._resolveSessionWorkingDir.bind(this),
+      resolveToolPrincipal: this._resolveToolPrincipal.bind(this),
+      resolveWorkingDir: this._resolveWorkingDir.bind(this),
+      routeProvider: this._routeProvider.bind(this),
+      router: this._router,
+      routerConfig: this._routerConfig,
+      runtimeDeps: this._runtimeDeps,
+      saveAssistantMessage: this._saveAssistantMessage.bind(this),
+      schedulerCurrentTurn: this._schedulerCurrentTurn.bind(this),
+      scriptService: this._scriptService,
+      secretAuthority: this._secretAuthority,
+      secretAutoCapture: this._secretAutoCapture,
+      secretRefs: this._secretRefs,
+      secretValues: this._secretValues,
+      securityAudit: this._securityAudit,
+      securityConfig: this._securityConfig,
+      securityMessage: this._securityMessage.bind(this),
+      sessionControl: this._sessionControl,
+      sessionManager: this._sessionManager,
+      skillRuntime: this._skillRuntime,
+      skillScopeFor: this._skillScopeFor.bind(this),
+      sshKeyStore: this._sshKeyStore,
+      streamPersistIntervalMs: this._streamPersistIntervalMs,
+      streamSessions: this._streamSessions,
+      subagentDepth: this._subagentDepth,
+      subagentMaxInputTokens: this._subagentMaxInputTokens,
+      terminalService: this._terminalService,
+      timerRepository: this._timerRepository,
+      toolOutputLimits: this._toolOutputLimits,
+      toolRegistry: this._toolRegistry,
+      tryMidTurnCompression: this._tryMidTurnCompression.bind(this),
+      tryOverflowRecovery: this._tryOverflowRecovery.bind(this),
+      unregisterCancelToken: this.unregisterCancelToken.bind(this),
+      vaultSecrets: this._vaultSecrets,
+      workspaceManaged: this._workspaceManaged,
+      workspacesRoot: this._workspacesRoot,
+      worktreeService: this._worktreeService,
+      wrapProviderWithGateway: this.wrapProviderWithGateway.bind(this),
+      wrapWithGateway: this._wrapWithGateway.bind(this),
+    };
+  }
+
+
   private _resolveEffectiveAgentRole(agentRole: string | undefined): string | undefined {
     if (!agentRole || !this._agentRegistry) return agentRole;
     if (this._agentRegistry.get(agentRole)) return agentRole;
@@ -2895,32 +3187,6 @@ export class ChatOrchestrator {
    * ведёт себя ровно как прежнее обращение к `this._X` внутри метода.
    * Функции-швы приходят замыканиями, чтобы модуль не знал класса.
    */
-  private _commandHandlerDeps(): CommandHandlerDeps {
-    return {
-      commandRuntime: this._commandRuntime,
-      skillRuntime: this._skillRuntime,
-      scriptService: this._scriptService,
-      commandAudit: this._commandAudit,
-      permissionAudit: this._permissionAudit,
-      eventBus: this._eventBus,
-      executionPort: this._executionPort,
-      runtimeDeps: this._runtimeDeps,
-      sessionManager: this._sessionManager,
-      optimizer: this._optimizer,
-      resolveAgentDefinition: (agentRole) => this._resolveAgentDefinition(agentRole),
-      effectivePermission: (session) => this._effectivePermission(session),
-      loadProject: (session) => this._loadProject(session),
-      publishFsChange: (session, toolName, toolResult, workingDir, toolArgs) =>
-        this._publishFsChange(session, toolName, toolResult, workingDir, toolArgs),
-      getProtectedPaths: () => this._getProtectedPaths(),
-      getProtectedPathsEnabled: () => this._getProtectedPathsEnabled(),
-      finishLocalCommand: (session, userMessage, publishChunk, output, streamId, command) =>
-        this._finishLocalCommand(session, userMessage, publishChunk, output, streamId, command),
-      handleSummarization: (session, message, signal, publishChunk, debugCollector, streamId, attempt) =>
-        this._handleSummarization(session, message, signal, publishChunk, debugCollector, streamId, attempt),
-      skillScopeFor: (session, project) => this._skillScopeFor(session, project),
-    };
-  }
 
   /**
    * ADR-126 §14: завершение локального ответа (builtin/команда/micro-first) теми
@@ -2946,33 +3212,8 @@ export class ChatOrchestrator {
   }
 
   /** Зависимости локального ответа команды (ADR-095 шаг 6a). */
-  private _finishLocalCommandDeps(): FinishLocalCommandDeps {
-    return {
-      sessionManager: this._sessionManager,
-      eventBus: this._eventBus,
-      publishLocalCompletion: publishLocalCompletionFn,
-    };
-  }
 
   /** ADR-095 (шаг 6b-1): зависимости вынесенного раннего пролога `_processMessage`. */
-  private _processEarlyDeps(): ProcessEarlyDeps {
-    return {
-      handleSummarization: (session, message, signal, publishChunk, debugCollector, streamId, attempt) =>
-        this._handleSummarization(session, message, signal, publishChunk, debugCollector, streamId, attempt),
-      handleDebugSystemMessage: (session, message, signal, publishChunk, debugCollector, streamId, reasoningLevel, attempt) =>
-        this._handleDebugSystemMessage(session, message, signal, publishChunk, debugCollector, streamId, reasoningLevel, attempt),
-      handleCommand: (args) => this._handleCommand(args),
-      handleDollarSkills: (args) => this._handleDollarSkills(args),
-      handleScriptRun: (args) => this._handleScriptRun(args),
-      microPipeline: this._microPipeline,
-      decisionConfig: this._decisionConfig,
-      publishLocalCompletion: (publishChunk, streamId, content, opts) =>
-        this._publishLocalCompletion(publishChunk, streamId, content, opts),
-      sessionManager: this._sessionManager,
-      recordAuxUsage: (input) => this._recordAuxUsage(input),
-      computeMessageCost: (model, usage) => this._computeMessageCost(model, usage),
-    };
-  }
 
   /**
    * ADR-115: порты чтения вложений. Порт приходит инъекцией из контекста
@@ -3320,60 +3561,6 @@ export class ChatOrchestrator {
    * Ошибки не пробрасываются: `null` + предупреждение в лог — гидратация тогда
    * идёт обычным путём отброса (ход не падает).
    */
-  private _buildAttachmentDerive(
-    session: Session | undefined,
-    language: string,
-  ): ((input: {
-    blobPath: string;
-    mime: string;
-    name?: string;
-    family: AttachmentFamily;
-  }) => Promise<string | null>) | undefined {
-    const configured = this._attachmentsConfig?.().modalityModels;
-    if (!configured || Object.keys(configured).length === 0) return undefined;
-
-    return async (input) => {
-      // Резолвим на каждом вызове: семейство могло быть снято/переназначено
-      // после включения настройки (live-резолвер, без рестарта).
-      const target = this._attachmentsConfig?.().modalityModels?.[input.family];
-      if (!target) return null;
-
-      try {
-        // Часть собирает тот же сервис, что и загрузку: blobPath/mime/имя +
-        // sidecar-метаданные (для видео — длительность кадров).
-        const built = await this._getAttachmentService().buildMediaPart(input.blobPath);
-        if (!built) {
-          warning('ATTACHMENTS', `Вложение ${input.blobPath} не разрешено для обработки`);
-          return null;
-        }
-        // `hasFfmpeg` в derive синхронный: пробу через порт (ADR-077) делаем
-        // заранее — она кэшируется по инстансу порта на TTL.
-        const hasFfmpeg = await isFfmpegAvailable(this._executionPort).catch(() => false);
-        const deps = this._buildAuxDeriveDeps(session, target, hasFfmpeg);
-        if (!deps) return null;
-        const result = await deriveModalityText(
-          {
-            family: input.family,
-            mime: input.mime,
-            ...(input.name ? { name: input.name } : {}),
-            blobPath: input.blobPath,
-            part: makeMediaPart(built.type, built.data),
-            provider: target.provider,
-            model: target.model,
-            language: language === 'en' ? 'en' : 'ru',
-          },
-          deps,
-        );
-        return result.ok ? result.text : null;
-      } catch (err) {
-        warning(
-          'ATTACHMENTS',
-          `Обработка вложения ${input.blobPath} (${input.family}) не удалась: ${err instanceof Error ? err.message : String(err)}`,
-        );
-        return null;
-      }
-    };
-  }
 
   /**
    * ADR-115: сжатие вложения **перед отправкой** провайдеру.
@@ -3388,40 +3575,6 @@ export class ChatOrchestrator {
    * Мастер-выключатель `attachments.compression.enabled` (live-резолвер) —
    * `undefined` (сжатие не создаётся вовсе).
    */
-  private _buildAttachmentCompress(
-    _session: Session | undefined,
-    target: AttachmentCompressTarget,
-  ): HydrateOptions['compress'] | undefined {
-    if (!this._attachmentsConfig?.().compression?.enabled) return undefined;
-    const blobs = this._resolveAttachmentBlobs();
-    const compressor = new AttachmentCompressor({
-      blobs,
-      // ADR-115 × ADR-077: ffmpeg — только через медиа-раннер; в split-режиме
-      // команда уходит исполнителю (общий workspace, requires: ['ffmpeg']).
-      runner: createMediaRunner({
-        blobs,
-        executionPort: this._executionPort,
-        workspacesRoot: this._workspacesRoot,
-      }),
-      config: () => this._attachmentsConfig?.().compression
-        ?? attachmentsConfigSchema.parse({}).compression,
-      log: (message) => warning('ATTACHMENTS', message),
-    });
-    return (input) => compressor.compress(
-      {
-        blobPath: input.blobPath,
-        mime: input.mime,
-        family: input.family,
-        size: input.size,
-        ...(input.width !== undefined ? { width: input.width } : {}),
-        ...(input.height !== undefined ? { height: input.height } : {}),
-        // Длительность (из sidecar) — адаптивный битрейт видео: длинный
-        // ролик иначе не влезает в лимит base64 и отбрасывается по `limit`.
-        ...(input.durationMs !== undefined ? { durationMs: input.durationMs } : {}),
-      },
-      target,
-    );
-  }
 
   /**
    * ADR-115: транскрипт аудиодорожки видео для гидратации.
@@ -3432,45 +3585,6 @@ export class ChatOrchestrator {
    * рядом с видео. Модель сессии не меняется; aux не назначена — `undefined`
    * (прежнее поведение: видео нативно, без транскрипта).
    */
-  private _buildVideoAudioDerive(
-    session: Session | undefined,
-    language: string,
-  ): ((input: {
-    blobPath: string;
-    mime: string;
-    name?: string;
-  }) => Promise<string | null>) | undefined {
-    if (!this._attachmentsConfig?.().modalityModels?.audio) return undefined;
-
-    return async (input) => {
-      // Резолвим на каждом вызове: aux-модель аудио могли снять/сменить.
-      const target = this._attachmentsConfig?.().modalityModels?.audio;
-      if (!target) return null;
-      try {
-        const hasFfmpeg = await isFfmpegAvailable(this._executionPort).catch(() => false);
-        const deps = this._buildAuxDeriveDeps(session, target, hasFfmpeg);
-        if (!deps) return null;
-        const result = await deriveVideoAudioText(
-          {
-            mime: input.mime,
-            ...(input.name ? { name: input.name } : {}),
-            blobPath: input.blobPath,
-            provider: target.provider,
-            model: target.model,
-            language: language === 'en' ? 'en' : 'ru',
-          },
-          deps,
-        );
-        return result.ok ? result.text : null;
-      } catch (err) {
-        warning(
-          'ATTACHMENTS',
-          `Транскрипт аудиодорожки ${input.blobPath} не удался: ${err instanceof Error ? err.message : String(err)}`,
-        );
-        return null;
-      }
-    };
-  }
 
   /**
    * ADR-115: зависимости aux-вызова модели обработки — общий шов `derive` и
@@ -3478,83 +3592,6 @@ export class ChatOrchestrator {
    * чтение blob, промпт-шаблон и учёт расхода отдельным бакетом аналитики.
    * `null` — модель обработки не найдена в каталоге провайдеров.
    */
-  private _buildAuxDeriveDeps(
-    session: Session | undefined,
-    target: { provider: string; model: string },
-    hasFfmpeg: boolean,
-  ): DeriveDeps | null {
-    const sharedConfig = this._providerLoader(target.provider);
-    if (!sharedConfig) {
-      warning(
-        'ATTACHMENTS',
-        `Модель обработки "${target.provider}/${target.model}" не найдена`,
-      );
-      return null;
-    }
-    const rawProvider = ProviderFactory.create(
-      target.provider,
-      toCoreProviderConfig(
-        sharedConfig,
-        target.model,
-        undefined,
-        this._resolveModelCompatibility?.(target.provider, target.model),
-        // Окно модели — то же правило, что у шага агента (`resolveNumCtx`):
-        // aux-вызов без `num_ctx` заставляет локальный раннер перезагрузить
-        // модель с чужим (дефолтным) контекстом.
-        this._optimizer?.getContextWindow(target.model),
-      ),
-    );
-    // Инвариант 3: LLM-вызов только через GatewayProvider. Обёртка с
-    // привязкой к сессии (карта обфускации/аудит), без сессии — пул-вариант.
-    const provider = session
-      ? this._wrapWithGateway(rawProvider, session)
-      : this.wrapProviderWithGateway(rawProvider);
-    const blobs = this._resolveAttachmentBlobs();
-    return {
-      blobs,
-      hasFfmpeg: () => hasFfmpeg,
-      // ADR-115 × ADR-077: запуск ffmpeg — через медиа-раннер; в split-режиме
-      // команда уходит исполнителю, у которого есть ffmpeg (общий workspace).
-      executionPort: this._executionPort,
-      workspacesRoot: this._workspacesRoot,
-      promptTemplate: (lang) => this._contextConfig?.getMediaDeriveTemplate(lang) ?? '',
-      log: (message) => warning('ATTACHMENTS', message),
-      chat: async (parts, prompt) => {
-        const attachments: LLMAttachment[] = [];
-        for (const part of parts) {
-          const data = part.data as Partial<MediaPartData> | undefined;
-          if (!data || typeof data.blobPath !== 'string' || data.blobPath === '') continue;
-          const bytes = await blobs.read(data.blobPath);
-          if (!bytes) continue;
-          const mime = typeof data.mime === 'string' ? data.mime : 'application/octet-stream';
-          attachments.push({
-            mime,
-            ...(typeof data.name === 'string' && data.name ? { name: data.name } : {}),
-            // ADR-115 §«Приватность»: aux-модель получает байты без
-            // EXIF/метаданных (в blob лежит оригинал).
-            base64: stripMetadata(bytes, mime).toString('base64'),
-          });
-        }
-        if (attachments.length === 0) {
-          throw new Error('aux-вызов: нет читаемых частей вложения');
-        }
-        const response = await provider.chat([{
-          id: 'attachment-derive',
-          role: 'user',
-          content: prompt,
-          attachments,
-          usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
-          disabled: false,
-          pinned: false,
-          branchId: '',
-        }]);
-        // Учёт расхода aux-вызова (ADR-102): отдельный бакет по осям
-        // aux-модели — не смешивается с моделью сессии.
-        this._recordDeriveUsage(session, target, response.usage);
-        return { text: response.content };
-      },
-    };
-  }
 
   /** Единая запись aux-расхода (счётчики сессии + роллап `usage`). */
   private _recordAuxUsage(input: AuxUsageInput): Promise<void> {
@@ -3849,98 +3886,6 @@ export class ChatOrchestrator {
    * саб-агентов) ведёт себя ровно как прежнее обращение к `this._X` внутри
    * метода. Функции-швы приходят замыканиями, чтобы модуль не знал класса.
    */
-  private _toolContextDeps(session: Session): ToolContextDeps {
-    return {
-      llmMaxRetries: this._llmMaxRetries,
-      agentRegistry: this._agentRegistry,
-      agentStore: this._agentStore,
-      maintenance: this._maintenance,
-      sessionControl: this._sessionControl,
-      diagnostics: this._diagnostics,
-      sessionManager: this._sessionManager,
-      getRequestSessionService: this._getRequestSessionService,
-      getAutomationRuntime: this._getAutomationRuntime,
-      projectStore: this._projectStore,
-      profilesStore: this._profilesStore,
-      workspacesRoot: this._workspacesRoot,
-      gitService: this._gitService,
-      gitLocalTimeoutMs: this._gitLocalTimeoutMs,
-      gitNetworkTimeoutMs: this._gitNetworkTimeoutMs,
-      toolOutputLimits: this._toolOutputLimits,
-      workspaceManaged: this._workspaceManaged,
-      getWorkspaceOutsideRootPolicy: this._getWorkspaceOutsideRootPolicy,
-      sshKeyStore: this._sshKeyStore,
-      getSshMode: this._getSshMode,
-      eventBus: this._eventBus,
-      hooks: this._hooks,
-      optimizer: this._optimizer,
-      saveAssistantMessage: this._saveAssistantMessage.bind(this),
-      skillRuntime: this._skillRuntime,
-      questionService: this._questionService,
-      backgroundService: this._backgroundService,
-      getBackgroundEnabled: this._getBackgroundEnabled,
-      backgroundEnabled: this._backgroundEnabled,
-      getSubagentMaxInputTokens: this._getSubagentMaxInputTokens,
-      subagentMaxInputTokens: this._subagentMaxInputTokens,
-      subagentDepth: this._subagentDepth,
-      getRecoveryBudget: this._getRecoveryBudget,
-      doomLoopMode: this._doomLoopMode,
-      activeRuns: this.activeRuns,
-      processService: this._processService,
-      scriptService: this._scriptService,
-      commandAudit: this._commandAudit,
-      terminalService: this._terminalService,
-      getMoveService: this._getMoveService,
-      getTimerService: this._getTimerService,
-      timerRepository: this._timerRepository,
-      getAttachmentService: () => this._getAttachmentService(),
-      attachmentsConfig: this._attachmentsConfig,
-      prepareRequestMedia: (messages, target) => this._prepareRequestMedia(messages, session, target),
-      resolveModalities: this._resolveModalities,
-      listModels: this._listModels,
-      resolveModelAccess: this._resolveModelAccess,
-      findForbiddenModelAccess: (session, message, pairs) => this._findForbiddenModelAccess(session, message, pairs),
-      toolRegistry: this._toolRegistry,
-      blobRefs: this._blobRefs,
-      worktreeService: this._worktreeService,
-      registerCancelToken: (streamId, token) => this.registerCancelToken(streamId, token),
-      unregisterCancelToken: (streamId) => this.unregisterCancelToken(streamId),
-      skillScopeFor: (session, project) => this._skillScopeFor(session, project),
-      mcpManager: this._mcpManager,
-      getRemoteClient: this._getRemoteClient,
-      mcpRegistry: this._mcpRegistry,
-      vaultSecrets: this._vaultSecrets,
-      secretRefs: this._secretRefs,
-      securityAudit: this._securityAudit,
-      secretAuthority: this._secretAuthority,
-      secretValues: this._secretValues,
-      getMcpNetworkPolicy: this._getMcpNetworkPolicy,
-      instanceMeta: this._instanceMeta,
-      resolveMcpServers: (target) => this.resolveMcpServers(target),
-      router: this._router,
-      routerConfig: this._routerConfig,
-      providerLoader: this._providerLoader,
-      resolveModelCompatibility: this._resolveModelCompatibility,
-      resolveContextWindow: this._resolveContextWindow,
-      wrapProviderWithGateway: (provider) => this.wrapProviderWithGateway(provider),
-      contextConfig: this._contextConfig,
-      environmentKind: this._environmentKind,
-      securityConfig: this._securityConfig,
-      dictionaryStore: this._dictionaryStore,
-      permissionAudit: this._permissionAudit,
-      pendingApprovalRepository: this._pendingApprovalRepository,
-      grantRestoredSessionAllow: (target, record) => this._grantRestoredSessionAllow(target, record),
-      runtimeDeps: this._runtimeDeps,
-      executionRouter: this._executionRouter,
-      browserProfileCatalog: this._browserProfileCatalog,
-      executionProfileCatalog: this._executionProfileCatalog,
-      getProtectedPaths: () => this._getProtectedPaths(),
-      getProtectedPathsEnabled: () => this._getProtectedPathsEnabled(),
-      modelPriceLoader: this._modelPriceLoader,
-      loadTokenRatio: (model) => this._loadTokenRatio(model),
-      analytics: this._analytics,
-    };
-  }
 
 
   /**
@@ -3970,27 +3915,6 @@ export class ChatOrchestrator {
    * себя ровно как прежнее обращение к `this._X` внутри метода. Функции-швы
    * приходят замыканиями, чтобы модуль не знал класса.
    */
-  private _repairOpenCallsDeps(): RepairOpenCallsDeps {
-    return {
-      resolveMcpDecisions: (session, project) => this._resolveMcpDecisions(session, project),
-      getToolDef: (name) => this._toolRegistry?.get(name),
-      buildToolContext: (params) => this._buildToolContext(params),
-      securityConfig: this._securityConfig,
-      dictionaryStore: this._dictionaryStore,
-      questionService: this._questionService,
-      approvals: {
-        listByCallId: (sessionId) => this._approvalManager.listByCallId(sessionId),
-        rearmPending: (record, opts) => this._approvalManager.rearmPending(record, opts),
-        removePending: (approvalId) => this._approvalManager.removeRestored(approvalId),
-      },
-      grantRestoredSessionAllow: (session, record) => this._grantRestoredSessionAllow(session, record),
-      sessionManager: this._sessionManager,
-      eventBus: this._eventBus,
-      getProtectedPaths: () => this._getProtectedPaths(),
-      getProtectedPathsEnabled: () => this._getProtectedPathsEnabled(),
-      runtimeDeps: this._runtimeDeps,
-    };
-  }
 
   /**
    * Первая **запрещённая** пара по ACL модели для владельца сессии
@@ -4014,71 +3938,6 @@ export class ChatOrchestrator {
    * `_processMessage`. Аргумент оставлен для совместимости вызова (подготовка
    * больше не гидратирует вложения — это делает шов `_prepareRequestMedia`).
    */
-  private _processSetupDeps(repairTurn?: RepairOpenCallsTurnInput): ProcessSetupDeps {
-    return {
-      routeProvider: (session, message, reasoningLevel, debugCollector, overrides) =>
-        this._routeProvider(session, message, reasoningLevel, debugCollector, overrides),
-      handleLlmFailure: (sessionId, streamId, error, attempt, ctx) =>
-        this._handleLlmFailure(sessionId, streamId, error, attempt, ctx),
-      ...(this._providerAvailability ? { providerAvailability: this._providerAvailability } : {}),
-      ...(this._resolveModelEnabled ? { resolveModelEnabled: this._resolveModelEnabled } : {}),
-      // ACL модели: fail-closed по принципалу владельца сессии — тот же резолвер,
-      // что у HTTP-приёма/WS/тула `task` (пути не должны расходиться).
-      ...(this._resolveModelAccess ? { resolveModelAccess: this._resolveModelAccess } : {}),
-      ...(this._resolveModelAccessPrincipal
-        ? { resolveModelAccessPrincipal: this._resolveModelAccessPrincipal }
-        : {}),
-      // Пара агента авторитетна: половина пары резолвится по каталогу/реестру (та
-      // же функция, что в `routeProvider`/`task`), а не из сессии/сообщения.
-      resolveAgentPair: (pair) => resolveAgentModelPair(pair, {
-        providerLoader: this._providerLoader,
-        ...(this._resolveModelProviders
-          ? { resolveModelProviders: this._resolveModelProviders }
-          : {}),
-      }),
-      contextConfig: this._contextConfig,
-      permissionConfig: this._permissionConfig,
-      cachePolicy: this._cachePolicy,
-      resolveMcpDecisions: (session, project) => this._resolveMcpDecisions(session, project),
-      buildToolSelection: (args) => this._buildToolSelection(args),
-      collectUnavailableTools: (
-        session, sessionMode, planMode, planApproved, agentDef, mcpServers, include, workspaceReady,
-      ) => this._collectUnavailableTools(
-        session, sessionMode, planMode, planApproved, agentDef, mcpServers, include, workspaceReady,
-      ),
-      collectSkillsCatalog: (args) => this._collectSkillsCatalog(args),
-      resolveProjectInstructions: (args) => this._resolveProjectInstructions(args),
-      resolveSchedulerActive: (session) => this._resolveSchedulerActive(session),
-      buildComposerContext: (args) => this._buildComposerContext(args),
-      isBackgroundEnabled: () => this.isBackgroundEnabled(),
-      collectComposerMcpServers: (decisions) => this._collectComposerMcpServers(decisions),
-      interviewEligible: (session, message, toolAccess) =>
-        this._interviewEligible(session, message, toolAccess),
-      schedulerCurrentTurn: (session, message) => this._schedulerCurrentTurn(session, message),
-      composer: this._composer,
-      optimizer: this._optimizer,
-      mcpManager: this._mcpManager,
-      toolRegistry: this._toolRegistry,
-      lazyInstructions: this._lazyInstructions,
-      eventBus: this._eventBus,
-      sessionManager: this._sessionManager,
-      loadTokenRatio: (model) => this._loadTokenRatio(model),
-      registerCancelToken: (streamId, token) => {
-        this._cancellationTokens.set(streamId, token);
-      },
-      // ADR-107: телеметрия блоков памяти в промпте хода.
-      ...(this._onMemoryContext ? { onMemoryContext: this._onMemoryContext } : {}),
-      // ADR-155 (аддендум): закрытие открытых вызовов в начале хода. Ход даёт
-      // контекст исполнения, шаг подготовки — выбранного провайдера: без
-      // реестра тулов переисполнять нечем (шаг не подключается).
-      ...(repairTurn && this._toolRegistry
-        ? {
-          repairOpenCalls: (turn: RepairTurnProvider) =>
-            this._repairOpenCalls({ ...repairTurn, ...turn }),
-        }
-        : {}),
-    };
-  }
 
   /**
    * ADR-115: опции доставки медиа для конкретного запроса хода.
@@ -4091,88 +3950,6 @@ export class ChatOrchestrator {
    * `ToolContext.extra`). Дублировать эти правила в цикле недопустимо: иначе
    * режимы доставки разъедутся.
    */
-  private _buildMediaPrepareOptions(
-    session: Session | undefined,
-    target: MediaPrepareTarget,
-  ): PrepareRequestOptions {
-    const workspaceFallback = this._attachmentsConfig?.().workspaceFallback !== false;
-    const modalities = this._resolveModalities?.(target.providerName, target.modelId);
-    // ADR-115: модальность не принята — сначала aux-модель семейства, и
-    // только затем прежний путь (отброс + материализация). Не настроено —
-    // `undefined` (derive не вызывается).
-    const derive = this._buildAttachmentDerive(session, target.language);
-    // ADR-115 × ADR-117: транспортные возможности провайдера (контейнеры
-    // аудио/видео) — **данные** слоя совместимости, а не host-проверка.
-    // Модальность в каталоге может включать `audio`/`video`, но протокол не
-    // умеет конкретный контейнер (ogg у Anthropic, видео у официального
-    // OpenAI) — тогда вложение идёт через aux или помечается недоставленным,
-    // а не теряется молча.
-    //
-    // Резолв — тот же, что у провайдера хода: явное значение модели →
-    // явное значение провайдера → эвристика (тип протокола/хост) → дефолт.
-    const providerConfig = this._providerLoader(target.providerName);
-    const compatibility = providerConfig
-      ? resolveProviderCompatibility({
-          type: providerConfig.type,
-          name: providerConfig.name,
-          url: providerConfig.baseUrl,
-          model: target.modelId,
-          compatibility: this._resolveModelCompatibility?.(
-            target.providerName,
-            target.modelId,
-          ) ?? providerConfig.compatibility,
-        })
-      : undefined;
-    const nativeAudioFormats = new Set(compatibility?.nativeAudioFormats ?? []);
-    const canDeliverNative = providerConfig && compatibility
-      ? (mime: string) => {
-          const format = nativeAudioFormatForMime(mime);
-          if (format) return nativeAudioFormats.has(format);
-          return mime.toLowerCase().startsWith('video/')
-            && compatibility.supportsNativeVideo;
-        }
-      : undefined;
-    // ADR-115: транскрипт аудиодорожки видео — `video`-модальность
-    // доставляет только кадры, звук модели не доходит. Для модели с
-    // `video`, но без `audio`, дорожка уходит aux-модели аудио, текст
-    // дописывается рядом с видео. Нет aux — прежнее поведение.
-    const deriveVideoAudio = this._buildVideoAudioDerive(session, target.language);
-    // ADR-115: сжатие вложения перед отправкой — только нативный путь
-    // (image всегда; video — если транспорт принимает видеофайл; audio —
-    // если принимает целевой контейнер). Выключено — не создаём.
-    const compress = this._buildAttachmentCompress(
-      session,
-      resolveCompressTarget(
-        compatibility ?? { nativeAudioFormats: [], supportsNativeVideo: false },
-      ),
-    );
-    return {
-      modalities,
-      ...(canDeliverNative ? { canDeliverNative } : {}),
-      noticeTemplate: this._attachmentsDroppedTemplate(target.language),
-      // Модель сессии и её модальности — для блока «не доставлено»: модель
-      // видит, чего не хватает, и может предложить другую (тул `list_models`).
-      modelLabel: `${target.providerName}/${target.modelId}`,
-      ...(modalities && modalities.length > 0 ? { modelModalities: modalities } : {}),
-      ...(derive ? { derive } : {}),
-      ...(deriveVideoAudio ? { deriveVideoAudio } : {}),
-      ...(compress ? { compress } : {}),
-      // Пустой `workingDir` (workspace не готов) — материализация вернёт null:
-      // путь модели не сообщается.
-      ...(workspaceFallback
-        ? {
-            materialize: (ref: DroppedAttachmentRef) => materializeAttachment({
-              read: (blobPath) => this._getAttachmentHydrateDeps().read(blobPath),
-              blobPath: ref.blobPath,
-              name: ref.name,
-              mime: ref.mime,
-              workingDir: target.workingDir,
-            }),
-          }
-        : {}),
-      log: (message) => warning('ATTACHMENTS', message),
-    };
-  }
 
   /**
    * ADR-115: единственный шов доставки медиа перед вызовом провайдера.
@@ -4206,52 +3983,6 @@ export class ChatOrchestrator {
   }
 
   /** ADR-095 (шаг 6b-1): зависимости вынесенного эпилога `_processMessage`. */
-  private _processFinalizeDeps(media: {
-    session: Session;
-    language: string;
-    workingDir: string;
-    workspaceReady: boolean;
-  }): ProcessFinalizeDeps {
-    return {
-      sessionManager: this._sessionManager,
-      eventBus: this._eventBus,
-      router: this._router,
-      agentRegistry: this._agentRegistry,
-      optimizer: this._optimizer,
-      // ADR-115: fallback-эскалация отправляет текущий контекст — медиа проходит
-      // тот же шов, что у цикла (правила доставки в одном месте).
-      prepareRequestMedia: (messages, target) => this._prepareRequestMedia(messages, media.session, {
-        providerName: target.providerName,
-        modelId: target.modelId,
-        language: media.language,
-        workingDir: media.workspaceReady ? media.workingDir : '',
-      }),
-      resolveMessageModel: (chunkModel, finalModel, provider, session) =>
-        this._resolveMessageModel(chunkModel, finalModel, provider, session),
-      estimateUsage: (usage, promptChars, outputChars) =>
-        this._estimateUsage(usage, promptChars, outputChars),
-      computeMessageCost: (model, usage) => this._computeMessageCost(model, usage),
-      saveAssistantMessage: this._saveAssistantMessage.bind(this),
-      persistStepToolResults: (sessionId, messageId, toolResults) =>
-        this._persistStepToolResults(sessionId, messageId, toolResults),
-      resolveAssistantStatus: (isCancelled, metadataExtra) =>
-        this._resolveAssistantStatus(isCancelled, metadataExtra),
-      getAssistantSecrets: (sessionId, content) => this._getAssistantSecrets(sessionId, content),
-      calibrateTokenRatio: (model, promptChars, usage, currentRatio) =>
-        this._calibrateTokenRatio(model, promptChars, usage, currentRatio),
-      getProvider: (providerName, session, reasoningLevel, overrides) =>
-        this._getProvider(providerName, session, reasoningLevel, overrides),
-      unregister: (streamId) => {
-        this._cancellationTokens.delete(streamId);
-      },
-      recordAuxUsage: (input) => this._recordAuxUsage(input),
-      // ADR-150: обфускация тела durable-записи причины остановки (ADR-036).
-      obfuscate: (sessionId, message) => this.obfuscateUserMessageForHistory(sessionId, message),
-      ...(this._requeueSteerMessages
-        ? { requeueSteerMessages: this._requeueSteerMessages }
-        : {}),
-    };
-  }
 
   /**
    * Авто-именование сессии (ранний триггер): вызывается сразу после
@@ -5159,31 +4890,6 @@ export class ChatOrchestrator {
    * (снятие вопросов, авто-сжатие, steering, медиа, оценка промпта), поэтому
    * фаза не знает класса и не держит ссылки на него.
    */
-  private _toolLoopPrepareDeps(session: Session): ToolLoopPrepareDeps {
-    const budgets = this._budgets;
-    return {
-      isCancelRequested: this._isCancelRequested,
-      cancelSessionQuestions: (sessionId: string) => {
-        // Этап 1 roadmap 0.13 (блок 3): отмена хода снимает открытые вопросы
-        // сессии — иначе вопрос остался бы ждать ответа.
-        if (!this._questionService) return;
-        void this._questionService.cancelSession(sessionId, 'aborted').catch(() => {
-          // Снятие вопросов не должно ронять отмену хода.
-        });
-      },
-      tryMidTurnCompression: (args) => this._tryMidTurnCompression(args),
-      applySteerInjections: (
-        target, currentMessages, publishChunk, agentRole, author, streamId, turnId,
-      ) => this._applySteerInjections(
-        target, currentMessages, publishChunk, agentRole, author, streamId, turnId,
-      ),
-      checkBudgetStep: budgets ? (input) => budgets.checkStep(input) : null,
-      prepareRequestMedia: (messages, target) => this._prepareRequestMedia(messages, session, target),
-      estimatePromptChars: (messages, systemPrompt, tools) =>
-        this._estimatePromptChars(messages, systemPrompt, tools),
-      contextConfig: this._contextConfig,
-    };
-  }
 
   /**
    * ADR-095 (шаг O3): зависимости пролога хода
@@ -5195,34 +4901,6 @@ export class ChatOrchestrator {
    * каталог/worktree, доступность внешних программ, ранние выходы, авто-имя),
    * поэтому фаза не знает класса и не держит ссылки на него.
    */
-  private _toolLoopStartDeps(): ToolLoopStartDeps {
-    return {
-      resolveEffectiveAgentRole: (agentRole) => this._resolveEffectiveAgentRole(agentRole),
-      resolveToolPrincipal: (session, turnPrincipal) => this._resolveToolPrincipal(session, turnPrincipal),
-      projectStore: this._projectStore,
-      publish: (sessionId, event, data) => this._eventBus.publish(sessionId, event, data),
-      handleLlmFailure: (sessionId, streamId, error, attempt, ctx) =>
-        this._handleLlmFailure(sessionId, streamId, error, attempt, ctx),
-      resolveSessionWorkingDir: (session, project) => this._resolveSessionWorkingDir(session, project),
-      resolveProjectWorkspace: (session, project) => this._resolveProjectWorkspace(session, project),
-      resolveAllowedRoots: (workingDir, projectRoot) => resolveAllowedRoots(workingDir, projectRoot),
-      defaultPlanMode: this._defaultPlanMode,
-      hooks: this._hooks,
-      effectivePermission: (session) => this._effectivePermission(session),
-      createPermissionEvaluator: (config) => new PermissionEvaluator(config, {
-        authorityShadow: this._authorityShadow,
-        authorityGate: this._authorityGate,
-      }),
-      resolveAgentDefinition: (agentRole) => this._resolveAgentDefinition(agentRole),
-      executionProfileCatalog: this._executionProfileCatalog,
-      browserProfileCatalog: this._browserProfileCatalog,
-      refreshRuntimeDeps: async () => {
-        await refreshRuntimeDeps(this._runtimeDeps, this._executionPort);
-      },
-      runProcessEarly: (earlyArgs) => runProcessEarly(earlyArgs, this._processEarlyDeps()),
-      autoTitleAfterEarlyResponse: (session) => this._autoTitleAfterEarlyResponse(session),
-    };
-  }
 
   /**
    * ADR-095 (шаг O4b): зависимости фазы вызова провайдера
@@ -5232,21 +4910,6 @@ export class ChatOrchestrator {
    * сессий, период персиста черновика, проба окна, бюджеты), функции-швы
    * приходят замыканиями — фаза не знает класса и не держит ссылки на него.
    */
-  private _toolLoopCallDeps(): ToolLoopCallDeps {
-    return {
-      sessionManager: this._sessionManager,
-      streamPersistIntervalMs: this._streamPersistIntervalMs,
-      estimatePromptChars: (messages, systemPrompt, tools) =>
-        this._estimatePromptChars(messages, systemPrompt, tools),
-      resolveMessageModel: (chunkModel, finalModel, p, targetSession) =>
-        this._resolveMessageModel(chunkModel, finalModel, p, targetSession),
-      computeMessageCost: (model, usage) => this._computeMessageCost(model, usage),
-      contextWindowPolicy: this._contextWindowPolicy,
-      optimizer: this._optimizer,
-      resolveContextFitReserve: (args) => this._resolveContextFitReserve(args),
-      budgets: this._budgets,
-    };
-  }
 
   /**
    * ADR-095 (шаг O6): зависимости фазы исхода шага
@@ -5257,24 +4920,6 @@ export class ChatOrchestrator {
    * замыканиями: порядок side-effect'ов и тексты не меняются, модуль класса
    * не знает.
    */
-  private _toolLoopOutcomeDeps(): ToolLoopOutcomeDeps {
-    return {
-      saveAssistantMessage: this._saveAssistantMessage.bind(this),
-      estimateUsage: (usage, promptChars, outputChars) =>
-        this._estimateUsage(usage, promptChars, outputChars),
-      computeMessageCost: (model, usage) => this._computeMessageCost(model, usage),
-      resolveMessageModel: (chunkModel, finalModel, p, targetSession) =>
-        this._resolveMessageModel(chunkModel, finalModel, p, targetSession),
-      tryOverflowRecovery: (args) => this._tryOverflowRecovery(args),
-      estimatePromptChars: (messages, systemPrompt, tools) =>
-        this._estimatePromptChars(messages, systemPrompt, tools),
-      handleInterruptedGeneration: (args) => this._handleInterruptedGeneration(args),
-      appendOutputLimitNotice: (targetSession, language, currentMessages, stream, params) =>
-        this._appendOutputLimitNotice(targetSession, language, currentMessages, stream, params),
-      appendOutputLimitStopRecord: (targetSession, stream, attempts, extra) =>
-        this._appendOutputLimitStopRecord(targetSession, stream, attempts, extra),
-    };
-  }
 
 
   /**
@@ -5287,81 +4932,6 @@ export class ChatOrchestrator {
    * не держит. Среды соседних швов (`plan`/`commit`/`approvals`) собираются
    * один раз на шаг: значения-снимки (реестр, хуки, аудит) за шаг не меняются.
    */
-  private _toolLoopExecuteDeps(): ToolLoopExecuteDeps {
-    const publish = (sessionId: string, event: EventType, data: Record<string, unknown>): void => {
-      this._eventBus.publish(sessionId, event, data);
-    };
-    const securityMessage = (decision: PermissionDecision, lang: string): string | undefined =>
-      this._securityMessage(decision, lang);
-    return {
-      createRuntime: (args) => createToolCallRuntime(args, {
-        promptInjection: this._securityConfig.promptInjection,
-        dictionaryStore: this._dictionaryStore,
-        lazyInstructions: this._lazyInstructions,
-        instructionsInjectionPolicy: () => this._instructionsInjectionPolicy(),
-        publish,
-      }),
-      plan: {
-        toolRegistry: this._toolRegistry,
-        hooks: this._hooks,
-        permissionAudit: this._permissionAudit,
-        securityMessage,
-        buildPermissionPreview: (toolName, toolArgs, workingDir, sessionId) =>
-          this._buildPermissionPreview(toolName, toolArgs, workingDir, sessionId),
-        prepareWaiter: (sessionId, request, timeoutMs, signal) =>
-          this._approvalManager.prepareWaiter(sessionId, request, timeoutMs, signal),
-        publish,
-        doomLoopMode: this._doomLoopMode,
-        getProtectedPaths: () => this._getProtectedPaths(),
-        getProtectedPathsEnabled: () => this._getProtectedPathsEnabled(),
-        runtimeDeps: this._runtimeDeps,
-        buildToolContext: (params) => this._buildToolContext(params),
-        buildCommandAuditBase: (params) => this._buildCommandAuditBase(params),
-        buildCommandPolicyInput: (params) => this._buildCommandPolicyInput(params),
-        commandAudit: this._commandAudit ?? null,
-        commandPolicy: this._commandPolicy,
-      },
-      commit: {
-        persistToolResult: (
-          sessionId, streamId, providerName, agentRole, model, toolName, toolArgs, toolCallId,
-          toolResult,
-        ) => this._persistToolResult(
-          sessionId, streamId, providerName, agentRole, model, toolName, toolArgs, toolCallId,
-          toolResult,
-        ),
-        sessionManager: this._sessionManager,
-        loadProject: (session) => this._loadProject(session),
-        resolveSessionWorkingDir: (session, project) =>
-          this._resolveSessionWorkingDir(session, project),
-        resolveProjectWorkspace: (session, project) =>
-          this._resolveProjectWorkspace(session, project),
-        resolveAllowedRoots: (workingDir, projectRoot) =>
-          resolveAllowedRoots(workingDir, projectRoot),
-        buildToolSelection: (args) => this._buildToolSelection(args),
-        publishFsChange: (session, toolName, toolResult, workingDir, args) =>
-          this._publishFsChange(session, toolName, toolResult, workingDir, args),
-        hooks: this._hooks,
-        publish,
-        securityMessage,
-        toolRegistry: this._toolRegistry,
-      },
-      approvals: {
-        publishWaiters: (waiters) => this._approvalManager.publishWaiters(waiters),
-        grantSessionToolAllow: (session, toolName, toolArgs, workingDir, trigger) =>
-          this._grantSessionToolAllow(session, toolName, toolArgs, workingDir, trigger),
-        effectivePermission: (session) => this._effectivePermission(session),
-        createPermissionEvaluator: (config) => new PermissionEvaluator(config, {
-          authorityShadow: this._authorityShadow,
-          authorityGate: this._authorityGate,
-        }),
-        publish,
-        securityMessage,
-        hooks: this._hooks,
-      },
-      persistStepToolResults: (sessionId, messageId, toolResults) =>
-        this._persistStepToolResults(sessionId, messageId, toolResults),
-    };
-  }
 
   /**
    * ADR-070 §2.6: авто-именование сессии после **раннего** ответа хода
@@ -6232,103 +5802,8 @@ export class ChatOrchestrator {
    * фасада (значения читаются в момент вызова; bound-методы/замыкания не
    * вычисляются при сборке — порядок вычисления как у прежнего `_subagentResumeDeps`).
    */
-  private _subagentResumeDepsSource(): SubagentResumeDepsSource {
-    return {
-      sessionManager: this._sessionManager,
-      eventBus: this._eventBus,
-      agentRegistry: this._agentRegistry ?? ({ get: () => undefined } as unknown as AgentRegistry),
-      toolRegistry: this._toolRegistry ?? undefined,
-      // ADR-155 (аддендум B1/B2): восстановление открытых вызовов resumed-ребёнка
-      // идёт теми же резолверами — вопрос по durable-записи, подтверждение по
-      // durable-ожиданию (хранилище то же, что у менеджера ожиданий).
-      questionService: this._questionService ?? undefined,
-      pendingApprovalRepository: this._pendingApprovalRepository ?? undefined,
-      grantRestoredSessionAllow: async (input: GrantRestoredSessionAllowInput) => {
-        const target = await this._sessionManager.getSession(input.sessionId);
-        if (!target) throw new Error(`Session ${input.sessionId} not found`);
-        await this._grantRestoredSessionAllow(target, input.record);
-      },
-      contextConfig: this._contextConfig ?? undefined,
-      contextOptimizer: this._optimizer ?? undefined,
-      // ADR-119: авто-компактификация дочерней сессии в resume-прогоне —
-      // тот же шов сохранения резюме, что у обычного `task`.
-      saveAssistantMessage: this._saveAssistantMessage.bind(this),
-      routerConfig: this._routerConfig ?? undefined,
-      securityConfig: this._securityConfig,
-      permissionConfig: this._permissionConfig,
-      // Предохранитель по объёму промпта resumed-саб-агента (как у `task`).
-      getSubagentMaxInputTokens: () => this._getSubagentMaxInputTokens?.() ?? this._subagentMaxInputTokens,
-      subagentMaxInputTokens: this._subagentMaxInputTokens,
-      // ADR-070 §2.9.1: dependency-гейт и `[НЕДОСТУПНЫЕ ТУЛЫ]` resumed-саб-агента.
-      runtimeDeps: this._runtimeDeps,
-      getProtectedPaths: () => this._getProtectedPaths(),
-      getProtectedPathsEnabled: () => this._getProtectedPathsEnabled(),
-      // ADR-070: live-стоимость resumed-саб-агента тем же загрузчиком цен.
-      modelPriceLoader: this._modelPriceLoader ?? undefined,
-      // ADR-102: aux-расход (fork summary) — в аналитику дочерней сессии.
-      analytics: this._analytics ?? undefined,
-      // ADR-071: калиброванный chars-per-token resumed-саб-агента.
-      loadTokenRatio: (model) => this._loadTokenRatio(model),
-      // ADR-115: единственный шов доставки медиа — resumed-прогон ребёнка
-      // собирает свой запрос сам (своя модель/язык/каталог), правила доставки
-      // (aux-модели, сжатие, материализация) берёт здесь.
-      prepareRequestMedia: (messages, session, target) => this._prepareRequestMedia(messages, session, target),
-      // ADR-126 §5: каталог скиллов resumed-саб-агенту + тул `skill`.
-      skillRuntime: this._skillRuntime ?? undefined,
-      // ADR-075/ADR-076: проектные зависимости resumed-саб-агента — те же, что у
-      // обычного пути `task` (проектные тулы, workspace-политика, SSH-окружение).
-      projectStore: this._projectStore ?? undefined,
-      // Онбординг: resumed-саб-агент получает тот же profilesStore для `profile_update`.
-      profilesStore: this._profilesStore ?? undefined,
-      workspacesRoot: this._workspacesRoot,
-      sshKeyStore: this._sshKeyStore ?? undefined,
-      gitService: this._gitService,
-      // ADR-076: таймауты git-тулов по классу операции (локальные/сетевые).
-      gitLocalTimeoutMs: this._gitLocalTimeoutMs,
-      gitNetworkTimeoutMs: this._gitNetworkTimeoutMs,
-      // Общий предел вывода тулов (`tools.outputMaxLines`/`tools.outputMaxBytes`).
-      toolOutputLimits: this._toolOutputLimits,
-      workspaceManaged: this._workspaceManaged,
-      getWorkspaceOutsideRootPolicy: this._getWorkspaceOutsideRootPolicy ?? undefined,
-      // ADR-069 §7: резолвим проектные инструкции для ребёнка в оркестраторе
-      // (в самом resume повторного резолва нет).
-      resolveProjectInstructions: (args) => this._resolveProjectInstructions(args),
-      // Пара прогона — из клона настроек ребёнка; sampling агента — overrides.
-      getProvider: (providerName, session, reasoningLevel, overrides) =>
-        this._getProvider(providerName, session, reasoningLevel, overrides),
-      resolveWorkingDir: (session, project) => this._resolveWorkingDir(session, project),
-      // ADR-075: workspace-гейт resumed-саб-агента — по проекту дочерней сессии.
-      resolveProjectWorkspace: (session, project) => this._resolveProjectWorkspace(session, project),
-      // Режим doom-loop (`llm.doomLoop.mode`): resumed-прогон ведёт себя так же,
-      // как обычный — в `hard` он тоже останавливается с причиной `internal`.
-      doomLoopMode: this._doomLoopMode,
-      // Швы композиционного корня (не доменные — модуль не знает класса).
-      approvalManager: this._approvalManager,
-      replayInFlight: this._replayInFlight,
-      registerCancelToken: (streamId, token) => this.registerCancelToken(streamId, token),
-      unregisterCancelToken: (streamId) => this.unregisterCancelToken(streamId),
-      streamSessions: this._streamSessions,
-      resolveActiveMcpServers: (parent) => this._resolveActiveMcpServers(parent),
-    };
-  }
 
 
-  private _debugSystemMessageDeps(): DebugSystemMessageDeps {
-    return {
-      getProvider: (providerName, session, reasoningLevel) =>
-        this._getProvider(providerName, session, reasoningLevel),
-      cancellationTokens: this._cancellationTokens,
-      // ADR-150: debug-эхо — вспомогательный LLM-вызов: ход пользователя он
-      // не останавливает, поэтому durable-запись причины остановки не пишется.
-      handleLlmFailure: (sessionId, streamId, error, attempt, ctx) =>
-        this._handleLlmFailure(sessionId, streamId, error, attempt, ctx, { stopRecord: false }),
-      estimatePromptChars: (messages, systemPrompt, tools) =>
-        this._estimatePromptChars(messages, systemPrompt, tools),
-      computeMessageCost: (model, usage) => this._computeMessageCost(model, usage),
-      saveAssistantMessage: this._saveAssistantMessage.bind(this),
-      sessionManager: this._sessionManager,
-    };
-  }
 
   private async _handleDebugSystemMessage(
     session: Session,
@@ -6346,23 +5821,6 @@ export class ChatOrchestrator {
     );
   }
 
-  private _summarizationDeps(): SummarizationDeps {
-    return {
-      optimizer: this._optimizer,
-      cancellationTokens: this._cancellationTokens,
-      // ADR-150: сжатие контекста — вспомогательный LLM-вызов: провал сжатия
-      // не останавливает ход пользователя, поэтому durable-запись причины
-      // остановки не пишется (иначе она съела бы ключ дедупликации хода).
-      handleLlmFailure: (sessionId, streamId, error, attempt, ctx) =>
-        this._handleLlmFailure(sessionId, streamId, error, attempt, ctx, { stopRecord: false }),
-      estimatePromptChars: (messages, systemPrompt, tools) =>
-        this._estimatePromptChars(messages, systemPrompt, tools),
-      computeMessageCost: (model, usage) => this._computeMessageCost(model, usage),
-      saveAssistantMessage: this._saveAssistantMessage.bind(this),
-      sessionManager: this._sessionManager,
-      eventBus: this._eventBus,
-    };
-  }
 
   private async _handleSummarization(
     session: Session,
@@ -6380,51 +5838,6 @@ export class ChatOrchestrator {
   }
 
   /** Зависимости routing/gateway (ADR-095 шаг 6a: заглушка для делегаций). */
-  private _routingDeps(): RouteProviderDeps {
-    return {
-      providerLoader: this._providerLoader,
-      optimizer: this._optimizer,
-      router: this._router,
-      // ADR-156: модель-группа (балансир) — резолв варианта на границе хода и
-      // фиксация фактической пары в настройках сессии.
-      ...(this._resolveModelGroupVariant
-        ? { resolveModelGroupVariant: this._resolveModelGroupVariant }
-        : {}),
-      // ADR-156: реестр опробованных вариантов — повтор шага уходит на следующий живой.
-      ...(this._modelGroupAttempts ? { modelGroupAttempts: this._modelGroupAttempts } : {}),
-      applyModelPair: (args) => this._applySessionModelPair(args),
-      // Thinking-модели DeepSeek: явный override из каталога моделей.
-      ...(this._resolveModelCompatibility
-        ? { resolveModelCompatibility: this._resolveModelCompatibility }
-        : {}),
-      // Каталог для резолва половины пары агента («модель без провайдера»).
-      ...(this._resolveModelProviders
-        ? { resolveModelProviders: this._resolveModelProviders }
-        : {}),
-      ...(this._resolveModelMaxOutputTokens
-        ? { resolveModelMaxOutputTokens: this._resolveModelMaxOutputTokens }
-        : {}),
-      defaultMaxOutputTokens: this._defaultMaxOutputTokens,
-      gateway: {
-        gatewayConfig: this._gatewayConfig,
-        gatewayPatternStore: this._gatewayPatternStore,
-        obfMapStore: this._obfMapStore,
-        // PROP-145 (шаг 4a): значения vault в guard + ссылки вместо значений.
-        secretValues: this._secretValues,
-        // PROP-145 (фаза 4b): авто-захват задетектированных значений в vault.
-        secretAutoCapture: this._secretAutoCapture,
-        gatewayAudit: this._gatewayAudit,
-        gatewayRateLimiter: this._gatewayRateLimiter,
-        gatewayPayloadLogPath: this._gatewayPayloadLogPath,
-        metrics: this._metrics ?? undefined,
-        filters: this._llmFilters,
-        // Планировщик обращений к провайдерам (п.9): один реестр на процесс.
-        ...(this._loadRegistry ? { loadRegistry: this._loadRegistry } : {}),
-        // ADR-156: исход вызова — в окно здоровья вариантов модель-групп.
-        ...(this._modelGroupHealth ? { modelGroupHealth: this._modelGroupHealth } : {}),
-      },
-    };
-  }
 
   private _getProvider(
     providerName: string,
@@ -6743,18 +6156,6 @@ export class ChatOrchestrator {
   }
 
   /** Зависимости персистентности сообщений (ADR-095 шаг 6a: заглушка делегаций). */
-  private _persistenceDeps(): SaveAssistantMessageDeps {
-    return {
-      sessionManager: this._sessionManager,
-      eventBus: this._eventBus,
-      obfMapStore: this._obfMapStore,
-      modelPriceLoader: this._modelPriceLoader,
-      analytics: this._analytics ?? undefined,
-      // ADR-115 (outbound): ссылки на объекты вложений ответа — иначе GC
-      // удалит их по TTL, хотя сообщение на них ссылается.
-      blobRefs: this._blobRefs ?? undefined,
-    };
-  }
 
   /**
    * ADR-104 (этап 2): обрыв генерации по запросу `interrupt`.
