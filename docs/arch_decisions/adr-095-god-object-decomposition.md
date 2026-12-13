@@ -124,7 +124,10 @@
 
 Метрики-гейт этих файлов (потолки — в `scripts/size-budget.json`, сверка — `scripts/adr-check.mjs`):
 
-<!-- code-metrics: packages/core/src/engine/orchestrator.ts = 8423 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator.ts = 7473 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator/types.ts = 217 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator/options.ts = 570 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator/options-runtime.ts = 311 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-plan.ts = 796 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-commit.ts = 674 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-execute.ts = 503 -->
@@ -2253,6 +2256,21 @@ MCP-скоуп (`resolveMcpDecisions` → активный набор), **оди
     сохранён: `instanceId` читается в маркере прогона, не в сборщике - как на HEAD). Дословность:
     нормализованный `diff` перенесённого блока пуст после объявленных расхождений
     (`tmp/proof-o7.py`); гейты 0/OK, 154 теста зелёные.
+    **шаг O8a** — типы и публичные объявления вынесены из пре-классовой части
+    (`orchestrator.ts` `8 423` -> **`7 473`**): `orchestrator/types.ts` (**217**) —
+    `ToolContextInput`, `RepairOpenCallsTurnInput`, `ProcessMessageResult`,
+    `RestoredApprovalOutcome`, `PromptDiagnostics`, `PermissionGrantTrigger`,
+    `ModelPricing`, внутренние типы мемоизации инструкций и реэкспорты
+    (`AssistantMessageStatus`, `MemoryContextEntry`); `orchestrator/options.ts`
+    (**570**) — `OrchestratorOptions` (составной: `extends OrchestratorCoreOptions,
+    OrchestratorRuntimeOptions`, поля перенесены дословно) и `OrchestratorCoreOptions`;
+    `orchestrator/options-runtime.ts` (**311**) — `OrchestratorRuntimeOptions`.
+    Составное объявление — вынужденное: 781 строка полей + 63 импорта не влезают в
+    потолок 800 одним модулем, а `extends` даёт ровно тот же набор полей (проверено
+    взаимной присваиваемостью и равенством `keyof`). `resolveWorkspaceSubPath` —
+    реэкспорт из `orchestrator/tool-context.ts` (реализация уже жила там, обёртка
+    удалена). Поверхность: AST-перепись модуля (12 имён) и класса (51 публичный член)
+    — `diff` пуст; перенесённые блоки байт-в-байт (сверка по диапазонам строк).
    **Осталось в файле:** скелет `_processMessage` (573), конструктор (387 — публичная
     сборка опций) и его сборщики депсов (`_toolContextDeps` 106,
    `_processSetupDeps`/`_processFinalizeDeps`/`_repairOpenCallsDeps`/`_commandHandlerDeps`),
