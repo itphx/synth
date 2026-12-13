@@ -1,42 +1,31 @@
-import type { Message, Project, Session, ProviderConfig as SharedProviderConfig, TokenUsage, AgentDefinition, PromptMeta, PromptHistoryInfo, ToolsPolicy, ToolsDisabledConfig, McpServerEffective, McpToolDetail, McpNetworkPolicy, SkillsDisabledRequest, ProfileStore, SessionWorktree, AttachmentModality, AttachmentsConfig, ModelConfig, ModelCompatibility, ContextWindowPolicy, ToolContext, CommandAuditEntry, CommandAuditTool } from '@itphx/synth-shared';
-import { MessageRole, nowISO, generateId, makeTextPart } from '@itphx/synth-shared';;
-import type { RouterConfig, PermissionConfig, PermissionRule, PlanMode, SessionMode, SecurityConfig, LLMGatewayConfig, ReasoningLevel, PermissionDecision, InstructionsConfig, WorkspaceOutsideRootPolicy, DecisionConfig, SshMode } from '@itphx/synth-shared';
+import type { Message, Session, ProviderConfig as SharedProviderConfig, AgentDefinition, ToolsPolicy, ToolsDisabledConfig, McpServerEffective, McpNetworkPolicy, SkillsDisabledRequest, ProfileStore, AttachmentModality, AttachmentsConfig, ModelConfig, ModelCompatibility, ContextWindowPolicy } from '@itphx/synth-shared';
+import { MessageRole, generateId } from '@itphx/synth-shared';;
+import type { RouterConfig, PermissionConfig, PermissionRule, PlanMode, SecurityConfig, LLMGatewayConfig, InstructionsConfig, WorkspaceOutsideRootPolicy, DecisionConfig, SshMode } from '@itphx/synth-shared';
 import type { AutoTitleConfig } from '@itphx/synth-shared/config';
 import { autoTitleConfigSchema } from '@itphx/synth-shared/config';
-import { autoTitleSession } from '../sessions/auto-title.js';
-import { isServiceUserMessage } from '../sessions/user-messages.js';
-import { join, isAbsolute, normalize, resolve } from 'node:path';
-import { randomUUID } from 'node:crypto';
-import { resolvePath } from './tools/path-utils.js';
-import { mkdir, stat } from 'node:fs/promises';
+import { join } from 'node:path';
 import type { SessionManager } from '../sessions/manager.js';
 // ADR-149: бюджет автовозобновления (резолвер передаётся в `TaskExtra` тула `task`).
 import type { RecoveryBudgetConfig } from '../sessions/recovery.js';
 // ADR-149: попытка хода ребёнка в доигрывании — тот же бюджет, что у boot-resume.
 import type { EventBus } from '../events/bus.js';
-import { DebugCollector } from '../debug.js';
 
 import type { LLMMessage, CancellationToken, BaseProvider, CachePolicy } from '../providers/base.js';;
 import { ContextBuilder } from './context/builder.js';
 import { ContextOptimizer } from './context/optimizer.js';
-import type { ContextOptimizerGatewayHooks } from './context/optimizer.js';
 import type { ContextFileRepository } from '../storage/ports/context-file-repository.js';
 import { SystemPromptComposer } from './context/composer.js';
 import { ProjectInstructionsResolver } from './context/instructions.js';
 import { LazyInstructionsLoader } from './context/lazy-instructions.js';
-import type { ComposerSkillsCatalog } from './skills/catalog.js';
-import type { SkillRuntime, SkillScopeOptions } from './skills/types.js';
+import type { SkillRuntime } from './skills/types.js';
 import type { CommandRuntime } from '@itphx/synth-shared';
-import { calibrateCharsPerToken, estimateTokens, DEFAULT_CHARS_PER_TOKEN } from './context/token-ratio.js';
+import { estimateTokens } from './context/token-ratio.js';
 // Решение «влезает ли промпт» — единый шов для приёма сообщения и старта хода
 // (правило и источник окна — `context-fit.ts`; ADR-095 шаг O9d: реализация —
 // `orchestrator/context-flow.ts`).
 import type { ContextFitResult, ContextWindowProbe } from './context/context-fit.js';
 import { DEFAULT_SUBAGENT_MAX_INPUT_TOKENS, DEFAULT_SUBAGENT_DEPTH } from '@itphx/synth-shared/config';
-import {
-  resolveExecutionEnvironmentKind,
-  type ExecutionEnvironmentKind,
-} from './context/environment.js';
+import { resolveExecutionEnvironmentKind, type ExecutionEnvironmentKind } from './context/environment.js';
 import type { ToolRegistry } from './tools/registry.js';
 import type { AutomationRuntime } from './tools/automation-runtime.js';
 // ADR-091/ADR-092: зависимости тулов обслуживания инстанса — та же прокладка,
@@ -48,7 +37,6 @@ import type { MaintenanceToolsDeps } from './tools/instance-maintenance.js';
 import type { SessionControlDeps } from './tools/instance-sessions.js';
 import type { DiagnosticsDeps } from './tools/instance-diagnostics.js';
 import type { AgentRegistry } from './agents/registry.js';
-import { DEFAULT_AGENT_ID, resolveAgentRoleAlias } from './agents/index.js';
 import type { McpManager } from './mcp/manager.js';
 import type { RemoteBackendClient } from '../remote/client.js';
 import type { McpRegistryRepository } from '../storage/ports/mcp-registry-repository.js';
@@ -73,19 +61,10 @@ import { MicroPipeline } from './router/micro/index.js';
 import { TaskClassifier } from './router/micro/task-classifier.js';
 import { RulesModel, EmbeddingModel, MicroLlmModel, DecisionModel } from './router/micro/models/index.js';
 import type { MicroModel } from './router/micro/models/base.js';
-import {
-  PermissionApprovalManager,
-  toRestoredPendingApproval,
-  type PendingApproval,
-  type PendingApprovalResolution,
-} from './permission/approval.js';
+import { PermissionApprovalManager, type PendingApproval, type PendingApprovalResolution } from './permission/approval.js';
 import type { PermissionAuditSink } from './permission/permission-audit.js';
-import type {
-  PendingApprovalRecord,
-  PendingApprovalRepository,
-} from '../storage/ports/pending-approval-repository.js';
+import type { PendingApprovalRepository } from '../storage/ports/pending-approval-repository.js';
 import { emptyPermissionConfig } from './permission/derive.js';
-import { resolveEffectivePermission } from './permission/effective.js';
 import { createFileStorage } from '../storage/storage-context.js';
 import type { SSHKeyRepository } from '../storage/ports/ssh-key-repository.js';
 import type { ProjectStoreLike } from '../storage/project-store.js';
@@ -93,7 +72,6 @@ import { GitService } from '../git/git-service.js';
 import { DEFAULT_DOOM_LOOP_MODE, DoomLoopStopError, type DoomLoopMode } from './llm-error.js';
 // Финальный шаг по лимиту шагов (общая механика opencode с циклом саб-агента)
 // собирается фазой подготовки шага (`orchestrator/phases/tool-loop-prepare.ts`).
-import { WorktreeDirectoryMissingError } from './worktree/errors.js';
 import type { WorktreeService } from './worktree/service.js';
 // ADR-115: ссылки на вложения → байты: единственный шов перед вызовом провайдера
 // (ADR-095 шаг O9b: реализация — `orchestrator/media.ts`).
@@ -104,20 +82,10 @@ import type { WorktreeService } from './worktree/service.js';
 // `findOpenToolCallsInHistory` — тот же чистый поиск открытых вызовов, что у шва:
 // им проверяется, есть ли исполнять что-то после ответа на восстановленное
 // ожидание подтверждения (ADR-155, аддендум B2).
-import { findOpenToolCallsInHistory, type ToolCallResult } from './orchestrator/turn-repair.js';
 // ADR-155 (аддендум): результат закрытия открытых вызовов в начале хода — тот же
 // тип, что отдаёт вынесенный шов (`orchestrator/resume-open-calls.ts`).
-import {
-  startSubagentResume,
-  beginSubagentResumeRun,
-  replayOpenTaskCalls,
-  replayChildResume,
-  subagentResumeDeps,
-  type SubagentResumeDepsSource,
-  type SubagentResumeRun,
-} from './orchestrator/subagent-resume.js';
+import { startSubagentResume, replayOpenTaskCalls, subagentResumeDeps } from './orchestrator/subagent-resume.js';
 
-import type { RepairOpenCallsResult } from './orchestrator/turn-repair-replay.js';
 // ADR-155 (аддендум B2) × ADR-029: тип входа шва «Разрешить в сессии» для
 // восстановленного ожидания — его получает прогон саб-агента через `extra`.
 import type { HookBus } from './hooks/hook-bus.js';
@@ -148,24 +116,12 @@ import { browserProfileCatalog, executionProfileCatalog } from '../execution/rou
 // PROP-135: профили исполнения/браузера хода резолвит пролог
 // (`orchestrator/phases/tool-loop-start.ts`); здесь остались типы каталогов.
 import type { ExecutionProfileCatalog } from '../execution/profile-binding.js';
-import { loadProtectedPaths } from './security/protected-paths.js';
-import type { ProtectedPathsPolicy } from './security/protected-paths.js';
 // PROP-136 (слайс 136a): append-only аудит исполнений shell/песочных команд.
-import {
-  DEFAULT_COMMAND_AUDIT_RETENTION_DAYS,
-  commandFromToolArgs,
-  isCommandAuditTool,
-  prepareCommandForAudit,
-} from './security/command-audit.js';
+import { DEFAULT_COMMAND_AUDIT_RETENTION_DAYS } from './security/command-audit.js';
 // PROP-136b (слайс 136b-2a): зеркальный внешний чекер команд — ранний отказ/UX
 // и запись вердикта в аудит исполнений (принуждение — на исполнителе).
-import type {
-  CommandPolicyInput,
-  CommandPolicyProvider,
-
-} from './security/command-policy.js';
-import { GatewayProvider, AuditLogger, RateLimiter, ObfuscationMapStore, SecretAutoCapture, SecretValuesCache, obfuscateSecrets, maskSecret, DISABLED_GATEWAY_CONFIG, LlmFilterRegistry } from './gateway/index.js';
-import type { SessionSecretValues } from './gateway/index.js';
+import type { CommandPolicyProvider } from './security/command-policy.js';
+import { AuditLogger, RateLimiter, ObfuscationMapStore, SecretAutoCapture, SecretValuesCache, DISABLED_GATEWAY_CONFIG, LlmFilterRegistry } from './gateway/index.js';
 import type { SecretPatternRepository } from '../storage/ports/secret-pattern-repository.js';
 import type { MetricsRegistry } from '../metrics/registry.js';
 import type { ProviderLoadRegistry } from './llm/concurrency.js';
@@ -177,7 +133,6 @@ import type { BudgetGate } from '../budgets/types.js';
 // лимитом вывода, не исполняются — модели возвращается причина с подсказкой.
 // ADR-095 (шаг 6a): вынесенные модули оркестратора (тонкие делегации).
 import { computeMessageCost, resolveMessageModel, estimateUsage, estimatePromptChars as estimatePromptCharsFn } from './orchestrator/usage.js';
-import { recordAuxUsage, type AuxUsageInput } from './usage-accounting.js';
 import { publishFsChange } from './orchestrator/fs-change.js';
 import type { SteerRequeueResult } from './steering/apply.js';
 import { saveAssistantMessage, getAssistantSecrets, resolveAssistantStatus } from './orchestrator/persistence.js';
@@ -196,60 +151,50 @@ import {
 // ADR-095 (шаг O1): единственная сборка `ToolContext` вызова тула — вынесена
 // вместе со своими входами (`ToolContextDeps`). `resolveWorkspaceSubPath` —
 // публичная точка входа фасада, реализация переехала туда же.
-import { buildToolContext, type ToolContextDeps } from './orchestrator/tool-context.js';
+import { buildToolContext } from './orchestrator/tool-context.js';
 // ADR-118 §1/§4: единая точка публикации `turn.*`/`step.*`/`part.*` и
 // детерминированных идентификаторов частей (`msg:text:N`, `callId`).
-import {
-  publishTurnFinished,
-  publishTurnStarted,
-} from './orchestrator/turn-events.js';
-import { handleLlmFailure, type LlmFailureContext } from './orchestrator/errors.js';
-import { getEffectiveModel, wrapWithGateway, getProvider, routeProvider, modelGroupTurnKey, type ProviderOverrides, type RouteProviderDeps, type RouteProviderOptions, type RouteProviderResult } from './orchestrator/routing.js';;
+import { publishTurnFinished, publishTurnStarted } from './orchestrator/turn-events.js';
+import { wrapWithGateway, getProvider, routeProvider, modelGroupTurnKey } from './orchestrator/routing.js';;
 // ACL модели: тот же резолвер доступа, что у HTTP-приёма, WS-канала и тула `task`.
-import { findForbiddenModelPair, type ModelAccessHolder, type ModelAccessPrincipal, type ModelPairRef } from '../models/model-access.js';
+import { type ModelAccessHolder, type ModelAccessPrincipal } from '../models/model-access.js';
 // ADR-156: модель-группы (балансиры) — резолв варианта на границе хода.
 import type { ModelGroupAttemptsTracker, ModelGroupPairKey, ModelGroupResolution } from '../models/model-groups.js';
 import { DEFAULT_MAX_OUTPUT_TOKENS } from './orchestrator/max-output.js';
-import { sessionMessagesToLlm as sessionMessagesToLlmFn, buildPromptHistoryInfo as buildPromptHistoryInfoFn, lastPromptMeta as lastPromptMetaFn, type CurrentModelPair, type LlmHistoryOptions } from './orchestrator/prompt-info.js';
-import { publishLocalCompletion as publishLocalCompletionFn, finishLocalCommand as finishLocalCommandFn, type FinishLocalCommandDeps, type LocalCommandDescriptor } from './orchestrator/commands.js';
-import { handleDebugSystemMessage as handleDebugSystemMessageFn, type DebugSystemMessageDeps } from './orchestrator/debug.js';
-import { handleSummarization as handleSummarizationFn, type SummarizationDeps } from './orchestrator/summarization.js';
-import { type ProcessEarlyDeps, type ProcessCommandArgs } from './orchestrator/phases/process-early.js';;
-import { runProcessFinalize, type ProcessFinalizeDeps } from './orchestrator/phases/process-finalize.js';
-import { runProcessSetup, type ProcessSetupDeps, type MemoryContextEntry, type RepairTurnProvider } from './orchestrator/phases/process-setup.js';
+import { sessionMessagesToLlm as sessionMessagesToLlmFn, type CurrentModelPair, type LlmHistoryOptions } from './orchestrator/prompt-info.js';
+import { publishLocalCompletion as publishLocalCompletionFn, finishLocalCommand as finishLocalCommandFn } from './orchestrator/commands.js';
+import { handleDebugSystemMessage as handleDebugSystemMessageFn } from './orchestrator/debug.js';
+import { handleSummarization as handleSummarizationFn } from './orchestrator/summarization.js';
+import { runProcessFinalize } from './orchestrator/phases/process-finalize.js';
+import { runProcessSetup, type MemoryContextEntry } from './orchestrator/phases/process-setup.js';
 // ADR-095 (шаг O2): первая фаза цикла Tool Use — подготовка шага хода.
-import { runToolLoopPrepare, type ToolLoopPrepareDeps } from './orchestrator/phases/tool-loop-prepare.js';
+import { runToolLoopPrepare } from './orchestrator/phases/tool-loop-prepare.js';
 // ADR-095 (шаг O3): пролог хода — принципал/проект/права/профили и ранние выходы.
-import { runToolLoopStart, type ToolLoopStartDeps } from './orchestrator/phases/tool-loop-start.js';
+import { runToolLoopStart } from './orchestrator/phases/tool-loop-start.js';
 // ADR-095 (шаг O4a): состояние хода — единый объект накоплений (`st`).
 import { createToolLoopState } from './orchestrator/tool-loop/cycle-state.js';
 // ADR-095 (шаг O4b): вызов провайдера и стрим шага — ресурсы шага, окно
 // контекста, накопление ответа и классификация исхода вызова.
-import { runToolLoopCall, type ToolLoopCallDeps } from './orchestrator/phases/tool-loop-call.js';
+import { runToolLoopCall } from './orchestrator/phases/tool-loop-call.js';
 // ADR-095 (шаг O6): исход шага — persist шага/сообщения, публикации закрытия
 // шага и хода, лимит вывода и фоллбеки; решение исполняет тело цикла.
-import { runToolLoopOutcome, type ToolLoopOutcomeDeps } from './orchestrator/phases/tool-loop-outcome.js';
+import { runToolLoopOutcome } from './orchestrator/phases/tool-loop-outcome.js';
 import type { AnalyticsRecorder } from '../analytics/recorder.js';
 // ADR-095 (шаг O5a): исполнение батча тулов шага — план вызовов, права и
 // подтверждения, исполнение и фиксация результатов (модули `tool-loop-*`).
 
-import { runToolLoopExecute, type ToolLoopExecuteDeps } from './orchestrator/phases/tool-loop-execute.js';
+import { runToolLoopExecute } from './orchestrator/phases/tool-loop-execute.js';
 
 // ADR-095 (шаг O5b-1): ранний путь ввода — `/`-команды, `$name`-скиллы и
 // `!name`-скрипты — вынесен вместе со своими хелперами (ADR-126).
-import {
-  handleCommand,
-  handleDollarSkills,
-  handleScriptRun,
-  type CommandHandlerDeps,
-} from './orchestrator/command-handlers.js';
+import { handleCommand, handleDollarSkills, handleScriptRun } from './orchestrator/command-handlers.js';
 // ADR-095 (шаг O5b-2): восстановление открытых tool-вызовов в начале хода
 // (ADR-155) — доменные резолверы, переисполнение и tombstone.
-import { repairOpenCalls, type RepairOpenCallsDeps } from './orchestrator/resume-open-calls.js';
+import { repairOpenCalls } from './orchestrator/resume-open-calls.js';
 
 
 // ADR-095 (шаг O8b): сборщики зависимостей швов вынесены (тонкие делегаты ниже).
-import { type AttachmentCaches, type OrchestratorDepsSource } from './orchestrator/deps-wiring.js';
+import { type AttachmentCaches, type OrchestratorDepsSource, type ProtectedPathsCache } from './orchestrator/deps-wiring.js';
 import { bindSource } from './orchestrator/deps-wiring.js';
 // ADR-095 (шаг O9b): медиа и вложения — порты, инъекция, шов доставки и сжатие
 // контекста посреди хода.
@@ -287,7 +232,6 @@ import {
 // ADR-095 (шаг O9e): промпт и композер — сборка `ComposerContext`, выборка
 // инструментов, проектные инструкции и read-only диагностика промпта.
 import {
-  availabilityPredicate,
   buildComposerContext,
   buildToolSelection,
   collectComposerMcpServers,
@@ -295,15 +239,57 @@ import {
   instructionsInjectionPolicy,
   resolveProjectInstructions,
 } from './orchestrator/prompt.js';
-// ADR-095 (шаг O9e): предикаты доступности и MCP-скоуп — `orchestrator/misc.ts`.
+// ADR-095 (шаг O9e/O9f): предикаты доступности, MCP-скоуп, сессионные хелперы,
+// резолверы прав/проекта и терминальный исход хода — `orchestrator/misc.ts`.
 import {
+  calibrateTokenRatio,
+  collectSkillsCatalog,
   collectUnavailableTools,
-  isAdminDisabled,
+  effectivePermission,
+  findForbiddenModelAccess,
+  getProtectedPaths,
+  getProtectedPathsEnabled,
+  handleSessionLlmFailure,
+  interviewEligible,
+  loadProject,
+  loadTokenRatio,
+  recordAuxUsageForSession,
   resolveActiveMcpServers,
+  resolveAgentDefinition,
+  resolveEffectiveAgentRole,
   resolveMcpDecisions,
-  resolveMcpServerStatus,
+  resolveMcpServers,
+  resolveSchedulerActive,
+  schedulerCurrentTurn,
+  securityMessage,
+  skillScopeFor,
 } from './orchestrator/misc.js';
-import { buildCommandHandlerDeps, buildDebugSystemMessageDeps, buildFinishLocalCommandDeps, buildPersistenceDeps, buildProcessEarlyDeps, buildProcessFinalizeDeps, buildProcessSetupDeps, buildRepairOpenCallsDeps, buildRoutingDeps, buildSubagentResumeDepsSource, buildSummarizationDeps, buildToolContextDeps, buildToolLoopCallDeps, buildToolLoopExecuteDeps, buildToolLoopOutcomeDeps, buildToolLoopPrepareDeps, buildToolLoopStartDeps } from './orchestrator/deps-wiring-turn.js';
+// ADR-095 (шаг O9f): авто-именование сессии — `orchestrator/auto-title.ts`.
+import { autoTitleAfterEarlyResponse, maybeAutoTitle, regenerateTitle } from './orchestrator/auto-title.js';
+// ADR-095 (шаг O9f): обфускация и аудит исполнений — `orchestrator/security.ts`.
+import {
+  buildCommandAuditBase,
+  buildCommandPolicyInput,
+  getObfuscationMap,
+  obfuscateUserMessageForHistory,
+} from './orchestrator/security.js';
+// ADR-095 (шаг O9f): ожидания подтверждения — `orchestrator/approvals.ts`.
+import {
+  answerRestoredApproval,
+  clearPendingApproval,
+  grantSessionToolAllow,
+  holdPendingApproval,
+  isOpenToolCall,
+  listPendingApprovalCounts,
+  listPendingApprovals,
+  resolvePendingApproval,
+  restorePendingApprovals,
+} from './orchestrator/approvals.js';
+import { buildCommandHandlerDeps, buildDebugSystemMessageDeps, buildFinishLocalCommandDeps, buildPersistenceDeps, buildProcessFinalizeDeps, buildProcessSetupDeps, buildRepairOpenCallsDeps, buildRoutingDeps, buildSubagentResumeDepsSource, buildSummarizationDeps, buildToolContextDeps, buildToolLoopCallDeps, buildToolLoopExecuteDeps, buildToolLoopOutcomeDeps, buildToolLoopPrepareDeps, buildToolLoopStartDeps } from './orchestrator/deps-wiring-turn.js';
+// ADR-095 (шаг O9f): gateway-обвязка — `orchestrator/gateway.ts`.
+import { decisionGatewayFactory, optimizerGatewayHooks, poolGatewayFactory } from './orchestrator/gateway.js';
+// ADR-095 (шаг O9f): резолверы рабочего каталога — `orchestrator/workspace.ts`.
+import { resolveProjectWorkspace, resolveSessionWorkingDir, resolveWorkingDir } from './orchestrator/workspace.js';
 
 
 import type { OrchestratorOptions } from './orchestrator/options.js';
@@ -313,9 +299,7 @@ import type {
   PermissionGrantTrigger,
   ProcessMessageResult,
   PromptDiagnostics,
-  RepairOpenCallsTurnInput,
   RestoredApprovalOutcome,
-  ToolContextInput,
 } from './orchestrator/types.js';
 
 // ADR-095 (шаг O8a): типы и публичные объявления вынесены в
@@ -401,9 +385,6 @@ function defaultSecurityConfig(): SecurityConfig {
  * Подготовленный resume-прогон дочерней сессии (`_beginSubagentResumeRun`):
  * `streamId`/сигнал отмены для прогона и идемпотентное завершение.
  */
-/** ADR-084: безопасный дефолт gateway-конфига для decision-провайдеров (см. `DISABLED_GATEWAY_CONFIG`). */
-const DEFAULT_DECISION_GATEWAY_CONFIG: LLMGatewayConfig = DISABLED_GATEWAY_CONFIG;
-
 /**
  * ChatOrchestrator — единый оркестратор обработки чат-сообщений.
  * Предоставляет processMessage callback для QueueProcessor.
@@ -849,9 +830,13 @@ export class ChatOrchestrator {
   /** ADR-069 Фаза 2b: lazy-догрузка вложенных инструкций в tool result. */
   private readonly _lazyInstructions: LazyInstructionsLoader | null;
   private _providerPool: ProviderPool | null;
-  /** Политика защищённых путей (СКВОЗНАЯ проверка файловых тулов + shell) — ленивая загрузка с кэшем. */
-  private _protectedPaths: ProtectedPathsPolicy | null = null;
-  private _protectedPathsLoaded = false;
+  /**
+   * Политика защищённых путей (СКВОЗНАЯ проверка файловых тулов + shell) —
+   * ленивая загрузка с кэшем. Держатель, а не два поля: снимок полей фасада
+   * (`_depsSource()`) создаётся на каждый вызов, поэтому мутация кэша в снимке
+   * не пережила бы и одного обращения (тот же приём, что у `AttachmentCaches`).
+   */
+  private readonly _protectedPathsCache: ProtectedPathsCache = { policy: null, loaded: false };
   /** ADR-102: сборщик роллапов аналитики (`null` — запись выключена). */
   private readonly _analytics: AnalyticsRecorder | null;
   /** ADR-157: шов бюджета (граница шага + дельта-учёт); `null` — лимитов нет. */
@@ -860,89 +845,6 @@ export class ChatOrchestrator {
   /** Публичный доступ к реестру агентов (для сериализации modeApplicable). */
   get agentRegistry(): AgentRegistry | null {
     return this._agentRegistry;
-  }
-
-  /**
-   * Эффективная роль агента с учётом алиасов прежнего набора ролей.
-   *
-   * У старых сессий `settings.agentRole` может хранить id роли, которой в
-   * текущем наборе нет (`pm`, `developer`, `qa`, `analyst`, `auditor`): набор
-   * заменён на `leader`/`fixer`/`tester`/`researcher`/`security-auditor`, но
-   * метка в сессии историческая и не переписывается. Правило:
-   *  - роль не задана — как есть;
-   *  - реестр знает роль — как есть;
-   *  - иначе алиас (`pm` → `leader`) существует и целевой агент есть в
-   *    реестре — возвращается алиас (промпт, capabilities, лимиты — целевого
-   *    агента);
-   *  - иначе исходная роль: дальше сработает прежний фоллбек `assistant`
-   *    (`_resolveAgentDefinition` с предупреждением).
-   */
-  private _commandHandlerDeps(): CommandHandlerDeps {
-    return buildCommandHandlerDeps(this._depsSource());
-  }
-
-  private _finishLocalCommandDeps(): FinishLocalCommandDeps {
-    return buildFinishLocalCommandDeps(this._depsSource());
-  }
-
-  private _processEarlyDeps(): ProcessEarlyDeps {
-    return buildProcessEarlyDeps(this._depsSource());
-  }
-
-  private _toolContextDeps(session: Session): ToolContextDeps {
-    return buildToolContextDeps(this._depsSource(), session);
-  }
-
-  private _repairOpenCallsDeps(): RepairOpenCallsDeps {
-    return buildRepairOpenCallsDeps(this._depsSource());
-  }
-
-  private _processSetupDeps(repairTurn?: RepairOpenCallsTurnInput): ProcessSetupDeps {
-    return buildProcessSetupDeps(this._depsSource(), repairTurn);
-  }
-  private _processFinalizeDeps(media: {
-    session: Session;
-    language: string;
-    workingDir: string;
-    workspaceReady: boolean;
-  }): ProcessFinalizeDeps {
-    return buildProcessFinalizeDeps(this._depsSource(), media);
-  }
-
-  private _toolLoopPrepareDeps(session: Session): ToolLoopPrepareDeps {
-    return buildToolLoopPrepareDeps(this._depsSource(), session);
-  }
-
-  private _toolLoopStartDeps(): ToolLoopStartDeps {
-    return buildToolLoopStartDeps(this._depsSource());
-  }
-
-  private _toolLoopCallDeps(): ToolLoopCallDeps {
-    return buildToolLoopCallDeps(this._depsSource());
-  }
-
-  private _toolLoopOutcomeDeps(): ToolLoopOutcomeDeps {
-    return buildToolLoopOutcomeDeps(this._depsSource());
-  }
-
-  private _toolLoopExecuteDeps(): ToolLoopExecuteDeps {
-    return buildToolLoopExecuteDeps(this._depsSource());
-  }
-
-  private _subagentResumeDepsSource(): SubagentResumeDepsSource {
-    return buildSubagentResumeDepsSource(this._depsSource());
-  }
-
-  private _debugSystemMessageDeps(): DebugSystemMessageDeps {
-    return buildDebugSystemMessageDeps(this._depsSource());
-  }
-
-  private _summarizationDeps(): SummarizationDeps {
-    return buildSummarizationDeps(this._depsSource());
-  }
-
-  private _routingDeps(): RouteProviderDeps {
-    return buildRoutingDeps(this._depsSource());
   }
 
   /**
@@ -967,24 +869,25 @@ export class ChatOrchestrator {
       attachmentsDroppedTemplate: bindSource(attachmentsDroppedTemplate, () => this._depsSource()),
       authorityGate: this._authorityGate,
       authorityShadow: this._authorityShadow,
-      autoTitleAfterEarlyResponse: this._autoTitleAfterEarlyResponse.bind(this),
+      autoTitle: this._autoTitle,
+      autoTitleAfterEarlyResponse: bindSource(autoTitleAfterEarlyResponse, () => this._depsSource()),
       backgroundEnabled: this._backgroundEnabled,
       backgroundService: this._backgroundService,
       blobRefs: this._blobRefs,
       blobs: this._blobs,
       browserProfileCatalog: this._browserProfileCatalog,
       budgets: this._budgets,
-      buildCommandAuditBase: this._buildCommandAuditBase.bind(this),
-      buildCommandPolicyInput: this._buildCommandPolicyInput.bind(this),
+      buildCommandAuditBase: bindSource(buildCommandAuditBase, () => this._depsSource()),
+      buildCommandPolicyInput: bindSource(buildCommandPolicyInput, () => this._depsSource()),
       buildComposerContext: bindSource(buildComposerContext, () => this._depsSource()),
       buildPermissionPreview: bindSource(buildPermissionPreviewForTool, () => this._depsSource()),
-      buildToolContext: this._buildToolContext.bind(this),
+      buildToolContext: (params) => buildToolContext(params, buildToolContextDeps(this._depsSource(), params.session)),
       buildToolSelection: bindSource(buildToolSelection, () => this._depsSource()),
       cachePolicy: this._cachePolicy,
-      calibrateTokenRatio: this._calibrateTokenRatio.bind(this),
+      calibrateTokenRatio: bindSource(calibrateTokenRatio, () => this._depsSource()),
       cancellationTokens: this._cancellationTokens,
       collectComposerMcpServers: bindSource(collectComposerMcpServers, () => this._depsSource()),
-      collectSkillsCatalog: this._collectSkillsCatalog.bind(this),
+      collectSkillsCatalog: bindSource(collectSkillsCatalog, () => this._depsSource()),
       collectUnavailableTools: bindSource(collectUnavailableTools, () => this._depsSource()),
       commandAudit: this._commandAudit,
       commandPolicy: this._commandPolicy,
@@ -1001,7 +904,7 @@ export class ChatOrchestrator {
       diagnostics: this._diagnostics,
       dictionaryStore: this._dictionaryStore,
       doomLoopMode: this._doomLoopMode,
-      effectivePermission: this._effectivePermission.bind(this),
+      effectivePermission: bindSource(effectivePermission, () => this._depsSource()),
       environmentKind: this._environmentKind,
       estimatePromptChars: estimatePromptCharsFn,
       estimateUsage,
@@ -1009,8 +912,9 @@ export class ChatOrchestrator {
       executionPort: this._executionPort,
       executionProfileCatalog: this._executionProfileCatalog,
       executionRouter: this._executionRouter,
-      findForbiddenModelAccess: this._findForbiddenModelAccess.bind(this),
-      finishLocalCommand: this._finishLocalCommand.bind(this),
+      findForbiddenModelAccess: bindSource(findForbiddenModelAccess, () => this._depsSource()),
+      finishLocalCommand: (session, userMessage, publishChunk, output, streamId, command) =>
+        finishLocalCommandFn(session, userMessage, publishChunk, output, streamId, command, buildFinishLocalCommandDeps(this._depsSource())),
       gatewayAudit: this._gatewayAudit,
       gatewayConfig: this._gatewayConfig,
       gatewayPatternStore: this._gatewayPatternStore,
@@ -1023,10 +927,11 @@ export class ChatOrchestrator {
       getBackgroundEnabled: this._getBackgroundEnabled,
       getMcpNetworkPolicy: this._getMcpNetworkPolicy,
       getMoveService: this._getMoveService,
-      getObfuscationMap: this._getObfuscationMap.bind(this),
-      getProtectedPaths: this._getProtectedPaths.bind(this),
-      getProtectedPathsEnabled: this._getProtectedPathsEnabled.bind(this),
-      getProvider: this._getProvider.bind(this),
+      getObfuscationMap: bindSource(getObfuscationMap, () => this._depsSource()),
+      getProtectedPaths: bindSource(getProtectedPaths, () => this._depsSource()),
+      getProtectedPathsEnabled: bindSource(getProtectedPathsEnabled, () => this._depsSource()),
+      getProvider: (providerName, session, reasoningLevel, overrides) =>
+        getProvider(providerName, session, reasoningLevel, buildRoutingDeps(this._depsSource()), overrides),
       getRecoveryBudget: this._getRecoveryBudget,
       getRemoteClient: this._getRemoteClient,
       getRequestSessionService: this._getRequestSessionService,
@@ -1038,30 +943,33 @@ export class ChatOrchestrator {
       gitNetworkTimeoutMs: this._gitNetworkTimeoutMs,
       gitService: this._gitService,
       grantRestoredSessionAllow: bindSource(grantRestoredSessionAllow, () => this._depsSource()),
-      grantSessionAllowResolved: this.grantSessionToolAllow.bind(this),
+      grantSessionAllowResolved: bindSource(grantSessionToolAllow, () => this._depsSource()),
       grantSessionToolAllow: bindSource(grantSessionToolAllowFn, () => this._depsSource()),
-      handleCommand: this._handleCommand.bind(this),
-      handleDebugSystemMessage: this._handleDebugSystemMessage.bind(this),
-      handleDollarSkills: this._handleDollarSkills.bind(this),
+      handleCommand: (args) => handleCommand(args, buildCommandHandlerDeps(this._depsSource())),
+      handleDebugSystemMessage: (session, message, signal, publishChunk, debugCollector, streamId, reasoningLevel, attempt) =>
+        handleDebugSystemMessageFn(session, message, signal, publishChunk, debugCollector, streamId, reasoningLevel, attempt, buildDebugSystemMessageDeps(this._depsSource())),
+      handleDollarSkills: (args) => handleDollarSkills(args, buildCommandHandlerDeps(this._depsSource())),
       handleInterruptedGeneration: bindSource(handleInterruptedGeneration, () => this._depsSource()),
-      handleLlmFailure: this._handleLlmFailure.bind(this),
-      handleScriptRun: this._handleScriptRun.bind(this),
-      handleSummarization: this._handleSummarization.bind(this),
+      handleLlmFailure: bindSource(handleSessionLlmFailure, () => this._depsSource()),
+      handleScriptRun: (args) => handleScriptRun(args, buildCommandHandlerDeps(this._depsSource())),
+      handleSummarization: (session, message, signal, publishChunk, debugCollector, streamId, attempt) =>
+        handleSummarizationFn(session, message, signal, publishChunk, debugCollector, streamId, attempt, buildSummarizationDeps(this._depsSource())),
       hooks: this._hooks,
       instanceMeta: this._instanceMeta,
       instructionsInjectionPolicy: bindSource(instructionsInjectionPolicy, () => this._depsSource()),
       instructionsResolver: this._instructionsResolver,
       instructionsTurnMemo: this._instructionsTurnMemo,
-      interviewEligible: this._interviewEligible.bind(this),
+      interviewEligible: bindSource(interviewEligible, () => this._depsSource()),
       isBackgroundEnabled: this.isBackgroundEnabled.bind(this),
       isCancelRequested: this._isCancelRequested,
+      isSchedulerActive: this._isSchedulerActive,
       lazyInstructions: this._lazyInstructions,
       listModels: this._listModels,
       llmFilters: this._llmFilters,
       llmMaxRetries: this._llmMaxRetries,
-      loadProject: this._loadProject.bind(this),
+      loadProject: bindSource(loadProject, () => this._depsSource()),
       loadRegistry: this._loadRegistry,
-      loadTokenRatio: this._loadTokenRatio.bind(this),
+      loadTokenRatio: bindSource(loadTokenRatio, () => this._depsSource()),
       maintenance: this._maintenance,
       mcpManager: this._mcpManager,
       mcpPolicy: this._mcpPolicy,
@@ -1072,8 +980,9 @@ export class ChatOrchestrator {
       modelGroupHealth: this._modelGroupHealth,
       modelPriceLoader: this._modelPriceLoader,
       obfMapStore: this._obfMapStore,
-      obfuscateUserMessageForHistory: this.obfuscateUserMessageForHistory.bind(this),
+      obfuscateUserMessageForHistory: bindSource(obfuscateUserMessageForHistory, () => this._depsSource()),
       onMemoryContext: this._onMemoryContext,
+      onTokenRatioCalibrated: this._onTokenRatioCalibrated,
       optimizer: this._optimizer,
       pendingApprovalRepository: this._pendingApprovalRepository,
       permissionAudit: this._permissionAudit,
@@ -1085,27 +994,28 @@ export class ChatOrchestrator {
       profilesStore: this._profilesStore,
       projectStore: this._projectStore,
       promptBlockMaxChars: this._promptBlockMaxChars,
+      protectedPathsCache: this._protectedPathsCache,
       providerAvailability: this._providerAvailability,
       providerLoader: this._providerLoader,
       publishFsChange: (session, toolName, toolResult, workingDir, args) =>
         publishFsChange(session, toolName, toolResult, workingDir, this._eventBus, args),
       publishLocalCompletion: publishLocalCompletionFn,
       questionService: this._questionService,
-      recordAuxUsage: this._recordAuxUsage.bind(this),
+      recordAuxUsage: bindSource(recordAuxUsageForSession, () => this._depsSource()),
       recordDeriveUsage: bindSource(recordDeriveUsage, () => this._depsSource()),
       registerCancelToken: this.registerCancelToken.bind(this),
-      repairOpenCalls: this._repairOpenCalls.bind(this),
+      repairOpenCalls: (turn) => repairOpenCalls(turn, buildRepairOpenCallsDeps(this._depsSource())),
       replayInFlight: this._replayInFlight,
       requeueSteerMessages: this._requeueSteerMessages,
       resolveActiveMcpServers: bindSource(resolveActiveMcpServers, () => this._depsSource()),
-      resolveAgentDefinition: this._resolveAgentDefinition.bind(this),
+      resolveAgentDefinition: bindSource(resolveAgentDefinition, () => this._depsSource()),
       resolveAssistantStatus,
       resolveAttachmentBlobs: bindSource(resolveAttachmentBlobs, () => this._depsSource()),
       resolveContextFitReserve: bindSource(resolveContextFitReserve, () => this._depsSource()),
       resolveContextWindow: this._resolveContextWindow,
-      resolveEffectiveAgentRole: this._resolveEffectiveAgentRole.bind(this),
+      resolveEffectiveAgentRole: bindSource(resolveEffectiveAgentRole, () => this._depsSource()),
       resolveMcpDecisions: bindSource(resolveMcpDecisions, () => this._depsSource()),
-      resolveMcpServers: this.resolveMcpServers.bind(this),
+      resolveMcpServers: bindSource(resolveMcpServers, () => this._depsSource()),
       resolveMessageModel,
       resolveModalities: this._resolveModalities,
       resolveModelAccess: this._resolveModelAccess,
@@ -1116,18 +1026,19 @@ export class ChatOrchestrator {
       resolveModelMaxOutputTokens: this._resolveModelMaxOutputTokens,
       resolveModelProviders: this._resolveModelProviders,
       resolveProjectInstructions: bindSource(resolveProjectInstructions, () => this._depsSource()),
-      resolveProjectWorkspace: this._resolveProjectWorkspace.bind(this),
-      resolveSchedulerActive: this._resolveSchedulerActive.bind(this),
-      resolveSessionWorkingDir: this._resolveSessionWorkingDir.bind(this),
+      resolveProjectWorkspace: bindSource(resolveProjectWorkspace, () => this._depsSource()),
+      resolveSchedulerActive: bindSource(resolveSchedulerActive, () => this._depsSource()),
+      resolveSessionWorkingDir: bindSource(resolveSessionWorkingDir, () => this._depsSource()),
       resolveToolPrincipal: bindSource(resolveToolPrincipal, () => this._depsSource()),
-      resolveWorkingDir: this._resolveWorkingDir.bind(this),
-      routeProvider: this._routeProvider.bind(this),
+      resolveWorkingDir: bindSource(resolveWorkingDir, () => this._depsSource()),
+      routeProvider: (session, message, reasoningLevel, debugCollector, overrides, routeOptions) =>
+        routeProvider(session, message, reasoningLevel, debugCollector, buildRoutingDeps(this._depsSource()), overrides, routeOptions),
       router: this._router,
       routerConfig: this._routerConfig,
       runtimeDeps: this._runtimeDeps,
       saveAssistantMessage: (...args) =>
         saveAssistantMessage(buildPersistenceDeps(this._depsSource()), ...args),
-      schedulerCurrentTurn: this._schedulerCurrentTurn.bind(this),
+      schedulerCurrentTurn: bindSource(schedulerCurrentTurn, () => this._depsSource()),
       scriptService: this._scriptService,
       secretAuthority: this._secretAuthority,
       secretAutoCapture: this._secretAutoCapture,
@@ -1135,11 +1046,11 @@ export class ChatOrchestrator {
       secretValues: this._secretValues,
       securityAudit: this._securityAudit,
       securityConfig: this._securityConfig,
-      securityMessage: this._securityMessage.bind(this),
+      securityMessage: bindSource(securityMessage, () => this._depsSource()),
       sessionControl: this._sessionControl,
       sessionManager: this._sessionManager,
       skillRuntime: this._skillRuntime,
-      skillScopeFor: this._skillScopeFor.bind(this),
+      skillScopeFor: bindSource(skillScopeFor, () => this._depsSource()),
       skillsDisabled: this._skillsDisabled,
       sshKeyStore: this._sshKeyStore,
       streamPersistIntervalMs: this._streamPersistIntervalMs,
@@ -1148,6 +1059,7 @@ export class ChatOrchestrator {
       subagentMaxInputTokens: this._subagentMaxInputTokens,
       terminalService: this._terminalService,
       timerRepository: this._timerRepository,
+      tokenRatioLoader: this._tokenRatioLoader,
       toolOutputLimits: this._toolOutputLimits,
       toolRegistry: this._toolRegistry,
       toolsDisabled: this._toolsDisabled,
@@ -1156,59 +1068,16 @@ export class ChatOrchestrator {
       tryOverflowRecovery: bindSource(tryOverflowRecovery, () => this._depsSource()),
       unregisterCancelToken: this.unregisterCancelToken.bind(this),
       vaultSecrets: this._vaultSecrets,
+      warnedUnknownAgentRoles: this._warnedUnknownAgentRoles,
       workspaceManaged: this._workspaceManaged,
       workspacesRoot: this._workspacesRoot,
       worktreeService: this._worktreeService,
       wrapProviderWithGateway: this.wrapProviderWithGateway.bind(this),
-      wrapWithGateway: this._wrapWithGateway.bind(this),
+      wrapWithGateway: (provider, session) =>
+        wrapWithGateway(provider, session, buildRoutingDeps(this._depsSource()).gateway),
     };
   }
 
-  private _resolveEffectiveAgentRole(agentRole: string | undefined): string | undefined {
-    if (!agentRole || !this._agentRegistry) return agentRole;
-    if (this._agentRegistry.get(agentRole)) return agentRole;
-    const alias = resolveAgentRoleAlias(agentRole);
-    if (alias && this._agentRegistry.get(alias)) return alias;
-    return agentRole;
-  }
-
-
-  /**
-   * Определение агента по роли с фоллбеком на агента по умолчанию.
-   *
-   * В инстансах с историей `settings.agentRole` может ссылаться на роль,
-   * которой больше нет в наборе (например, удалённая роль из прежнего набора
-   * `pm`/`developer`/`qa`/…). Сначала пробуется алиас прежней роли
-   * (`resolveAgentRoleAlias`: `pm` → `leader`), и только если его нет в
-   * реестре — **определение агента по умолчанию** (`DEFAULT_AGENT_ID` —
-   * `assistant`) с предупреждением в лог. Ход не должен ни падать, ни
-   * оставаться без ограничений роли (иначе неизвестная роль = «агент без
-   * ограничений», fail-open). Строка `effectiveAgentRole` при фоллбеке остаётся
-   * прежней (attribution, аналитика, `promptStates` — историческая метка).
-   *
-   * Предупреждение печатается один раз на роль за жизнь процесса (см.
-   * `_warnedUnknownAgentRoles`), иначе старые сессии писали бы его на каждом ходе.
-   * Без реестра агентов фоллбека нет — поведение прежнее (`undefined`).
-   */
-  private _resolveAgentDefinition(agentRole: string | undefined): AgentDefinition | undefined {
-    if (!agentRole || !this._agentRegistry) return undefined;
-    const found = this._agentRegistry.get(agentRole);
-    if (found) return found;
-    // Алиас прежней роли: не ошибка и не повод для предупреждения.
-    const alias = resolveAgentRoleAlias(agentRole);
-    if (alias) {
-      const aliased = this._agentRegistry.get(alias);
-      if (aliased) return aliased;
-    }
-    if (!this._warnedUnknownAgentRoles.has(agentRole)) {
-      this._warnedUnknownAgentRoles.add(agentRole);
-      warning(
-        'AGENTS',
-        `Неизвестная роль агента «${agentRole}» — используется роль по умолчанию «${DEFAULT_AGENT_ID}»`,
-      );
-    }
-    return this._agentRegistry.get(DEFAULT_AGENT_ID);
-  }
 
   /**
    * ADR-070 §2.6: цены модели для расчёта стоимости сообщений/статистики.
@@ -1220,139 +1089,14 @@ export class ChatOrchestrator {
   }
 
   /**
-   * Политика защищённых путей: системный дефолт definitions/protected-paths.json
-   * + override {dataDir}/security/protected-paths.json (каскад add/remove)
-   * + динамические префиксы инстанса `{dataDir}/secrets` и `{dataDir}/security`.
-   * Ленивая загрузка с кэшем; при недоступности dataDir/файлов — системный дефолт.
-   */
-  private _getProtectedPaths(): ProtectedPathsPolicy | null {
-    if (this._protectedPathsLoaded) return this._protectedPaths;
-    this._protectedPathsLoaded = true;
-    try {
-      this._protectedPaths = loadProtectedPaths({
-        overridePath: join(this._dataDir, 'security', 'protected-paths.json'),
-        dataDir: this._dataDir,
-      });
-    } catch {
-      this._protectedPaths = null;
-    }
-    return this._protectedPaths;
-  }
-
-  /** Включена ли защита защищённых путей (тумблер полного отключения). */
-  private _getProtectedPathsEnabled(): boolean {
-    return this._securityConfig.protectedPaths?.enabled ?? true;
-  }
-
-  /**
-   * Локализованный текст сообщения безопасности для model/UI. Для решений с
-   * messageId (защищённые пути, запрещённые команды) берётся из промпт-файла;
-   * иначе — обычный reason. Текст включает префикс "Permission denied/required".
-   */
-  private _securityMessage(decision: PermissionDecision, lang: string): string | undefined {
-    if (!decision.messageId) return undefined;
-    return this._contextConfig?.getSecurityMessage(decision.messageId, lang, decision.params) ?? undefined;
-  }
-
-  /** Карта обфускации сессии (ADR-036): плейсхолдер → реальное значение. */
-  private async _getObfuscationMap(sessionId: string): Promise<Record<string, string>> {
-    try {
-      const store = this._obfMapStore ?? new ObfuscationMapStore(this._sessionManager, this._secretValues);
-      return await store.get(sessionId);
-    } catch {
-      return {};
-    }
-  }
-
-  /**
-   * PROP-136 (слайс 136a): общая часть записи журнала исполнений команды.
+   * Ручная регенерация заголовка сессии (`PATCH /api/v2/sessions/:id {title:""}`).
    *
-   * Команда **обезличивается** (карта обфускации сессии + редакция значений
-   * секретов) и обрезается до 4 КиБ; `commandHash` — от полной обезличенной
-   * строки. `cwd` — абсолютный (из аргументов, иначе рабочий каталог сессии).
-   *
-   * Возвращает `null`, если аудит выключен, тул не из журналируемых или
-   * команды в аргументах нет (нечего писать).
+   * ADR-095 (шаг O9f): тело вынесено в `orchestrator/auto-title.ts`
+   * (`regenerateTitle`); здесь — публичная точка входа фасада с прежней
+   * сигнатурой.
    */
-  private async _buildCommandAuditBase(params: {
-    toolName: string;
-    toolArgs: Record<string, unknown>;
-    session: Session;
-    workingDir: string;
-    agentRole?: string | undefined;
-    profile?: string | undefined;
-    decision: PermissionDecision;
-  }): Promise<Omit<CommandAuditEntry, 'ts' | 'phase'> | null> {
-    const log = this._commandAudit;
-    if (!log || !log.enabled || !isCommandAuditTool(params.toolName)) return null;
-    const command = commandFromToolArgs(params.toolName, params.toolArgs);
-    if (!command) return null;
-    const secretsMap = await this._getObfuscationMap(params.session.id);
-    const prepared = prepareCommandForAudit(command, { secretsMap });
-    const cwd = this._resolveCommandCwd(params.toolArgs, params.workingDir);
-    const actor = params.session.ownerId ?? params.session.userId;
-    return {
-      id: randomUUID(),
-      sessionId: params.session.id,
-      ...(params.session.projectId ? { projectId: params.session.projectId } : {}),
-      ...(actor ? { actor } : {}),
-      ...(params.agentRole ? { agentRole: params.agentRole } : {}),
-      ...(params.profile ? { profile: params.profile } : {}),
-      tool: params.toolName as CommandAuditTool,
-      command: prepared.command,
-      commandHash: prepared.commandHash,
-      cwd,
-      background: params.toolArgs.background === true,
-      decision: params.decision.action,
-      decidedBy: 'permission',
-      ...(params.decision.matchedRule ? { matchedRule: params.decision.matchedRule } : {}),
-    };
-  }
-
-  /**
-   * Рабочий каталог команды из аргументов тула: `cwd` (если задан и
-   * резолвится) либо рабочий каталог сессии. Общий шов журнала исполнений
-   * (PROP-136a) и зеркального чекера команд (PROP-136b) — вход у них один.
-   */
-  private _resolveCommandCwd(toolArgs: Record<string, unknown>, workingDir: string): string {
-    const rawCwd = typeof toolArgs.cwd === 'string' ? toolArgs.cwd.trim() : '';
-    if (rawCwd === '') return workingDir;
-    try {
-      return resolvePath(rawCwd, workingDir);
-    } catch {
-      return workingDir;
-    }
-  }
-
-  /**
-   * PROP-136b (слайс 136b-2a): вход зеркального чекера команд.
-   *
-   * `null` — тул не из shell-класса (проверяется только `execute_shell`/
-   * `sandbox_exec`: у прочих тулов команды нет) или команда пуста. `cwd` —
-   * тот же, что попадает в журнал; таймаут — подсказка политике (`timeout`
-   * у `execute_shell` и `sandbox_exec`).
-   */
-  private _buildCommandPolicyInput(params: {
-    toolName: string;
-    toolArgs: Record<string, unknown>;
-    workingDir: string;
-  }): CommandPolicyInput | null {
-    if (!isCommandAuditTool(params.toolName)) return null;
-    const command = commandFromToolArgs(params.toolName, params.toolArgs);
-    if (!command) return null;
-    // Параметр `timeout` у обоих тулов — в **секундах**; чекер команд ждёт
-    // миллисекунды (перевод на границе).
-    const rawTimeout = params.toolArgs.timeout;
-    const timeoutMs =
-      typeof rawTimeout === 'number' && Number.isFinite(rawTimeout) && rawTimeout > 0
-        ? rawTimeout * 1000
-        : undefined;
-    return {
-      command,
-      cwd: this._resolveCommandCwd(params.toolArgs, params.workingDir),
-      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
-      ...(params.toolArgs.background === true ? { background: true } : {}),
-    };
+  async regenerateTitle(sessionId: string): Promise<Session | null> {
+    return regenerateTitle(this._depsSource(), sessionId);
   }
 
   constructor(options: OrchestratorOptions) {
@@ -1650,7 +1394,7 @@ export class ChatOrchestrator {
     // передаём ему общую gateway-обвязку, чтобы эта точка тоже была защищена.
     // ADR-094/ADR-119: обвязка ставится **всегда**; при выключенном gateway —
     // disabled-конфиг (passthrough, но учёт вызовов и общий контур фильтров).
-    this._optimizer?.setGatewayHooks(this._optimizerGatewayHooks());
+    this._optimizer?.setGatewayHooks(optimizerGatewayHooks(this._depsSource()));
 
     // DictionaryStore и ProviderPool создаём всегда (нужны микро-слою и роутеру).
     // Продакшн передаёт порт; фоллбэк — файловый контекст по `dataDir`.
@@ -1697,8 +1441,8 @@ export class ChatOrchestrator {
     const pool = new ProviderPool(
       options.providerLoader,
       gatewayConfig ?? undefined,
-      gatewayConfig || this._metrics ? this._poolGatewayFactory(gatewayConfig ?? DISABLED_GATEWAY_CONFIG) : undefined,
-      this._decisionGatewayFactory(),
+      gatewayConfig || this._metrics ? poolGatewayFactory(this._depsSource(), gatewayConfig ?? DISABLED_GATEWAY_CONFIG) : undefined,
+      decisionGatewayFactory(this._depsSource()),
       options.resolveModelCompatibility,
     );
     this._providerPool = pool;
@@ -1735,93 +1479,6 @@ export class ChatOrchestrator {
   }
 
   /**
-   * ADR-036/ADR-119: gateway-обвязка суммаризации. Задаётся **всегда**
-   * (инвариант 3: любой LLM-вызов — через `GatewayProvider`): при выключенном
-   * gateway берётся `DISABLED_GATEWAY_CONFIG` — вызов идёт passthrough
-   * (guard/обфускация no-op), но учитывается метриками и виден фильтрам при
-   * включении gateway. `AuditLogger` ленив: файл создаётся только при записи,
-   * а при `enabled:false` записей нет.
-   */
-  private _optimizerGatewayHooks(): ContextOptimizerGatewayHooks {
-    const config = this._gatewayConfig ?? DISABLED_GATEWAY_CONFIG;
-    const audit = this._gatewayAudit
-      ?? new AuditLogger(join(this._dataDir, 'audit', 'llm-gateway.jsonl'));
-    const rateLimiter = this._gatewayRateLimiter
-      ?? new RateLimiter(Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER);
-    const obfMapStore = this._obfMapStore
-      ?? new ObfuscationMapStore(this._sessionManager, this._secretValues);
-    return {
-      config,
-      audit,
-      rateLimiter,
-      obfMapStore,
-      // PROP-145 (шаг 4a): значения доступных сессии секретов vault —
-      // маскировка значений и ссылка вместо значения (суммаризация).
-      secretValues: this._secretValues,
-      // PROP-145 (фаза 4b): авто-захват задетектированных значений в vault —
-      // суммаризация идёт тем же gateway-контуром.
-      secretAutoCapture: this._secretAutoCapture,
-      // ADR-090: суммаризация — тоже LLM-вызов, фильтры
-      // фазы `pre_request` видят и её (порядок — тот же gateway-контур).
-      filters: this._llmFilters,
-      ...(this._metrics ? { metrics: this._metrics } : {}),
-      ...(this._loadRegistry ? { loadRegistry: this._loadRegistry } : {}),
-    };
-  }
-
-  /**
-   * ADR-036: фабрика gateway-обёртки для ProviderPool — единая точка (конструктор
-   * и live-переключение). У пула нет сессии, поэтому карта обфускации пустая:
-   * защита от утечки секретов работает, карта не персистится.
-   *
-   * ADR-090: тот же реестр фильтров — так embedding-фаза
-   * видит эмбеддинги микро-слоя (`router/micro/models/embedding-model.ts` берёт
-   * провайдера из пула, а пул оборачивает его в `GatewayProvider`).
-   */
-  private _poolGatewayFactory(gatewayConfig: LLMGatewayConfig = this._gatewayConfig ?? DISABLED_GATEWAY_CONFIG): (inner: BaseProvider) => BaseProvider {
-    return (inner) => new GatewayProvider(inner, gatewayConfig, {
-      getMap: async () => ({}),
-      saveMap: async () => {},
-      getAudit: () => this._gatewayAudit!,
-      getRateLimiter: () => this._gatewayRateLimiter!,
-      payloadLogPath: this._gatewayPayloadLogPath,
-      sessionId: '',
-      userId: '',
-      metrics: this._metrics ?? undefined,
-      filters: this._llmFilters,
-      ...(this._loadRegistry ? { loadRegistry: this._loadRegistry } : {}),
-    });
-  }
-
-  /**
-   * ADR-084: фабрика обвязки decision-провайдеров — оборачиваем **всегда**
-   * (инвариант №3), в отличие от chat. Если LLM Gateway выключен, берём
-   * безопасный дефолт: guard no-op, безлимитный rate limiter и audit-логгер
-   * по стандартному пути (обёртка не падает и не требует `gateway.enabled`).
-   */
-  private _decisionGatewayFactory(): (inner: BaseProvider) => BaseProvider {
-    const config = this._gatewayConfig ?? DEFAULT_DECISION_GATEWAY_CONFIG;
-    const audit = this._gatewayAudit
-      ?? new AuditLogger(join(this._dataDir, 'audit', 'llm-gateway.jsonl'));
-    const rateLimiter = this._gatewayRateLimiter
-      ?? new RateLimiter(Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER);
-    const patternStore = this._gatewayPatternStore;
-    return (inner) => new GatewayProvider(inner, config, {
-      getMap: async () => ({}),
-      saveMap: async () => {},
-      getAudit: () => audit,
-      getRateLimiter: () => rateLimiter,
-      getPatterns: patternStore ? () => patternStore.getPatterns() : undefined,
-      payloadLogPath: this._gatewayPayloadLogPath,
-      sessionId: '',
-      userId: '',
-      metrics: this._metrics ?? undefined,
-      filters: this._llmFilters,
-      ...(this._loadRegistry ? { loadRegistry: this._loadRegistry } : {}),
-    });
-  }
-
-  /**
    * ADR-036: live-переключение LLM Gateway (runtime-настройка из UI).
    * config === null/undefined или enabled:false → выключить (убрать обвязку).
    * enabled:true → создать ObfuscationMapStore/AuditLogger/RateLimiter, обновить
@@ -1850,18 +1507,18 @@ export class ChatOrchestrator {
     }
 
     // ADR-036: суммаризация (ContextOptimizer) — обновляем gateway-обвязку.
-    this._optimizer?.setGatewayHooks(this._optimizerGatewayHooks());
+    this._optimizer?.setGatewayHooks(optimizerGatewayHooks(this._depsSource()));
 
     // ADR-036: пул кешировал провайдеров без новой обёртки — сбрасываем кеш
     // и обновляем фабрику (по образцу конструктора, с пустой картой обфускации).
     this._providerPool?.setGateway(
       gatewayConfig,
       gatewayConfig || this._metrics
-        ? this._poolGatewayFactory(gatewayConfig ?? DISABLED_GATEWAY_CONFIG)
+        ? poolGatewayFactory(this._depsSource(), gatewayConfig ?? DISABLED_GATEWAY_CONFIG)
         : null,
     );
     // ADR-084: decision-обвязка обновляется всегда (guard активен и при выключенном gateway).
-    this._providerPool?.setDecisionGatewayFactory(this._decisionGatewayFactory());
+    this._providerPool?.setDecisionGatewayFactory(decisionGatewayFactory(this._depsSource()));
   }
 
   /** ADR-036: включён ли LLM Gateway (runtime-тумблер / конфиг). */
@@ -1960,166 +1617,66 @@ export class ChatOrchestrator {
   }
 
   /**
-   * ADR-029: ожидающие ответа подтверждения сессии.
+   * ADR-029: ожидающие ответа подтверждения сессии (живой реестр процесса).
    *
-   * Источник истины для восстановления полосы подтверждения после
-   * перезагрузки страницы: HTTP-роут `GET /api/v2/sessions/:id/permissions`
-   * отдаёт список ожиданий сессии (`PendingApproval`).
-   *
-   * Состояние — **в памяти процесса**: после рестарта инстанса живой реестр
-   * пуст. Персистентная копия — в **отдельном хранилище ожиданий**
-   * (`PendingApprovalRepository`, ADR-096); её читает `GET /:id/permissions`
-   * и счётчик DTO (восстановленные ожидания помечены `restored: true`).
+   * ADR-095 (шаг O9f): тело вынесено в `orchestrator/approvals.ts`
+   * (`listPendingApprovals`); здесь — публичная точка входа фасада с прежней
+   * сигнатурой.
    */
   listPendingApprovals(sessionId: string): PendingApproval[] {
-    return this._approvalManager.listPending(sessionId);
+    return listPendingApprovals(this._depsSource(), sessionId);
   }
 
   /**
-   * ADR-029: число ожидающих ответа подтверждений **по сессиям** (счётчик).
+   * ADR-029: число ожидающих ответа подтверждений по сессиям (счётчик DTO).
    *
-   * Источник для DTO сессии (`pending_approvals`): дерево сессий должно знать
-   * о висящем запросе и **после перезагрузки страницы** — живой стор клиента
-   * (`usePermissionStore`) в этот момент пуст.
-   *
-   * Один проход по реестру ожиданий (`Map<sessionId, count>`), а не перебор
-   * списков по каждой сессии.
+   * ADR-095 (шаг O9f): тело вынесено в `orchestrator/approvals.ts`
+   * (`listPendingApprovalCounts`); здесь — публичная точка входа фасада.
    */
   listPendingApprovalCounts(): Map<string, number> {
-    return this._approvalManager.listPendingCounts();
+    return listPendingApprovalCounts(this._depsSource());
   }
 
   /**
-   * ADR-029: найти ожидание подтверждения сессии — с указанием его вида.
+   * ADR-029: найти ожидание подтверждения сессии с указанием его вида
+   * (`live`/`settled`/`restored`).
    *
-   * Виды:
-   * - `live` — живое ожидание (реестр в памяти процесса): отвечающий
-   *   waiter есть, ответ будит прежний вызов;
-   * - `settled` — запрос был опубликован **этим** процессом и уже закрыт
-   *   (ответ/таймаут/отмена): повторный ответ обязан быть отказом
-   *   (`already_consumed`), грантом он быть не может;
-   * - `restored` — ожидание **восстановлено после рестарта инстанса**
-   *   (снимок из хранилища ожиданий, живого waiter'а нет). Ответ **фиксируется
-   *   durable** (`record.decision`) и исполняется на ближайшем ходе
-   *   (ADR-155 аддендум B2); `decided` говорит, зафиксировано ли решение уже.
-   *
-   * `undefined` — такого ожидания у сессии нет.
+   * ADR-095 (шаг O9f): тело вынесено в `orchestrator/approvals.ts`
+   * (`resolvePendingApproval`); здесь — публичная точка входа фасада.
    */
   resolvePendingApproval(
     session: Session,
     approvalId: string,
   ): PendingApprovalResolution | undefined {
-    // Живое ожидание — из реестра в памяти процесса (восстановленные
-    // ожидания сюда не попадают: у них отвечающего waiter'а нет).
-    const live = this._approvalManager.getLive(approvalId);
-    if (live && live.sessionId === session.id) return { kind: 'live', pending: live };
-    if (this._approvalManager.isPublished(approvalId)) return { kind: 'settled' };
-    // Восстановленное ожидание — снимок из хранилища ожиданий (ADR-029).
-    const restored = this._approvalManager.getRestored(approvalId);
-    if (restored && restored.sessionId === session.id) {
-      return { kind: 'restored', record: restored, decided: restored.decision !== undefined };
-    }
-    return undefined;
+    return resolvePendingApproval(this._depsSource(), session, approvalId);
   }
 
   /**
    * Есть ли вызов в **открытом** хвосте истории сессии (ADR-155, аддендум B2).
    *
-   * Нужно роуту ответа на восстановленное ожидание: если открытого вызова
-   * нет (его закрыл другой терминальный путь), исполнить решение нечего —
-   * и запись незачем оставлять «до следующего хода».
+   * ADR-095 (шаг O9f): тело вынесено в `orchestrator/approvals.ts`
+   * (`isOpenToolCall`); здесь — публичная точка входа фасада.
    */
   isOpenToolCall(session: Session, callId: string): boolean {
-    return findOpenToolCallsInHistory(session.messages).some((call) => call.id === callId);
+    return isOpenToolCall(this._depsSource(), session, callId);
   }
 
   /**
-   * Открыт ли вызов durable-ожидания подтверждения (ADR-155, аддендум B2).
+   * ADR-029: снять **восстановленное** ожидание подтверждения (идемпотентно).
    *
-   * Источник истины — **запись ожидания**: в ней есть `callId` (какой вызов
-   * ждёт) и `callSessionId` (в чьей истории он записан, миграция 056). Поэтому
-   * проверка точечная: одна сессия — та, что записана в ожидании, — и разбор её
-   * незакрытых вызовов. `getSessionMeta` здесь не годится: открытость вызова
-   * определяется историей, а не метаданными.
-   *
-   * Свою сессию повторно не читаем: вызывающий уже передал её загруженной.
-   *
-   * Запись без `callSessionId` (до миграции 056) считается **непроверяемой**:
-   * обход дерева удалён (решение владельца 2026-12-05 — никаких legacy-fallback'ов).
-   * Такое ожидание снимается резолвером как «исполнять нечем» — это честнее, чем
-   * угадывать владельца истории по дереву (дорого, хрупко и могло закрыть не
-   * свой вызов при совпадении `tool_call_id`).
-   */
-  private async isOpenCallForApproval(
-    session: Session,
-    record: PendingApprovalRecord,
-  ): Promise<boolean> {
-    // Вызывается только с заданным `callId` (иначе ожидание доигрывать нечем).
-    const callId = record.callId;
-    if (!callId) return false;
-    const callSessionId = record.callSessionId?.trim() ?? '';
-    // Владельца истории нет (запись до миграции 056) — проверить нечем.
-    if (callSessionId === '') return false;
-    if (callSessionId === session.id) return this.isOpenToolCall(session, callId);
-    let owner: Session | null;
-    try {
-      owner = await this._sessionManager.getSession(callSessionId);
-    } catch {
-      // Недоступная сессия не может «подтвердить» открытость вызова (fail-closed:
-      // запись снимается, история не остаётся с разрывом).
-      return false;
-    }
-    return owner ? this.isOpenToolCall(owner, callId) : false;
-  }
-
-  /**
-   * ADR-029: снять **восстановленное** ожидание подтверждения.
-   *
-   * Вызывается HTTP-роутом при ответе на восстановленное ожидание **без**
-   * применимого решения (legacy-запись, вызов уже закрыт) и резолвером начала
-   * хода после исполнения. Снимает запись и в реестре, и в **хранилище
-   * ожиданий**. Идемпотентно.
+   * ADR-095 (шаг O9f): тело вынесено в `orchestrator/approvals.ts`
+   * (`clearPendingApproval`); здесь — публичная точка входа фасада.
    */
   async clearPendingApproval(sessionId: string, approvalId: string): Promise<void> {
-    await this._approvalManager.removeRestored(approvalId);
+    return clearPendingApproval(this._depsSource(), sessionId, approvalId);
   }
 
   /**
-   * ADR-155 (аддендум B2): ответ на **восстановленное** ожидание.
+   * ADR-155 (аддендум B2): ответ на **восстановленное** ожидание — durable
+   * решение, исполняемое резолвером начала хода ровно один раз.
    *
-   * Решение человека становится **durable** (`record.decision`) и исполняется
-   * резолвером начала хода (`_repairOpenCalls`) — исполнение ровно один раз и
-   * с исходным `tool_call_id`. Гранта в сессии здесь **нет**: грант покрывает
-   * любые будущие вызовы инструмента, а человек одобрил конкретный вызов —
-   * раньше из-за этого открытый вызов закрывался tombstone'ом, а одобренный
-   * инструмент не исполнялся вовсе (исход зависел от того, успел ли человек
-   * ответить до старта хода).
-   *
-   * Почему не запускаем ход сами: ход — это запрос модели, его инициирует
-   * человек или очередь (ADR-155 п. 2 — единственный канал доставки), а
-   * «автоход» на ответ в карточке был бы фантомным прогоном без запроса. Пока
-   * хода нет, запись и открытый вызов ждут: ближайший ход (`process-setup`)
-   * исполнит решение, а UI уже убрал карточку по `permission.replied`.
-   *
-   * Исходы:
-   * - `deferred` — решение зафиксировано, исполнит ближайший ход;
-   * - `already_decided` — решение уже было (двойной клик/два клиента): первое в силе;
-   * - `legacy` — запись **без** `callId` (опубликована до B2): доигрывать нечего →
-   *   прежнее поведение (грант в сессии + снятие) решает вызывающий;
-   * - `not_replayable` — связка есть, но вызова в истории уже нет: исполнить
-   *   нечего, ответить человеку надо честно.
-   *
-   * `opts.once === false` («Разрешить в сессии») пишется в запись: грант выдаст
-   * резолвер начала хода **после** исполнения — тем же швом, что живой путь
-   * (`grantSessionToolAllow`). Намерение durable, иначе перевзведённое ожидание
-   * исполняло инструмент, но правило не писало, и следующий такой же вызов
-   * спрашивал заново (ADR-155, аддендум B2).
-   *
-   * Решение journal-ится здесь же (`scope:'permission'`, инвариант 34):
-   * восстановленное ожидание не проходит через `finish` живого waiter'а, поэтому
-   * без этой записи ответ человека исчезал бы из журнала решений. Актор —
-   * **запросивший** (`decidedBy`), а не владелец сессии: журнал атрибутирует
-   * действие тому, кто ответил.
+   * ADR-095 (шаг O9f): тело вынесено в `orchestrator/approvals.ts`
+   * (`answerRestoredApproval`); здесь — публичная точка входа фасада.
    */
   async answerRestoredApproval(
     session: Session,
@@ -2127,127 +1684,36 @@ export class ChatOrchestrator {
     decision: 'allow' | 'deny',
     opts: { decidedBy?: string; once?: boolean } = {},
   ): Promise<RestoredApprovalOutcome> {
-    const record = this._approvalManager.getRestored(approvalId);
-    if (!record) return { kind: 'not_replayable' };
-
-    // Legacy-запись (до B2): связки «ожидание ↔ вызов» нет — доигрывать
-    // нечего, поэтому остаётся прежняя семантика (грант в сессии).
-    if (!record.callId) return { kind: 'legacy', record };
-
-    // Вызов уже закрыт (терминальный путь, другой процесс): решение исполнять
-    // не на чем — запись снимаем, чтобы карточка и счётчик не висели вечно.
-    //
-    // Смотрим не только «свою» сессию: ask саб-агента публикуется в сессию
-    // **родителя** (там его видит человек), значит карточка адресует ответ
-    // родительской сессии, а сам открытый вызов лежит в истории ребёнка
-    // (ADR-155, аддендум B2 × ADR-029). Где именно — сказано в самой записи
-    // (`callSessionId`, миграция 056): проверка точечная, по одной сессии.
-    // Обход дерева остался только legacy-путём для записей без этого поля.
-    if (!(await this.isOpenCallForApproval(session, record))) {
-      await this._approvalManager.removeRestored(approvalId);
-      return { kind: 'not_replayable' };
-    }
-
-    const result = await this._approvalManager.recordPendingDecision(approvalId, decision, {
-      sessionId: session.id,
-      ...(opts.decidedBy ? { decidedBy: opts.decidedBy } : {}),
-      ...(opts.once !== undefined ? { once: opts.once } : {}),
-    });
-    // Сохранить не удалось (хранилище отказало) — отвечать «принято» нельзя:
-    // после рестарта решение бы исчезло, а вызов закрылся бы tombstone'ом.
-    if (!result) return { kind: 'not_recorded' };
-
-    // Журнал решений: запись делается по **зафиксированному** решению (`result.record`),
-    // поэтому повторный ответ (`already_decided`) её не дублирует.
-    if (result.applied) this._auditRestoredApprovalDecision(result.record);
-
-    return result.applied
-      ? { kind: 'deferred', record: result.record }
-      : { kind: 'already_decided', record: result.record };
-  }
-
-  /**
-   * Записать решение по восстановленному ожиданию в журнал решений
-   * (`scope:'permission'`, инвариант 34).
-   *
-   * Данные записи — из durable-записи ожидания (`PendingApprovalRecord`):
-   * тул, «виновник» (`trigger`), выбранный режим (`once`), замаскированная
-   * команда (`audit-redact.ts` — маскирование внутри снимка). Аргументы вызова
-   * в журнал не попадают.
-   *
-   * Актор — **запросивший** (`decidedBy`): ответ мог дать ADMIN/LEAD или
-   * участник проекта, и журнал должен атрибутировать решение ему, а не
-   * владельцу сессии (дефолт шва).
-   *
-   * Fire-and-forget: ошибка журнала не ломает ответ (как у остальных решений).
-   */
-  private _auditRestoredApprovalDecision(record: PendingApprovalRecord): void {
-    const auditor = this._permissionAudit;
-    if (!auditor) return;
-    try {
-      const pending = toRestoredPendingApproval(record);
-      auditor.decision({
-        sessionId: record.sessionId,
-        request: pending.request,
-        decision: {
-          approved: record.decision === 'allow',
-          ...(record.decision ? { action: record.decision } : {}),
-          ...(record.once !== undefined ? { once: record.once } : {}),
-        },
-        ...(record.decidedBy ? { actor: record.decidedBy } : {}),
-      });
-    } catch (err) {
-      warning(
-        'PERMISSION',
-        `Аудит решения по восстановленному подтверждению ${record.approvalId} не записан: ${
-          err instanceof Error ? err.message : String(err)
-        }`,
-      );
-    }
+    return answerRestoredApproval(this._depsSource(), session, approvalId, decision, opts);
   }
 
   /**
    * ADR-155 (аддендум B2): «остановить таймер» для восстановленного ожидания.
    *
-   * У живого ожидания пауза снимает таймер в памяти, а у восстановленного
-   * таймера нет — он вычисляется при перевзводе из `askedAt` + `timeoutMs`.
-   * Поэтому пауза пишется durable (`timeoutMs: 0`), иначе `hold` был бы пустым
-   * обещанием: ближайший ход снял бы ожидание отказом по истёкшему сроку.
+   * ADR-095 (шаг O9f): тело вынесено в `orchestrator/approvals.ts`
+   * (`holdPendingApproval`); здесь — публичная точка входа фасада.
    */
   async holdPendingApproval(sessionId: string, approvalId: string): Promise<boolean> {
-    return (await this._approvalManager.holdRestored(approvalId, { sessionId })) !== null;
+    return holdPendingApproval(this._depsSource(), sessionId, approvalId);
   }
 
   /**
-   * ADR-029: восстановить ожидания подтверждения из **хранилища ожиданий**.
+   * ADR-029: восстановить ожидания подтверждения из хранилища ожиданий
+   * (один раз при старте инстанса).
    *
-   * Вызывается один раз при старте инстанса (рядом с
-   * `questionService.recoverOnStart()` — тот же паттерн «восстановление после
-   * рестарта»): живой реестр ожиданий после рестарта пуст, а вопрос
-   * пользователю ещё актуален.
-   *
-   * Ошибка чтения не роняет старт (ожидания просто не восстановятся).
+   * ADR-095 (шаг O9f): тело вынесено в `orchestrator/approvals.ts`
+   * (`restorePendingApprovals`); здесь — публичная точка входа фасада.
    */
   async restorePendingApprovals(): Promise<number> {
-    return this._approvalManager.restoreFromRepository();
+    return restorePendingApprovals(this._depsSource());
   }
 
   /**
    * ADR-029: «Разрешить в сессии» для **восстановленного** ожидания.
    *
-   * После рестарта инстанса живого ожидания нет (waiter мёртв) — разбудить
-   * прежний вызов нечем. Поэтому ответ «Разрешить» на восстановленное
-   * ожидание применяется как **allow-правило в правилах сессии** — ровно тем
-   * же механизмом, что «Разрешить в сессии» у живого ожидания: продолженный
-   * ход, который задаст тот же вопрос, будет одобрен без нового вопроса.
-   *
-   * Публичный метод — HTTP-роут `POST /:id/permissions/:approvalId` вызывает
-   * его для ожидания, которого нет в живом реестре.
-   *
-   * `trigger` — структурная причина ask'а («виновник») из снимка ожидания:
-   * без неё грант для `execute_shell` **не выдаётся** (fail-closed — паттерн
-   * «на всю команду» шире одобренного, ADR-029); для остальных тулов грант по
-   * путям прежний.
+   * ADR-095 (шаг O9f): тело вынесено в `orchestrator/approvals.ts`
+   * (`grantSessionToolAllow`); здесь — публичная точка входа фасада с прежней
+   * сигнатурой (резолв каталога и эффективных правил — внутри модуля).
    */
   async grantSessionToolAllow(
     session: Session,
@@ -2255,28 +1721,7 @@ export class ChatOrchestrator {
     toolArgs: Record<string, unknown>,
     trigger?: PermissionGrantTrigger,
   ): Promise<PermissionConfig> {
-    // Рабочий каталог нужен для вычисления абсолютных путей (file-тулы).
-    // Каталог привязки недоступен — грант считаем от рабочего каталога по
-    // умолчанию (для shell-тулов каталог не влияет на выдачу гранта).
-    let workingDir = this._defaultWorkingDir;
-    try {
-      workingDir = await this._resolveWorkingDir(session);
-    } catch (err) {
-      warning(
-        'PERMISSION',
-        `Не удалось разрезолвить рабочий каталог сессии ${session.id} для гранта ${toolName}: ${
-          err instanceof Error ? err.message : String(err)
-        }`,
-      );
-    }
-    const granted = await grantSessionToolAllowFn(this._depsSource(), session, toolName, toolArgs, workingDir, trigger);
-    // ADR-029 (chain-no-copy): наружу — **эффективные** правила (собственные,
-    // с грантом, поверх унаследованных по цепочке `parentId`). Без резолва
-    // вызывающий получил бы конфиг без правил родителя.
-    return this._effectivePermission({
-      ...session,
-      settings: { ...session.settings, permission: granted },
-    });
+    return grantSessionToolAllow(this._depsSource(), session, toolName, toolArgs, trigger);
   }
 
   /**
@@ -2382,254 +1827,7 @@ export class ChatOrchestrator {
    * через gateway» сохраняется.
    */
   wrapProviderWithGateway(provider: BaseProvider): BaseProvider {
-    return this._poolGatewayFactory()(provider);
-  }
-
-  /**
-   * ADR-071 §2.6: сохранённый chars-per-token модели (без дефолта).
-   * `undefined` — калибровки нет (первый семпл EWMA берётся как есть).
-   */
-  private async _loadTokenRatio(model: string | undefined): Promise<number | undefined> {
-    if (!model || !this._tokenRatioLoader) return undefined;
-    try {
-      const ratio = await this._tokenRatioLoader(model);
-      if (typeof ratio === 'number' && Number.isFinite(ratio) && ratio > 0) return ratio;
-    } catch {
-      // ошибка чтения runtime-настроек не должна ломать сборку промпта
-    }
-    return undefined;
-  }
-
-  /**
-   * ADR-071 §2.6: chars-per-token модели. Нет калибровки — дефолт 4.
-   */
-  private async _resolveTokenRatio(model: string | undefined): Promise<number> {
-    return (await this._loadTokenRatio(model)) ?? DEFAULT_CHARS_PER_TOKEN;
-  }
-
-  /**
-   * ADR-071 §2.6: калибровка chars-per-token после успешного ответа
-   * (`promptChars / usage.inputTokens`). EWMA + границы/порог — в
-   * `calibrateCharsPerToken`. Ошибка сохранения не влияет на ход.
-   *
-   * `currentRatio` — уже загруженное в этом ходе значение (без дефолта):
-   * повторно `_tokenRatioLoader` не читаем, а пустое значение корректно даёт
-   * первый семпл EWMA «как есть».
-   */
-  private async _calibrateTokenRatio(
-    model: string | undefined,
-    promptChars: number,
-    usage: TokenUsage | undefined,
-    currentRatio: number | undefined,
-  ): Promise<void> {
-    if (!model || !usage || !this._onTokenRatioCalibrated) return;
-    const next = calibrateCharsPerToken(promptChars, usage.inputTokens, currentRatio);
-    if (next == null) return;
-    try {
-      await this._onTokenRatioCalibrated(model, next);
-    } catch (e) {
-      warning('ORCHESTRATOR', `Не удалось сохранить калибровку chars-per-token: ${e instanceof Error ? e.message : String(e)}`);
-    }
-  }
-
-  /**
-   * ADR-051: текущий ход инициирован планировщиком. При явном `message` — по его
-   * метаданным (`metadata.scheduler === true`); без него (диагностика
-   * `getPromptInfo`) — по последнему «разговорному» сообщению (user|assistant).
-   */
-  private _schedulerCurrentTurn(session: Session, message?: Message): boolean {
-    if (message) return message.metadata?.scheduler === true;
-    const last = this._lastConversationalMessage(session);
-    return last?.metadata?.scheduler === true;
-  }
-
-  /**
-   * PROP-083: доступность онбординг-тула `profile_update` текущему агенту — гейт
-   * инжекта блока `[INTERVIEW]`. Источник доступности единый: реестр (`get`) +
-   * admin-отключение (`_isAdminDisabled`) + `_availabilityPredicate`
-   * (`computeToolAvailability`: роль/mode/dependency/workspace), без дублирования
-   * логики. Нет реестра/тула — fail-closed (интервью не инжектим).
-   */
-  private _profileUpdateAvailable(
-    session: Session,
-    agentDef: AgentDefinition | undefined,
-    sessionMode: SessionMode,
-    planMode: PlanMode,
-    planApproved: boolean,
-    workspaceReady: boolean,
-  ): boolean {
-    const tool = this._toolRegistry?.get('profile_update');
-    if (!tool) return false;
-    if (isAdminDisabled(this._depsSource(), tool)) return false;
-    return availabilityPredicate(
-      this._depsSource(),
-      session, sessionMode, planMode, planApproved, agentDef, workspaceReady,
-    )(tool);
-  }
-
-  /**
-   * Интервью уместно, только если это первое сообщение сессии И от пользователя
-   * (не Scheduler и не системное) И текущий агент реально может сохранить ответы
-   * (`profile_update` доступен — capability `user`, тул не admin-disabled).
-   * При явном `message` (реальный ход) — оно само и есть проверяемое: среди
-   * «разговорных» (user|assistant) не должно быть других, кроме него. Без
-   * `message` (диагностика `getPromptInfo`) — «разговорных» ровно одно и это
-   * user-сообщение от пользователя.
-   *
-   * Служебные user-сообщения (контекст терминала PROP-132, уведомление фонового
-   * прогона, steer-инъекция, сообщение шедулера, вложение тула) репликами
-   * человека не являются (`sessions/user-messages.ts`) и разговорными не
-   * считаются: иначе служебный контекст, доставленный **перед** вопросом,
-   * «съедал» бы право на интервью у первого настоящего вопроса сессии.
-   */
-  private _interviewEligible(
-    session: Session,
-    message: Message | undefined,
-    toolAccess: {
-      agentDef: AgentDefinition | undefined;
-      sessionMode: SessionMode;
-      planMode: PlanMode;
-      planApproved: boolean;
-      workspaceReady: boolean;
-    },
-  ): boolean {
-    if (
-      !this._profileUpdateAvailable(
-        session,
-        toolAccess.agentDef,
-        toolAccess.sessionMode,
-        toolAccess.planMode,
-        toolAccess.planApproved,
-        toolAccess.workspaceReady,
-      )
-    ) {
-      return false;
-    }
-    const conversational = session.messages.filter((m) => this._isDialogueMessage(m));
-    if (message) {
-      if (!this._isUserMessage(message)) return false;
-      return conversational.every((m) => m.id === message.id);
-    }
-    return conversational.length === 1 && this._isUserMessage(conversational[0]!);
-  }
-
-  /**
-   * «Разговорное» сообщение: ответ агента или реплика человека.
-   *
-   * Служебные user-сообщения (фон, steer, шедулер, контекст терминала,
-   * вложение тула) репликами человека не являются — см.
-   * `sessions/user-messages.ts` (`isServiceUserMessage`).
-   */
-  private _isDialogueMessage(message: Message): boolean {
-    if (message.role === MessageRole.ASSISTANT) return true;
-    if (message.role !== MessageRole.USER) return false;
-    return !isServiceUserMessage(message);
-  }
-
-  /** Сообщение «от пользователя»: role user, не Scheduler и без метки планировщика. */
-  private _isUserMessage(message: Message): boolean {
-    return message.role === MessageRole.USER
-      && message.metadata?.scheduler !== true
-      && message.author !== 'Scheduler';
-  }
-
-  /**
-   * Последнее «разговорное» сообщение (user|assistant) в истории сессии.
-   *
-   * Служебные user-сообщения (контекст терминала, фон, steer, вложение тула)
-   * разговорными не считаются и не маскируют последнее разговорное сообщение.
-   * Сообщение планировщика — исключение: оно служебное, но именно его маркер
-   * `metadata.scheduler` проверяет `_schedulerCurrentTurn` (ADR-051).
-   */
-  private _lastConversationalMessage(session: Session): Message | undefined {
-    for (let i = session.messages.length - 1; i >= 0; i--) {
-      const msg = session.messages[i]!;
-      if (msg.role === MessageRole.ASSISTANT) return msg;
-      if (msg.role !== MessageRole.USER) continue;
-      if (msg.metadata?.scheduler === true) return msg;
-      if (!isServiceUserMessage(msg)) return msg;
-    }
-    return undefined;
-  }
-
-  /**
-   * ADR-051: активность расписания в сессии — есть ли в истории сообщение
-   * планировщика (`metadata.scheduler === true`) или (если задан резолвер)
-   * включённое расписание с целью-сессией. Первое — дешёвая проверка по уже
-   * загруженной истории; второе — late-bound `ScheduleStore.hasEnabledTargetFor`.
-   * Ошибка резолвера не роняет ход — трактуется как «неактивно».
-   */
-  private async _resolveSchedulerActive(session: Session): Promise<boolean> {
-    if (session.messages.some((message) => message.metadata?.scheduler === true)) {
-      return true;
-    }
-    if (this._isSchedulerActive) {
-      try {
-        return await this._isSchedulerActive(session.id);
-      } catch {
-        return false;
-      }
-    }
-    return false;
-  }
-
-  /**
-   * ADR-126 §1: раннее разрешение `/`-команды до micro-first/LLM.
-   *
-   * - builtin/unknown/denied/unavailable — локальный ответ (user+assistant
-   *   помечаются `ephemeral`, исключаются из LLM-контекста), ранний возврат;
-   * - template/skill/bundle — рендер подставляется в пользовательское сообщение
-   *   как явный контекст, управление возвращается обычному пути (LLM);
-   * - `/summary` — прямая ручная суммаризация; `null` — не команда.
-   *
-   * ADR-095 (шаг O5b-1): тело вынесено в `orchestrator/command-handlers.ts`
-   * (`handleCommand`); сигнатура (`ProcessCommandArgs` — тот же ранний пролог) и
-   * результат те же — метод остаётся тонким делегатом.
-   */
-  private async _handleCommand(args: ProcessCommandArgs): Promise<ProcessMessageResult | null> {
-    return handleCommand(args, this._commandHandlerDeps());
-  }
-
-  /**
-   * ADR-126 §3: пользовательский вызов скиллов через `$name`.
-   *
-   * Тело скилла (`<skill_content>`) добавляется к user-сообщению; исходный
-   * текст пользователя сохраняется. Гейты — ADR-126 §9 (trust), §11 (scope),
-   * §9 (binding), §10 (capabilities, `permission.rules.skill`): недоверенный,
-   * отключённый scope'ом, не привязанный к агенту или не покрытый capabilities
-   * скилл не грузится (имя — в `unavailable`).
-   *
-   * Вызывается только для обычного сообщения пользователя: в `/`-шаблонах
-   * `$ARGUMENTS`/`$1` — не токен скилла (ADR-126 §3).
-   *
-   * ADR-095 (шаг O5b-1): тело вынесено в `orchestrator/command-handlers.ts`
-   * (`handleDollarSkills`); метод — тонкий делегат.
-   */
-  private async _handleDollarSkills(args: ProcessCommandArgs): Promise<ProcessMessageResult | null> {
-    return handleDollarSkills(args, this._commandHandlerDeps());
-  }
-
-  /**
-   * ADR-126 §5: запуск объявленного скрипта проекта по `!name args`.
-   *
-   * Резолвинг — **в core** (ранний путь, рядом с `/` и `$`), а не в UI:
-   * иначе CLI, гибрид и шлюзы увидели бы разное поведение.
-   *
-   * Ход LLM не запускается: ответ — локальный (`finishLocalCommand`), в ленте
-   * он помечен `ephemeral` + `commandPrompt` (реплика пользователя не уходит
-   * в историю как обычный текст).
-   *
-   * Гейты (все — локальный ответ, без хода LLM):
-   * - **режим плана** — скрипты не запускаются (доступен только список);
-   * - **внешний канал** (мессенджер/шедулер) — `!` это действие человека в
-   *   UI: ограничение по источнику сообщения, а не по тексту;
-   * - **нет сервиса скриптов** — контур недоступен в этой сборке.
-   *
-   * ADR-095 (шаг O5b-1): тело вынесено в `orchestrator/command-handlers.ts`
-   * (`handleScriptRun`); метод — тонкий делегат.
-   */
-  private async _handleScriptRun(args: ProcessCommandArgs): Promise<ProcessMessageResult | null> {
-    return handleScriptRun(args, this._commandHandlerDeps());
+    return poolGatewayFactory(this._depsSource())(provider);
   }
 
   /**
@@ -2642,30 +1840,6 @@ export class ChatOrchestrator {
    * Функции-швы приходят замыканиями, чтобы модуль не знал класса.
    */
 
-  /** Единая запись aux-расхода (счётчики сессии + роллап `usage`). */
-  private _recordAuxUsage(input: AuxUsageInput): Promise<void> {
-    return recordAuxUsage(
-      {
-        sessionManager: this._sessionManager,
-        analytics: this._analytics,
-        modelPriceLoader: this._modelPriceLoader,
-      },
-      input,
-    );
-  }
-
-  /**
-   * ADR-095 (шаг O1): сборка `ToolContext` вызова тула вынесена в
-   * `orchestrator/tool-context.ts` (`buildToolContext`) вместе с её входами;
-   * сигнатура и результат те же — метод остаётся тонким делегатом.
-   *
-   * Контекст собирается на каждый вызов (PROP-127) и живёт только в нём;
-   * переиспользуется доигрыванием открытых вызовов в начале хода
-   * (`_repairOpenCallsDeps`) — переисполнение обязано идти в том же контексте.
-   */
-  private _buildToolContext(params: ToolContextInput): ToolContext {
-    return buildToolContext(params, this._toolContextDeps(params.session));
-  }
   /**
    * ADR-095 (шаг O1): зависимости сборки `ToolContext` — вынесенной в
    * `orchestrator/tool-context.ts` (`buildToolContext`).
@@ -2678,24 +1852,6 @@ export class ChatOrchestrator {
 
 
   /**
-   * ADR-155 (аддендум): закрыть открытые tool-вызовы в начале хода — доменный
-   * резолвер → переисполнение (`recovery: 'replay'`) → tombstone.
-   *
-   * Место выбрано осознанно: в boot переисполнение заблокировало бы старт
-   * инстанса (`web_fetch` до 30 с, `ssh_exec` до 120 с), а здесь уже есть
-   * таймауты инструментов и живой сигнал хода («Стоп» прерывает и replay).
-   *
-   * ADR-095 (шаг O5b-2): тело вынесено в `orchestrator/resume-open-calls.ts`
-   * (`repairOpenCalls`); сигнатура и результат те же — метод остаётся тонким
-   * делегатом.
-   */
-  private async _repairOpenCalls(
-    turn: RepairOpenCallsTurnInput & RepairTurnProvider,
-  ): Promise<RepairOpenCallsResult> {
-    return repairOpenCalls(turn, this._repairOpenCallsDeps());
-  }
-
-  /**
    * ADR-095 (шаг O5b-2): зависимости вынесенного восстановления открытых вызовов
    * (`orchestrator/resume-open-calls.ts`).
    *
@@ -2706,457 +1862,37 @@ export class ChatOrchestrator {
    */
 
   /**
-   * Первая **запрещённая** пара по ACL модели для владельца сессии
-   * (`undefined` — доступ есть). Один шов на все точки принуждения внутри движка:
-   * подготовка хода и тул `task` спрашивают его, а не каждый своё правило.
-   */
-  private async _findForbiddenModelAccess(
-    session: Session,
-    message: Message | undefined,
-    pairs: readonly ModelPairRef[],
-  ): Promise<ModelPairRef | undefined> {
-    if (!this._resolveModelAccess) return undefined;
-    const principal = this._resolveModelAccessPrincipal
-      ? await this._resolveModelAccessPrincipal(session, message)
-      : null;
-    return findForbiddenModelPair(pairs, this._resolveModelAccess, principal);
-  }
-
-  /**
-   * Авто-именование сессии (ранний триггер): вызывается сразу после
-   * подготовки запроса (провайдер уже выбран роутером) — до `turn.started`.
-   *
-   * Fire-and-forget: LLM-вызов заголовка не блокирует ход. План (первое
-   * сообщение / диалог / пропуск) считает `shouldAutoTitle`; приветствие
-   * первого сообщения LLM не зовёт вовсе.
-   */
-  private _maybeAutoTitle(session: Session, provider: BaseProvider, providerName: string): void {
-    const cfg = this._autoTitle;
-    if (!cfg.enabled) return;
-    const titleAgentDef = this._agentRegistry?.get('title');
-    let titleProvider = provider;
-    // Температура/размышления title-агента применяются и без своего
-    // reasoningLevel. Gateway-обёртка уже есть в обоих случаях (инвариант 3).
-    if (
-      titleAgentDef
-      && (titleAgentDef.reasoningLevel || titleAgentDef.temperature !== undefined)
-      && providerName
-    ) {
-      const tp = this._getProvider(
-        providerName, session, titleAgentDef.reasoningLevel,
-        { temperature: titleAgentDef.temperature },
-      );
-      if (tp) titleProvider = tp;
-    }
-    void autoTitleSession(session, this._sessionManager, titleProvider, {
-      config: cfg,
-      onUsage: (usage, meta) => this._recordAuxUsage({
-        sessionId: session.id,
-        usage,
-        ...(meta?.provider ? { provider: meta.provider } : {}),
-        ...(meta?.model ? { model: meta.model } : {}),
-        agent: 'title',
-        source: 'title',
-      }),
-    })
-      .then((title) => {
-        if (title) {
-          this._eventBus.publish(session.id, 'session.updated', {
-            session_id: session.id,
-            name: title,
-          });
-        }
-      })
-      .catch(() => {});
-  }
-
-  /**
-   * Ручная регенерация заголовка сессии (`PATCH /api/v2/sessions/:id {title:""}`).
-   *
-   * Заголовок строится по диалогу (force) и **перетирает** текущий — в том
-   * числе заданный пользователем. Возвращает обновлённую сессию; `null` —
-   * сессии нет либо заголовок сформировать не удалось.
-   */
-  async regenerateTitle(sessionId: string): Promise<Session | null> {
-    const session = await this._sessionManager.getSession(sessionId);
-    if (!session) return null;
-    const providerName = session.settings.provider ?? '';
-    const titleAgentDef = this._agentRegistry?.get('title');
-    const provider = this._getProvider(
-      providerName, session, titleAgentDef?.reasoningLevel,
-      { temperature: titleAgentDef?.temperature },
-    );
-    if (!provider) return null;
-    const title = await autoTitleSession(session, this._sessionManager, provider, {
-      config: this._autoTitle,
-      force: true,
-      onUsage: (usage, meta) => this._recordAuxUsage({
-        sessionId: session.id,
-        usage,
-        ...(meta?.provider ? { provider: meta.provider } : {}),
-        ...(meta?.model ? { model: meta.model } : {}),
-        agent: 'title',
-        source: 'title',
-      }),
-    });
-    if (!title) return null;
-    return this._sessionManager.getSession(sessionId);
-  }
-
-  /**
-   * Локальный ответ команды: user сообщение — `ephemeral`, ассистент — `ephemeral`.
-   *
-   * `command` (ADR-126 §14) — имя/аргументы системной (builtin) команды: уходят в
-   * `metadata` ассистента, чтобы UI отрисовал нейтральный system-блок, а не ответ
-   * агента (бейдж/статистику). `model`/`provider` = `command` — тот же признак для
-   * live-стрима. Для `/summary`-нотиса (недоступна суммаризация) передаётся
-   * `{ name: 'summary' }`.
-   */
-  private async _finishLocalCommand(
-    session: Session,
-    userMessage: Message,
-    publishChunk: (event: string, data: Record<string, unknown>) => void,
-    output: string,
-    streamId: string,
-    command?: LocalCommandDescriptor,
-  ): Promise<ProcessMessageResult> {
-    return finishLocalCommandFn(
-      session,
-      userMessage,
-      publishChunk,
-      output,
-      streamId,
-      command,
-      this._finishLocalCommandDeps(),
-    );
-  }
-
-  /**
-   * ADR-126 §5: каталог скиллов для промпта (аналог `_collectComposerMcpServers`).
-   * Учитывает project-trust, binding агента, capability-aware и permission-deny
-   * (`deny` скрывает). Ошибка discovery не должна ломать ход — возвращаем
-   * `undefined` (блоки не добавляются).
-   */
-  private async _collectSkillsCatalog(args: {
-    session: Session;
-    agentDef: AgentDefinition | undefined;
-    effectiveAgentRole: string | undefined;
-    workingDir: string;
-    permissionConfig: PermissionConfig;
-    project?: Project | null;
-  }): Promise<ComposerSkillsCatalog | undefined> {
-    if (!this._skillRuntime) return undefined;
-    const { session, agentDef, effectiveAgentRole, workingDir, permissionConfig, project } = args;
-    try {
-      return await this._skillRuntime.buildCatalog({
-        projectWorkspace: workingDir,
-        agent: { id: effectiveAgentRole, groups: agentDef?.groups },
-        capabilities: agentDef?.capabilities,
-        permissionConfig,
-        ...this._skillScopeFor(session, project ?? null),
-      });
-    } catch {
-      return undefined;
-    }
-  }
-
-  /**
-   * ADR-126 §11: scope-гейты скиллов сессии (система/проект/сессия) — единый
-   * объект для каталога промпта и тула `skill` (в т.ч. у саб-агентов).
-   */
-  private _skillScopeFor(session: Session, project: Project | null): SkillScopeOptions {
-    return {
-      // Проект без `skills` — гейт не задан (legacy, доступно всё).
-      projectEnabled: project?.skills ? project.skills.enabled : undefined,
-      defaultOn: session.settings.skillsDefaultOn,
-      systemDisabled: this._skillsDisabled,
-      sessionEnabled: session.settings.skills,
-      sessionDisabled: session.settings.skillsDisabled,
-    };
-  }
-
-  /**
-   * ADR-036: обфусцирует user-сообщение при сохранении в историю (до отправки в LLM).
-   *
-   * PROP-145 (закрытие долга): маскировка идёт **тем же путём**, что у input
-   * guard — не только паттерн-детектом, но и по значениям секретов vault,
-   * доступных сессии (`knownSecrets`). Иначе значение из vault без узнаваемого
-   * префикса уезжало в историю открытым текстом.
-   *
-   * Носители (`ObfuscationMapStore`):
-   * - значение **из vault** → ссылка в `obfuscationRefs` (`setWithRefs`), самого
-   *   значения в документе сессии нет;
-   * - паттерн-детект без vault-совпадения → прежняя legacy-карта
-   *   `obfuscationMap` (значение, как и раньше).
-   *
-   * `message.metadata.secrets` (раскрытие в UI кликом) заполняется **только**
-   * legacy-значениями: значения vault в историю/метаданные не пишутся.
-   * Gateway выключен, порта секретов нет или секретов не найдено — сообщение
-   * возвращается без изменений (обратная совместимость).
-   */
-  async obfuscateUserMessageForHistory(sessionId: string, message: Message): Promise<Message> {
-    if (!this._gatewayConfig || !this._obfMapStore) return message;
-    try {
-      const map = await this._obfMapStore.get(sessionId);
-      const refs = await this._obfMapStore.getRefs(sessionId);
-      // PROP-145: значения доступных сессии секретов vault (маскируются даже без
-      // паттерна) + ссылка на запись по значению. `resolveForSession` читает
-      // только владельца и проект сессии — историю не тянем (ADR-148).
-      let vaultValues: SessionSecretValues | null = null;
-      if (this._secretValues) {
-        const meta = await this._sessionManager.getSessionMeta(sessionId);
-        if (meta) vaultValues = await this._secretValues.resolveForSession(meta);
-      }
-      const { text, map: newMap, refs: newRefs, found } = obfuscateSecrets(message.content, map, {
-        ...(vaultValues ? { knownSecrets: vaultValues.values, refsByValue: vaultValues.refsByValue } : {}),
-        refs,
-      });
-      if (found.length === 0) return message;
-      // Одна точечная мутация метаданных (инвариант 2): карта + ссылки.
-      await this._obfMapStore.setWithRefs(sessionId, newMap, newRefs);
-      // ADR-036: аудит обфускации user-сообщения (секреты — только маской,
-      // плейсхолдеры — без значений). Не должен ронять обфускацию.
-      try {
-        await this._gatewayAudit?.append({
-          ts: nowISO(),
-          type: 'obfuscated',
-          sessionId,
-          userId: message.author || undefined,
-          provider: message.provider,
-          model: message.model,
-          secretsFound: found.map((s) => maskSecret(s)),
-          placeholders: [
-            ...Object.keys(newMap).filter((key) => !(key in map)),
-            ...Object.keys(newRefs).filter((key) => !(key in refs)),
-          ],
-        });
-      } catch (e) {
-        warning('ORCHESTRATOR', `Ошибка аудита обфускации: ${e instanceof Error ? e.message : String(e)}`);
-      }
-      const metadata = { ...(message.metadata || {}) };
-      const secrets: Record<string, string> = { ...(metadata.secrets as Record<string, string> | undefined) };
-      for (const ph of Object.keys(newMap)) {
-        // Значение vault в метаданные не попадает: у ссылки значения нет.
-        if (ph in newRefs) continue;
-        if (text.includes(ph)) secrets[ph] = newMap[ph]!;
-      }
-      if (Object.keys(secrets).length > 0) metadata.secrets = secrets;
-      // ADR-115: обфускация не должна терять **части-вложения**.
-      //
-      // Раньше `parts` заменялся единственной текстовой частью, и картинка/файл,
-      // приложенные к реплике, исчезали из истории — в ленте их было видно только
-      // до материализации (из staging-состояния композера), а в сохранённом
-      // сообщении оставался голый текст с маркером `[image: …]`. Порядок частей —
-      // как в ADR-115: сначала текст, затем вложения.
-      const mediaParts = message.parts.filter((part) => part.type !== 'text');
-      return { ...message, content: text, parts: [makeTextPart(text), ...mediaParts], metadata };
-    } catch (e) {
-      warning('ORCHESTRATOR', `Ошибка обфускации user-сообщения: ${e instanceof Error ? e.message : String(e)}`);
-      return message;
-    }
-  }
-
-  /**
-   * Рабочий каталог проекта (ADR-075): абсолютный путь `project.workspace`
-   * (абсолютный — как есть; относительный — от `workspacesRoot`) с гарантированным
-   * созданием каталога, либо `null`, если проекта/workspace нет. Отдельно от
-   * `_resolveWorkingDir`, чтобы permission-слой мог отличить «workspace задан»
-   * от fallback-каталога.
-   */
-  private async _resolveProjectWorkspace(session: Session, project?: Project | null): Promise<string | null> {
-    let resolved: Project | null;
-    if (project !== undefined) {
-      resolved = project;
-    } else {
-      resolved = null;
-      if (session.projectId && this._projectStore) {
-        try {
-          resolved = await this._projectStore.load(session.projectId);
-        } catch {
-          // проект не загрузился — workspace отсутствует
-        }
-      }
-    }
-    if (!resolved?.workspace) return null;
-    // Абсолютный workspace — как есть (normalize); относительный —
-    // резолвим относительно workspacesRoot (ADR-014).
-    const dir = isAbsolute(resolved.workspace)
-      ? normalize(resolved.workspace)
-      : resolve(this._workspacesRoot, resolved.workspace);
-    // ADR-075: каталог проектного workspace гарантированно создаётся к моменту
-    // работы инструмента.
-    await mkdir(dir, { recursive: true }).catch(() => {});
-    return dir;
-  }
-
-  /**
-   * ADR-114 §3.3: привязка сессии к worktree.
-   *
-   * Приоритет: собственная привязка сессии → привязка **родителя** (саб-агент
-   * наследует рабочий каталог родителя). Наследование — **одноуровневое**:
-   * читается ровно одна сессия родителя (`sessionStore`), без рекурсии глубже.
-   *
-   * Привязка **наследуется, а не копируется**: в дочерней сессии своё поле
-   * `worktree` не появляется — ребёнок может получить собственную привязку
-   * позже (тогда она и станет приоритетной).
-   */
-  private async _resolveSessionWorktree(session: Session): Promise<SessionWorktree | undefined> {
-    if (session.worktree) return session.worktree;
-    const parentId = session.parentId;
-    if (!parentId) return undefined;
-    try {
-      // ADR-148: нужна только `worktree` родителя — метаданные.
-      const parent = await this._sessionManager.getSessionMeta(parentId);
-      return parent?.worktree;
-    } catch {
-      // Родитель не прочитан — привязки нет (обычный путь резолва).
-      return undefined;
-    }
-  }
-
-  /**
-   * ADR-114 §3.1–§3.2: рабочий каталог сессии.
-   *
-   * Приоритет: `session.worktree.directory` (привязка к worktree) →
-   * `project.workspace` (ADR-075) → `defaultWorkingDir`.
-   *
-   * Каталог привязки отсутствует или не является каталогом — **fail-closed**:
-   * бросается {@link WorktreeDirectoryMissingError} (i18n-ключ
-   * `worktree.directory_missing`). Тихий фоллбек в `project.workspace`
-   * запрещён (ADR-114 §3.2): он перенёс бы правки сессии в чужое дерево.
-   *
-   * `project` можно передать уже загруженным (ADR-071 §2.4) — тогда повторного
-   * чтения `projectStore` не происходит; `undefined` — загрузить, `null` — проекта нет.
-   */
-  private async _resolveWorkingDir(session: Session, project?: Project | null): Promise<string> {
-    const resolved = await this._resolveSessionWorkingDir(session, project);
-    return resolved.workingDir;
-  }
-
-  /**
-   * ADR-114 §3: рабочий каталог сессии **и** её привязка (одним чтением).
-   *
-   * Вызывающий, которому нужны оба значения (сборка `ToolContext`), берёт их
-   * отсюда — иначе привязка родителя читалась бы дважды за ход.
-   */
-  private async _resolveSessionWorkingDir(
-    session: Session,
-    project?: Project | null,
-  ): Promise<{ workingDir: string; worktree?: SessionWorktree }> {
-    const binding = await this._resolveSessionWorktree(session);
-    if (binding) {
-      const directory = normalize(binding.directory);
-      // Каталог привязки создаёт сервис worktrees — резолв только проверяет.
-      const stats = await stat(directory).catch(() => null);
-      if (!stats?.isDirectory()) {
-        throw new WorktreeDirectoryMissingError(directory, binding.worktreeId);
-      }
-      return { workingDir: directory, worktree: binding };
-    }
-    const projectWorkspace = await this._resolveProjectWorkspace(session, project);
-    if (projectWorkspace) return { workingDir: projectWorkspace };
-    const dir = this._defaultWorkingDir;
-    await mkdir(dir, { recursive: true }).catch(() => {});
-    return { workingDir: dir };
-  }
-
-  /** ADR-071 §2.4: загрузка проекта сессии (для проектного MCP-скоупа). */
-  private async _loadProject(session: Session): Promise<Project | null> {
-    if (!session.projectId || !this._projectStore) return null;
-    try {
-      return await this._projectStore.load(session.projectId);
-    } catch {
-      return null;
-    }
-  }
-
-  /**
-   * ADR-071 §2.4: эффективный список MCP-серверов сессии (включая отключённые с
-   * причиной) — единый источник для API `GET /sessions/:id/mcp` и промпта.
-   */
-  async resolveMcpServers(session: Session): Promise<McpServerEffective[]> {
-    const manager = this._mcpManager;
-    if (!manager) return [];
-    const project = await this._loadProject(session);
-    const decisions = resolveMcpDecisions(this._depsSource(), session, project);
-    // ADR-071 §2.6: единый ratio для оценок токенов (калибровка модели сессии).
-    const tokenRatio = await this._resolveTokenRatio(session.settings.model);
-    return decisions.map((d) => {
-      const status = resolveMcpServerStatus(this._depsSource(), d.name, d.enabled);
-      const rawTools = manager.getServerTools(d.name) ?? [];
-      // ADR-071 §2.6: пер-тульные chars/estTokens — по тому же JSON-определению,
-      // что уходит в слой `mcp.tools` (имя с префиксом сервера + [MCP:...]).
-      const toolDetails: McpToolDetail[] = rawTools.map((tool) => {
-        const fullName = `${d.name}_${tool.name}`;
-        const chars = JSON.stringify({
-          type: 'function',
-          function: {
-            name: fullName,
-            description: `[MCP:${d.name}] ${tool.description}`,
-            parameters: tool.inputSchema,
-          },
-        }).length;
-        const adminDisabled = isAdminDisabled(this._depsSource(), { name: fullName, capabilities: ['mcp'] });
-        return {
-          name: tool.name,
-          chars,
-          estTokens: estimateTokens(chars, tokenRatio),
-          ratio: tokenRatio,
-          ...(adminDisabled ? { adminDisabled: true } : {}),
-        };
-      });
-      const chars = toolDetails.reduce((sum, t) => sum + t.chars, 0);
-      // PROP-125: причина недоступности/деградации сервера (без секретов) —
-      // чтобы `GET /sessions/:id/mcp` и промпт показывали не «просто error».
-      const error = manager.getServerError?.(d.name);
-      return {
-        name: d.name,
-        level: d.level,
-        enabled: d.enabled,
-        ...(d.reason ? { reason: d.reason } : {}),
-        connected: status === 'connected',
-        status,
-        origin: d.origin,
-        trust: manager.getServerTrust(d.name),
-        author: manager.getServerAuthor(d.name),
-        // PROP-125: источник сервера — локальный инстанс или сервер гибрида.
-        source: manager.isRemoteServer?.(d.name) === true ? 'server' : 'local',
-        ...(error ? { error } : {}),
-        tools: rawTools.map((tool) => tool.name),
-        chars,
-        estTokens: estimateTokens(chars, tokenRatio),
-        ratio: tokenRatio,
-        toolDetails,
-      };
-    });
-  }
-
-  /**
    * ADR-070 §2.5: read-only диагностика состава системного промпта для API/UI.
    *
    * ADR-095 (шаг O9e): тело вынесено в `orchestrator/prompt.ts` (`getPromptInfo`);
    * здесь — публичная точка входа фасада с прежней сигнатурой.
    */
-  async getPromptInfo(session: Session): Promise<PromptDiagnostics> {
-    return getPromptInfoFn(this._depsSource(), session);
+  /**
+   * ADR-036: обфусцирует user-сообщение при сохранении в историю (до отправки
+   * в LLM) — паттерн-детект + значения секретов vault, ссылки вместо значений.
+   *
+   * ADR-095 (шаг O9f): тело вынесено в `orchestrator/security.ts`
+   * (`obfuscateUserMessageForHistory`); здесь — публичная точка входа фасада с
+   * прежней сигнатурой.
+   */
+  async obfuscateUserMessageForHistory(sessionId: string, message: Message): Promise<Message> {
+    return obfuscateUserMessageForHistory(this._depsSource(), sessionId, message);
   }
 
   /**
-   * ADR-070 §2.5: состав слоя истории (`messages`) — read-only. Зеркалит
-   * реальную отправку через тот же `_sessionMessagesToLlm`, что и
-   * `_processMessage`, чтобы статистика не расходилась с запросом.
+   * ADR-071 §2.4: эффективный список MCP-серверов сессии (включая отключённые с
+   * причиной) — единый источник для API `GET /sessions/:id/mcp` и промпта.
+   *
+   * ADR-095 (шаг O9f): тело вынесено в `orchestrator/misc.ts`
+   * (`resolveMcpServers`); здесь — публичная точка входа фасада с прежней
+   * сигнатурой.
    */
-  private _buildPromptHistoryInfo(
-    session: Session,
-    agentRole?: string,
-    tokenRatio: number = DEFAULT_CHARS_PER_TOKEN,
-  ): PromptHistoryInfo {
-    return buildPromptHistoryInfoFn(session, agentRole, tokenRatio);
+  async resolveMcpServers(session: Session): Promise<McpServerEffective[]> {
+    return resolveMcpServers(this._depsSource(), session);
   }
 
-  /** `promptMeta` последнего assistant-сообщения активного агента. */
-  private _lastPromptMeta(session: Session, agentRole?: string): PromptMeta | null {
-    return lastPromptMetaFn(session, agentRole);
+  async getPromptInfo(session: Session): Promise<PromptDiagnostics> {
+    return getPromptInfoFn(this._depsSource(), session);
   }
 
   /**
@@ -3235,22 +1971,6 @@ export class ChatOrchestrator {
    * один раз на шаг: значения-снимки (реестр, хуки, аудит) за шаг не меняются.
    */
 
-  /**
-   * ADR-070 §2.6: авто-именование сессии после **раннего** ответа хода
-   * (микро-слой/локальная команда): провайдера хода ещё нет — резолвим его из
-   * сессии для авто-имени. Гарды `shouldAutoTitle` отсекают приветствие,
-   * служебные сообщения и `/`-команды.
-   */
-  private _autoTitleAfterEarlyResponse(session: Session): void {
-    const earlyTitleAgentDef = this._agentRegistry?.get('title');
-    const earlyProviderName = session.settings.provider ?? '';
-    const earlyProvider = this._getProvider(
-      earlyProviderName, session, earlyTitleAgentDef?.reasoningLevel,
-      { temperature: earlyTitleAgentDef?.temperature },
-    );
-    if (earlyProvider) this._maybeAutoTitle(session, earlyProvider, earlyProviderName);
-  }
-
   async _processMessage(
     session: Session,
     message: Message,
@@ -3266,7 +1986,7 @@ export class ChatOrchestrator {
     // порядок резолвов и side-effect'ов прежний.
     const start = await runToolLoopStart(
       { session, message, signal, publishChunk, attempt },
-      this._toolLoopStartDeps(),
+      buildToolLoopStartDeps(this._depsSource()),
     );
     if (start.kind === 'stop') return start.result;
     const {
@@ -3307,7 +2027,7 @@ export class ChatOrchestrator {
         session, message, signal, streamStartedAt, debugCollector, streamId,
         projectForState, workingDir, projectRoot, workspaceReady, agentDef, effectiveAgentRole,
         effectiveReasoningLevel, sessionMode, planMode, planApproved, author, attempt,
-      }, this._processSetupDeps({
+      }, buildProcessSetupDeps(this._depsSource(), {
         // ADR-155 (аддендум): контекст хода для закрытия открытых вызовов в
         // начале хода — те же значения, что у цикла шага (провайдер добавит
         // сама подготовка после выбора маршрута).
@@ -3412,7 +2132,7 @@ export class ChatOrchestrator {
 
       // Авто-именование сессии — сразу после подготовки запроса (провайдер уже
       // выбран роутером), до `turn.started`. Fire-and-forget: ход не ждёт LLM.
-      this._maybeAutoTitle(session, setup.state.provider, setup.state.providerName);
+      maybeAutoTitle(this._depsSource(), session, setup.state.provider, setup.state.providerName);
       // ADR-118 §1/§10: реплика, с которой ход начался, получает `turnId` — по
       // нему UI группирует сегменты хода, а `disabled-turns` гасит ход.
       // Обновление одно на ход (до `turn.started`), уже размеченное не трогаем.
@@ -3507,7 +2227,7 @@ export class ChatOrchestrator {
           stepLimitStepDone: st.stepLimitStepDone, stepLimitExecuted: st.stepLimitExecuted, budgetStop: st.budgetStop,
           toolErrorRemarkSent: st.toolErrorRemarkSent, pendingToolErrorRemark: st.pendingToolErrorRemark, midTurnCompressions: st.midTurnCompressions,
           lastIterationPromptChars: st.lastIterationPromptChars,
-        }, this._toolLoopPrepareDeps(session));
+        }, buildToolLoopPrepareDeps(this._depsSource(), session));
         if (prepared.kind === 'stop') {
           // Отмена хода: прежний `break` из головы цикла — тот же исход.
           st.cancelledBeforeFinal = true;
@@ -3535,7 +2255,7 @@ export class ChatOrchestrator {
           streamStartedAt, effectiveAgentRole, agentDef, loadedTokenRatio,
           finalSystemPrompt, debugCollector, cancelToken, publishChunk,
           stepLimitStep, stepMessages, turnContextOverride,
-        }, this._toolLoopCallDeps());
+        }, buildToolLoopCallDeps(this._depsSource()));
         // ADR-095 (шаг O6): решение по исходу шага и его фиксация (прерывание
         // генерации, отмена, сбой с повтором после сжатия, лимит вывода,
         // финальный ответ, persist шага с вызовами) — вынесены в
@@ -3544,14 +2264,14 @@ export class ChatOrchestrator {
           st, called, session, provider, providerName, streamId, turnId,
           streamStartedAt, modelName, language, effectiveAgentRole, author,
           finalSystemPrompt, promptMeta, debugCollector, cancelToken, publishChunk,
-        }, this._toolLoopOutcomeDeps());
+        }, buildToolLoopOutcomeDeps(this._depsSource()));
         if (outcome.kind === 'failed') {
           // Сбой вызова: шаг и ход уже закрыты фазой (`step.finished`/`turn.finished`),
           // терминальный исход (durable-причина + `stream.error`) — общий
           // обработчик сбоя, как и прежде.
           turnStarted = false;
           this._cancellationTokens.delete(streamId);
-          return this._handleLlmFailure(session.id, streamId, outcome.error, attempt, {
+          return handleSessionLlmFailure(this._depsSource(), session.id, streamId, outcome.error, attempt, {
             durationMs: Date.now() - streamStartedAt,
             // ADR-102: расход неудавшегося вызова оценивается в обработчике и
             // пишется как aux `llm-error`; счётчики получают предыдущие шаги
@@ -3593,7 +2313,7 @@ export class ChatOrchestrator {
           executionProfileResolution, browserProfileResolution, finalSystemPrompt,
           publishChunk, cancelToken, toolAbortController, debugCollector, maxIterations,
           turnPrincipal, authorityTurn,
-        }, this._toolLoopExecuteDeps());
+        }, buildToolLoopExecuteDeps(this._depsSource()));
         // Решения батча, меняющие состояние хода (смена режима/проекта, грант
         // «Разрешить в сессии», пересборка набора тулов), — те же переменные
         // цикла, что и прежде: фаза отдаёт их значения.
@@ -3750,7 +2470,7 @@ export class ChatOrchestrator {
           // ADR-115 (outbound): медиа-части ответа (`send_attachment`).
           outboundParts: st.outboundParts,
         },
-        this._processFinalizeDeps({
+        buildProcessFinalizeDeps(this._depsSource(), {
           session,
           language,
           workingDir,
@@ -3785,7 +2505,7 @@ export class ChatOrchestrator {
       }
       // Внешний catch может сработать до инициализации локальных переменных
       // (usage/model/prompt) — берём безопасный минимум.
-      return this._handleLlmFailure(session.id, streamId, e, attempt, {
+      return handleSessionLlmFailure(this._depsSource(), session.id, streamId, e, attempt, {
         durationMs: Date.now() - streamStartedAt,
         model: session.settings.model,
         providerName: session.settings.provider,
@@ -3904,30 +2624,11 @@ export class ChatOrchestrator {
     parent_session_id: string;
     stream_id: string;
   }> {
-    return startSubagentResume(subagentResumeDeps(this._subagentResumeDepsSource()), childSessionId, opts);
-  }
-
-  /**
-   * ADR-149/ADR-155: подготовка resume-прогона дочерней сессии — атомарный
-   * захват блокировки, маркер `currentStream` (UI видит идущий resume, сессия
-   * abort-совместима) и cancel-токен.
-   *
-   * Шов **один** на все resume-пути: «Продолжить» (`startSubagentResume`),
-   * авто-возобновление и доигрывание открытых `task`-вызовов
-   * (`replayOpenTaskCalls`). Копии расходились бы в порядке «снять маркер —
-   * освободить блокировку», а разъехавшийся маркер оставляет сессию «занятой».
-   *
-   * `finish` идемпотентен: снимает **свой** маркер (в сессии мог начаться новый
-   * ход с другим `streamId`), освобождает блокировку и уведомляет UI родителя об
-   * изменениях workspace (resume-ребёнок пишет файлы/git/shell — как свежий
-   * `task`).
-   */
-  private async _beginSubagentResumeRun(params: {
-    childSessionId: string;
-    parentSessionId: string;
-    parentProjectId: string | null;
-  }): Promise<SubagentResumeRun> {
-    return beginSubagentResumeRun(subagentResumeDeps(this._subagentResumeDepsSource()), params);
+    return startSubagentResume(
+      subagentResumeDeps(buildSubagentResumeDepsSource(this._depsSource())),
+      childSessionId,
+      opts,
+    );
   }
 
   /**
@@ -3957,23 +2658,10 @@ export class ChatOrchestrator {
     if (!this._sessionManager) return { resumed: 0, failed: 0, tombstoned: 0 };
     // Уже идёт (boot и ручной повтор одновременно) — второй проход записал бы
     // второй tool-результат на тот же вызов (протокол — ровно один).
-    return replayOpenTaskCalls(subagentResumeDeps(this._subagentResumeDepsSource()), sessionId);
-  }
-
-  /**
-   * Возобновление ребёнка в рамках доигрывания вызова: полный проход resume с
-   * **ожиданием** итога (в отличие от фонового `startSubagentResume`).
-   *
-   * Возвращает результат вызова или `null` — «доиграть не удалось» (turn-repair
-   * закроет вызов error-конвертом `task.resume_failed` с `resume_failed: true`).
-   * Наружу ничего не бросает: доигрывание — часть восстановления, его сбой не
-   * должен ломать boot или ручной повтор.
-   */
-  private async _replayChildResume(
-    parentSessionId: string,
-    childSessionId: string,
-  ): Promise<ToolCallResult | null> {
-    return replayChildResume(subagentResumeDeps(this._subagentResumeDepsSource()), parentSessionId, childSessionId);
+    return replayOpenTaskCalls(
+      subagentResumeDeps(buildSubagentResumeDepsSource(this._depsSource())),
+      sessionId,
+    );
   }
 
   /**
@@ -3984,48 +2672,6 @@ export class ChatOrchestrator {
 
 
 
-  private async _handleDebugSystemMessage(
-    session: Session,
-    message: Message,
-    signal: AbortSignal,
-    publishChunk: (event: string, data: Record<string, unknown>) => void,
-    debugCollector: DebugCollector,
-    streamId: string,
-    reasoningLevel?: ReasoningLevel,
-    attempt?: number,
-  ): Promise<ProcessMessageResult> {
-    return handleDebugSystemMessageFn(
-      session, message, signal, publishChunk, debugCollector, streamId,
-      reasoningLevel, attempt, this._debugSystemMessageDeps(),
-    );
-  }
-
-
-  private async _handleSummarization(
-    session: Session,
-    message: Message,
-    signal: AbortSignal,
-    publishChunk: (event: string, data: Record<string, unknown>) => void,
-    debugCollector: DebugCollector,
-    streamId: string,
-    attempt?: number,
-  ): Promise<ProcessMessageResult> {
-    return handleSummarizationFn(
-      session, message, signal, publishChunk, debugCollector, streamId,
-      attempt, this._summarizationDeps(),
-    );
-  }
-
-  /** Зависимости routing/gateway (ADR-095 шаг 6a: заглушка для делегаций). */
-
-  private _getProvider(
-    providerName: string,
-    session: Session,
-    reasoningLevel?: ReasoningLevel,
-    overrides: ProviderOverrides = {},
-  ) {
-    return getProvider(providerName, session, reasoningLevel, this._routingDeps(), overrides);
-  }
 
   /**
    * Pre-flight проверка объёма промпта относительно окна модели — **единый
@@ -4062,36 +2708,6 @@ export class ChatOrchestrator {
     return compactSessionContextFn(this._depsSource(), sessionId);
   }
 
-  /**
-   * ADR-036: оборачивает провайдер в GatewayProvider с привязкой к сессии.
-   * Если gateway выключен — возвращает провайдер как есть (обратная совместимость).
-   */
-  private _wrapWithGateway(provider: BaseProvider, session: Session): BaseProvider {
-    return wrapWithGateway(provider, session, this._routingDeps().gateway);
-  }
-
-  private _getEffectiveModel(session: Session, providerName: string): string {
-    return getEffectiveModel(session, providerName, this._providerLoader);
-  }
-
-  /**
-   * Выбор провайдера и модели через роутер (ADR-034).
-   * Если роутер недоступен — fallback на _getProvider().
-   * `overrides` — явный выбор/сэмплинг агента (см. `ProviderOverrides`).
-   */
-  private async _routeProvider(
-    session: Session,
-    message: Message,
-    reasoningLevel?: ReasoningLevel,
-    debugCollector?: DebugCollector,
-    overrides: ProviderOverrides = {},
-    routeOptions: RouteProviderOptions = {},
-  ): Promise<RouteProviderResult | null> {
-    return routeProvider(
-      session, message, reasoningLevel, debugCollector, this._routingDeps(), overrides, routeOptions,
-    );
-  }
-
   static _sessionMessagesToLlm(
     messages: Message[],
     currentAgentRole?: string,
@@ -4124,64 +2740,4 @@ export class ChatOrchestrator {
     return true;
   }
 
-  /**
-   * Единая обработка ошибки LLM-стрима основной сессии: пишет last_error в
-   * user-сообщение (по stream_id), учитывает расход неудавшегося вызова как
-   * aux `llm-error` (когда повтор невозможен/исчерпан) и возвращает
-   * ProcessMessageResult. Assistant-сообщение об ошибке **не создаётся**
-   * (решение владельца 2026-11-06): в ленте её показывает временная плашка
-   * `stream.error`, после reload в истории ничего не остаётся. Публикация
-   * финального исхода (stream.retry для recoverable / stream.error для
-   * non-recoverable) — зона ответственности QueueProcessor, чтобы не было
-   * двойной публикации stream.error. Если ошибка recoverable — session
-   * разблокируется на уровне QueueProcessor после исчерпания попыток; сессия
-   * не остаётся заблокированной навсегда.
-   *
-   * ADR-150: при терминальном исходе пишется durable-запись причины
-   * остановки (`engine/stop-record.ts`) — служебное сообщение
-   * `execution_stopped` в истории. `opts.stopRecord === false` отключает её
-   * для вспомогательных LLM-вызовов (сжатие контекста, debug-эхо): они ход
-   * пользователя **не** останавливают, и запись для них была бы ложной.
-   */
-  private async _handleLlmFailure(
-    sessionId: string,
-    streamId: string,
-    error: unknown,
-    attempt?: number,
-    ctx?: LlmFailureContext,
-    opts?: { stopRecord?: boolean },
-  ): Promise<ProcessMessageResult> {
-    const withStopRecord = opts?.stopRecord !== false;
-    return handleLlmFailure(sessionId, streamId, error, attempt, ctx, {
-      sessionManager: this._sessionManager,
-      recordUsage: (input) => this._recordAuxUsage(input),
-      ...(withStopRecord
-        ? {
-          eventBus: this._eventBus,
-          obfuscate: (sid: string, message: Message) => this.obfuscateUserMessageForHistory(sid, message),
-        }
-        : {}),
-      ...(this._llmMaxRetries !== undefined ? { globalMaxRetries: this._llmMaxRetries } : {}),
-    });
-  }
-
-  /**
-   * ADR-029 (chain-no-copy): эффективные правила прав сессии.
-   *
-   * Живой резолв по цепочке `parentId` (`resolveEffectivePermission`):
-   * собственные правила сессии (гранты, `deny`-дополнения роли) поверх
-   * унаследованных от родителей, `fallback` — конфиг инстанса. Копии правил
-   * родителя в сессии нет, поэтому грант, выданный или отозванный у родителя,
-   * виден ребёнку со следующей проверки.
-   *
-   * Для корневой сессии (`parentId` нет) резолв не делает ни одного чтения
-   * хранилища — это обычный merge с `_permissionConfig`.
-   */
-  private async _effectivePermission(session: Session): Promise<PermissionConfig> {
-    return resolveEffectivePermission({
-      session,
-      getSession: (id) => this._sessionManager.getSession(id),
-      fallback: this._permissionConfig,
-    });
-  }
 }

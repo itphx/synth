@@ -115,6 +115,7 @@ import type { RuntimeDeps } from '../tools/runtime-deps.js';
 import type { AuxUsageInput } from '../usage-accounting.js';
 import type { WorktreeService } from '../worktree/service.js';
 import { MessageRole, attachmentsConfigSchema, makeMediaPart, nativeAudioFormatForMime } from '@itphx/synth-shared';
+import type { AutoTitleConfig } from '@itphx/synth-shared/config';
 import type { AgentDefinition, AttachmentFamily, AttachmentModality, AttachmentsConfig, AuthorityPrincipal, CommandAuditEntry, CommandRuntime, ContextWindowPolicy, DecisionConfig, LLMGatewayConfig, McpNetworkPolicy, McpServerEffective, MediaPartData, Message, ModelCompatibility, ModelConfig, Part, PermissionConfig, PermissionDecision, PermissionPreview, PlanMode, ProfileStore, Project, PromptMeta, ReasoningLevel, RouterConfig, SecurityConfig, Session, SessionMode, SessionWorktree, ProviderConfig as SharedProviderConfig, SkillsDisabledRequest, SshMode, TokenUsage, ToolContext, ToolsDisabledConfig, ToolsPolicy, WorkspaceOutsideRootPolicy } from '@itphx/synth-shared';
 
 /**
@@ -154,6 +155,8 @@ export interface OrchestratorDepsSource {
   readonly attachmentsDroppedTemplate: (language: string) => string;
   readonly authorityGate: AuthorityGateHook | undefined;
   readonly authorityShadow: AuthorityShadowHook | undefined;
+  /** ADR-070 §2.6: конфиг авто-именования сессии (секция `session.autoTitle`). */
+  readonly autoTitle: AutoTitleConfig;
   readonly autoTitleAfterEarlyResponse: (session: Session) => void;
   readonly backgroundEnabled: boolean;
   readonly backgroundService: BackgroundRunService | null;
@@ -364,6 +367,8 @@ export interface OrchestratorDepsSource {
     }) => boolean;
   readonly isBackgroundEnabled: () => boolean;
   readonly isCancelRequested: ((sessionId: string) => Promise<boolean>) | null;
+  /** ADR-051: включённое расписание с целью-сессией (late-bound резолвер). */
+  readonly isSchedulerActive: ((sessionId: string) => Promise<boolean>) | null;
   readonly lazyInstructions: LazyInstructionsLoader | null;
   readonly listModels: (() => Promise<ModelConfig[]>) | undefined;
   readonly llmFilters: LlmFilterRegistry;
@@ -384,6 +389,8 @@ export interface OrchestratorDepsSource {
   readonly obfMapStore: ObfuscationMapStore | null;
   readonly obfuscateUserMessageForHistory: (sessionId: string, message: Message) => Promise<Message>;
   readonly onMemoryContext: ((entries: readonly MemoryContextEntry[]) => void) | undefined;
+  /** ADR-071 §2.6: сохранение калибровки chars-per-token (EWMA). */
+  readonly onTokenRatioCalibrated: ((model: string, ratio: number) => void | Promise<void>) | undefined;
   readonly optimizer: ContextOptimizer | null;
   readonly pendingApprovalRepository: PendingApprovalRepository | null;
   readonly permissionAudit: PermissionAuditSink | null;
@@ -396,6 +403,14 @@ export interface OrchestratorDepsSource {
   readonly projectStore: ProjectStoreLike | null;
   /** ADR-095 (шаг O9e): бюджет символов плагинного блока промпта (долги Д3). */
   readonly promptBlockMaxChars: number | undefined;
+  /**
+   * ADR-036: ленивый кэш политики защищённых путей.
+   *
+   * Живёт на фасаде (один объект на инстанс), а не в модуле: снимок полей
+   * создаётся на каждый вызов, поэтому кэш в снимке не пережил бы и одного
+   * обращения (тот же приём, что у `AttachmentCaches`, ADR-095 шаг O9b).
+   */
+  readonly protectedPathsCache: ProtectedPathsCache;
   readonly providerAvailability: ((name: string) => 'ok' | 'missing' | 'disabled') | null;
   readonly providerLoader: (name: string) => SharedProviderConfig | null;
   readonly publishFsChange: (session: Session, toolName: string, toolResult: { isError?: boolean; metadata?: Record<string, unknown> }, workingDir: string, args?: Record<string, unknown>) => void;
@@ -486,6 +501,8 @@ export interface OrchestratorDepsSource {
   readonly subagentMaxInputTokens: number;
   readonly terminalService: TerminalService | null;
   readonly timerRepository: TimerRepository | null;
+  /** ADR-071 §2.6: сохранённый chars-per-token модели (без дефолта). */
+  readonly tokenRatioLoader: ((model: string) => Promise<number | undefined>) | undefined;
   readonly toolOutputLimits: { maxLines: number; maxBytes: number } | undefined;
   readonly toolRegistry: ToolRegistry | null;
   readonly toolsDisabled: ToolsDisabledConfig;
@@ -511,11 +528,28 @@ export interface OrchestratorDepsSource {
   }) => Promise<boolean>;
   readonly unregisterCancelToken: (streamId: string) => void;
   readonly vaultSecrets: VaultSecretRepository | null;
+  /**
+   * Роли агентов, о неизвестности которых уже предупредили (один раз на роль
+   * за жизнь процесса) — состояние живёт на фасаде, снимок его не переживёт.
+   */
+  readonly warnedUnknownAgentRoles: Set<string>;
   readonly workspaceManaged: boolean;
   readonly workspacesRoot: string;
   readonly worktreeService: WorktreeService | null;
   readonly wrapProviderWithGateway: (provider: BaseProvider) => BaseProvider;
   readonly wrapWithGateway: (provider: BaseProvider, session: Session) => BaseProvider;
+}
+
+/**
+ * ADR-095 (шаг O9f): ленивый кэш политики защищённых путей (см.
+ * `protectedPathsCache`).
+ *
+ * `loaded: false` — политика ещё не читалась; после первой загрузки значение
+ * (в т.ч. `null` при недоступности файлов) живёт до конца жизни инстанса.
+ */
+export interface ProtectedPathsCache {
+  policy: ProtectedPathsPolicy | null;
+  loaded: boolean;
 }
 
 /**

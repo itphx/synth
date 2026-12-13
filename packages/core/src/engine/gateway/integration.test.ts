@@ -1,6 +1,6 @@
 /**
  * Интеграция ChatOrchestrator × LLM Gateway (ADR-036), слой 3:
- * - _getProvider оборачивает провайдер в GatewayProvider когда gateway включён;
+ * - getProvider оборачивает провайдер в GatewayProvider когда gateway включён;
  * - при выключенном gateway возвращается исходный провайдер;
  * - _saveAssistantMessage добавляет metadata.secrets для существующих плейсхолдеров.
  */
@@ -150,13 +150,23 @@ describe('ChatOrchestrator × LLM Gateway (ADR-036)', () => {
     return session;
   }
 
+  /**
+   * Провайдер по имени — через шов фасада (`_depsSource().getProvider`):
+   * реализация вынесена в `orchestrator/routing.ts` (ADR-095 шаг O9f), а снимок
+   * полей отдаёт ту же функцию, что читают фазы хода.
+   */
   function getProviderOf(orch: ChatOrchestrator, session: Session) {
     return (orch as unknown as {
-      _getProvider(providerName: string, session: Session): import('../../providers/base.js').BaseProvider | null;
-    })._getProvider('mockgw', session);
+      _depsSource(): {
+        getProvider(
+          providerName: string,
+          session: Session,
+        ): import('../../providers/base.js').BaseProvider | null;
+      };
+    })._depsSource().getProvider('mockgw', session);
   }
 
-  it('_getProvider оборачивает провайдер в GatewayProvider когда gateway включён', async () => {
+  it('getProvider оборачивает провайдер в GatewayProvider когда gateway включён', async () => {
     const orch = makeOrchestrator(makeGatewayConfig());
     const session = await makeSession();
 
@@ -165,7 +175,7 @@ describe('ChatOrchestrator × LLM Gateway (ADR-036)', () => {
     expect(provider).toBeInstanceOf(GatewayProvider);
   });
 
-  it('_getProvider возвращает исходный провайдер когда gateway выключен', async () => {
+  it('getProvider возвращает исходный провайдер когда gateway выключен', async () => {
     const orch = makeOrchestrator({ ...makeGatewayConfig(), enabled: false });
     const session = await makeSession();
 

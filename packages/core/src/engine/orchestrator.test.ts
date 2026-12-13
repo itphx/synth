@@ -13,6 +13,7 @@ import type { MediaPrepareTarget } from './attachments/prepare.js';
 import { buildAttachmentDerive, type OrchestratorDepsSource } from './orchestrator/deps-wiring.js';
 import { getAttachmentHydrateDeps, prepareRequestMedia } from './orchestrator/media.js';
 import { sessionMessagesToLlm } from './orchestrator/prompt-info.js';
+import { resolveProjectWorkspace, resolveWorkingDir } from './orchestrator/workspace.js';
 import { EventBus } from '../events/bus.js';
 import { ProviderFactory, BaseProvider, resolveSystemPromptText } from '../providers/base.js';
 import { GatewayProvider } from './gateway/gateway-provider.js';
@@ -79,13 +80,17 @@ describe('ChatOrchestrator._resolveWorkingDir', () => {
     });
   }
 
+  /** Снимок полей фасада — вход модульных резолверов каталога (ADR-095 шаг O9f). */
+  function sourceOf(orch: ChatOrchestrator): OrchestratorDepsSource {
+    return (orch as unknown as { _depsSource(): OrchestratorDepsSource })._depsSource();
+  }
+
   async function resolveDir(orch: ChatOrchestrator, session: Session): Promise<string> {
-    return (orch as unknown as { _resolveWorkingDir(s: Session): Promise<string> })._resolveWorkingDir(session);
+    return resolveWorkingDir(sourceOf(orch), session);
   }
 
   async function resolveWorkspace(orch: ChatOrchestrator, session: Session): Promise<string | null> {
-    return (orch as unknown as { _resolveProjectWorkspace(s: Session): Promise<string | null> })
-      ._resolveProjectWorkspace(session);
+    return resolveProjectWorkspace(sourceOf(orch), session);
   }
 
   it('относительный workspace резолвится относительно workspacesRoot', async () => {
@@ -1825,7 +1830,7 @@ describe('ChatOrchestrator — режим/план/todo как state-сообщ�
   });
 });
 
-describe('ChatOrchestrator._routeProvider — ADR-036 единая обёртка GatewayProvider', () => {
+describe('ChatOrchestrator.routeProvider — ADR-036 единая обёртка GatewayProvider', () => {
   let tmpDir: string;
   let sessionManager: SessionManager;
 
@@ -1881,9 +1886,13 @@ describe('ChatOrchestrator._routeProvider — ADR-036 единая обёртк�
       getProvider: () => wrapped,
     };
 
+    // ADR-095 (шаг O9f): реализация — `orchestrator/routing.ts`; шов фасада
+    // (`_depsSource().routeProvider`) отдаёт ту же функцию, что читают фазы хода.
     const res = await (orch as unknown as {
-      _routeProvider(s: Session, m: Message): Promise<{ provider: BaseProvider } | null>;
-    })._routeProvider(session, makeUserMsg());
+      _depsSource(): {
+        routeProvider(s: Session, m: Message): Promise<{ provider: BaseProvider } | null>;
+      };
+    })._depsSource().routeProvider(session, makeUserMsg());
 
     expect(res).not.toBeNull();
     // Тот же экземпляр, без повторной обёртки: внутренний — исходный провайдер.

@@ -47,10 +47,13 @@ import { stubContextFiles } from '../test-helpers/storage-stubs.js';
 /** Время сессии «до» правки: любая запись с бампом его сдвинет. */
 const OLD_STAMP = '2024-01-01T00:00:00.000Z';
 
-const proto = ChatOrchestrator.prototype as unknown as {
-  _handleCommand: (args: Record<string, unknown>) => Promise<unknown>;
-  _handleDollarSkills: (args: Record<string, unknown>) => Promise<unknown>;
-};
+/**
+ * ADR-095 (шаг O9f): обработчики команд и скиллов вынесены в
+ * `orchestrator/command-handlers.ts`; фасад отдаёт их через снимок полей
+ * (`_depsSource()`), поэтому тест зовёт ту же функцию, что и ход.
+ */
+const sourceOf = (orch: ChatOrchestrator): OrchestratorDepsSource =>
+  (orch as unknown as { _depsSource: () => OrchestratorDepsSource })._depsSource();
 
 function makeCtxBuilder(): ContextBuilder {
   return {
@@ -312,7 +315,7 @@ describe('точечные мутации сообщений оркестрат�
       await ageSession(session.id);
 
       const fresh = (await sessionManager.getSession(session.id))!;
-      const result = await proto._handleCommand.call(orch, {
+      const result = await sourceOf(orch).handleCommand({
         session: fresh,
         message: fresh.messages[1]!,
         signal: new AbortController().signal,
@@ -356,7 +359,7 @@ describe('точечные мутации сообщений оркестрат�
       await ageSession(session.id);
 
       const fresh = (await sessionManager.getSession(session.id))!;
-      const result = await proto._handleDollarSkills.call(orch, {
+      const result = await sourceOf(orch).handleDollarSkills({
         session: fresh,
         message: fresh.messages[1]!,
         signal: new AbortController().signal,
@@ -421,10 +424,6 @@ describe('точечные мутации сообщений оркестрат�
   });
 
   describe('грант прав сессии (grantSessionToolAllow)', () => {
-    /** Снимок полей фасада — тот же контекст, что раньше давал `this`. */
-    const sourceOf = (orch: ChatOrchestrator): OrchestratorDepsSource =>
-      (orch as unknown as { _depsSource: () => OrchestratorDepsSource })._depsSource();
-
     it('второй грант не затирает первый (правило из свежего settings.permission), updatedAt не двигается', async () => {
       const orch = orchestrator();
       const source = sourceOf(orch);

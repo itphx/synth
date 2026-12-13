@@ -1,9 +1,9 @@
 /**
- * Онбординг-интервью и ход планировщика: приватные хелперы оркестратора
- * `_interviewEligible` / `_schedulerCurrentTurn`.
+ * Онбординг-интервью и ход планировщика: хелперы `interviewEligible` /
+ * `schedulerCurrentTurn` (ADR-095 шаг O9f: вынесены в `orchestrator/misc.ts`).
  *
- * `_interviewEligible` — интервью показывается только в первом ходе сессии от
- * пользователя (не Scheduler/системное). `_schedulerCurrentTurn` — текущий ход
+ * `interviewEligible` — интервью показывается только в первом ходе сессии от
+ * пользователя (не Scheduler/системное). `schedulerCurrentTurn` — текущий ход
  * инициирован планировщиком (`metadata.scheduler === true`).
  */
 
@@ -20,8 +20,10 @@ import type { ContextBuilder } from './context/builder.js';
 import { generateId, MessageRole, nowISO, makeTextPart } from '@itphx/synth-shared';
 import type { AgentDefinition, Message, PlanMode, Session, SessionMode } from '@itphx/synth-shared';
 import { stubContextFiles } from '../test-helpers/storage-stubs.js';
+import type { OrchestratorDepsSource } from './orchestrator/deps-wiring.js';
+import { interviewEligible, schedulerCurrentTurn } from './orchestrator/misc.js';
 
-/** Контекст доступности тулов, который call-site передаёт в `_interviewEligible`. */
+/** Контекст доступности тулов, который call-site передаёт в `interviewEligible`. */
 interface InterviewToolAccess {
   agentDef: AgentDefinition | undefined;
   sessionMode: SessionMode;
@@ -30,9 +32,9 @@ interface InterviewToolAccess {
   workspaceReady: boolean;
 }
 
+/** Снимок полей фасада — вход модульных хелперов (ADR-095 шаг O9f). */
 interface OrchestratorPrivate {
-  _interviewEligible(session: Session, message: Message | undefined, toolAccess: InterviewToolAccess): boolean;
-  _schedulerCurrentTurn(session: Session, message?: Message): boolean;
+  _depsSource(): OrchestratorDepsSource;
 }
 
 function makeAgent(capabilities: string[]): AgentDefinition {
@@ -103,32 +105,32 @@ describe('ChatOrchestrator — интервью и ход планировщик
     await rm(tmpDir, { recursive: true, force: true });
   });
 
-  describe('_interviewEligible', () => {
+  describe('interviewEligible', () => {
     it('первое user-сообщение, других разговорных нет → true', () => {
       const msg = makeMessage(MessageRole.USER, { author: 'user' });
-      expect(priv._interviewEligible(makeSession([msg]), msg, access())).toBe(true);
+      expect(interviewEligible(priv._depsSource(), makeSession([msg]), msg, access())).toBe(true);
     });
 
     it('есть другой разговорный ответ (assistant) → false', () => {
       const msg = makeMessage(MessageRole.USER, { author: 'user' });
       const assistant = makeMessage(MessageRole.ASSISTANT);
-      expect(priv._interviewEligible(makeSession([msg, assistant]), msg, access())).toBe(false);
+      expect(interviewEligible(priv._depsSource(), makeSession([msg, assistant]), msg, access())).toBe(false);
     });
 
     it('сообщение Scheduler (metadata.scheduler) → false', () => {
       const msg = makeMessage(MessageRole.USER, { scheduler: true });
-      expect(priv._interviewEligible(makeSession([msg]), msg, access())).toBe(false);
+      expect(interviewEligible(priv._depsSource(), makeSession([msg]), msg, access())).toBe(false);
     });
 
     it('сообщение от автора Scheduler → false', () => {
       const msg = makeMessage(MessageRole.USER, { author: 'Scheduler' });
-      expect(priv._interviewEligible(makeSession([msg]), msg, access())).toBe(false);
+      expect(interviewEligible(priv._depsSource(), makeSession([msg]), msg, access())).toBe(false);
     });
 
     it('системные сообщения не считаются разговорными', () => {
       const sys = makeMessage(MessageRole.SYSTEM);
       const msg = makeMessage(MessageRole.USER, { author: 'user' });
-      expect(priv._interviewEligible(makeSession([sys, msg]), msg, access())).toBe(true);
+      expect(interviewEligible(priv._depsSource(), makeSession([sys, msg]), msg, access())).toBe(true);
     });
 
     it('служебное user-сообщение (контекст терминала) перед вопросом → true', () => {
@@ -140,7 +142,7 @@ describe('ChatOrchestrator — интервью и ход планировщик
         metadata: { type: 'background_run_result', kind: 'terminal' },
       });
       const question = makeMessage(MessageRole.USER, { author: 'user' });
-      expect(priv._interviewEligible(makeSession([context, question]), question, access())).toBe(true);
+      expect(interviewEligible(priv._depsSource(), makeSession([context, question]), question, access())).toBe(true);
     });
 
     it('служебное сообщение + вопрос + ответ ассистента → false', () => {
@@ -150,7 +152,7 @@ describe('ChatOrchestrator — интервью и ход планировщик
       });
       const question = makeMessage(MessageRole.USER, { author: 'user' });
       const assistant = makeMessage(MessageRole.ASSISTANT);
-      expect(priv._interviewEligible(makeSession([context, question, assistant]), question, access())).toBe(false);
+      expect(interviewEligible(priv._depsSource(), makeSession([context, question, assistant]), question, access())).toBe(false);
     });
 
     it('без message: служебное сообщение + вопрос → true', () => {
@@ -159,49 +161,49 @@ describe('ChatOrchestrator — интервью и ход планировщик
         metadata: { type: 'background_run_result', kind: 'terminal' },
       });
       const question = makeMessage(MessageRole.USER, { author: 'user' });
-      expect(priv._interviewEligible(makeSession([context, question]), undefined, access())).toBe(true);
+      expect(interviewEligible(priv._depsSource(), makeSession([context, question]), undefined, access())).toBe(true);
     });
 
     it('без message: ровно одно user-сообщение → true', () => {
       const msg = makeMessage(MessageRole.USER, { author: 'user' });
-      expect(priv._interviewEligible(makeSession([msg]), undefined, access())).toBe(true);
+      expect(interviewEligible(priv._depsSource(), makeSession([msg]), undefined, access())).toBe(true);
     });
 
     it('без message: user + assistant → false', () => {
       const user = makeMessage(MessageRole.USER, { author: 'user' });
       const assistant = makeMessage(MessageRole.ASSISTANT);
-      expect(priv._interviewEligible(makeSession([user, assistant]), undefined, access())).toBe(false);
+      expect(interviewEligible(priv._depsSource(), makeSession([user, assistant]), undefined, access())).toBe(false);
     });
 
     it('без message: пустая история → false', () => {
-      expect(priv._interviewEligible(makeSession([]), undefined, access())).toBe(false);
+      expect(interviewEligible(priv._depsSource(), makeSession([]), undefined, access())).toBe(false);
     });
 
     it('без message: единственное сообщение — Scheduler → false', () => {
       const msg = makeMessage(MessageRole.USER, { scheduler: true });
-      expect(priv._interviewEligible(makeSession([msg]), undefined, access())).toBe(false);
+      expect(interviewEligible(priv._depsSource(), makeSession([msg]), undefined, access())).toBe(false);
     });
 
     it('агент с capability user → интервью true', () => {
       const msg = makeMessage(MessageRole.USER, { author: 'user' });
-      expect(priv._interviewEligible(makeSession([msg]), msg, access(makeAgent(['user'])))).toBe(true);
+      expect(interviewEligible(priv._depsSource(), makeSession([msg]), msg, access(makeAgent(['user'])))).toBe(true);
     });
 
     it('агент без capability user → интервью false', () => {
       const msg = makeMessage(MessageRole.USER, { author: 'user' });
-      expect(priv._interviewEligible(makeSession([msg]), msg, access(makeAgent(['file_read'])))).toBe(false);
+      expect(interviewEligible(priv._depsSource(), makeSession([msg]), msg, access(makeAgent(['file_read'])))).toBe(false);
     });
 
     it('capability user отключена админом (tools.disabled) → интервью false', () => {
       orchestrator.setToolsDisabled({ capabilities: ['user'], tools: [] });
       const msg = makeMessage(MessageRole.USER, { author: 'user' });
-      expect(priv._interviewEligible(makeSession([msg]), msg, access())).toBe(false);
+      expect(interviewEligible(priv._depsSource(), makeSession([msg]), msg, access())).toBe(false);
     });
 
     it('тул profile_update отключён по имени (tools.disabled) → интервью false', () => {
       orchestrator.setToolsDisabled({ capabilities: [], tools: ['profile_update'] });
       const msg = makeMessage(MessageRole.USER, { author: 'user' });
-      expect(priv._interviewEligible(makeSession([msg]), msg, access())).toBe(false);
+      expect(interviewEligible(priv._depsSource(), makeSession([msg]), msg, access())).toBe(false);
     });
 
     it('без реестра инструментов → fail-closed (false)', () => {
@@ -214,34 +216,34 @@ describe('ChatOrchestrator — интервью и ход планировщик
         defaultWorkingDir: tmpDir,
       }) as unknown as OrchestratorPrivate;
       const msg = makeMessage(MessageRole.USER, { author: 'user' });
-      expect(noRegistry._interviewEligible(makeSession([msg]), msg, access())).toBe(false);
+      expect(interviewEligible(noRegistry._depsSource(), makeSession([msg]), msg, access())).toBe(false);
     });
   });
 
-  describe('_schedulerCurrentTurn', () => {
+  describe('schedulerCurrentTurn', () => {
     it('message.metadata.scheduler === true → true', () => {
       const msg = makeMessage(MessageRole.USER, { scheduler: true });
-      expect(priv._schedulerCurrentTurn(makeSession([msg]), msg)).toBe(true);
+      expect(schedulerCurrentTurn(priv._depsSource(), makeSession([msg]), msg)).toBe(true);
     });
 
     it('message без метки планировщика → false', () => {
       const msg = makeMessage(MessageRole.USER, { author: 'user' });
-      expect(priv._schedulerCurrentTurn(makeSession([msg]), msg)).toBe(false);
+      expect(schedulerCurrentTurn(priv._depsSource(), makeSession([msg]), msg)).toBe(false);
     });
 
     it('без message: последнее разговорное — Scheduler → true', () => {
       const msg = makeMessage(MessageRole.USER, { scheduler: true });
-      expect(priv._schedulerCurrentTurn(makeSession([msg]))).toBe(true);
+      expect(schedulerCurrentTurn(priv._depsSource(), makeSession([msg]))).toBe(true);
     });
 
     it('без message: последнее разговорное — assistant → false', () => {
       const sched = makeMessage(MessageRole.USER, { scheduler: true });
       const assistant = makeMessage(MessageRole.ASSISTANT);
-      expect(priv._schedulerCurrentTurn(makeSession([sched, assistant]))).toBe(false);
+      expect(schedulerCurrentTurn(priv._depsSource(), makeSession([sched, assistant]))).toBe(false);
     });
 
     it('без message: разговорных нет → false', () => {
-      expect(priv._schedulerCurrentTurn(makeSession([makeMessage(MessageRole.SYSTEM)]))).toBe(false);
+      expect(schedulerCurrentTurn(priv._depsSource(), makeSession([makeMessage(MessageRole.SYSTEM)]))).toBe(false);
     });
 
     it('без message: служебное сообщение не маскирует сообщение планировщика → true', () => {
@@ -250,7 +252,7 @@ describe('ChatOrchestrator — интервью и ход планировщик
         author: 'Terminal',
         metadata: { type: 'background_run_result', kind: 'terminal' },
       });
-      expect(priv._schedulerCurrentTurn(makeSession([sched, context]))).toBe(true);
+      expect(schedulerCurrentTurn(priv._depsSource(), makeSession([sched, context]))).toBe(true);
     });
   });
 });

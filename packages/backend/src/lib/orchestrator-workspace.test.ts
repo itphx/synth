@@ -57,8 +57,16 @@ describe('ChatOrchestrator workspace (backend main.ts сценарий)', () => 
     });
   }
 
+  /**
+   * Рабочий каталог сессии — через шов фасада (`_depsSource().resolveWorkingDir`):
+   * реализация вынесена в `orchestrator/workspace.ts` (ADR-095 шаг O9f), а снимок
+   * полей отдаёт ту же функцию, что читают фазы хода.
+   */
   async function resolveDir(orch: ChatOrchestrator, session: Session): Promise<string> {
-    return (orch as unknown as { _resolveWorkingDir(s: Session): Promise<string> })._resolveWorkingDir(session);
+    const source = (orch as unknown as {
+      _depsSource(): { resolveWorkingDir(s: Session): Promise<string> };
+    })._depsSource();
+    return source.resolveWorkingDir(session);
   }
 
   it('сессия с projectId (workspace=WS1, относительный) получает workingDir = resolve(workspacesRoot, "WS1")', async () => {
@@ -111,8 +119,8 @@ describe('ChatOrchestrator workspace (backend main.ts сценарий)', () => 
 
     const session = await handle.sessionManager.createSession({ title: 'S' });
     const dir = await (handle.orchestrator as unknown as {
-      _resolveWorkingDir(s: Session): Promise<string>;
-    })._resolveWorkingDir(session);
+      _depsSource(): { resolveWorkingDir(s: Session): Promise<string> };
+    })._depsSource().resolveWorkingDir(session);
 
     expect(dir).toBe(override);
 

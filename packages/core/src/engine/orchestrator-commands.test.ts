@@ -13,8 +13,29 @@ import { EventBus } from '../events/bus.js';
 import type { BusEvent, CommandRuntime, CommandResolveResult, PermissionConfig } from '@itphx/synth-shared';
 import type { ContextBuilder } from './context/builder.js';
 import type { ContextOptimizer } from './context/optimizer.js';
-import { generateId, MessageRole, nowISO, makeTextPart, type Message, type Session } from '@itphx/synth-shared';
+import { generateId, MessageRole, nowISO, makeTextPart, type Message } from '@itphx/synth-shared';
 import { stubContextFiles } from '../test-helpers/storage-stubs.js';
+
+/**
+ * ADR-095 (шаг O9f): `_handleSummarization` больше не метод класса — тело живёт
+ * в `orchestrator/summarization.ts`, а фасад отдаёт его через снимок зависимостей
+ * (`_depsSource()` создаётся на каждый вызов, поэтому подменить метод инстанса
+ * нельзя). Перехватываем модуль: реальное сжатие не запускается, служебное
+ * сообщение `summarization_request` собирается как раньше.
+ */
+const { summarizationRequests } = vi.hoisted(() => ({
+  summarizationRequests: [] as unknown[],
+}));
+vi.mock('./orchestrator/summarization.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./orchestrator/summarization.js')>();
+  return {
+    ...actual,
+    handleSummarization: async (_session: unknown, message: unknown) => {
+      summarizationRequests.push(message);
+      return {};
+    },
+  };
+});
 
 function makeCtxBuilder(): ContextBuilder {
   return {
@@ -83,16 +104,8 @@ async function run(
     ...(opts?.contextOptimizer ? { contextOptimizer: opts.contextOptimizer } : {}),
   });
 
-  // Сжатие не запускаем — перехватываем служебное сообщение `summarization_request`.
-  const summarizationRequests: Message[] = [];
-  (
-    orchestrator as unknown as {
-      _handleSummarization: (session: Session, message: Message) => Promise<unknown>;
-    }
-  )._handleSummarization = async (_session: Session, message: Message) => {
-    summarizationRequests.push(message);
-    return {};
-  };
+  // Сжатие не запускаем — служебное сообщение перехватывает мок модуля (см. шапку).
+  summarizationRequests.length = 0;
 
   const session = await sessionManager.createSession({
     // Провайдер/модель нужны для ручного сжатия (ADR-119): без них сжимать нечем.
@@ -107,7 +120,7 @@ async function run(
     (event, data) => chunks.push({ event, data }),
   );
   const after = (await sessionManager.getSession(session.id))!;
-  return { result, chunks, after, events, msg, summarizationRequests };
+  return { result, chunks, after, events, msg, summarizationRequests: summarizationRequests as Message[] };
 }
 
 afterEach(async () => {

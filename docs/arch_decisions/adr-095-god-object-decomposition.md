@@ -80,11 +80,10 @@
 с наибольшей ценой изменения, а не граница применимости политики: новый god-объект в любом
 пакете (включая `ui/`) обязан попасть в бюджет, а выше 3000 — в исключения с причиной.
 
-### Исключения на 2026-12-13 (9 файлов > 3000)
+### Исключения на 2026-12-13 (8 файлов > 3000)
 
 | Файл | Строк | Почему не делится сейчас |
 |---|---|---|
-| `core/engine/orchestrator.ts` | 8423 | скелет класса `ChatOrchestrator` (186 членов): все фазы/домены вынесены (13 модулей волны O); остались конструктор, скелет `_processMessage` и `*Deps`-сборщики. Дальше — только разделение класса на сервисы (отдельное архитектурное решение) |
 | `ui/lib/i18n/messages/ru.ts` / `en.ts` | 8056 / 7173 | декларативные каталоги переводов (плоская таблица ключ→строка), не логика; должны оставаться структурно симметричными |
 | `core/src/index.ts` | 4208 | barrel публичного API: список реэкспортов без логики; деление — ломающее изменение точки входа пакета |
 | `core/storage/runtime-settings.ts` | 3424 | слой runtime-настроек: доменные секции + Zod-схемы + live-резолверы намеренно в одном месте (единый источник приоритета env > runtime > config) |
@@ -124,14 +123,20 @@
 
 Метрики-гейт этих файлов (потолки — в `scripts/size-budget.json`, сверка — `scripts/adr-check.mjs`):
 
-<!-- code-metrics: packages/core/src/engine/orchestrator.ts = 4187 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator.ts = 2743 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator/workspace.ts = 146 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator/gateway.ts = 128 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator/security.ts = 242 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator/auto-title.ts = 126 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator/approvals.ts = 385 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator/misc.ts = 793 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/context-flow.ts = 419 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/grants.ts = 407 -->
-<!-- code-metrics: packages/core/src/engine/orchestrator/misc.ts = 196 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator/misc.ts = 793 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/prompt.ts = 651 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/persistence-turn.ts = 506 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/media.ts = 630 -->
-<!-- code-metrics: packages/core/src/engine/orchestrator/deps-wiring.ts = 844 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator/deps-wiring.ts = 878 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/deps-wiring-turn.ts = 735 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/types.ts = 217 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/options.ts = 570 -->
@@ -2384,6 +2389,34 @@ MCP-скоуп (`resolveMcpDecisions` → активный набор), **оди
    `orchestrator-instructions.test.ts` (R5) переведён с приватного метода на
    модульную функцию — проверки те же (шпион на `resolver.resolve`, счёт
    вызовов, инвалидация по workspace).
+   **шаг O9f (финальный)** — остаток приватных методов вынесен, `orchestrator.ts`
+   `4 187` -> **`2 743`** — **порог ошибки 3000 достигнут, исключение снято**.
+   Новые модули: `orchestrator/workspace.ts` (**146**: резолверы каталога/worktree),
+   `gateway.ts` (**128**: фабрики Gateway-обёрток), `security.ts` (**242**: карта
+   обфускации, журнал исполнений, cwd/политика команд, обфускация user-реплики),
+   `auto-title.ts` (**126**: авто-имя и регенерация), `approvals.ts` (**385**:
+   ожидания подтверждений — публичные методы фасада остались тонкими делегатами),
+   `misc.ts` дополнен до **793** (сессионные хелперы, роль агента, защищённые
+   пути, token-ratio, скиллы, `loadProject`, `resolveMcpServers`,
+   `effectivePermission`, `findForbiddenModelAccess`, `recordAuxUsageForSession`,
+   `handleSessionLlmFailure`). Тонкие делегаты (`*Deps`-сборщики, `_handleCommand`/
+   `_handleDollarSkills`/`_handleScriptRun`/`_buildToolContext`/`_repairOpenCalls`/
+   `_finishLocalCommand`/`_handleDebugSystemMessage`/`_handleSummarization`,
+   `_getProvider`/`_wrapWithGateway`/`_routeProvider`) инлайнены; мёртвый код
+   удалён. Состояние на инстанс (кэш защищённых путей) живёт в держателе
+   `_protectedPathsCache` — снимок полей его не переживёт (тот же приём, что
+   `AttachmentCaches` в O9b). Дословность: нормализованный `diff` тел — все OK,
+   кроме объявленной эквивалентной замены `_getProtectedPaths` (кэш переехал в
+   держатель); поверхность: AST-перепись — публичный `diff` пуст (единственное
+   добавление — приватное поле-держатель). Тесты, лезшие в приватные методы,
+   переведены на модульные функции/шов `_depsSource()` без ослабления проверок
+   (`orchestrator-commands.test.ts` перехватывает модуль сжатия через `vi.mock` —
+   снимок зависимостей создаётся на каждый вызов, подменить метод инстанса
+   нельзя).
+
+**Итог объекта 5:** `engine/orchestrator.ts` **12 522 → 2 743** (−78%), 20 модулей
+волны O, все ≤ 800 (максимум — `tool-loop-plan.ts` 796, `misc.ts` 793). Файл
+больше не в исключениях: порог ошибки 3000 держится гейтом.
 
 Каждый файл держит свой потолок в `scripts/size-budget.json`; потолок снижается в том же коммите,
 который уменьшает файл (ратчет виден в диффе).
