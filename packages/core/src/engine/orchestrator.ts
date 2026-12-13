@@ -1,5 +1,5 @@
 import type { Message, Project, Session, ProviderConfig as SharedProviderConfig, TokenUsage, AgentDefinition, PromptMeta, PromptManifest, PromptState, PromptHistoryInfo, PromptToolDetail, ToolsPolicy, ToolsDisabledConfig, McpServerEffective, McpToolDetail, McpNetworkPolicy, SkillsDisabledRequest, ProfileStore, SessionWorktree, AttachmentModality, AttachmentFamily, AttachmentsConfig, ModelConfig, MediaPartData, Part, ToolAttachmentRef, ModelCompatibility, ContextWindowPolicy, ToolContext, CommandAuditEntry, CommandAuditTool, AuthorityPrincipal } from '@itphx/synth-shared';
-import { MessageRole, nowISO, generateId, makeMediaPart, makeTextPart, generateStreamId, STEER_INTERRUPTED_METADATA_KEY, attachmentsConfigSchema, appendMediaPlaceholders, mediaTypeOfMime, nativeAudioFormatForMime } from '@itphx/synth-shared';
+import { MessageRole, nowISO, generateId, makeMediaPart, makeTextPart, STEER_INTERRUPTED_METADATA_KEY, attachmentsConfigSchema, appendMediaPlaceholders, mediaTypeOfMime, nativeAudioFormatForMime } from '@itphx/synth-shared';
 import type { RouterConfig, PermissionConfig, PermissionRule, PlanMode, SessionMode, SecurityConfig, LLMGatewayConfig, ReasoningLevel, PermissionDecision, PermissionPreview, Currency, InstructionsConfig, WorkspaceOutsideRootPolicy, DecisionConfig, SshMode } from '@itphx/synth-shared';
 import type { AutoTitleConfig } from '@itphx/synth-shared/config';
 import type { ResolvedExecutionConfig } from '@itphx/synth-shared';
@@ -14,7 +14,6 @@ import type { SessionManager } from '../sessions/manager.js';
 // ADR-149: бюджет автовозобновления (резолвер передаётся в `TaskExtra` тула `task`).
 import type { RecoveryBudgetConfig } from '../sessions/recovery.js';
 // ADR-149: попытка хода ребёнка в доигрывании — тот же бюджет, что у boot-resume.
-import { recordRecoveryAttempt } from '../sessions/recovery.js';
 import type { EventBus } from '../events/bus.js';
 import { DebugCollector } from '../debug.js';
 
@@ -129,24 +128,27 @@ import { materializeAttachment } from './attachments/materialize.js';
 import { AttachmentService, isAttachmentPath } from './attachments/service.js';
 import { serializeMessage, serializeSession, SUMMARY_SERIALIZE_OPTS } from '../server/serialize.js';
 import { stripMetadata } from './attachments/strip-metadata.js';
-import { runSubagentResume, validateSubagentResume, SubagentResumeError, type SubagentResumeDeps, type ValidatedResume } from './tools/task-resume.js';
 // ADR-155 п. 4: конверт `<task_result>` продолжения ребёнка — один на все пути.
-import { buildResumeEnvelope, buildResumeFailureEnvelope } from './tools/task/resume-envelope.js';
 // ADR-155 п. 4/6: доигрывание открытых `task`-вызовов (шов `turn-repair`).
 // `findOpenToolCallsInHistory` — тот же чистый поиск открытых вызовов, что у шва:
 // им проверяется, есть ли исполнять что-то после ответа на восстановленное
 // ожидание подтверждения (ADR-155, аддендум B2).
-import {
-  findOpenToolCallsInHistory,
-  resumeOpenTaskCalls,
-  type ToolCallResult,
-} from './orchestrator/turn-repair.js';
+import { findOpenToolCallsInHistory, type ToolCallResult } from './orchestrator/turn-repair.js';
 // ADR-155 (аддендум): результат закрытия открытых вызовов в начале хода — тот же
 // тип, что отдаёт вынесенный шов (`orchestrator/resume-open-calls.ts`).
+import {
+  startSubagentResume,
+  beginSubagentResumeRun,
+  replayOpenTaskCalls,
+  replayChildResume,
+  subagentResumeDeps,
+  type SubagentResumeDepsSource,
+  type SubagentResumeRun,
+} from './orchestrator/subagent-resume.js';
+import type { GrantRestoredSessionAllowInput } from './tools/task/types.js';
 import type { RepairOpenCallsResult } from './orchestrator/turn-repair-replay.js';
 // ADR-155 (аддендум B2) × ADR-029: тип входа шва «Разрешить в сессии» для
 // восстановленного ожидания — его получает прогон саб-агента через `extra`.
-import type { GrantRestoredSessionAllowInput } from './tools/task/types.js';
 import type { HookBus } from './hooks/hook-bus.js';
 import type { RequestSessionService } from './events/request-session.js';
 // Этап 1 roadmap 0.13 (блок 3): сервис «вопрос пользователю».
@@ -1286,12 +1288,6 @@ interface InstructionsTurnMemoEntry {
  * Подготовленный resume-прогон дочерней сессии (`_beginSubagentResumeRun`):
  * `streamId`/сигнал отмены для прогона и идемпотентное завершение.
  */
-interface SubagentResumeRun {
-  streamId: string;
-  abortSignal: AbortSignal;
-  finish: () => Promise<void>;
-}
-
 /** Верхняя граница числа сессий в мемо инструкций (простая FIFO-эвикция). */
 const MAX_INSTRUCTIONS_TURN_MEMO = 256;
 
@@ -7109,83 +7105,7 @@ export class ChatOrchestrator {
     parent_session_id: string;
     stream_id: string;
   }> {
-    const deps = this._subagentResumeDeps();
-    const { child, parent } = await validateSubagentResume(deps, childSessionId);
-    // ADR-071 §2.1: resumed-саб-агент наследует MCP-скоуп родительской сессии.
-    deps.mcpServers = await this._resolveActiveMcpServers(parent);
-
-    // Блокировка, маркер `currentStream` и cancel-токен — общий шов с
-    // доигрыванием открытых `task`-вызовов (ADR-155 п. 4): второй копии
-    // порядка «захват → маркер → снятие» быть не должно.
-    const run = await this._beginSubagentResumeRun({
-      childSessionId,
-      parentSessionId: parent.id,
-      parentProjectId: parent.projectId ?? null,
-    });
-
-    // ADR-149: смена пары прогона ребёнка — точечная правка настроек
-    // (`mutateMeta`, ADR-144; `touchUpdatedAt:false` — служебная смена, время
-    // сессии не двигается). Запись — только при реальном изменении.
-    // Валидацию пары здесь не дублируем: резолвер провайдера в
-    // `runSubagentResume` отработает и вернёт обычный failed-путь.
-    const explicitProvider = opts?.provider?.trim() || undefined;
-    const explicitModel = opts?.model?.trim() || undefined;
-    if (explicitProvider || explicitModel) {
-      try {
-        await this._sessionManager.mutateMeta(childSessionId, (meta) => {
-          let changed = false;
-          if (explicitProvider && meta.settings.provider !== explicitProvider) {
-            meta.settings.provider = explicitProvider;
-            changed = true;
-          }
-          if (explicitModel && meta.settings.model !== explicitModel) {
-            meta.settings.model = explicitModel;
-            changed = true;
-          }
-          if (changed) {
-            // ADR-148 (этап 5): кэш занятости контекста посчитан для окна
-            // прежней модели — после смены пары он неверен (замер чужой
-            // модели против нового окна). Сброс — в той же точечной мутации
-            // (ADR-144); DTO `context_usage` пересчитается по новой модели.
-            delete meta.contextTokens;
-            delete meta.contextWindow;
-          }
-          return changed;
-        }, { touchUpdatedAt: false, shouldWrite: (changed) => changed });
-      } catch {
-        // Правка настроек не удалась — продолжаем с прежней парой (резолвер
-        // провайдера возьмёт фактическую).
-      }
-    }
-
-    const freshChild = (await this._sessionManager.getSession(childSessionId)) ?? child;
-
-    void runSubagentResume(deps, {
-      child: freshChild,
-      parent,
-      streamId: run.streamId,
-      abortSignal: run.abortSignal,
-      // ADR-149: указания для ребёнка (текст) — обычное user-сообщение
-      // в его истории; без текста — служебный маркер resume.
-      ...(opts?.prompt !== undefined ? { prompt: opts.prompt } : {}),
-    })
-      .catch((err) => {
-        warning('ORCHESTRATOR', `subagent resume failed: ${err instanceof Error ? err.message : String(err)}`);
-        this._eventBus.publish(childSessionId, 'stream.error', {
-          stream_id: run.streamId,
-          error: String(err),
-          error_type: 'resume_failed',
-          can_retry: false,
-        });
-      })
-      .finally(() => run.finish());
-
-    return {
-      status: 'started',
-      child_session_id: childSessionId,
-      parent_session_id: parent.id,
-      stream_id: run.streamId,
-    };
+    return startSubagentResume(subagentResumeDeps(this._subagentResumeDepsSource()), childSessionId, opts);
   }
 
   /**
@@ -7208,92 +7128,7 @@ export class ChatOrchestrator {
     parentSessionId: string;
     parentProjectId: string | null;
   }): Promise<SubagentResumeRun> {
-    const { childSessionId, parentSessionId, parentProjectId } = params;
-    const streamId = generateStreamId();
-    const processId = `resume:${streamId}`;
-
-    // Атомарный захват — защита от гонки параллельных resume-запросов
-    const acquired = await this._sessionManager.acquireLock(childSessionId, processId);
-    if (!acquired) {
-      throw new SubagentResumeError('LOCKED', sm('task.resume_locked', { id: childSessionId }));
-    }
-
-    // currentStream — маркер активности для UI и abort-механики. Точечная
-    // метамутация без `touchUpdatedAt`: маркер служебный, время изменения
-    // сессии не сдвигается (паритет с прежним `saveSession`).
-    try {
-      await this._sessionManager.mutateMeta(childSessionId, (meta) => {
-        meta.currentStream = {
-          streamId,
-          // ADR-118 §10: id хода в UI ребёнка (совпадает с `turn.started` цикла).
-          turnId: childSessionId,
-          message: sm('task.resume_marker'),
-          agentRole: meta.settings.agentRole,
-          startedAt: nowISO(),
-          cancelled: false,
-          // Владелец маркера — процесс инстанса (recovery после рестарта).
-          owner: this._sessionManager.instanceId,
-        };
-      }, { touchUpdatedAt: false });
-    } catch (err) {
-      // Маркер не выставлен — блокировку держать незачем: иначе при сбое записи
-      // сессия осталась бы «занятой» навсегда.
-      await this._sessionManager.releaseLock(childSessionId, processId).catch(() => false);
-      throw err;
-    }
-
-    // Отмена: orchestrator.cancel(streamId) → resumeAbort.abort() →
-    // runSubagent видит отмену (стрим + backoff-пауза) → finishAborted.
-    const resumeAbort = new AbortController();
-    const cancelToken: CancellationToken = {
-      cancelled: false,
-      cancel: () => {
-        cancelToken.cancelled = true;
-        resumeAbort.abort();
-      },
-    };
-    this.registerCancelToken(streamId, cancelToken);
-    // «Ход → сессия»: resume-прогон тоже ход ребёнка — без записи `cancelAll`
-    // не знал бы его сессию, а маркер `currentStream` остался бы после
-    // остановки инстанса (снимается в `finish`).
-    this._streamSessions.set(streamId, childSessionId);
-
-    let finished = false;
-    const finish = async (): Promise<void> => {
-      if (finished) return;
-      finished = true;
-      // Resume-саб-агент писал файлы/git/shell — сообщаем UI об изменениях
-      // workspace родительской сессии (как свежий `task`). Публикуем всегда,
-      // даже при частичном/ошибочном прогоне: файлы могли измениться, а
-      // лишний refresh безопасен (UI игнорирует `project_id: null`).
-      this._eventBus.publish(parentSessionId, 'fs.changed', {
-        session_id: parentSessionId,
-        project_id: parentProjectId,
-        scope: 'all',
-        tool: 'task_resume',
-      });
-      this.unregisterCancelToken(streamId);
-      this._streamSessions.delete(streamId);
-      try {
-        // Снимаем только свой маркер (ADR-118 §10): в сессии мог уже
-        // начаться новый ход с другим `streamId`. Условие — внутри мутатора
-        // (решение по свежему документу), запись — только при реальном
-        // изменении; `touchUpdatedAt:false` — маркер служебный.
-        await this._sessionManager.mutateMeta(childSessionId, (meta) => {
-          if (meta.currentStream && meta.currentStream.streamId !== streamId) return false;
-          const changed = meta.currentStream !== undefined || meta.retry !== undefined;
-          meta.currentStream = undefined;
-          // Прогон завершён — состояние ретрая (если было) неактуально.
-          meta.retry = undefined;
-          return changed;
-        }, { touchUpdatedAt: false, shouldWrite: (changed) => changed });
-      } catch { /* сессия могла быть удалена */ }
-      try {
-        await this._sessionManager.releaseLock(childSessionId, processId);
-      } catch { /* ignore */ }
-    };
-
-    return { streamId, abortSignal: resumeAbort.signal, finish };
+    return beginSubagentResumeRun(subagentResumeDeps(this._subagentResumeDepsSource()), params);
   }
 
   /**
@@ -7323,28 +7158,7 @@ export class ChatOrchestrator {
     if (!this._sessionManager) return { resumed: 0, failed: 0, tombstoned: 0 };
     // Уже идёт (boot и ручной повтор одновременно) — второй проход записал бы
     // второй tool-результат на тот же вызов (протокол — ровно один).
-    if (this._replayInFlight.has(sessionId)) {
-      warning('ORCHESTRATOR', `доигрывание вызовов ${sessionId} уже идёт — запрос пропущен`);
-      return { resumed: 0, failed: 0, tombstoned: 0 };
-    }
-    this._replayInFlight.add(sessionId);
-    try {
-      return await resumeOpenTaskCalls({
-        sessionManager: this._sessionManager,
-        eventBus: this._eventBus,
-        sessionId,
-        resumeChild: (childSessionId) => this._replayChildResume(sessionId, childSessionId),
-        // ADR-155 (аддендум B2): вызов с durable-ожиданием подтверждения boot не
-        // закрывает — его закроет резолвер начала хода (`approved` → исполнение,
-        // `denied` → отказ, не решено → ждёт). Истёкшее ожидание — отказ, а не
-        // tombstone: гейт до исполнения означает, что инструмент не исполнялся.
-        // Записи читаются **одной картой** на проход (а не поиском на каждый вызов).
-        loadPendingApprovals: () => this._approvalManager.listByCallId(sessionId),
-        dropPendingApproval: (approvalId) => this._approvalManager.removeRestored(approvalId),
-      });
-    } finally {
-      this._replayInFlight.delete(sessionId);
-    }
+    return replayOpenTaskCalls(subagentResumeDeps(this._subagentResumeDepsSource()), sessionId);
   }
 
   /**
@@ -7360,78 +7174,15 @@ export class ChatOrchestrator {
     parentSessionId: string,
     childSessionId: string,
   ): Promise<ToolCallResult | null> {
-    const deps = this._subagentResumeDeps();
-
-    // 1. Валидация: ребёнок существует, он дочерний, родитель жив, ребёнок
-    // свободен (`currentStream`/`blocked`). Занят — доигрывать нечего: его
-    // результат придёт своим путём, а вызов закроется error-конвертом.
-    let validated: ValidatedResume;
-    try {
-      validated = await validateSubagentResume(deps, childSessionId);
-    } catch (err) {
-      warning(
-        'ORCHESTRATOR',
-        `доигрывание вызова: ребёнок ${childSessionId} не продолжается — ${err instanceof Error ? err.message : String(err)}`,
-      );
-      return null;
-    }
-    const { child, parent } = validated;
-    // ADR-071 §2.1: resumed-саб-агент наследует MCP-скоуп родительской сессии.
-    deps.mcpServers = await this._resolveActiveMcpServers(parent);
-
-    // 2. Бюджет `recovery` — та же политика, что у boot-восстановления: попытка
-    // хода ребёнка считается (иначе авто-цикл «рестарт → доигрывание» не
-    // ограничен). Сбой записи счётчика прогон не блокирует: от петли рестартов
-    // защищает crash-loop инстанса, а не эта запись.
-    try {
-      await recordRecoveryAttempt(this._sessionManager, childSessionId);
-    } catch { /* счётчик не записан — доигрывание продолжаем */ }
-
-    // 3. Блокировка + маркер активности — тот же шов, что у «Продолжить».
-    let run: SubagentResumeRun;
-    try {
-      run = await this._beginSubagentResumeRun({
-        childSessionId,
-        parentSessionId: parent.id,
-        parentProjectId: parent.projectId ?? null,
-      });
-    } catch (err) {
-      warning(
-        'ORCHESTRATOR',
-        `доигрывание вызова: ребёнок ${childSessionId} занят или недоступен — ${err instanceof Error ? err.message : String(err)}`,
-      );
-      return null;
-    }
-
-    try {
-      // 4. Ожидание итога: результат ребёнка станет результатом **своего**
-      // tool-вызова (ADR-155 п. 4) — итог-конверт собирает общий хелпер.
-      const resumed = await runSubagentResume(deps, {
-        child,
-        parent,
-        streamId: run.streamId,
-        abortSignal: run.abortSignal,
-      });
-      const envelope = buildResumeEnvelope({ childSessionId: child.id, resumed });
-      return { content: envelope.content, metadata: envelope.metadata };
-    } catch (err) {
-      // Непредвиденная ошибка (не `SubagentResumeError` — его resume-путь
-      // возвращает статусом `failed`): вызов закрывается error-конвертом,
-      // наружу не бросаем.
-      const reason = err instanceof Error ? err.message : String(err);
-      warning('ORCHESTRATOR', `доигрывание вызова ${childSessionId} завершилось ошибкой: ${reason}`);
-      const envelope = buildResumeFailureEnvelope({
-        childSessionId: child.id,
-        reason: sm('task.resume_failed', { type: 'resume', error: reason }),
-      });
-      return { content: envelope.content, metadata: envelope.metadata };
-    } finally {
-      await run.finish();
-    }
+    return replayChildResume(subagentResumeDeps(this._subagentResumeDepsSource()), parentSessionId, childSessionId);
   }
 
-  /** Зависимости resume из приватных резолверов оркестратора. */
-  private _subagentResumeDeps(): SubagentResumeDeps {
+  /**
+   * ADR-095 (шаг O7): источник зависимостей resume-пути — приватные резолверы
+   * фасада (значения читаются в момент вызова; bound-методы/замыкания не
+   * вычисляются при сборке — порядок вычисления как у прежнего `_subagentResumeDeps`).
+   */
+  private _subagentResumeDepsSource(): SubagentResumeDepsSource {
     return {
       sessionManager: this._sessionManager,
       eventBus: this._eventBus,
@@ -7451,17 +7202,17 @@ export class ChatOrchestrator {
       contextOptimizer: this._optimizer ?? undefined,
       // ADR-119: авто-компактификация дочерней сессии в resume-прогоне —
       // тот же шов сохранения резюме, что у обычного `task`.
-      saveSummary: createCompressionSummarySaver(this._saveAssistantMessage.bind(this)),
+      saveAssistantMessage: this._saveAssistantMessage.bind(this),
       routerConfig: this._routerConfig ?? undefined,
       securityConfig: this._securityConfig,
       permissionConfig: this._permissionConfig,
       // Предохранитель по объёму промпта resumed-саб-агента (как у `task`).
-      subagentMaxInputTokens: this._getSubagentMaxInputTokens?.() ?? this._subagentMaxInputTokens,
+      getSubagentMaxInputTokens: () => this._getSubagentMaxInputTokens?.() ?? this._subagentMaxInputTokens,
+      subagentMaxInputTokens: this._subagentMaxInputTokens,
       // ADR-070 §2.9.1: dependency-гейт и `[НЕДОСТУПНЫЕ ТУЛЫ]` resumed-саб-агента.
       runtimeDeps: this._runtimeDeps,
-      shellPolicy: this._getProtectedPaths() ?? undefined,
-      protectedPaths: this._getProtectedPaths() ?? undefined,
-      protectedPathsEnabled: this._getProtectedPathsEnabled(),
+      getProtectedPaths: () => this._getProtectedPaths(),
+      getProtectedPathsEnabled: () => this._getProtectedPathsEnabled(),
       // ADR-070: live-стоимость resumed-саб-агента тем же загрузчиком цен.
       modelPriceLoader: this._modelPriceLoader ?? undefined,
       // ADR-102: aux-расход (fork summary) — в аналитику дочерней сессии.
@@ -7471,7 +7222,7 @@ export class ChatOrchestrator {
       // ADR-115: единственный шов доставки медиа — resumed-прогон ребёнка
       // собирает свой запрос сам (своя модель/язык/каталог), правила доставки
       // (aux-модели, сжатие, материализация) берёт здесь.
-      prepareRequestMedia: (messages, target) => this._prepareRequestMedia(messages, undefined, target),
+      prepareRequestMedia: (messages, session, target) => this._prepareRequestMedia(messages, session, target),
       // ADR-126 §5: каталог скиллов resumed-саб-агенту + тул `skill`.
       skillRuntime: this._skillRuntime ?? undefined,
       // ADR-075/ADR-076: проектные зависимости resumed-саб-агента — те же, что у
@@ -7483,54 +7234,34 @@ export class ChatOrchestrator {
       sshKeyStore: this._sshKeyStore ?? undefined,
       gitService: this._gitService,
       // ADR-076: таймауты git-тулов по классу операции (локальные/сетевые).
-      ...(this._gitLocalTimeoutMs !== undefined
-        ? { gitLocalTimeoutMs: this._gitLocalTimeoutMs }
-        : {}),
-      ...(this._gitNetworkTimeoutMs !== undefined
-        ? { gitNetworkTimeoutMs: this._gitNetworkTimeoutMs }
-        : {}),
+      gitLocalTimeoutMs: this._gitLocalTimeoutMs,
+      gitNetworkTimeoutMs: this._gitNetworkTimeoutMs,
       // Общий предел вывода тулов (`tools.outputMaxLines`/`tools.outputMaxBytes`).
-      ...(this._toolOutputLimits !== undefined
-        ? { toolOutputLimits: this._toolOutputLimits }
-        : {}),
+      toolOutputLimits: this._toolOutputLimits,
       workspaceManaged: this._workspaceManaged,
       getWorkspaceOutsideRootPolicy: this._getWorkspaceOutsideRootPolicy ?? undefined,
       // ADR-069 §7: резолвим проектные инструкции для ребёнка в оркестраторе
       // (в самом resume повторного резолва нет).
-      getProjectInstructions: async (child, parent, workingDir) => {
-        if (!parent.projectId) return undefined;
-        let project: Project | null = null;
-        if (this._projectStore) {
-          try {
-            project = await this._projectStore.load(parent.projectId);
-          } catch {
-            project = null;
-          }
-        }
-        const resolved = await this._resolveProjectInstructions({
-          session: child,
-          project,
-          workingDir,
-          model: child.settings.model,
-          language: child.settings.language || 'ru',
-        });
-        return resolved?.content;
-      },
+      resolveProjectInstructions: (args) => this._resolveProjectInstructions(args),
       // Пара прогона — из клона настроек ребёнка; sampling агента — overrides.
-      getProvider: (child, overrides) => this._getProvider(
-        child.settings.provider || '',
-        child,
-        child.settings.reasoningLevel,
-        { topP: overrides?.topP, topK: overrides?.topK },
-      ),
-      getWorkingDir: (child) => this._resolveWorkingDir(child),
+      getProvider: (providerName, session, reasoningLevel, overrides) =>
+        this._getProvider(providerName, session, reasoningLevel, overrides),
+      resolveWorkingDir: (session, project) => this._resolveWorkingDir(session, project),
       // ADR-075: workspace-гейт resumed-саб-агента — по проекту дочерней сессии.
-      getWorkspaceReady: async (child) => (await this._resolveProjectWorkspace(child)) !== null,
+      resolveProjectWorkspace: (session, project) => this._resolveProjectWorkspace(session, project),
       // Режим doom-loop (`llm.doomLoop.mode`): resumed-прогон ведёт себя так же,
       // как обычный — в `hard` он тоже останавливается с причиной `internal`.
       doomLoopMode: this._doomLoopMode,
+      // Швы композиционного корня (не доменные — модуль не знает класса).
+      approvalManager: this._approvalManager,
+      replayInFlight: this._replayInFlight,
+      registerCancelToken: (streamId, token) => this.registerCancelToken(streamId, token),
+      unregisterCancelToken: (streamId) => this.unregisterCancelToken(streamId),
+      streamSessions: this._streamSessions,
+      resolveActiveMcpServers: (parent) => this._resolveActiveMcpServers(parent),
     };
   }
+
 
   private _debugSystemMessageDeps(): DebugSystemMessageDeps {
     return {

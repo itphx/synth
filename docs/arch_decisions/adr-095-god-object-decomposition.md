@@ -81,7 +81,7 @@
 
 Метрики-гейт этих файлов (потолки — в `scripts/size-budget.json`, сверка — `scripts/adr-check.mjs`):
 
-<!-- code-metrics: packages/core/src/engine/orchestrator.ts = 8692 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator.ts = 8423 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-plan.ts = 796 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-commit.ts = 674 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-execute.ts = 503 -->
@@ -95,6 +95,7 @@
 <!-- code-metrics: packages/core/src/engine/orchestrator/tool-context.ts = 678 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/command-handlers.ts = 657 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/resume-open-calls.ts = 256 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator/subagent-resume.ts = 631 -->
 <!-- code-metrics: packages/core/src/server/routes/sessions.ts = 2129 -->
 <!-- code-metrics: packages/ui/src/stores/transportStore.ts = 387 -->
 <!-- code-metrics: packages/ui/src/stores/transport/connection.ts = 486 -->
@@ -2202,9 +2203,17 @@ MCP-скоуп (`resolveMcpDecisions` → активный набор), **оди
    (`phases/tool-loop-{result 496, permission 390, plan 796, commit 674, execute 503}.ts`);
    шаг O5b-1 — обработчики `/`, `$` и `!`-ввода `orchestrator/command-handlers.ts` (657);
    шаг O5b-2 — восстановление открытых вызовов `orchestrator/resume-open-calls.ts` (256)).
+    **шаг O7** - resume-путь саб-агента вынесен в `orchestrator/subagent-resume.ts` (**631**;
+    `orchestrator.ts` `8 692` -> **`8 423`**): `startSubagentResume`/`_beginSubagentResumeRun`/
+    `replayOpenTaskCalls`/`_replayChildResume`/`_subagentResumeDeps` - тонкие делегаты фасада,
+    тело - модульные функции со средой через `SubagentResumeDepsSource` (порядок вычисления
+    сохранён: `instanceId` читается в маркере прогона, не в сборщике - как на HEAD). Дословность:
+    нормализованный `diff` перенесённого блока пуст после объявленных расхождений
+    (`tmp/proof-o7.py`); гейты 0/OK, 154 теста зелёные.
    **Осталось в файле:** скелет `_processMessage` (573), конструктор (387 — публичная
-   сборка опций) и его сборщики депсов (`_toolContextDeps` 106, `_subagentResumeDeps` 100,
+    сборка опций) и его сборщики депсов (`_toolContextDeps` 106,
    `_processSetupDeps`/`_processFinalizeDeps`/`_repairOpenCallsDeps`/`_commandHandlerDeps`),
+    `_subagentResumeDeps` вынесен шагом O7 (источник `_subagentResumeDepsSource` - 45 полей);
    публичные методы фасада (`getPromptInfo` 143, `startSubagentResume` 104 и пр.),
    `_injectToolAttachments` (142), `_tryMidTurnCompression` (123), резюме саб-агента
    (`_beginSubagentResumeRun` 111 + `startSubagentResume` 104 + `_subagentResumeDeps` 100),
