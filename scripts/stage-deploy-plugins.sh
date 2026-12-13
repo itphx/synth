@@ -3,16 +3,28 @@
 # stage-deploy-plugins.sh — подготовка deploy-плагинов для сборки образа.
 #
 # Что делает:
+#   0. гейт `scripts/plugin-host-check.mjs` — ДО сборки бандла: диапазон `host` в
+#      `synth.pack` обязан покрывать версию Synth из `packages/synth/package.json`;
+#      не покрывает — отказ, бандл не собирается (fail-fast). Иначе в образ уехал
+#      бы манифест, на котором инстанс отклоняет активацию с `plugin.host_mismatch`
+#      (класс дефекта: релиз 0.14 поднял версию, верхняя граница осталась `<0.14.0`,
+#      и плагин памяти молча отвалился на test);
 #   1. собирает in-tree плагин (`pnpm --filter @itphx/synth-plugin-memory build`,
 #      self-contained ESM-бандл: внешние только `@itphx/*` — контракт
 #      `inline`-загрузчика, node_modules бандла установщик НЕ переносит);
 #   2. раскладывает `synth.pack` + `dist/index.js` в
 #      `docker/plugins/<name>/` — каталог, который `docker/Dockerfile.backend`
 #      копирует в образ (`/opt/synth/plugins`, стадия build, без runtime RUN);
-#   3. печатает итог и — если собран `packages/core/dist` — вердикт встроенного
+#   3. повторяет гейт `scripts/plugin-host-check.mjs` ПОСЛЕ раскладки: теперь он
+#      видит и `docker/plugins/*/synth.pack`, то есть раскладка не может разъехаться
+#      с версией дерева (в образ уехал бы устаревший манифест);
+#   4. печатает итог и — если собран `packages/core/dist` — вердикт встроенного
 #      сканера (ADR-090): `caution` означает, что на инстансе потребуется
 #      подтверждение установки (`approve`, TTL 24 ч), `dangerous` — бандл не
 #      встанет.
+#
+# Кто вызывает: `synth-deploy/scripts/build-and-publish.sh` перед сборкой образа
+# backend (scope test, если образы не пропущены), вручную — из корня synth/.
 #
 # Идемпотентность: целевой каталог плагина очищается перед раскладкой, повторный
 # запуск даёт тот же результат. Артефакты `docker/plugins/**` в git не попадают
@@ -40,6 +52,16 @@ info() { echo "$*"; }
 [[ -d "$PLUGIN_DIR" ]] || die "каталог плагина не найден: $PLUGIN_DIR"
 [[ -f "$PLUGIN_DIR/synth.pack" ]] || die "манифест не найден: $PLUGIN_DIR/synth.pack"
 
+HOST_GATE="$ROOT/scripts/plugin-host-check.mjs"
+[[ -f "$HOST_GATE" ]] || die "гейт не найден: $HOST_GATE (нужен для проверки диапазона host)"
+
+# Гейт ДО сборки: диапазон host обязан покрывать версию Synth дерева. Fail-fast —
+# собирать бандл, который инстанс отклонит с `plugin.host_mismatch`, бессмысленно.
+# `--packages-only`: в `docker/plugins/` в этот момент лежит ПРОШЛАЯ раскладка (её и
+# пересобираем), проверяется источник — `packages/*/synth.pack`.
+info "── гейт host-диапазона (до сборки) ──"
+node "$HOST_GATE" --packages-only || die "гейт plugin-host-check не прошёл: диапазон host в synth.pack не покрывает версию Synth (packages/synth/package.json) — поднимите диапазон в synth.pack, иначе активация на инстансе отклоняется с plugin.host_mismatch; бандл не собирается"
+
 info "── сборка $PLUGIN_NAME ──"
 pnpm --filter "@itphx/synth-plugin-memory" build
 
@@ -59,6 +81,11 @@ MANIFEST_VERSION="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/
 
 info "  synth.pack:  $MANIFEST_NAME@$MANIFEST_VERSION"
 info "  dist/index.js: $(wc -c <"$DEST/dist/index.js" | tr -d ' ') байт"
+
+# Повторный гейт ПОСЛЕ раскладки: он видит и `docker/plugins/*/synth.pack`, поэтому
+# устаревший манифест в раскладке (или рассинхрон с версией дерева) не уедет в образ.
+info "── гейт host-диапазона (после раскладки: docker/plugins) ──"
+node "$HOST_GATE" || die "гейт plugin-host-check не прошёл после раскладки в docker/plugins: манифест в раскладке не покрывает версию Synth — в образ уедет плагин, который инстанс отклонит с plugin.host_mismatch"
 
 # Вердикт встроенного сканера — предупреждение, не блокировка: `caution`
 # штатно закрывается подтверждением (`approve`) на инстансе.

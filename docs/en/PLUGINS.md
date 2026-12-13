@@ -109,6 +109,22 @@ serializable DTOs cross the boundary.
 - Node.js 20+ to build the bundle;
 - an ESM bundle (CommonJS and TypeScript sources are not loaded: the entry point is `.js`/`.mjs`).
 
+**The `host` range must cover the Synth version the plugin is deployed on.** The check runs on
+activation (`checkExtensionCompatibility`): if the range does not cover it, activation is rejected
+with `plugin.host_mismatch` and the plugin disappears from the instance **silently** (the backend log
+only shows `[plugins] активировано: 0, отклонено: 1`, the journal shows `action=activate,
+outcome=rejected`; the plugin's tools and prompt blocks simply stop existing). That is why in-tree
+plugins (the ones living in this repository) are checked by the `pnpm plugins:check` gate
+(`scripts/plugin-host-check.mjs`, also wired into CI and `scripts/stage-deploy-plugins.sh`): the gate
+compares the `host` of every `synth.pack` — including the `docker/plugins/*` staging output — with the
+Synth version and fails if the range does not cover it. Practical consequence: **the lower bound is
+raised together with dropping support for older versions**, while in-tree plugins keep **no upper
+bound** (`"\>=0.12.0"` in `synth-plugin-memory`): compatibility is held by the semver gate of the
+contracts (`contracts`), and a closed minor range requires a manual bump on every release where a
+single missed PR silently kills the plugin again — exactly what happened on 0.14. For **third-party**
+plugins a closed range (`>=0.14.0 <0.15.0`) remains the rule: the author has no gate in CI, and
+failing on activation is better than silently running on an incompatible host.
+
 ### 2.2. Bundle layout
 
 ```text
@@ -163,6 +179,12 @@ my-plugin/
 The minimum for activation: `name`, `version`, `kind: "plugin"`, `description`, `provides` with at
 least one contribution. `host` and `contracts` are strongly recommended: without them the semver gate
 does not check compatibility, and the plugin may "silently" activate on an incompatible host.
+
+> **Footnote on `host` in the example.** The range `>=0.13.0 <0.14.0` illustrates the shape for a
+> **third-party** plugin: there the upper bound is raised on every major/minor Synth release the
+> plugin was verified on (see §2.1 — otherwise activation is rejected with `plugin.host_mismatch`).
+> In-tree plugins of this repository do not close the range (`>=0.12.0`), and their lower bound is
+> checked by the `pnpm plugins:check` gate.
 
 ### 2.4. Plugin code (full example)
 

@@ -30,7 +30,9 @@
     "security:records": "node scripts/security-gate.mjs --lint-records",
     "security:records:test": "node --test scripts/security-gate.records.test.mjs",
     "release:notes": "node scripts/release-notes-check.mjs",
-    "release:readme": "node scripts/readme-version-check.mjs"
+    "release:readme": "node scripts/readme-version-check.mjs",
+    "plugins:check": "node scripts/plugin-host-check.mjs",
+    "plugins:test": "node --test scripts/plugin-host-check.test.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^9.0.0",
