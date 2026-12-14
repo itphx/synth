@@ -36,7 +36,7 @@ async function flush(): Promise<void> {
 
 const INFO = {
   currentVersion: '0.13.7',
-  latestVersion: '0.14.1',
+  latestVersion: '0.14.2',
   channel: 'stable' as const,
   prerelease: false,
   registry: 'https://registry.npmjs.org',
