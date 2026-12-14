@@ -17,6 +17,7 @@
  *   модели в чате и админ-панель держат старую строку.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { Hono } from 'hono';
 import type { Context, Next } from 'hono';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -526,5 +527,148 @@ describe('routes/models (core): ключ записи ≠ value.id (legacy)', ()
     expect(res.status).toBe(404);
     expect((await env.modelStore.load(LEGACY_KEY))?.displayName).toBeUndefined();
     expect((await env.modelStore.load('legacy-key-2'))?.displayName).toBeUndefined();
+  });
+});
+
+/**
+ * `PATCH /models?id=<id>` — вторая форма адресации (id в query).
+ *
+ * Зачем: id модели содержит `/` (`<provider>/<model>`, а у части провайдеров и
+ * больше слэшей: `magnitude/hf:magnitudedev/Qwen4-…/…gguf`). В пути он кодируется
+ * `%2F`, а прокси с `AllowEncodedSlashes Off` (дефолт Apache) отклоняет такой
+ * путь **своим** 404 с телом `text/html` — до приложения запрос не доходит, и UI
+ * видит «Request failed» вместо ответа API. Query-строку прокси не разбирает.
+ *
+ * Форма `/:id` остаётся (обратная совместимость: CLI, тесты, сторонние клиенты)
+ * и обслуживается тем же обработчиком — поведение обязано совпадать.
+ */
+describe('routes/models (core): PATCH /?id= — id в query', () => {
+  let tmpDir: string;
+  let env: UpdateEnv;
+
+  /** Адрес правки: id — в query (форма для клиентов за прокси). */
+  function queryPath(id: string): string {
+    return `/?id=${encodeURIComponent(id)}`;
+  }
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-core-model-patch-query-'));
+    env = await makeApp(tmpDir);
+    await env.providerStore.save('p1', { name: 'p1', type: 'openai', baseUrl: 'http://p1.local', enabled: true });
+    await env.modelStore.save('p1/m1', FULL_MODEL);
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+    vi.restoreAllMocks();
+  });
+
+  it('PATCH /?id=<encoded> → 200, запись изменена, событие опубликовано', async () => {
+    const res = await env.app.request(queryPath('p1/m1'), jsonRequest({ display_name: 'Из query' }, 'PATCH'));
+
+    expect(res.status).toBe(200);
+    expect((await res.json() as { displayName?: string }).displayName).toBe('Из query');
+    expect((await env.modelStore.load('p1/m1'))?.displayName).toBe('Из query');
+    expect(env.published).toEqual([{ action: 'save', provider: 'p1', modelId: 'm1' }]);
+  });
+
+  it('id с двумя слэшами (magnitude/hf:x/y.gguf) — находится и правится', async () => {
+    const deepId = 'magnitude/hf:magnitudedev/Qwen4-32B.gguf';
+    await env.modelStore.save(deepId, {
+      id: deepId,
+      name: 'hf:magnitudedev/Qwen4-32B.gguf',
+      provider: 'magnitude',
+      enabled: true,
+    });
+
+    const res = await env.app.request(queryPath(deepId), jsonRequest({ enabled: false }, 'PATCH'));
+
+    expect(res.status).toBe(200);
+    expect((await env.modelStore.load(deepId))?.enabled).toBe(false);
+  });
+
+  it('обе формы дают один и тот же результат (общий обработчик)', async () => {
+    const viaPath = await env.app.request(modelPath('p1/m1'), jsonRequest({ description: 'из пути' }, 'PATCH'));
+    const viaQuery = await env.app.request(queryPath('p1/m1'), jsonRequest({ description: 'из query' }, 'PATCH'));
+
+    expect(viaPath.status).toBe(200);
+    expect(viaQuery.status).toBe(200);
+    expect((await env.modelStore.load('p1/m1'))?.description).toBe('из query');
+  });
+
+  it('пустой ?id= → 400 VALIDATION_ERROR с формой адреса, запись не тронута', async () => {
+    const res = await env.app.request('/?id=', jsonRequest({ enabled: false }, 'PATCH'));
+
+    expect(res.status).toBe(400);
+    const body = await res.json() as { error: { code: string; message: string } };
+    expect(body.error.code).toBe('VALIDATION_ERROR');
+    // Сообщение показывает форму адреса — иначе клиент снова положит id в путь.
+    expect(body.error.message).toContain('?id=');
+    expect((await env.modelStore.load('p1/m1'))?.enabled).toBe(true);
+  });
+
+  it('без ?id= → 400 VALIDATION_ERROR (а не 404 «модель не найдена»)', async () => {
+    const res = await env.app.request('/', jsonRequest({ enabled: false }, 'PATCH'));
+
+    expect(res.status).toBe(400);
+    expect((await res.json() as { error: { code: string } }).error.code).toBe('VALIDATION_ERROR');
+  });
+
+  it('несуществующий id в query → 404 NOT_FOUND', async () => {
+    const res = await env.app.request(queryPath('p1/missing'), jsonRequest({ enabled: false }, 'PATCH'));
+
+    expect(res.status).toBe(404);
+  });
+});
+
+/**
+ * Реальный адрес клиента: фабрика смонтирована под `/api/v2/models`, запрос идёт
+ * на `PATCH /api/v2/models?id=<encoded>` (id в query — прокси режет `%2F` в
+ * пути). Проверяется именно смонтированный путь: под-приложение отвечает на
+ * `/`, и без этой проверки расхождение монтажа с клиентом не видно.
+ */
+describe('routes/models (core): смонтированный путь /api/v2/models?id=', () => {
+  let tmpDir: string;
+  let app: Hono;
+  let modelStore: JsonStore<ModelConfig>;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-core-model-patch-mounted-'));
+    modelStore = new JsonStore<ModelConfig>({ dataDir: tmpDir, subdir: 'models' });
+    const providerStore = new JsonStore<ProviderConfig>({ dataDir: tmpDir, subdir: 'providers' });
+    await providerStore.save('p1', { name: 'p1', type: 'openai', baseUrl: 'http://p1.local', enabled: true });
+    await modelStore.save('p1/m1', { id: 'p1/m1', name: 'm1', provider: 'p1', enabled: true });
+    app = new Hono();
+    app.route('/api/v2/models', createModelRoutes(
+      createMockAuth(),
+      modelStore,
+      providerStore,
+      new Map<string, ModelConfig>(),
+    ));
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+    vi.restoreAllMocks();
+  });
+
+  it('PATCH /api/v2/models?id=<encoded> → 200, запись изменена', async () => {
+    const res = await app.request(
+      `/api/v2/models?id=${encodeURIComponent('p1/m1')}`,
+      jsonRequest({ display_name: 'Смонтированная' }, 'PATCH'),
+    );
+
+    expect(res.status).toBe(200);
+    expect((await modelStore.load('p1/m1'))?.displayName).toBe('Смонтированная');
+  });
+
+  it('PATCH /api/v2/models/:id (старая форма) продолжает работать', async () => {
+    const res = await app.request(
+      `/api/v2/models/${encodeURIComponent('p1/m1')}`,
+      jsonRequest({ display_name: 'Из пути' }, 'PATCH'),
+    );
+
+    expect(res.status).toBe(200);
+    expect((await modelStore.load('p1/m1'))?.displayName).toBe('Из пути');
   });
 });

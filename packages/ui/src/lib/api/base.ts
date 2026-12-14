@@ -144,6 +144,68 @@ export async function fetchJSONAnyStatus<T>(
   return { status: response.status, data }
 }
 
+/** Форма тела ошибки API v2 (все поля опциональны: тело может быть любым). */
+interface ApiErrorBody {
+  detail?: string
+  error?: {
+    error?: string
+    message?: string
+    code?: string
+    forceRequired?: boolean
+    details?: unknown
+    fields?: unknown
+  }
+}
+
+/**
+ * Разобрать тело ошибки из **текста** ответа.
+ *
+ * Не-JSON (пустой 500 от HTTP-адаптера, HTML от ingress/прокси) — не исключение,
+ * а штатный случай: возвращается пустой объект, а вызывающий покажет статус и
+ * начало тела (`errorBodySnippet`). Раньше здесь стоял `response.json()`, и любой
+ * такой ответ превращался в бесполезное «Request failed».
+ */
+function parseErrorBody(raw: string): ApiErrorBody {
+  if (!raw.trim()) return {}
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    return parsed && typeof parsed === 'object' ? (parsed as ApiErrorBody) : {}
+  } catch {
+    return {}
+  }
+}
+
+/**
+ * Короткий человекочитаемый фрагмент не-JSON тела ошибки: без HTML-тегов,
+ * схлопнутых пробелов, не длиннее 200 символов. Нужен, чтобы «HTTP 502: Bad
+ * Gateway» отличался от «HTTP 500: Internal Server Error» и было видно, кто
+ * ответил (приложение, ingress, прокси).
+ */
+function errorBodySnippet(raw: string): string {
+  const text = raw
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return text.length > 200 ? `${text.slice(0, 200)}…` : text
+}
+
+/**
+ * Прочитать тело ошибки: текст (основной путь) или JSON (фоллбек).
+ *
+ * `text()` — основной путь: тело может быть не-JSON (пустой 500 от HTTP-адаптера,
+ * HTML от ingress/прокси). Фоллбек на `json()` — для Response-подобных объектов
+ * без `text()` (тестовые заглушки, полифилы): реальный `Response` всегда имеет
+ * `text()`, так что в рантайме ветка не срабатывает.
+ */
+async function readErrorBody(response: Response): Promise<{ raw: string; parsed: ApiErrorBody }> {
+  if (typeof response.text === 'function') {
+    const raw = await response.text().catch(() => '')
+    return { raw, parsed: parseErrorBody(raw) }
+  }
+  const parsed = await response.json().catch(() => ({}))
+  return { raw: '', parsed: (parsed && typeof parsed === 'object' ? parsed : {}) as ApiErrorBody }
+}
+
 export async function fetchJSON<T>(url: string, options?: FetchJSONOptions): Promise<T> {
   const { timeoutMs, signal: externalSignal, ...init } = options ?? {}
   const method = (init.method ?? 'GET').toUpperCase()
@@ -179,8 +241,14 @@ export async function fetchJSON<T>(url: string, options?: FetchJSONOptions): Pro
     // сохраняется. Правила (исключения, дедуп, уведомление) — в
     // `lib/api/sessionPulse.ts`, он же регистрирует обработчик.
     if (response.status === 401) handleUnauthorized(url)
-    const error = await response.json().catch(() => ({ detail: 'Request failed' }))
-    const msg = error.detail || error.error?.error || error.error?.message || `HTTP ${response.status}`
+    // Тело ошибки читается **текстом**, а не `json()`: ответ может быть не-JSON
+    // (пустой 500 от HTTP-адаптера, HTML от ingress/прокси, обрыв стрима). Раньше
+    // такой ответ давал бесполезное «Request failed» — по нему нельзя было понять
+    // ни кто ответил, ни что случилось. Теперь в сообщении есть статус и начало
+    // тела, а разбор JSON — поверх текста (контракт ошибок приложения не меняется).
+    const { raw: rawBody, parsed: error } = await readErrorBody(response)
+    const msg = error.detail || error.error?.error || error.error?.message
+      || (rawBody.trim() ? `HTTP ${response.status}: ${errorBodySnippet(rawBody)}` : `HTTP ${response.status}`)
     // `code` (ADR-075) нужен вызывающему, чтобы отличать 409-подтверждение от прочих 409/403.
     const code = error.error?.code
     // `forceRequired` (ADR-114) — признак «нужен явный force» у 409: без него

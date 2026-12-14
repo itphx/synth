@@ -15,7 +15,7 @@ export interface ModelInfo {
   name: string
   /**
    * Отображаемое имя (подпись в UI). Пусто — подпись берётся из `name`.
-   * Меняется через `PATCH /models/:id`, `name` при этом не трогается.
+   * Меняется через `PATCH /models?id=`, `name` при этом не трогается.
    */
   displayName?: string
   /**
@@ -200,7 +200,7 @@ export function modelAccessSummaryOf(access?: ModelAccess | null): ModelAccessSu
 }
 
 /**
- * Частичное обновление модели (`PATCH /models/:id`).
+ * Частичное обновление модели (`PATCH /models?id=`).
  *
  * Отправляются **только** изменённые поля: иначе форма затирала бы то, чего в
  * ней нет (`maxOutputTokens`, `cache*Price`, `modalities`, `enabled`). `null` у
@@ -485,7 +485,15 @@ export const modelsApi = {
   },
 
   /**
-   * Частичное обновление модели (id — в URL, как у `DELETE`).
+   * Частичное обновление модели (`PATCH /models?id=<id>`).
+   *
+   * id идёт **в query**, а не в путь: id модели содержит `/` (`<provider>/<model>`,
+   * а у части провайдеров и больше слэшей: `magnitude/hf:magnitudedev/Qwen4-…/…gguf`).
+   * В пути он кодируется `%2F`, а прокси с `AllowEncodedSlashes Off` (дефолт
+   * Apache) отклоняет такой путь **своим** 404 с телом `text/html` — до приложения
+   * запрос не доходит, и UI видит «Request failed» вместо ответа API. Query-строку
+   * прокси не разбирает, поэтому форма `?id=` работает за любым прокси (сервер
+   * принимает обе формы).
    *
    * Предпочтительный путь правки: `POST /models` — upsert всей записи, и форма,
    * не содержащая всех полей, затирала бы отсутствующие (`maxOutputTokens`,
@@ -493,7 +501,7 @@ export const modelsApi = {
    */
   async updateModel(modelId: string, patch: ModelUpdatePatch): Promise<ModelInfo> {
     const data = await fetchJSON<Record<string, unknown>>(
-      `${BASE_URL}/models/${encodeURIComponent(modelId)}`,
+      `${BASE_URL}/models?id=${encodeURIComponent(modelId)}`,
       { method: 'PATCH', body: JSON.stringify(patch) },
     )
     return normalizeModelInfo(data) as unknown as ModelInfo
@@ -531,13 +539,19 @@ export const modelsApi = {
   },
 
   /**
-   * Удаление модели. Сервер отвечает `409 MODEL_IN_USE` с `details.refs`, если
-   * на модель ссылаются агент/дефолт провайдера/дефолт инстанса; `force`
-   * очищает эти ссылки и удаляет модель.
+   * Удаление модели (`DELETE /models?id=<id>[&force=1]`).
+   *
+   * id — в query по той же причине, что у `updateModel`: `/` в id модели
+   * кодируется `%2F`, а прокси с `AllowEncodedSlashes Off` (Apache по умолчанию)
+   * отдаёт на такой путь свой 404 — удаление «ничего не делает».
+   *
+   * Сервер отвечает `409 MODEL_IN_USE` с `details.refs`, если на модель
+   * ссылаются агент/дефолт провайдера/дефолт инстанса; `force` очищает эти
+   * ссылки и удаляет модель.
    */
   async deleteModel(modelId: string, opts?: { force?: boolean }): Promise<void> {
-    const params = opts?.force ? '?force=1' : ''
-    return fetchJSON<void>(`${BASE_URL}/models/${encodeURIComponent(modelId)}${params}`, {
+    const params = opts?.force ? '&force=1' : ''
+    return fetchJSON<void>(`${BASE_URL}/models?id=${encodeURIComponent(modelId)}${params}`, {
       method: 'DELETE',
     })
   },

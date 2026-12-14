@@ -54,7 +54,8 @@ export interface ModelRoutesDefaultOptions {
 /**
  * Backend-обёртка над core-фабрикой моделей: добавляет только RBAC
  * (мутации и синхронизация — ADMIN), rate limit на `fetch` и `set_as_default`.
- * Логика роутов (GET /, POST /, DELETE /:id, POST /fetch) — в core-фабрике.
+ * Логика роутов (GET /, POST /, PATCH|DELETE `/:id` и `?id=`, POST /fetch) — в
+ * core-фабрике.
  */
 export function createModelRoutes(
   kit: AuthKit,
@@ -95,6 +96,9 @@ export function createModelRoutes(
         idRequired: (c) => t('errors.validation.idRequired', undefined, c),
         modelNotFound: (c) => t('errors.notFound.model', undefined, c),
         fetchError: (c) => t('errors.generic', undefined, c),
+        // `PATCH|DELETE /models?id=` без id: клиенту нужна **форма** адреса
+        // (id модели содержит `/`, в пути он кодируется `%2F` и режется прокси).
+        idQueryRequired: (c) => t('errors.validation.modelIdQueryRequired', undefined, c),
       },
     },
   ));

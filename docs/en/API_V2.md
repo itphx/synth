@@ -1591,10 +1591,10 @@ project read or edit right). Sources — `packages/core/src/server/routes/projec
 |---|---|---|---|---|
 | GET | `/api/v2/models` | both | auth / auth | **Page** of the model catalog: `{models, total, offset, limit, next_offset}`; `?limit=` (default 100, maximum 500), `?offset=` (default 0). Filters: `?provider=` (the exact provider id), `?enabled=true\|false` (only the enabled/disabled ones; the legacy alias `?enabled_only=true` = `enabled=true`), `?search=` (a case-insensitive substring over the id/name/provider), `?modality=` (the input modality: `text`/`image`/`pdf`/`audio`/`video`). The model DTO is a flat object: `id`, `name`, `displayName?`, `origin?` (`catalog` — came from the provider catalog, `manual` — created by hand; the field absent — a legacy record, treated as `catalog`), `provider` (**a string**, not a provider object), `description`, `enabled`, `isDefault`, `orphaned?` (the model's provider is not in the catalog), `contextWindow`, `contextSource`, `maxOutputTokens`, `inputPrice`, `outputPrice`, `cacheReadPrice`, `cacheWritePrice`, `priceSource`, `currency`, `modalities?`, `requiresReasoning?`, `compatibility?`, `access?` (the model ACL — who the model is available to; the field is absent — available to everyone). The list contains **only the models available to the principal**: `total`/`next_offset` are counted **after** the ACL filter. ⚠️ **Breaking change:** the response used to be `{groups:[{provider:{name,type,icon,defaultModel,currency}, models:[…]}]}` — now it is a flat paged list (the client rebuilds the grouping by provider itself) |
 | POST | `/api/v2/models` | both | ADMIN / auth | Create/update (upsert of the whole record; `display_name`/`displayName` — the human-readable label, clears the tombstone) |
-| PATCH | `/api/v2/models/:id` | both | ADMIN / auth | Partial update: **only the given fields** change (publishes `models.updated`) |
+| PATCH | `/api/v2/models/:id` or `/api/v2/models?id=` | both | ADMIN / auth | Partial update: **only the given fields** change (publishes `models.updated`). Two addressing forms: the id in the path (`:id`) and the id in the query (`?id=`) — behind a proxy with `AllowEncodedSlashes Off` only the second one works |
 | POST | `/api/v2/models/bulk` | both | ADMIN / auth | Bulk partial update of up to **200** models in one request (atomic; a single `models.updated` event `{action:'bulk'}`) |
 | POST | `/api/v2/models/fetch` | both | ADMIN / auth | Sync with the providers (catalog errors — in `errors[]`/`error_details[]`, manually removed models — in `skipped_removed`, models gone from the catalog are deleted: `removed`/`removed_ids`/`skipped_in_use`) |
-| DELETE | `/api/v2/models/:id` | both | ADMIN / auth | Delete; with references — `409 MODEL_IN_USE` + `details.refs`, `?force=1` clears the references and deletes |
+| DELETE | `/api/v2/models/:id` or `/api/v2/models?id=` | both | ADMIN / auth | Delete; with references — `409 MODEL_IN_USE` + `details.refs`, `?force=1` clears the references and deletes. Two addressing forms: the id in the path (`:id`) and the id in the query (`?id=`) |
 
 > **The model catalog — paged and flat (owner decision, a breaking change).** `GET /api/v2/models` returns a **page** `{models, total, offset, limit, next_offset}` — **an array is no longer returned** (backward compatibility is not supported). Previously the response was an object `{groups:[{provider:{name,type,icon,defaultModel,currency}, models:[…]}]}`; now it is a flat list of models, each with `provider` — a **string** (the provider id), and the provider metadata block (`type`/`icon`/`defaultModel`/`currency`) is **not** in the response (the provider type/icon/currency — in `GET /api/v2/providers`). The filters and the sorting are applied **before** the pagination: `total` — the number of the selected models (after all the filters), the order — first by provider, then by name (`localeCompare`). The parameter boundaries are **hard** (unlike the soft boundary of the other lists): `limit` outside `1…500` (including `0`) or a non-integer, `offset` non-integer/negative → `400 VALIDATION_ERROR` — a value above 500 is **rejected**, not clamped.
 > **The `modality` filter and unknown modalities.** A model matches the filter only if its `modalities` are **known** and contain the given modality; a model with **unknown** modalities (the field is absent) does **not** match the filter — accepting an attachment cannot be confirmed (the same logic as in the `list_models` tool). Modalities that are **not known** — the filter is not applied to that particular modality, the model is never silently excluded from the catalog.
@@ -1610,8 +1610,8 @@ project read or edit right). Sources — `packages/core/src/server/routes/projec
 > only be renamed “for humans” through this field (`displayName` never reaches the provider request, and
 > the DTO has no such field when it is not set — the label is `name` then).
 
-> **Partial model update (`PATCH /api/v2/models/:id`, the id format is the `DELETE` one, URL-encoded
-> `<provider>%2F<model>`).** **Only the given fields** change; the body shape is the `POST /models` one
+> **Partial model update (`PATCH /api/v2/models/:id` or `PATCH /api/v2/models?id=<id>`).**
+> **Only the given fields** change; the body shape is the `POST /models` one
 > (snake_case and camelCase are equivalent, `null` for prices/modalities/window — reset). This is the
 > preferred edit path: `POST /models` is an upsert of the **whole** record, and a form without every
 > field wiped the missing ones (`maxOutputTokens`, cache prices, `modalities`, `requiresReasoning`,
@@ -1627,6 +1627,18 @@ project read or edit right). Sources — `packages/core/src/server/routes/projec
 > admin panel keep the stale row (invariant 27). The response is the same DTO as in the list; 404 for an
 > unknown id.
 >
+> **Two addressing forms: `/:id` and `?id=` (mandatory for clients behind a proxy).** A model id contains
+> `/` (`<provider>/<model>`, and for some providers even more slashes:
+> `magnitude/hf:magnitudedev/Qwen4-…/…gguf`). In a path it is encoded as `%2F`, and a proxy with
+> `AllowEncodedSlashes Off` (**the Apache default**) rejects such a path with **its own** 404 and a
+> `text/html` body — the request never reaches the application and the client sees “Request failed”
+> instead of an API response (that is how saving the model settings and deleting a model broke). A proxy
+> does not parse the query string, so clients behind a proxy must use `?id=<url-encoded id>`; the `/:id`
+> form is kept for backward compatibility (CLI, third-party clients) and is served by the **same**
+> handler — the behaviour, the `writeGuard` and the service-key projection
+> (`checkServiceProjectProjection`) are identical for both forms. An empty/missing `?id=` →
+> `400 VALIDATION_ERROR` (“model id is required: ?id=<provider/model>”), not 404.
+>
 > **The `id` in the path is the record's `value.id`, not necessarily the port key.** `GET /models` returns
 > `value.id`, so the client sends exactly that; but for legacy records the storage key may differ
 > (`models/clef-flash.json` with `id: 'owu-systemone/clef-flash'`). Therefore `PATCH`/`DELETE /models/:id`
@@ -1634,7 +1646,8 @@ project read or edit right). Sources — `packages/core/src/server/routes/projec
 > actual key (the response/event carries the canonical `id`). Several matches — ambiguity, the previous
 > `404 NOT_FOUND` (guessing which record to edit is not allowed).
 
-> **Model deletion: references, `force` and the tombstone (`DELETE /api/v2/models/:id`).** Before deletion
+> **Model deletion: references, `force` and the tombstone (`DELETE /api/v2/models/:id` or
+> `DELETE /api/v2/models?id=<id>[&force=1]`).** Before deletion
 > the references are collected from three sources: `agent` (`AgentDefinition.model` plus its `provider`;
 > an agent without `provider` refers to a model by name and counts as a reference too),
 > `provider-default` (`ProviderConfig.defaultModel`) and `instance-default` (the runtime `provider+model`

@@ -424,6 +424,12 @@ export interface ModelRouteMessages {
   idRequired: (c: Context) => string;
   modelNotFound: (c: Context) => string;
   fetchError: (c: Context) => string;
+  /**
+   * `?id=` не передан или пуст (`PATCH|DELETE /models?id=`). Отдельное сообщение,
+   * а не `idRequired`: клиенту нужно увидеть **форму** адреса — иначе он снова
+   * положит id в путь и получит 404 прокси вместо ответа приложения.
+   */
+  idQueryRequired: (c: Context) => string;
 }
 
 export interface ModelRoutesOptions {
@@ -515,6 +521,7 @@ const DEFAULT_MESSAGES: ModelRouteMessages = {
   idRequired: () => 'ID обязателен',
   modelNotFound: () => 'Модель не найдена',
   fetchError: () => 'Ошибка',
+  idQueryRequired: () => 'id модели обязателен: ?id=<provider/model>',
 };
 
 /** Гибрид подключается в рантайме — опции могут быть геттерами текущего состояния. */
@@ -1508,7 +1515,32 @@ export function createModelRoutes(
   });
 
   /**
-   * `PATCH /models/:id` — частичное обновление модели (id в URL, как у `DELETE`).
+   * id модели из адреса: **путь** (`/:id`) или **query** (`?id=<provider/model>`).
+   *
+   * Зачем вторая форма: id модели содержит `/` (`<provider>/<model>`, а у части
+   * провайдеров и больше слэшей: `magnitude/hf:magnitudedev/Qwen4-…/…gguf`).
+   * В пути он кодируется `%2F`, а прокси с `AllowEncodedSlashes Off` (дефолт
+   * Apache) отклоняет такой путь **своим** 404 с телом `text/html` — до
+   * приложения запрос не доходит, и клиент видит «Request failed» вместо
+   * ответа API (сохранение настроек модели, удаление модели). Query-строку
+   * прокси не разбирает, поэтому форма `?id=` работает за любым прокси.
+   *
+   * `null` — id не передан или пуст: роут отвечает `400 VALIDATION_ERROR`
+   * (а не `404 NOT_FOUND`: клиенту нужно увидеть **форму** адреса).
+   */
+  function modelIdFromRequest(c: Context): string | null {
+    const fromPath = c.req.param('id');
+    if (fromPath !== undefined && fromPath.trim() !== '') return fromPath.trim();
+    const raw = c.req.query('id');
+    if (raw === undefined) return null;
+    const id = raw.trim();
+    return id === '' ? null : id;
+  }
+
+  /**
+   * `PATCH /models/:id` и `PATCH /models?id=<id>` — **один** обработчик на две
+   * формы адресации (две копии логики разъехались бы: класс дефекта — «в одной
+   * форме поле валидируется, в другой нет»).
    *
    * Обновляются только переданные поля из закрытого набора (форма — как у
    * `POST /models`: snake_case и camelCase равноправны, `null` у цен/модальностей
@@ -1518,11 +1550,14 @@ export function createModelRoutes(
    * Ответ — та же DTO, что у списка (`GET /models`), и событие `models.updated`:
    * без него селект модели в чате и админ-панели держат старую строку.
    */
-  app.patch('/:id', writeGuard, async (c) => {
+  async function patchModel(c: Context): Promise<Response> {
     // ADR-052: правка модели — instance-политика: fail-closed до загрузки записи.
     const deniedPatch = checkServiceProjectProjection(c);
     if (deniedPatch) return deniedPatch;
-    const id = c.req.param('id');
+    const id = modelIdFromRequest(c);
+    if (!id) {
+      return c.json({ error: { code: 'VALIDATION_ERROR', message: messages.idQueryRequired(c) } }, 400);
+    }
     const body = await c.req.json().catch(() => ({})) as Record<string, unknown>;
     // Ключ записи может не совпадать с `id` (legacy-данные): правим ту запись,
     // которая реально лежит в хранилище, иначе `save` создал бы дубль.
@@ -1554,14 +1589,23 @@ export function createModelRoutes(
     const provider = await providerStore.load(model.provider);
     const defaultPair = getDefaultModel ? await getDefaultModel() : null;
     return c.json(serializeModelDto(model, provider ?? undefined, defaultPair ?? null), 200);
-  });
+  }
 
-  app.delete('/:id', writeGuard, async (c) => {
+  /**
+   * `DELETE /models/:id` и `DELETE /models?id=<id>[&force=1]` — **один**
+   * обработчик на две формы адресации (причина та же, что у `PATCH`: прокси
+   * режут `%2F` в пути). `force` читается из query в обеих формах
+   * (`?force=1`/`?force=true`).
+   */
+  async function deleteModel(c: Context): Promise<Response> {
     // ADR-052: удаление модели + снятие ссылок у агентов/дефолтов — instance-
     // политика: fail-closed до загрузки записи и до мутаций.
     const deniedDelete = checkServiceProjectProjection(c);
     if (deniedDelete) return deniedDelete;
-    const id = c.req.param('id');
+    const id = modelIdFromRequest(c);
+    if (!id) {
+      return c.json({ error: { code: 'VALIDATION_ERROR', message: messages.idQueryRequired(c) } }, 400);
+    }
     // Ключ записи может не совпадать с `id` (legacy-данные): удаляем ту запись,
     // которая реально лежит в хранилище, а не «ничего» по промаху ключа.
     const found = await loadModelByAnyKey(modelStore, id);
@@ -1614,7 +1658,33 @@ export function createModelRoutes(
       action: 'delete',
     });
     return c.body(null, 204);
-  });
+  }
+
+  /**
+   * `PATCH /models/:id` — частичное обновление модели (id в URL, как у `DELETE`).
+   *
+   * `PATCH /models?id=<id>` — та же операция, id в query: id модели содержит
+   * `/`, в пути он кодируется `%2F`, а прокси с `AllowEncodedSlashes Off`
+   * (Apache по умолчанию) отдаёт на такой путь свой 404 — поэтому query-форма
+   * обязательна для клиентов за прокси (см. `modelIdFromRequest`). Форма `/:id`
+   * остаётся для обратной совместимости (CLI, тесты, сторонние клиенты).
+   *
+   * Обе регистрации ведут на **один** обработчик: `writeGuard` и проекция
+   * service-key (`checkServiceProjectProjection`) действуют на обеих формах
+   * одинаково.
+   */
+  app.patch('/:id', writeGuard, patchModel);
+  app.patch('/', writeGuard, patchModel);
+
+  /**
+   * `DELETE /models/:id` — удаление модели (id в URL).
+   *
+   * `DELETE /models?id=<id>[&force=1]` — та же операция, id в query: причина та
+   * же, что у `PATCH` (прокси режут `%2F` в пути). `force` читается из query в
+   * обеих формах.
+   */
+  app.delete('/:id', writeGuard, deleteModel);
+  app.delete('/', writeGuard, deleteModel);
 
   return app;
 }

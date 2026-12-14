@@ -132,7 +132,7 @@ describe('providersApi / modelsApi', () => {
     )
   })
 
-  it('saveModel / deleteModel: POST /models и DELETE /models/:id', async () => {
+  it('saveModel / deleteModel: POST /models и DELETE /models?id=', async () => {
     fetchMock.mockResolvedValue(jsonResponse({ id: 'm1' }))
     await synthApi.saveModel({ id: 'm1' })
     expect(fetchMock).toHaveBeenLastCalledWith(
@@ -140,9 +140,11 @@ describe('providersApi / modelsApi', () => {
       expect.objectContaining({ method: 'POST', body: JSON.stringify({ id: 'm1' }) }),
     )
 
+    // id — в query: `/` в id модели кодируется `%2F`, а прокси с
+    // `AllowEncodedSlashes Off` (Apache) отдаёт на такой путь свой 404.
     await synthApi.deleteModel('p/m')
     expect(fetchMock).toHaveBeenLastCalledWith(
-      '/api/v2/models/p%2Fm',
+      '/api/v2/models?id=p%2Fm',
       expect.objectContaining({ method: 'DELETE' }),
     )
   })

@@ -18,6 +18,9 @@ function jsonResponse(body: unknown, status = 200): Response {
   return {
     ok: status >= 200 && status < 300,
     status,
+    // `text()` — потому что обёртка читает тело ошибки текстом (не-JSON ответ
+    // от прокси/адаптера не должен превращаться в «Request failed»).
+    text: async () => JSON.stringify(body),
     json: async () => body,
   } as unknown as Response
 }
@@ -32,6 +35,7 @@ function jsonResponseWithHeaders(
     ok: status >= 200 && status < 300,
     status,
     headers: { get: (name: string) => headers[name] ?? null },
+    text: async () => JSON.stringify(body),
     json: async () => body,
   } as unknown as Response
 }
@@ -129,16 +133,25 @@ describe('base.fetchJSON — формат ошибок проекта', () => {
     await expect(fetchJSON('/api/v2/x')).rejects.toThrow('HTTP 500')
   })
 
-  it('не-JSON тело ошибки → фоллбек "Request failed"', async () => {
+  it('не-JSON тело ошибки → статус и начало тела (а не «Request failed»)', async () => {
     fetchMock.mockResolvedValue({
       ok: false,
       status: 502,
-      json: async () => {
-        throw new SyntaxError('Unexpected token')
-      },
+      text: async () => '<html><body><h1>502 Bad Gateway</h1></body></html>',
     } as unknown as Response)
 
-    await expect(fetchJSON('/api/v2/x')).rejects.toThrow('Request failed')
+    // HTML от ingress/прокси: видно и статус, и кто ответил (теги срезаны).
+    await expect(fetchJSON('/api/v2/x')).rejects.toThrow('HTTP 502: 502 Bad Gateway')
+  })
+
+  it('пустое тело ошибки → только статус', async () => {
+    fetchMock.mockResolvedValue({
+      ok: false,
+      status: 500,
+      text: async () => '',
+    } as unknown as Response)
+
+    await expect(fetchJSON('/api/v2/x')).rejects.toThrow('HTTP 500')
   })
 
   it('пробрасывает status и code (ADR-075: 409-подтверждение)', async () => {

@@ -386,12 +386,21 @@ const WRITE_PATHS: readonly WritePath[] = [
   // Частичное обновление модели (`PATCH /:id`, в т.ч. `displayName`) — тот же
   // селект модели в чате/админке держит старую строку без события.
   { file: 'server/routes/models.ts', key: 'createModelRoutes PATCH /:id', resource: 'models' },
+  // Вторая форма адресации — id в query (`?id=`): id модели содержит `/`, в пути
+  // он кодируется `%2F`, а прокси с `AllowEncodedSlashes Off` (дефолт Apache)
+  // отдаёт на такой путь свой 404 — клиентам за прокси нужна эта форма.
+  // Обе регистрации ведут на **один** обработчик (`patchModel`), поэтому
+  // публикация та же.
+  { file: 'server/routes/models.ts', key: 'createModelRoutes PATCH /', resource: 'models' },
   // Массовое частичное обновление каталога (`POST /models/bulk`, те же поля, что
   // у `PATCH /:id`, включая `access`): событие **одно** на батч
   // (`action:'bulk'`) — иначе селект модели в чате и админ-панель дёргались бы
   // N раз, а клиенты и так перечитывают каталог целиком (инвариант 27).
   { file: 'server/routes/models.ts', key: 'createModelRoutes POST /bulk', resource: 'models' },
   { file: 'server/routes/models.ts', key: 'createModelRoutes DELETE /:id', resource: 'models' },
+  // Удаление с id в query (`?id=`) — та же операция и тот же обработчик
+  // (`deleteModel`), причина та же: прокси режут `%2F` в пути.
+  { file: 'server/routes/models.ts', key: 'createModelRoutes DELETE /', resource: 'models' },
   // ADR-156: модель-группы (балансиры) — тот же каталог выбора модели, поэтому
   // событие то же (`action:'group'`): иначе селект чата показывал бы старый состав.
   { file: 'server/routes/model-groups.ts', key: 'createModelGroupRoutes POST /', resource: 'models', via: ['publish'] },

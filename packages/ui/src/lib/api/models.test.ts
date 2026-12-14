@@ -265,7 +265,7 @@ describe('mergeModelGroups — догрузка страницы', () => {
 })
 
 describe('modelsApi — правка и удаление модели (admin)', () => {
-  it('updateModel: PATCH /models/:id с телом изменённых полей', async () => {
+  it('updateModel: PATCH /models?id= с телом изменённых полей', async () => {
     fetchMock.mockResolvedValue(
       jsonResponse({ id: 'itphx/m1', name: 'm1', provider: 'itphx', displayName: 'Human', enabled: true }),
     )
@@ -273,32 +273,42 @@ describe('modelsApi — правка и удаление модели (admin)', 
     const model = await modelsApi.updateModel('itphx/m1', { displayName: 'Human', description: 'note' })
 
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
-    expect(url).toBe('/api/v2/models/itphx%2Fm1')
+    expect(url).toBe('/api/v2/models?id=itphx%2Fm1')
     expect(init.method).toBe('PATCH')
     expect(JSON.parse(init.body as string)).toEqual({ displayName: 'Human', description: 'note' })
     expect(model.displayName).toBe('Human')
   })
 
-  it('updateModel: id кодируется в пути (косая черта провайдера)', async () => {
-    fetchMock.mockResolvedValue(jsonResponse({ id: 'a/b', name: 'b', provider: 'a', enabled: true }))
+  /**
+   * id модели содержит `/` (`<provider>/<model>`), а у части провайдеров и
+   * больше слэшей. В пути он кодируется `%2F`, и прокси с
+   * `AllowEncodedSlashes Off` (дефолт Apache) отдаёт на такой путь свой 404 —
+   * до приложения запрос не доходит. Поэтому id идёт **в query**: путь
+   * `/models` без `%2F`, а id — в параметре.
+   */
+  it('updateModel: id с двумя слэшами — в query, в пути `%2F` нет', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ id: 'a/b/c', name: 'b/c', provider: 'a', enabled: true }))
 
-    await modelsApi.updateModel('a/b', { enabled: false })
+    await modelsApi.updateModel('a/b/c', { enabled: false })
 
     const [url] = fetchMock.mock.calls[0] as [string, RequestInit]
-    expect(url).toBe('/api/v2/models/a%2Fb')
+    const [path, query] = url.split('?')
+    expect(path).toBe('/api/v2/models')
+    expect(path).not.toContain('%2F')
+    expect(new URLSearchParams(query).get('id')).toBe('a/b/c')
   })
 
-  it('deleteModel: без force — DELETE без query', async () => {
+  it('deleteModel: без force — DELETE /models?id=', async () => {
     fetchMock.mockResolvedValue(jsonResponse(null, 204))
 
     await modelsApi.deleteModel('itphx/m1')
 
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
-    expect(url).toBe('/api/v2/models/itphx%2Fm1')
+    expect(url).toBe('/api/v2/models?id=itphx%2Fm1')
     expect(init.method).toBe('DELETE')
   })
 
-  it('deleteModel: force добавляет ?force=1 и не прячет 409 MODEL_IN_USE', async () => {
+  it('deleteModel: force добавляет &force=1 и не прячет 409 MODEL_IN_USE', async () => {
     fetchMock.mockResolvedValue(
       jsonResponse(
         {
@@ -318,7 +328,19 @@ describe('modelsApi — правка и удаление модели (admin)', 
       details: { refs: [{ kind: 'agent', id: 'assistant' }] },
     })
     const [url] = fetchMock.mock.calls[0] as [string, RequestInit]
-    expect(url).toBe('/api/v2/models/itphx%2Fm1?force=1')
+    expect(url).toBe('/api/v2/models?id=itphx%2Fm1&force=1')
+  })
+
+  it('deleteModel: id с двумя слэшами — в query, в пути `%2F` нет', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(null, 204))
+
+    await modelsApi.deleteModel('magnitude/hf:magnitudedev/Qwen4-32B.gguf')
+
+    const [url] = fetchMock.mock.calls[0] as [string, RequestInit]
+    const [path, query] = url.split('?')
+    expect(path).toBe('/api/v2/models')
+    expect(path).not.toContain('%2F')
+    expect(new URLSearchParams(query).get('id')).toBe('magnitude/hf:magnitudedev/Qwen4-32B.gguf')
   })
 
   it('fetchModels: skipped_removed и error_details сохраняются', async () => {

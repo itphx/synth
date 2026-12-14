@@ -13,6 +13,7 @@
  *   `POST /models/fetch` воссоздаёт удалённую модель первым же «Обновить».
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { Hono } from 'hono';
 import type { Context, Next } from 'hono';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -312,5 +313,173 @@ describe('routes/models (core): DELETE /:id — ключ записи ≠ value.
     expect(res.status).toBe(404);
     expect((await env.modelStore.list()).length).toBe(2);
     await expect(env.removals.list()).resolves.toEqual([]);
+  });
+});
+
+/**
+ * `DELETE /models?id=<id>[&force=1]` — вторая форма адресации (id в query).
+ *
+ * Зачем: id модели содержит `/` (`<provider>/<model>`, у части провайдеров и
+ * больше слэшей). В пути он кодируется `%2F`, а прокси с
+ * `AllowEncodedSlashes Off` (дефолт Apache) отклоняет такой путь **своим** 404 с
+ * телом `text/html` — до приложения запрос не доходит, и удаление в UI
+ * выглядит как «ничего не происходит». Query-строку прокси не разбирает.
+ *
+ * Форма `/:id` остаётся (обратная совместимость) и обслуживается тем же
+ * обработчиком; `force` читается из query в обеих формах.
+ */
+describe('routes/models (core): DELETE /?id= — id в query', () => {
+  let tmpDir: string;
+
+  /** Адрес удаления: id — в query (форма для клиентов за прокси). */
+  function queryPath(id: string, force = false): string {
+    return `/?id=${encodeURIComponent(id)}${force ? '&force=1' : ''}`;
+  }
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-core-models-delete-query-'));
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+    vi.restoreAllMocks();
+  });
+
+  it('DELETE /?id=<encoded> → 204, запись удалена, tombstone записан', async () => {
+    const env = await makeApp(tmpDir);
+    await seedProvider(env.providerStore);
+    const model = await seedModel(env.modelStore, 'p1', 'm1');
+    env.modelCache.set(model.id, model);
+
+    const res = await env.app.request(queryPath('p1/m1'), { method: 'DELETE' });
+
+    expect(res.status).toBe(204);
+    await expect(env.modelStore.load('p1/m1')).resolves.toBeNull();
+    expect(env.modelCache.has('p1/m1')).toBe(false);
+    await expect(env.removals.list()).resolves.toEqual([
+      { id: 'p1/m1', provider: 'p1', name: 'm1', removedAt: expect.any(String) },
+    ]);
+    expect(env.published).toEqual([{ action: 'delete', provider: 'p1', modelId: 'm1' }]);
+  });
+
+  it('id с двумя слэшами (magnitude/hf:x/y.gguf) — удаляется', async () => {
+    const env = await makeApp(tmpDir);
+    const deepId = 'magnitude/hf:magnitudedev/Qwen4-32B.gguf';
+    await env.modelStore.save(deepId, {
+      id: deepId,
+      name: 'hf:magnitudedev/Qwen4-32B.gguf',
+      provider: 'magnitude',
+      enabled: true,
+    });
+
+    const res = await env.app.request(queryPath(deepId), { method: 'DELETE' });
+
+    expect(res.status).toBe(204);
+    await expect(env.modelStore.load(deepId)).resolves.toBeNull();
+    await expect(env.removals.exists(deepId)).resolves.toBe(true);
+  });
+
+  it('?id=<encoded>&force=1 при ссылках → 204 и ссылки сняты', async () => {
+    const env = await makeApp(tmpDir, { defaultPair: { provider: 'p1', model: 'm1' } });
+    await seedProvider(env.providerStore, 'p1', { defaultModel: 'm1' });
+    await seedModel(env.modelStore, 'p1', 'm1');
+    await env.agentStore.save('coder', {
+      id: 'coder', displayName: 'Coder', model: 'm1', provider: 'p1',
+    } as AgentDefinition);
+
+    const res = await env.app.request(queryPath('p1/m1', true), { method: 'DELETE' });
+
+    expect(res.status).toBe(204);
+    await expect(env.modelStore.load('p1/m1')).resolves.toBeNull();
+    expect((await env.agentStore.load('coder'))?.model).toBeUndefined();
+    expect((await env.providerStore.load('p1'))?.defaultModel).toBeUndefined();
+    expect(env.clearDefaultModel).toHaveBeenCalledTimes(1);
+    await expect(env.removals.exists('p1/m1')).resolves.toBe(true);
+  });
+
+  it('?id=<encoded> без force при ссылках → 409 MODEL_IN_USE (та же проверка, что у /:id)', async () => {
+    const env = await makeApp(tmpDir);
+    await seedProvider(env.providerStore, 'p1');
+    await seedModel(env.modelStore, 'p1', 'm1');
+    await env.agentStore.save('coder', { id: 'coder', displayName: 'Coder', model: 'm1' } as AgentDefinition);
+
+    const res = await env.app.request(queryPath('p1/m1'), { method: 'DELETE' });
+
+    expect(res.status).toBe(409);
+    expect((await res.json() as { error: { code: string } }).error.code).toBe('MODEL_IN_USE');
+    await expect(env.modelStore.load('p1/m1')).resolves.not.toBeNull();
+  });
+
+  it('пустой ?id= → 400 VALIDATION_ERROR, ничего не удалено', async () => {
+    const env = await makeApp(tmpDir);
+    await seedProvider(env.providerStore);
+    await seedModel(env.modelStore, 'p1', 'm1');
+
+    const res = await env.app.request('/?id=', { method: 'DELETE' });
+
+    expect(res.status).toBe(400);
+    const body = await res.json() as { error: { code: string; message: string } };
+    expect(body.error.code).toBe('VALIDATION_ERROR');
+    expect(body.error.message).toContain('?id=');
+    await expect(env.modelStore.load('p1/m1')).resolves.not.toBeNull();
+    await expect(env.removals.list()).resolves.toEqual([]);
+  });
+
+  it('без ?id= → 400 VALIDATION_ERROR (а не 404 «модель не найдена»)', async () => {
+    const env = await makeApp(tmpDir);
+
+    const res = await env.app.request('/', { method: 'DELETE' });
+
+    expect(res.status).toBe(400);
+    expect((await res.json() as { error: { code: string } }).error.code).toBe('VALIDATION_ERROR');
+  });
+});
+
+/**
+ * Реальный адрес клиента: фабрика смонтирована под `/api/v2/models`, запрос идёт
+ * на `DELETE /api/v2/models?id=<encoded>[&force=1]` — именно так ходит UI
+ * (id в query: прокси режет `%2F` в пути).
+ */
+describe('routes/models (core): смонтированный путь /api/v2/models?id=', () => {
+  let tmpDir: string;
+  let app: Hono;
+  let modelStore: JsonStore<ModelConfig>;
+  let removals: MemoryDocumentRepository<RemovedModelRecord>;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-core-models-delete-mounted-'));
+    modelStore = new JsonStore<ModelConfig>({ dataDir: tmpDir, subdir: 'models' });
+    const providerStore = new JsonStore<ProviderConfig>({ dataDir: tmpDir, subdir: 'providers' });
+    await providerStore.save('p1', { name: 'p1', type: 'openai', baseUrl: 'http://p1.local', enabled: true });
+    await modelStore.save('p1/m1', { id: 'p1/m1', name: 'm1', provider: 'p1', enabled: true });
+    removals = new MemoryDocumentRepository<RemovedModelRecord>();
+    app = new Hono();
+    app.route('/api/v2/models', createModelRoutes(
+      createMockAuth(),
+      modelStore,
+      providerStore,
+      new Map<string, ModelConfig>(),
+      { removals },
+    ));
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+    vi.restoreAllMocks();
+  });
+
+  it('DELETE /api/v2/models?id=<encoded> → 204, запись и надгробие', async () => {
+    const res = await app.request(`/api/v2/models?id=${encodeURIComponent('p1/m1')}`, { method: 'DELETE' });
+
+    expect(res.status).toBe(204);
+    await expect(modelStore.load('p1/m1')).resolves.toBeNull();
+    await expect(removals.exists('p1/m1')).resolves.toBe(true);
+  });
+
+  it('DELETE /api/v2/models/:id (старая форма) продолжает работать', async () => {
+    const res = await app.request(`/api/v2/models/${encodeURIComponent('p1/m1')}`, { method: 'DELETE' });
+
+    expect(res.status).toBe(204);
+    await expect(modelStore.load('p1/m1')).resolves.toBeNull();
   });
 });
