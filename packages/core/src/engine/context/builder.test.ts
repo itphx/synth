@@ -452,6 +452,42 @@ describe('ContextBuilder.buildBaseBlocks', () => {
 
     expect(blocks.find((b) => b.key === 'participants')!.content.length).toBeGreaterThan(0);
   });
+
+  /**
+   * Инцидент mxmy5zmd (2026-12-14): после смены агента посреди сессии прежние
+   * реплики уходят в контекст как чужие (`[keeper]: …`, role user), и модель
+   * приняла чужой ярлык за свой — начала сама писать `[keeper]: ` в ответах.
+   * Правило гасится **текстом инструкции** (не санитайзером: содержимое ответов
+   * выводится как есть, иначе ошибки перестанут быть видны). Тест держит два
+   * тезиса notice: свой ярлык назван и ответ запрещено начинать с ярлыка.
+   */
+  it.each(['ru', 'en'] as const)(
+    'participants (%s): называет свой ярлык и запрещает начинать ответ с ярлыка',
+    async (language) => {
+      const config = new ContextConfig({ userDataDir });
+      const builder = new ContextBuilder(config);
+
+      const history = [
+        { role: 'user', author: 'alice', disabled: false },
+        { role: 'assistant', agentRole: 'keeper', disabled: false },
+      ] as unknown as Message[];
+
+      const blocks = await builder.buildBaseBlocks({
+        agentRole: 'leader',
+        language,
+        historyMessages: history,
+      });
+      const content = blocks.find((b) => b.key === 'participants')!.content;
+
+      // Свой ярлык назван явно (плейсхолдер подставлен, литерала нет).
+      expect(content).toContain('[leader]:');
+      expect(content).not.toContain('{ROLE_NAME}');
+      // Чужой ярлык объяснён как чужой, в том числе прежнего агента этой же сессии.
+      expect(content).toMatch(/прежнему агенту|previous agent/);
+      // Запрет начинать ответ с ярлыка — по смыслу, без привязки к формулировке.
+      expect(content.toLowerCase()).toMatch(/не начинай свой ответ с ярлыка|do not start your response with a label/);
+    },
+  );
 });
 
 describe('prompt-blocks', () => {
