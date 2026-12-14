@@ -186,6 +186,35 @@ does not check compatibility, and the plugin may "silently" activate on an incom
 > In-tree plugins of this repository do not close the range (`>=0.12.0`), and their lower bound is
 > checked by the `pnpm plugins:check` gate.
 
+### 2.3.1. Names: vendor, domain, tool
+
+The plugin name is not an arbitrary string: the tool namespace is derived from it, and therefore so
+is what the model sees. The rule (mandatory for in-tree plugins, recommended for third-party ones):
+
+| What | Rule | Example |
+|---|---|---|
+| plugin name (`synth.pack.name`) | `<vendor>-<domain>`: the **vendor is mandatory** | `synth-memory` |
+| tool namespace | `slug(plugin name)` = `<vendor>_<domain>` | `synth_memory` |
+| full tool name | `plugin_<vendor>_<domain>_<tool>` | `plugin_synth_memory_search` |
+| local name (`provides.tools[]`) | no vendor and no repeated domain: a verb or a group; compound names are allowed | `search`, `write`, `graph`, `index_rebuild` |
+
+Forbidden:
+
+- `plugin_` inside a local name (otherwise the `provides` check is ambiguous);
+- consecutive identical tokens in the full name (`plugin_plugin_…`, `…_memory_memory_…`) — these are
+  duplicates that lengthen the name without distinguishing anything;
+- the vendor inside a local name (`synth_search` in the `synth-memory` plugin) — the vendor is
+  already in the namespace.
+
+Why the vendor is mandatory: the tool registry is shared by all plugins of an instance, and the name
+must show **whose** code it is. Why the domain is not repeated in the tool: in the `synth-memory`
+plugin every tool is about memory, and repeating the domain yields
+`plugin_synth_memory_memory_search` (40 characters instead of 26).
+
+Check: `pnpm plugins:check` (`scripts/plugin-host-check.mjs`) verifies the `host` range and the name
+shape of in-tree manifests; `provides.tools[]` ↔ actual registrations are checked by the host on
+activation (`plugin.provides_mismatch`).
+
 ### 2.4. Plugin code (full example)
 
 ```typescript

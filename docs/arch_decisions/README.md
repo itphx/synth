@@ -147,6 +147,7 @@
 | PROP-140 | Класс исполнителей MCP — пулы, хостящие MCP-серверы | 🧩 Предложение | [prop-140-mcp-executor-class.md](./prop-140-mcp-executor-class.md) |
 | PROP-144 | MCP Events (SEP-3415) — события апстрима как источник автоматизаций; курс на protocol 2026-07-28 и SDK v2 | 🧩 Предложение | [prop-144-mcp-events-extension.md](./prop-144-mcp-events-extension.md) |
 | PROP-147 | Внешние хранилища секретов (HashiCorp Vault и др.) — шов backend, вид `external`, замена порта | 🧩 Предложение | [prop-147-external-secret-backends.md](./prop-147-external-secret-backends.md) |
+| PROP-148 | Мультипровайдерная память — реестр провайдеров, политика проекта, плагинные инструкции и пайплайны | 🧩 Предложение | [prop-148-memory-multi-provider.md](./prop-148-memory-multi-provider.md) |
 | PROP-050 | Внешние движки (opencode/cline) — Runner: EngineManager, адаптеры, WS-канал backend↔runner, LLM Proxy :9090 | 🧊 Icebox | [prop-050-external-engines-runner.md](./prop-050-external-engines-runner.md) |
 | PROP-053 | CLI и TUI: паритет публикуемого и dev-CLI, CLI как клиент API v2, TUI | 🧊 Icebox | [prop-053-cli-tui.md](./prop-053-cli-tui.md) |
 
@@ -212,5 +213,5 @@
 
 ---
 
-Всего документов: 138 (Решения: 78, Частично: 28, Предложения: 19, Vision: 7, Icebox: 2, Legacy: 4).
+Всего документов: 139 (Решения: 78, Частично: 28, Предложения: 20, Vision: 7, Icebox: 2, Legacy: 4).
 Удалено: 34 (принятые и поглощённые предложения; связь — в таблице «Принятые и поглощённые (файлы удалены)»).
