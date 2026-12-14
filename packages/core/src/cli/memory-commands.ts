@@ -659,6 +659,241 @@ function createRebuildCommand(deps: MemoryCliDeps): Command {
   });
 }
 
+/**
+ * Резолв имени провайдера для `stats`/`clear` (ADR-160 Ф8).
+ *
+ * Явный `--provider` — как есть; без него: провайдер проекта
+ * (`GET /memory/status?projectId=` → `provider.id` → снимаем `plugin:`), иначе
+ * первый активный провайдер (`GET /memory/providers`). Нет провайдеров —
+ * понятная ошибка `PROVIDER_REQUIRED` (а не 404 от сервера).
+ */
+async function resolveCliProvider(
+  client: MemoryApiClient,
+  options: Record<string, unknown>,
+): Promise<string> {
+  const explicit = str(options.provider).trim();
+  if (explicit) return explicit;
+  const projectId = str(options.project).trim();
+  if (projectId) {
+    const status = (await client.get(
+      `/memory/status?projectId=${encodeURIComponent(projectId)}`,
+    )) as MemoryStatusView;
+    const rawId = str(status?.provider?.id).trim();
+    if (rawId) {
+      const name = rawId.startsWith('plugin:') ? rawId.slice('plugin:'.length) : rawId;
+      if (name) return name;
+    }
+  }
+  const body = (await client.get('/memory/providers')) as {
+    providers?: Array<{ name?: unknown }>;
+  };
+  const list = Array.isArray(body?.providers) ? body.providers : [];
+  for (const item of list) {
+    const name = str(item?.name).trim();
+    if (name) return name;
+  }
+  throw new MemoryCliError(
+    'PROVIDER_REQUIRED',
+    '--provider не задан, а активных провайдеров памяти нет — установите плагин памяти или укажите --provider',
+  );
+}
+
+/** `synth memory providers [--json]` — активные провайдеры и `missing` (ADR-160 Ф8). */
+function createProvidersCommand(deps: MemoryCliDeps): Command {
+  const cmd = new Command('providers').description(
+    'Провайдеры памяти: активные плагины и отсутствующие имена из проектов',
+  );
+  addCommonOptions(cmd.option('--json', 'машиночитаемый вывод (JSON)'));
+  return cmd.action(async (options: Record<string, unknown>) => {
+    const out = deps.stdout ?? ((line: string) => console.log(line));
+    await run(deps, options, async (client) => {
+      const body = await client.get('/memory/providers');
+      if (options.json === true) {
+        out(JSON.stringify(body ?? null, null, 2));
+        return 0;
+      }
+      const view = (body ?? {}) as {
+        providers?: Array<{
+          name?: unknown;
+          title?: unknown;
+          description?: unknown;
+          capabilities?: unknown;
+          version?: unknown;
+          trustLevel?: unknown;
+        }>;
+        missing?: unknown;
+      };
+      const providers = Array.isArray(view.providers) ? view.providers : [];
+      if (providers.length === 0) {
+        out('Провайдеры памяти не установлены.');
+      } else {
+        out(`Провайдеры памяти: ${providers.length}`);
+        for (const provider of providers) {
+          const name = str(provider.name) || '—';
+          const version = str(provider.version);
+          const title = str(provider.title);
+          out(
+            `${name}${version ? ` v${version}` : ''}` +
+              `${title ? ` — ${title}` : ''}` +
+              `${str(provider.trustLevel) ? ` (trust: ${str(provider.trustLevel)})` : ''}`,
+          );
+          if (str(provider.description)) out(`  ${str(provider.description)}`);
+          const caps = Array.isArray(provider.capabilities)
+            ? provider.capabilities.map((cap) => str(cap)).filter(Boolean)
+            : [];
+          if (caps.length > 0) out(`  capabilities: ${caps.join(', ')}`);
+        }
+      }
+      const missing = Array.isArray(view.missing)
+        ? view.missing.map((name) => str(name)).filter(Boolean)
+        : [];
+      if (missing.length > 0) {
+        out(`Нет на инстансе (указаны в проектах): ${missing.join(', ')}`);
+      }
+      return 0;
+    });
+  });
+}
+
+/** `synth memory stats [--provider <name>] [--project <id>] [--json]` — статистика провайдера. */
+function createStatsCommand(deps: MemoryCliDeps): Command {
+  const cmd = new Command('stats').description(
+    'Статистика провайдера памяти: факты по статусам/аудитории/скоупу и индексы по состояниям',
+  );
+  addCommonOptions(
+    cmd
+      .option('--provider <name>', 'имя провайдера (по умолчанию — провайдер проекта или первый активный)')
+      .option('--project <id>', 'статистика в скоупе проекта (без — агрегаты инстанса)')
+      .option('--json', 'машиночитаемый вывод (JSON)'),
+  );
+  return cmd.action(async (options: Record<string, unknown>) => {
+    const out = deps.stdout ?? ((line: string) => console.log(line));
+    await run(deps, options, async (client) => {
+      const provider = await resolveCliProvider(client, options);
+      const projectId = str(options.project).trim();
+      const query = new URLSearchParams();
+      if (projectId) query.set('projectId', projectId);
+      const suffix = query.toString() ? `?${query.toString()}` : '';
+      const body = await client.get(
+        `/memory/providers/${encodeURIComponent(provider)}/stats${suffix}`,
+      );
+      if (options.json === true) {
+        out(JSON.stringify(body ?? null, null, 2));
+        return 0;
+      }
+      const view = (body ?? {}) as {
+        provider?: unknown;
+        projectId?: unknown;
+        facts?: {
+          total?: unknown;
+          byStatus?: Record<string, unknown>;
+          byAudience?: Record<string, unknown>;
+          byScope?: Record<string, unknown>;
+        };
+        indexes?: { total?: unknown; byState?: Record<string, unknown> };
+      };
+      const facts = view.facts ?? {};
+      const indexes = view.indexes ?? {};
+      const byStatus = facts.byStatus ?? {};
+      const byAudience = facts.byAudience ?? {};
+      const byScope = facts.byScope ?? {};
+      const byState = indexes.byState ?? {};
+      out(`Провайдер: ${str(view.provider) || provider}`);
+      out(`Скоуп: ${str(view.projectId) ? `проект ${str(view.projectId)}` : 'весь инстанс'}`);
+      out(
+        `Факты: всего ${num(facts.total)} ` +
+          `(candidate ${num(byStatus.candidate)}, active ${num(byStatus.active)}, ` +
+          `superseded ${num(byStatus.superseded)}, retracted ${num(byStatus.retracted)})`,
+      );
+      out(`Аудитория: agent ${num(byAudience.agent)}, shared ${num(byAudience.shared)}`);
+      out(
+        `Скоуп: project ${num(byScope.project)}, projects ${num(byScope.projects)}, ` +
+          `instance ${num(byScope.instance)}`,
+      );
+      out(
+        `Индексы: всего ${num(indexes.total)} ` +
+          `(building ${num(byState.building)}, ready ${num(byState.ready)}, ` +
+          `stale ${num(byState.stale)}, failed ${num(byState.failed)})`,
+      );
+      return 0;
+    });
+  });
+}
+
+/**
+ * `synth memory clear [--provider <name>] [--project <id> | --scope instance] --yes`
+ * — очистка данных провайдера (ADR-160 Ф8). Без `--yes` — отказ (как у `drop`).
+ */
+function createClearCommand(deps: MemoryCliDeps): Command {
+  const cmd = new Command('clear').description(
+    'Очистить данные провайдера памяти (проект или весь инстанс; деструктивно — требует --yes)',
+  );
+  addCommonOptions(
+    cmd
+      .option('--provider <name>', 'имя провайдера (по умолчанию — провайдер проекта или первый активный)')
+      .option('--project <id>', 'очистить данные только этого проекта')
+      .option('--scope <scope>', 'область очистки: instance — все данные провайдера')
+      .option('--yes', 'подтвердить безвозвратное удаление данных')
+      .option('--json', 'машиночитаемый вывод (JSON)'),
+  );
+  return cmd.action(async (options: Record<string, unknown>) => {
+    const out = deps.stdout ?? ((line: string) => console.log(line));
+    const err = deps.stderr ?? ((line: string) => console.error(line));
+    if (options.yes !== true) {
+      err(
+        'Ошибка: очистка данных памяти необратима — ' +
+          'повторите с --yes: synth memory clear [--provider <name>] (--project <id> | --scope instance) --yes',
+      );
+      process.exitCode = 1;
+      return;
+    }
+    await run(deps, options, async (client) => {
+      const scope = str(options.scope).trim();
+      const projectId = str(options.project).trim();
+      if (scope && scope !== 'instance') {
+        throw new MemoryCliError(
+          'VALIDATION_ERROR',
+          `--scope: ожидается instance, получено «${scope}»`,
+        );
+      }
+      if (scope === 'instance' && projectId) {
+        throw new MemoryCliError(
+          'VALIDATION_ERROR',
+          '--scope instance нельзя сочетать с --project: выберите один адрес очистки',
+        );
+      }
+      if (!scope && !projectId) {
+        throw new MemoryCliError(
+          'VALIDATION_ERROR',
+          'укажите адрес очистки: --project <id> или --scope instance',
+        );
+      }
+      const provider = await resolveCliProvider(client, options);
+      const query = new URLSearchParams();
+      if (scope === 'instance') query.set('scope', 'instance');
+      else query.set('projectId', projectId);
+      const result = (await client.del(
+        `/memory/providers/${encodeURIComponent(provider)}/data?${query.toString()}`,
+      )) as {
+        provider?: unknown;
+        projectId?: unknown;
+        deletedFacts?: unknown;
+        deletedIndexes?: unknown;
+      };
+      if (options.json === true) {
+        out(JSON.stringify(result ?? null, null, 2));
+      } else {
+        out(
+          `Очищено: провайдер ${str(result?.provider) || provider}, ` +
+            `${str(result?.projectId) ? `проект ${str(result?.projectId)}` : 'весь инстанс'}; ` +
+            `фактов ${num(result?.deletedFacts)}, индексов ${num(result?.deletedIndexes)}`,
+        );
+      }
+      return 0;
+    });
+  });
+}
+
 /** `synth memory drop <indexId> [--yes]` — удалить индекс (204). */
 function createDropCommand(deps: MemoryCliDeps): Command {
   const cmd = new Command('drop').description('Удалить индекс памяти (деструктивно — требует --yes)');
@@ -702,5 +937,8 @@ export function createMemoryCommand(deps: MemoryCliDeps): Command {
     .addCommand(createListCommand(deps))
     .addCommand(createIndexCommand(deps))
     .addCommand(createRebuildCommand(deps))
-    .addCommand(createDropCommand(deps));
+    .addCommand(createDropCommand(deps))
+    .addCommand(createProvidersCommand(deps))
+    .addCommand(createStatsCommand(deps))
+    .addCommand(createClearCommand(deps));
 }

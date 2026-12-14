@@ -1,5 +1,5 @@
 /**
- * М4a: тул `memory_consolidate` — консолидация фактов памяти (точка `tools`).
+ * М4a: тул `consolidate` — консолидация фактов памяти (точка `tools`).
  *
  * Сливает похожие утверждения: дубли получают статус `superseded`, остаётся
  * один факт-канон (см. `engine/consolidate.ts` — правила выбора канона и
@@ -7,7 +7,7 @@
  *
  * **Скоуп — проект сессии.** Если ход идёт в проекте, консолидируются его
  * факты (и общие, как и в остальных тулах памяти); аргумент модели
- * `projectId` игнорируется. То же правило, что у `memory_write`
+ * `projectId` игнорируется. То же правило, что у `write`
  * (ADR-107, docs/MEMORY.md §3) — одна реализация скоупа на весь плагин.
  *
  * **Пробный прогон (`dryRun`)** — только отчёт: агент может посмотреть план
@@ -26,7 +26,7 @@ import { boolean, number, object, optional, string } from '../schema.js';
 import { MAX_CONSOLIDATE_THRESHOLD, MIN_CONSOLIDATE_THRESHOLD } from '../settings.js';
 
 /** Локальное имя тула (в реестре — с namespace'ом, его составляет хост). */
-export const MEMORY_CONSOLIDATE_TOOL_NAME = 'memory_consolidate';
+export const MEMORY_CONSOLIDATE_TOOL_NAME = 'consolidate';
 
 /**
  * Схема параметров — по ней хост валидирует аргументы.
@@ -120,7 +120,7 @@ export function createMemoryConsolidateTool(provider: MemoryProviderLite): Plugi
       }
       const { projectId, threshold, dryRun } = parsed.data;
 
-      // Скоуп сессии важнее аргумента модели (то же правило, что у `memory_write`).
+      // Скоуп сессии важнее аргумента модели (то же правило, что у `write`).
       const scopeProjectId = ctx.projectId?.trim() ? ctx.projectId : projectId;
 
       try {
@@ -128,6 +128,7 @@ export function createMemoryConsolidateTool(provider: MemoryProviderLite): Plugi
           { provider },
           {
             ...(scopeProjectId ? { projectId: scopeProjectId } : {}),
+            ...(ctx.agentRole?.trim() ? { agentRole: ctx.agentRole } : {}),
             ...(threshold !== undefined ? { threshold } : {}),
             ...(dryRun !== undefined ? { dryRun } : {}),
           },

@@ -35,6 +35,8 @@ import type { McpScopeDecision } from '../../mcp/scope.js';
 import { DEFAULT_CHARS_PER_TOKEN } from '../../context/token-ratio.js';
 import { t as sm } from '../../system-messages.js';
 import { runProcessSetup, type ProcessSetupArgs, type ProcessSetupDeps } from './process-setup.js';
+import { MemoryProviderRegistry } from '../../memory/providers.js';
+import type { PluginActivationHandle } from '../../plugins/activation.js';
 // Пара агента авторитетна: половина пары достраивается тем же швом, что и в
 // `routeProvider`/`task` — тест гоняет **настоящий** резолв, а не мок.
 import { resolveAgentModelPair } from '../routing.js';
@@ -61,6 +63,24 @@ class SetupProvider extends BaseProvider {
 
 function tool(name: string): ToolForLLM {
   return { type: 'function', function: { name, description: name, parameters: {} } };
+}
+
+/** ADR-160: реестр активных провайдеров памяти (активации с `provides.memory`). */
+function memoryRegistry(
+  providers: Array<{ name: string; tools?: string[] }>,
+): MemoryProviderRegistry {
+  return new MemoryProviderRegistry({
+    listActivations: () => providers.map((provider) => ({
+      plugin: provider.name,
+      version: '1.0.0',
+      activatedAt: '2026-12-14T00:00:00.000Z',
+      provides: {
+        memory: { title: provider.name },
+        ...(provider.tools ? { tools: provider.tools } : {}),
+      },
+      disposers: [],
+    })) as unknown as PluginActivationHandle[],
+  });
 }
 
 describe('runProcessSetup', () => {
@@ -517,17 +537,22 @@ describe('runProcessSetup', () => {
     expect(stored.settings.temperature).toBe(0.9);
   });
 
-  it('блоки памяти плагина → promptMeta.memory и onMemoryContext', async () => {
+  it('ADR-160: блоки памяти выбранного провайдера → promptMeta.memory (с provider) и onMemoryContext', async () => {
     const { id, message } = await makeSession();
     const onMemoryContext = vi.fn();
-    const deps = makeDeps({ onMemoryContext } as Partial<ProcessSetupDeps>);
+    const registry = memoryRegistry([{ name: 'synth-memory', tools: ['search'] }]);
+    const deps = makeDeps({
+      onMemoryContext,
+      memoryProviders: registry,
+      memoryDefaultProvider: 'synth-memory',
+    } as Partial<ProcessSetupDeps>);
     deps.composer = {
       compose: vi.fn(async () => ({
         ...composedBase,
         blocks: [
           ...composedBase.blocks,
           {
-            key: 'plugin.synth-plugin-memory.facts',
+            key: 'plugin.synth-memory.facts',
             tier: 'context',
             order: 100,
             content: 'FACTS',
@@ -535,11 +560,20 @@ describe('runProcessSetup', () => {
             source: 'provider',
           },
           {
-            key: 'plugin.synth-plugin-memory.recall',
+            key: 'plugin.synth-memory.recall',
             tier: 'volatile',
             order: 110,
             content: '',
             status: 'empty',
+            source: 'provider',
+          },
+          // Блок другого провайдера — в promptMeta.memory не попадает.
+          {
+            key: 'plugin.other-memory.facts',
+            tier: 'context',
+            order: 120,
+            content: 'OTHER',
+            status: 'loaded',
             source: 'provider',
           },
         ],
@@ -551,6 +585,7 @@ describe('runProcessSetup', () => {
     if (result.failed) return;
 
     expect(result.state.promptMeta.memory).toEqual({
+      provider: 'synth-memory',
       facts: { chars: 5, estTokens: 2, status: 'loaded' },
       recall: { chars: 0, estTokens: 0, status: 'empty' },
     });
@@ -558,16 +593,37 @@ describe('runProcessSetup', () => {
       { block: 'facts', status: 'loaded', chars: 5 },
       { block: 'recall', status: 'empty', chars: 0 },
     ]);
+    // Провайдер передан в композер (выбранный + все активные).
+    expect(deps.buildComposerContext).toHaveBeenCalledWith(
+      expect.objectContaining({
+        memoryProvider: 'synth-memory',
+        memoryProviders: ['synth-memory'],
+      }),
+    );
   });
 
-  it('память проекта выключена → тулы плагина памяти скрыты, остальные остаются', async () => {
+  it('ADR-160: тулы выбранного провайдера видны, остальных — скрыты (точное совпадение имён)', async () => {
     const { id, message } = await makeSession();
     const select = () => ({
       builtin: [tool('read_file')],
-      plugin: [tool('plugin_synth_plugin_memory_memory_search'), tool('plugin_other_echo')],
+      plugin: [
+        tool('plugin_synth_memory_search'),
+        tool('plugin_other_memory_search'),
+        // Чужой плагин с похожим локальным именем — НЕ провайдер памяти и
+        // не скрывается (точный набор имён, а не startsWith).
+        tool('plugin_memory_extra_search'),
+        tool('plugin_memory_extra_echo'),
+        tool('plugin_other_echo'),
+      ],
       mcp: [] as ToolForLLM[],
     });
+    const registry = memoryRegistry([
+      { name: 'synth-memory', tools: ['search'] },
+      { name: 'other-memory', tools: ['search'] },
+    ]);
     const deps = makeDeps({
+      memoryProviders: registry,
+      memoryDefaultProvider: 'synth-memory',
       buildToolSelection: vi.fn(() => ({
         toolsPolicy: 'consistency' as const,
         mcpPolicy: 'consistency' as const,
@@ -575,25 +631,54 @@ describe('runProcessSetup', () => {
       })) as never,
     });
 
-    const disabled = await runProcessSetup(
-      await makeArgs(id, message, { projectForState: { memory: { enabled: false } } as Project }),
-      deps,
-    );
-    expect(disabled.failed).toBe(false);
-    if (!disabled.failed) {
-      const names = (disabled.state.tools ?? []).map((t) => t.function.name);
-      expect(names).toEqual(['read_file', 'plugin_other_echo']);
+    // Дефолт инстанса — выбран synth-memory, его тул виден, other-memory скрыт.
+    const selected = await runProcessSetup(await makeArgs(id, message), deps);
+    expect(selected.failed).toBe(false);
+    if (!selected.failed) {
+      const names = (selected.state.tools ?? []).map((t) => t.function.name);
+      expect(names).toEqual([
+        'read_file',
+        'plugin_synth_memory_search',
+        'plugin_memory_extra_search',
+        'plugin_memory_extra_echo',
+        'plugin_other_echo',
+      ]);
     }
 
-    const enabled = await runProcessSetup(
-      await makeArgs(id, message, { projectForState: { memory: { enabled: true } } as Project }),
+    // Проект выбрал other-memory — виден его тул, тул synth-memory скрыт.
+    const byProject = await runProcessSetup(
+      await makeArgs(id, message, {
+        projectForState: { id: 'p1', memory: { provider: 'other-memory' } } as Project,
+      }),
       deps,
     );
-    expect(enabled.failed).toBe(false);
-    if (!enabled.failed) {
-      expect((enabled.state.tools ?? []).map((t) => t.function.name)).toContain(
-        'plugin_synth_plugin_memory_memory_search',
-      );
+    expect(byProject.failed).toBe(false);
+    if (!byProject.failed) {
+      const names = (byProject.state.tools ?? []).map((t) => t.function.name);
+      expect(names).toContain('plugin_other_memory_search');
+      expect(names).not.toContain('plugin_synth_memory_search');
+      // memory-extra (не провайдер) не пострадал от фильтра.
+      expect(names).toContain('plugin_memory_extra_search');
+    }
+
+    // Провайдер не выбран (дефолт пуст, проект без провайдера) — скрыты тулы ВСЕХ провайдеров.
+    const noneDeps = makeDeps({
+      memoryProviders: registry,
+      memoryDefaultProvider: '',
+      buildToolSelection: vi.fn(() => ({
+        toolsPolicy: 'consistency' as const,
+        mcpPolicy: 'consistency' as const,
+        select,
+      })) as never,
+    });
+    const none = await runProcessSetup(await makeArgs(id, message), noneDeps);
+    expect(none.failed).toBe(false);
+    if (!none.failed) {
+      const names = (none.state.tools ?? []).map((t) => t.function.name);
+      expect(names).not.toContain('plugin_synth_memory_search');
+      expect(names).not.toContain('plugin_other_memory_search');
+      expect(names).toContain('plugin_memory_extra_search');
+      expect(names).toContain('plugin_other_echo');
     }
   });
 

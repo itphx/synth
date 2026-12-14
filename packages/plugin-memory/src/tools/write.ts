@@ -1,5 +1,5 @@
 /**
- * М1: тул `memory_write` — явное запоминание факта (точка `tools`).
+ * М1: тул `write` — явное запоминание факта (точка `tools`).
  *
  * Факт пишется через `facade.memory.facts`: ядро владеет данными памяти
  * (ADR-096), плагин — логикой (PROP-047). Namespace навязывает хост
@@ -11,6 +11,7 @@
  * к утечке в чужой проект. Сессия без проекта ведёт себя как раньше:
  * аргумент модели разрешён, без него факт общий.
  */
+import type { MemoryFactAudience, MemoryFactScope } from '@itphx/synth-core';
 import type { PluginToolDefinition } from '@itphx/synth-core';
 import type { z } from 'zod';
 
@@ -19,10 +20,11 @@ import {
   MemoryUnavailableError,
   type MemoryProviderLite,
 } from '../provider.js';
-import { number, object, optional, string } from '../schema.js';
+import { array, enumOf, number, object, optional, string } from '../schema.js';
+import { normalizeTags } from '../tags.js';
 
 /** Локальное имя тула (в реестре — с namespace'ом, его составляет хост). */
-export const MEMORY_WRITE_TOOL_NAME = 'memory_write';
+export const MEMORY_WRITE_TOOL_NAME = 'write';
 
 /**
  * Схема параметров — по ней хост валидирует аргументы.
@@ -36,6 +38,10 @@ export const memoryWriteParameters = object({
   projectId: optional(string({ min: 1 })),
   confidence: optional(number({ min: 0, max: 1 })),
   ttlDays: optional(number({ int: true, min: 1, max: 3650 })),
+  audience: optional(enumOf(['agent', 'shared'])),
+  scope: optional(enumOf(['project', 'projects', 'instance'])),
+  projectIds: optional(array(string({ min: 1, max: 200 }))),
+  tags: optional(array(string({ min: 1, max: 64 }))),
 });
 
 /**
@@ -72,6 +78,29 @@ export const memoryWriteJsonSchema: Record<string, unknown> = {
       maximum: 3650,
       description: 'Срок действия факта в днях (по умолчанию — бессрочно)',
     },
+    audience: {
+      type: 'string',
+      enum: ['agent', 'shared'],
+      description:
+        'Кому виден факт: agent — только тебе (личная память агента, во всех проектах; по умолчанию), shared — всем. Для shared используй только устойчивое общее знание.',
+    },
+    scope: {
+      type: 'string',
+      enum: ['project', 'projects', 'instance'],
+      description:
+        'Где виден факт: project — проект сессии (по умолчанию в проекте), projects — перечисленные projectIds, instance — весь инстанс. agent-факты всегда instance.',
+    },
+    projectIds: {
+      type: 'array',
+      items: { type: 'string', minLength: 1 },
+      description: 'Список id проектов для scope: projects (непустой).',
+    },
+    tags: {
+      type: 'array',
+      items: { type: 'string', minLength: 1 },
+      description:
+        'Теги факта (ASCII [a-z0-9][a-z0-9._-]*, до 32 символов, не больше лимита настроек) — для фильтра в поиске и boost в recall.',
+    },
   },
   required: ['text'],
   additionalProperties: false,
@@ -106,22 +135,119 @@ export function createMemoryWriteTool(provider: MemoryProviderLite): PluginToolD
           isError: true,
         };
       }
-      const { text, kind, projectId, confidence, ttlDays } = parsed.data;
+      const { text, kind, confidence, ttlDays, audience: audienceArg, scope: scopeArg, projectIds, tags: tagsArg } =
+        parsed.data;
+      const settings = provider.settings();
+      const sessionProjectId = ctx.projectId?.trim() ? ctx.projectId : undefined;
 
-      // Скоуп сессии важнее аргумента модели: факт, записанный в проекте A,
-      // не должен ни попасть в проект B, ни стать «общим» (без projectId) —
-      // иначе он станет виден каждому проекту (утечка в обратную сторону).
-      // Аргумент модели учитывается только у сессии без проекта — там он
-      // и задаёт владельца факта.
-      const scopeProjectId = ctx.projectId?.trim() ? ctx.projectId : projectId;
+      // Аудитория: явный agent при выключенной индивидуальной памяти — ошибка;
+      // иначе дефолт настройки (`agent` по умолчанию, S2).
+      if (audienceArg === 'agent' && !settings.agentMemory.enabled) {
+        return {
+          content:
+            'Индивидуальная память агентов отключена в настройках плагина — запись с audience: agent невозможна',
+          isError: true,
+        };
+      }
+      const audience: MemoryFactAudience =
+        audienceArg ??
+        (settings.agentMemory.enabled ? settings.agentMemory.defaultAudience : 'shared');
+
+      // Скоуп: agent-факт всегда instance (S10); иначе явный аргумент, а без
+      // него — проект сессии для проектной сессии и instance для сессии без
+      // проекта.
+      let scope: MemoryFactScope;
+      if (audience === 'agent') {
+        scope = 'instance';
+      } else if (scopeArg) {
+        scope = scopeArg;
+      } else {
+        scope = sessionProjectId ? 'project' : 'instance';
+      }
+
+      let factProjectId: string | undefined;
+      let factProjectIds: string[] | undefined;
+      let agentRole: string | undefined;
+
+      if (audience === 'agent') {
+        // S3: агент пишет только для себя — роль из контекста, никогда не
+        // параметр модели.
+        const role = ctx.agentRole?.trim();
+        agentRole = role ? role : undefined;
+      }
+
+      if (scope === 'project') {
+        if (!sessionProjectId) {
+          return {
+            content:
+              'scope: project требует проект сессии — сессия без проекта может писать только instance-факты',
+            isError: true,
+          };
+        }
+        // Аргумент модели `projectId` в проекте игнорируется.
+        factProjectId = sessionProjectId;
+      } else if (scope === 'projects') {
+        const cleaned = (projectIds ?? [])
+          .map((id) => id.trim())
+          .filter((id) => id.length > 0);
+        if (cleaned.length === 0) {
+          return {
+            content: 'scope: projects требует непустой список projectIds',
+            isError: true,
+          };
+        }
+        factProjectIds = [...new Set(cleaned)];
+      } else if (audience === 'shared' && !settings.agentMemory.allowInstanceWrite) {
+        // S8: запись общих инстанс-фактов отключаема настройкой плагина.
+        return {
+          content:
+            'Запись общих (shared) фактов уровня инстанса отключена настройкой allowInstanceWrite',
+          isError: true,
+        };
+      }
+
+      // Теги: при выключенной фиче теги не принимаются (игнорируются);
+      // при включённой — нормализуются и проверяются (формат/лимит).
+      let tags: string[] | undefined;
+      if (tagsArg !== undefined && tagsArg.length > 0 && settings.tags.enabled) {
+        const normalized = normalizeTags(tagsArg, settings.tags.max);
+        if (normalized.invalid.length > 0) {
+          return {
+            content:
+              `Некорректные теги: ${normalized.invalid.join(', ')} — допустимы ` +
+              `[a-z0-9][a-z0-9._-]*, не длиннее 32 символов, не больше ${settings.tags.max} тегов`,
+            isError: true,
+          };
+        }
+        tags = normalized.tags;
+      }
+
+      // ADR-160 Ф7 (S13 п2–3): секреты в память не пишем — паттерн секрета
+      // → отказ `MEMORY_SECRET_REJECTED`, известное значение сессии →
+      // плейсхолдер (обфускация).
+      let safeText = text;
+      try {
+        const guard = await provider.guardFactText(ctx.sessionId, text);
+        if (!guard.ok) {
+          return { content: guard.message, isError: true };
+        }
+        safeText = guard.text;
+      } catch (err) {
+        return { content: err instanceof Error ? err.message : String(err), isError: true };
+      }
 
       try {
         const result = await provider.write({
-          text,
+          text: safeText,
           ...(kind ? { kind } : {}),
-          ...(scopeProjectId ? { projectId: scopeProjectId } : {}),
+          ...(factProjectId ? { projectId: factProjectId } : {}),
           ...(confidence !== undefined ? { confidence } : {}),
           ...(ttlDays !== undefined ? { ttlDays } : {}),
+          audience,
+          scope,
+          ...(factProjectIds ? { projectIds: factProjectIds } : {}),
+          ...(agentRole ? { agentRole } : {}),
+          ...(tags && tags.length > 0 ? { tags } : {}),
           sessionId: ctx.sessionId,
         });
         return {

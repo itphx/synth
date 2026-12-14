@@ -19,7 +19,6 @@ import type {
   MemoryIndexRecord,
   MemoryIndexRepository,
 } from '../../storage/ports/memory-index-repository.js';
-import { MEMORY_NAMESPACE } from '../../server/routes/memory.js';
 import {
   createMemoryTelemetry,
   startMemoryMetrics,
@@ -27,6 +26,12 @@ import {
   MEMORY_RECALL_DURATION_BUCKETS,
   MEMORY_RECALL_HITS_BUCKETS,
 } from './memory.js';
+
+/** ADR-160: имя провайдера и его namespace (лейбл `provider` в метриках). */
+const PROVIDER = 'synth-memory';
+const MEMORY_NAMESPACE = `plugin:${PROVIDER}`;
+/** Список активных провайдеров памяти для коллектора. */
+const providerList = () => [PROVIDER];
 
 /** Значение серии по точному префиксу строки (`name{...} value`). */
 function valueOf(text: string, prefix: string): number | undefined {
@@ -40,7 +45,11 @@ function seriesCount(text: string, name: string): number {
   return text.split('\n').filter((l) => l.startsWith(`${name}{`)).length;
 }
 
-function makeFact(id: string, status: MemoryFactRecord['status']): MemoryFactRecord {
+function makeFact(
+  id: string,
+  status: MemoryFactRecord['status'],
+  audience?: MemoryFactRecord['audience'],
+): MemoryFactRecord {
   return {
     id,
     namespace: MEMORY_NAMESPACE,
@@ -52,6 +61,7 @@ function makeFact(id: string, status: MemoryFactRecord['status']): MemoryFactRec
     status,
     createdAt: '2026-10-12T00:00:00.000Z',
     updatedAt: '2026-10-12T00:00:00.000Z',
+    ...(audience ? { audience } : {}),
   };
 }
 
@@ -120,20 +130,49 @@ describe('startMemoryMetrics', () => {
     await storage.memoryIndexes.saveIndex(makeIndex('i-2', 'stale'));
 
     const stop = startMemoryMetrics(registry, {
+      providers: providerList,
       facts: storage.memoryFacts,
       indexes: storage.memoryIndexes,
     });
 
     await vi.waitFor(() => {
       const rendered = registry.render().text;
-      expect(valueOf(rendered, 'synth_memory_facts{status="active"}')).toBe(2);
-      expect(valueOf(rendered, 'synth_memory_facts{status="candidate"}')).toBe(1);
-      expect(valueOf(rendered, 'synth_memory_facts{status="superseded"}')).toBe(0);
-      expect(valueOf(rendered, 'synth_memory_facts{status="retracted"}')).toBe(0);
-      expect(valueOf(rendered, 'synth_memory_indexes{status="ready"}')).toBe(1);
-      expect(valueOf(rendered, 'synth_memory_indexes{status="stale"}')).toBe(1);
-      expect(valueOf(rendered, 'synth_memory_indexes{status="failed"}')).toBe(0);
-      expect(valueOf(rendered, 'synth_memory_indexes{status="building"}')).toBe(0);
+      // Старые факты без поля `audience` читаются как `shared` (ADR-160).
+      expect(valueOf(rendered, 'synth_memory_facts{provider="synth-memory",status="active",audience="shared"}')).toBe(2);
+      expect(valueOf(rendered, 'synth_memory_facts{provider="synth-memory",status="active",audience="agent"}')).toBe(0);
+      expect(valueOf(rendered, 'synth_memory_facts{provider="synth-memory",status="candidate",audience="shared"}')).toBe(1);
+      expect(valueOf(rendered, 'synth_memory_facts{provider="synth-memory",status="candidate",audience="agent"}')).toBe(0);
+      expect(valueOf(rendered, 'synth_memory_facts{provider="synth-memory",status="superseded",audience="shared"}')).toBe(0);
+      expect(valueOf(rendered, 'synth_memory_facts{provider="synth-memory",status="retracted",audience="shared"}')).toBe(0);
+      expect(valueOf(rendered, 'synth_memory_indexes{provider="synth-memory",status="ready"}')).toBe(1);
+      expect(valueOf(rendered, 'synth_memory_indexes{provider="synth-memory",status="stale"}')).toBe(1);
+      expect(valueOf(rendered, 'synth_memory_indexes{provider="synth-memory",status="failed"}')).toBe(0);
+      expect(valueOf(rendered, 'synth_memory_indexes{provider="synth-memory",status="building"}')).toBe(0);
+    });
+
+    stop();
+  });
+
+  it('факты по аудитории: agent/shared, старые без поля — shared', async () => {
+    const registry = new MetricsRegistry();
+    const storage = createMemoryStorage();
+    await storage.memoryFacts.save(makeFact('f-agent-1', 'active', 'agent'));
+    await storage.memoryFacts.save(makeFact('f-agent-2', 'candidate', 'agent'));
+    await storage.memoryFacts.save(makeFact('f-shared-1', 'active', 'shared'));
+    // Старый факт: поля `audience` нет — считается `shared`.
+    await storage.memoryFacts.save(makeFact('f-legacy', 'active'));
+
+    const stop = startMemoryMetrics(registry, {
+      providers: providerList,
+      facts: storage.memoryFacts,
+    });
+
+    await vi.waitFor(() => {
+      const rendered = registry.render().text;
+      expect(valueOf(rendered, 'synth_memory_facts{provider="synth-memory",status="active",audience="agent"}')).toBe(1);
+      expect(valueOf(rendered, 'synth_memory_facts{provider="synth-memory",status="active",audience="shared"}')).toBe(2);
+      expect(valueOf(rendered, 'synth_memory_facts{provider="synth-memory",status="candidate",audience="agent"}')).toBe(1);
+      expect(valueOf(rendered, 'synth_memory_facts{provider="synth-memory",status="candidate",audience="shared"}')).toBe(0);
     });
 
     stop();
@@ -158,14 +197,16 @@ describe('startMemoryMetrics', () => {
       makeChunk('i-stale', 1, 'c3'),
     ]);
 
-    const stop = startMemoryMetrics(registry, { indexes: storage.memoryIndexes });
+    const stop = startMemoryMetrics(registry, {
+      providers: providerList,
+      indexes: storage.memoryIndexes });
 
     await vi.waitFor(() => {
       const rendered = registry.render().text;
-      expect(valueOf(rendered, 'synth_memory_index_chunks{status="ready"}')).toBe(3);
-      expect(valueOf(rendered, 'synth_memory_index_chunks{status="stale"}')).toBe(3);
-      expect(valueOf(rendered, 'synth_memory_index_chunks{status="building"}')).toBe(0);
-      expect(valueOf(rendered, 'synth_memory_index_chunks{status="failed"}')).toBe(0);
+      expect(valueOf(rendered, 'synth_memory_index_chunks{provider="synth-memory",status="ready"}')).toBe(3);
+      expect(valueOf(rendered, 'synth_memory_index_chunks{provider="synth-memory",status="stale"}')).toBe(3);
+      expect(valueOf(rendered, 'synth_memory_index_chunks{provider="synth-memory",status="building"}')).toBe(0);
+      expect(valueOf(rendered, 'synth_memory_index_chunks{provider="synth-memory",status="failed"}')).toBe(0);
     });
 
     stop();
@@ -182,10 +223,12 @@ describe('startMemoryMetrics', () => {
     ]);
     await storage.memoryIndexes.replaceChunks('i-1', 2, [makeChunk('i-1', 2, 'new-1')]);
 
-    const stop = startMemoryMetrics(registry, { indexes: storage.memoryIndexes });
+    const stop = startMemoryMetrics(registry, {
+      providers: providerList,
+      indexes: storage.memoryIndexes });
 
     await vi.waitFor(() => {
-      expect(valueOf(registry.render().text, 'synth_memory_index_chunks{status="ready"}')).toBe(1);
+      expect(valueOf(registry.render().text, 'synth_memory_index_chunks{provider="synth-memory",status="ready"}')).toBe(1);
     });
 
     stop();
@@ -199,12 +242,14 @@ describe('startMemoryMetrics', () => {
     const countCalls: string[] = [];
     const indexes = wrapIndexes(storage.memoryIndexes, { countCalls });
 
-    const stop = startMemoryMetrics(registry, { indexes });
+    const stop = startMemoryMetrics(registry, {
+      providers: providerList,
+      indexes });
 
     await vi.waitFor(() => {
       const rendered = registry.render().text;
-      expect(valueOf(rendered, 'synth_memory_indexes{status="building"}')).toBe(1);
-      expect(valueOf(rendered, 'synth_memory_index_chunks{status="building"}')).toBe(0);
+      expect(valueOf(rendered, 'synth_memory_indexes{provider="synth-memory",status="building"}')).toBe(1);
+      expect(valueOf(rendered, 'synth_memory_index_chunks{provider="synth-memory",status="building"}')).toBe(0);
     });
     expect(countCalls).not.toContain('i-empty');
 
@@ -223,11 +268,13 @@ describe('startMemoryMetrics', () => {
     await storage.memoryIndexes.replaceChunks('i-broken', 1, [makeChunk('i-broken', 1, 'c1')]);
     const indexes = wrapIndexes(storage.memoryIndexes, { failOn: (id) => id === 'i-broken' });
 
-    const stop = startMemoryMetrics(registry, { indexes });
+    const stop = startMemoryMetrics(registry, {
+      providers: providerList,
+      indexes });
 
     await vi.waitFor(() => {
       // Битый индекс пропущен, два чанка рабочего индекса учтены.
-      expect(valueOf(registry.render().text, 'synth_memory_index_chunks{status="ready"}')).toBe(2);
+      expect(valueOf(registry.render().text, 'synth_memory_index_chunks{provider="synth-memory",status="ready"}')).toBe(2);
     });
 
     stop();
@@ -235,7 +282,9 @@ describe('startMemoryMetrics', () => {
 
   it('без портов серии не публикуются (нули-обманки нет)', async () => {
     const registry = new MetricsRegistry();
-    const stop = startMemoryMetrics(registry, {});
+    const stop = startMemoryMetrics(registry, {
+      providers: providerList,
+    });
     registry.render();
     await new Promise((resolve) => setTimeout(resolve, 20));
     const rendered = registry.render().text;
@@ -250,18 +299,20 @@ describe('startMemoryMetrics', () => {
     const storage = createMemoryStorage();
     await storage.memoryFacts.save(makeFact('f-1', 'active'));
     const stop = startMemoryMetrics(registry, {
+      providers: providerList,
       facts: storage.memoryFacts,
       indexes: storage.memoryIndexes,
     });
 
     await vi.waitFor(() => {
-      expect(valueOf(registry.render().text, 'synth_memory_facts{status="active"}')).toBe(1);
+      expect(valueOf(registry.render().text, 'synth_memory_facts{provider="synth-memory",status="active",audience="shared"}')).toBe(1);
     });
 
     const first = registry.render().text;
     const second = registry.render().text;
-    expect(seriesCount(first, 'synth_memory_facts')).toBe(4);
-    expect(seriesCount(second, 'synth_memory_facts')).toBe(4);
+    // 4 статуса × 2 аудитории (`agent`/`shared`).
+    expect(seriesCount(first, 'synth_memory_facts')).toBe(8);
+    expect(seriesCount(second, 'synth_memory_facts')).toBe(8);
     expect(seriesCount(second, 'synth_memory_indexes')).toBe(4);
     expect(seriesCount(first, 'synth_memory_index_chunks')).toBe(4);
     expect(seriesCount(second, 'synth_memory_index_chunks')).toBe(4);
@@ -291,6 +342,7 @@ describe('startMemoryMetrics', () => {
       countChunks: async () => 0,
     };
     const stop = startMemoryMetrics(registry, {
+      providers: providerList,
       facts: brokenFacts,
       indexes: brokenIndexes,
     });

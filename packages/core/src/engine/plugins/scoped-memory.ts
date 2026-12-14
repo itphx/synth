@@ -65,6 +65,57 @@ import {
   publishMemoryUpdated,
   type InstanceEventPublisherLike,
 } from '../../events/memory-events.js';
+import { detectSecrets } from '../gateway/secret-detector.js';
+
+/**
+ * ADR-160 Ф7 (S13 п4): belt-and-braces политика секретов при записи факта
+ * плагином (chokepoint — scoped-обёртка порта фактов).
+ *
+ * - `reject` (default) — факт с паттерном секрета не пишется (`MemorySecretRejectedError`);
+ * - `mask` — найденные значения заменяются на `[REDACTED]`;
+ * - `off` — как есть (политика плагина/хоста отключена).
+ */
+export type MemorySecretPolicy = 'reject' | 'mask' | 'off';
+
+/** Машиночитаемый код отказа записи факта с секретом (ADR-160 S13 п3). */
+export const MEMORY_SECRET_REJECTED_CODE = 'MEMORY_SECRET_REJECTED';
+
+/**
+ * ADR-160 Ф7: отказ записи факта с секретом (политика `reject`).
+ *
+ * Сообщение несёт машинный код `MEMORY_SECRET_REJECTED` — по нему модель
+ * понимает, что секрет сохранять нельзя; значения секрета в сообщении нет.
+ */
+export class MemorySecretRejectedError extends Error {
+  /** Машиночитаемый код отказа. */
+  readonly code = MEMORY_SECRET_REJECTED_CODE;
+
+  constructor(
+    message = `${MEMORY_SECRET_REJECTED_CODE}: текст факта содержит секрет — запись в память отклонена`,
+  ) {
+    super(message);
+    this.name = 'MemorySecretRejectedError';
+  }
+}
+
+/** Опции scoped-обёртки памяти плагина. */
+export interface ScopedMemoryOptions {
+  /** Политика секретов при записи факта (default `'reject'`). */
+  secretPolicy?: MemorySecretPolicy;
+}
+
+/** Применить политику секретов к тексту факта (до записи в порт). */
+function applySecretPolicy(text: string, policy: MemorySecretPolicy): string {
+  if (policy === 'off' || typeof text !== 'string' || text === '') return text;
+  const found = detectSecrets(text);
+  if (found.length === 0) return text;
+  if (policy === 'reject') throw new MemorySecretRejectedError();
+  let masked = text;
+  for (const secret of [...found].sort((a, b) => b.length - a.length)) {
+    if (secret) masked = masked.split(secret).join('[REDACTED]');
+  }
+  return masked;
+}
 
 /**
  * Префикс namespace'а плагина в памяти.
@@ -109,6 +160,7 @@ function scopedFacts(
   pluginName: string,
   facts: MemoryFactRepository,
   bus: InstanceEventPublisherLike | undefined | null,
+  secretPolicy: MemorySecretPolicy,
 ): MemoryFactRepository {
   const namespace = pluginMemoryNamespace(pluginName);
 
@@ -121,9 +173,13 @@ function scopedFacts(
 
   return {
     async save(fact: MemoryFactRecord): Promise<void> {
+      // ADR-160 Ф7 (S13 п4): belt-and-braces — детектор секретов до записи
+      // (`reject`/`mask`/`off`). При отказе бросаем до `facts.save` — событие
+      // `memory.updated` и запись не происходят.
+      const text = applySecretPolicy(fact.text, secretPolicy);
       // Namespace навязан хостом: входное значение игнорируется, запись не
       // может утечь в чужой namespace.
-      await facts.save({ ...fact, namespace });
+      await facts.save({ ...fact, namespace, text });
       // Первая версия — новая запись, дальше `save` правит существующую
       // (upsert по id: исправление версией, отзыв, метаданные канона при
       // консолидации).
@@ -131,6 +187,7 @@ function scopedFacts(
         scope: 'facts',
         action: fact.version <= 1 ? 'create' : 'update',
         id: fact.id,
+        provider: pluginName,
       });
     },
     async get(id: string): Promise<MemoryFactRecord | null> {
@@ -146,7 +203,7 @@ function scopedFacts(
     async delete(id: string): Promise<boolean> {
       if (!(await owned(id))) return false;
       const deleted = await facts.delete(id);
-      if (deleted) publishMemoryUpdated(bus, { scope: 'facts', action: 'delete', id });
+      if (deleted) publishMemoryUpdated(bus, { scope: 'facts', action: 'delete', id, provider: pluginName });
       return deleted;
     },
     async supersede(id: string, nextId: string): Promise<boolean> {
@@ -156,7 +213,7 @@ function scopedFacts(
       if (!(await owned(id))) return false;
       if (!(await owned(nextId))) return false;
       const superseded = await facts.supersede(id, nextId);
-      if (superseded) publishMemoryUpdated(bus, { scope: 'facts', action: 'update', id });
+      if (superseded) publishMemoryUpdated(bus, { scope: 'facts', action: 'update', id, provider: pluginName });
       return superseded;
     },
   };
@@ -190,6 +247,7 @@ function scopedIndexes(
         scope: 'indexes',
         action: existing ? 'update' : 'create',
         id: index.id,
+        provider: pluginName,
       });
     },
     async getIndex(id: string): Promise<MemoryIndexRecord | null> {
@@ -203,13 +261,13 @@ function scopedIndexes(
     async deleteIndex(id: string): Promise<boolean> {
       if (!(await owns(id))) return false;
       const deleted = await indexes.deleteIndex(id);
-      if (deleted) publishMemoryUpdated(bus, { scope: 'indexes', action: 'delete', id });
+      if (deleted) publishMemoryUpdated(bus, { scope: 'indexes', action: 'delete', id, provider: pluginName });
       return deleted;
     },
     async setState(id: string, state: MemoryIndexState, error?: string): Promise<boolean> {
       if (!(await owns(id))) return false;
       const saved = await indexes.setState(id, state, error);
-      if (saved) publishMemoryUpdated(bus, { scope: 'indexes', action: 'update', id });
+      if (saved) publishMemoryUpdated(bus, { scope: 'indexes', action: 'update', id, provider: pluginName });
       return saved;
     },
     async replaceChunks(
@@ -254,9 +312,11 @@ export function createScopedMemory(
   pluginName: string,
   ports: PluginMemoryPorts,
   bus?: InstanceEventPublisherLike | null,
+  opts?: ScopedMemoryOptions,
 ): PluginMemoryPorts {
+  const secretPolicy: MemorySecretPolicy = opts?.secretPolicy ?? 'reject';
   return {
-    facts: scopedFacts(pluginName, ports.facts, bus),
+    facts: scopedFacts(pluginName, ports.facts, bus, secretPolicy),
     indexes: scopedIndexes(pluginName, ports.indexes, bus),
   };
 }

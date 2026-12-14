@@ -72,7 +72,7 @@ import {
   // PROP-135 Ф6b-1: профили и пулы исполнения — admin-API (`/api/v2/execution/*`).
   createExecutionRoutes,
   createPluginsRoutes, createPluginSettingsRoutes,
-  createMemoryRoutes, MEMORY_PLUGIN_NAME, MemoryProviderUnavailableError, executeToolDef,
+  createMemoryRoutes, MemoryProviderRegistry, MemoryProviderUnavailableError, executeToolDef,
   // ADR-118 §8: возможности инстанса (`GET /api/v2/meta`).
   createMetaRoutes,
   createOAuthRoutes, bindCredentialToConnector, syncMcpManagerFromRegistry,
@@ -138,7 +138,7 @@ import {
   // ADR-156: модель-группы (балансиры) — та же core-фабрика, что в standalone.
   createModelGroupRoutes,
 } from '@itphx/synth-core';
-import type { AuthKit as CoreAuthKit, MetricsReadiness, MetricsRegistry, StorageContext, ExecutionProfileCatalog, LiveSessionMaxAge } from '@itphx/synth-core';
+import type { AuthKit as CoreAuthKit, MetricsReadiness, MetricsRegistry, StorageContext, ExecutionProfileCatalog, LiveSessionMaxAge, PluginsChangedHook, PluginsChangedInfo } from '@itphx/synth-core';
 import { createProjectRoutes, createProjectAccess } from '../routes/projects.js';
 import { createBackendProcessAccess } from '../routes/processes.js';
 import { createBackendScheduleAccess } from '../routes/schedules.js';
@@ -197,6 +197,39 @@ export interface BackendMetricsContext {
   getUptimeSec: () => number;
 }
 
+/** Действия жизненного цикла плагинов: меняют состав активаций (ADR-160 Ф10). */
+const PLUGIN_PIPELINE_LIFECYCLE_ACTIONS: ReadonlySet<PluginsChangedInfo['action']> = new Set([
+  'enable',
+  'disable',
+  'install',
+  'uninstall',
+  'update',
+  'rollback',
+  'approve',
+]);
+
+/**
+ * ADR-160 (Ф10): обёртка `onPluginsChanged`: публикует событие и после
+ * жизненного действия плагина запускает синхронизацию шаблонов пайплайнов
+ * плагинов (fire-and-forget, ошибка — только в лог).
+ */
+function pluginsChangedWithPipelineSync(
+  publish: PluginsChangedHook,
+  sync: () => Promise<unknown>,
+): PluginsChangedHook {
+  return (info) => {
+    publish(info);
+    if (!PLUGIN_PIPELINE_LIFECYCLE_ACTIONS.has(info.action)) return;
+    void sync().catch((err: unknown) => {
+      console.warn(
+        `[pipelines] синхронизация шаблонов плагинов не выполнена: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    });
+  };
+}
+
 /**
  * Смонтировать все `/api/v2/*`-роуты и служебные заглушки (`/api/config/themes`,
  * i18n-эндпоинты) в порядке, идентичном прежнему `createBackendApp`.
@@ -228,6 +261,11 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
     config.synth.llm.defaultProvider && config.synth.llm.defaultModel
       ? { provider: config.synth.llm.defaultProvider, model: config.synth.llm.defaultModel }
       : null;
+  // ADR-160: реестр активных провайдеров памяти и инстансный дефолт —
+  // единые для портала памяти и вкладки «Память» сессии.
+  const memoryProviders = new MemoryProviderRegistry(deps.pluginRuntime.host);
+  const defaultMemoryProvider = (): string =>
+    deps.pluginRuntime.config.memory?.defaultProvider ?? '';
 
   // API-заглушки для UI
   app.get('/api/config/themes', (c) => c.json({ themes: [] }));
@@ -436,7 +474,9 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
     {
       facts: deps.storageContext.memoryFacts,
       indexes: deps.storageContext.memoryIndexes,
-      isPluginActive: () => deps.pluginRuntime.host.isActive(MEMORY_PLUGIN_NAME),
+      // ADR-160: активность — по реестру провайдеров памяти.
+      isPluginActive: (providerName: string) => memoryProviders.isProvider(providerName),
+      defaultProvider: defaultMemoryProvider(),
     },
     // Этап 1 roadmap 0.13 (блок 3): сервис «вопрос пользователю» (`ask_user`).
     deps.questionService,
@@ -1169,11 +1209,18 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
       // Ф7 (Уровень 2): выдача server-scoped токена — только ADMIN (токен даёт
       // плагину машинный доступ к серверу).
       tokenGuard: auth.requirePermission('ADMIN'),
+      // ADR-160 Ф5: запись настроек плагина — только ADMIN (`writeGuard`
+      // жизненного цикла допускает ещё и scope `addons:install`).
+      settingsGuard: auth.requirePermission('ADMIN'),
       // Инвариант 27: жизненный цикл плагина виден второму клиенту —
       // `plugins.updated` в инстансный канал (статусы `active`/`pending approval`
       // не «залипают» до перезагрузки страницы). Отдельный пункт от политики
       // слоя ниже: та живёт в другой фабрике (`createPluginSettingsRoutes`).
-      onPluginsChanged: pluginsChangedPublisher(eventBus),
+      // ADR-160 Ф10: жизненный цикл плагина — синхронизация шаблонов пайплайнов.
+      onPluginsChanged: pluginsChangedWithPipelineSync(
+        pluginsChangedPublisher(eventBus),
+        () => deps.syncPluginPipelines(),
+      ),
     },
   ));
 
@@ -1490,8 +1537,25 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
           ? projectAccess.canReadProject(c, project, user.id)
           : projectAccess.canEditProjectContent(c, project, user.id);
       },
-      // Активен ли плагин памяти в процессе — реестр активаций хоста (ADR-090).
-      isPluginActive: () => deps.pluginRuntime.host.isActive(MEMORY_PLUGIN_NAME),
+      // ADR-160: активность провайдера — реестр провайдеров памяти.
+      isPluginActive: (providerName: string) => memoryProviders.isProvider(providerName),
+      // ADR-160 Ф8: реестр провайдеров и проекты (для `missing`) — портал/статистика/очистка.
+      providers: () => memoryProviders.list(),
+      listProjects: async () => {
+        const projects = await projectStore.list();
+        return projects.map((project) => ({ memoryProvider: project.memory?.provider ?? null }));
+      },
+      ...(securityAudit ? { securityAudit } : {}),
+      // ADR-160 Q8: очистка/правка видимости — владелец проекта или ADMIN.
+      authorizeProjectOwner: async (c, projectId) => {
+        if (typeof auth.isAdmin === 'function' && auth.isAdmin(c)) return true;
+        const user = await auth.getCurrentUser(c);
+        if (!user) return false;
+        const project = await projectStore.load(projectId);
+        if (!project) return false;
+        return project.ownerId === user.id;
+      },
+      defaultProvider: defaultMemoryProvider(),
       // М2: мутации индексов — через админ-тул плагина памяти (реестр тулов).
       // Контекст вызова (sessionId/messageId) создаёт вызывающая сторона:
       // сессии у портала нет — это служебный вызов инстанса.
@@ -1515,12 +1579,13 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
       resolveProject: async (projectId) => {
         const project = await deps.storageContext.projects.load(projectId);
         if (!project) return null;
-        if (!project.workspace) return { id: project.id };
+        const memoryProvider = project.memory?.provider ?? null;
+        if (!project.workspace) return { id: project.id, memoryProvider };
         const root = config.workspacesRoot ?? join(dataDir, 'workspaces');
         const workspace = isAbsolute(project.workspace)
           ? normalize(project.workspace)
           : resolve(root, project.workspace);
-        return { id: project.id, workspace };
+        return { id: project.id, workspace, memoryProvider };
       },
       // Каталог данных — рабочий каталог для источника `facts` (нет workspace).
       dataDir,

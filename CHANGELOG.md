@@ -20,6 +20,55 @@ What follows is a compressed, human-readable journal of the released versions wi
 notes. Every entry below is traceable either to a prepared release note or to the commits of the
 corresponding tag range.
 
+## [Unreleased]
+
+### Added
+
+- **Multi-provider memory (ADR-160, phases F1–F12).** A memory provider is an active `inline` plugin
+  declaring `provides.memory` (registry `engine/memory/providers.ts`); a project selects **one**
+  provider: `project.memory.provider` → the instance default `plugins.memory.defaultProvider`
+  (env `SYNTH_PLUGINS_MEMORY_DEFAULT_PROVIDER`); sessions without a project see only `instance` facts;
+  the `community` trust requires an `approve` (`plugin.approval_required`, 24 h).
+- **The `synth-memory` plugin** (formerly `synth-plugin-memory`): tools `plugin_synth_memory_*`, the
+  guide block `plugin.synth-memory.guide` (tool names are `{{tool:…}}` placeholders substituted by the
+  host, fail-closed), declared pipeline templates `plugin:synth-memory:*`
+  (`consolidation`/`consolidate-facts`/`reindex`) and the settings schema `provides.settings`.
+- **Fact visibility axes:** `audience` (`agent`/`shared`), `scope` (`project`/`projects`/`instance`),
+  `tags` (retrieval only: a search filter and a recall boost). The default for an agent write is
+  `agent` (personal memory visible only to that agent); sorting by specificity, the `[agent]` marker,
+  the `agentFactsLimit` cap; consolidation and the `facts` index stay inside (audience, scope).
+- **Plugin settings:** writer `writePluginSettings`, API `GET/PUT /api/v2/plugins/:name/settings`
+  (ADMIN), the simplified JSON Schema `provides.settings`, the `settings` audit record and the
+  `plugins.updated { action: 'settings' }` event, a form in the admin “Plugins” section.
+- **Secrets in memory:** `facade.secrets` (`obfuscate`/`deobfuscate`/`containsSecrets`, audit
+  `scope:'vault'`/`action:'use'` without values), obfuscation of the fact text on write, the
+  `MEMORY_SECRET_REJECTED` refusal on a secret pattern, the host policy `reject|mask|off` in
+  scoped-memory, the `synth doctor` `memory-secrets` check.
+- **Memory portal:** `GET /memory/providers` (providers + `missing`), `GET /memory/providers/:name/stats`,
+  `DELETE /memory/providers/:name/data` (project owner / `ADMIN`; `scope=instance` — `ADMIN` only),
+  fact filters `audience`/`scope`/`agentRole`/`tags`, `PATCH /memory/facts/:id`; the `scope:'memory'`
+  audit with `clear`/`purge`; the `synth_memory_facts{provider,status,audience}` metric; the
+  `memory.updated` event carrying `provider`.
+- **CLI:** `synth memory providers|stats|clear` (plus the previous `status`/`list`/`index`/`rebuild`/`drop`).
+- **Migrations:** PostgreSQL `059`–`063` (namespace/tool-name rename, `enabled`→`provider`, dropping
+  `builtin:memory-*`, fact axes + backfill, a secret report) and file data schema **v8**.
+
+### Changed
+
+- `GET /api/v2/sessions/:id/memory`: `provider` — `{name, active, readiness, missing?}`,
+  `projectMemory` — `{provider}`.
+- `project.memory` — `{provider?: string}` instead of `{enabled?: boolean}`.
+- The `synth-memory` plugin: plugin id, data namespace `plugin:synth-memory` and tool names
+  `plugin_synth_memory_*` (naming rule PLUGINS §2.3.1); the npm package `@itphx/synth-plugin-memory`
+  is not renamed.
+
+### Removed
+
+- `project.memory.enabled` (400 on the old field), the core `prompts/system/MEMORY.{ru,en}.md` and the
+  `context/memory-availability.ts` resolver (the instruction moved into the plugin), the built-in
+  pipeline templates `builtin:memory-*` and `engine/pipelines/builtin.ts`, the
+  `MEMORY_PLUGIN_NAME`/`MEMORY_NAMESPACE` constants (`memory-namespace.ts`).
+
 ## [0.14.0] — 2026-12-11
 
 Manageable models and providers: a catalog with display names and access control, project LLM policies

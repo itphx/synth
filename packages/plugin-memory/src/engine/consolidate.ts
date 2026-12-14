@@ -5,7 +5,7 @@
  * появляются дубли («деплой через Fleet» и «деплой в test через Fleet»).
  * Консолидация находит такие дубли по векторам и оставляет **один** факт
  * (канон), а остальные помечает заменёнными (`superseded`) — как и делает
- * явная правка факта (тул `memory_forget`, ADR-107, docs/MEMORY.md §4.1).
+ * явная правка факта (тул `forget`, ADR-107, docs/MEMORY.md §4.1).
  *
  * **Что консолидация НЕ делает.** Текст канона **не переписывается**: без LLM
  * нельзя выдумывать формулировки (инвариант 3 — любой вызов модели идёт через
@@ -34,7 +34,7 @@
 import type { MemoryFactRecord } from '@itphx/synth-core';
 
 import { ConsolidationError } from '../errors.js';
-import type { MemoryProviderLite } from '../provider.js';
+import { factAudience, factScope, type MemoryProviderLite } from '../provider.js';
 import { clampNumber, MAX_CONSOLIDATE_THRESHOLD, MIN_CONSOLIDATE_THRESHOLD } from '../settings.js';
 import { cosine } from './search.js';
 
@@ -54,10 +54,30 @@ export interface ConsolidateDeps {
 export interface ConsolidateOptions {
   /** Проект-владелец фактов (не задан — только факты без проекта). */
   projectId?: string;
+  /** Роль агента хода — видимость agent-фактов (чужие не консолидируются). */
+  agentRole?: string;
   /** Порог похожести (косинус); не задан — из настроек плагина. */
   threshold?: number;
   /** Только посчитать план, ничего не меняя. */
   dryRun?: boolean;
+}
+
+/**
+ * Группа консолидации факта (ADR-160): `(audience, scope, projectId,
+ * projectIds, agentRole)`.
+ *
+ * Слияние возможно только внутри одной группы: иначе agent-факт слился бы с
+ * общим, а факты разных скоупов — между собой (потеря адресации и утечка).
+ */
+export function consolidationGroupKey(fact: MemoryFactRecord): string {
+  const projectIds = [...new Set(fact.projectIds ?? [])].sort().join(',');
+  return [
+    factAudience(fact),
+    factScope(fact),
+    fact.projectId ?? '',
+    projectIds,
+    fact.agentRole ?? '',
+  ].join('\u0000');
 }
 
 /** Один кластер слияния в отчёте. */
@@ -213,6 +233,7 @@ export async function consolidateFacts(
     status: 'active',
     limit: CONSOLIDATE_FACT_LIMIT,
     ...(options.projectId ? { projectId: options.projectId } : {}),
+    ...(options.agentRole ? { agentRole: options.agentRole } : {}),
   });
 
   // Фактов меньше двух — сливать нечего (пустой отчёт, не ошибка).
@@ -236,13 +257,27 @@ export async function consolidateFacts(
     vector: vectors[index] ?? [],
   }));
 
-  const plans = clusterFacts(members, threshold)
-    .map((cluster) => planForCluster(cluster))
-    .filter((plan): plan is MergePlan => plan !== null)
-    .sort((a, b) => {
-      if (b.similarity !== a.similarity) return b.similarity - a.similarity;
-      return a.canon.fact.id.localeCompare(b.canon.fact.id);
-    });
+  // Кластеризация — строго внутри одной группы (audience/scope/projectId/
+  // projectIds/agentRole): разные группы не смешиваются.
+  const groups = new Map<string, ClusterMember[]>();
+  for (const member of members) {
+    const key = consolidationGroupKey(member.fact);
+    const group = groups.get(key);
+    if (group) group.push(member);
+    else groups.set(key, [member]);
+  }
+  const rawPlans: MergePlan[] = [];
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    for (const cluster of clusterFacts(group, threshold)) {
+      const plan = planForCluster(cluster);
+      if (plan) rawPlans.push(plan);
+    }
+  }
+  const plans = rawPlans.sort((a, b) => {
+    if (b.similarity !== a.similarity) return b.similarity - a.similarity;
+    return a.canon.fact.id.localeCompare(b.canon.fact.id);
+  });
 
   const supersededCount = plans.reduce((sum, plan) => sum + plan.superseded.length, 0);
   const report: ConsolidateReport = {

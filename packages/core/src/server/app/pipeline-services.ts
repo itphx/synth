@@ -37,8 +37,9 @@
  *   **только** каналом доставки (ADR-155 п. 2), шина событий прогона (ADR-101
  *   §2.12), метрики `synth_pipeline_*` (ADR-094), композер промпта и IPI шага
  *   (ADR-070/ADR-146), вложения прогона (ADR-115) и контур исполнения (ADR-077);
- * - сид встроенных шаблонов пайплайнов инстанса (`ensureBuiltinPipelines`) —
- *   идемпотентно (существующий шаблон не перезаписывается), ошибка сидирования не
+ * - сид шаблонов плайплайнов плагинов (`syncPluginPipelines`, ADR-160 Ф10) —
+ *   из активных плагинов (`provides.pipelines[].definition`), идемпотентно
+ *   (существующий шаблон не перезаписывается), ошибка синхронизации не
  *   роняет старт, в деградированном хранилище (ADR-098) запись не выполняется.
  *
  * ## Чего здесь нет
@@ -105,7 +106,9 @@ import {
 } from '../../engine/pipelines/index.js';
 import type { PipelinePermissionDeps } from '../../engine/pipelines/permissions.js';
 import type { StepExecutionContext } from '../../engine/pipelines/types.js';
-import { ensureBuiltinPipelines } from '../../engine/pipelines/builtin.js';
+import { syncPluginPipelines } from '../../engine/pipelines/plugin-pipelines.js';
+import type { SyncPluginPipelinesResult } from '../../engine/pipelines/plugin-pipelines.js';
+import type { PluginActivationHandle } from '../../engine/plugins/activation.js';
 import { modelProvidersOf, toCoreProviderConfig } from '../../engine/router/index.js';
 import type { BaseProvider } from '../../providers/index.js';
 import { ProviderFactory } from '../../providers/index.js';
@@ -126,8 +129,14 @@ export interface CreatePipelineServicesInput {
   dataDir: string;
   /** Порты слоя хранения (ADR-096): пайплайны, прогоны, блобы и их ссылки. */
   storage: PipelinePorts;
-  /** ADR-098: хранилище деградировано — сид встроенных шаблонов не выполняется. */
+  /** ADR-098: хранилище деградировано — сид шаблонов не выполняется. */
   storageDegraded: boolean;
+  /**
+   * ADR-160 (Ф10): снимок активных плагинов (`PluginHost.listActivations()`) —
+   * источник шаблонов пайплайнов инстанса (`provides.pipelines[].definition`).
+   * Геттер: активации читаются в момент вызова (поздняя привязка к хосту).
+   */
+  pluginActivations?: () => readonly PluginActivationHandle[];
   /** Реестр метрик (ADR-094): `undefined` при `metrics.enabled=false`. */
   metrics: MetricsRegistry | undefined;
   /** Зависимости окружения шага (git/rg/sh, ADR-078) — правила прав шага. */
@@ -390,14 +399,33 @@ export async function createPipelineServices(input: CreatePipelineServicesInput)
     executionRouter,
   });
 
-  // ADR-101: встроенные шаблоны пайплайнов инстанса (сид при старте).
-  // Идемпотентно: существующий шаблон не перезаписывается. Ошибка сидирования
+  // ADR-160 (Ф10): шаблоны пайплайнов плагинов (сид при старте).
+  // Идемпотентно: существующий шаблон не перезаписывается. Ошибка синхронизации
   // **не** роняет старт — только предупреждение в лог. В деградированном
   // режиме (ADR-098) хранилище read-only — запись не выполняется вовсе.
+  const syncPipelines = async (): Promise<SyncPluginPipelinesResult> => {
+    if (storageDegraded) {
+      return { created: [], skipped: [], failed: [], removed: [] };
+    }
+    return syncPluginPipelines({
+      pipelines: projectPipelines,
+      activations: input.pluginActivations?.() ?? [],
+      logger: {
+        info: (message) => console.log(message),
+        warn: (message) => console.warn(message),
+      },
+    });
+  };
   if (!storageDegraded) {
     try {
-      await ensureBuiltinPipelines({
+      // `pruneInactive: false`: на этом шаге сборки хост плагинов ещё не
+      // выполнил старт-активацию (`main.ts` активирует плагины после сборки
+      // приложения) — преждевременная очистка удалила бы живые шаблоны.
+      // Фактическую синхронизацию с очисткой выполняет старт-вызов в `main.ts`.
+      await syncPluginPipelines({
         pipelines: projectPipelines,
+        activations: input.pluginActivations?.() ?? [],
+        pruneInactive: false,
         logger: {
           info: (message) => console.log(message),
           warn: (message) => console.warn(message),
@@ -405,7 +433,7 @@ export async function createPipelineServices(input: CreatePipelineServicesInput)
       });
     } catch (err) {
       console.warn(
-        `[pipelines] не удалось засеять встроенные шаблоны: ${err instanceof Error ? err.message : String(err)}`,
+        `[pipelines] не удалось синхронизировать шаблоны плагинов: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
   }
@@ -422,5 +450,8 @@ export async function createPipelineServices(input: CreatePipelineServicesInput)
     pipelineArtifacts,
     // ADR-101 §1: второй движок инстанса (рантайм автоматизации, шедулер, роуты).
     pipelineEngine,
+    // ADR-160 (Ф10): синхронизация шаблонов пайплайнов плагинов (старт-вызов в
+    // `main.ts` после старт-активации и хуки жизненного цикла плагинов).
+    syncPluginPipelines: syncPipelines,
   };
 }

@@ -218,3 +218,79 @@
 [0.14.0.md](./releases/0.14.0.md) / [0.14.0.en.md](./releases/0.14.0.en.md), сейчас в состоянии
 подготовки). До выпуска ориентир — эти заметки; переносить черновик в этот файл заранее не нужно:
 страница отвечает на вопрос «что уже сломается при обновлении», а не «что планируется».
+
+## 0.15.0 — в разработке
+
+Мультипровайдерная память ([ADR-160](./arch_decisions/adr-160-memory-multi-provider.md), Ф1–Ф12):
+один провайдер памяти на проект, оси видимости факта (`audience` × `scope` × `tags`), настройки
+плагинов, секреты в памяти. Версия **ещё не выпущена**; запись фиксирует, что сломается и что
+произойдёт само.
+
+### Требуется действие
+
+- `[!!]` **`project.memory.enabled` удалён.** Поле больше не принимается: `PUT /api/v2/projects/:id`
+  с `{memory:{enabled:…}}` отвечает `400 VALIDATION_ERROR`. Включать память проекту теперь не нужно —
+  провайдер выбирается именем: `{memory:{provider:"synth-memory"}}` (или инстансным дефолтом).
+- `[!]` **Имена тулов памяти и id плагина изменились:** плагин `synth-plugin-memory` →
+  `synth-memory`, тулы `plugin_synth_plugin_memory_memory_*` → `plugin_synth_memory_*`
+  (`plugin_synth_memory_search|write|forget|index|consolidate|graph`). **Данные (факты, индексы,
+  чанки) мигрируют автоматически** (PG `059`/файловый шаг `memory-namespace-rename-v1`); правила
+  permission и `tools.disabled`, спецификации/версии/прогоны пайплайнов и сессионные правила
+  переписываются той же миграцией. Если у вас есть внешние скрипты/правила с полными именами тулов
+  памяти — обновите их на новые имена.
+- `[!]` **`plugins.memory.defaultProvider`** — новый ключ (env `SYNTH_PLUGINS_MEMORY_DEFAULT_PROVIDER`):
+  имя плагина-провайдера памяти для проектов без `project.memory.provider` **и для сессий без
+  проекта**. **Пусто — памяти нет ни в одном проекте без явного выбора.** Если память нужна по
+  умолчанию — задайте `plugins.memory.defaultProvider: synth-memory` (или выберите провайдера в
+  каждом проекте через UI/API).
+- `[!]` **Сессии без проекта видят только `instance`-факты** (факты с `scope: 'instance'` и свои
+  `agent`-факты): проектная память им недоступна (ADR-160 Q2, пересмотр 2026-12-14).
+- `[!]` **Плагин `synth-memory` нужно поставить/включить.** Лок-файл хранит запись старого id
+  (`synth-plugin-memory`): старая запись больше не соответствует ни одному бандлу. Порядок:
+  поставить новый (deploy-time — стейджится в `docker/plugins/`; вручную — `synth plugin install
+  ./packages/plugin-memory --trust trusted`, затем `synth plugin enable synth-memory`), убедиться в
+  активном провайдере (`synth memory providers` / `GET /api/v2/memory/providers`), и **только
+  потом** удалить старую запись (`synth plugin remove synth-plugin-memory --yes`). Провайдер с
+  trust `community` требует явного `approve` (`plugin.approval_required`, TTL 24 ч).
+- После обновления: `synth doctor` (в т.ч. проверка `memory-secrets` — скан существующих фактов на
+  секреты), `GET /health`, `GET /ready`, `synth memory providers`.
+
+### Автоматически / миграции
+
+- **PostgreSQL:** миграции `059`–`063` применяются при старте (или `synth migrate --dry-run` →
+  `--yes`): переименование namespace/`provider_id`/имён тулов (`059`), `project.memory.enabled` →
+  `provider` (`060`), удаление шаблонов `builtin:memory-*` (`061`), оси факта
+  `audience`/`scope`/`project_ids`/`agent_role`/`tags` + индексы + бэкфилл (`062`), **отчёт**
+  о фактах с признаками секретов (`063`, только `RAISE NOTICE`, данные не меняет).
+- **Файловый backend:** схема данных инстанса **v8** — четыре идемпотентных шага
+  (`memory-namespace-rename-v1`, `project-memory-provider-v1`, `drop-builtin-memory-pipelines-v1`,
+  `memory-scopes-v1`); маркеры в `settings.json → migrations`. Файлы
+  `{dataDir}/memory/{facts,indexes}.json` не переименовываются — namespace лежит в записях.
+- Уже засидированные шаблоны `builtin:memory-*` удаляются (вместе с версиями; история прогонов
+  остаётся). Плагин `synth-memory` объявляет свои: `plugin:synth-memory:consolidation`,
+  `plugin:synth-memory:consolidate-facts`, `plugin:synth-memory:reindex` — они появляются
+  синхронизацией при активации плагина. Расписания на удалённые шаблоны (`target.pipelineId` =
+  `builtin:memory-*`) перестанут срабатывать — переведите их на новые id.
+- Существующие факты без осей получают бэкфилл: `audience: 'shared'`, `scope: 'project'` (при
+  `projectId`) или `'instance'` — прежнее поведение видимости сохраняется.
+
+### Ломающие изменения API и поведения
+
+- **Имена тулов:** `plugin_synth_plugin_memory_memory_*` → `plugin_synth_memory_*`; блоки промпта
+  переехали с ключей `plugin.synth-plugin-memory.*` на `plugin.synth-memory.*` (плюс новый блок
+  инструкции `plugin.synth-memory.guide`).
+- **`GET /api/v2/sessions/:id/memory`:** `provider` теперь объект `{name, active, readiness, missing?}`
+  (раньше `provider.active` без `name`/`readiness`), `projectMemory` — `{provider: string|null}`
+  (раньше `{enabled}`).
+- **`project.memory`:** поле `enabled` удалено (400), вместо него `provider: string` — одно имя.
+- **Событие `memory.updated`:** в payload добавлен `provider` (имя провайдера памяти); `audience`/
+  `scope` факта в событие **не** уходят. Подписчики, строго валидирующие payload, должны допустить
+  аддитивное поле.
+- **Портал памяти:** namespace больше не константа — выбирается провайдер (`?provider=` → провайдер
+  проекта → `plugins.memory.defaultProvider`); без провайдера портал отдаёт пустое состояние, а не
+  данные чужого плагина. Новые эндпоинты — `GET /memory/providers`,
+  `GET /memory/providers/:name/stats`, `DELETE /memory/providers/:name/data`,
+  `PATCH /memory/facts/:id`; у `GET /memory/facts` новые фильтры `audience`/`scope`/`agentRole`/`tags`.
+- **Аудит:** новый scope `memory` с действиями `clear` (проект) и `purge` (инстанс).
+- **Метрика `synth_memory_facts`:** новые лейблы `provider` и `audience` (кардинальность ограничена).
+- **Пайплайны-шаблоны:** id `builtin:memory-*` больше не существуют (`plugin:synth-memory:*`).

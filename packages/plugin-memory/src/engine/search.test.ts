@@ -16,9 +16,9 @@ function indexRecord(over: Partial<MemoryIndexRecord> = {}): MemoryIndexRecord {
   const now = '2026-10-24T10:00:00.000Z';
   return {
     id: 'idx_test',
-    namespace: 'plugin:synth-plugin-memory',
+    namespace: 'plugin:synth-memory',
     name: 'project',
-    providerId: 'plugin:synth-plugin-memory',
+    providerId: 'plugin:synth-memory',
     projectId: 'p1',
     scope: 'project',
     source: { kind: 'files' },

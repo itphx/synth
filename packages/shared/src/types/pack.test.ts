@@ -605,6 +605,115 @@ describe('provides плагина — явные схемы (ADR-090)', () => {
   });
 });
 
+describe('provides.memory — провайдер памяти (ADR-160)', () => {
+  /** Манифест плагина с объявленным `provides.memory`. */
+  const MEMORY_MANIFEST = {
+    ...PLUGIN_MANIFEST,
+    provides: {
+      tools: ['memory_search'],
+      memory: {
+        title: 'Память Synth',
+        description: 'Факты с provenance, гибридный recall',
+        capabilities: ['search', 'write', 'forget'],
+      },
+    },
+  };
+
+  it('принимает валидный манифест с provides.memory', () => {
+    const parsed = packManifestSchema.safeParse(MEMORY_MANIFEST);
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(parsed.data.provides.memory).toEqual(MEMORY_MANIFEST.provides.memory);
+    }
+    expect(validatePackManifest(MEMORY_MANIFEST)).toEqual([]);
+  });
+
+  it('provides.memory без capabilities допустим (capabilities необязательны)', () => {
+    const manifest = {
+      ...PLUGIN_MANIFEST,
+      provides: { memory: { title: 'Память' } },
+    };
+    expect(packManifestSchema.safeParse(manifest).success).toBe(true);
+    expect(validatePackManifest(manifest)).toEqual([]);
+  });
+
+  it('provides.memory снимает срабатывание правила «ни один вклад»', () => {
+    const manifest = { ...PLUGIN_MANIFEST, provides: { memory: {} } };
+    expect(validatePackManifest(manifest)).toEqual([]);
+  });
+
+  it('normalizePackProvides сохраняет memory как есть и не подставляет его при отсутствии', () => {
+    const normalized = normalizePackProvides(MEMORY_MANIFEST.provides);
+    expect(normalized.memory).toEqual(MEMORY_MANIFEST.provides.memory);
+
+    const without = normalizePackProvides({ skills: [{ name: 'demo', path: 'skills/demo' }] });
+    expect(without.memory).toBeUndefined();
+    expect('memory' in without).toBe(false);
+  });
+
+  it('схема отклоняет provides.memory, не являющийся объектом', () => {
+    const manifest = {
+      ...PLUGIN_MANIFEST,
+      provides: { tools: ['memory_search'], memory: 'не-объект' },
+    };
+    expect(packManifestSchema.safeParse(manifest).success).toBe(false);
+    const problems = validatePackManifest(manifest);
+    expect(problems).toContain(
+      'provides.memory: ожидается объект { title?, description?, capabilities? }',
+    );
+  });
+
+  it('validatePackManifest сообщает о дубле capability памяти', () => {
+    const manifest = {
+      ...PLUGIN_MANIFEST,
+      provides: { tools: ['memory_search'], memory: { capabilities: ['search', 'search'] } },
+    };
+    expect(packManifestSchema.safeParse(manifest).success).toBe(false);
+    const problems = validatePackManifest(manifest);
+    expect(
+      problems.some((problem) => problem.includes('дубликат capability памяти «search»')),
+    ).toBe(true);
+  });
+
+  it('validatePackManifest сообщает о пустой строке в capability памяти', () => {
+    const manifest = {
+      ...PLUGIN_MANIFEST,
+      provides: { tools: ['memory_search'], memory: { capabilities: ['search', ''] } },
+    };
+    expect(packManifestSchema.safeParse(manifest).success).toBe(false);
+    const problems = validatePackManifest(manifest);
+    expect(problems.some((problem) => problem.includes('provides.memory.capabilities[1]'))).toBe(
+      true,
+    );
+  });
+
+  it('validatePackManifest сообщает, что capabilities — не массив', () => {
+    const manifest = {
+      ...PLUGIN_MANIFEST,
+      provides: { tools: ['memory_search'], memory: { capabilities: 'search' } },
+    };
+    expect(packManifestSchema.safeParse(manifest).success).toBe(false);
+    expect(validatePackManifest(manifest)).toContain(
+      'provides.memory.capabilities: ожидается массив строк',
+    );
+  });
+
+  it('строгая схема отклоняет лишнее поле в provides.memory', () => {
+    const manifest = {
+      ...PLUGIN_MANIFEST,
+      provides: {
+        tools: ['memory_search'],
+        memory: { title: 'Память', capabilites: ['search'] },
+      },
+    };
+    const parsed = packManifestSchema.safeParse(manifest);
+    expect(parsed.success).toBe(false);
+    if (!parsed.success) {
+      expect(parsed.error.issues.some((issue) => issue.path.includes('memory'))).toBe(true);
+    }
+  });
+});
+
 describe('validatePackManifest — правила 12–14 (ADR-090)', () => {
   it('валидный плагин не даёт проблем', () => {
     expect(packManifestSchema.safeParse(PLUGIN_MANIFEST).success).toBe(true);

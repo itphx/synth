@@ -16,12 +16,15 @@ import type { MemoryFactRecord } from '../../storage/ports/memory-fact-repositor
 import type { MemoryIndexRecord } from '../../storage/ports/memory-index-repository.js';
 import {
   createMemoryRoutes,
-  MEMORY_NAMESPACE,
-  MEMORY_PLUGIN_NAME,
-  MEMORY_INDEX_TOOL_NAME,
-  MEMORY_CONSOLIDATE_TOOL_NAME,
-  MEMORY_GRAPH_TOOL_NAME,
+  memoryPortalToolName,
 } from './memory.js';
+
+/** ADR-160: имя провайдера памяти и его namespace (в тестах — `synth-memory`). */
+const MEMORY_PROVIDER = 'synth-memory';
+const MEMORY_NAMESPACE = `plugin:${MEMORY_PROVIDER}`;
+const MEMORY_INDEX_TOOL_NAME = memoryPortalToolName(MEMORY_PROVIDER, 'index');
+const MEMORY_CONSOLIDATE_TOOL_NAME = memoryPortalToolName(MEMORY_PROVIDER, 'consolidate');
+const MEMORY_GRAPH_TOOL_NAME = memoryPortalToolName(MEMORY_PROVIDER, 'graph');
 import type {
   MemoryFactsSummary,
   MemoryGraph,
@@ -92,7 +95,10 @@ function createApp(options: AppOptions = {}): { app: Hono; storage: StorageConte
     {
       ...(ports ? { memory: ports } : {}),
       ...(options.guard ? { guard: options.guard as never } : {}),
-      isPluginActive: () => options.active ?? true,
+      // ADR-160: активность — по имени провайдера; дефолт инстанса задан.
+      isPluginActive: (providerName: string) =>
+        providerName === MEMORY_PROVIDER && (options.active ?? true),
+      defaultProvider: MEMORY_PROVIDER,
       ...(options.invokeTool ? { invokeTool: options.invokeTool } : {}),
       ...(options.projects
         ? {
@@ -879,9 +885,11 @@ describe('createMemoryRoutes — граф памяти (портал → адм�
   });
 });
 
-describe('константы портала', () => {
-  it('имя плагина и namespace совпадают с правилом хоста', () => {
-    expect(MEMORY_PLUGIN_NAME).toBe('synth-plugin-memory');
-    expect(MEMORY_NAMESPACE).toBe('plugin:synth-plugin-memory');
+describe('ADR-160: имена тулов портала — по провайдеру', () => {
+  it('панельные тулы строятся из имени провайдера по правилу хоста', () => {
+    expect(memoryPortalToolName('synth-memory', 'index')).toBe('plugin_synth_memory_index');
+    expect(memoryPortalToolName('synth-memory', 'consolidate')).toBe('plugin_synth_memory_consolidate');
+    expect(memoryPortalToolName('synth-memory', 'graph')).toBe('plugin_synth_memory_graph');
+    expect(memoryPortalToolName('other-memory', 'index')).toBe('plugin_other_memory_index');
   });
 });

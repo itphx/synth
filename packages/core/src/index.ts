@@ -222,15 +222,20 @@ export {
   verifyPluginIntegrity,
   readExactHostExceptions,
   // PROP-047 §2.1: namespace памяти плагина и scoped-обёртка над портами.
+  MEMORY_SECRET_REJECTED_CODE,
+  MemorySecretRejectedError,
   PLUGIN_MEMORY_NAMESPACE_PREFIX,
   createScopedMemory,
   pluginMemoryNamespace,
+  // ADR-160 Ф7: сервис секретов фасада (`facade.secrets`).
+  createPluginSecretsService,
   // ADR-090 (WP-F): сервис эмбеддингов фасада и ридер настроек плагина.
   MAX_PLUGIN_EMBED_BATCH,
   MAX_PLUGIN_EMBED_TEXT_CHARS,
   MAX_PLUGIN_EMBED_TOTAL_CHARS,
   createPluginEmbedService,
   createPluginSettingsReader,
+  writePluginSettings,
 } from './engine/plugins/index.js';
 export type {
   PluginHostOptions,
@@ -242,6 +247,7 @@ export type {
   PluginDisposer,
   PluginEmbedFn,
   PluginEmbedOptions,
+  WritePluginSettingsOptions,
   PluginFacade,
   PluginFacadeErrorCode,
   PluginLoadFailureReason,
@@ -253,8 +259,23 @@ export type {
   PluginScanResult,
   PluginIntegrityVerdict,
   PluginSettingsReader,
+  PluginSecretsConfig,
+  PluginSecretsService,
   PluginToolDefinition,
+  MemorySecretPolicy,
+  ScopedMemoryOptions,
+  PluginSecretValuesSource,
 } from './engine/plugins/index.js';
+// ADR-160: реестр провайдеров памяти — активные плагины с `provides.memory`,
+// политика проекта и её резолвер.
+export { MemoryProviderRegistry, resolveMemoryProvider } from './engine/memory/index.js';
+export type {
+  MemoryProviderInfo,
+  MemoryProviderSource,
+  MemoryProviderResolution,
+  MemoryProviderSourceKind,
+  MemoryProviderLookup,
+} from './engine/memory/index.js';
 // ADR-090 (Ф4а): загрузчик кода плагина из распакованного бандла.
 export {
   DEFAULT_MAX_PLUGIN_BUNDLE_BYTES,
@@ -1637,6 +1658,8 @@ export type {
   MemoryFactRecord,
   MemoryFactQuery,
   MemoryFactStatus,
+  MemoryFactAudience,
+  MemoryFactScope,
   MemoryFactProvenance,
   MemoryFactRevision,
   MemoryIndexRepository,
@@ -3453,23 +3476,12 @@ export type {
   PipelineEventSessionSource,
   PipelineUpdatedInput,
 } from './engine/pipelines/index.js';
-// ADR-101: встроенные шаблоны пайплайнов инстанса (сид при старте процесса).
-export {
-  BUILTIN_PIPELINE_PROVENANCE,
-  buildMemoryConsolidateFactsPipelineSpec,
-  buildMemoryConsolidationPipelineSpec,
-  buildMemoryReindexPipelineSpec,
-  ensureBuiltinPipelines,
-  MEMORY_BUILTIN_PIPELINE_VERSION,
-  MEMORY_CONSOLIDATE_FACTS_PIPELINE_ID,
-  MEMORY_CONSOLIDATION_PIPELINE_ID,
-  MEMORY_CONSOLIDATION_PIPELINE_VERSION,
-  MEMORY_REINDEX_PIPELINE_ID,
-} from './engine/pipelines/builtin.js';
+// ADR-160 (Ф10): шаблоны пайплайнов плагинов инстанса (синхронизация с активациями).
+export { syncPluginPipelines } from './engine/pipelines/index.js';
 export type {
-  EnsureBuiltinPipelinesDeps,
-  EnsureBuiltinPipelinesResult,
-} from './engine/pipelines/builtin.js';
+  SyncPluginPipelinesDeps,
+  SyncPluginPipelinesResult,
+} from './engine/pipelines/index.js';
 export { createSchedulerRoutes } from './server/routes/schedules.js';
 export type {
   SchedulerRoutesAuth,
@@ -3761,14 +3773,11 @@ export type {
 // мутации индексов через админ-тул плагина, М2).
 export {
   createMemoryRoutes,
-  MEMORY_PLUGIN_NAME,
-  MEMORY_NAMESPACE,
   MEMORY_FACT_STATUSES,
   MEMORY_INDEX_STATES,
   MEMORY_INDEX_SCOPES,
-  MEMORY_INDEX_TOOL_NAME,
-  MEMORY_CONSOLIDATE_TOOL_NAME,
-  MEMORY_GRAPH_TOOL_NAME,
+  MEMORY_PORTAL_TOOL_LOCALS,
+  memoryPortalToolName,
   MemoryProviderUnavailableError,
 } from './server/routes/memory.js';
 export type {

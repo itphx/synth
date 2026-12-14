@@ -23,11 +23,11 @@
 import type { PromptBlockProvider } from '@itphx/synth-shared';
 
 import { mergeChunkItems, type SearchItem } from '../engine/search.js';
-import { formatFactLine, type MemoryProviderLite } from '../provider.js';
+import { formatFactLine, type FactScope, type MemoryProviderLite } from '../provider.js';
 import { elapsedMs, startTimer } from '../telemetry.js';
 
 /** Ключ блока (совпадает с `provides.promptBlocks[]` манифеста). */
-export const RECALL_BLOCK_KEY = 'plugin.synth-plugin-memory.recall';
+export const RECALL_BLOCK_KEY = 'plugin.synth-memory.recall';
 /** Подпись блока в манифесте промпта. */
 export const RECALL_BLOCK_TITLE = 'Воспоминание по вопросу хода';
 /** Заголовок секции в тексте блока. */
@@ -82,7 +82,10 @@ export function createRecallBlock(provider: MemoryProviderLite): PromptBlockProv
       let hits = 0;
       let content: string | null = null;
       try {
-        const scope = ctx.projectId ? { projectId: ctx.projectId } : {};
+        const scope: FactScope = {
+          ...(ctx.projectId ? { projectId: ctx.projectId } : {}),
+          ...(ctx.agentRole ? { agentRole: ctx.agentRole } : {}),
+        };
         const candidates = await provider.candidates(scope);
         const inFacts = new Set(provider.selectFacts(candidates).map((fact) => fact.id));
         const { recallLimit } = provider.settings();
@@ -96,6 +99,7 @@ export function createRecallBlock(provider: MemoryProviderLite): PromptBlockProv
             if (index.state === 'stale') stale = true;
             const found = await provider.searchIndex(index.index.id, query, {
               topK: recallLimit,
+              scope,
             });
             collected.push(...found.items);
           }

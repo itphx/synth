@@ -60,7 +60,7 @@ async function seedFact(
   const ts = '2026-10-24T10:00:00.000Z';
   await storage.memoryFacts.save({
     id: over.id,
-    namespace: 'plugin:synth-plugin-memory',
+    namespace: 'plugin:synth-memory',
     version: 1,
     text: over.text,
     kind: 'observation',
@@ -88,7 +88,7 @@ describe('менеджер индексов: сборка корпуса', () =>
     // Вызов не ждёт сборки — запись возвращается сразу.
     expect(created.state).toBe('building');
     expect(created.index.id).toMatch(/^idx_/);
-    expect(created.index.providerId).toBe('plugin:synth-plugin-memory');
+    expect(created.index.providerId).toBe('plugin:synth-memory');
 
     await provider.indexManager.whenIdle();
 
@@ -155,7 +155,7 @@ describe('менеджер индексов: сборка корпуса', () =>
     const storage = createTestStorage();
     await storage.memoryFacts.save({
       id: 'mem_1',
-      namespace: 'plugin:synth-plugin-memory',
+      namespace: 'plugin:synth-memory',
       version: 1,
       text: 'Деплой идёт через Fleet',
       kind: 'decision',

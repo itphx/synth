@@ -1,5 +1,5 @@
 /**
- * М2: тул `memory_index` — управление индексами памяти (точка `tools`).
+ * М2: тул `index` — управление индексами памяти (точка `tools`).
  *
  * Жизненный цикл корпуса проекта: создать, собрать, пересобрать, удалить,
  * посмотреть статус. Сборка — **фоновая** (docs/MEMORY.md §2.3): ответ
@@ -7,7 +7,7 @@
  * индекса (`building → ready`/`failed`).
  *
  * Скоуп — проект сессии (`ctx.projectId`): индексы чужих проектов не видны и
- * не трогаются (то же правило, что у фактов и у тула `memory_write`).
+ * не трогаются (то же правило, что у фактов и у тула `write`).
  *
  * **Инстансный индекс** (`scope: 'instance'`) — общий корпус на инстанс:
  * виден всем сессиям и проектам. Создание, пересборка и удаление такого
@@ -33,7 +33,7 @@ import {
 import { boolean, enumOf, number, object, optional, string } from '../schema.js';
 
 /** Локальное имя тула (в реестре — с namespace'ом, его составляет хост). */
-export const MEMORY_INDEX_TOOL_NAME = 'memory_index';
+export const MEMORY_INDEX_TOOL_NAME = 'index';
 
 /** Действия тула (порядок — жизненный цикл корпуса; `rebuild_all` — массовая). */
 export const MEMORY_INDEX_ACTIONS = [
@@ -241,7 +241,7 @@ export function createMemoryIndexTool(provider: MemoryProviderLite): PluginToolD
       const { action, indexId, name, source, scope, projectId, force, wait, timeoutMs } =
         parsed.data;
 
-      // Скоуп сессии важнее аргумента модели (то же правило, что у `memory_write`).
+      // Скоуп сессии важнее аргумента модели (то же правило, что у `write`).
       const scopeProjectId = ctx.projectId?.trim() ? ctx.projectId : projectId;
       // Область видимости нового индекса (по умолчанию — проектная).
       const indexScope: MemoryIndexScope = scope ?? 'project';
@@ -298,6 +298,7 @@ export function createMemoryIndexTool(provider: MemoryProviderLite): PluginToolD
             ...(source ? { source } : {}),
             scope: indexScope,
             ...(indexProjectId ? { projectId: indexProjectId } : {}),
+            ...(ctx.agentRole?.trim() ? { agentRole: ctx.agentRole } : {}),
             workingDir: ctx.workingDir,
           });
           return {
@@ -318,6 +319,7 @@ export function createMemoryIndexTool(provider: MemoryProviderLite): PluginToolD
           return await rebuildAllProjectIndexes(provider, {
             ...(scopeProjectId ? { projectId: scopeProjectId } : {}),
             ...(force !== undefined ? { force } : {}),
+            ...(ctx.agentRole?.trim() ? { agentRole: ctx.agentRole } : {}),
             workingDir: ctx.workingDir,
             wait: wait ?? false,
             timeoutMs: timeoutMs ?? DEFAULT_REBUILD_ALL_TIMEOUT_MS,
@@ -357,6 +359,7 @@ export function createMemoryIndexTool(provider: MemoryProviderLite): PluginToolD
 
         const rebuilt = await provider.rebuildIndex(target.id, {
           ...(force !== undefined ? { force } : {}),
+          ...(ctx.agentRole?.trim() ? { agentRole: ctx.agentRole } : {}),
           workingDir: ctx.workingDir,
         });
         return {
@@ -403,6 +406,8 @@ async function rebuildAllProjectIndexes(
     projectId?: string;
     /** Повторить сборку, даже если она уже идёт. */
     force?: boolean;
+    /** Роль агента запроса — видимость agent-фактов в корпусе `facts`. */
+    agentRole?: string;
     /** Рабочий каталог (источник `files`). */
     workingDir?: string;
     /** Дождаться завершения запущенных сборок. */
@@ -447,6 +452,7 @@ async function rebuildAllProjectIndexes(
     try {
       await provider.rebuildIndex(indexId, {
         ...(input.force !== undefined ? { force: input.force } : {}),
+        ...(input.agentRole ? { agentRole: input.agentRole } : {}),
         ...(input.workingDir ? { workingDir: input.workingDir } : {}),
       });
       started.push(indexId);

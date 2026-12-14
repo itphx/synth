@@ -167,18 +167,12 @@ export type {
   PipelineEventSessionSource,
   PipelineUpdatedInput,
 } from './events.js';
-// ADR-101: встроенные шаблоны пайплайнов инстанса (сид при старте).
-export {
-  BUILTIN_PIPELINE_PROVENANCE,
-  buildMemoryConsolidationPipelineSpec,
-  ensureBuiltinPipelines,
-  MEMORY_CONSOLIDATION_PIPELINE_ID,
-  MEMORY_CONSOLIDATION_PIPELINE_VERSION,
-} from './builtin.js';
+// ADR-160 (Ф10): шаблоны пайплайнов плагинов инстанса (синхронизация с активациями).
+export { syncPluginPipelines } from './plugin-pipelines.js';
 export type {
-  EnsureBuiltinPipelinesDeps,
-  EnsureBuiltinPipelinesResult,
-} from './builtin.js';
+  SyncPluginPipelinesDeps,
+  SyncPluginPipelinesResult,
+} from './plugin-pipelines.js';
 export type {
   PipelineExitDeps,
   PipelineExitEventBusLike,

@@ -20,7 +20,22 @@ import {
   migrateSessionScopeSnapshots,
   SESSION_SCOPE_SNAPSHOT_MIGRATION,
 } from './migrations.js';
+import {
+  DROP_BUILTIN_MEMORY_PIPELINES_MIGRATION,
+  MEMORY_NAMESPACE_RENAME_MIGRATION,
+  MEMORY_SCOPES_MIGRATION,
+  PROJECT_MEMORY_PROVIDER_MIGRATION,
+  migrateDropBuiltinMemoryPipelines,
+  migrateMemoryNamespaceRename,
+  migrateMemoryScopes,
+  migrateProjectMemoryProvider,
+} from './memory-migrations.js';
 import type { SettingsRepository } from './ports/settings-repository.js';
+import type { MemoryFactRepository } from './ports/memory-fact-repository.js';
+import type { MemoryIndexRepository } from './ports/memory-index-repository.js';
+import type { ProjectRepository } from './ports/project-repository.js';
+import type { ProjectPipelineRepository } from './ports/project-pipeline-repository.js';
+import type { PipelineRepository } from './ports/pipeline-repository.js';
 
 /** Применённая версия схемы данных инстанса (`{dataDir}/meta.json`). */
 export interface InstanceMeta {
@@ -46,6 +61,16 @@ export interface MigrationDeps {
   projectStore?: SessionProjectStoreLike;
   /** Системные дефолты для сессий без проекта. */
   resolveSystemDefaults?: () => Promise<{ mcpDefaultOn?: string[]; skillsDefaultOn?: string[] } | undefined>;
+  /** ADR-160 (Ф11): порт фактов памяти (переименование namespace, скоупы). */
+  memoryFacts?: MemoryFactRepository;
+  /** ADR-160 (Ф11): порт индексов памяти (переименование namespace/providerId). */
+  memoryIndexes?: MemoryIndexRepository;
+  /** ADR-160 (Ф11): порт проектов (project.memory.enabled → provider). */
+  projects?: ProjectRepository;
+  /** ADR-160 (Ф11): порт спецификаций пайплайнов (имена тулов, удаление builtin). */
+  projectPipelines?: ProjectPipelineRepository;
+  /** ADR-160 (Ф11): legacy-реестр пайплайнов (ADR-051/ADR-100). */
+  pipelines?: PipelineRepository;
 }
 
 /** Элемент реестра миграций (ADR-092). */
@@ -180,6 +205,59 @@ export const MESSAGE_STREAM_V2_VISIBLE_STEPS_MIGRATION_V1: Migration = {
 };
 
 /**
+ * ADR-160 (Ф11): переименование namespace данных памяти и старых полных имён
+ * тулов в сохранённых JSON (эквивалент PG 059). Закрывается маркером
+ * `memory-namespace-rename-v1`.
+ */
+export const MEMORY_NAMESPACE_RENAME_MIGRATION_V1: Migration = {
+  id: MEMORY_NAMESPACE_RENAME_MIGRATION,
+  toVersion: 5,
+  description: 'Память: namespace plugin:synth-memory и имена тулов plugin_synth_memory_* (ADR-160)',
+  run(deps: MigrationDeps): Promise<number> {
+    return migrateMemoryNamespaceRename(deps);
+  },
+};
+
+/**
+ * ADR-160 (Q7/Ф11): `project.memory.enabled` → `project.memory.provider`
+ * (эквивалент PG 060). Закрывается маркером `project-memory-provider-v1`.
+ */
+export const PROJECT_MEMORY_PROVIDER_MIGRATION_V1: Migration = {
+  id: PROJECT_MEMORY_PROVIDER_MIGRATION,
+  toVersion: 6,
+  description: 'Проекты: project.memory.enabled → project.memory.provider (ADR-160)',
+  run(deps: MigrationDeps): Promise<number> {
+    return migrateProjectMemoryProvider(deps);
+  },
+};
+
+/**
+ * ADR-160 (Q6/Ф11): удаление встроенных шаблонов пайплайнов памяти
+ * `builtin:memory-*` и их версий (эквивалент PG 061). Прогоны не удаляются.
+ */
+export const DROP_BUILTIN_MEMORY_PIPELINES_MIGRATION_V1: Migration = {
+  id: DROP_BUILTIN_MEMORY_PIPELINES_MIGRATION,
+  toVersion: 7,
+  description: 'Удаление встроенных шаблонов пайплайнов builtin:memory-* (ADR-160)',
+  run(deps: MigrationDeps): Promise<number> {
+    return migrateDropBuiltinMemoryPipelines(deps);
+  },
+};
+
+/**
+ * ADR-160 (Ф6/Ф11): бэкфилл `audience`/`scope` у фактов памяти (эквивалент
+ * PG 062). Закрывается маркером `memory-scopes-v1`.
+ */
+export const MEMORY_SCOPES_MIGRATION_V1: Migration = {
+  id: MEMORY_SCOPES_MIGRATION,
+  toVersion: 8,
+  description: 'Память: бэкфилл audience/scope у существующих фактов (ADR-160)',
+  run(deps: MigrationDeps): Promise<number> {
+    return migrateMemoryScopes(deps);
+  },
+};
+
+/**
  * Реестр миграций, отсортированный по `toVersion` (`SCHEMA_VERSION` =
  * max `toVersion`). Порядок применения — по возрастанию версии.
  */
@@ -188,6 +266,10 @@ export const MIGRATIONS: Migration[] = [
   MESSAGE_STREAM_V2_MIGRATION_V1,
   MESSAGE_STREAM_V2_STEP_PARTS_MIGRATION_V1,
   MESSAGE_STREAM_V2_VISIBLE_STEPS_MIGRATION_V1,
+  MEMORY_NAMESPACE_RENAME_MIGRATION_V1,
+  PROJECT_MEMORY_PROVIDER_MIGRATION_V1,
+  DROP_BUILTIN_MEMORY_PIPELINES_MIGRATION_V1,
+  MEMORY_SCOPES_MIGRATION_V1,
 ].sort((a, b) => a.toVersion - b.toVersion);
 
 /** Текущая (ожидаемая кодом) версия схемы данных — max `toVersion` реестра. */

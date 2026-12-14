@@ -83,7 +83,9 @@ import type { PluginLayout } from './layout.js';
 import { pluginInstalledDir } from './layout.js';
 import { PluginHost } from './plugin-host.js';
 import type { InstanceEventPublisherLike } from '../../events/memory-events.js';
-import { createPluginSettingsReader } from './settings.js';
+import type { MemorySecretPolicy } from './scoped-memory.js';
+import type { PluginSecretsConfig } from './secrets-service.js';
+import { createPluginSettingsReader, writePluginSettings } from './settings.js';
 
 /** Имя файла манифеста (`synth.pack`, ADR-086 §5). */
 const MANIFEST_FILE = 'synth.pack';
@@ -198,6 +200,10 @@ export interface PluginRuntimeDeps {
    * Не задана — публикации нет (тесты, сторонние потребители).
    */
   memoryEvents?: InstanceEventPublisherLike;
+  /** ADR-160 Ф7 (S13 п4): политика секретов при записи факта плагина. */
+  memorySecretPolicy?: MemorySecretPolicy;
+  /** ADR-160 Ф7 (S13 п1): конфиг сервиса секретов фасада (`facade.secrets`). */
+  secrets?: PluginSecretsConfig;
   /** Логгер (по умолчанию — `console.warn` с префиксом `[plugin-runtime]`). */
   logger?: PluginLogger;
   /** Инъекция часов — для детерминированных тестов (ISO-8601). */
@@ -275,6 +281,8 @@ export class PluginRuntime {
   private readonly _audit: PluginAuditRepository;
   /** Менеджер процессов удалённых плагинов (Ф4б-2) — гасится в `dispose`. */
   private readonly _processManager: PluginRuntimeDeps['processManager'];
+  /** Ридер настроек плагина (`facade.getSettings` и API настроек, ADR-160 Ф5). */
+  private readonly _settings: PluginSettingsReader;
 
   constructor(deps: PluginRuntimeDeps) {
     this.layout = deps.layout;
@@ -282,6 +290,10 @@ export class PluginRuntime {
     this._lock = deps.lock;
     this._audit = deps.audit;
     this._processManager = deps.processManager;
+    // ADR-090 (WP-F): настройки своего плагина — файл `plugins.json` в
+    // раскладке слоя плагинов (по умолчанию); ридер читает снимок на
+    // каждый вызов, поэтому изменения видны без рестарта.
+    this._settings = deps.settings ?? createPluginSettingsReader({ path: deps.layout.settingsPath });
     this._logger = deps.logger ?? {
       warn: (message: string) => {
         console.warn(`[plugin-runtime] ${message}`);
@@ -318,7 +330,7 @@ export class PluginRuntime {
       // ADR-090 (WP-F): настройки своего плагина — файл `plugins.json` в
       // раскладке слоя плагинов (по умолчанию); ридер читает снимок на
       // каждый вызов, поэтому изменения видны без рестарта.
-      settings: deps.settings ?? createPluginSettingsReader({ path: deps.layout.settingsPath }),
+      settings: this._settings,
       // ADR-090 п. 9: подтверждение установки учитывается и на активации
       // (шаг trust) — тот же экземпляр, что у установщика.
       approvals,
@@ -330,6 +342,9 @@ export class PluginRuntime {
       // Инвариант 27: мутации памяти плагином публикуют `memory.updated`
       // (chokepoint — scoped-обёртка портов, `engine/plugins/scoped-memory.ts`).
       ...(deps.memoryEvents ? { memoryEvents: deps.memoryEvents } : {}),
+      // ADR-160 Ф7: секреты фасада и политика секретов при записи факта.
+      ...(deps.memorySecretPolicy ? { memorySecretPolicy: deps.memorySecretPolicy } : {}),
+      ...(deps.secrets ? { secrets: deps.secrets } : {}),
       logger: this._logger,
     });
     this.installer = new PluginInstaller({
@@ -556,6 +571,38 @@ export class PluginRuntime {
     actor?: string;
   }): Promise<void> {
     await this.host.recordTokenIssued(input);
+  }
+
+  /**
+   * Прочитать сохранённые настройки плагина (ADR-160 Ф5): снимок записи
+   * плагина в `plugins.json` (тем же ридером, что видит `facade.getSettings`).
+   */
+  readSettings(plugin: string): Record<string, unknown> {
+    return this._settings(plugin);
+  }
+
+  /**
+   * Записать настройки плагина в `plugins.json` (ADR-160 Ф5): атомарная
+   * read-modify-write запись (tmp → rename, ADR-005). Возвращает записанный
+   * объект настроек.
+   */
+  async writeSettings(
+    plugin: string,
+    settings: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    return writePluginSettings({ path: this.layout.settingsPath, plugin, settings });
+  }
+
+  /**
+   * Запись в журнал аудита плагинов: изменение настроек плагина (ADR-160 Ф5,
+   * действие `settings`). Значения настроек не пишутся (инвариант 13).
+   */
+  async recordSettingsUpdated(input: {
+    plugin: string;
+    version?: string;
+    actor?: string;
+  }): Promise<void> {
+    await this.host.recordSettingsUpdated(input);
   }
 
   /**

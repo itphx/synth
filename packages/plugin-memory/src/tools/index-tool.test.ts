@@ -1,5 +1,5 @@
 /**
- * М2: тесты тула `memory_index` (управление индексами памяти).
+ * М2: тесты тула `index` (управление индексами памяти).
  *
  * Проверяются: создание/сборка/пересборка/удаление/статус, скоуп по проекту
  * (индексы чужих проектов не видны) и понятная ошибка, когда сервис памяти
@@ -54,7 +54,7 @@ function portalCtx(projectId?: string, workingDir = '/ws') {
   return ctx(projectId, workingDir, 'system:memory-portal:test');
 }
 
-describe('тул memory_index', () => {
+describe('тул index', () => {
   it('имя тула и capability — как в манифесте', () => {
     const { facade } = createTestFacade();
     const tool = createMemoryIndexTool(new MemoryProviderLite(facade));
@@ -182,7 +182,7 @@ describe('тул memory_index', () => {
   });
 });
 
-describe('тул memory_index: инстансный индекс (scope: instance)', () => {
+describe('тул index: инстансный индекс (scope: instance)', () => {
   it('создание инстансного индекса без сессии портала → отказ', async () => {
     const storage = createTestStorage();
     const dir = await makeCorpus();
@@ -304,7 +304,7 @@ describe('тул memory_index: инстансный индекс (scope: instanc
   });
 });
 
-describe('тул memory_index: массовая пересборка (rebuild_all)', () => {
+describe('тул index: массовая пересборка (rebuild_all)', () => {
   it('запускает только проектные индексы, инстансный не трогает', async () => {
     const storage = createTestStorage();
     const dir = await makeCorpus();

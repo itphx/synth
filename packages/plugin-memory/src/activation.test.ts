@@ -71,7 +71,7 @@ describe('активация плагина памяти хостом', () => {
     expect(result.reason).not.toBe('plugin.provides_mismatch');
     expect(result.reason).toBeUndefined();
     expect(warnings.join('\n')).toBe('');
-    expect(host.isActive('synth-plugin-memory')).toBe(true);
+    expect(host.isActive('synth-memory')).toBe(true);
   });
 
   it('тулы зарегистрированы под namespace-именем хоста', async () => {
@@ -84,27 +84,27 @@ describe('активация плагина памяти хостом', () => {
       files: { 'dist/index.js': 'export const ok = 1;' },
     });
 
-    const searchName = pluginToolFullName('synth-plugin-memory', 'memory_search');
-    expect(searchName).toBe('plugin_synth_plugin_memory_memory_search');
+    const searchName = pluginToolFullName('synth-memory', 'search');
+    expect(searchName).toBe('plugin_synth_memory_search');
 
     const search = tools.get(searchName);
     expect(search).toBeDefined();
     expect(search!.source).toBe('plugin');
-    expect(search!.pluginName).toBe('synth-plugin-memory');
+    expect(search!.pluginName).toBe('synth-memory');
     expect(search!.capabilities).toEqual(['memory']);
 
-    expect(tools.get('plugin_synth_plugin_memory_memory_write')).toBeDefined();
-    expect(tools.get('plugin_synth_plugin_memory_memory_forget')).toBeDefined();
-    expect(tools.get('plugin_synth_plugin_memory_memory_index')).toBeDefined();
-    expect(tools.get('plugin_synth_plugin_memory_memory_consolidate')).toBeDefined();
-    expect(tools.get('plugin_synth_plugin_memory_memory_graph')).toBeDefined();
-    expect(tools.pluginLocalNames('synth-plugin-memory').sort()).toEqual([
-      'memory_consolidate',
-      'memory_forget',
-      'memory_graph',
-      'memory_index',
-      'memory_search',
-      'memory_write',
+    expect(tools.get('plugin_synth_memory_write')).toBeDefined();
+    expect(tools.get('plugin_synth_memory_forget')).toBeDefined();
+    expect(tools.get('plugin_synth_memory_index')).toBeDefined();
+    expect(tools.get('plugin_synth_memory_consolidate')).toBeDefined();
+    expect(tools.get('plugin_synth_memory_graph')).toBeDefined();
+    expect(tools.pluginLocalNames('synth-memory').sort()).toEqual([
+      'consolidate',
+      'forget',
+      'graph',
+      'index',
+      'search',
+      'write',
     ]);
   });
 
@@ -118,9 +118,10 @@ describe('активация плагина памяти хостом', () => {
       files: { 'dist/index.js': 'export const ok = 1;' },
     });
 
-    expect(promptBlocks.size).toBe(2);
-    expect(promptBlocks.get('plugin.synth-plugin-memory.facts')).toBeDefined();
-    expect(promptBlocks.get('plugin.synth-plugin-memory.recall')).toBeDefined();
+    expect(promptBlocks.size).toBe(3);
+    expect(promptBlocks.get('plugin.synth-memory.guide')).toBeDefined();
+    expect(promptBlocks.get('plugin.synth-memory.facts')).toBeDefined();
+    expect(promptBlocks.get('plugin.synth-memory.recall')).toBeDefined();
   });
 
   it('деактивация снимает и тулы, и блоки', async () => {
@@ -133,11 +134,11 @@ describe('активация плагина памяти хостом', () => {
       files: { 'dist/index.js': 'export const ok = 1;' },
     });
 
-    const deactivated = await host.deactivate('synth-plugin-memory');
+    const deactivated = await host.deactivate('synth-memory');
     expect(deactivated.outcome).toBe('ok');
     expect(deactivated.failures).toEqual([]);
-    expect(tools.get('plugin_synth_plugin_memory_memory_search')).toBeUndefined();
-    expect(tools.pluginLocalNames('synth-plugin-memory')).toEqual([]);
+    expect(tools.get('plugin_synth_memory_search')).toBeUndefined();
+    expect(tools.pluginLocalNames('synth-memory')).toEqual([]);
     expect(promptBlocks.size).toBe(0);
   });
 
@@ -151,7 +152,7 @@ describe('активация плагина памяти хостом', () => {
       files: { 'dist/index.js': 'export const ok = 1;' },
     });
 
-    const write = tools.get('plugin_synth_plugin_memory_memory_write');
+    const write = tools.get('plugin_synth_memory_write');
     expect(write).toBeDefined();
     const result = await write!.execute(
       { text: 'Деплой в test идёт через Fleet' },
@@ -162,7 +163,7 @@ describe('активация плагина памяти хостом', () => {
     const facts = await storage.memoryFacts.list({ status: 'active' });
     expect(facts).toHaveLength(1);
     expect(facts[0]!.text).toBe('Деплой в test идёт через Fleet');
-    expect(facts[0]!.namespace).toBe('plugin:synth-plugin-memory');
+    expect(facts[0]!.namespace).toBe('plugin:synth-memory');
   });
 
   it('хранилище памяти недоступно → активация не падает (фича-детект)', async () => {
@@ -191,7 +192,7 @@ describe('активация плагина памяти хостом', () => {
     expect(result.reason).toBeUndefined();
 
     // Тулы зарегистрированы, но отвечают понятной ошибкой.
-    const write = tools.get('plugin_synth_plugin_memory_memory_write');
+    const write = tools.get('plugin_synth_memory_write');
     const result2 = await write!.execute(
       { text: 'Деплой идёт через Fleet' },
       { sessionId: 's1', messageId: 'm1', workingDir: '/ws' },
@@ -206,13 +207,19 @@ describe('активация плагина памяти хостом', () => {
       registerTool: (def: unknown) => void;
     }): void => {
       facade.registerPromptBlock({
-        key: 'plugin.synth-plugin-memory.facts',
+        key: 'plugin.synth-memory.guide',
+        tier: 'context',
+        order: 25,
+        load: () => null,
+      });
+      facade.registerPromptBlock({
+        key: 'plugin.synth-memory.facts',
         tier: 'context',
         order: 100,
         load: () => null,
       });
       facade.registerPromptBlock({
-        key: 'plugin.synth-plugin-memory.recall',
+        key: 'plugin.synth-memory.recall',
         tier: 'volatile',
         order: 110,
         load: () => null,
@@ -229,6 +236,6 @@ describe('активация плагина памяти хостом', () => {
 
     expect(result.outcome).toBe('rejected');
     expect(result.reason).toBe('plugin.provides_mismatch');
-    expect(host.isActive('synth-plugin-memory')).toBe(false);
+    expect(host.isActive('synth-memory')).toBe(false);
   });
 });

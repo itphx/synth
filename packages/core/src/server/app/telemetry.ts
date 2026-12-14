@@ -123,6 +123,11 @@ export interface CreateTelemetryInput {
    * источник `security.commandPolicy` для зеркального чекера команд.
    */
   effectiveSecurityConfig: (SecurityConfig & { askTimeoutMs?: number }) | undefined;
+  /**
+   * ADR-160: имена активных провайдеров памяти на момент скрейпа
+   * (late-bound: реестр читает активации хоста плагинов на каждый вызов).
+   */
+  memoryProviders?: () => readonly string[];
 }
 
 /**
@@ -144,6 +149,7 @@ export async function createTelemetry(input: CreateTelemetryInput) {
     sessionManager,
     attachmentsSettings,
     effectiveSecurityConfig,
+    memoryProviders,
   } = input;
 
   // ADR-094/ADR-115: метрики вложений (`synth_attachment_*`) — создаются до GC,
@@ -216,6 +222,7 @@ export async function createTelemetry(input: CreateTelemetryInput) {
     stopMetricsCollectors.push(startMemoryMetrics(metrics, {
       facts: storage.memoryFacts,
       indexes: storage.memoryIndexes,
+      ...(memoryProviders ? { providers: memoryProviders } : {}),
     }));
   }
 

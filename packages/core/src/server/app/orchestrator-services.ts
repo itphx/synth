@@ -86,6 +86,7 @@ import type { HookBus } from '../../engine/hooks/hook-bus.js';
 import type { AgentRegistry } from '../../engine/agents/index.js';
 import type { ToolRegistry } from '../../engine/tools/registry.js';
 import type { PromptBlockRegistry } from '../../engine/context/prompt-block-registry.js';
+import type { MemoryProviderSource } from '../../engine/memory/providers.js';
 import type { ContextOptimizer } from '../../engine/context/optimizer.js';
 import type { ProviderLoadRegistry } from '../../engine/llm/concurrency.js';
 import type { AutomationRuntime } from '../../engine/tools/automation-runtime.js';
@@ -140,6 +141,7 @@ type OrchestratorPorts = Pick<
   | 'maintenanceAudit'
   | 'secrets'
   | 'sessions'
+  | 'memoryFacts'
   | 'health'
   | 'schemaMigrations'
   | 'blobs'
@@ -242,6 +244,10 @@ export interface CreateOrchestratorInput {
   modelGroupHealth: ProviderCatalogServices['modelGroupHealth'];
   /** ADR-107: телеметрия блоков памяти в промпте (`synth_memory_context_*`). */
   memoryTelemetry: TelemetryServices['memoryTelemetry'];
+  /** ADR-160: источник активных провайдеров памяти (late-bound `PluginHost`). */
+  memoryProviderSource: MemoryProviderSource;
+  /** ADR-160: инстансный дефолт провайдера памяти (`plugins.memory.defaultProvider`). */
+  memoryDefaultProvider: string;
   /** PROP-136: журнал исполнений команд (тот же экземпляр, что у `/audit`). */
   commandAuditLog: TelemetryServices['commandAuditLog'];
   /** PROP-136b: зеркальный чекер команд (нет — прежнее поведение). */
@@ -376,6 +382,7 @@ export async function createOrchestratorServices(input: CreateOrchestratorInput)
     modelGroupAttempts,
     modelGroupHealth,
     memoryTelemetry,
+    memoryProviderSource,
     commandAuditLog,
     commandPolicyProvider,
     providerLoadRegistry,
@@ -572,6 +579,8 @@ export async function createOrchestratorServices(input: CreateOrchestratorInput)
             // имена провайдеров через порты документов (не файлы напрямую).
             agents: storageContext.agents,
             providers: storageContext.providers,
+            // ADR-160 Ф7 (S13 п4): скан фактов памяти на секреты.
+            memoryFacts: storageContext.memoryFacts,
           }),
       ...(storageContext.health
         ? { dbHealth: () => storageContext.health!() }
@@ -748,6 +757,10 @@ export async function createOrchestratorServices(input: CreateOrchestratorInput)
     // `setPromptBlockMaxChars` (долги Д3).
     llmFilterTimeoutMs: effectivePluginsConfig.llmFilterTimeoutMs,
     promptBlockMaxChars: effectivePluginsConfig.promptBlockMaxChars,
+    // ADR-160: политика памяти проекта — реестр активных провайдеров и
+    // инстансный дефолт (фильтрация блоков/тулов по выбранному провайдеру).
+    memoryProviders: memoryProviderSource,
+    memoryDefaultProvider: effectivePluginsConfig.memory?.defaultProvider ?? '',
     // ADR-094: реестр метрик (только при `metrics.enabled`) — LLM-вызовы
     // сессий учитываются и при выключенном LLM Gateway.
     metrics,

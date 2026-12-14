@@ -34,7 +34,8 @@ import { isRemoteRef, toLocalId, toRemoteSessionMemory } from '../../remote/aggr
 // Инвариант 21/31 (проекция service-key): доступ к проекту сессии — до порта и RBAC.
 import { checkServiceProjectProjection } from '../service-scope.js';
 import type { ProjectStoreLike } from '../../storage/project-store.js';
-import { MEMORY_NAMESPACE } from '../../engine/plugins/memory-namespace.js';
+import { pluginMemoryNamespace } from '../../engine/plugins/scoped-memory.js';
+import { resolveMemoryProvider } from '../../engine/memory/policy.js';
 import type { MemoryFactRepository } from '../../storage/ports/memory-fact-repository.js';
 import type { MemoryIndexRepository } from '../../storage/ports/memory-index-repository.js';
 // Гибридный форвард к `remote:`-сессии — один шов на все группы роутов сессий
@@ -50,11 +51,14 @@ export interface SessionSummaryRoutesDeps extends SessionRoutesCommonDeps {
   /** Живой процессор сессии (`processor_running` в ответе `GET /:id/status`). */
   queueManager: QueueProcessorManager;
   contextOptimizer?: ContextOptimizer;
-  /** ADR-107: память сессии (вкладка «Память»); не задан — `provider.active:false`. */
+  /** ADR-107 / ADR-160: память сессии (вкладка «Память»); не задан — `provider.active:false`. */
   memory?: {
     facts: MemoryFactRepository;
     indexes: MemoryIndexRepository;
-    isPluginActive: () => boolean;
+    /** ADR-160: активен ли плагин-провайдер памяти с данным именем. */
+    isPluginActive: (providerName: string) => boolean;
+    /** ADR-160: инстансный дефолт провайдера (`plugins.memory.defaultProvider`). */
+    defaultProvider?: string;
   };
   projectStore?: ProjectStoreLike;
   /** Гибридный форвард к `remote:`-сессии (ADR-042) — общий шов фабрики сессий. */
@@ -166,21 +170,25 @@ export function createSessionSummaryRoutes(deps: SessionSummaryRoutesDeps): Hono
     if (accessDenied) return accessDenied;
 
     const memory = deps.memory;
-    const providerActive = memory ? memory.isPluginActive() : false;
-
-    // ADR-107: эффективная политика памяти проекта. Поле не задано/проект не
-    // загружен — память включена (не блокируем). Сессия без проекта — `null`.
-    let projectMemoryEnabled = true;
+    // ADR-160: политика памяти проекта — `project.memory.provider` →
+    // `plugins.memory.defaultProvider` → ничего. Сессия без проекта — дефолт инстанса.
+    let project: Awaited<ReturnType<NonNullable<typeof deps.projectStore>['load']>> | null = null;
     if (session.projectId && deps.projectStore) {
       try {
-        const project = await deps.projectStore.load(session.projectId);
-        projectMemoryEnabled = project?.memory?.enabled !== false;
+        project = await deps.projectStore.load(session.projectId);
       } catch {
-        projectMemoryEnabled = true;
+        project = null;
       }
     }
+    const resolution = resolveMemoryProvider({
+      project: project ?? null,
+      defaultProvider: memory?.defaultProvider ?? '',
+      registry: { isProvider: (name) => memory?.isPluginActive(name) ?? false },
+    });
+    const providerName = resolution.provider;
+    const providerActive = resolution.active;
     const projectMemory = session.projectId
-      ? { enabled: projectMemoryEnabled }
+      ? { provider: project?.memory?.provider ?? null }
       : null;
 
     const lastContext = (() => {
@@ -191,9 +199,14 @@ export function createSessionSummaryRoutes(deps: SessionSummaryRoutesDeps): Hono
       return null;
     })();
 
-    if (!memory || !providerActive) {
+    if (!memory || !providerActive || !providerName) {
       return c.json({
-        provider: { active: providerActive },
+        provider: {
+          name: providerName,
+          active: false,
+          readiness: 'unavailable',
+          ...(resolution.missing ? { missing: true } : {}),
+        },
         scope: { ...(session.projectId ? { projectId: session.projectId } : {}) },
         projectMemory,
         lastContext,
@@ -206,10 +219,11 @@ export function createSessionSummaryRoutes(deps: SessionSummaryRoutesDeps): Hono
       });
     }
 
+    const namespace = pluginMemoryNamespace(providerName);
     let activeFacts = 0;
     try {
       const facts = await memory.facts.list({
-        namespace: MEMORY_NAMESPACE,
+        namespace,
         status: 'active',
         limit: 1000,
       });
@@ -233,7 +247,7 @@ export function createSessionSummaryRoutes(deps: SessionSummaryRoutesDeps): Hono
     };
     const items: SessionMemoryIndexItem[] = [];
     try {
-      const records = await memory.indexes.listIndexes({ namespace: MEMORY_NAMESPACE, limit: 1000 });
+      const records = await memory.indexes.listIndexes({ namespace, limit: 1000 });
       for (const index of records) {
         const inScope = index.scope === 'instance'
           || (session.projectId ? index.projectId === session.projectId : index.projectId === undefined);
@@ -272,14 +286,15 @@ export function createSessionSummaryRoutes(deps: SessionSummaryRoutesDeps): Hono
       else if (index.state === 'failed') indexes.failed += 1;
     }
 
+    const readiness = indexes.failed > 0 ? 'degraded' : 'ready';
     return c.json({
-      provider: { active: true },
+      provider: { name: providerName, active: true, readiness },
       scope: { ...(session.projectId ? { projectId: session.projectId } : {}) },
       projectMemory,
       lastContext,
       facts: { active: activeFacts },
       indexes,
-      readiness: indexes.failed > 0 ? 'degraded' : 'ready',
+      readiness,
     });
   });
   return app;

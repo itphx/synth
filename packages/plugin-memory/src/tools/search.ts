@@ -1,5 +1,5 @@
 /**
- * М1 + М2: тул `memory_search` — поиск по памяти плагина (точка `tools`).
+ * М1 + М2: тул `search` — поиск по памяти плагина (точка `tools`).
  *
  * Источники выдачи:
  * - **факты** памяти — keyword-скоринг (порог `minScore` — настройка recall:
@@ -27,14 +27,16 @@ import { mergeChunkItems, reciprocalRankFusion, type SearchItem } from '../engin
 import {
   formatFactLineWithMeta,
   MemoryUnavailableError,
+  type FactScope,
   type MemoryProviderLite,
 } from '../provider.js';
-import { enumOf, number, object, optional, string } from '../schema.js';
+import { array, enumOf, number, object, optional, string } from '../schema.js';
 import { keywordScore } from '../scoring.js';
+import { normalizeTags } from '../tags.js';
 import { elapsedMs, startTimer } from '../telemetry.js';
 
 /** Локальное имя тула (в реестре — с namespace'ом, его составляет хост). */
-export const MEMORY_SEARCH_TOOL_NAME = 'memory_search';
+export const MEMORY_SEARCH_TOOL_NAME = 'search';
 
 /**
  * Схема параметров — по ней хост валидирует аргументы.
@@ -47,6 +49,10 @@ export const memorySearchParameters = object({
   limit: optional(number({ int: true, min: 1, max: 20 })),
   kind: optional(string({ min: 1 })),
   status: optional(enumOf(['active', 'candidate', 'all'])),
+  audience: optional(enumOf(['agent', 'shared'])),
+  scope: optional(enumOf(['project', 'projects', 'instance'])),
+  tags: optional(array(string({ min: 1, max: 64 }))),
+  agentRole: optional(string({ min: 1, max: 200 })),
 });
 
 /**
@@ -73,6 +79,25 @@ export const memorySearchJsonSchema: Record<string, unknown> = {
       type: 'string',
       enum: ['active', 'candidate', 'all'],
       description: 'Статус фактов: active (по умолчанию), candidate или all',
+    },
+    audience: {
+      type: 'string',
+      enum: ['agent', 'shared'],
+      description: 'Фильтр по аудитории факта: agent (личные) или shared (общие)',
+    },
+    scope: {
+      type: 'string',
+      enum: ['project', 'projects', 'instance'],
+      description: 'Фильтр по скоупу факта: project, projects или instance',
+    },
+    tags: {
+      type: 'array',
+      items: { type: 'string', minLength: 1 },
+      description: 'Фильтр по тегам: факт должен содержать все перечисленные теги',
+    },
+    agentRole: {
+      type: 'string',
+      description: 'Фильтр по роли агента-владельца факта',
     },
   },
   required: ['query'],
@@ -124,16 +149,49 @@ export function createMemorySearchTool(provider: MemoryProviderLite): PluginTool
           isError: true,
         };
       }
-      const { query, limit = DEFAULT_LIMIT, kind, status = 'active' } = parsed.data;
+      const {
+        query,
+        limit = DEFAULT_LIMIT,
+        kind,
+        status = 'active',
+        audience,
+        scope: scopeFilter,
+        tags: tagsArg,
+        agentRole: agentRoleFilter,
+      } = parsed.data;
       const startedAt = startTimer();
 
       try {
+        const settings = provider.settings();
+        // Фильтр по тегам: при выключенных тегах игнорируется; иначе
+        // нормализуется и проверяется формат (лимит на факт — не про фильтр).
+        let tagsFilter: string[] | undefined;
+        if (tagsArg && tagsArg.length > 0 && settings.tags.enabled) {
+          const normalized = normalizeTags(tagsArg, tagsArg.length);
+          if (normalized.invalid.length > 0) {
+            return {
+              content: `Некорректные аргументы поиска по памяти: tags — недопустимые теги ${normalized.invalid.join(', ')}`,
+              isError: true,
+            };
+          }
+          tagsFilter = normalized.tags;
+        }
+
+        // Видимость запроса применяется всегда (проект и роль хода): чужие
+        // agent-факты и факты других скоупов в выдачу не попадают.
+        const requestScope: FactScope = {
+          ...(ctx.projectId ? { projectId: ctx.projectId } : {}),
+          ...(ctx.agentRole ? { agentRole: ctx.agentRole } : {}),
+        };
         const facts = await provider.listFacts({
           status,
           ...(kind ? { kind } : {}),
-          // Скоуп сессии: проект хода (`ctx.projectId`) — тот же, что у блоков
-          // промпта (ADR-107: хост прокидывает проект в суженный контекст).
           ...(ctx.projectId ? { projectId: ctx.projectId } : {}),
+          ...(ctx.agentRole ? { agentRole: ctx.agentRole } : {}),
+          ...(audience !== undefined ? { audience } : {}),
+          ...(scopeFilter !== undefined ? { scope: scopeFilter } : {}),
+          ...(tagsFilter ? { tags: tagsFilter } : {}),
+          ...(agentRoleFilter ? { filterAgentRole: agentRoleFilter } : {}),
         });
         const factEntries = facts
           .map((fact) => ({ fact, score: keywordScore(query, fact.text) }))
@@ -153,7 +211,10 @@ export function createMemorySearchTool(provider: MemoryProviderLite): PluginTool
         const indexes = await provider.usableIndexes(ctx.projectId);
         const collected: SearchItem[] = [];
         for (const index of indexes) {
-          const found = await provider.searchIndex(index.index.id, query, { topK: limit * 3 });
+          const found = await provider.searchIndex(index.index.id, query, {
+            topK: limit * 3,
+            scope: requestScope,
+          });
           collected.push(...found.items);
         }
         const chunkItems = mergeChunkItems(collected);

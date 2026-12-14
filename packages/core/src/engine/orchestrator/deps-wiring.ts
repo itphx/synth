@@ -75,6 +75,7 @@ import type { InstanceRuntimeMeta } from '../instance/meta.js';
 import type { DoomLoopMode } from '../llm-error.js';
 import type { ProviderLoadRegistry } from '../llm/concurrency.js';
 import type { McpManager } from '../mcp/manager.js';
+import type { MemoryProviderRegistry } from '../memory/providers.js';
 import type { McpScopeDecision } from '../mcp/scope.js';
 import { createMediaRunner } from '../media/runner.js';
 import type { LocalCommandDescriptor } from './commands.js';
@@ -211,6 +212,10 @@ export interface OrchestratorDepsSource {
     turnId?: string;
     /** Фоновая работа разрешена (`isBackgroundEnabled()`) — блок `background`. */
     backgroundAvailable?: boolean;
+    /** ADR-160: выбранный провайдер памяти (`null` — памяти нет). */
+    memoryProvider?: string | null;
+    /** ADR-160: имена всех активных провайдеров памяти. */
+    memoryProviders?: string[];
   }) => ComposerContext;
   readonly buildPermissionPreview: (toolName: string, args: Record<string, unknown>, workingDir: string, sessionId: string) => Promise<PermissionPreview | undefined>;
   readonly buildToolContext: (params: ToolContextInput) => ToolContext;
@@ -389,6 +394,10 @@ export interface OrchestratorDepsSource {
   readonly obfMapStore: ObfuscationMapStore | null;
   readonly obfuscateUserMessageForHistory: (sessionId: string, message: Message) => Promise<Message>;
   readonly onMemoryContext: ((entries: readonly MemoryContextEntry[]) => void) | undefined;
+  /** ADR-160: реестр активных провайдеров памяти (`provides.memory`). */
+  readonly memoryProviders: MemoryProviderRegistry;
+  /** ADR-160: инстансный дефолт провайдера памяти. */
+  readonly memoryDefaultProvider: string;
   /** ADR-071 §2.6: сохранение калибровки chars-per-token (EWMA). */
   readonly onTokenRatioCalibrated: ((model: string, ratio: number) => void | Promise<void>) | undefined;
   readonly optimizer: ContextOptimizer | null;

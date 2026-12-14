@@ -335,20 +335,21 @@ Probes Helm: liveness — `/health` (или `/ready` с большим `failureT
 
 ### Память
 
-Метрики подсистемы памяти (ADR-107 / PROP-047 §2.1). Серии регистрирует **ядро**
+Метрики подсистемы памяти (ADR-107 / ADR-160 / PROP-047 §2.1). Серии регистрирует **ядро**
 (плагин памяти своей реестровой метрики не заводит): данные памяти хранит ядро
 (порты `MemoryFactRepository`/`MemoryIndexRepository`, ADR-096), логика — плагин.
-Лейблы — только фиксированные наборы (`status`, `block`, `kind`, `outcome`):
-`namespace`, `project_id`, `session_id` в лейблах нет — кардинальность ограничена (ADR-094 п. 5).
+Лейблы — только фиксированные наборы (`provider`, `status`, `audience`, `block`, `kind`, `outcome`):
+`namespace`, `project_id`, `session_id` в лейблах нет — кардинальность ограничена (ADR-094 п. 5);
+`provider` — имя провайдера из реестра активных (ADR-160).
 
 | Метрика | Тип | Лейблы | Смысл / обновление |
 |---|---|---|---|
-| `synth_memory_facts` | gauge | `status` (`candidate`/`active`/`superseded`/`retracted`) | Число фактов в namespace плагина памяти; пересчёт **на скрейпе** (порты `count`) |
-| `synth_memory_indexes` | gauge | `status` (`building`/`ready`/`stale`/`failed`) | Число индексов в namespace плагина памяти по состоянию; пересчёт **на скрейпе** |
+| `synth_memory_facts` | gauge | `provider` (имя провайдера), `status` (`candidate`/`active`/`superseded`/`retracted`), `audience` (`agent`/`shared`) | Число фактов провайдера по статусу и аудитории; пересчёт **на скрейпе** (порты `count`; старые факты без поля — `shared`). Активных провайдеров нет — серии не публикуются |
+| `synth_memory_indexes` | gauge | `status` (`building`/`ready`/`stale`/`failed`) | Число индексов по состоянию; пересчёт **на скрейпе** |
 | `synth_memory_index_chunks` | gauge | `status` (`building`/`ready`/`stale`/`failed`) | Объём корпуса индексов памяти: суммарное число чанков по индексам в каждом состоянии; пересчёт **на скрейпе** (порт `countChunks`) |
 | `synth_memory_context_injected_total` | counter | `block` (`facts`/`recall`), `status` (`loaded`/`truncated`/`empty`/…) | Сколько раз блок памяти попадал в промпт хода (по манифесту, один раз на блок за ход) |
 | `synth_memory_context_chars` | histogram | `block` (`facts`/`recall`) | Размер блока памяти, фактически ушедшего в контекст (символы); бакеты 50…16 000 |
-| `synth_memory_recall_queries_total` | counter | `kind` (`recall`/`search`), `outcome` (`hit`/`empty`/`unavailable`/`error`) | Запросы recall (блок промпта) и `memory_search` (тул) |
+| `synth_memory_recall_queries_total` | counter | `kind` (`recall`/`search`), `outcome` (`hit`/`empty`/`unavailable`/`error`) | Запросы recall (блок промпта) и `search` (тул `plugin_synth_memory_search`) |
 | `synth_memory_recall_hits` | histogram | `kind` (`recall`/`search`) | Сколько фрагментов/строк вернуло вспоминание |
 | `synth_memory_recall_duration_seconds` | histogram | `kind` (`recall`/`search`) | Длительность вспоминания (поиск + слияние) |
 

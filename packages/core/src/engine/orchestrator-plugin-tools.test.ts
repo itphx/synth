@@ -106,6 +106,30 @@ describe('ChatOrchestrator — слой plugin.tools в манифесте (ADR-
     expect(info.manifest.staticPrefixChars).toBe(stableOnly);
   });
 
+  it('ADR-160: toolsDetail включает плагинные тулы с source=plugin и теми же метриками', async () => {
+    const toolRegistry = createToolRegistry();
+    const registration = toolRegistry.registerPlugin(pluginToolDef('memory_search'), 'demo');
+    expect(registration.ok).toBe(true);
+    const pluginToolName = registration.ok ? registration.name : '';
+
+    const orchestrator = makeOrchestrator(toolRegistry);
+    const session = await createSession();
+
+    const info = await orchestrator.getPromptInfo(session);
+
+    const builtin = info.toolsDetail.find((t) => t.name === 'read_file');
+    expect(builtin?.source).toBe('built-in');
+    const pluginTool = info.toolsDetail.find((t) => t.name === pluginToolName);
+    expect(pluginTool).toBeDefined();
+    expect(pluginTool!.source).toBe('plugin');
+    expect(pluginTool!.capabilities).toContain('search');
+    expect(typeof pluginTool!.chars).toBe('number');
+    expect(pluginTool!.chars!).toBeGreaterThan(0);
+    expect(typeof pluginTool!.estTokens).toBe('number');
+    expect(pluginTool!.estTokens!).toBeGreaterThan(0);
+    expect(pluginTool!.ratio).toBeGreaterThan(0);
+  });
+
   it('без плагинных тулов записи plugin.tools нет', async () => {
     const toolRegistry = createToolRegistry();
     const orchestrator = makeOrchestrator(toolRegistry);

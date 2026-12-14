@@ -20,6 +20,11 @@ import {
 } from '../storage/instance-meta.js';
 import type { SettingsRepository } from '../storage/ports/settings-repository.js';
 import type { MaintenanceAuditRepository } from '../storage/ports/maintenance-audit-repository.js';
+import type { MemoryFactRepository } from '../storage/ports/memory-fact-repository.js';
+import type { MemoryIndexRepository } from '../storage/ports/memory-index-repository.js';
+import type { ProjectRepository } from '../storage/ports/project-repository.js';
+import type { ProjectPipelineRepository } from '../storage/ports/project-pipeline-repository.js';
+import type { PipelineRepository } from '../storage/ports/pipeline-repository.js';
 import { createBackup, safetyCopyPath } from './backup.js';
 import { cancelPendingRestore, getPendingRestore } from './service.js';
 import { restoreBackup } from './restore.js';
@@ -107,6 +112,16 @@ export interface ApplyStartupMigrationsOptions {
   projectStore?: SessionProjectStoreLike;
   /** Системные дефолты для сессий без проекта. */
   resolveSystemDefaults?: () => Promise<{ mcpDefaultOn?: string[]; skillsDefaultOn?: string[] } | undefined>;
+  /** ADR-160 (Ф11): порт фактов памяти (переименование namespace, скоупы). */
+  memoryFacts?: MemoryFactRepository;
+  /** ADR-160 (Ф11): порт индексов памяти. */
+  memoryIndexes?: MemoryIndexRepository;
+  /** ADR-160 (Ф11): порт проектов (memory.enabled → provider). */
+  projects?: ProjectRepository;
+  /** ADR-160 (Ф11): порт спецификаций пайплайнов. */
+  projectPipelines?: ProjectPipelineRepository;
+  /** ADR-160 (Ф11): legacy-реестр пайплайнов. */
+  pipelines?: PipelineRepository;
   /** Канал вывода (по умолчанию `console.warn`). */
   log?: (m: string) => void;
   /** ADR-092: аудит-журнал обслуживания (best-effort). */
@@ -182,6 +197,11 @@ export async function applyStartupMigrations(
           ...(opts.sessionManager ? { sessionManager: opts.sessionManager } : {}),
           ...(opts.projectStore ? { projectStore: opts.projectStore } : {}),
           ...(opts.resolveSystemDefaults ? { resolveSystemDefaults: opts.resolveSystemDefaults } : {}),
+          ...(opts.memoryFacts ? { memoryFacts: opts.memoryFacts } : {}),
+          ...(opts.memoryIndexes ? { memoryIndexes: opts.memoryIndexes } : {}),
+          ...(opts.projects ? { projects: opts.projects } : {}),
+          ...(opts.projectPipelines ? { projectPipelines: opts.projectPipelines } : {}),
+          ...(opts.pipelines ? { pipelines: opts.pipelines } : {}),
         },
       }),
     { heartbeat: true },

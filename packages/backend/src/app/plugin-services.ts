@@ -105,7 +105,12 @@ import {
   resolvePluginLayout,
   toCoreProviderConfig,
 } from '@itphx/synth-core';
-import type { PluginEmbedFn } from '@itphx/synth-core';
+import type {
+  PluginEmbedFn,
+  PluginSecretsConfig,
+  SecretUseAuthorityGate,
+  SessionManager,
+} from '@itphx/synth-core';
 
 /**
  * Порты хранения, нужные контуру плагинов (остальные не трогаем): журнал аудита
@@ -115,7 +120,13 @@ import type { PluginEmbedFn } from '@itphx/synth-core';
  */
 type PluginPorts = Pick<
   StorageContext,
-  'pluginAudit' | 'pluginLock' | 'secrets' | 'memoryFacts' | 'memoryIndexes'
+  | 'pluginAudit'
+  | 'pluginLock'
+  | 'secrets'
+  | 'memoryFacts'
+  | 'memoryIndexes'
+  | 'projects'
+  | 'securityAudit'
 >;
 
 /** Зависимости сборки контура плагинов (`deps.ts` — композиционный корень). */
@@ -148,6 +159,12 @@ export interface CreatePluginServicesInput {
   eventBus: EventBus;
   /** ADR-107: телеметрия recall-запросов памяти (`undefined` без метрик). */
   memoryTelemetry: MemoryTelemetryRecorder | undefined;
+  /** Менеджер сессий — источник карты обфускации для `facade.secrets` (ADR-160 Ф7). */
+  sessionManager: SessionManager;
+  /** Сужающий слой Authority для `canUseSecret` (PROP-145 фаза 5d). */
+  secretAuthority?: SecretUseAuthorityGate;
+  /** Политика секретов при записи факта плагина (default `'reject'`). */
+  memorySecretPolicy?: 'reject' | 'mask' | 'off';
 }
 
 /**
@@ -171,8 +188,29 @@ export function createPluginServices(input: CreatePluginServicesInput) {
     resolveModelCompatibility,
     eventBus,
     memoryTelemetry,
+    sessionManager,
+    secretAuthority,
+    memorySecretPolicy,
   } = input;
-  const { pluginAudit, pluginLock, secrets, memoryFacts, memoryIndexes } = storage;
+  const {
+    pluginAudit,
+    pluginLock,
+    secrets,
+    memoryFacts,
+    memoryIndexes,
+    projects,
+    securityAudit,
+  } = storage;
+
+  // ADR-160 Ф7 (S13 п1): сервис секретов фасада (managed — режим `managed`).
+  const pluginSecrets: PluginSecretsConfig = {
+    sessionManager,
+    ...(secrets ? { vaultSecrets: secrets } : {}),
+    ...(projects ? { loadProject: (projectId: string) => projects.load(projectId) } : {}),
+    instanceMode: 'managed',
+    ...(secretAuthority ? { authority: secretAuthority } : {}),
+    ...(securityAudit ? { audit: securityAudit } : {}),
+  };
 
   // ADR-090 (Ф5б-1): рантайм плагинов — старт-активация установленного
   // (`plugins.lock.json` — источник истины), список со статусом активации и
@@ -261,6 +299,9 @@ export function createPluginServices(input: CreatePluginServicesInput) {
     // Инвариант 27: мутации памяти плагином публикуют `memory.updated`
     // (chokepoint — scoped-обёртка портов, `engine/plugins/scoped-memory.ts`).
     memoryEvents: eventBus,
+    // ADR-160 Ф7: секреты фасада + политика секретов при записи факта.
+    secrets: pluginSecrets,
+    ...(memorySecretPolicy ? { memorySecretPolicy } : {}),
   });
 
   return {

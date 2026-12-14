@@ -151,11 +151,15 @@ export interface ProjectLlmSettings {
 }
 
 /**
- * ADR-107: память проекта (undefined — наследует политику инстанса/включена).
+ * ADR-160: политика памяти проекта.
+ *
+ * - `provider` — имя плагина-провайдера памяти (одно имя, Q3);
+ * - `undefined`/`null` — в проекте провайдер не выбран: действует инстансный
+ *   дефолт `plugins.memory.defaultProvider` (пусто — памяти нет).
  */
 export interface ProjectMemorySettings {
-  /** false — блоки памяти и тулы памяти выключены для проекта; данные сохраняются. */
-  enabled?: boolean;
+  /** Имя плагина-провайдера памяти (`null` — выбор сброшен). */
+  provider?: string | null;
 }
 
 /**
@@ -210,7 +214,7 @@ export interface Project {
   mcp?: ProjectMcpSettings;
   /** ADR-126 §11: проектный скоуп скиллов (owner/lead). */
   skills?: ProjectSkillSettings;
-  /** ADR-107: память проекта (undefined — наследует политику инстанса/включена). */
+  /** ADR-160: политика памяти проекта (`provider`; undefined — дефолт инстанса). */
   memory?: ProjectMemorySettings;
   /** PROP-135 Ф6a: профиль исполнения проекта и потолок разрешённых профилей. */
   executor?: ProjectExecutorSettings;

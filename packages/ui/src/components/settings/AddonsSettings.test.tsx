@@ -102,11 +102,11 @@ const INSTANCE = {
 
 /** Системный шаблон движка ADR-101 (`GET /pipeline-templates`). */
 const TEMPLATE = {
-  id: 'builtin:memory-reindex',
+  id: 'plugin:synth-memory:reindex',
   name: 'Memory: reindex project',
   format: 'adr-101' as const,
   version: 1,
-  installedBy: { pack: 'builtin', version: '1' },
+  installedBy: { pack: 'synth-memory', version: '0.1.0' },
 }
 
 /** Legacy-определение пакета ADR-100 — в блоке шаблонов не показывается. */
@@ -367,13 +367,13 @@ describe('AddonsSettings — системные шаблоны (ADR-101)', () =>
 
     await openTemplatesTab(container)
 
-    const item = byTestId(container, 'addons-template-builtin:memory-reindex')
+    const item = byTestId(container, 'addons-template-plugin:synth-memory:reindex')
     expect(item).toBeTruthy()
     const text = item?.textContent ?? ''
     expect(text).toContain('Memory: reindex project')
-    expect(text).toContain('builtin:memory-reindex')
+    expect(text).toContain('plugin:synth-memory:reindex')
     expect(text).toContain('1')
-    expect(text).toContain('builtin')
+    expect(text).toContain('synth-memory')
     expect(text).toContain('system')
 
     // Legacy-определение ADR-100 в этом блоке не смешивается с шаблонами движка.

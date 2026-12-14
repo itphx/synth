@@ -1,5 +1,5 @@
 /**
- * М1: тул `memory_forget` — коррекция и отзыв факта (точка `tools`).
+ * М1: тул `forget` — коррекция и отзыв факта (точка `tools`).
  *
  * Два режима (docs/MEMORY.md §4.1):
  * - `supersede` — утверждение исправлено: заводим **новую версию** факта
@@ -21,7 +21,7 @@ import {
 import { enumOf, object, optional, string } from '../schema.js';
 
 /** Локальное имя тула (в реестре — с namespace'ом, его составляет хост). */
-export const MEMORY_FORGET_TOOL_NAME = 'memory_forget';
+export const MEMORY_FORGET_TOOL_NAME = 'forget';
 
 /**
  * Схема параметров — по ней хост валидирует аргументы.
@@ -90,11 +90,28 @@ export function createMemoryForgetTool(provider: MemoryProviderLite): PluginTool
       }
       const { factId, mode, text } = parsed.data;
 
+      // ADR-160 Ф7 (S13 п2–3): новый текст (supersede) проходит ту же защиту,
+      // что и `write`: паттерн секрета → отказ, известное значение → плейсхолдер.
+      let safeText = text;
+      if (mode === 'supersede' && text) {
+        try {
+          const guard = await provider.guardFactText(ctx.sessionId, text);
+          if (!guard.ok) {
+            return { content: guard.message, isError: true };
+          }
+          safeText = guard.text;
+        } catch (err) {
+          return { content: err instanceof Error ? err.message : String(err), isError: true };
+        }
+      }
+
       try {
         const result = await provider.forget({
           factId,
           mode,
-          ...(text ? { text } : {}),
+          ...(safeText ? { text: safeText } : {}),
+          ...(ctx.projectId ? { projectId: ctx.projectId } : {}),
+          ...(ctx.agentRole ? { agentRole: ctx.agentRole } : {}),
           sessionId: ctx.sessionId,
         });
         if (mode === 'supersede') {

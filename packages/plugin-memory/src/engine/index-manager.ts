@@ -43,7 +43,7 @@ import { collectTextFiles } from './corpus.js';
 import { embedTexts } from './embedder.js';
 
 /** Провайдер памяти, которому принадлежат индексы плагина. */
-export const INDEX_PROVIDER_ID = 'plugin:synth-plugin-memory';
+export const INDEX_PROVIDER_ID = 'plugin:synth-memory';
 
 /** Дефолтное имя индекса проекта. */
 export const DEFAULT_INDEX_NAME = 'project';
@@ -98,6 +98,8 @@ export interface CreateIndexInput {
   scope?: MemoryIndexScope;
   /** Проект-владелец индекса (для `scope:'instance'` — источник корпуса). */
   projectId?: string;
+  /** Роль агента запроса — видимость agent-фактов в корпусе `facts`. */
+  agentRole?: string;
   /** Рабочий каталог (источник `files`). */
   workingDir?: string;
 }
@@ -106,6 +108,8 @@ export interface CreateIndexInput {
 export interface RebuildIndexInput {
   /** Повторить сборку, даже если она уже идёт. */
   force?: boolean;
+  /** Роль агента запроса — видимость agent-фактов в корпусе `facts`. */
+  agentRole?: string;
   /** Рабочий каталог (источник `files`). */
   workingDir?: string;
 }
@@ -123,6 +127,7 @@ export interface IndexManagerDeps {
   listFacts: (opts: {
     status?: 'active';
     projectId?: string;
+    agentRole?: string;
     allProjects?: boolean;
   }) => Promise<MemoryFactRecord[]>;
   /** Настройки плагина (нормализованные). */
@@ -338,7 +343,12 @@ export class IndexManager {
     };
     await indexes.saveIndex(index);
     this._track(
-      this._build(index, { targetGeneration: 1, previousGeneration: 0, workingDir: input.workingDir }),
+      this._build(index, {
+        targetGeneration: 1,
+        previousGeneration: 0,
+        workingDir: input.workingDir,
+        agentRole: input.agentRole,
+      }),
     );
     return { index, state: 'building', stale: false };
   }
@@ -373,6 +383,7 @@ export class IndexManager {
         targetGeneration: target,
         previousGeneration: current.generation,
         workingDir: input.workingDir,
+        agentRole: input.agentRole,
       }),
     );
     return { index: building, state: 'building', stale: false };
@@ -407,11 +418,20 @@ export class IndexManager {
    */
   private async _build(
     index: MemoryIndexRecord,
-    options: { targetGeneration: number; previousGeneration: number; workingDir?: string },
+    options: {
+      targetGeneration: number;
+      previousGeneration: number;
+      workingDir?: string;
+      agentRole?: string;
+    },
   ): Promise<void> {
     const indexes = this._indexes();
     try {
-      const documents = await this._collectDocuments(index, options.workingDir);
+      const documents = await this._collectDocuments(
+        index,
+        options.workingDir,
+        options.agentRole,
+      );
       const chunks = this._chunkDocuments(documents);
       const embedded = await embedTexts(
         this._deps.facade,
@@ -473,17 +493,24 @@ export class IndexManager {
   private async _collectDocuments(
     index: MemoryIndexRecord,
     workingDir?: string,
+    agentRole?: string,
   ): Promise<SourceDocument[]> {
     if (index.source.kind === 'facts') {
-      // Инстансный индекс по фактам — корпус **всего** инстанса (все
-      // активные факты, независимо от проекта). Проектный — факты проекта
-      // (и факты без проекта) — как раньше.
+      // Инстансный индекс по фактам — корпус **всего** инстанса. Проектный —
+      // факты проекта (и видимые в нём). В обоих случаях — только видимые
+      // запросу факты: `shared` в скоупе индекса + agent-факты запрашивающей
+      // роли (`agentRole`); чужие agent-факты в корпус не попадают (ADR-160).
       const facts =
         index.scope === 'instance'
-          ? await this._deps.listFacts({ status: 'active', allProjects: true })
+          ? await this._deps.listFacts({
+              status: 'active',
+              allProjects: true,
+              ...(agentRole ? { agentRole } : {}),
+            })
           : await this._deps.listFacts({
               status: 'active',
               ...(index.projectId ? { projectId: index.projectId } : {}),
+              ...(agentRole ? { agentRole } : {}),
             });
       return facts.map((fact) => ({
         documentId: fact.id,

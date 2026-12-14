@@ -70,7 +70,7 @@ import {
   // PROP-135 Ф6b-1: профили и пулы исполнения — admin-API (`/api/v2/execution/*`).
   createExecutionRoutes,
   createPluginsRoutes, createPluginSettingsRoutes,
-  createMemoryRoutes, MEMORY_PLUGIN_NAME,
+  createMemoryRoutes,
   createMetaRoutes,
   // ADR-099: приёмник журнала внешних запросов (scope `providers` и др.) —
   // тот же sink, что регистрируется в `configureEgressRuntime`.
@@ -135,8 +135,10 @@ import { ProjectInstructionsResolver, createInstructionsInfoResolver } from '../
 import { autoDetachOnSteer } from '../../engine/background/auto-detach.js';
 import { executeToolDef } from '../../engine/tools/tool-execution.js';
 import { MemoryProviderUnavailableError } from '../routes/memory.js';
+import { MemoryProviderRegistry } from '../../engine/memory/providers.js';
 import { resolvePluginServerPolicy } from '../../engine/plugins/hybrid-policy.js';
 import { resolveProjectSkillSeed } from '../../engine/skills/seed.js';
+import type { PluginsChangedHook, PluginsChangedInfo } from '../../events/plugins-events.js';
 import { syncMcpManagerFromRegistry } from '../../engine/mcp/manager-sync.js';
 import { createMcpSecretGuard } from '../mcp-secret-guard.js';
 import { mergeMcpSeedDefaults } from './remote-mcp-seed.js';
@@ -214,6 +216,39 @@ export interface StandaloneRoutesContext {
   subscribeWsSession?: (userId: string, sessionId: string) => void;
 }
 
+/** Действия жизненного цикла плагинов: меняют состав активаций (ADR-160 Ф10). */
+const PLUGIN_PIPELINE_LIFECYCLE_ACTIONS: ReadonlySet<PluginsChangedInfo['action']> = new Set([
+  'enable',
+  'disable',
+  'install',
+  'uninstall',
+  'update',
+  'rollback',
+  'approve',
+]);
+
+/**
+ * ADR-160 (Ф10): обёртка `onPluginsChanged`: публикует событие и после
+ * жизненного действия плагина запускает синхронизацию шаблонов пайплайнов
+ * плагинов (fire-and-forget, ошибка — только в лог).
+ */
+function pluginsChangedWithPipelineSync(
+  publish: PluginsChangedHook,
+  sync: () => Promise<unknown>,
+): PluginsChangedHook {
+  return (info) => {
+    publish(info);
+    if (!PLUGIN_PIPELINE_LIFECYCLE_ACTIONS.has(info.action)) return;
+    void sync().catch((err: unknown) => {
+      console.warn(
+        `[pipelines] синхронизация шаблонов плагинов не выполнена: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    });
+  };
+}
+
 /**
  * Смонтировать все `/api/v2/*`-роуты в порядке, идентичном прежнему
  * `createStandaloneApp`.
@@ -253,6 +288,11 @@ export function mountStandaloneRoutes(
   // профилей — валидация `browser_profile` у агента/проекта/сессии.
   const browserProfiles: ExecutionProfileCatalog | undefined =
     browserProfileCatalog(deps.executionRouter);
+  // ADR-160: реестр активных провайдеров памяти (плагины с `provides.memory`) —
+  // единый для портала памяти, вкладки «Память» и инстансного дефолта.
+  const memoryProviders = new MemoryProviderRegistry(deps.pluginRuntime.host);
+  const defaultMemoryProvider = (): string =>
+    deps.pluginRuntime.config.memory?.defaultProvider ?? '';
   /** ADR-075: эффективная политика workspace вне root — live-изменяется `onWorkspacePolicyChange`. */
   let effectiveWorkspaceOutsideRootPolicy: WorkspaceOutsideRootPolicy = deps.workspaceOutsideRootPolicy;
   /**
@@ -346,7 +386,9 @@ export function mountStandaloneRoutes(
             memory: {
               facts: deps.storageContext.memoryFacts,
               indexes: deps.storageContext.memoryIndexes,
-              isPluginActive: () => deps.pluginRuntime.host.isActive(MEMORY_PLUGIN_NAME),
+              // ADR-160: активность — по реестру провайдеров памяти.
+              isPluginActive: (providerName: string) => memoryProviders.isProvider(providerName),
+              defaultProvider: defaultMemoryProvider(),
             },
           }
         : {}),
@@ -1815,7 +1857,11 @@ export function mountStandaloneRoutes(
     {
       // Инвариант 27: реестр плагинов виден второму клиенту без перезагрузки
       // страницы (статусы `active`/`pending approval` не «залипают»).
-      onPluginsChanged: pluginsChangedPublisher(eventBus),
+      // ADR-160 Ф10: жизненный цикл плагина — синхронизация шаблонов пайплайнов.
+      onPluginsChanged: pluginsChangedWithPipelineSync(
+        pluginsChangedPublisher(eventBus),
+        () => deps.syncPluginPipelines(),
+      ),
     },
   ));
 
@@ -1833,8 +1879,16 @@ export function mountStandaloneRoutes(
         facts: deps.storageContext.memoryFacts,
         indexes: deps.storageContext.memoryIndexes,
       },
-      // Активен ли плагин памяти в процессе — реестр активаций хоста (ADR-090).
-      isPluginActive: () => deps.pluginRuntime.host.isActive(MEMORY_PLUGIN_NAME),
+      // ADR-160: активность провайдера — реестр провайдеров памяти.
+      isPluginActive: (providerName: string) => memoryProviders.isProvider(providerName),
+      // ADR-160 Ф8: реестр провайдеров и проекты (для `missing`) — портал/статистика/очистка.
+      providers: () => memoryProviders.list(),
+      listProjects: async () => {
+        const projects = await deps.storageContext.projects.list();
+        return projects.map((project) => ({ memoryProvider: project.memory?.provider ?? null }));
+      },
+      ...(securityAudit ? { securityAudit } : {}),
+      defaultProvider: defaultMemoryProvider(),
       // М2: мутации индексов — через админ-тул плагина памяти (реестр тулов).
       // Контекст вызова (sessionId/messageId) создаёт вызывающая сторона:
       // сессии у портала нет — это служебный вызов инстанса.
@@ -1858,12 +1912,13 @@ export function mountStandaloneRoutes(
       resolveProject: async (projectId) => {
         const project = await deps.storageContext.projects.load(projectId);
         if (!project) return null;
-        if (!project.workspace) return { id: project.id };
+        const memoryProvider = project.memory?.provider ?? null;
+        if (!project.workspace) return { id: project.id, memoryProvider };
         const root = config.workspacesRoot ?? join(dataDir, 'workspaces');
         const workspace = isAbsolute(project.workspace)
           ? normalize(project.workspace)
           : resolve(root, project.workspace);
-        return { id: project.id, workspace };
+        return { id: project.id, workspace, memoryProvider };
       },
       // Каталог данных — рабочий каталог для источника `facts` (нет workspace).
       dataDir,

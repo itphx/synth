@@ -55,6 +55,7 @@ import type { DocumentRepository } from '../../storage/ports/document-repository
 import type { MaintenanceAuditRepository } from '../../storage/ports/maintenance-audit-repository.js';
 import type { VaultSecretRepository } from '../../storage/ports/vault-secret-repository.js';
 import type { SSHKeyRepository } from '../../storage/ports/ssh-key-repository.js';
+import type { MemoryFactRepository } from '../../storage/ports/memory-fact-repository.js';
 import type {
   StorageBackendKind,
   StorageHealth,
@@ -135,6 +136,11 @@ export interface MaintenanceToolsDeps {
    * (`StorageContext.providers`) для той же проверки. Не задан — `skipped`.
    */
   providers?: DocumentRepository<ProviderConfig>;
+  /**
+   * ADR-160 Ф7 (S13 п4): порт фактов памяти (`StorageContext.memoryFacts`) —
+   * проверка `memory-secrets` в `synth_maintenance_doctor`. Не задан — `skipped`.
+   */
+  memoryFacts?: MemoryFactRepository;
 }
 
 /** Поля `extra`, которые читают тулы обслуживания. */
@@ -361,6 +367,8 @@ export const synthMaintenanceDoctorTool: ToolDefinition = {
         // имена провайдеров через порты документов.
         ...(deps.agents !== undefined ? { agents: deps.agents } : {}),
         ...(deps.providers !== undefined ? { providers: deps.providers } : {}),
+        // ADR-160 Ф7 (S13 п4): скан фактов памяти на секреты.
+        ...(deps.memoryFacts !== undefined ? { memoryFacts: deps.memoryFacts } : {}),
       });
     } catch (err) {
       return fail('maintenance.read_failed', { op: this.name, error: errorText(err) });

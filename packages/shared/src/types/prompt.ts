@@ -56,9 +56,11 @@ export interface PromptMemoryBlock {
  * блок пуст) — аддитивно, старые записи остаются валидными.
  */
 export interface PromptMemoryMeta {
-  /** Блок фактов памяти (`plugin.synth-plugin-memory.facts`). */
+  /** ADR-160: провайдер памяти, чьи блоки ушли в промпт хода. */
+  provider?: string;
+  /** Блок фактов памяти (`plugin.<provider>.facts`). */
   facts?: PromptMemoryBlock;
-  /** Блок recall-контекста (`plugin.synth-plugin-memory.recall`). */
+  /** Блок recall-контекста (`plugin.<provider>.recall`). */
   recall?: PromptMemoryBlock;
 }
 
@@ -172,8 +174,11 @@ export interface PromptToolDetail {
    * адресные ssh-тулы в режиме `ssh.mode = 'agent'`).
    */
   reason?: 'mode' | 'role' | 'admin_disabled' | 'dependency' | 'workspace' | 'storage' | 'policy';
-  /** ADR-071 §2.1: источник инструмента (`built-in` — слой `tools`). */
-  source: 'built-in';
+  /**
+   * ADR-071 §2.1 / ADR-160: источник инструмента — `built-in` (слой `tools`)
+   * либо `plugin` (слой `plugin.tools`, ADR-090).
+   */
+  source: 'built-in' | 'plugin';
   /** ADR-071 §2.6: длина `JSON.stringify` LLM-определения тула (как слой `tools`). */
   chars?: number;
   /** ADR-071 §2.6: оценка токенов (`ceil(chars / ratio)`) — значение оценочное. */

@@ -226,6 +226,35 @@ describe('StatsTab — таблицы инструментов и MCP (ADR-071 �
     expect(text).toContain('Source')
   })
 
+  it('ADR-160: плагинный тул (source: plugin) виден в таблице с меткой «plugin»', async () => {
+    mocks.getSessionPrompt.mockResolvedValue({
+      ...promptInfo,
+      manifest: { ...promptInfo.manifest, toolsPolicy: 'consistency' },
+      toolsDetail: [
+        ...toolsDetail,
+        {
+          name: 'plugin_synth_memory_memory_search',
+          capabilities: ['memory'],
+          available: true,
+          source: 'plugin' as const,
+          chars: 120,
+          estTokens: 30,
+          ratio: 4,
+        },
+      ],
+    })
+    const container = await renderStats()
+    const section = await expandSection(container, 'Built-in tools')
+    const row = container.querySelector('[data-testid="stats-tool-plugin_synth_memory_memory_search"]')
+    expect(row).not.toBeNull()
+    expect(row?.getAttribute('data-source')).toBe('plugin')
+    expect(section.textContent).toContain('plugin_synth_memory_memory_search')
+    expect(
+      row?.querySelector('[data-testid="stats-tool-source-plugin"]')?.textContent,
+    ).toBe('plugin')
+    expect(section.textContent).toContain('built-in')
+  })
+
   it('reason=dependency → отдельная подпись «нет зависимости» (ADR-078)', async () => {
     mocks.getSessionPrompt.mockResolvedValue({
       ...promptInfo,

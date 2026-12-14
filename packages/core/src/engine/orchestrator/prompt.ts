@@ -21,8 +21,7 @@
  *  - `collectComposerMcpServers` — данные MCP-серверов для блоков
  *    `mcp.servers`/`mcp.status` (ADR-071 §2.2);
  *  - `resolveProjectInstructions` (+ мемоизация на ход, ADR-069 §3.5/R5) и
- *    `instructionsInjectionPolicy` (ADR-069 §5.2);
- *  - `memoryPromptAvailable` — инструкция по памяти в промпте (ADR-107).
+ *    `instructionsInjectionPolicy` (ADR-069 §5.2).
  *
  * Инварианты: ADR-070 (композер — единственный сборщик системного промпта),
  * ADR-071 (политики и MCP-скоуп), ADR-069 (проектные инструкции и threat-scan),
@@ -36,17 +35,17 @@ import type {
   Session,
   SessionMode,
   ToolsPolicy,
+  ToolDefinition,
 } from '@itphx/synth-shared';
-import { MessageRole } from '@itphx/synth-shared';
+import { MessageRole, pluginToolLocalName } from '@itphx/synth-shared';
 import type { DebugCollector } from '../../debug.js';
 import { warning } from '../../logger.js';
 import type { ToolRegistry } from '../tools/registry.js';
 import type { ComposerContext, ComposerInstructions, ComposerMcpServer } from '../context/composer.js';
 import type { ProjectInstructionsResolver } from '../context/instructions.js';
-import { isMemoryPromptAvailable } from '../context/memory-availability.js';
 import { agentKeyOf } from '../context/prompt-state.js';
 import { computeToolAvailability } from '../permission/availability.js';
-import { MEMORY_PLUGIN_NAME } from '../plugins/memory-namespace.js';
+import { resolveMemoryProvider } from '../memory/policy.js';
 import type { McpScopeDecision } from '../mcp/scope.js';
 import type { ComposerSkillsCatalog } from '../skills/catalog.js';
 import { resolveHistoryNormalization } from './history-normalize.js';
@@ -201,27 +200,6 @@ export function buildToolSelection(
 }
 
 /**
- * ADR-107: нужна ли агенту инструкция по памяти в системном промпте.
- *
- * Доступность — не «вообще плагин установлен», а **в этой сессии**:
- * - память проекта не выключена (`project.memory.enabled !== false`);
- * - у агента есть capability `memory` (иначе тулы ему не предназначены);
- * - в реестре есть хотя бы один не отключённый админом тул плагина памяти.
- */
-export function memoryPromptAvailable(
-  source: OrchestratorDepsSource,
-  project: Project | null | undefined,
-  agentDef: AgentDefinition | undefined,
-): boolean {
-  return isMemoryPromptAvailable({
-    project,
-    agentCapabilities: agentDef?.capabilities,
-    tools: source.toolRegistry?.listPlugin(MEMORY_PLUGIN_NAME) ?? [],
-    isAdminDisabled: (tool) => isAdminDisabled(source, tool),
-  });
-}
-
-/**
  * ADR-070 §2.1/§2.5: единая сборка `ComposerContext` для `compose`/`manifest`.
  * `toolSelection` (для манифеста `tools`/`plugin.tools`/`mcp.tools`)
  * передаётся только диагностикой; `project` — уже загруженный проект
@@ -261,6 +239,10 @@ export function buildComposerContext(
     turnId?: string;
     /** Фоновая работа разрешена (`isBackgroundEnabled()`) — блок `background`. */
     backgroundAvailable?: boolean;
+    /** ADR-160: выбранный провайдер памяти (`null` — памяти нет). */
+    memoryProvider?: string | null;
+    /** ADR-160: имена всех активных провайдеров памяти. */
+    memoryProviders?: string[];
   },
 ): ComposerContext {
   const {
@@ -269,6 +251,17 @@ export function buildComposerContext(
     skillsCatalog, instructions, schedulerActive, interviewEligible, schedulerCurrentTurn,
     query, turnId, backgroundAvailable,
   } = args;
+  // ADR-160: политика памяти — выбранный провайдер и набор всех активных
+  // провайдеров (по нему композер отличает блоки провайдеров памяти).
+  const memoryResolution = resolveMemoryProvider({
+    project: project ?? null,
+    defaultProvider: source.memoryDefaultProvider,
+    registry: source.memoryProviders,
+  });
+  const memoryProvider = args.memoryProvider !== undefined
+    ? args.memoryProvider
+    : memoryResolution.provider;
+  const memoryProviders = args.memoryProviders ?? source.memoryProviders.names();
   return {
     session,
     agentDef,
@@ -290,7 +283,14 @@ export function buildComposerContext(
     userId: session.userId,
     showInterview: session.settings.showInterview,
     interviewEligible,
-    memoryAvailable: memoryPromptAvailable(source, project, agentDef),
+    memoryProvider,
+    memoryProviders,
+    // ADR-160: локальные имена тулов плагина — для подстановки
+    // `{{tool:<local>}}` в текстах блоков с provenance `plugin:<name>`.
+    pluginLocalTools: (plugin) =>
+      (source.toolRegistry?.listPlugin(plugin) ?? [])
+        .map((tool) => pluginToolLocalName(tool.name, plugin))
+        .filter((name): name is string => name !== undefined),
     backgroundAvailable: backgroundAvailable ?? false,
     stickyNotes: session.stickyNotes,
     summaryContent: summaryContent || undefined,
@@ -612,10 +612,14 @@ export async function getPromptInfo(
   const promptState = session.promptStates?.[agentKeyOf(effectiveAgentRole)] ?? null;
   const lastPromptMeta = lastPromptMetaFn(session, effectiveAgentRole);
   const history = buildPromptHistoryInfoFn(session, effectiveAgentRole, tokenRatio);
-  // ADR-071 §2.6: per-tool данные встроенных инструментов для таблицы статистики.
+  // ADR-071 §2.6 / ADR-160: per-tool данные для таблицы статистики — встроенные
+  // инструменты (`listBuiltin`) и все активные плагинные (`listPlugin`).
   // Доступность считается тем же `computeToolAvailability`, что и в запросе;
   // admin-disabled помечается отдельной причиной и имеет приоритет.
-  const toolsDetail: PromptToolDetail[] = (source.toolRegistry?.listBuiltin() ?? []).map((tool) => {
+  const toToolDetail = (
+    tool: ToolDefinition,
+    detailSource: PromptToolDetail['source'],
+  ): PromptToolDetail => {
     const availability = computeToolAvailability(tool.name, tool.capabilities, {
       sessionMode,
       planMode,
@@ -640,12 +644,17 @@ export async function getPromptInfo(
       capabilities: [...tool.capabilities],
       available: !adminDisabled && availability.available,
       ...(reason ? { reason } : {}),
-      source: 'built-in' as const,
+      source: detailSource,
       chars,
       estTokens: estimateTokens(chars, tokenRatio),
       ratio: tokenRatio,
       ...(adminDisabled ? { adminDisabled: true } : {}),
     };
-  });
+  };
+  const builtinToolsDetail = (source.toolRegistry?.listBuiltin() ?? [])
+    .map((tool) => toToolDetail(tool, 'built-in'));
+  const pluginToolsDetail = (source.toolRegistry?.listPlugin() ?? [])
+    .map((tool) => toToolDetail(tool, 'plugin'));
+  const toolsDetail: PromptToolDetail[] = [...builtinToolsDetail, ...pluginToolsDetail];
   return { manifest, history, promptState, lastPromptMeta, toolsDetail };
 }

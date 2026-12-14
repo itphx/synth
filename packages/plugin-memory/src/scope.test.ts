@@ -1,5 +1,5 @@
 /**
- * Тесты скоупа памяти: явный поиск (`memory_search`) ограничен проектом хода.
+ * Тесты скоупа памяти: явный поиск (`search`) ограничен проектом хода.
  *
  * Правило одно для тула и для блоков промпта (docs/MEMORY.md §3 — «одна
  * реализация recall»): проект сессии задан → факты этого проекта **и** общие
@@ -21,7 +21,7 @@ async function seedFact(
   const ts = '2026-10-20T10:00:00.000Z';
   await storage.memoryFacts.save({
     id: over.id,
-    namespace: 'plugin:synth-plugin-memory',
+    namespace: 'plugin:synth-memory',
     version: 1,
     text: over.text,
     kind: 'observation',

@@ -86,6 +86,9 @@ import type { ToolRegistry } from '../../engine/tools/registry.js';
 import type { PromptBlockRegistry } from '../../engine/context/prompt-block-registry.js';
 import type { EventBus } from '../../events/bus.js';
 import type { MemoryTelemetryRecorder } from '../../metrics/collectors/memory.js';
+import type { SessionManager } from '../../sessions/manager.js';
+import type { SecretUseAuthorityGate } from '../../security/can-use-secret.js';
+import type { PluginSecretsConfig } from '../../engine/plugins/secrets-service.js';
 import { ProviderFactory } from '../../providers/index.js';
 import { toCoreProviderConfig } from '../../engine/router/index.js';
 import { PluginFacadeError } from '../../engine/plugins/activation.js';
@@ -104,7 +107,13 @@ import { PluginProcessManager } from '../../engine/plugins/remote/process.js';
  */
 type PluginPorts = Pick<
   StorageContext,
-  'pluginAudit' | 'pluginLock' | 'secrets' | 'memoryFacts' | 'memoryIndexes'
+  | 'pluginAudit'
+  | 'pluginLock'
+  | 'secrets'
+  | 'memoryFacts'
+  | 'memoryIndexes'
+  | 'projects'
+  | 'securityAudit'
 >;
 
 /** Зависимости сборки контура плагинов (`deps.ts` — композиционный корень). */
@@ -143,6 +152,17 @@ export interface CreatePluginServicesInput {
    * помечаются «не проверен сервером».
    */
   getServerPluginPolicy?: () => PluginServerPolicy | undefined | Promise<PluginServerPolicy | undefined>;
+  /**
+   * Менеджер сессий — источник карты обфускации для `facade.secrets`
+   * (ADR-160 Ф7, S13 п1).
+   */
+  sessionManager: SessionManager;
+  /** Сужающий слой Authority для `canUseSecret` (PROP-145 фаза 5d). */
+  secretAuthority?: SecretUseAuthorityGate;
+  /** Режим инстанса (standalone → локальный владелец ADMIN, инвариант 19). */
+  instanceMode?: 'standalone' | 'managed' | 'hybrid';
+  /** Политика секретов при записи факта плагина (default `'reject'`). */
+  memorySecretPolicy?: 'reject' | 'mask' | 'off';
 }
 
 /**
@@ -167,8 +187,32 @@ export function createPluginServices(input: CreatePluginServicesInput) {
     eventBus,
     memoryTelemetry,
     getServerPluginPolicy,
+    sessionManager,
+    secretAuthority,
+    instanceMode,
+    memorySecretPolicy,
   } = input;
-  const { pluginAudit, pluginLock, secrets, memoryFacts, memoryIndexes } = storage;
+  const {
+    pluginAudit,
+    pluginLock,
+    secrets,
+    memoryFacts,
+    memoryIndexes,
+    projects,
+    securityAudit,
+  } = storage;
+
+  // ADR-160 Ф7 (S13 п1): сервис секретов фасада — обфускация/деобфускация
+  // поверх карты обфускации сессии и vault-резолвера; карта/ссылки сессии
+  // читаются через `sessionManager`, значения vault — через порт секретов.
+  const pluginSecrets: PluginSecretsConfig = {
+    sessionManager,
+    ...(secrets ? { vaultSecrets: secrets } : {}),
+    ...(projects ? { loadProject: (projectId: string) => projects.load(projectId) } : {}),
+    ...(instanceMode ? { instanceMode } : {}),
+    ...(secretAuthority ? { authority: secretAuthority } : {}),
+    ...(securityAudit ? { audit: securityAudit } : {}),
+  };
 
   // ADR-090 (Ф5б-1): рантайм плагинов — старт-активация установленного
   // (`plugins.lock.json` — источник истины), список со статусом активации и
@@ -259,6 +303,9 @@ export function createPluginServices(input: CreatePluginServicesInput) {
     // Инвариант 27: мутации памяти плагином публикуют `memory.updated`
     // (chokepoint — scoped-обёртка портов, `engine/plugins/scoped-memory.ts`).
     memoryEvents: eventBus,
+    // ADR-160 Ф7: секреты фасада + политика секретов при записи факта.
+    secrets: pluginSecrets,
+    ...(memorySecretPolicy ? { memorySecretPolicy } : {}),
     // Ф7 (ADR-090): серверная политика плагинов в гибриде (Уровень 1 —
     // cooperative). Не задана — сервера нет: плагины работают, но помечаются
     // «не проверен сервером».

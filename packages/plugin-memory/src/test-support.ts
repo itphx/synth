@@ -17,7 +17,7 @@ import type { PromptBlockProvider } from '@itphx/synth-shared';
 import type { MemoryTelemetryInput } from './telemetry.js';
 
 /** Имя плагина в тестах (совпадает с именем манифеста `synth.pack`). */
-export const TEST_PLUGIN_NAME = 'synth-plugin-memory';
+export const TEST_PLUGIN_NAME = 'synth-memory';
 
 /** Настоящее in-memory хранилище инстанса (порты фактов и индексов). */
 export function createTestStorage(): StorageContext {
@@ -57,6 +57,8 @@ export interface TestFacadeOptions {
    * плагин обязан это переживать (фича-детект).
    */
   memoryTelemetry?: (input: MemoryTelemetryInput) => void;
+  /** ADR-160 Ф7: сервис секретов фасада (`facade.secrets`) — фейк/реальный. */
+  secrets?: PluginFacade['secrets'];
 }
 
 /**
@@ -154,6 +156,7 @@ export function createTestFacade(options: TestFacadeOptions = {}): TestFacade {
       (options.settings ?? {}) as Readonly<T>,
     ...(options.embedding ? { embedding: options.embedding } : {}),
     ...(options.memoryTelemetry ? { memoryTelemetry: options.memoryTelemetry } : {}),
+    ...(options.secrets ? { secrets: options.secrets } : {}),
   };
 
   return { facade, promptBlocks, tools, disposers };
@@ -165,21 +168,24 @@ export function blockCtx(over: {
   projectId?: string;
   query?: string;
   turnId?: string;
+  language?: string;
+  mode?: 'plan' | 'act' | 'yolo';
+  agentRole?: string;
 } = {}): {
   sessionId: string;
   agentRole: string;
   language: string;
   projectId?: string;
-  mode: 'act';
+  mode: 'plan' | 'act' | 'yolo';
   query?: string;
   turnId?: string;
 } {
   return {
     sessionId: over.sessionId ?? 's1',
-    agentRole: 'assistant',
-    language: 'ru',
+    agentRole: over.agentRole ?? 'assistant',
+    language: over.language ?? 'ru',
     ...(over.projectId ? { projectId: over.projectId } : {}),
-    mode: 'act',
+    mode: over.mode ?? 'act',
     ...(over.query ? { query: over.query } : {}),
     ...(over.turnId ? { turnId: over.turnId } : {}),
   };
@@ -189,19 +195,25 @@ export function blockCtx(over: {
  * Контекст исполнения тула (суженный контекст плагинного тула, ADR-107).
  *
  * `projectId` — проект сессии (ADR-107: хост прокидывает его в суженный
- * контекст); нужен тулу `memory_search`, чтобы ограничить поиск данными
+ * контекст); нужен тулу `search`, чтобы ограничить поиск данными
  * своего проекта.
  */
-export function toolCtx(sessionId = 's1', projectId?: string): {
+export function toolCtx(
+  sessionId = 's1',
+  projectId?: string,
+  agentRole: string | null = 'assistant',
+): {
   sessionId: string;
   messageId: string;
   workingDir: string;
   projectId?: string;
+  agentRole?: string;
 } {
   return {
     sessionId,
     messageId: 'm1',
     workingDir: '/ws',
     ...(projectId ? { projectId } : {}),
+    ...(agentRole ? { agentRole } : {}),
   };
 }

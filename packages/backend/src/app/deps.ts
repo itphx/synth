@@ -136,6 +136,8 @@ import {
   disableProjectBindings,
 } from '@itphx/synth-core';
 import type { BootRecoveryPlan } from '@itphx/synth-core';
+import type { MemoryProviderSource } from '@itphx/synth-core';
+import { MemoryProviderRegistry } from '@itphx/synth-core';
 import type {
   EventsRuntimeSettings,
   MetricsRegistry,
@@ -739,6 +741,15 @@ export async function createBackendDeps(
         // Живой резолвер: retention-настройка применяется на каждом тике.
         getRetentionDays: () => backgroundSettings.getRetentionDays(),
       });
+  // ADR-160: реестр провайдеров памяти читает активации хоста плагинов на
+  // каждый вызов; сам `PluginRuntime` создаётся ниже (он зависит от
+  // оркестратора) — источник late-bound.
+  let pluginActivationHost: { listActivations(): ReturnType<MemoryProviderSource['listActivations']> } | null = null;
+  const memoryProviderSource: MemoryProviderSource = {
+    listActivations: () => pluginActivationHost?.listActivations() ?? [],
+  };
+  const memoryProviderRegistry = new MemoryProviderRegistry(memoryProviderSource);
+
   // ADR-095 (шаг B3): контур наблюдаемости (метрики вложений и их sink-хук,
   // GC осиротевших вложений, уборка временных каталогов медиа-раннера, доменные
   // коллекторы ADR-094, телеметрия памяти ADR-107 и append-only журнал
@@ -765,6 +776,8 @@ export async function createBackendDeps(
     eventBus,
     sessionManager,
     attachmentsSettings,
+    // ADR-160: метрики памяти — по активным провайдерам (лейбл `provider`).
+    memoryProviders: () => memoryProviderRegistry.names(),
   });
 
   // ADR-095 (шаг B9): исходящие вебхуки — реестр подписок (signing-секрет
@@ -1219,6 +1232,16 @@ export async function createBackendDeps(
   // получены деструктуризацией (`createProviderCatalog` выше), своих правил
   // `deps.ts` не держит.
 
+  // ADR-090 (Ф5б-2): эффективный конфиг слоя = config.yaml (+env) поверх
+  // runtime-настроек (`settings.json`/PG): админка `/api/v2/settings/plugins`
+  // пишет runtime, рантайм собирается при старте (применение — рестартом,
+  // инвариант 24), поэтому слияние делается **здесь**, а не в рантайме.
+  // ADR-160: он же даёт инстансный дефолт провайдера памяти оркестратору.
+  const effectivePluginsConfig = mergePluginsConfig(
+    config.synth.plugins,
+    await settingsStore.getPlugins(),
+  );
+
   // ADR-095 (шаг B14): сборка оркестратора хода — доменный сборщик
   // `app/orchestrator-services.ts`: реестр подтверждений (ADR-106 Ф3), снимок
   // метаданных инстанса для `synth_info` (Workstream A1), планировщик загрузки
@@ -1269,6 +1292,8 @@ export async function createBackendDeps(
     resolveModelAccess,
     resolveModelAccessPrincipal,
     memoryTelemetry,
+    memoryProviderSource,
+    memoryDefaultProvider: effectivePluginsConfig.memory?.defaultProvider ?? '',
     commandAuditLog,
     commandPolicyProvider,
     automationRuntime,
@@ -1307,15 +1332,6 @@ export async function createBackendDeps(
     getRequestSessionService: () => requestSessionService,
   });
 
-  // ADR-090 (Ф5б-2): эффективный конфиг слоя = config.yaml (+env) поверх
-  // runtime-настроек (`settings.json`/PG): админка `/api/v2/settings/plugins`
-  // пишет runtime, рантайм собирается при старте (применение — рестартом,
-  // инвариант 24), поэтому слияние делается **здесь**, а не в рантайме.
-  const effectivePluginsConfig = mergePluginsConfig(
-    config.synth.plugins,
-    await settingsStore.getPlugins(),
-  );
-
   // ADR-095 (шаг B12): контур плагинов — менеджер процессов удалённых плагинов
   // (транспорты `inline`/`remote`), сервис эмбеддингов фасада (только через
   // Gateway, инвариант 3) и рантайм установки/активации — доменный сборщик
@@ -1333,6 +1349,10 @@ export async function createBackendDeps(
       secrets: storageContext.secrets,
       memoryFacts: storageContext.memoryFacts,
       memoryIndexes: storageContext.memoryIndexes,
+      // ADR-160 Ф7 (S13 п1): проекты (загрузчик для canEditProject) и журнал
+      // security-аудита — для `facade.secrets`.
+      projects: storageContext.projects,
+      securityAudit: storageContext.securityAudit,
     },
     orchestrator,
     promptBlocks,
@@ -1341,7 +1361,13 @@ export async function createBackendDeps(
     resolveModelCompatibility,
     eventBus,
     memoryTelemetry,
+    // ADR-160 Ф7 (S13 п1): сервис секретов фасада — карта сессии + vault-резолвер.
+    sessionManager,
+    ...(secretAuthority ? { secretAuthority } : {}),
   });
+  // ADR-160: хост плагинов готов — реестр провайдеров памяти читает его
+  // активации (late-bound источник выше).
+  pluginActivationHost = pluginRuntime.host;
 
   const processMessage = orchestrator.createProcessMessage();
 
@@ -1439,7 +1465,7 @@ export async function createBackendDeps(
   // (ADR-096), permission-слой (ADR-029), промпт (ADR-070), Gateway (ADR-036).
   // HTTP-роутов у движка нет (Э6): его получают рантайм автоматизации, шедулер
   // (`mode:'pipeline'`) и роут прогонов.
-  const { pipelineArtifacts, pipelineEngine } = await createPipelineServices({
+  const { pipelineArtifacts, pipelineEngine, syncPluginPipelines } = await createPipelineServices({
     // Корень рабочих каталогов шага — обязательное поле конфига инстанса.
     workspacesRoot: config.workspacesRoot,
     // Порты слоя хранения (ADR-096): спецификации пайплайнов проекта, прогоны и
@@ -1451,6 +1477,9 @@ export async function createBackendDeps(
       blobRefs: storageContext.blobRefs,
     },
     storageDegraded,
+    // ADR-160 (Ф10): активные плагины — источник шаблонов пайплайнов инстанса.
+    // Геттер читает активации хоста в момент вызова (хост уже создан выше).
+    pluginActivations: () => pluginActivationHost?.listActivations() ?? [],
     metrics,
     runtimeDeps,
     permissionSettings,
@@ -1563,6 +1592,12 @@ export async function createBackendDeps(
       settingsStore,
       sessionManager,
       projectStore,
+      // ADR-160 (Ф11): порты миграций данных памяти/пайплайнов/проектов.
+      memoryFacts: storageContext.memoryFacts,
+      memoryIndexes: storageContext.memoryIndexes,
+      projects: storageContext.projects,
+      projectPipelines: storageContext.projectPipelines,
+      pipelines: storageContext.pipelines,
       // ADR-097: под PG — advisory-лок драйвера вместо файлового `{dataDir}/migrate`.
       ...(storageContext.locks
         ? { mutex: storageContext.locks.createMutex({ name: 'startup-migrate' }) }
@@ -1714,6 +1749,9 @@ export async function createBackendDeps(
     pipelines: pipelineStore,
     // ADR-101 (Э5): движок пайплайнов (второй движок) — HTTP-роутов нет (Э6).
     pipelineEngine,
+    // ADR-160 (Ф10): синхронизация шаблонов пайплайнов плагинов (старт-вызов
+    // в `main.ts` и хуки жизненного цикла плагинов).
+    syncPluginPipelines,
     // ADR-101 §9/ADR-116: хранилище артефактов прогонов поверх blob-порта —
     // получает HTTP-раздача `GET /pipeline-runs/:runId/artifacts/:name`.
     pipelineArtifacts,

@@ -8,6 +8,11 @@
 export { PluginHost, DEFAULT_EXTENSION_CONTRACT_VERSION } from './plugin-host.js';
 export type { PluginHostOptions } from './plugin-host.js';
 
+// ADR-160 Ф7: сервис секретов фасада (`facade.secrets`) — обфускация/
+// деобфускация поверх карты обфускации сессии и vault-резолвера.
+export { createPluginSecretsService } from './secrets-service.js';
+export type { PluginSecretValuesSource, PluginSecretsConfig } from './secrets-service.js';
+
 export {
   PLUGIN_ACTIVATION_STEPS,
   PLUGIN_FACADE_ERROR_CODES,
@@ -24,6 +29,7 @@ export {
   type PluginEmbedOptions,
   type PluginFacade,
   type PluginFacadeErrorCode,
+  type PluginSecretsService,
   type PluginLlmFilterOptions,
   type PluginLoadFailureReason,
   type PluginSettingsReader,
@@ -45,10 +51,10 @@ export {
 } from './embed.js';
 export type { PluginEmbedServiceOptions } from './embed.js';
 
-// ADR-090 (WP-F): ридер настроек плагина (`facade.getSettings`) — запись
-// плагина в `plugins.json` (только чтение).
-export { createPluginSettingsReader } from './settings.js';
-export type { PluginSettingsReaderOptions } from './settings.js';
+// ADR-090 (WP-F) / ADR-160 (Ф5): настройки плагина — чтение
+// (`facade.getSettings`) и запись (`writePluginSettings`) в `plugins.json`.
+export { createPluginSettingsReader, writePluginSettings } from './settings.js';
+export type { PluginSettingsReaderOptions, WritePluginSettingsOptions } from './settings.js';
 
 // Ф4а — `inline`-загрузчик кода плагина (bundle-only, containment, cache-busting).
 export {
@@ -156,15 +162,17 @@ export { readExactHostExceptions } from './exact-host-exceptions.js';
 // PROP-047 §2.1 (предпосылка A): scoped-доступ плагина к портам памяти —
 // namespace `plugin:<имя плагина>` навязывает хост (плагин его не выбирает).
 export {
+  MEMORY_SECRET_REJECTED_CODE,
+  MemorySecretRejectedError,
   PLUGIN_MEMORY_NAMESPACE_PREFIX,
   createScopedMemory,
   pluginMemoryNamespace,
 } from './scoped-memory.js';
-export type { PluginMemoryPorts } from './scoped-memory.js';
-
-// ADR-107 / PROP-047 §3: имя плагина памяти и namespace его памяти —
-// нейтральный модуль (HTTP-слой и коллектор метрик не зависят друг от друга).
-export { MEMORY_NAMESPACE, MEMORY_PLUGIN_NAME } from './memory-namespace.js';
+export type {
+  MemorySecretPolicy,
+  PluginMemoryPorts,
+  ScopedMemoryOptions,
+} from './scoped-memory.js';
 
 // Ф2 — модель доверия: статический сканер, install-policy, раскладка и lock.
 export {

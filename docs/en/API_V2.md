@@ -2,6 +2,15 @@
 
 > 🌐 **English** · [Russian](../API_V2.md)
 
+> ⚠️ RU-версия обновлена 2026-12-15 (ADR-160, мультипровайдерная память): **переведено** — §5.38
+> (новые эндпоинты `GET /memory/providers`, `GET /memory/providers/:name/stats`,
+> `DELETE /memory/providers/:name/data`, фильтры `audience`/`scope`/`agentRole`/`tags`,
+> `PATCH /memory/facts/:id`, аудит `memory`), §5.5 (`GET /sessions/:id/memory` — форма
+> `provider: {name, active, readiness, missing?}` и `projectMemory: {provider}`), §5.8
+> (`project.memory.provider`, поле `enabled` удалено), §5.36 (`GET/PUT /plugins/:name/settings`),
+> §5.35 (шаблоны памяти — `plugin:synth-memory:*`), §3.3 (`memory.updated` несёт `provider`,
+> `plugins.updated` — `action: 'settings'`).
+
 > ⚠️ RU-версия обновлена 2026-12-01 (адресная пагинация дерева сессий): в EN-файл **не перенесены**
 > `?project_id=none` (сессии без проекта) и аддитивное поле `main_total` страницы `GET /api/v2/sessions`
 > (§5.4) — число **основных** (не саб-агентских) сессий в текущем фильтре, не зависящее от
@@ -573,9 +582,10 @@ registries publish to the instance channel too: `agents.updated`, `mcp.updated`,
 `models.updated`, `execution.updated` (the execution profile catalogue and pools: `action` +
 `profileId`/`poolName`), `credentials.updated` (the external credentials layer, ADR-105: `action`
 + `credentialId`/`provider`, no tokens in the payload — an admin type, not delivered to `USER`) and
-`memory.updated` (instance memory, ADR-107: `scope` `facts`/`indexes` + `action` + the record `id`;
-no fact text, no embeddings, no index corpus in the payload — an admin type, not delivered to
-`USER`), `webhooks.updated` (the outbound webhook subscription registry, ADR-052 stage II: `action`
+`memory.updated` (instance memory, ADR-107/ADR-160: `scope` `facts`/`indexes` + `action` + the record
+`id` + `provider` — the name of the memory provider whose data changed; `audience`/`scope` do not go
+into the payload; no fact text, no embeddings, no index corpus in the payload — an admin type, not
+delivered to `USER`), `webhooks.updated` (the outbound webhook subscription registry, ADR-052 stage II: `action`
 + `subscriptionId?`; no signing secret and no target URL in the payload — an admin type, not
 delivered to `USER`) and `dictionaries.updated` (classification dictionaries, ADR-034/ADR-035:
 `action` `save`/`reset` + `category`/`lang`; no dictionary content in the payload — not delivered
@@ -584,9 +594,10 @@ to `USER`, the write path is behind a write guard). Extension layer registries: 
 manifest and no pack files in the payload; `install` is also published for the
 `pending_approval` quarantine — the registry record already exists) and `plugins.updated`
 (plugins, ADR-090: `action` `install`/`update`/`approve`/`enable`/`disable`/`rollback`/
-`uninstall`/`policy` + `pluginName?`; actual mutation only — `202 approval_required`,
+`uninstall`/`policy`/**`settings`** + `pluginName?`; `settings` — ADR-160: a settings write through
+`PUT /plugins/:name/settings`; actual mutation only — `202 approval_required`,
 `unchanged` and `removed: false` stay silent, `POST /plugins/token` publishes nothing at all;
-no tokens, keys or source URLs in the payload) — plus `snippets.updated` (the `#` snippet
+no tokens, keys, setting values or source URLs in the payload) — plus `snippets.updated` (the `#` snippet
 registry, ADR-126 §4: `action` `create`/`update`/`delete` + `snippetId?` — the canonical
 **name** of the record; no snippet body, description or aliases in the payload). `packs.updated`
 and `plugins.updated` are admin types (they are not in `USER_FACING_INSTANCE_EVENTS` and are not
@@ -794,7 +805,7 @@ configuration (`metrics.enabled`, token) — [CONFIGURATION.md](./CONFIGURATION.
 | GET | `/api/v2/sessions/:id/status` | both | auth | `{blocked, pending_count, processor_running}` |
 | POST | `/api/v2/sessions/:id/prompt` | both | auth | Enqueue a message, return an **SSE stream**; the `mode` field (`queue`\|`steer`\|`interrupt`, `queue` by default) — steering into the running turn (ADR-104, see below); **exception — a child subagent session: user input is blocked → `403 SUBAGENT_INPUT_BLOCKED`** (ADR-149, see below); `#name` snippets expand into `content` before the queue (ADR-126 §4; `/` commands are not expanded); `mentions?: [{kind,id,label,span}]` — `@user` mentions, the first one splits the message: before it goes to the agent, from it becomes a user-directed message (`metadata.userDirected`) without a turn + `message.mentioned` event (ADR-126 §2); `@file` in the agent part is read inside the workspace (≤5 MiB, text) and appended as a `<file path>` block (binary/outside → 400). When a model group is selected in the session (`settings.modelGroup`) and it has **no** live variant — `409 MODEL_GROUP_EXHAUSTED` with `details {group, reasons}` before attachments and queueing (§5.48) |
 | GET | `/api/v2/sessions/:id/prompt` | both | auth | System prompt composition (ADR-070): `manifest` + `history` + `promptState` + `lastPromptMeta` + `toolsDetail` (tools with `chars`/`estTokens` and the estimation flag, ADR-071 §2.8). `manifest.toolsPolicy`/`manifest.mcpPolicy` — the applied built-in/MCP policies (ADR-071 §2.3); entries: `tools` (stable/context) → `mcp.servers`/`mcp.tools`/`mcp.status` (volatile, not in `staticPrefixChars`). `history.excluded.disabled` includes messages suppressed together with a disabled turn |
-| GET | `/api/v2/sessions/:id/memory` | both | auth | Session memory for the “Memory” tab (ADR-107): `provider.active`, `scope.projectId`, `lastContext` — `facts`/`recall` blocks from the **last** turn (`chars`/`estTokens`/`status`, `null` when there were no turns), `facts.active` (active facts in scope), `projectMemory` (`{enabled}` — effective project policy; `null` for a session without a project), `indexes` (total/project/instance/ready/building/failed + `items`: id/name/scope/state/enabled/projectId; `stale` is computed by the plugin and is not returned here; for `instance` `enabled` is always true), `readiness` (`ready`/`degraded`/`unavailable`). No fact/chunk texts; access — session read (prefix guard), no duplicate checks |
+| GET | `/api/v2/sessions/:id/memory` | both | auth | Session memory for the “Memory” tab (ADR-107/ADR-160): `provider: {name, active, readiness, missing?}` (the provider — the `project.memory.provider` → `plugins.memory.defaultProvider` policy; `missing:true` — a name is set, but there is no active provider on the instance; `name:null` — no memory), `scope.projectId`, `lastContext` — `facts`/`recall` blocks from the **last** turn (`chars`/`estTokens`/`status`, `null` when there were no turns), `facts.active` (active facts in scope), `projectMemory: {provider}` (the project choice; `null` for a session without a project), `indexes` (total/project/instance/ready/building/failed + `items`: id/name/scope/state/enabled/projectId; `stale` is computed by the plugin and is not returned here; for `instance` `enabled` is always true), `readiness` (`ready`/`degraded`/`unavailable`). No fact/chunk texts; access — session read (prefix guard), no duplicate checks |
 | GET | `/api/v2/sessions/:id/stats` | both | auth | Usage statistics (ADR-070): messages + recursive subagent usage (the `task` tool), aggregates per agent/user (`computeSessionStats`). Sums the `usage` of **each message** (a message = a provider call, ADR-118): the sum over a turn's messages = the turn cost; aux calls (title/QA/fork/derive/micro) appear only in the session counters and the `usage` rollup (`requests=1`, no `messages`) |
 | GET | `/api/v2/sessions/:id/questions` | both | auth (read) | The user questions of the session (stage 1 of roadmap 0.12.4 — block 3): `{questions: QuestionRecord[]}`; `?status=pending\|answered\|cancelled` (not set — all statuses), `?limit=` (default 50, maximum 200); the freshest records first. The question service is not wired — 503 `QUESTION_UNAVAILABLE` |
 | POST | `/api/v2/sessions/:id/questions/:qid/answer` | both | auth (**mutation**) | The user's answer to the question: `{answers: string[][]}` (by the question index; the values — from `options[].value`) → 200 `{question}`. A free-text answer is always allowed: any non-empty string of ≤ 1000 characters is valid (a value outside `options[].value` is not an error). 400 `VALIDATION_ERROR` (an invalid body/answer), 404 `NOT_FOUND` (there is no question **or** it belongs to another session), 409 `CONFLICT` (the question is already answered/cancelled) |
@@ -1082,7 +1093,7 @@ replica can continue an upload — the `blobs` volume must be shared.
 | GET | `/api/v2/projects` | both | auth (access role: owner·member·"everyone"; LEAD/ADMIN — all) | **Page** of the project list: `{projects, total, offset, limit, next_offset}`; `?limit=` (default 100, maximum 500), `?offset=` (default 0). The project DTO is a **summary**: the heavy fields `log` (the project log) and `plan` (ADR-039) are not in the list; the other detail fields are kept. ⚠️ **Breaking change:** an array used to be returned |
 | POST | `/api/v2/projects` | both | auth | Create `{name, workspace?, repos?, plan?, members?, group_members?, everyone_role?}` → 201 (the access state — see the "Project access" block) |
 | GET | `/api/v2/projects/:id` | both | auth / by access role (owner·member·"everyone")·LEAD·ADMIN | Project (read; VIEWER reads, does not edit). The DTO carries `group_members`/`everyone_role`/`visibility` — see the "Project access" block. ⚠️ **Breaking change (PROP-054):** the detail has **no** `log` field — the project journal moved to the paged endpoint `GET /api/v2/projects/:id/log`. The `plan` and `invariants` fields stay. The session counters `main_session_count`/`archived_session_count` come with the **same values and semantics** as in the list (`GET /api/v2/projects`): additive fields, counted on the server and **independent of the `GET /sessions` pagination**; the detail carries them because the UI re-reads it on every `project.updated` and computes the tree's group badge from them (see the block below) |
-| PUT | `/api/v2/projects/:id` | both | auth / owner·EDITOR·LEAD·ADMIN | Update fields (name, description, current_task, invariants, icon, color, repos, plan, memory); the access state (`members`/`group_members`/`everyone_role`) — **`canManage` only** (author·OWNER member·LEAD·ADMIN), EDITOR → 403 FORBIDDEN; changing `workspace` — owner/LEAD/ADMIN. `memory: {enabled?: boolean}` — project memory policy (ADR-107): `false` removes memory prompt blocks and `plugin_synth_plugin_memory_*` tools for the project while keeping the data; omitted — inherits the instance policy (enabled) |
+| PUT | `/api/v2/projects/:id` | both | auth / owner·EDITOR·LEAD·ADMIN | Update fields (name, description, current_task, invariants, icon, color, repos, plan, memory); the access state (`members`/`group_members`/`everyone_role`) — **`canManage` only** (author·OWNER member·LEAD·ADMIN), EDITOR → 403 FORBIDDEN; changing `workspace` — owner/LEAD/ADMIN. `memory: {provider?: string}` — the project memory policy (ADR-160): the name of a memory provider plugin (one name; a dangling name is not a 400 — `missing:true` in `GET /memory/providers`); omitted — `plugins.memory.defaultProvider` applies. The `memory.enabled` field is **removed** (old clients get `400 VALIDATION_ERROR`) |
 | POST | `/api/v2/projects/:id/transfer` | both | auth / author·ADMIN | Transfer the project ownership: the body `{user_id}` (a strict schema) → 200 (the project DTO). The right — the **current owner** or `ADMIN`; `LEAD`, a member with the `owner` role, `EDITOR`/`VIEWER` → `403 FORBIDDEN`. The new owner — `owner` in `members`, the previous owner — `editor`. The details — the "Ownership transfer (ADR-140 F3)" block below |
 | DELETE | `/api/v2/projects/:id` | both | auth / owner·LEAD·ADMIN | Delete → 204 |
 | GET | `/api/v2/projects/:id/stats` | both | auth | The token aggregates over the sessions of the project (`total_sessions`, `total_input_tokens`, `total_output_tokens`, `total_tokens`, `total_cache_read_tokens`, `total_cache_write_tokens`, `total_reasoning_tokens`). ⚠️ The `total_messages` field was **removed**: the session list is always light (without history), so there would be nothing to count the messages from; the number of messages of a single session — in `GET /api/v2/sessions/:id/stats` |
@@ -3093,7 +3104,7 @@ handlers. No project → `404`; no rights → `403`; a pipeline of a foreign pro
 | POST | `/api/v2/pipeline-runs/:runId/resume` | both | the change right of the run's project | The human's HITL decision: the body `{approved, output?, comment?}` → 200 `{run}`; the run does not wait for a decision → 409 `pipeline.invalid_state` |
 | POST | `/api/v2/pipeline-runs/:runId/cancel` | both | the change right of the run's project | Cancel the run → 200 `{run}` (the status `cancelled`); the run is already finished → 409 `CONFLICT` |
 | GET | `/api/v2/pipeline-templates` | both | **ADMIN** / auth | The instance templates `{templates}`: `format` (`adr-100` — the legacy package definition, `adr-101` — a `scope:'instance'` record), `name`, `version`, `installedBy?`, `steps` (legacy) or `spec` |
-| POST | `/api/v2/pipeline-templates/:tid/instantiate` | both | **ADMIN** / auth + the change right of the target project | Instantiate the template into a project: the body `{projectId, name?, ensure?}` → **201** `{pipeline, created:true}` (a draft, `draftVersion: 1`, `installedBy.templateId` — the id of the template). `ensure:true` — idempotent: if the project already has a pipeline of this template, **200** `{pipeline, created:false}`. The template is not convertible → 409 `PIPELINE_TEMPLATE_UNSUPPORTED`; no template/project → 404. The built-in memory templates: `builtin:memory-consolidation` (a session → the facts), `builtin:memory-consolidate-facts` (the duplicates of the facts), `builtin:memory-reindex` (all the project indexes) |
+| POST | `/api/v2/pipeline-templates/:tid/instantiate` | both | **ADMIN** / auth + the change right of the target project | Instantiate the template into a project: the body `{projectId, name?, ensure?}` → **201** `{pipeline, created:true}` (a draft, `draftVersion: 1`, `installedBy.templateId` — the id of the template). `ensure:true` — idempotent: if the project already has a pipeline of this template, **200** `{pipeline, created:false}`. The template is not convertible → 409 `PIPELINE_TEMPLATE_UNSUPPORTED`; no template/project → 404. The memory templates are declared by the plugin (`provides.pipelines`, ADR-160): `plugin:synth-memory:consolidation` (a session → the facts), `plugin:synth-memory:consolidate-facts` (the duplicates of the facts), `plugin:synth-memory:reindex` (all the project indexes); the built-in `builtin:memory-*` templates are gone |
 
 **The run artifacts (ADR-101 §9 + ADR-116).** The `file` output writes a file into the project
 workspace **and the same bytes** — into the shared blob port under the path `artifacts/<runId>/<name>`
@@ -3176,6 +3187,8 @@ via `PUT /api/v2/settings/plugins` + an **instance restart**.
 | GET | `/api/v2/plugins` | both | ADMIN / auth | `{plugins: PluginRuntimeEntry[]}` — the installed lock records plus `active`/`mode`; the quarantine is not part of the list |
 | GET | `/api/v2/plugins/audit` | both | ADMIN / auth | `{entries: PluginAuditEntry[]}` — the **journal of plugin actions** (ADR-090), the tail: `limit` (50 by default, 500 at most) and an optional filter by the plugin name (`plugin`). The entries are "freshest first" (newest → oldest); an entry carries the time (`ts`), the plugin, the action (`action`), the outcome (`outcome`: `ok`/`rejected`), the reason code (`reason`) and the remaining entry fields. Reading **does not** create journal entries |
 | GET | `/api/v2/plugins/:name` | both | ADMIN / auth | `{plugin, manifest?, integrity?}`: the manifest from the installed bundle and `PLUGIN_INTEGRITY.json` (best-effort — a corrupted file does not produce a 500); not in the lock → 404 `plugin.not_found` |
+| GET | `/api/v2/plugins/:name/settings` | both | ADMIN / auth | ADR-160 F5: the plugin settings and schema: `{plugin, settings, schema?}` — `schema` comes from `provides.settings` of the installed plugin (not declared — the field is absent); not in the lock → 404 `plugin.not_found` |
+| PUT | `/api/v2/plugins/:name/settings` | both | **ADMIN** / auth | ADR-160 F5: writing the settings — the body is strictly `{ settings: { … } }` (extra fields → `400 VALIDATION_ERROR`); when a schema is declared the value is validated against it (`400 VALIDATION_ERROR` with `details: string[]`), otherwise any object is accepted; → `200 {plugin, settings}`, an audit record (`settings`) and the `plugins.updated { action: 'settings' }` event; not in the lock → 404 |
 | POST | `/api/v2/plugins/install` | both | ADMIN or service-key `addons:install` / auth | **Installation from a source** (see "Installation sources" below): `201` — installed, `202` — approval required (`plugin.approval_required`, the bundle is in quarantine), `400` `VALIDATION_ERROR` (body/pin/name) or `plugin.source_unavailable` for a local source, `400` `plugin.manifest_invalid`, `403` `plugin.trust_below_floor`/`plugin.runtime_install_denied`/`plugin.scan_disabled_with_execution`, `409` `plugin.scan_rejected`, `502` `plugin.source_unavailable` for a network source (the registry/URL did not answer). **Managed**: local sources (`dir`/`archive`) are forbidden → `403 LOCAL_INSTALL_DISABLED`; network sources (`npm`/`url`) are allowed |
 | POST | `/api/v2/plugins/:name/approve` | both | **ADMIN** / auth | Approve the quarantine (the `202` installation): the approval is checked (the content hash + the 24-hour window, ADR-090 §9) → the gates are re-run + the integrity is re-checked → `200` installed; `404` `plugin.not_found`, `409` `plugin.scan_rejected`, `409` `plugin.approval_expired` (the approval has expired — 24 h from the moment of issuance), `409` `plugin.approval_stale` (the bundle in the quarantine changed after the approval was issued) |
 | POST | `/api/v2/plugins/:name/enable` | both | ADMIN or `addons:install` / auth | Activation (the ADR-090 pipeline) → `200 {activation}`; a gate refusal (`plugin.execution_disabled`/`trust_below_floor`/`scan_rejected`/`approval_required`) → `409` with `reason`; not in the lock → `404`. With the scan verdict `caution` a **valid approval** is required (the content hash, the 24-hour window — ADR-090 §9): it exists and the hash matches → the activation goes through, otherwise `409 plugin.approval_required` |
@@ -3315,7 +3328,7 @@ removal — **only `ADMIN`**. Core (standalone): a single `requireAuth` (the ins
 ADR-079). Its own matrix — `packages/backend/src/routes/plugins-rbac-matrix.test.ts` (negative:
 `USER`/`LEAD`/`AUDITOR` → 403; positive: `ADMIN`, a service key with and without the scope).
 
-### 5.38 Memory — `/api/v2/memory` (both, ADR-107 / PROP-047 §2.1)
+### 5.38 Memory — `/api/v2/memory` (both, ADR-107 / ADR-160 / PROP-047 §2.1)
 
 The memory portal in the core: **reads** over the domain memory ports
 (`MemoryFactRepository`/`MemoryIndexRepository`, ADR-096) and **index mutations**
@@ -3323,16 +3336,19 @@ The memory portal in the core: **reads** over the domain memory ports
 for core and backend; the backend only adds RBAC through `opts.guard`. The
 subsystem itself — see [docs/MEMORY.md](../MEMORY.md).
 
-**The namespace is set by the server.** The memory port serves several independent
-providers, so the portal reads only its own namespace — `plugin:synth-plugin-memory`
-(the host rule: `plugin:<plugin name>`). The `namespace` query parameter is
-**ignored**: a client cannot substitute it. Records of a foreign namespace look
-"not found" (404) rather than a permission refusal.
+**The namespace and the provider are set by the server (ADR-160).** The memory port serves several
+independent providers, so the portal works with the namespace of the selected provider —
+`plugin:<provider name>` (the host rule: `plugin:<plugin name>`). The `namespace` query parameter is
+**ignored**: a client cannot substitute it. Records of a foreign namespace look "not found" (404)
+rather than a permission refusal. **Provider selection:** `?provider=` (explicit) →
+`project.memory.provider` (by `projectId`) → the instance-wide `plugins.memory.defaultProvider`; no
+provider or it is inactive — an **empty state** (empty lists, not 409/404).
 
 **Rights.** Reads — `requireAuth` (core, standalone) / **ADMIN** (managed, an
 admin portal). Index mutations — **the same guard** as the reads (managed —
 ADMIN). No memory ports in the build → **503 `MEMORY_UNAVAILABLE`** (degradation,
-not a 500).
+not a 500). Clearing the provider data (`DELETE /providers/:name/data`) has special rules
+(see the table below); the audit — scope `memory`.
 
 **Project authorization (invariant 16, ADR-089 §5.8).** `projectId` is an ordinary
 request parameter, so the rights on the project are checked **at the boundary**
@@ -3351,14 +3367,20 @@ was found.
 
 | Route | Access kind | Project id |
 |---|---|---|
+| `GET /memory/providers/:name/stats?projectId=` | `read` | query (not passed — no check — instance aggregates) |
+| `DELETE /memory/providers/:name/data?projectId=` | the **project owner** / `ADMIN` (`EDITOR` → 403) | query (required unless `scope=instance`) |
+| `DELETE /memory/providers/:name/data?scope=instance` | **`ADMIN` only** | the project check is not applied; a service-key with a project projection → `403 PROJECT_FORBIDDEN` |
 | `GET /memory/facts?projectId=` | `read` | query (not passed — no check) |
 | `GET /memory/facts/:id` | `read` | the project **of the fact itself** (no project — no check) |
+| `PATCH /memory/facts/:id` | `write` | the owner of the fact's project / `ADMIN`; `instance` and cross-project (`scope:'projects'`) facts — **`ADMIN` only** |
 | `GET /memory/indexes?projectId=` | `read` | query (not passed — no check) |
 | `POST /memory/indexes` | `write` | body (required; `scope:'instance'` — no check) |
 | `POST /memory/indexes/:id/rebuild` | `write` | the project **of the index** (`scope:'instance'` — no check) |
 | `DELETE /memory/indexes/:id` | `write` | the project **of the index** (`scope:'instance'` — no check) |
 | `POST /memory/consolidate` | `write` | body (not passed — an instance-wide operation) |
 | `GET /memory/graph?projectId=` | `read` | query (not passed — no check) |
+
+`GET /memory/status` and `GET /memory/providers` are instance-wide aggregates (no project check).
 
 **The scope of the indexes (`scope`).** A memory index has a scope
 (`MemoryIndexRecord.scope`, ADR-096): `project` (by default — the index is
@@ -3392,11 +3414,13 @@ Rules:
   service call (`sessionId: 'system:memory-portal:<uuid>'`), an ordinary agent
   call does not create an instance index.
 
-**The secrets and the egress.** The portal does **not** mask the content: there
+**The secrets and the egress.** The portal does **not** mask the index content: there
 is no obfuscation at indexing (the rationale and the measures —
-[MEMORY.md](../MEMORY.md) §10.1, RU). The chunk text goes to the embeddings
+[MEMORY.md](../MEMORY.md) §5, RU). The chunk text goes to the embeddings
 provider as is, and the found fragments go to the LLM; so only the directories
-without sensitive text are worth indexing. The secret directories and files are
+without sensitive text are worth indexing. Facts, however, are protected **on write**: the text is
+obfuscated (the values become placeholders) and a secret pattern causes the `MEMORY_SECRET_REJECTED`
+refusal (ADR-160 §5). The secret directories and files are
 **always** excluded from the corpus — the policy of the core
 `engine/security/secret-files.ts` (`.ssh`, `.gnupg`, `.aws`, `.kube`, `.docker`,
 `.terraform`, `.gcloud`, `secrets`; `.env*`, `credentials*.json`,
@@ -3404,15 +3428,19 @@ without sensitive text are worth indexing. The secret directories and files are
 `*.pem|key|p12|pfx|jks|keystore|ppk|kdbx`, `*.tfstate*`); the exclusions cannot
 be turned off. The recommendation is **local** embeddings
 (`plugins.embeddingProvider=ollama`): the corpus does not leave the host. The
-models, their dimension and latency — [MEMORY.md](../MEMORY.md) §2.4 (RU); a
+models, their dimension and latency — [MEMORY.md](../MEMORY.md) §12.3 (RU); a
 model change marks the indexes `stale` (the rebuild —
 `POST /memory/indexes/:id/rebuild`).
 
 | Method | Path | Build | Purpose / req-resp |
 |---|---|---|---|
-| GET | `/api/v2/memory/status` | both | The portal state: `{provider:{id,mode,active}, readiness, namespace, facts:{total,active}, indexes:{total,ready,stale,failed,building}}`. `provider.id` = the namespace, `provider.mode` = `inline` (the memory plugin is `inline` by design) or `null`, `provider.active` — whether the `synth-plugin-memory` plugin is active in the process. `readiness`: `ready` (the service is available, no problematic indexes) / `degraded` (there are `failed`/`stale` indexes) / `unavailable` (the memory ports are not configured — the answer is **200**, the portal shows "memory unavailable"). The counters go through the ports (`count` of the facts, a selection of the indexes) |
-| GET | `/api/v2/memory/facts` | both | A page of facts: `{items, total, limit, offset}`. Parameters: `query` (a substring of `text`, case-insensitive; searched **in memory** after the selection — full-text search is M2), `kind`, `status` (`candidate`\|`active`\|`superseded`\|`retracted`\|`all`; `active` by default), `projectId`, `limit` (1..200, 50 by default), `offset` (≥ 0, 0 by default). `total` is the number of records **under the filters** (not the page length). Garbage in the parameters → 400 `VALIDATION_ERROR` |
+| GET | `/api/v2/memory/status` | both | The portal state: `{provider:{id,mode,active}, readiness, namespace, facts:{total,active}, indexes:{total,ready,stale,failed,building}}`. `provider.id` = the namespace (`plugin:<provider>`), `provider.mode` = `inline` (the memory plugin is `inline` by design) or `null`, `provider.active` — whether the selected provider is active (policy: `?provider=` → `project.memory.provider` → `plugins.memory.defaultProvider`). `readiness`: `ready` (the service is available, no problematic indexes) / `degraded` (there are `failed`/`stale` indexes) / `unavailable` (no ports/provider is not active — the answer is **200**, the portal shows "memory unavailable"). The counters go through the ports (`count` of the facts, a selection of the indexes) |
+| GET | `/api/v2/memory/providers` | both | ADR-160: active memory providers and `missing`. `{providers:[{name, title?, description?, capabilities, version, trustLevel?}], missing:[…]}` — from the registry of active plugins with `provides.memory`; `missing` — names from `project.memory.provider` of the instance projects that are not among the active ones (a dangling reference is not cleaned up automatically) |
+| GET | `/api/v2/memory/providers/:name/stats` | both | ADR-160: provider stats by namespace. Query `projectId?` → `{provider, namespace, projectId, facts:{total, byStatus, byAudience, byScope}, indexes:{total, byState}}`. With `projectId` — only what is visible in the project (facts: `projectId` match / `scope:'projects'` contains `projectId` / `instance`; indexes: `projectId` match or `scope:'instance'`); without it — instance aggregates. Unknown/inactive provider → 404 `MEMORY_PROVIDER_NOT_FOUND` |
+| DELETE | `/api/v2/memory/providers/:name/data` | both | ADR-160: clearing the provider data. `?projectId=` (the facts and indexes of that project) **or** `?scope=instance` (all the provider memory, including instance facts and indexes with chunks) → `{provider, projectId, deletedFacts, deletedIndexes}`. Neither → 400 `VALIDATION_ERROR`; both at once or an unknown `scope` → 400 `VALIDATION_ERROR`; no such project → 404 `PROJECT_NOT_FOUND`. Audit: scope `memory`, `action:'clear'` (project) / `'purge'` (instance) — the record carries `{provider, projectId, deletedFacts, deletedIndexes}`, no texts and no values |
+| GET | `/api/v2/memory/facts` | both | A page of facts: `{items, total, limit, offset}`. Parameters: `query` (a substring of `text`, case-insensitive; searched **in memory** after the selection), `kind`, `status` (`candidate`\|`active`\|`superseded`\|`retracted`\|`all`; `active` by default), `projectId`, **`audience`** (`agent`\|`shared`), **`scope`** (`project`\|`projects`\|`instance`), **`agentRole`**, **`tags`** (comma-separated; a fact passes if it contains **every** listed tag), `limit` (1..200, 50 by default), `offset` (≥ 0, 0 by default). `total` is the number of records **under the filters** (not the page length). Garbage in the parameters (including invalid `audience`/`scope`/`tags`) → 400 `VALIDATION_ERROR` |
 | GET | `/api/v2/memory/facts/:id` | both | A fact by id (`MemoryFactRecord` as is); no fact (or a foreign namespace) → 404 `MEMORY_FACT_NOT_FOUND` |
+| PATCH | `/api/v2/memory/facts/:id` | both | ADR-160: editing the fact visibility. The body is strictly `{audience?, scope?, projectIds?, tags?}` (an empty body or extra fields → 400 `VALIDATION_ERROR`); `audience` — `agent`\|`shared`, `scope` — `project`\|`projects`\|`instance`, `scope:'projects'` requires a non-empty `projectIds` (`projectIds` can only be edited on a fact with `scope:'projects'`), `audience:'agent'` is allowed only on a fact with `agentRole`; tags are normalized (`[a-z0-9][a-z0-9._-]*`, ≤ 32, ≤ 8). → 200 the updated fact; no fact/foreign namespace → 404 `MEMORY_FACT_NOT_FOUND`; not the project owner and not `ADMIN` → 403; `instance`/cross-project facts — `ADMIN` only |
 | GET | `/api/v2/memory/indexes` | both | A page of indexes: `{items, total}` — `MemoryIndexRecord` records **without the chunks** (the chunks are a separate port). Parameters: `projectId`, `state` (`building`\|`ready`\|`stale`\|`failed`\|`all`; `all` by default), `scope` (`project`\|`instance`\|`all`; `all` by default — no filter). Garbage in `state`/`scope` → 400 `VALIDATION_ERROR` |
 | PATCH | `/api/v2/memory/indexes/:id` | both | Body `{enabled:boolean}` → 200 `{index}`: enable/disable a **project** index (not used by recall/search, stays listed). `scope:'instance'` → 409 `MEMORY_INDEX_NOT_TOGGLEABLE` (shared index cannot be disabled); missing/foreign namespace → 404; non-boolean → 400 `VALIDATION_ERROR` |
 | POST | `/api/v2/memory/indexes` | both | Create an index: the body `{name?, source?:{kind:'files'\|'facts', filter?}, projectId?, scope?:'project'\|'instance', force?}` → **202** `{index, message}`. `scope` not set → `'project'` (the previous behaviour); `'instance'` — an **instance-wide** index (visible to everyone on the instance), the project rights are not applied, and `projectId` for `source.kind:'files'` is the corpus source (for `'facts'` — not used). `index` — the `MemoryIndexRecord` from the port (by the tool's `metadata.indexId`); if there is no record yet — the tool's `metadata`; `index.scope` comes from the port. `message` — a localized confirmation. The boundaries: a project is required (a file index is built in a project; for `scope:'instance'` — only with `source.kind:'files'`) → 400 `MEMORY_PROJECT_REQUIRED`; no such project → 404 `PROJECT_NOT_FOUND`; the project has no workspace and `source.kind === 'files'` → 400 `MEMORY_WORKSPACE_REQUIRED`; an unknown `scope` → 400 `VALIDATION_ERROR`; the provider is unavailable → 409 `MEMORY_PROVIDER_UNAVAILABLE`; the tool fails → 422 `MEMORY_INDEX_FAILED` |
@@ -3426,8 +3454,8 @@ logic belongs to the **plugin** (PROP-047 §3: the core owns the data, the plugi
 owns the logic), so the portal does **not** write to the index port directly: it
 checks the boundaries (project, workspace, provider availability, rights) and
 calls the memory plugin's **admin tool**
-`plugin_synth_plugin_memory_memory_index`
-(`pluginToolFullName('synth-plugin-memory', 'memory_index')`, ADR-090) through the
+`plugin_synth_memory_index`
+(`pluginToolFullName('<provider>', 'index')`, ADR-090/ADR-160) through the
 tool registry — `executeToolDef` (`engine/tools/tool-execution.ts`). The tool is the
 **sole owner of the index logic**: it creates, rebuilds and deletes; the portal is
 responsible for the HTTP contract only.
@@ -3455,8 +3483,8 @@ directory) are masked in it.
 
 **Fact consolidation.** The consolidation (PROP-047 §2.1) is also the **plugin's
 logic**: the portal does not count the clusters itself, it calls the memory
-plugin's admin tool `plugin_synth_plugin_memory_memory_consolidate`
-(`pluginToolFullName('synth-plugin-memory', 'memory_consolidate')`, ADR-090) the
+plugin's admin tool `plugin_synth_memory_consolidate`
+(`pluginToolFullName('<provider>', 'consolidate')`, ADR-090/ADR-160) the
 same way as the index mutations do. The plugin groups the facts into **clusters
 by the cosine similarity** of the embeddings, picks a **canonical fact** in each
 cluster (the reference one) and marks the rest as `superseded` — the duplicates
@@ -3477,8 +3505,8 @@ failure → 422 `MEMORY_CONSOLIDATION_FAILED`, its machine code (e.g.
 **plugin's logic**: the plugin extracts the entities and their co-occurrences
 from the text of the facts itself (the core does not build a graph IR). So the
 portal calls the memory plugin's admin tool
-`plugin_synth_plugin_memory_memory_graph`
-(`pluginToolFullName('synth-plugin-memory', 'memory_graph')`, ADR-090) the same
+`plugin_synth_memory_graph`
+(`pluginToolFullName('<provider>', 'graph')`, ADR-090/ADR-160) the same
 way as the index mutations and the consolidation do: the guard is **the same**
 as for the reads (managed — ADMIN); an unavailable provider (the invoker is not
 configured or the plugin is not active) → 409 `MEMORY_PROVIDER_UNAVAILABLE`; a
@@ -3510,9 +3538,15 @@ parameters: the tool contract is `entity`/`depth`/`limit`.
 **Error codes:** `VALIDATION_ERROR` (400), `MEMORY_PROJECT_REQUIRED` (400),
 `MEMORY_WORKSPACE_REQUIRED` (400), `PROJECT_NOT_FOUND` (404),
 `MEMORY_FACT_NOT_FOUND` (404), `MEMORY_INDEX_NOT_FOUND` (404),
-`MEMORY_PROVIDER_UNAVAILABLE` (409), `MEMORY_INDEX_FAILED` (422),
-`MEMORY_CONSOLIDATION_FAILED` (422), `MEMORY_GRAPH_FAILED` (422),
-`MEMORY_UNAVAILABLE` (503).
+`MEMORY_PROVIDER_NOT_FOUND` (404), `MEMORY_PROVIDER_UNAVAILABLE` (409),
+`MEMORY_INDEX_FAILED` (422), `MEMORY_CONSOLIDATION_FAILED` (422),
+`MEMORY_GRAPH_FAILED` (422), `MEMORY_UNAVAILABLE` (503).
+
+**Audit and events (ADR-160).** Clearing the provider data writes a security audit record
+`scope: 'memory'` (`SECURITY_AUDIT_SCOPES`), the action `clear` (project) or `purge` (instance); the
+record carries `{provider, projectId, deletedFacts, deletedIndexes}` — no fact texts, no values, no
+paths (invariant 13); a journal failure does not cancel the clearing. The `memory.updated` event (the
+instance channel) carries `provider` since ADR-160.
 
 **Example.**
 

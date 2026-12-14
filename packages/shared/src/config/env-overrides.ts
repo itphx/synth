@@ -215,6 +215,8 @@ export const ENV_OVERRIDES: readonly EnvOverrideDefinition[] = [
   // ADR-090 (WP-F): провайдер/модель эмбеддингов для `facade.embed`.
   { section: 'plugins', key: 'embeddingProvider', type: 'string' },
   { section: 'plugins', key: 'embeddingModel', type: 'string' },
+  // ADR-160: провайдер памяти по умолчанию (`SYNTH_PLUGINS_MEMORY_DEFAULT_PROVIDER`).
+  { section: 'plugins', key: 'memory.defaultProvider', type: 'string' },
   // Ф7: режим серверной политики плагинов в гибриде (`off`|`allowlist`).
   // Список имён (`plugins.hybrid.allow`) — объектный, остаётся в config.yaml.
   { section: 'plugins', key: 'hybrid.mode', type: 'string' },

@@ -21,7 +21,11 @@
 // (`err.message`), и машиночитаемую причину (`err.code` — `plugin.*`,
 // `LOCAL_INSTALL_DISABLED`, `VALIDATION_ERROR`).
 
+import type { PackSettingsSchema } from '@itphx/synth-shared'
+
 import { BASE_URL, fetchJSON } from './base'
+
+export type { PackSettingsField, PackSettingsSchema } from '@itphx/synth-shared'
 
 /** Уровень доверия расширения (PROP-068 §4.1, локальная копия `CATALOG_TRUST_LEVELS`). */
 export type PluginTrustLevel = 'builtin' | 'verified' | 'trusted' | 'community'
@@ -97,6 +101,7 @@ export type PluginAuditAction =
   | 'scan'
   | 'filter'
   | 'token'
+  | 'settings'
 
 /** Итог операции журнала плагинов: `ok` — состояние достигнуто, `rejected` — отказ. */
 export type PluginAuditOutcome = 'ok' | 'rejected'
@@ -276,6 +281,21 @@ export interface PluginsSettingsInfo {
 /** Патч политики (`PUT /settings/plugins`) — частичный набор ключей. */
 export type PluginsPolicyPatch = Partial<PluginsPolicyValues>
 
+/** Ответ `GET/PUT /plugins/:name/settings` (ADR-160 Ф5). */
+export interface PluginSettingsResponse {
+  /** Имя плагина. */
+  plugin: string
+  /** Сохранённые настройки плагина (`plugins[<name>].settings`). */
+  settings: Record<string, unknown>
+  /** Схема настроек из манифеста (`provides.settings`), если объявлена. */
+  schema?: PackSettingsSchema
+}
+
+/** Тело `PUT /plugins/:name/settings`. */
+export interface PluginSettingsUpdateInput {
+  settings: Record<string, unknown>
+}
+
 const pluginPath = (name: string): string =>
   `${BASE_URL}/plugins/${encodeURIComponent(name)}`
 
@@ -355,6 +375,24 @@ export const pluginsApi = {
   /** POST /plugins/:name/rollback — откат на предыдущую версию (`409`, если ступени нет). */
   async rollbackPlugin(name: string): Promise<PluginRollbackResult> {
     return fetchJSON<PluginRollbackResult>(`${pluginPath(name)}/rollback`, { method: 'POST' })
+  },
+
+  // --- ADR-160 (Ф5): настройки плагина (`/plugins/:name/settings`) ---
+  /** GET /plugins/:name/settings — настройки плагина и схема из манифеста. */
+  async getPluginSettings(name: string): Promise<PluginSettingsResponse> {
+    return fetchJSON<PluginSettingsResponse>(`${pluginPath(name)}/settings`)
+  },
+
+  /** PUT /plugins/:name/settings — запись настроек (валидация по схеме на сервере). */
+  async updatePluginSettings(
+    name: string,
+    settings: Record<string, unknown>,
+  ): Promise<PluginSettingsResponse> {
+    const input: PluginSettingsUpdateInput = { settings }
+    return fetchJSON<PluginSettingsResponse>(`${pluginPath(name)}/settings`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    })
   },
 
   // --- ADR-090: runtime-настройки слоя (`/settings/plugins`) ---

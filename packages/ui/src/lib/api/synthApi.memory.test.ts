@@ -306,3 +306,118 @@ describe('memoryApi — граф памяти', () => {
     })
   })
 })
+
+describe('memoryApi — ADR-160: провайдеры, статистика, очистка, фильтры, патч', () => {
+  it('getMemoryProviders: GET /memory/providers', async () => {
+    const body = {
+      providers: [
+        { name: 'synth-memory', title: 'Память', capabilities: ['search'], version: '1.0.0' },
+      ],
+      missing: ['legacy-memory'],
+    }
+    fetchMock.mockResolvedValue(jsonResponse(body))
+
+    await expect(synthApi.getMemoryProviders()).resolves.toEqual(body)
+    expect(urlOf(0)).toBe('/api/v2/memory/providers')
+  })
+
+  it('getProviderStats: GET /memory/providers/:name/stats с projectId и без', async () => {
+    const stats = {
+      provider: 'synth-memory',
+      namespace: 'plugin:synth-memory',
+      projectId: 'p1',
+      facts: {
+        total: 2,
+        byStatus: { candidate: 0, active: 2, superseded: 0, retracted: 0 },
+        byAudience: { agent: 1, shared: 1 },
+        byScope: { project: 1, projects: 0, instance: 1 },
+      },
+      indexes: { total: 1, byState: { building: 0, ready: 1, stale: 0, failed: 0 } },
+    }
+    fetchMock.mockResolvedValue(jsonResponse(stats))
+
+    await expect(synthApi.getProviderStats('synth-memory', 'p1')).resolves.toEqual(stats)
+    expect(urlOf(0)).toBe('/api/v2/memory/providers/synth-memory/stats?projectId=p1')
+
+    await synthApi.getProviderStats('synth-memory')
+    expect(urlOf(1)).toBe('/api/v2/memory/providers/synth-memory/stats')
+  })
+
+  it('clearProviderData: DELETE с projectId либо scope=instance', async () => {
+    const cleared = { provider: 'synth-memory', projectId: 'p1', deletedFacts: 2, deletedIndexes: 1 }
+    fetchMock.mockResolvedValue(jsonResponse(cleared))
+
+    await expect(synthApi.clearProviderData('synth-memory', { projectId: 'p1' })).resolves.toEqual(
+      cleared,
+    )
+    expect(urlOf(0)).toBe('/api/v2/memory/providers/synth-memory/data?projectId=p1')
+    expect((fetchMock.mock.calls[0]?.[1] as RequestInit).method).toBe('DELETE')
+
+    await synthApi.clearProviderData('synth-memory', { scope: 'instance' })
+    expect(urlOf(1)).toBe('/api/v2/memory/providers/synth-memory/data?scope=instance')
+  })
+
+  it('getMemoryFacts: ADR-160-фильтры уходят в query-строку', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ items: [], total: 0, limit: 50, offset: 0 }))
+
+    await synthApi.getMemoryFacts({
+      projectId: 'p1',
+      provider: 'synth-memory',
+      audience: 'agent',
+      scope: 'projects',
+      agentRole: 'devops',
+      tags: ['deploy', 'fleet'],
+    })
+
+    const url = urlOf(0)
+    expect(url).toContain('projectId=p1')
+    expect(url).toContain('provider=synth-memory')
+    expect(url).toContain('audience=agent')
+    expect(url).toContain('scope=projects')
+    expect(url).toContain('agentRole=devops')
+    expect(url).toContain('tags=deploy%2Cfleet')
+    expect(url).toContain('status=active')
+  })
+
+  it('patchMemoryFact: PATCH /memory/facts/:id с телом и кодированием id', async () => {
+    const updated = { id: 'fact/1', text: 't' }
+    fetchMock.mockResolvedValue(jsonResponse(updated))
+
+    await expect(
+      synthApi.patchMemoryFact('fact/1', {
+        audience: 'shared',
+        scope: 'projects',
+        projectIds: ['p1', 'p2'],
+        tags: ['deploy'],
+      }),
+    ).resolves.toEqual(updated)
+
+    expect(urlOf(0)).toBe('/api/v2/memory/facts/fact%2F1')
+    const init = fetchMock.mock.calls[0]?.[1] as RequestInit
+    expect(init.method).toBe('PATCH')
+    expect(JSON.parse(String(init.body))).toEqual({
+      audience: 'shared',
+      scope: 'projects',
+      projectIds: ['p1', 'p2'],
+      tags: ['deploy'],
+    })
+  })
+
+  it('patchMemoryFact: 400/403 несут status и code', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({ error: { code: 'VALIDATION_ERROR', message: 'bad tags' } }, 400),
+    )
+    await expect(synthApi.patchMemoryFact('f1', { tags: ['BAD TAG'] })).rejects.toMatchObject({
+      status: 400,
+      code: 'VALIDATION_ERROR',
+    })
+
+    fetchMock.mockResolvedValue(
+      jsonResponse({ error: { code: 'FORBIDDEN', message: 'forbidden' } }, 403),
+    )
+    await expect(synthApi.patchMemoryFact('f1', { scope: 'instance' })).rejects.toMatchObject({
+      status: 403,
+      code: 'FORBIDDEN',
+    })
+  })
+})

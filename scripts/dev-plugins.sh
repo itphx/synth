@@ -21,7 +21,7 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LOG="${1:-/dev/null}"
-PLUGIN="synth-plugin-memory"
+PLUGIN="synth-memory" # id плагина (ADR-160); npm-пакет — @itphx/synth-plugin-memory
 BUNDLE="$ROOT/packages/plugin-memory"
 CLI="$ROOT/packages/synth/dist/cli.js"
 

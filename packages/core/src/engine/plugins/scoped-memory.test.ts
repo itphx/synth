@@ -27,6 +27,7 @@ import type {
 import { PluginHost } from './plugin-host.js';
 import {
   createScopedMemory,
+  MemorySecretRejectedError,
   PLUGIN_MEMORY_NAMESPACE_PREFIX,
   pluginMemoryNamespace,
 } from './scoped-memory.js';
@@ -154,6 +155,50 @@ describe('scoped-доступ плагина к памяти (PROP-047 §2.1)', 
     const listed = await b.facts.list({ namespace: 'plugin:plugin-a' });
     expect(listed.map((fact) => fact.id)).toEqual(['fact-b']);
     expect(await b.facts.count({ namespace: 'plugin:plugin-a' })).toBe(1);
+  });
+
+  it('новые поля факта и фильтры проходят через scoped-обёртку', async () => {
+    const ports = makePorts();
+    const memory = createScopedMemory('plugin-a', ports);
+
+    await memory.facts.save(
+      makeFact({
+        id: 'fact-scoped',
+        audience: 'agent',
+        scope: 'projects',
+        projectIds: ['project-1', 'project-2'],
+        agentRole: 'devops',
+        tags: ['deploy', 'fleet'],
+      }),
+    );
+    const stored = await memory.facts.get('fact-scoped');
+    expect(stored?.audience).toBe('agent');
+    expect(stored?.scope).toBe('projects');
+    expect(stored?.projectIds).toEqual(['project-1', 'project-2']);
+    expect(stored?.agentRole).toBe('devops');
+    expect(stored?.tags).toEqual(['deploy', 'fleet']);
+    // Namespace по-прежнему навязан хостом.
+    expect(stored?.namespace).toBe('plugin:plugin-a');
+
+    // list/count передают новые фильтры; namespace всё равно подставляется свой.
+    const listed = await memory.facts.list({
+      audience: 'agent',
+      scope: 'projects',
+      agentRole: 'devops',
+      projectIds: ['project-1', 'project-2'],
+      tags: ['deploy'],
+    });
+    expect(listed.map((fact) => fact.id)).toEqual(['fact-scoped']);
+    expect(
+      await memory.facts.count({
+        audience: 'agent',
+        scope: 'projects',
+        agentRole: 'devops',
+        projectIds: ['project-1', 'project-3'],
+        tags: ['deploy'],
+      }),
+    ).toBe(0);
+    expect(await memory.facts.count({ tags: ['deploy', 'fleet'] })).toBe(1);
   });
 
   it('delete/supersede чужого факта — «не найдено» (false)', async () => {
@@ -399,8 +444,8 @@ describe('событие memory.updated на записи плагина в па
     await memory.facts.save(makeFact({ id: 'fact-1', version: 2, text: 'исправлено' }));
 
     expect(published.map((event) => [event.channel, event.type, event.data])).toEqual([
-      ['instance', 'memory.updated', { scope: 'facts', action: 'create', id: 'fact-1' }],
-      ['instance', 'memory.updated', { scope: 'facts', action: 'update', id: 'fact-1' }],
+      ['instance', 'memory.updated', { scope: 'facts', action: 'create', id: 'fact-1', provider: 'plugin-a' }],
+      ['instance', 'memory.updated', { scope: 'facts', action: 'update', id: 'fact-1', provider: 'plugin-a' }],
     ]);
   });
 
@@ -418,7 +463,7 @@ describe('событие memory.updated на записи плагина в па
     );
 
     expect(published).toHaveLength(1);
-    expect(Object.keys(published[0]!.data).sort()).toEqual(['action', 'id', 'scope']);
+    expect(Object.keys(published[0]!.data).sort()).toEqual(['action', 'id', 'provider', 'scope']);
     const serialized = JSON.stringify(published);
     expect(serialized).not.toContain('деплой идёт через Fleet');
     expect(serialized).not.toContain('0.11');
@@ -440,7 +485,7 @@ describe('событие memory.updated на записи плагина в па
     published.length = 0;
     expect(await memory.facts.delete('own-fact')).toBe(true);
     expect(published.map((event) => event.data)).toEqual([
-      { scope: 'facts', action: 'delete', id: 'own-fact' },
+      { scope: 'facts', action: 'delete', id: 'own-fact', provider: 'plugin-a' },
     ]);
   });
 
@@ -460,7 +505,7 @@ describe('событие memory.updated на записи плагина в па
 
     expect(await memory.facts.supersede('v1', 'v2')).toBe(true);
     expect(published.map((event) => event.data)).toEqual([
-      { scope: 'facts', action: 'update', id: 'v1' },
+      { scope: 'facts', action: 'update', id: 'v1', provider: 'plugin-a' },
     ]);
   });
 
@@ -473,8 +518,8 @@ describe('событие memory.updated на записи плагина в па
     await memory.indexes.saveIndex(makeIndex({ id: 'index-1', name: 'корпус проекта demo' }));
 
     expect(published.map((event) => event.data)).toEqual([
-      { scope: 'indexes', action: 'create', id: 'index-1' },
-      { scope: 'indexes', action: 'update', id: 'index-1' },
+      { scope: 'indexes', action: 'create', id: 'index-1', provider: 'plugin-a' },
+      { scope: 'indexes', action: 'update', id: 'index-1', provider: 'plugin-a' },
     ]);
     const serialized = JSON.stringify(published);
     expect(serialized).not.toContain('корпус проекта demo');
@@ -498,8 +543,8 @@ describe('событие memory.updated на записи плагина в па
     expect(await memory.indexes.setState('index-1', 'ready')).toBe(true);
     expect(await memory.indexes.deleteIndex('index-1')).toBe(true);
     expect(published.map((event) => event.data)).toEqual([
-      { scope: 'indexes', action: 'update', id: 'index-1' },
-      { scope: 'indexes', action: 'delete', id: 'index-1' },
+      { scope: 'indexes', action: 'update', id: 'index-1', provider: 'plugin-a' },
+      { scope: 'indexes', action: 'delete', id: 'index-1', provider: 'plugin-a' },
     ]);
   });
 
@@ -533,5 +578,66 @@ describe('событие memory.updated на записи плагина в па
     // `null` — тот же no-op (шина не задана точкой сборки).
     const nullBus = createScopedMemory('plugin-a', ports, null);
     await expect(nullBus.facts.save(makeFact({ id: 'fact-2' }))).resolves.toBeUndefined();
+  });
+});
+
+/**
+ * ADR-160 Ф7 (S13 п4): belt-and-braces — политика секретов при записи факта
+ * плагином (chokepoint scoped-обёртки порта фактов).
+ */
+describe('scoped-memory: политика секретов при записи факта (ADR-160 Ф7)', () => {
+  const TOKEN = ['sk-', 'abcdefghijklmnopqrst'].join('');
+
+  /** Фейковая шина: копит инстансные события. */
+  function makeBus(published: Array<{ type: string; data: Record<string, unknown> }>) {
+    return {
+      publishInstance: (type: string, data: Record<string, unknown> = {}) => {
+        published.push({ type, data });
+      },
+    };
+  }
+
+  it('default reject: факт с секретом → MemorySecretRejectedError, записи и события нет', async () => {
+    const ports = makePorts();
+    const published: Array<{ type: string; data: Record<string, unknown> }> = [];
+    const memory = createScopedMemory('plugin-a', ports, makeBus(published));
+
+    await expect(
+      memory.facts.save(makeFact({ id: 'fact-secret', text: `токен ${TOKEN}` })),
+    ).rejects.toBeInstanceOf(MemorySecretRejectedError);
+    await expect(
+      memory.facts.save(makeFact({ id: 'fact-secret-2', text: `токен ${TOKEN}` })),
+    ).rejects.toThrow('MEMORY_SECRET_REJECTED');
+
+    expect(await ports.facts.get('fact-secret')).toBeNull();
+    expect(await ports.facts.count()).toBe(0);
+    expect(published).toEqual([]);
+  });
+
+  it('mask: найденное значение заменяется на [REDACTED], событие публикуется', async () => {
+    const ports = makePorts();
+    const published: Array<{ type: string; data: Record<string, unknown> }> = [];
+    const memory = createScopedMemory('plugin-a', ports, makeBus(published), {
+      secretPolicy: 'mask',
+    });
+
+    await memory.facts.save(makeFact({ id: 'fact-mask', text: `токен ${TOKEN}` }));
+
+    const stored = await ports.facts.get('fact-mask');
+    expect(stored?.text).toBe('токен [REDACTED]');
+    expect(stored?.text).not.toContain(TOKEN);
+    expect(published.map((event) => event.data)).toEqual([
+      { scope: 'facts', action: 'create', id: 'fact-mask', provider: 'plugin-a' },
+    ]);
+  });
+
+  it('off: текст сохраняется как есть', async () => {
+    const ports = makePorts();
+    const memory = createScopedMemory('plugin-a', ports, null, { secretPolicy: 'off' });
+
+    await memory.facts.save(makeFact({ id: 'fact-off', text: `токен ${TOKEN}` }));
+
+    const stored = await ports.facts.get('fact-off');
+    expect(stored?.text).toBe(`токен ${TOKEN}`);
   });
 });

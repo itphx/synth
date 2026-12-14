@@ -81,7 +81,9 @@ describe('Портал памяти — проектная авторизаци�
         memory: { facts: storage.memoryFacts, indexes: storage.memoryIndexes },
         // Ролевой guard managed (ADMIN) заменён на no-op — изолируем проектную проверку.
         guard: passAuth,
-        isPluginActive: () => true,
+        // ADR-160: активность — по имени провайдера; дефолт инстанса задан.
+        isPluginActive: (providerName: string) => providerName === 'synth-memory',
+        defaultProvider: 'synth-memory',
         authorizeProject: async (c, id, mode) => {
           const current = await kit.getCurrentUser(c);
           if (!current) return false;

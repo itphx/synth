@@ -70,7 +70,7 @@ describe('память: запись и поиск', () => {
     expect(stored!.provenance.sourceKind).toBe('agent');
     expect(stored!.provenance.sourceId).toBe('s1');
     // Namespace навязывает хост — плагин его не выбирает.
-    expect(stored!.namespace).toBe('plugin:synth-plugin-memory');
+    expect(stored!.namespace).toBe('plugin:synth-memory');
   });
 });
 
@@ -125,7 +125,7 @@ describe('память: retract', () => {
     const stored = await storage.memoryFacts.get(factId);
     expect(stored!.status).toBe('retracted');
 
-    const active = await storage.memoryFacts.list({ namespace: 'plugin:synth-plugin-memory', status: 'active' });
+    const active = await storage.memoryFacts.list({ namespace: 'plugin:synth-memory', status: 'active' });
     expect(active.map((fact) => fact.id)).not.toContain(factId);
 
     // Явный поиск по умолчанию смотрит только активные факты.
@@ -188,6 +188,13 @@ describe('память: настройки плагина', () => {
       embeddingModel: '',
       dimensionProbeTtlMs: 30_000,
       consolidateThreshold: 0.9,
+      agentMemory: {
+        enabled: true,
+        defaultAudience: 'agent',
+        agentFactsLimit: 3,
+        allowInstanceWrite: true,
+      },
+      tags: { enabled: true, max: 8 },
     });
   });
 
@@ -254,9 +261,9 @@ describe('память: область видимости индексов', () 
     const now = '2026-10-24T10:00:00.000Z';
     await storage.memoryIndexes.saveIndex({
       id: over.id,
-      namespace: 'plugin:synth-plugin-memory',
+      namespace: 'plugin:synth-memory',
       name: over.scope,
-      providerId: 'plugin:synth-plugin-memory',
+      providerId: 'plugin:synth-memory',
       ...(over.projectId ? { projectId: over.projectId } : {}),
       scope: over.scope,
       ...(over.enabled !== undefined ? { enabled: over.enabled } : {}),

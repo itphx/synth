@@ -1,5 +1,5 @@
 /**
- * М5: тул `memory_graph` — граф сущностей памяти (точка `tools`).
+ * М5: тул `graph` — граф сущностей памяти (точка `tools`).
  *
  * Показывает, какие сущности упоминаются в фактах памяти и как они связаны:
  * либо весь граф скоупа, либо окрестность одной сущности (факты → соседние
@@ -32,7 +32,7 @@ import { MemoryUnavailableError, type MemoryProviderLite } from '../provider.js'
 import { number, object, optional, string } from '../schema.js';
 
 /** Локальное имя тула (в реестре — с namespace'ом, его составляет хост). */
-export const MEMORY_GRAPH_TOOL_NAME = 'memory_graph';
+export const MEMORY_GRAPH_TOOL_NAME = 'graph';
 
 /** Сколько сущностей перечислять в сводке по всему графу. */
 export const GRAPH_TOP_ENTITIES = 10;
@@ -202,12 +202,13 @@ export function createMemoryGraphTool(provider: MemoryProviderLite): PluginToolD
       const { entity, depth, limit } = parsed.data;
 
       try {
-        // Скоуп сессии важнее аргумента модели (то же правило, что у `memory_write`).
+        // Скоуп сессии важнее аргумента модели (то же правило, что у `write`).
         const scopeProjectId = ctx.projectId?.trim() ? ctx.projectId : undefined;
         const facts = await provider.listFacts({
           status: 'active',
           limit: GRAPH_FACT_LIMIT,
           ...(scopeProjectId ? { projectId: scopeProjectId } : {}),
+          ...(ctx.agentRole?.trim() ? { agentRole: ctx.agentRole } : {}),
         });
 
         const graph = buildGraph(facts, {

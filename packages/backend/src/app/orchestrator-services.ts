@@ -118,6 +118,7 @@ import type {
   ExecutionPort,
   HookBus,
   InstanceRuntimeMeta,
+  MemoryProviderSource,
   MetricsRegistry,
   OrchestratorOptions,
   ProcessService,
@@ -189,6 +190,7 @@ type OrchestratorPorts = Pick<
   | 'maintenanceAudit'
   | 'secrets'
   | 'sessions'
+  | 'memoryFacts'
   | 'health'
   | 'schemaMigrations'
   | 'blobs'
@@ -285,6 +287,10 @@ export interface CreateOrchestratorInput {
   resolveModelAccessPrincipal: ProviderCatalogServices['resolveModelAccessPrincipal'];
   /** ADR-107: телеметрия блоков памяти в промпте (`synth_memory_context_*`). */
   memoryTelemetry: TelemetryServices['memoryTelemetry'];
+  /** ADR-160: источник активных провайдеров памяти (late-bound `PluginHost`). */
+  memoryProviderSource: MemoryProviderSource;
+  /** ADR-160: инстансный дефолт провайдера памяти (`plugins.memory.defaultProvider`). */
+  memoryDefaultProvider: string;
   /** PROP-136: журнал исполнений команд (тот же экземпляр, что у `/audit`). */
   commandAuditLog: TelemetryServices['commandAuditLog'];
   /** PROP-136b: зеркальный чекер команд (нет — прежнее поведение). */
@@ -412,6 +418,8 @@ export async function createOrchestratorServices(input: CreateOrchestratorInput)
     resolveModelAccess,
     resolveModelAccessPrincipal,
     memoryTelemetry,
+    memoryProviderSource,
+    memoryDefaultProvider,
     commandAuditLog,
     commandPolicyProvider,
     automationRuntime,
@@ -610,6 +618,8 @@ export async function createOrchestratorServices(input: CreateOrchestratorInput)
       // Этап «модель агента авторитетна»: `agent-model-prefix` — записи агентов
       // и имена провайдеров через порты документов (не файлы напрямую).
       ...(storageDegraded ? {} : { agents: storageContext.agents, providers: storageContext.providers }),
+      // ADR-160 Ф7 (S13 п4): скан фактов памяти на секреты.
+      ...(storageDegraded ? {} : { memoryFacts: storageContext.memoryFacts }),
     },
     // ADR-092: сессии инстанса из чата (`synth_sessions_active`,
     // `synth_session_stop`, `synth_session_resume`). «Стоп» — тот же шов, что у
@@ -802,6 +812,10 @@ export async function createOrchestratorServices(input: CreateOrchestratorInput)
     // ADR-107: телеметрия блоков памяти в промпте хода
     // (`synth_memory_context_*`).
     ...(memoryTelemetry ? { onMemoryContext: memoryTelemetry.recordContext } : {}),
+    // ADR-160: политика памяти проекта — реестр активных провайдеров и
+    // инстансный дефолт (фильтрация блоков/тулов по выбранному провайдеру).
+    memoryProviders: memoryProviderSource,
+    memoryDefaultProvider,
     cachePolicy: config.synth.llm.cache,
     toolsPolicy,
     mcpPolicy,

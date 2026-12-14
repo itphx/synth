@@ -344,6 +344,17 @@ program
           `[plugins] старт-активация не выполнена: ${err instanceof Error ? err.message : String(err)}`,
         );
       }
+      // ADR-160 (Ф10): состав активаций после старта — синхронизировать шаблоны
+      // пайплайнов плагинов (идемпотентно, ошибка не роняет старт).
+      try {
+        await appHandle.syncPluginPipelines();
+      } catch (err) {
+        console.warn(
+          `[pipelines] синхронизация шаблонов плагинов не выполнена: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      }
     }
 
     let shuttingDown = false;
@@ -1834,9 +1845,19 @@ program
       providers = new JsonStore<ProviderConfig>({ dataDir, subdir: 'providers' });
     }
 
+    // ADR-160 Ф7 (S13 п4): проверка `memory-secrets` — порт фактов памяти.
+    // Postgres — порт контекста; file — стор напрямую (конструктор без ввода-вывода).
+    let memoryFacts: import('./storage/ports/memory-fact-repository.js').MemoryFactRepository | undefined;
+    if (storage) {
+      memoryFacts = storage.memoryFacts;
+    } else if (backend === 'file') {
+      const { FileMemoryFactStore } = await import('./storage/file-memory-fact-store.js');
+      memoryFacts = new FileMemoryFactStore({ dataDir });
+    }
+
     let code = 1;
     try {
-      code = await runDoctorCommand({        dataDir,
+      code = await runDoctorCommand({                dataDir,
         secretKey: resolveSecretKey(synth, process.env),
         configSecretKey: synth.security.secretKey,
         env: process.env,
@@ -1857,6 +1878,8 @@ program
         // имена провайдеров из портов документов.
         ...(agents ? { agents } : {}),
         ...(providers ? { providers } : {}),
+        // ADR-160 Ф7 (S13 п4): скан фактов памяти на секреты.
+        ...(memoryFacts ? { memoryFacts } : {}),
         // ADR-155 п. 9: `--fix` — чистка «серединных» разрывов tool-пар.
         ...(sessionManager ? { sessionManager } : {}),
         ...(securityAudit ? { securityAudit } : {}),

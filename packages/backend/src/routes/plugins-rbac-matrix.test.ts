@@ -128,6 +128,8 @@ describe('backend: RBAC-матрица контура плагинов (ADR-090 
       'GET /api/v2/plugins',
       'GET /api/v2/plugins/audit',
       'GET /api/v2/plugins/:name',
+      'GET /api/v2/plugins/:name/settings',
+      'PUT /api/v2/plugins/:name/settings',
       'POST /api/v2/plugins/install',
       'POST /api/v2/plugins/token',
       'POST /api/v2/plugins/update',
@@ -152,6 +154,9 @@ describe('backend: RBAC-матрица контура плагинов (ADR-090 
       { method: 'GET', path: '/api/v2/plugins' },
       { method: 'GET', path: '/api/v2/plugins/audit' },
       { method: 'GET', path: '/api/v2/plugins/demo-plugin' },
+      // ADR-160 Ф5: настройки плагина — только ADMIN (и чтение, и запись).
+      { method: 'GET', path: '/api/v2/plugins/demo-plugin/settings' },
+      { method: 'PUT', path: '/api/v2/plugins/demo-plugin/settings', body: { settings: {} } },
       { method: 'POST', path: '/api/v2/plugins/install', body: { path: '/tmp/whatever' } },
       { method: 'POST', path: '/api/v2/plugins/token', body: { pluginId: 'demo-plugin' } },
       { method: 'POST', path: '/api/v2/plugins/update', body: {} },
@@ -238,6 +243,20 @@ describe('backend: RBAC-матрица контура плагинов (ADR-090 
     const res = await req('/api/v2/plugins/absent', {}, ADMIN);
     expect(res.status).toBe(404);
     expect(await errorCode(res)).toBe('plugin.not_found');
+  });
+
+  it('ADMIN: настройки неизвестного плагина → 404 plugin.not_found (guard пропустил)', async () => {
+    const get = await req('/api/v2/plugins/absent/settings', {}, ADMIN);
+    expect(get.status).toBe(404);
+    expect(await errorCode(get)).toBe('plugin.not_found');
+    const put = await json(
+      '/api/v2/plugins/absent/settings',
+      { settings: {} },
+      ADMIN,
+      'PUT',
+    );
+    expect(put.status).toBe(404);
+    expect(await errorCode(put)).toBe('plugin.not_found');
   });
 
   // -------------------------------------------------------------------------

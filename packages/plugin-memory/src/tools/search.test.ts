@@ -1,5 +1,5 @@
 /**
- * Тесты тула `memory_search` с учётом **инстансных** индексов.
+ * Тесты тула `search` с учётом **инстансных** индексов.
  *
  * Проверяются: фрагменты берутся из всех пригодных индексов (проектных и
  * инстансных), ключи RRF не сталкиваются при одинаковом `chunkId` в разных
@@ -40,7 +40,7 @@ function makeMemory() {
   return { storage, provider, search: createMemorySearchTool(provider) };
 }
 
-describe('тул memory_search: инстансные индексы', () => {
+describe('тул search: инстансные индексы', () => {
   it('одинаковый chunkId из разных индексов: оба фрагмента в выдаче, ключи не сталкиваются', async () => {
     const { storage, provider, search } = makeMemory();
     // Одинаковый относительный путь → одинаковый chunkId (`deploy.md#0`).

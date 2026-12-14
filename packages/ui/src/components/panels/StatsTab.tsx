@@ -811,6 +811,7 @@ export const StatsTab: React.FC = () => {
                         <tr
                           key={tool.name}
                           data-testid={`stats-tool-${tool.name}`}
+                          data-source={tool.source}
                           className={cn('border-t border-border/30', !tool.available && 'text-muted-foreground/60')}
                         >
                           <td className="px-2 py-0.5 text-left max-w-[8rem] truncate first:pl-0" title={tool.name}>{tool.name}</td>
@@ -824,7 +825,16 @@ export const StatsTab: React.FC = () => {
                           >
                             {tokenEstimate(tool.estTokens, tool.ratio, fmt)}
                           </td>
-                          <td className="px-2 py-0.5 text-center last:pr-0">{tool.source}</td>
+                          <td className="px-2 py-0.5 text-center last:pr-0">
+                            <span
+                              data-testid={`stats-tool-source-${tool.source}`}
+                              className={cn(
+                                tool.source === 'plugin' && 'rounded bg-primary/15 px-1 py-0.5 text-[0.625rem] font-medium text-primary',
+                              )}
+                            >
+                              {t(`rightPanel.stats.toolSource.${tool.source}`)}
+                            </span>
+                          </td>
                         </tr>
                       ))}
                     </tbody>

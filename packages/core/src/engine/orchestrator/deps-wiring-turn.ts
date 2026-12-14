@@ -311,6 +311,10 @@ export function buildProcessSetupDeps(
       },
       // ADR-107: телеметрия блоков памяти в промпте хода.
       ...(source.onMemoryContext ? { onMemoryContext: source.onMemoryContext } : {}),
+      // ADR-160: политика памяти проекта — реестр активных провайдеров и
+      // инстансный дефолт (фильтрация блоков/тулов по выбранному провайдеру).
+      memoryProviders: source.memoryProviders,
+      memoryDefaultProvider: source.memoryDefaultProvider,
       // ADR-155 (аддендум): закрытие открытых вызовов в начале хода. Ход даёт
       // контекст исполнения, шаг подготовки — выбранного провайдера: без
       // реестра тулов переисполнять нечем (шаг не подключается).
@@ -531,6 +535,8 @@ export function buildToolLoopExecuteDeps(
         publish,
         securityMessage,
         toolRegistry: source.toolRegistry,
+        memoryProviders: source.memoryProviders,
+        memoryDefaultProvider: source.memoryDefaultProvider,
       },
       approvals: {
         publishWaiters: (waiters) => source.approvalManager.publishWaiters(waiters),

@@ -892,6 +892,9 @@ export async function createStandaloneApp(config: StandaloneConfig) {
     // ADR-090 (Ф5б-1): рантайм плагинов — старт-активация в `main.ts`
     // и точки для HTTP API/CLI (Ф5б-2/3).
     pluginRuntime: deps.pluginRuntime,
+    // ADR-160 (Ф10): синхронизация шаблонов пайплайнов плагинов с активациями
+    // хоста (старт-вызов после старт-активации в `main.ts`).
+    syncPluginPipelines: deps.syncPluginPipelines,
     // ADR-089: ingress-точка приёма внешних событий.
     ingress: deps.eventIngress,
     // ADR-051 (срез) / ADR-089: реестр расписаний и планировщик.

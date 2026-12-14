@@ -64,8 +64,8 @@ export interface UpdateProjectBody extends ProjectAccessBody {
   workspace?: string | null
   repos?: GitRepoConfigData[] | null
   confirmOutsideRoot?: boolean
-  /** ADR-107: настройки памяти проекта (эффективное значение). */
-  memory?: { enabled: boolean } | null
+  /** ADR-160: политика памяти проекта (`provider`: имя провайдера либо `null` — сброс). */
+  memory?: { provider?: string | null } | null
   /** PROP-135 Ф6a: профиль исполнения проекта (owner/LEAD/ADMIN). */
   executor?: ProjectExecutorUpdate
   /** п.13: дефолтный агент/модель и allowlist агентов/моделей проекта. */

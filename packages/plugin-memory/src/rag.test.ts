@@ -2,7 +2,7 @@
  * М2: сквозной тест ванильного RAG — корпус → индекс → recall и поиск.
  *
  * Проверяется главный сценарий М2: индекс реально строится по файлам
- * временного каталога, блок recall и тул `memory_search` отдают найденные
+ * временного каталога, блок recall и тул `search` отдают найденные
  * фрагменты с источником (путь, строки, score), а устаревший индекс
  * помечается, а не выдаётся за «не найдено».
  */
@@ -69,12 +69,12 @@ describe('ванильный RAG: корпус → индекс → выдача
     expect(first).toContain('src: deploy.md');
   });
 
-  it('тул memory_search отдаёт фрагменты корпуса вместе с фактами', async () => {
+  it('тул search отдаёт фрагменты корпуса вместе с фактами', async () => {
     const storage = createTestStorage();
     const dir = await makeCorpus();
     await storage.memoryFacts.save({
       id: 'mem_1',
-      namespace: 'plugin:synth-plugin-memory',
+      namespace: 'plugin:synth-memory',
       version: 1,
       text: 'Деплой в test идёт через Fleet',
       kind: 'decision',
@@ -143,7 +143,7 @@ describe('ванильный RAG: корпус → индекс → выдача
     ] as const) {
       await storage.memoryFacts.save({
         id,
-        namespace: 'plugin:synth-plugin-memory',
+        namespace: 'plugin:synth-memory',
         version: 1,
         text,
         kind: 'decision',

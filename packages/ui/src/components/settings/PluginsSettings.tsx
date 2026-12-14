@@ -7,6 +7,7 @@ import { cn } from '@/lib/utils'
 import { formatDateTime } from '@/lib/formatDate'
 import { useAuthStore } from '@/stores/authStore'
 import { usePluginsStore } from '@/stores/pluginsStore'
+import { PluginSettingsSection } from './PluginSettingsSection'
 import { Button } from '../ui/button'
 import { Icon } from '../icon/Icon'
 import { SelectContent, SelectItem } from '../ui/select'
@@ -171,6 +172,8 @@ export function PluginsSettings() {
   const [pending, setPending] = useState<PendingInstall[]>([])
   /** Известные ступени отката (из ответов `update`): имя → прежняя версия. */
   const [previousVersions, setPreviousVersions] = useState<Record<string, string>>({})
+  /** Раскрытые секции «Настройки» плагинов (ADR-160 Ф5): имя → открыта. */
+  const [openSettings, setOpenSettings] = useState<Record<string, boolean>>({})
 
   /** Журнал действий плагинов (ADR-090): хвост, «свежие первыми». */
   const [audit, setAudit] = useState<PluginAuditEntry[] | null>(null)
@@ -840,6 +843,29 @@ export function PluginsSettings() {
                             {t('plugins.remove')}
                           </Button>
                         </>
+                      )}
+                    </div>
+                  )}
+
+                  {canManage && (
+                    <div className="space-y-2 min-w-0" data-testid={`plugins-settings-area-${plugin.name}`}>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() =>
+                          setOpenSettings((prev) => ({
+                            ...prev,
+                            [plugin.name]: !prev[plugin.name],
+                          }))
+                        }
+                        disabled={busyNow || busy !== null}
+                        data-testid={`plugins-settings-toggle-${plugin.name}`}
+                      >
+                        <Icon name="settings-3" className="size-3.5" />
+                        {t('plugins.pluginSettings.open')}
+                      </Button>
+                      {openSettings[plugin.name] && (
+                        <PluginSettingsSection pluginName={plugin.name} />
                       )}
                     </div>
                   )}

@@ -59,6 +59,9 @@ import { inspectToolPairs, type SessionHistorySource } from './tool-pairs.js';
 // tombstone в хвост, без перестановок; порядок и `ord` не меняются).
 import { countDemoted, repairToolPairs } from './tool-pairs-repair.js';
 import type { SessionManager } from '../sessions/manager.js';
+// ADR-160 Ф7 (S13 п4): скан существующих фактов памяти на секреты.
+import { detectSecrets } from '../engine/gateway/secret-detector.js';
+import type { MemoryFactRepository } from '../storage/ports/memory-fact-repository.js';
 // PROP-145 (шаг 3a): единый эвристический шов «в `config.env` лежит секрет» —
 // тот же, что у миграции `POST /api/v2/mcp/registry/migrate-env`.
 import { findPlaintextMcpEnvKeys } from './mcp-plaintext-env.js';
@@ -187,6 +190,12 @@ export interface DoctorOptions {
    * показывается как `skipped`.
    */
   providers?: DocumentRepository<ProviderConfig>;
+  /**
+   * ADR-160 Ф7 (S13 п4): порт фактов памяти (`StorageContext.memoryFacts`) —
+   * источник для проверки `memory-secrets` (скан фактов на секреты). Не задан —
+   * проверка `skipped`.
+   */
+  memoryFacts?: MemoryFactRepository;
 }
 
 /** Опции CLI-команды `synth doctor` (ADR-091). */
@@ -1303,6 +1312,63 @@ async function _checkAgentModelPrefix(
   };
 }
 
+/**
+ * ADR-160 Ф7 (S13 п4): проверка `memory-secrets` — скан существующих фактов
+ * памяти на секреты (паттерн-детект).
+ *
+ * В отчёт попадает только число фактов с находками: ни текстов, ни значений
+ * (ADR-091/инвариант 13). Это `warn`: данные читаются, но секрет в памяти лежит
+ * открытым текстом (в портале/экспорте/бэкапе). Нет порта/чтение не удалось —
+ * `skipped` (как у остальных проверок поверх портов).
+ */
+async function _checkMemorySecrets(
+  memoryFacts: MemoryFactRepository | undefined,
+): Promise<DoctorCheck> {
+  const base: Pick<DoctorCheck, 'id' | 'title'> = {
+    id: 'memory-secrets',
+    title: 'Память: секреты в фактах',
+  };
+  if (!memoryFacts) {
+    return {
+      ...base,
+      status: 'skipped',
+      detail: 'порт фактов памяти недоступен в этом режиме',
+    };
+  }
+
+  const facts: Array<{ text?: string }> = [];
+  try {
+    const PAGE = 1000;
+    let offset = 0;
+    for (;;) {
+      const page = await memoryFacts.list({ limit: PAGE, offset });
+      facts.push(...page);
+      if (page.length < PAGE) break;
+      offset += page.length;
+      if (facts.length > 1_000_000) break;
+    }
+  } catch (err) {
+    return {
+      ...base,
+      status: 'skipped',
+      detail: `не удалось прочитать факты: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
+  const withSecrets = facts.filter(
+    (fact) => typeof fact.text === 'string' && detectSecrets(fact.text).length > 0,
+  ).length;
+  if (withSecrets === 0) {
+    return { ...base, status: 'ok', detail: `фактов: ${facts.length}, секретов не обнаружено` };
+  }
+  return {
+    ...base,
+    status: 'warn',
+    detail: `фактов с секретами: ${withSecrets} из ${facts.length}`,
+    hint: 'удалите или перепишите факты с секретами (значения в отчёт не выводятся)',
+  };
+}
+
 /** Проверка 5: целостность JSON-записей и сводка по каталогам данных. */
 async function _checkDataIntegrity(dataDir: string): Promise<DoctorCheck> {
   const base: Pick<DoctorCheck, 'id' | 'title'> = {
@@ -1589,6 +1655,12 @@ export async function runDoctor(opts: DoctorOptions): Promise<DoctorResult> {
         title: 'Агенты: id каталога в модели',
         run: () => _checkAgentModelPrefix(opts.agents, opts.providers),
       },
+      // ADR-160 Ф7 (S13 п4): скан фактов памяти на секреты (только счётчик).
+      {
+        id: 'memory-secrets',
+        title: 'Память: секреты в фактах',
+        run: () => _checkMemorySecrets(opts.memoryFacts),
+      },
       {
         id: 'providers',
         title: 'Провайдеры и модели',
@@ -1664,6 +1736,12 @@ export async function runDoctor(opts: DoctorOptions): Promise<DoctorResult> {
         id: 'agent-model-prefix',
         title: 'Агенты: id каталога в модели',
         run: () => _checkAgentModelPrefix(opts.agents, opts.providers),
+      },
+      // ADR-160 Ф7 (S13 п4): скан фактов памяти на секреты (только счётчик).
+      {
+        id: 'memory-secrets',
+        title: 'Память: секреты в фактах',
+        run: () => _checkMemorySecrets(opts.memoryFacts),
       },
       { id: 'providers', title: 'Провайдеры и модели', run: () => _checkProviders(opts.dataDir) },
       { id: 'locks', title: 'Файловые локи', run: () => _checkLocks(opts.dataDir) },

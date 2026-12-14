@@ -21,7 +21,14 @@ import { createMemoryStorage } from '../../storage/storage-context.js';
 import type { StorageContext } from '../../storage/storage-context.js';
 import type { MemoryFactRecord } from '../../storage/ports/memory-fact-repository.js';
 import type { MemoryIndexRecord } from '../../storage/ports/memory-index-repository.js';
-import { createMemoryRoutes, MEMORY_NAMESPACE, MEMORY_INDEX_TOOL_NAME, MEMORY_CONSOLIDATE_TOOL_NAME } from './memory.js';
+import { createMemoryRoutes } from './memory.js';
+
+/** ADR-160: имя провайдера памяти и его namespace (в тестах — `synth-memory`). */
+const MEMORY_PROVIDER = 'synth-memory';
+const MEMORY_NAMESPACE = `plugin:${MEMORY_PROVIDER}`;
+const MEMORY_INDEX_TOOL_NAME = 'plugin_synth_memory_index';
+const MEMORY_CONSOLIDATE_TOOL_NAME = 'plugin_synth_memory_consolidate';
+
 import type { MemoryToolInvokeInput, MemoryToolInvoker } from './memory.js';
 
 const requireAuth = async (_c: Context, next: Next) => { await next(); };
@@ -99,7 +106,8 @@ function createApp(options: AppOptions = {}): { app: Hono; storage: StorageConte
     { requireAuth },
     {
       memory: { facts: storage.memoryFacts, indexes: storage.memoryIndexes },
-      isPluginActive: () => true,
+      isPluginActive: (providerName: string) => providerName === MEMORY_PROVIDER,
+      defaultProvider: MEMORY_PROVIDER,
       invokeTool,
       dataDir: DATA_DIR,
       resolveProject: async (projectId: string) => {

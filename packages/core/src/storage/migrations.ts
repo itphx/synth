@@ -782,3 +782,11 @@ export async function migrateMessageStreamV2VisibleSteps(
   await deps.settingsStore.setMigrationMarker(MESSAGE_STREAM_V2_VISIBLE_STEPS_MIGRATION);
   return updated;
 }
+
+// ADR-160 (Ф11): файловые миграции памяти.
+export {
+  DROP_BUILTIN_MEMORY_PIPELINES_MIGRATION, MEMORY_NAMESPACE_RENAME_MIGRATION, MEMORY_SCOPES_MIGRATION,
+  MEMORY_TOOL_NAME_RENAMES, NEW_MEMORY_NAMESPACE, OLD_MEMORY_NAMESPACE, PROJECT_MEMORY_PROVIDER_MIGRATION,
+  migrateDropBuiltinMemoryPipelines, migrateMemoryNamespaceRename, migrateMemoryScopes,
+  migrateProjectMemoryProvider, renameMemoryToolNames, type MemoryMigrationDeps,
+} from './memory-migrations.js';

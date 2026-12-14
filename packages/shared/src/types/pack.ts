@@ -21,9 +21,32 @@ import {
   validateAuthorityContent,
 } from './authority.js';
 import { pipelineDefinitionSchema } from './pipeline.js';
+import { pipelineSpecSchema } from './pipeline-engine.js';
 import { SEMVER_RANGE_REGEX, isSemverRange, satisfiesSemverRange } from './semver.js';
+import {
+  packSettingsFieldSchema,
+  packSettingsProvideSchema,
+  validateSettingsValue,
+} from './settings-schema.js';
+import {
+  PACK_SETTINGS_FIELD_TYPES,
+  packSettingsFieldTypeSchema,
+} from './settings-schema.js';
+import type { PackSettingsField, PackSettingsFieldType, PackSettingsSchema } from './settings-schema.js';
 import { CATALOG_TRUST_LEVELS, catalogTrustLevelSchema, trustLevelRank } from './trust.js';
 import { ToolCapability } from './tools.js';
+
+// ADR-160 (Ф5): `provides.settings` — упрощённая JSON-Schema настроек плагина.
+// Определение вынесено в `settings-schema.ts` (объём), здесь — реэкспорт для
+// потребителей контракта манифеста.
+export {
+  PACK_SETTINGS_FIELD_TYPES,
+  packSettingsFieldTypeSchema,
+  packSettingsFieldSchema,
+  packSettingsProvideSchema,
+  validateSettingsValue,
+};
+export type { PackSettingsField, PackSettingsFieldType, PackSettingsSchema };
 
 // --- Реестры классов и типов расширений ---
 
@@ -203,9 +226,28 @@ export const packAgentProvideSchema = z.object({
 export type PackAgentProvide = z.infer<typeof packAgentProvideSchema>;
 
 /**
+ * ADR-160 (Ф10): inline-определение пайплайна плагина — **спецификация**
+ * движка пайплайнов (ADR-101, `pipelineSpecSchema`) без серверных полей:
+ * `id` (необязателен — берётся из `provides.pipelines[].id`), `version`,
+ * `status` и `projectId` проставляются синхронизацией шаблонов инстанса.
+ *
+ * Форма — тот же контракт, что у `PipelineSpec`: `mode`/`nodes`/`exits`
+ * (и опциональные `io`/`vars`). Legacy-определение ADR-100 (`steps`) остаётся
+ * допустимым для контент-паков (`pipelineDefinitionSchema`).
+ */
+export const packPipelineSpecDefinitionSchema = pipelineSpecSchema.partial({
+  id: true,
+  version: true,
+  status: true,
+  projectId: true,
+});
+export type PackPipelineSpecDefinition = z.infer<typeof packPipelineSpecDefinitionSchema>;
+
+/**
  * Пайплайн-предоставление (ADR-051/ADR-100): описание автомата. Либо файл
- * (`path`), либо inline-определение (`definition` — тот же контракт, что и
- * `pipelineDefinitionSchema`).
+ * (`path`), либо inline-определение (`definition` — legacy-контракт
+ * `pipelineDefinitionSchema` контент-пака или спецификация движка
+ * `packPipelineSpecDefinitionSchema`, ADR-160 Ф10).
  */
 export const packPipelineProvideSchema = z.object({
   /** Идентификатор пайплайна (уникален в пределах пака). */
@@ -213,7 +255,9 @@ export const packPipelineProvideSchema = z.object({
   /** Путь к файлу определения пайплайна. */
   path: z.string().min(1).optional(),
   /** Inline-определение пайплайна. */
-  definition: pipelineDefinitionSchema.optional(),
+  definition: z
+    .union([pipelineDefinitionSchema, packPipelineSpecDefinitionSchema])
+    .optional(),
 });
 export type PackPipelineProvide = z.infer<typeof packPipelineProvideSchema>;
 
@@ -346,6 +390,43 @@ export const packLlmFilterProvideSchema = z
   })
   .strict();
 export type PackLlmFilterProvide = z.infer<typeof packLlmFilterProvideSchema>;
+
+/**
+ * ADR-160: `provides.memory` — декларация плагина-провайдера памяти.
+ *
+ * - `title`/`description` — метаданные для UI/каталога;
+ * - `capabilities` — **необязательная** декларация умений провайдера для UI
+ *   (что провайдер умеет: `search`/`write`/…), не разрешение. Список —
+ *   непустые строки без дублей (как `provides.tools[]`).
+ *
+ * Схема **строгая** (`.strict()`): опечатка в манифесте — ошибка, а не
+ * молчаливое игнорирование (по образцу `packPromptBlockProvideSchema`).
+ * Провайдером памяти считается **только** активный плагин с этой декларацией
+ * (явная декларация, а не наличие тула с capability `memory`, ADR-160).
+ */
+export const packMemoryProvideSchema = z
+  .object({
+    title: z.string().min(1).optional(),
+    description: z.string().optional(),
+    capabilities: z
+      .array(z.string().min(1, 'capability памяти: непустая строка'))
+      .superRefine((capabilities, ctx) => {
+        const seen = new Set<string>();
+        capabilities.forEach((capability, index) => {
+          if (seen.has(capability)) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              message: `дубликат capability памяти «${capability}»`,
+              path: [index],
+            });
+          }
+          seen.add(capability);
+        });
+      })
+      .optional(),
+  })
+  .strict();
+export type PackMemoryProvide = z.infer<typeof packMemoryProvideSchema>;
 
 /**
  * ADR-106 §«Доменная нейтральность и доставка контентом»: агент, которому
@@ -607,6 +688,13 @@ export const packProvidesSchema = z
     tools: packToolsProvideSchema.default([]),
     promptBlocks: z.array(packPromptBlockProvideSchema).default([]),
     llmFilters: z.array(packLlmFilterProvideSchema).default([]),
+    // ADR-160: декларация провайдера памяти. Без `.default`: «не объявлено»
+    // должно отличаться от «объявлено» (провайдер определяется декларацией).
+    memory: packMemoryProvideSchema.optional(),
+    // ADR-160 (Ф5): схема настроек плагина (упрощённая JSON-Schema). Без
+    // `.default`: «схема не объявлена» — не то же, что пустая схема (UI-форма
+    // настроек строится только при явной декларации).
+    settings: packSettingsProvideSchema.optional(),
     authority: packAuthorityProvidesSchema.prefault({}),
   })
   .passthrough();
@@ -724,7 +812,7 @@ function toList(value: unknown): unknown[] {
  */
 export function normalizePackProvides(provides: unknown): PackProvides {
   const source = isRecord(provides) ? provides : {};
-  return {
+  const normalized = {
     ...source,
     mcp: toMcpList(source.mcp) as PackMcpProvide[],
     skills: toList(source.skills) as PackSkillProvide[],
@@ -741,7 +829,21 @@ export function normalizePackProvides(provides: unknown): PackProvides {
       targets: toList((source.authority as Record<string, unknown> | undefined)?.targets) as PackAuthorityProvides['targets'],
       agents: toList((source.authority as Record<string, unknown> | undefined)?.agents) as PackAuthorityProvides['agents'],
     },
-  } as PackProvides;
+  } as Record<string, unknown>;
+  // ADR-160: `provides.memory` сохраняется как есть; отсутствие — не
+  // подставляем (провайдер определяется явной декларацией).
+  if (source.memory === undefined) {
+    delete normalized.memory;
+  } else {
+    normalized.memory = source.memory;
+  }
+  // ADR-160 (Ф5): `provides.settings` — как есть; отсутствие не подставляем.
+  if (source.settings === undefined) {
+    delete normalized.settings;
+  } else {
+    normalized.settings = source.settings;
+  }
+  return normalized as PackProvides;
 }
 
 /**
@@ -827,6 +929,53 @@ export function validatePackManifest(manifest: unknown): string[] {
   if (rawAuthority !== undefined && !isRecord(rawAuthority)) {
     problems.push('provides.authority: ожидается объект { roles[], actions[], targets[], agents[] }');
   }
+  // ADR-160: `provides.memory` — объект { title?, description?, capabilities? }.
+  const rawMemory = rawProvides.memory;
+  if (rawMemory !== undefined) {
+    if (!isRecord(rawMemory)) {
+      problems.push('provides.memory: ожидается объект { title?, description?, capabilities? }');
+    } else {
+      const title = rawMemory.title;
+      if (title !== undefined && (typeof title !== 'string' || title.trim() === '')) {
+        problems.push('provides.memory.title: ожидается непустая строка');
+      }
+      const description = rawMemory.description;
+      if (description !== undefined && typeof description !== 'string') {
+        problems.push('provides.memory.description: ожидается строка');
+      }
+      const capabilities = rawMemory.capabilities;
+      if (capabilities !== undefined) {
+        if (!Array.isArray(capabilities)) {
+          problems.push('provides.memory.capabilities: ожидается массив строк');
+        } else {
+          const seenCaps = new Set<string>();
+          capabilities.forEach((capability, index) => {
+            if (typeof capability !== 'string' || capability.trim() === '') {
+              problems.push(`provides.memory.capabilities[${index}]: пустая строка`);
+              return;
+            }
+            if (seenCaps.has(capability)) {
+              problems.push(
+                `provides.memory.capabilities[${index}]: дубликат capability памяти «${capability}»`,
+              );
+              return;
+            }
+            seenCaps.add(capability);
+          });
+        }
+      }
+    }
+  }
+
+  // ADR-160 (Ф5): `provides.settings` — строгая схема (объект, type='object',
+  // поля валидны рекурсивно: types/enum/min-max/default/вложенные object).
+  const rawSettings = rawProvides.settings;
+  if (rawSettings !== undefined) {
+    const parsedSettings = packSettingsProvideSchema.safeParse(rawSettings);
+    if (!parsedSettings.success) {
+      problems.push(`provides.settings: ${describeZodIssues(parsedSettings.error)}`);
+    }
+  }
 
   const provides = normalizePackProvides(rawProvides);
   const authorityCount =
@@ -842,6 +991,7 @@ export function validatePackManifest(manifest: unknown): string[] {
     + provides.tools.length
     + provides.promptBlocks.length
     + provides.llmFilters.length
+    + (rawMemory !== undefined ? 1 : 0)
     + authorityCount;
   if (declared === 0) {
     problems.push(

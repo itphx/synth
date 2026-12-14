@@ -215,7 +215,10 @@ export interface SessionRoutesDeps {
   memory?: {
     facts: MemoryFactRepository;
     indexes: MemoryIndexRepository;
-    isPluginActive: () => boolean;
+    /** ADR-160: активен ли плагин-провайдер памяти с данным именем. */
+    isPluginActive: (providerName: string) => boolean;
+    /** ADR-160: инстансный дефолт провайдера (`plugins.memory.defaultProvider`). */
+    defaultProvider?: string;
   };
   /**
    * Этап 1 roadmap 0.13 (блок 3): сервис «вопрос пользователю» (`ask_user`).

@@ -18,7 +18,12 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import type { PackManifest, PluginsConfig, PluginServerPolicy } from '@itphx/synth-shared';
+import type {
+  PackManifest,
+  PackSettingsSchema,
+  PluginsConfig,
+  PluginServerPolicy,
+} from '@itphx/synth-shared';
 import { pluginsConfigSchema } from '@itphx/synth-shared';
 
 import { PromptBlockRegistry } from '../../engine/context/prompt-block-registry.js';
@@ -1084,5 +1089,230 @@ describe('настройки плагинов: живые бюджеты (дол
     const last = changes.at(-1) as { promptBlockMaxChars?: number; llmFilterTimeoutMs?: number };
     expect(last.promptBlockMaxChars).toBe(4000);
     expect(last.llmFilterTimeoutMs).toBe(1000);
+  });
+});
+
+// ── ADR-160 (Ф5, S6): настройки плагина (GET/PUT /plugins/:name/settings) ────
+
+/** Схема настроек тестового плагина (упрощённая JSON-Schema, ADR-160). */
+const PLUGIN_SETTINGS_SCHEMA: PackSettingsSchema = {
+  type: 'object',
+  title: 'Настройки демо-плагина',
+  properties: {
+    limit: { type: 'integer', title: 'Лимит', minimum: 1, maximum: 20, default: 6 },
+    enabled: { type: 'boolean', title: 'Включено', default: true },
+    mode: { type: 'string', title: 'Режим', enum: ['a', 'b'], default: 'a' },
+  },
+};
+
+/** Манифест плагина с объявленной схемой настроек (`provides.settings`). */
+function manifestWithSettings(over: Partial<PackManifest> = {}): PackManifest {
+  const base = manifest(over);
+  return {
+    ...base,
+    provides: {
+      ...base.provides,
+      settings: PLUGIN_SETTINGS_SCHEMA,
+    },
+  } as PackManifest;
+}
+
+/** Ответ `GET/PUT /plugins/:name/settings`. */
+interface PluginSettingsResponse {
+  plugin: string;
+  settings: Record<string, unknown>;
+  schema?: unknown;
+}
+
+describe('Plugins API — настройки плагина (ADR-160 Ф5)', () => {
+  it('GET: неизвестный плагин → 404 plugin.not_found', async () => {
+    const { app } = await makeStand();
+
+    const res = await app.request('/api/v2/plugins/absent/settings');
+
+    expect(res.status).toBe(404);
+    expect((await errorOf(res)).code).toBe('plugin.not_found');
+  });
+
+  it('GET: схема из манифеста + сохранённые настройки (по умолчанию пусто)', async () => {
+    const { app } = await makeStand();
+    const bundle = await makeBundle({ manifest: manifestWithSettings() });
+    expect((await jsonReq(app, 'POST', '/api/v2/plugins/install', { path: bundle })).status).toBe(201);
+
+    const res = await app.request('/api/v2/plugins/demo-plugin/settings');
+
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as PluginSettingsResponse;
+    expect(body.plugin).toBe('demo-plugin');
+    expect(body.settings).toEqual({});
+    expect(body.schema).toEqual(PLUGIN_SETTINGS_SCHEMA);
+  });
+
+  it('GET: плагин без provides.settings — поля schema нет', async () => {
+    const { app } = await makeStand();
+    const bundle = await makeBundle();
+    expect((await jsonReq(app, 'POST', '/api/v2/plugins/install', { path: bundle })).status).toBe(201);
+
+    const res = await app.request('/api/v2/plugins/demo-plugin/settings');
+
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as PluginSettingsResponse;
+    expect('schema' in body).toBe(false);
+  });
+
+  it('PUT: валидное значение → 200, файл записан, GET и аудит видят изменение', async () => {
+    const { app, runtime } = await makeStand();
+    const bundle = await makeBundle({ manifest: manifestWithSettings() });
+    expect((await jsonReq(app, 'POST', '/api/v2/plugins/install', { path: bundle })).status).toBe(201);
+
+    const put = await jsonReq(app, 'PUT', '/api/v2/plugins/demo-plugin/settings', {
+      settings: { limit: 10, enabled: false, mode: 'b' },
+    });
+
+    expect(put.status).toBe(200);
+    const body = (await put.json()) as PluginSettingsResponse;
+    expect(body).toEqual({
+      plugin: 'demo-plugin',
+      settings: { limit: 10, enabled: false, mode: 'b' },
+    });
+
+    // Формат файла: запись плагина в plugins.json.
+    const filePath = runtime.layout.settingsPath;
+    const file = JSON.parse(await readFile(filePath, 'utf-8')) as {
+      version: number;
+      plugins: Record<string, { settings?: Record<string, unknown> }>;
+    };
+    expect(file.plugins['demo-plugin']?.settings).toEqual({
+      limit: 10,
+      enabled: false,
+      mode: 'b',
+    });
+
+    // Ридер (facade.getSettings) видит новое значение без рестарта.
+    expect(runtime.readSettings('demo-plugin')).toEqual({
+      limit: 10,
+      enabled: false,
+      mode: 'b',
+    });
+
+    // GET отдаёт сохранённое.
+    const get = await app.request('/api/v2/plugins/demo-plugin/settings');
+    expect(((await get.json()) as PluginSettingsResponse).settings).toEqual({
+      limit: 10,
+      enabled: false,
+      mode: 'b',
+    });
+
+    // Аудит: действие `settings`, outcome ok; значения настроек в журнал не идут.
+    const audit = await runtime.listAudit();
+    const entry = audit.find((item) => item.action === 'settings');
+    expect(entry).toBeDefined();
+    expect(entry).toMatchObject({
+      action: 'settings',
+      plugin: 'demo-plugin',
+      version: '1.0.0',
+      outcome: 'ok',
+    });
+    expect(JSON.stringify(entry)).not.toContain('"limit":10');
+  });
+
+  it('PUT: значение не по схеме → 400 VALIDATION_ERROR с деталями, файл не меняется', async () => {
+    const { app, runtime } = await makeStand();
+    const bundle = await makeBundle({ manifest: manifestWithSettings() });
+    expect((await jsonReq(app, 'POST', '/api/v2/plugins/install', { path: bundle })).status).toBe(201);
+
+    const res = await jsonReq(app, 'PUT', '/api/v2/plugins/demo-plugin/settings', {
+      settings: { limit: 100, mode: 'c', unknown: true },
+    });
+
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as {
+      error: { code: string; message: string; details?: string[] };
+    };
+    expect(body.error.code).toBe('VALIDATION_ERROR');
+    expect(body.error.details?.length).toBeGreaterThanOrEqual(3);
+    expect(runtime.readSettings('demo-plugin')).toEqual({});
+  });
+
+  it('PUT: плагин без схемы — принимается произвольный объект', async () => {
+    const { app } = await makeStand();
+    const bundle = await makeBundle();
+    expect((await jsonReq(app, 'POST', '/api/v2/plugins/install', { path: bundle })).status).toBe(201);
+
+    const res = await jsonReq(app, 'PUT', '/api/v2/plugins/demo-plugin/settings', {
+      settings: { anything: { nested: [1, 2] } },
+    });
+
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as PluginSettingsResponse).settings).toEqual({
+      anything: { nested: [1, 2] },
+    });
+  });
+
+  it('PUT: тело не по форме (нет settings / лишний ключ / settings не объект) → 400', async () => {
+    const { app } = await makeStand();
+    const bundle = await makeBundle({ manifest: manifestWithSettings() });
+    expect((await jsonReq(app, 'POST', '/api/v2/plugins/install', { path: bundle })).status).toBe(201);
+
+    for (const body of [
+      {},
+      { settings: 'not-object' },
+      { settings: [], },
+      { settings: {}, extra: true },
+      null,
+    ]) {
+      const res = await jsonReq(app, 'PUT', '/api/v2/plugins/demo-plugin/settings', body);
+      expect(res.status, `тело ${JSON.stringify(body)}`).toBe(400);
+      expect((await errorOf(res)).code).toBe('VALIDATION_ERROR');
+    }
+  });
+
+  it('PUT: неизвестный плагин → 404 plugin.not_found', async () => {
+    const { app } = await makeStand();
+
+    const res = await jsonReq(app, 'PUT', '/api/v2/plugins/absent/settings', {
+      settings: { a: 1 },
+    });
+
+    expect(res.status).toBe(404);
+    expect((await errorOf(res)).code).toBe('plugin.not_found');
+  });
+
+  it('PUT: settingsGuard ограничивает запись, чтение (readGuard) остаётся доступным', async () => {
+    const { runtime, settings, dataDir } = await makeStand();
+    const cfg = config();
+    const bundle = await makeBundle({ manifest: manifestWithSettings() });
+    // Установка через основной стенд, затем отдельное приложение со своим guard'ом.
+    const mainApp = new Hono();
+    mainApp.route('/api/v2/plugins', createPluginsRoutes(createMockAuth(), {
+      runtime,
+      config: cfg,
+      settings,
+      localInstall: true,
+    }));
+    expect((await jsonReq(mainApp, 'POST', '/api/v2/plugins/install', { path: bundle })).status).toBe(201);
+
+    const guarded = new Hono();
+    guarded.route(
+      '/api/v2/plugins',
+      createPluginsRoutes(
+        createMockAuth(),
+        { runtime, config: cfg, settings, localInstall: true },
+        {
+          readGuard: async (_c: Context, next: Next) => { await next(); },
+          settingsGuard: async (c: Context) =>
+            c.json({ error: { code: 'FORBIDDEN', message: 'нет прав' } }, 403),
+        },
+      ),
+    );
+
+    const read = await guarded.request('/api/v2/plugins/demo-plugin/settings');
+    expect(read.status).toBe(200);
+    const write = await jsonReq(guarded, 'PUT', '/api/v2/plugins/demo-plugin/settings', {
+      settings: { limit: 3 },
+    });
+    expect(write.status).toBe(403);
+    expect(runtime.readSettings('demo-plugin')).toEqual({});
+    expect(dataDir).toBeTruthy();
   });
 });

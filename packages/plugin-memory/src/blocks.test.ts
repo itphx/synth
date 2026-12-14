@@ -27,7 +27,7 @@ async function seedFact(
   const updatedAt = over.updatedAt ?? '2026-10-20T10:00:00.000Z';
   await storage.memoryFacts.save({
     id: over.id,
-    namespace: 'plugin:synth-plugin-memory',
+    namespace: 'plugin:synth-memory',
     version: 1,
     text: over.text,
     kind: 'observation',

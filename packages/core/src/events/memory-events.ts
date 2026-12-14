@@ -55,6 +55,11 @@ export interface MemoryChangedInfo {
   action: MemoryChangeAction;
   /** id записи, которой коснулась мутация (не задан — изменение целиком). */
   id?: string;
+  /**
+   * ADR-160: имя провайдера памяти, чьи данные изменились (`plugin:<name>`
+   * namespace). В payload `audience`/`scope` не уходят — это данные факта.
+   */
+  provider?: string;
 }
 
 /**
@@ -77,6 +82,7 @@ export function publishMemoryUpdated(
   if (!bus) return;
   const data: MemoryUpdatedEventData = { scope: info.scope, action: info.action };
   if (info.id) data.id = info.id;
+  if (info.provider) data.provider = info.provider;
   bus.publishInstance('memory.updated', data);
 }
 

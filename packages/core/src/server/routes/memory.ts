@@ -25,7 +25,7 @@
  *
  * ## Правила
  *
- * - **Namespace подставляет сервер**: `plugin:synth-plugin-memory` — клиент не
+ * - **Namespace подставляет сервер**: `plugin:<provider>` — клиент не
  *   может его подменить (параметр `namespace` в query игнорируется). Портал
  *   показывает память плагина памяти, а не чужих поставщиков;
  * - **счётчики — через порты**: `total`/`active` — `count` порта фактов, а не
@@ -176,11 +176,14 @@ import { Hono } from 'hono';
 import type { Context } from 'hono';
 import type { createMiddleware } from 'hono/factory';
 import type { ToolResult } from '@itphx/synth-shared';
-import { pluginToolFullName } from '@itphx/synth-shared';
+import { generateId, nowISO, pluginToolFullName } from '@itphx/synth-shared';
+import type { CatalogTrustLevel, SecurityAuditEntry } from '@itphx/synth-shared';
 import type {
+  MemoryFactAudience,
   MemoryFactQuery,
   MemoryFactRecord,
   MemoryFactRepository,
+  MemoryFactScope,
   MemoryFactStatus,
 } from '../../storage/ports/memory-fact-repository.js';
 import type {
@@ -190,10 +193,7 @@ import type {
   MemoryIndexScope,
   MemoryIndexState,
 } from '../../storage/ports/memory-index-repository.js';
-import {
-  MEMORY_NAMESPACE,
-  MEMORY_PLUGIN_NAME,
-} from '../../engine/plugins/memory-namespace.js';
+import { pluginMemoryNamespace } from '../../engine/plugins/scoped-memory.js';
 import {
   isRemoteRef,
   remoteErrorToHttp,
@@ -202,6 +202,8 @@ import {
 } from '../../remote/aggregate.js';
 import type { RemoteBackendClient } from '../../remote/client.js';
 import type { MemoryChangedHook } from '../../events/memory-events.js';
+import type { MemoryProviderInfo } from '../../engine/memory/providers.js';
+import type { SecurityAuditRepository } from '../../storage/ports/security-audit-repository.js';
 // ADR-052: проектная проекция service-key — тот же шов, что у проектов/ФС/сессий.
 import { checkServiceProjectProjection } from '../service-scope.js';
 
@@ -209,43 +211,25 @@ import { checkServiceProjectProjection } from '../service-scope.js';
 type Middleware = ReturnType<typeof createMiddleware>;
 
 /**
- * Имя плагина памяти и namespace его памяти.
+ * ADR-160: локальные имена админ-тулов провайдера памяти (манифест
+ * `provides.tools`: `search|write|forget|index|consolidate|graph`).
  *
- * Объявлены в нейтральном модуле `engine/plugins/memory-namespace.ts`
- * (ими пользуется и коллектор метрик — HTTP-слой от него не зависит), но
- * реэкспортируются здесь: публичный API ядра (`src/index.ts`) и потребители
- * (`mount-routes.ts`) продолжают брать их отсюда.
+ * Полное имя в реестре составляет **хост**: `pluginToolFullName(provider, local)`
+ * — тот же хелпер, что и у регистрации плагинных тулов.
  */
-export { MEMORY_NAMESPACE, MEMORY_PLUGIN_NAME };
+export const MEMORY_PORTAL_TOOL_LOCALS = {
+  index: 'index',
+  consolidate: 'consolidate',
+  graph: 'graph',
+} as const;
 
-/**
- * Полное имя админ-тула плагина памяти в реестре тулов (ADR-090).
- *
- * Имя составляет **хост** (`plugin_<ns>_<tool>`) — тот же хелпер, что и у
- * регистрации плагинных тулов (`shared/types/plugin-tools.ts`).
- */
-export const MEMORY_INDEX_TOOL_NAME = pluginToolFullName(MEMORY_PLUGIN_NAME, 'memory_index');
-
-/**
- * Полное имя админ-тула плагина памяти для консолидации фактов (ADR-090).
- *
- * Консолидация — тоже логика плагина (PROP-047 §2.1): кластеры по косинусу,
- * канон в кластере, замена дубликатов. Хост составляет имя тем же
- * хелпером, что и у `memory_index`.
- */
-export const MEMORY_CONSOLIDATE_TOOL_NAME = pluginToolFullName(
-  MEMORY_PLUGIN_NAME,
-  'memory_consolidate',
-);
-
-/**
- * Полное имя админ-тула плагина памяти для чтения графа (ADR-090).
- *
- * Граф — логика плагина (PROP-047 §2.1, М5): извлечение сущностей и их
- * со-встречаемостей из текста фактов. Хост составляет имя тем же хелпером,
- * что и у `memory_index`/`memory_consolidate`.
- */
-export const MEMORY_GRAPH_TOOL_NAME = pluginToolFullName(MEMORY_PLUGIN_NAME, 'memory_graph');
+/** Полное имя админ-тула провайдера памяти (`plugin_<ns>_<local>`). */
+export function memoryPortalToolName(
+  provider: string,
+  tool: keyof typeof MEMORY_PORTAL_TOOL_LOCALS,
+): string {
+  return pluginToolFullName(provider, MEMORY_PORTAL_TOOL_LOCALS[tool]);
+}
 
 /** Вид источника корпуса индекса, который принимает портал. */
 export type MemoryIndexSourceKind = 'files' | 'facts';
@@ -269,6 +253,162 @@ export interface MemoryPortalProject {
   id: string;
   /** Абсолютный рабочий каталог проекта (если задан). */
   workspace?: string;
+  /** ADR-160: выбранный в проекте провайдер памяти (`project.memory.provider`). */
+  memoryProvider?: string | null;
+}
+
+/** ADR-160: аудитории факта памяти (значения `audience`). */
+export const MEMORY_FACT_AUDIENCES: readonly MemoryFactAudience[] = ['agent', 'shared'];
+
+/** ADR-160: области видимости факта памяти (значения `scope`). */
+export const MEMORY_FACT_SCOPES: readonly MemoryFactScope[] = ['project', 'projects', 'instance'];
+
+/**
+ * Нормализация тегов факта (ADR-160 S5/S12) — те же правила, что у
+ * плагина (`packages/plugin-memory/src/tags.ts`): lowercase/trim,
+ * `^[a-z0-9][a-z0-9._-]*$`, ≤ 32 символов, ≤ 8 тегов, дедупликация.
+ */
+const MEMORY_TAG_PATTERN = /^[a-z0-9][a-z0-9._-]*$/;
+const MEMORY_TAG_MAX_LENGTH = 32;
+const MEMORY_TAG_MAX = 8;
+
+/** Результат нормализации тегов (как у плагина: `tags` + `invalid`). */
+function normalizeMemoryTags(input: unknown): { tags: string[]; invalid: string[] } {
+  const rawList: unknown[] = Array.isArray(input) ? input : [input];
+  const tags: string[] = [];
+  const invalid: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of rawList) {
+    if (typeof raw !== 'string') {
+      invalid.push(String(raw));
+      continue;
+    }
+    const tag = raw.trim().toLowerCase();
+    if (tag.length === 0 || tag.length > MEMORY_TAG_MAX_LENGTH || !MEMORY_TAG_PATTERN.test(tag)) {
+      invalid.push(raw);
+      continue;
+    }
+    if (seen.has(tag)) continue;
+    seen.add(tag);
+    if (tags.length >= MEMORY_TAG_MAX) {
+      invalid.push(raw);
+      continue;
+    }
+    tags.push(tag);
+  }
+  return { tags, invalid };
+}
+
+/** Аудитория факта (старые записи без поля — `shared`). */
+function factAudienceOf(fact: MemoryFactRecord): MemoryFactAudience {
+  return fact.audience === 'agent' ? 'agent' : 'shared';
+}
+
+/** Область видимости факта (старые записи без поля — из `projectId`). */
+function factScopeOf(fact: MemoryFactRecord): MemoryFactScope {
+  if (fact.scope === 'project' || fact.scope === 'projects' || fact.scope === 'instance') {
+    return fact.scope;
+  }
+  return fact.projectId ? 'project' : 'instance';
+}
+
+/** Видим ли факт в проекте (projectId матч / scope projects содержит projectId / instance). */
+function factVisibleInProject(fact: MemoryFactRecord, projectId: string): boolean {
+  const scope = factScopeOf(fact);
+  if (scope === 'instance') return true;
+  if (scope === 'projects') return (fact.projectIds ?? []).includes(projectId);
+  return fact.projectId === projectId;
+}
+
+/** Виден ли индекс в проекте (`projectId` матч либо `scope: 'instance'`). */
+function indexVisibleInProject(index: MemoryIndexRecord, projectId: string): boolean {
+  if ((index.scope ?? 'project') === 'instance') return true;
+  return index.projectId === projectId;
+}
+
+/** Размер страницы обхода порта при агрегациях/очистке (максимум порта). */
+const MEMORY_SCAN_LIMIT = 1000;
+/** Предохранитель от бесконечного обхода: максимум страниц скана. */
+const MEMORY_SCAN_MAX_PAGES = 1000;
+
+/** Прочитать все факты namespace (постранично; предохранитель от зацикливания). */
+async function listAllFacts(
+  facts: MemoryFactRepository,
+  namespace: string,
+): Promise<MemoryFactRecord[]> {
+  const out: MemoryFactRecord[] = [];
+  let offset = 0;
+  for (let page = 0; page < MEMORY_SCAN_MAX_PAGES; page += 1) {
+    const chunk = await facts.list({ namespace, limit: MEMORY_SCAN_LIMIT, offset });
+    out.push(...chunk);
+    if (chunk.length < MEMORY_SCAN_LIMIT) break;
+    offset += chunk.length;
+  }
+  return out;
+}
+
+/** Прочитать все индексы namespace (постранично; предохранитель от зацикливания). */
+async function listAllIndexes(
+  indexes: MemoryIndexRepository,
+  namespace: string,
+): Promise<MemoryIndexRecord[]> {
+  const out: MemoryIndexRecord[] = [];
+  let offset = 0;
+  for (let page = 0; page < MEMORY_SCAN_MAX_PAGES; page += 1) {
+    const chunk = await indexes.listIndexes({ namespace, limit: MEMORY_SCAN_LIMIT, offset });
+    out.push(...chunk);
+    if (chunk.length < MEMORY_SCAN_LIMIT) break;
+    offset += chunk.length;
+  }
+  return out;
+}
+
+/** Провайдер памяти в ответе `GET /memory/providers` (ADR-160). */
+export interface MemoryProviderView {
+  name: string;
+  title?: string;
+  description?: string;
+  capabilities: string[];
+  version: string;
+  trustLevel?: CatalogTrustLevel;
+}
+
+/** Ответ `GET /memory/providers`: активные провайдеры + отсутствующие имена. */
+export interface MemoryProvidersView {
+  providers: MemoryProviderView[];
+  /** Имена из `project.memory.provider`, которых нет среди активных. */
+  missing: string[];
+}
+
+/** Статистика провайдера памяти (`GET /memory/providers/:name/stats`). */
+export interface MemoryProviderStatsView {
+  provider: string;
+  namespace: string;
+  /** Проект-скоуп статистики (`null` — агрегаты инстанса). */
+  projectId: string | null;
+  facts: {
+    total: number;
+    byStatus: Record<MemoryFactStatus, number>;
+    byAudience: Record<MemoryFactAudience, number>;
+    byScope: Record<MemoryFactScope, number>;
+  };
+  indexes: {
+    total: number;
+    byState: Record<MemoryIndexState, number>;
+  };
+}
+
+/** Ответ `DELETE /memory/providers/:name/data` (сколько удалено). */
+export interface MemoryProviderDataClearResult {
+  provider: string;
+  projectId: string | null;
+  deletedFacts: number;
+  deletedIndexes: number;
+}
+
+/** Минимум проекта для `missing` в `GET /memory/providers`. */
+export interface MemoryPortalProjectSummary {
+  memoryProvider?: string | null;
 }
 
 /** Вход вызова админ-тула плагина памяти. */
@@ -369,6 +509,11 @@ export type MemoryPortalReadiness = 'ready' | 'degraded' | 'unavailable';
 /** Минимальный auth-контракт фабрики: в core и backend общий (структурно). */
 export interface MemoryRoutesAuth {
   requireAuth: Middleware;
+  /**
+   * ADR-160 Q8: роль `ADMIN` запроса. Не задана — определяется по `user.roles`
+   * (standalone: локальный пользователь — `ADMIN`, инвариант 19).
+   */
+  isAdmin?: (c: Context) => boolean;
 }
 
 /** Локализуемые сообщения: backend передаёт `t()`, core — русские литералы. */
@@ -417,6 +562,20 @@ export interface MemoryRouteMessages {
   graphFailed: (c: Context) => string;
   /** Нет прав на проект (граничная проверка доступа). */
   forbidden: (c: Context) => string;
+  /** ADR-160: провайдер памяти не найден/не активен. */
+  providerNotFound: (c: Context) => string;
+  /** ADR-160: недопустимая аудитория факта (`audience`). */
+  invalidAudience: (c: Context) => string;
+  /** ADR-160: недопустимая область видимости факта (`scope`). */
+  invalidFactScope: (c: Context) => string;
+  /** ADR-160: недопустимые теги факта. */
+  invalidTags: (c: Context) => string;
+  /** ADR-160: недопустимый список проектов факта (`projectIds`). */
+  invalidProjectIds: (c: Context) => string;
+  /** ADR-160: очистка требует `projectId` либо `scope=instance`. */
+  clearTargetRequired: (c: Context) => string;
+  /** ADR-160: недопустимый `scope` очистки (только `instance`). */
+  invalidClearScope: (c: Context) => string;
 }
 
 /** Порты памяти инстанса (ADR-096) — источник истины для портала. */
@@ -443,13 +602,19 @@ export interface MemoryRoutesOptions {
   /** Переопределение сообщений (backend — i18n). */
   messages?: Partial<MemoryRouteMessages>;
   /**
-   * Активен ли плагин памяти в текущем процессе.
+   * ADR-160: активен ли плагин-провайдер памяти с данным именем.
    *
-   * Источник — реестр активаций хоста плагинов (`PluginHost.isActive`).
-   * Не задан — `active: false`, `mode: null` (портал работает и без плагина:
-   * данные могли остаться от прошлой установки).
+   * Источник — реестр провайдеров памяти (`MemoryProviderRegistry.isProvider`:
+   * активный плагин с `provides.memory`). Не задан — `active: false`.
    */
-  isPluginActive?: () => boolean;
+  isPluginActive?: (providerName: string) => boolean;
+  /**
+   * ADR-160: инстансный дефолт провайдера памяти (`plugins.memory.defaultProvider`).
+   *
+   * Применяется, когда `?provider=` не задан и в проекте провайдер не выбран.
+   * Пусто — провайдера нет (портал отдаёт пустое состояние, не 409/404).
+   */
+  defaultProvider?: string;
   /**
    * Вызов админ-тула плагина памяти через реестр тулов (ADR-090).
    *
@@ -508,6 +673,33 @@ export interface MemoryRoutesOptions {
    * Не задан — поведение прежнее (тесты, сторонние потребители).
    */
   onMemoryChanged?: MemoryChangedHook;
+  /**
+   * ADR-160: активные провайдеры памяти (реестр провайдеров).
+   *
+   * Не задан — список пуст (для `GET /memory/providers`); активность
+   * по-прежнему определяется `isPluginActive`.
+   */
+  providers?: () => MemoryProviderInfo[];
+  /**
+   * ADR-160: проекты инстанса (их `memory.provider`) для `missing`
+   * в `GET /memory/providers`. Не задан — `missing` пуст.
+   */
+  listProjects?: () =>
+    | Promise<readonly MemoryPortalProjectSummary[]>
+    | readonly MemoryPortalProjectSummary[];
+  /**
+   * ADR-160 Q9: журнал безопасности (`scope: 'memory'`): очистка данных
+   * провайдера пишется с `action: 'clear'` (проект) / `'purge'` (инстанс).
+   * Тексты/значения фактов в запись не попадают. Не задан — не журналируется.
+   */
+  securityAudit?: SecurityAuditRepository;
+  /**
+   * ADR-160 Q8: право очистки/правки видимости — владелец проекта или ADMIN
+   * (EDITOR → 403). Не задано — разрешено (standalone: единственный пользователь).
+   */
+  authorizeProjectOwner?: (c: Context, projectId: string) => boolean | Promise<boolean>;
+  /** Актор для журнала безопасности (по умолчанию — id пользователя либо `local`). */
+  resolveActor?: (c: Context) => string | Promise<string>;
 }
 
 /** Сводка по фактам памяти (namespace портала). */
@@ -676,6 +868,13 @@ const DEFAULT_MESSAGES: MemoryRouteMessages = {
   invalidGraphEntity: () => 'Сущность графа памяти: ожидается непустая строка длиной до 200 символов',
   graphFailed: () => 'Не удалось прочитать граф памяти',
   forbidden: () => 'Доступ к проекту запрещён',
+  providerNotFound: () => 'Провайдер памяти не найден',
+  invalidAudience: () => 'Недопустимая аудитория факта памяти: ожидается agent | shared',
+  invalidFactScope: () => 'Недопустимая область видимости факта памяти: ожидается project | projects | instance',
+  invalidTags: () => 'Недопустимые теги факта памяти',
+  invalidProjectIds: () => 'Недопустимый список проектов факта памяти',
+  clearTargetRequired: () => 'Очистка памяти: укажите projectId или scope=instance',
+  invalidClearScope: () => 'Очистка памяти: scope может быть только instance',
 };
 
 /** Дефолтный потолок выборки фактов. */
@@ -922,7 +1121,18 @@ export function createMemoryRoutes(
   const app = new Hono();
   const guard = opts.guard ?? auth.requireAuth;
   const messages: MemoryRouteMessages = { ...DEFAULT_MESSAGES, ...(opts.messages ?? {}) };
-  const namespace = MEMORY_NAMESPACE;
+
+  /** Состояние провайдера памяти: активен ли (реестр) и его namespace. */
+  interface ProviderState {
+    name: string;
+    active: boolean;
+    namespace: string;
+  }
+  const providerState = (name: string): ProviderState => ({
+    name,
+    active: opts.isPluginActive?.(name) ?? false,
+    namespace: pluginMemoryNamespace(name),
+  });
 
   /** Гибрид (ADR-042): клиент удалённого backend (managed не передаёт). */
   const resolveRemoteClient = (): RemoteBackendClient | null => opts.getRemoteClient?.() ?? null;
@@ -972,6 +1182,91 @@ export function createMemoryRoutes(
   const forbidden = (c: Context) =>
     c.json({ error: { code: 'FORBIDDEN', message: messages.forbidden(c) } }, 403);
 
+  /** ADR-160 Q8: роль `ADMIN` запроса (опция фабрики либо роль из контекста). */
+  const userRoles = (c: Context): string[] => {
+    const user = c.get('user' as never) as { roles?: string[] } | undefined;
+    return Array.isArray(user?.roles) ? user.roles : [];
+  };
+  const isAdmin = (c: Context): boolean =>
+    auth.isAdmin ? auth.isAdmin(c) : userRoles(c).includes('ADMIN');
+
+  /** Активен ли провайдер памяти (реестр провайдеров). */
+  const providerActive = (name: string): boolean => {
+    if (opts.isPluginActive) return opts.isPluginActive(name) === true;
+    if (opts.providers) return opts.providers().some((provider) => provider.name === name);
+    return false;
+  };
+
+  /** 404: провайдер памяти неизвестен/не активен. */
+  const providerNotFound = (c: Context) =>
+    apiError(c, 'MEMORY_PROVIDER_NOT_FOUND', messages.providerNotFound(c), 404);
+
+  /**
+   * ADR-160 Q8: владелец проекта или ADMIN (EDITOR → 403). Не задан —
+   * разрешено (standalone: единственный пользователь); исключение — отказ.
+   */
+  const authorizeProjectOwnerAccess = async (
+    c: Context,
+    projectId: string,
+  ): Promise<boolean> => {
+    if (isAdmin(c)) return true;
+    const authorize = opts.authorizeProjectOwner;
+    if (!authorize) return true;
+    try {
+      return (await authorize(c, projectId)) === true;
+    } catch {
+      return false;
+    }
+  };
+
+  /** Актор журнала безопасности (id пользователя либо `local`). */
+  const resolveActor = async (c: Context): Promise<string> => {
+    if (opts.resolveActor) {
+      const actor = (await opts.resolveActor(c))?.trim();
+      if (actor) return actor;
+    }
+    const user = c.get('user' as never) as { id?: string } | undefined;
+    return user?.id?.trim() || 'local';
+  };
+
+  /**
+   * Аудит очистки памяти (ADR-160 Q9, best-effort).
+   *
+   * В записи только провайдер, проект/инстанс и счётчики: ни текстов фактов,
+   * ни значений, ни путей (инвариант 13).
+   */
+  const recordMemoryAudit = async (
+    c: Context,
+    action: 'clear' | 'purge',
+    result: MemoryProviderDataClearResult,
+  ): Promise<void> => {
+    const sink = opts.securityAudit;
+    if (!sink) return;
+    try {
+      const entry: SecurityAuditEntry = {
+        id: `sa_${generateId()}`,
+        ts: nowISO(),
+        actor: await resolveActor(c),
+        scope: 'memory',
+        action,
+        source: 'runtime',
+        before: null,
+        after: {
+          provider: result.provider,
+          projectId: result.projectId,
+          deletedFacts: result.deletedFacts,
+          deletedIndexes: result.deletedIndexes,
+        },
+        version: 1,
+      };
+      await sink.append(entry);
+    } catch (err) {
+      console.warn(
+        `[memory] аудит очистки (${action}) не записан: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  };
+
   /**
    * ГРАНИЧНАЯ проверка доступа к проекту (инвариант 16): `read` — чтение,
    * `write` — изменение содержимого.
@@ -1013,13 +1308,35 @@ export function createMemoryRoutes(
   };
 
   /**
-   * Провайдер памяти доступен: инвокер задан **и** плагин активен.
+   * ADR-160: провайдер запроса — `?provider=` (явно), иначе провайдер проекта
+   * (`project.memory.provider` через `opts.resolveProject` по `projectId`),
+   * иначе `plugins.memory.defaultProvider`. Ничего — `null` (пустое состояние).
+   */
+  const resolveProvider = async (
+    c: Context,
+    projectId?: string,
+  ): Promise<ProviderState | null> => {
+    const explicit = c.req.query('provider')?.trim() ?? '';
+    if (explicit) return providerState(explicit);
+    const pid = projectId?.trim() || c.req.query('projectId')?.trim() || '';
+    if (pid) {
+      const project = await resolvePortalProject(pid);
+      const fromProject = project?.memoryProvider?.trim() ?? '';
+      if (fromProject) return providerState(fromProject);
+    }
+    const fallback = (opts.defaultProvider ?? '').trim();
+    if (fallback) return providerState(fallback);
+    return null;
+  };
+
+  /**
+   * Провайдер памяти доступен: инвокер задан **и** выбранный плагин активен.
    *
-   * Без инвокера или без активного плагина мутации невозможны — портал
+   * Без инвокера или без активного провайдера мутации невозможны — портал
    * отвечает 409, а не падает.
    */
-  const providerAvailable = (): boolean =>
-    typeof opts.invokeTool === 'function' && (opts.isPluginActive?.() ?? false);
+  const providerAvailable = (provider: ProviderState | null): boolean =>
+    typeof opts.invokeTool === 'function' && !!provider && provider.active;
 
   /** Тело запроса как объект (`null` — нечитаемый JSON или не объект). */
   const readBody = async (c: Context): Promise<Record<string, unknown> | null> => {
@@ -1169,7 +1486,9 @@ export function createMemoryRoutes(
    * выборке: пагинация не должна ломать счётчик.
    */
   app.get('/status', guard, async (c) => {
-    const active = opts.isPluginActive?.() ?? false;
+    const resolved = await resolveProvider(c);
+    const active = resolved?.active ?? false;
+    const namespace = resolved?.namespace ?? '';
     const provider: MemoryStatusView['provider'] = {
       id: namespace,
       // Плагин памяти по дизайну `inline` (ADR-107 §2.2); не активен — режим
@@ -1180,7 +1499,7 @@ export function createMemoryRoutes(
 
     const facts = factsPort();
     const indexes = indexesPort();
-    if (!facts || !indexes) {
+    if (!resolved || !active || !facts || !indexes) {
       const empty: MemoryStatusView = {
         provider,
         readiness: 'unavailable',
@@ -1223,6 +1542,202 @@ export function createMemoryRoutes(
       indexes: indexesSummary,
     };
     return c.json(view);
+  });
+
+  /**
+   * ADR-160: список активных провайдеров памяти (`GET /memory/providers`).
+   *
+   * Отдаёт метаданные реестра (`name`/`title?`/`description?`/`capabilities`/
+   * `version`/`trustLevel?`) и `missing` — имена из `project.memory.provider`,
+   * которых нет среди активных (висячая ссылка не чистится автоматически).
+   */
+  app.get('/providers', guard, async (c) => {
+    const raw = opts.providers?.() ?? [];
+    const providers: MemoryProviderView[] = raw.map((provider) => ({
+      name: provider.name,
+      ...(provider.title !== undefined ? { title: provider.title } : {}),
+      ...(provider.description !== undefined ? { description: provider.description } : {}),
+      capabilities: [...provider.capabilities],
+      version: provider.version,
+      ...(provider.trustLevel !== undefined ? { trustLevel: provider.trustLevel } : {}),
+    }));
+    const active = new Set(providers.map((provider) => provider.name));
+    const missing = new Set<string>();
+    if (opts.listProjects) {
+      try {
+        const projects = await opts.listProjects();
+        for (const project of projects) {
+          const name = (project.memoryProvider ?? '').trim();
+          if (name && !active.has(name)) missing.add(name);
+        }
+      } catch {
+        // Ошибка источника проектов не ломает список провайдеров: `missing` пуст.
+      }
+    }
+    const view: MemoryProvidersView = {
+      providers,
+      missing: [...missing].sort((a, b) => a.localeCompare(b)),
+    };
+    return c.json(view);
+  });
+
+  /**
+   * ADR-160: статистика провайдера памяти по namespace (`GET /providers/:name/stats`).
+   *
+   * Без `projectId` — инстансные агрегаты по namespace; с `projectId` — только
+   * видимое в проекте: факты (`projectId` матч / `scope:'projects'` содержит
+   * `projectId` / `instance`) и индексы (`projectId` матч либо `scope:'instance'`).
+   * Фильтр — в памяти поверх `list` (составного фильтра видимости у порта нет).
+   */
+  app.get('/providers/:name/stats', guard, async (c) => {
+    const name = c.req.param('name');
+    const projectId = c.req.query('projectId')?.trim() || undefined;
+    if (projectId) {
+      const denied = await denyProjectAccess(c, projectId, 'read');
+      if (denied) return denied;
+    }
+    if (!providerActive(name)) return providerNotFound(c);
+    const facts = factsPort();
+    const indexes = indexesPort();
+    if (!facts || !indexes) return unavailable(c);
+
+    const namespace = pluginMemoryNamespace(name);
+    const [allFacts, allIndexes] = await Promise.all([
+      listAllFacts(facts, namespace),
+      listAllIndexes(indexes, namespace),
+    ]);
+    const factsInScope = projectId
+      ? allFacts.filter((fact) => factVisibleInProject(fact, projectId))
+      : allFacts;
+    const indexesInScope = projectId
+      ? allIndexes.filter((index) => indexVisibleInProject(index, projectId))
+      : allIndexes;
+
+    const byStatus: Record<MemoryFactStatus, number> = {
+      candidate: 0,
+      active: 0,
+      superseded: 0,
+      retracted: 0,
+    };
+    const byAudience: Record<MemoryFactAudience, number> = { agent: 0, shared: 0 };
+    const byScope: Record<MemoryFactScope, number> = { project: 0, projects: 0, instance: 0 };
+    for (const fact of factsInScope) {
+      if (fact.status in byStatus) byStatus[fact.status] += 1;
+      byAudience[factAudienceOf(fact)] += 1;
+      byScope[factScopeOf(fact)] += 1;
+    }
+    const byState: Record<MemoryIndexState, number> = {
+      building: 0,
+      ready: 0,
+      stale: 0,
+      failed: 0,
+    };
+    for (const index of indexesInScope) {
+      if (index.state in byState) byState[index.state] += 1;
+    }
+    const view: MemoryProviderStatsView = {
+      provider: name,
+      namespace,
+      projectId: projectId ?? null,
+      facts: {
+        total: factsInScope.length,
+        byStatus,
+        byAudience,
+        byScope,
+      },
+      indexes: {
+        total: indexesInScope.length,
+        byState,
+      },
+    };
+    return c.json(view);
+  });
+
+  /**
+   * ADR-160: очистка данных провайдера памяти
+   * (`DELETE /memory/providers/:name/data?projectId=` или `?scope=instance`).
+   *
+   * Права (Q8): с `projectId` — владелец проекта или `ADMIN` (`EDITOR` → 403);
+   * `scope=instance` — только `ADMIN`. Что удаляется: project-режим — факты и
+   * индексы namespace с `projectId ===`; instance — все факты и индексы
+   * namespace (включая instance-скоуп); индексы — вместе с чанками.
+   *
+   * Аудит (Q9): `scope:'memory'`, `action:'clear'` (проект) / `'purge'`
+   * (инстанс), в записи — только счётчики и адрес (без текстов/значений).
+   */
+  app.delete('/providers/:name/data', guard, async (c) => {
+    const name = c.req.param('name');
+    const rawScope = c.req.query('scope');
+    const scope = rawScope === undefined ? undefined : rawScope.trim();
+    const projectId = c.req.query('projectId')?.trim() || undefined;
+    if (scope !== undefined && scope !== '' && scope !== 'instance') {
+      return apiError(c, 'VALIDATION_ERROR', messages.invalidClearScope(c), 400);
+    }
+    const instanceScope = scope === 'instance';
+    if (instanceScope && projectId) {
+      return apiError(c, 'VALIDATION_ERROR', messages.invalidClearScope(c), 400);
+    }
+    if (!instanceScope && !projectId) {
+      return apiError(c, 'VALIDATION_ERROR', messages.clearTargetRequired(c), 400);
+    }
+
+    if (!providerActive(name)) return providerNotFound(c);
+    const facts = factsPort();
+    const indexes = indexesPort();
+    if (!facts || !indexes) return unavailable(c);
+
+    if (instanceScope) {
+      // Инстансная операция проекта не адресует: для service-key с
+      // проектной проекцией — fail-closed (как у instance-секретов).
+      const denied = checkServiceProjectProjection(c, undefined);
+      if (denied) return denied;
+      if (!isAdmin(c)) return forbidden(c);
+    } else {
+      const denied = checkServiceProjectProjection(c, projectId);
+      if (denied) return denied;
+      const project = await resolvePortalProject(projectId as string);
+      if (!project) {
+        return apiError(c, 'PROJECT_NOT_FOUND', messages.projectNotFound(c), 404);
+      }
+      if (!(await authorizeProjectOwnerAccess(c, projectId as string))) {
+        return forbidden(c);
+      }
+    }
+
+    const namespace = pluginMemoryNamespace(name);
+    const [allFacts, allIndexes] = await Promise.all([
+      listAllFacts(facts, namespace),
+      listAllIndexes(indexes, namespace),
+    ]);
+    const targetFacts = instanceScope
+      ? allFacts
+      : allFacts.filter((fact) => fact.projectId === projectId);
+    const targetIndexes = instanceScope
+      ? allIndexes
+      : allIndexes.filter((index) => index.projectId === projectId);
+
+    let deletedFacts = 0;
+    for (const fact of targetFacts) {
+      if (await facts.delete(fact.id)) deletedFacts += 1;
+    }
+    let deletedIndexes = 0;
+    for (const index of targetIndexes) {
+      // Чанки удаляются явно (до записи индекса): каскад порта — страховка.
+      await indexes.deleteChunks(index.id);
+      if (await indexes.deleteIndex(index.id)) deletedIndexes += 1;
+    }
+
+    const result: MemoryProviderDataClearResult = {
+      provider: name,
+      projectId: instanceScope ? null : (projectId ?? null),
+      deletedFacts,
+      deletedIndexes,
+    };
+    await recordMemoryAudit(c, instanceScope ? 'purge' : 'clear', result);
+    if (deletedFacts + deletedIndexes > 0) {
+      opts.onMemoryChanged?.({ scope: 'facts', action: 'delete', provider: name });
+    }
+    return c.json(result);
   });
 
   /**
@@ -1271,6 +1786,36 @@ export function createMemoryRoutes(
     const projectId = c.req.query('projectId')?.trim() || undefined;
     const query = c.req.query('query')?.trim() || undefined;
 
+    // ADR-160: фильтры скоупа/аудитории/агента/тегов (невалидные значения → 400).
+    const rawAudience = c.req.query('audience');
+    let audienceFilter: MemoryFactAudience | undefined;
+    if (rawAudience !== undefined && rawAudience.trim() !== '') {
+      const value = rawAudience.trim();
+      if (!MEMORY_FACT_AUDIENCES.includes(value as MemoryFactAudience)) {
+        return apiError(c, 'VALIDATION_ERROR', messages.invalidAudience(c), 400);
+      }
+      audienceFilter = value as MemoryFactAudience;
+    }
+    const rawFactScope = c.req.query('scope');
+    let factScopeFilter: MemoryFactScope | undefined;
+    if (rawFactScope !== undefined && rawFactScope.trim() !== '') {
+      const value = rawFactScope.trim();
+      if (!MEMORY_FACT_SCOPES.includes(value as MemoryFactScope)) {
+        return apiError(c, 'VALIDATION_ERROR', messages.invalidFactScope(c), 400);
+      }
+      factScopeFilter = value as MemoryFactScope;
+    }
+    const agentRoleFilter = c.req.query('agentRole')?.trim() || undefined;
+    const rawTags = c.req.query('tags');
+    let tagsFilter: string[] | undefined;
+    if (rawTags !== undefined && rawTags.trim() !== '') {
+      const normalized = normalizeMemoryTags(rawTags.split(',').map((tag) => tag.trim()));
+      if (normalized.invalid.length > 0) {
+        return apiError(c, 'VALIDATION_ERROR', messages.invalidTags(c), 400);
+      }
+      if (normalized.tags.length > 0) tagsFilter = normalized.tags;
+    }
+
     // Права на проект — до чтения из порта (инвариант 16): проекция
     // `allowedProjects` (ADR-052), затем RBAC-колбэк. Без `projectId` скоуп —
     // инстанс: проектных данных в нём нет (guard остаётся).
@@ -1279,12 +1824,21 @@ export function createMemoryRoutes(
       if (denied) return denied;
     }
 
+    // ADR-160: провайдер запроса; нет/не активен — пустые данные (не 409/404).
+    const provider = await resolveProvider(c, projectId);
+    if (!provider || !provider.active) {
+      return c.json({ items: [], total: 0, limit, offset });
+    }
     // Namespace подставляет сервер: клиент его не задаёт.
     const base: MemoryFactQuery = {
-      namespace,
+      namespace: provider.namespace,
       ...(statusFilter !== 'all' ? { status: statusFilter } : {}),
       ...(kind ? { kind } : {}),
       ...(projectId ? { projectId } : {}),
+      ...(audienceFilter ? { audience: audienceFilter } : {}),
+      ...(factScopeFilter ? { scope: factScopeFilter } : {}),
+      ...(agentRoleFilter ? { agentRole: agentRoleFilter } : {}),
+      ...(tagsFilter ? { tags: tagsFilter } : {}),
     };
 
     let page: MemoryFactsPage;
@@ -1315,11 +1869,18 @@ export function createMemoryRoutes(
     const facts = factsPort();
     if (!facts) return unavailable(c);
 
+    const provider = await resolveProvider(c);
+    if (!provider || !provider.active) {
+      return c.json(
+        { error: { code: 'MEMORY_FACT_NOT_FOUND', message: messages.factNotFound(c) } },
+        404,
+      );
+    }
     const id = c.req.param('id');
     const fact = await facts.get(id);
     // Чужой namespace выглядит как «не найдено» — иначе по коду ответа можно
     // было бы отличить существующий чужой id от несуществующего.
-    if (!fact || fact.namespace !== namespace) {
+    if (!fact || fact.namespace !== provider.namespace) {
       return c.json(
         { error: { code: 'MEMORY_FACT_NOT_FOUND', message: messages.factNotFound(c) } },
         404,
@@ -1332,6 +1893,147 @@ export function createMemoryRoutes(
       if (denied) return denied;
     }
     return c.json(fact);
+  });
+
+  /**
+   * ADR-160: правка видимости факта (`PATCH /memory/facts/:id`).
+   *
+   * Тело строго: `{ audience?, scope?, projectIds?, tags? }` (лишние поля →
+   * 400). Валидация: `audience` — `agent|shared`, `scope` —
+   * `project|projects|instance`; `scope:'projects'` требует непустого
+   * `projectIds`; `audience:'agent'` допустим только у факта с `agentRole`.
+   * Теги нормализуются как в плагине (lowercase/trim, формат, ≤ 32, ≤ 8).
+   *
+   * Права (Q8): владелец проекта факта (`fact.projectId`) или `ADMIN`;
+   * instance-факты и межпроектные (`scope:'projects'`) — только `ADMIN`.
+   */
+  app.patch('/facts/:id', guard, async (c) => {
+    const facts = factsPort();
+    if (!facts) return unavailable(c);
+
+    const provider = await resolveProvider(c);
+    if (!provider || !provider.active) {
+      return c.json(
+        { error: { code: 'MEMORY_FACT_NOT_FOUND', message: messages.factNotFound(c) } },
+        404,
+      );
+    }
+    const id = c.req.param('id');
+    const fact = await facts.get(id);
+    if (!fact || fact.namespace !== provider.namespace) {
+      return c.json(
+        { error: { code: 'MEMORY_FACT_NOT_FOUND', message: messages.factNotFound(c) } },
+        404,
+      );
+    }
+
+    const body = await readBody(c);
+    if (!body) return apiError(c, 'VALIDATION_ERROR', messages.invalidBody(c), 400);
+    const allowedKeys = new Set(['audience', 'scope', 'projectIds', 'tags']);
+    if (
+      Object.keys(body).length === 0
+      || Object.keys(body).some((key) => !allowedKeys.has(key))
+    ) {
+      return apiError(c, 'VALIDATION_ERROR', messages.invalidBody(c), 400);
+    }
+
+    let audience: MemoryFactAudience | undefined;
+    if ('audience' in body) {
+      const value = body.audience;
+      if (value !== 'agent' && value !== 'shared') {
+        return apiError(c, 'VALIDATION_ERROR', messages.invalidAudience(c), 400);
+      }
+      audience = value;
+    }
+    let scope: MemoryFactScope | undefined;
+    if ('scope' in body) {
+      const value = body.scope;
+      if (!MEMORY_FACT_SCOPES.includes(value as MemoryFactScope)) {
+        return apiError(c, 'VALIDATION_ERROR', messages.invalidFactScope(c), 400);
+      }
+      scope = value as MemoryFactScope;
+    }
+    let projectIds: string[] | undefined;
+    if ('projectIds' in body) {
+      if (!Array.isArray(body.projectIds)) {
+        return apiError(c, 'VALIDATION_ERROR', messages.invalidProjectIds(c), 400);
+      }
+      const cleaned: string[] = [];
+      for (const raw of body.projectIds) {
+        if (typeof raw !== 'string') {
+          return apiError(c, 'VALIDATION_ERROR', messages.invalidProjectIds(c), 400);
+        }
+        const trimmed = raw.trim();
+        if (!trimmed) {
+          return apiError(c, 'VALIDATION_ERROR', messages.invalidProjectIds(c), 400);
+        }
+        if (!cleaned.includes(trimmed)) cleaned.push(trimmed);
+      }
+      projectIds = cleaned;
+    }
+    let tags: string[] | undefined;
+    if ('tags' in body) {
+      if (!Array.isArray(body.tags)) {
+        return apiError(c, 'VALIDATION_ERROR', messages.invalidTags(c), 400);
+      }
+      const normalized = normalizeMemoryTags(body.tags);
+      if (normalized.invalid.length > 0) {
+        return apiError(c, 'VALIDATION_ERROR', messages.invalidTags(c), 400);
+      }
+      tags = normalized.tags;
+    }
+
+    // Итоговое состояние после правки — проверки инвариантов факта.
+    const currentScope = factScopeOf(fact);
+    const effectiveScope = scope ?? currentScope;
+    if (scope === undefined && projectIds !== undefined && currentScope !== 'projects') {
+      return apiError(c, 'VALIDATION_ERROR', messages.invalidProjectIds(c), 400);
+    }
+    if (projectIds !== undefined && effectiveScope !== 'projects') {
+      return apiError(c, 'VALIDATION_ERROR', messages.invalidProjectIds(c), 400);
+    }
+    if (effectiveScope === 'projects') {
+      const effectiveProjectIds = projectIds ?? fact.projectIds ?? [];
+      if (effectiveProjectIds.length === 0) {
+        return apiError(c, 'VALIDATION_ERROR', messages.invalidProjectIds(c), 400);
+      }
+    }
+    const effectiveAudience = audience ?? factAudienceOf(fact);
+    if (effectiveAudience === 'agent' && !(fact.agentRole && fact.agentRole.trim())) {
+      return apiError(c, 'VALIDATION_ERROR', messages.invalidAudience(c), 400);
+    }
+
+    // Права (Q8): владелец проекта факта или ADMIN; instance/межпроектные —
+    // только ADMIN. Проекция service-key — до RBAC (ADR-052).
+    if (fact.projectId) {
+      const denied = checkServiceProjectProjection(c, fact.projectId);
+      if (denied) return denied;
+    } else {
+      const denied = checkServiceProjectProjection(c, undefined);
+      if (denied) return denied;
+    }
+    if (!isAdmin(c)) {
+      const projectScoped = currentScope === 'project' && !!fact.projectId;
+      if (!projectScoped) return forbidden(c);
+      if (!(await authorizeProjectOwnerAccess(c, fact.projectId as string))) {
+        return forbidden(c);
+      }
+    }
+
+    const next: MemoryFactRecord = { ...fact };
+    if (audience !== undefined) next.audience = audience;
+    if (scope !== undefined) next.scope = scope;
+    if (scope !== undefined && scope !== 'projects') {
+      delete next.projectIds;
+    } else if (projectIds !== undefined) {
+      next.projectIds = projectIds;
+    }
+    if (tags !== undefined) next.tags = tags;
+    next.updatedAt = new Date().toISOString();
+    await facts.save(next);
+    const saved = (await facts.get(id)) ?? next;
+    opts.onMemoryChanged?.({ scope: 'facts', action: 'update', id, provider: provider.name });
+    return c.json(saved);
   });
 
   /** Список индексов памяти (без чанков — чанки отдельным портом). */
@@ -1365,8 +2067,12 @@ export function createMemoryRoutes(
         400,
       );
     }
+    const provider = await resolveProvider(c, projectId);
+    if (!provider || !provider.active) {
+      return c.json({ items: [], total: 0 });
+    }
     const query: MemoryIndexQuery = {
-      namespace,
+      namespace: provider.namespace,
       ...(stateFilter ? { state: stateFilter } : {}),
       ...(projectId ? { projectId } : {}),
       ...(scopeFilter ? { scope: scopeFilter } : {}),
@@ -1416,8 +2122,11 @@ export function createMemoryRoutes(
     const indexes = indexesPort();
     if (!indexes) return unavailable(c);
 
+    const provider = await resolveProvider(c);
     const index = await indexes.getIndex(id);
-    if (!index || index.namespace !== namespace) return indexNotFound(c);
+    if (!provider || !provider.active || !index || index.namespace !== provider.namespace) {
+      return indexNotFound(c);
+    }
 
     const body = await readBody(c);
     if (!body || typeof body.enabled !== 'boolean') {
@@ -1446,7 +2155,7 @@ export function createMemoryRoutes(
     // chokepoint `engine/plugins/scoped-memory.ts` — иначе было бы два события
     // на один запрос). Публикация — после успешной записи, payload без
     // содержимого памяти.
-    opts.onMemoryChanged?.({ scope: 'indexes', action: 'update', id });
+    opts.onMemoryChanged?.({ scope: 'indexes', action: 'update', id, provider: provider.name });
     const saved = await indexes.getIndex(id);
     return c.json({ index: saved ?? { ...index, enabled: body.enabled } });
   });
@@ -1578,7 +2287,8 @@ export function createMemoryRoutes(
       }
       toolProjectId = projectId;
     }
-    if (!providerAvailable()) return providerUnavailable(c);
+    const provider = await resolveProvider(c, toolProjectId ?? projectId);
+    if (!provider || !providerAvailable(provider)) return providerUnavailable(c);
 
     const workingDir = workingDirOf(project);
     const params: Record<string, unknown> = {
@@ -1592,7 +2302,7 @@ export function createMemoryRoutes(
       ...(force ? { force } : {}),
     };
     const call = await invokeIndexTool(c, {
-      tool: MEMORY_INDEX_TOOL_NAME,
+      tool: memoryPortalToolName(provider.name, 'index'),
       params,
       ...(toolProjectId ? { projectId: toolProjectId } : {}),
       workingDir,
@@ -1647,9 +2357,12 @@ export function createMemoryRoutes(
     const indexes = indexesPort();
     if (!indexes) return unavailable(c);
 
+    const provider = await resolveProvider(c);
     const index = await indexes.getIndex(id);
     // Чужой namespace выглядит как «не найдено» — как и у фактов.
-    if (!index || index.namespace !== namespace) return indexNotFound(c);
+    if (!provider || !provider.active || !index || index.namespace !== provider.namespace) {
+      return indexNotFound(c);
+    }
 
     const body = await readBody(c);
     if (!body) return apiError(c, 'VALIDATION_ERROR', messages.invalidBody(c), 400);
@@ -1658,11 +2371,11 @@ export function createMemoryRoutes(
     const resolved = await resolveIndexProject(c, index, { requireWorkspace: true });
     if (!resolved.ok) return resolved.response;
     const project = resolved.project;
-    if (!providerAvailable()) return providerUnavailable(c);
+    if (!providerAvailable(provider)) return providerUnavailable(c);
 
     const workingDir = workingDirOf(project);
     const call = await invokeIndexTool(c, {
-      tool: MEMORY_INDEX_TOOL_NAME,
+      tool: memoryPortalToolName(provider.name, 'index'),
       params: { action: 'rebuild', indexId: id, force },
       ...(index.projectId ? { projectId: index.projectId } : {}),
       workingDir,
@@ -1701,17 +2414,20 @@ export function createMemoryRoutes(
     const indexes = indexesPort();
     if (!indexes) return unavailable(c);
 
+    const provider = await resolveProvider(c);
     const index = await indexes.getIndex(id);
-    if (!index || index.namespace !== namespace) return indexNotFound(c);
+    if (!provider || !provider.active || !index || index.namespace !== provider.namespace) {
+      return indexNotFound(c);
+    }
 
     const resolved = await resolveIndexProject(c, index, { requireWorkspace: false });
     if (!resolved.ok) return resolved.response;
     const project = resolved.project;
-    if (!providerAvailable()) return providerUnavailable(c);
+    if (!providerAvailable(provider)) return providerUnavailable(c);
 
     const workingDir = workingDirOf(project);
     const call = await invokeIndexTool(c, {
-      tool: MEMORY_INDEX_TOOL_NAME,
+      tool: memoryPortalToolName(provider.name, 'index'),
       params: { action: 'delete', indexId: id },
       ...(index.projectId ? { projectId: index.projectId } : {}),
       workingDir,
@@ -1774,7 +2490,8 @@ export function createMemoryRoutes(
         return forbidden(c);
       }
     }
-    if (!providerAvailable()) return providerUnavailable(c);
+    const provider = await resolveProvider(c, projectId);
+    if (!provider || !providerAvailable(provider)) return providerUnavailable(c);
 
     // Workspace у проекта может не быть — это не ошибка консолидации:
     // рабочий каталог вызова = workspace, иначе каталог данных инстанса.
@@ -1787,7 +2504,7 @@ export function createMemoryRoutes(
     const call = await invokeMemoryTool(
       c,
       {
-        tool: MEMORY_CONSOLIDATE_TOOL_NAME,
+        tool: memoryPortalToolName(provider.name, 'consolidate'),
         params,
         ...(projectId ? { projectId } : {}),
         workingDir,
@@ -1862,7 +2579,12 @@ export function createMemoryRoutes(
         return forbidden(c);
       }
     }
-    if (!providerAvailable()) return providerUnavailable(c);
+    const provider = await resolveProvider(c, projectId);
+    if (!provider || !provider.active) {
+      // ADR-160: нет провайдера/не активен — пустое состояние, не 409/404.
+      return c.json({ nodes: [], edges: [], stats: { entities: 0, facts: 0, edges: 0 } }, 200);
+    }
+    if (!providerAvailable(provider)) return providerUnavailable(c);
 
     // Workspace у проекта может не быть — это не ошибка чтения графа:
     // рабочий каталог вызова = workspace, иначе каталог данных инстанса.
@@ -1875,7 +2597,7 @@ export function createMemoryRoutes(
     const call = await invokeMemoryTool(
       c,
       {
-        tool: MEMORY_GRAPH_TOOL_NAME,
+        tool: memoryPortalToolName(provider.name, 'graph'),
         params,
         // Скоуп проекта — в контексте вызова (не в параметрах тула).
         ...(projectId ? { projectId } : {}),

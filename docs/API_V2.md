@@ -568,8 +568,9 @@ SSE — keepalive-такт 30 с) сервер перепроверяет cookie
   инстанса; уровневые операции несут `scope`/`projectId`/`sessionId`), `execution.updated` (каталог профилей
   исполнения и пулы: `action` + `profileId`/`poolName`), `credentials.updated` (слой внешних
   доступов, ADR-105: `action` + `credentialId`/`provider`; токенов в payload нет — админский
-  тип, к `USER` не доставляется) и `memory.updated` (память инстанса, ADR-107: `scope`
-  `facts`/`indexes` + `action` + `id` записи; ни текста фактов, ни эмбеддингов, ни корпуса
+  тип, к `USER` не доставляется) и `memory.updated` (память инстанса, ADR-107/ADR-160: `scope`
+  `facts`/`indexes` + `action` + `id` записи + `provider` — имя провайдера памяти, чьи данные изменились;
+  `audience`/`scope` в payload не уходят; ни текста фактов, ни эмбеддингов, ни корпуса
   индекса в payload нет — админский тип, к `USER` не доставляется). Плюс инстансные
   `webhooks.updated` (реестр подписок на исходящие события, ADR-052 этап II: `action` +
   `subscriptionId?`; signing-секрета и целевого URL в payload нет — админский тип, к `USER`
@@ -579,9 +580,10 @@ SSE — keepalive-такт 30 с) сервер перепроверяет cookie
   (установки пакетов, ADR-086 §5: `action` `install`/`approve`/`uninstall` + `packName?`;
   манифеста и файлов пакета в payload нет; `install` публикуется и для карантина
   `pending_approval` — запись реестра уже создана) и `plugins.updated` (плагины, ADR-090:
-  `action` `install`/`update`/`approve`/`enable`/`disable`/`rollback`/`uninstall`/`policy`
-  + `pluginName?`; только фактическая мутация — `202 approval_required`, `unchanged` и
-  `removed: false` молчат, `POST /plugins/token` не публикует вовсе; токенов, ключей и URL
+  `action` `install`/`update`/`approve`/`enable`/`disable`/`rollback`/`uninstall`/`policy`/**`settings`**
+  + `pluginName?`; `settings` — ADR-160: запись настроек через `PUT /plugins/:name/settings`;
+  только фактическая мутация — `202 approval_required`, `unchanged` и
+  `removed: false` молчат, `POST /plugins/token` не публикует вовсе; токенов, ключей, значений настроек и URL
   источников в payload нет) — а также `snippets.updated` (реестр `#`-сниппетов, ADR-126 §4:
   `action` `create`/`update`/`delete` + `snippetId?` — каноническое **имя** записи; тела
   сниппета, описания и алиасов в payload нет). `packs.updated` и `plugins.updated` — админские
@@ -835,7 +837,7 @@ RBAC-колонка: `—` — без auth, `auth` — любой аутенти
 | GET | `/api/v2/sessions/:id/status` | оба | auth | `{blocked, pending_count, processor_running}` |
 | POST | `/api/v2/sessions/:id/prompt` | оба | auth | Принять сообщение → **всегда** `202 {messageId, mode, position}` (ADR-118 §3; исключение — **дочерняя** сессия саб-агента: пользовательский ввод запрещён → `403 SUBAGENT_INPUT_BLOCKED`, см. блок ниже); аддитивное `message` — снимок принятого сообщения в окончательном виде (раскрытые `#`-сниппеты, части-вложения, метаданные; см. блок ниже); `text/event-stream` в ответе больше не возвращается; поле `mode` (`queue`\|`steer`\|`interrupt`, по умолчанию `queue`) — вмешательство в ход (ADR-104, см. ниже); аддитивное `attachments: string[]` (`blobPath`) — вложения сообщения (§5.6.1); аддитивное `context?: {terminal_id, content, cwd?, shell?, status?, lines?, truncated?}` — контекст терминала, доставляется **перед** вопросом (ADR-132, см. ниже); `#name`-сниппеты раскрываются в `content` до очереди (ADR-126 §4; `/`-команды не раскрываются); `mentions?: [{kind,id,label,span}]` — `@user`-упоминания, первое делит сообщение: до — агенту, от — user-directed сообщение (`metadata.userDirected`) без хода + событие `message.mentioned` (ADR-126 §2); `@file` в агентской части читается внутри workspace (≤5 МиБ, текст) и добавляется блоком `<file path>` (бинарь/вне периметра → 400). Если в сессии выбрана модель-группа (`settings.modelGroup`) и у неё **нет** ни одного живого варианта — `409 MODEL_GROUP_EXHAUSTED` с `details {group, reasons}` до вложений и постановки в очередь (§5.48) |
 | GET | `/api/v2/sessions/:id/prompt` | оба | auth | Состав системного промпта (ADR-070): `manifest` + `history` + `promptState` + `lastPromptMeta` + `toolsDetail` (тулы с `chars`/`estTokens` и флагом оценки, ADR-071 §2.8). `manifest.toolsPolicy`/`manifest.mcpPolicy` — применённые политики встроенных/MCP (ADR-071 §2.3); записи: `tools` (stable/context) → `mcp.servers`/`mcp.tools`/`mcp.status` (volatile, не в `staticPrefixChars`). `history.excluded.disabled` включает сообщения, подавленные вместе с отключённым ходом |
-| GET | `/api/v2/sessions/:id/memory` | оба | auth | Память сессии для вкладки «Память» (ADR-107): `provider.active`, `scope.projectId`, `lastContext` — блоки `facts`/`recall` из **последнего** хода (`chars`/`estTokens`/`status`, `null` — ходов не было), `facts.active` (активные факты в скоупе), `projectMemory` (`{enabled}` — эффективная политика проекта; `null` — сессия без проекта), `indexes` (всего/project/instance/ready/building/failed + `items`: id/name/scope/state/enabled/projectId; `stale` вычисляется плагином и здесь не отдаётся; у `instance` `enabled` всегда true), `readiness` (`ready`/`degraded`/`unavailable`). Текстов фактов/чанков нет; доступ — чтение сессии (prefix-guard), без дублирующих проверок |
+| GET | `/api/v2/sessions/:id/memory` | оба | auth | Память сессии для вкладки «Память» (ADR-107/ADR-160): `provider: {name, active, readiness, missing?}` (провайдер — политика `project.memory.provider` → `plugins.memory.defaultProvider`; `missing:true` — имя задано, но активного провайдера на инстансе нет; `name:null` — памяти нет), `scope.projectId`, `lastContext` — блоки `facts`/`recall` из **последнего** хода (`chars`/`estTokens`/`status`, `null` — ходов не было), `facts.active` (активные факты в скоупе), `projectMemory: {provider}` (выбор проекта; `null` — сессия без проекта), `indexes` (всего/project/instance/ready/building/failed + `items`: id/name/scope/state/enabled/projectId; `stale` вычисляется плагином и здесь не отдаётся; у `instance` `enabled` всегда true), `readiness` (`ready`/`degraded`/`unavailable`). Текстов фактов/чанков нет; доступ — чтение сессии (prefix-guard), без дублирующих проверок |
 | GET | `/api/v2/sessions/:id/stats` | оба | auth | Статистика usage (ADR-070): сообщения + рекурсивный usage саб-агентов (tool `task`), агрегаты по агентам/пользователям (`computeSessionStats`). Суммируется `usage` **каждого сообщения** (сообщение = вызов провайдера, ADR-118): сумма по сообщениям хода = расход хода; aux-вызовы (title/QA/fork/derive/micro) — только в счётчиках сессии и роллапе `usage` (`requests=1`, без `messages`) |
 | GET | `/api/v2/sessions/:id/questions` | оба | auth (чтение) | Вопросы пользователю сессии (этап 1 roadmap 0.12.4 — блок 3): `{questions: QuestionRecord[]}`; `?status=pending\|answered\|cancelled` (не задан — все статусы), `?limit=` (дефолт 50, максимум 200); записи «свежие первыми». Сервис вопросов не подключён — 503 `QUESTION_UNAVAILABLE` |
 | GET | `/api/v2/sessions/:id/todos` | оба | auth (чтение сессии) | Список задач сессии (ToDo): `{todos}` — элементы `TodoItem` (`id`/`content`/`status`/`priority`/`planItemId?`) |
@@ -1287,7 +1289,7 @@ sidecar-метаданными). Метрики — `synth_attachment_*`
 | GET | `/api/v2/projects` | оба | auth (роль доступа: владелец·участник·«всем»; LEAD/ADMIN — все) | **Страница** списка проектов: `{projects, total, offset, limit, next_offset}`; `?limit=` (дефолт 100, максимум 500), `?offset=` (дефолт 0), `?include_archived=` (`true`\|`1` — включить архивные; **по умолчанию архивные скрыты**, ADR-154). DTO проекта — **сводка**: тяжёлых полей `log` (журнал проекта) и `plan` (ADR-039) в списке нет; остальные поля детали сохраняются. Поле `main_session_count` — число **основных** (не саб-агентских) активных сессий проекта, `archived_session_count` — число основных **архивных** (оба считаются сервером одним листингом и **не зависят от пагинации списка сессий**; бейдж группы в дереве = их сумма, ADR-154); см. блок ниже. ⚠️ **Ломающее изменение:** раньше возвращался массив |
 | POST | `/api/v2/projects` | оба | auth | Создать `{name, workspace?, repos?, plan?, members?, group_members?, everyone_role?}` → 201 (состояние доступа — см. блок «Доступ к проекту») |
 | GET | `/api/v2/projects/:id` | оба | auth / по роли доступа (owner·участник·«всем»)·LEAD·ADMIN | Проект (read; VIEWER читает, не редактирует). DTO несёт `group_members`/`everyone_role`/`visibility` — см. блок «Доступ к проекту». ⚠️ **Ломающее изменение (PROP-054):** в детали **нет** поля `log` — журнал проекта вынесен в отдельную постраничную страницу `GET /api/v2/projects/:id/log`. Поле `plan` и `invariants` остаются. Счётчики сессий `main_session_count`/`archived_session_count` — **те же и с той же семантикой**, что в листинге (`GET /api/v2/projects`): аддитивные поля, счёт серверный и **не зависит от пагинации списка сессий**; в детали они нужны потому, что UI перечитывает её на `project.updated`, а бейдж группы дерева считается именно по ним (см. блок ниже) |
-| PUT | `/api/v2/projects/:id` | оба | auth / owner·EDITOR·LEAD·ADMIN | Обновить поля (name, description, current_task, invariants, icon, color, repos, plan, memory); состояние доступа (`members`/`group_members`/`everyone_role`) — **только `canManage`** (автор·OWNER-участник·LEAD·ADMIN), `EDITOR` → `403 FORBIDDEN`; смена `workspace` — owner/LEAD/ADMIN. `memory: {enabled?: boolean}` — политика памяти проекта (ADR-107): `false` убирает блоки памяти и тулы `plugin_synth_plugin_memory_*`, данные сохраняются; не задано — наследует политику инстанса (включено) |
+| PUT | `/api/v2/projects/:id` | оба | auth / owner·EDITOR·LEAD·ADMIN | Обновить поля (name, description, current_task, invariants, icon, color, repos, plan, memory); состояние доступа (`members`/`group_members`/`everyone_role`) — **только `canManage`** (автор·OWNER-участник·LEAD·ADMIN), `EDITOR` → `403 FORBIDDEN`; смена `workspace` — owner/LEAD/ADMIN. `memory: {provider?: string}` — политика памяти проекта (ADR-160): имя плагина-провайдера (одно имя; висячее имя не 400 — `missing:true` в `GET /memory/providers`); не задано — действует `plugins.memory.defaultProvider`. Поле `memory.enabled` **удалено** (старые клиенты получат `400 VALIDATION_ERROR`) |
 | POST | `/api/v2/projects/:id/archive` | оба | auth / owner·LEAD·ADMIN | **Архив проекта** (ADR-154 Ф1). Тело `{force?: boolean}`. Preflight агрегирует блокеры по живым сессиям проекта (таймеры/будильники, включённые расписания с target на сессию, незавершённые прогоны, живые терминалы) → `409 ARCHIVE_BLOCKED` + `details.blockers[]`/`details.reasons[]`; `force:true` (только `ADMIN`/`LEAD`) пропускает preflight. Привязки проекта (таймеры/расписания) **отключаются флагом** (не удаляются; при разархивации не восстанавливаются). **Все сессии проекта архивируются каскадно** (маркер `archivedByProject`, у сессий, заархивированных вручную раньше, он не ставится). `updated_at` ни проекта, ни его сессий не меняется (служебная метка не переставляет записи в дереве). Идемпотентно (`200` на уже архивном). Ответ — сводка проекта; публикуется `project.updated` с `kind:'archive'` (per-session события не шлются — клиенты перечитывают списки сессий по нему) |
 | POST | `/api/v2/projects/:id/unarchive` | оба | auth / owner·LEAD·ADMIN | Выход из архива (preflight/preflight-эффекты не повторяются) → `200` сводка; публикуется `project.updated` с `kind:'unarchive'`. **Просыпаются только сессии, заархивированные каскадом** (`archivedByProject`); заархивированные вручную остаются в архиве. `updated_at` не меняется |
 | POST | `/api/v2/projects/:id/favorite` | оба | auth (проект должен существовать и быть читаемым запросившим: нет → `404`, нет доступа → `403`) | «Избранное» проекта у **текущего пользователя** (ADR-154 Ф2): тело `{favorite: boolean}` (иначе `400 VALIDATION_ERROR`) → `{settings}` (§5.47); публикуется `user_settings.updated` в личный канал |
@@ -3662,7 +3664,7 @@ legacy-реестр `PipelineRepository` (ADR-100) **плюс** записи `sc
 | POST | `/api/v2/pipeline-runs/:runId/resume` | оба | право изменения проекта прогона | HITL-решение человека: тело `{approved, output?, comment?}` → 200 `{run}`; прогон не ждёт решения → 409 `pipeline.invalid_state` |
 | POST | `/api/v2/pipeline-runs/:runId/cancel` | оба | право изменения проекта прогона | Отмена прогона → 200 `{run}` (статус `cancelled`); прогон уже завершён → 409 `CONFLICT` |
 | GET | `/api/v2/pipeline-templates` | оба | **ADMIN** / auth | Шаблоны инстанса `{templates}`: `format` (`adr-100` — legacy-определение пакета, `adr-101` — запись `scope:'instance'`), `name`, `version`, `installedBy?`, `steps` (legacy) или `spec` |
-| POST | `/api/v2/pipeline-templates/:tid/instantiate` | оба | **ADMIN** / auth + право изменения целевого проекта | Инстанцировать шаблон в проект: тело `{projectId, name?, ensure?}` → **201** `{pipeline, created:true}` (черновик, `draftVersion: 1`, `installedBy.templateId` — id шаблона). `ensure:true` — идемпотентно: если в проекте уже есть пайплайн этого шаблона, **200** `{pipeline, created:false}`. Шаблон не конвертируется → 409 `PIPELINE_TEMPLATE_UNSUPPORTED`; нет шаблона/проекта → 404. Встроенные шаблоны памяти: `builtin:memory-consolidation` (сессия → факты), `builtin:memory-consolidate-facts` (дубли фактов), `builtin:memory-reindex` (все проектные индексы) |
+| POST | `/api/v2/pipeline-templates/:tid/instantiate` | оба | **ADMIN** / auth + право изменения целевого проекта | Инстанцировать шаблон в проект: тело `{projectId, name?, ensure?}` → **201** `{pipeline, created:true}` (черновик, `draftVersion: 1`, `installedBy.templateId` — id шаблона). `ensure:true` — идемпотентно: если в проекте уже есть пайплайн этого шаблона, **200** `{pipeline, created:false}`. Шаблон не конвертируется → 409 `PIPELINE_TEMPLATE_UNSUPPORTED`; нет шаблона/проекта → 404. Шаблоны памяти объявляет плагин (`provides.pipelines`, ADR-160): `plugin:synth-memory:consolidation` (сессия → факты), `plugin:synth-memory:consolidate-facts` (дубли фактов), `plugin:synth-memory:reindex` (все проектные индексы); встроенных `builtin:memory-*` больше нет |
 
 **Артефакты прогона (ADR-101 §9 + ADR-116).** Выход `file` пишет файл в workspace проекта **и те же
 байты** — в общий blob-порт по пути `artifacts/<runId>/<name>` (отдельного хранилища артефактов нет,
@@ -3742,6 +3744,8 @@ blob-порте (`{dataDir}/blobs/artifacts/<runId>/<name>`, учёт ссыло
 | GET | `/api/v2/plugins` | оба | ADMIN / auth | `{plugins: PluginRuntimeEntry[]}` — установленные записи lock + `active`/`mode`; карантин в список не входит |
 | GET | `/api/v2/plugins/audit` | оба | ADMIN / auth | `{entries: PluginAuditEntry[]}` — **журнал действий плагинов** (ADR-090), хвост: `limit` (по умолчанию 50, максимум 500) и необязательный фильтр по имени плагина (`plugin`). Записи «свежие первыми» (новые → старые); в записи — время (`ts`), плагин, действие (`action`), итог (`outcome`: `ok`/`rejected`), код причины (`reason`) и прочие поля записи. Чтение **не** создаёт записей в журнале |
 | GET | `/api/v2/plugins/:name` | оба | ADMIN / auth | `{plugin, manifest?, integrity?}`: манифест из установленного бандла и `PLUGIN_INTEGRITY.json` (best-effort — порча файла не даёт 500); нет в lock → 404 `plugin.not_found` |
+| GET | `/api/v2/plugins/:name/settings` | оба | ADMIN / auth | ADR-160 Ф5: настройки плагина и схема: `{plugin, settings, schema?}` — `schema` — из `provides.settings` установленного плагина (не объявлена — поля нет); нет в lock → 404 `plugin.not_found` |
+| PUT | `/api/v2/plugins/:name/settings` | оба | **ADMIN** / auth | ADR-160 Ф5: запись настроек — тело строго `{ settings: { … } }` (лишние поля → `400 VALIDATION_ERROR`); схема объявлена — значение валидируется по ней (`400 VALIDATION_ERROR` с `details: string[]`), схемы нет — любой объект; → `200 {plugin, settings}`, аудит (`settings`) и событие `plugins.updated { action: 'settings' }`; нет в lock → 404 |
 | POST | `/api/v2/plugins/install` | оба | ADMIN или service-key `addons:install` / auth | **Установка из источника** (см. «Источники установки» ниже): `201` — установлено, `202` — нужно подтверждение (`plugin.approval_required`, бандл в карантине), `400` `VALIDATION_ERROR` (тело/pin/имя) или `plugin.source_unavailable` для локального источника, `400` `plugin.manifest_invalid`, `403` `plugin.trust_below_floor`/`plugin.runtime_install_denied`/`plugin.scan_disabled_with_execution`, `409` `plugin.scan_rejected`, `502` `plugin.source_unavailable` для сетевого источника (registry/URL не ответили). **Managed**: локальные источники (`dir`/`archive`) запрещены → `403 LOCAL_INSTALL_DISABLED`; сетевые (`npm`/`url`) разрешены |
 | POST | `/api/v2/plugins/:name/approve` | оба | **ADMIN** / auth | Подтвердить карантин (`202`-установку): проверка подтверждения (content-hash + срок 24 ч, ADR-090 п. 9) → повторные гейты + сверка integrity → `200` установлено; `404` `plugin.not_found`, `409` `plugin.scan_rejected`, `409` `plugin.approval_expired` (подтверждение истекло — 24 ч с момента выдачи), `409` `plugin.approval_stale` (бандл в карантине изменён после выдачи подтверждения) |
 | POST | `/api/v2/plugins/:name/enable` | оба | ADMIN или `addons:install` / auth | Активация (пайплайн ADR-090) → `200 {activation}`; отказ по гейту (`plugin.execution_disabled`/`trust_below_floor`/`scan_rejected`/`approval_required`) → `409` с `reason`; нет в lock → `404`. При вердикте скана `caution` требуется **действующее подтверждение** (content-hash, срок 24 ч — ADR-090 п. 9): есть и хеш совпал → активация проходит, иначе `409 plugin.approval_required` |
@@ -3931,7 +3935,7 @@ curl http://localhost:5000/api/v2/oauth/credentials/extc_<...> \
   -H 'Authorization: Bearer admin-key-123'
 ```
 
-### 5.38 Память — `/api/v2/memory` (оба, ADR-107 / PROP-047 §2.1)
+### 5.38 Память — `/api/v2/memory` (оба, ADR-107 / ADR-160 / PROP-047 §2.1)
 
 Портал памяти в ядре: **чтение** поверх доменных портов памяти
 (`MemoryFactRepository`/`MemoryIndexRepository`, ADR-096) и **мутации индексов**
@@ -3940,16 +3944,18 @@ curl http://localhost:5000/api/v2/oauth/credentials/extc_<...> \
 managed-backend; backend добавляет только RBAC через `opts.guard`. Устройство
 подсистемы — [docs/MEMORY.md](./MEMORY.md).
 
-**Namespace задаёт сервер.** Порт памяти обслуживает несколько независимых
-поставщиков, поэтому портал читает только свой namespace —
-`plugin:synth-plugin-memory` (правило хоста: `plugin:<имя плагина>`). Параметр
-`namespace` в query **игнорируется**: клиент подменить его не может. Записи
-чужого namespace выглядят как «не найдено» (404), а не как отказ по правам.
+**Namespace и провайдер задаёт сервер (ADR-160).** Порт памяти обслуживает несколько независимых
+поставщиков, поэтому портал работает с namespace выбранного провайдера — `plugin:<имя провайдера>`
+(правило хоста: `plugin:<имя плагина>`). Параметр `namespace` в query **игнорируется**: клиент
+подменить его не может. Записи чужого namespace выглядят как «не найдено» (404), а не как отказ по
+правам. **Выбор провайдера:** `?provider=` (явно) → `project.memory.provider` (по `projectId`) →
+инстансный `plugins.memory.defaultProvider`; провайдера нет или он не активен — **пустое состояние**
+(пустые списки, не 409/404).
 
-**Права.** Чтение — `requireAuth` (core, standalone) / **ADMIN** (managed,
-админский портал). Мутации индексов — **тот же guard**, что и у чтения
-(managed — ADMIN). Портов памяти в сборке нет — контур отвечает **503
-`MEMORY_UNAVAILABLE`** (деградация, а не 500).
+**Права.** Чтение — `requireAuth` (core, standalone) / **ADMIN** (managed, админский портал). Мутации
+индексов — **тот же guard**, что и у чтения (managed — ADMIN). Портов памяти в сборке нет — контур
+отвечает **503 `MEMORY_UNAVAILABLE`** (деградация, а не 500). Очистка данных провайдера
+(`DELETE /providers/:name/data`) — по особым правилам (см. таблицу ниже); аудит — scope `memory`.
 
 **Проектная авторизация (инвариант 16, ADR-089 §5.8).** `projectId` — обычный
 параметр запроса, поэтому права на проект проверяются **на границе** (до
@@ -3967,14 +3973,20 @@ managed портал дополнительно закрыт ролевым guar
 
 | Роут | Вид доступа | id проекта |
 |---|---|---|
+| `GET /memory/providers/:name/stats?projectId=` | `read` | query (не передан — проверки нет — агрегаты инстанса) |
+| `DELETE /memory/providers/:name/data?projectId=` | **владелец проекта** / `ADMIN` (`EDITOR` → 403) | query (обязателен, если не `scope=instance`) |
+| `DELETE /memory/providers/:name/data?scope=instance` | **только `ADMIN`** | проектная проверка не применяется; service-key с проектной проекцией → `403 PROJECT_FORBIDDEN` |
 | `GET /memory/facts?projectId=` | `read` | query (не передан — проверки нет) |
 | `GET /memory/facts/:id` | `read` | проект **самого факта** (нет проекта — проверки нет) |
+| `PATCH /memory/facts/:id` | `write` | владелец проекта факта / `ADMIN`; `instance`- и межпроектные (`scope:'projects'`) факты — **только `ADMIN`** |
 | `GET /memory/indexes?projectId=` | `read` | query (не передан — проверки нет) |
 | `POST /memory/indexes` | `write` | тело (обязателен; `scope:'instance'` — проверки нет) |
 | `POST /memory/indexes/:id/rebuild` | `write` | проект **индекса** (`scope:'instance'` — проверки нет) |
 | `DELETE /memory/indexes/:id` | `write` | проект **индекса** (`scope:'instance'` — проверки нет) |
 | `POST /memory/consolidate` | `write` | тело (не передан — операция по инстансу) |
 | `GET /memory/graph?projectId=` | `read` | query (не передан — проверки нет) |
+
+`GET /memory/status` и `GET /memory/providers` — агрегаты инстанса (проверки проекта нет).
 
 **Область видимости индексов (`scope`).** У индекса памяти есть область
 видимости (`MemoryIndexRecord.scope`, ADR-096): `project` (по умолчанию — индекс
@@ -4007,10 +4019,11 @@ managed портал дополнительно закрыт ролевым guar
   портала (`sessionId: 'system:memory-portal:<uuid>'`), обычный агентский вызов
   инстансный индекс не создаёт.
 
-**Секреты и egress.** Портал **не маскирует** содержимое: обфускации при
-индексации нет (обоснование и меры — [docs/MEMORY.md](./MEMORY.md) §10.1).
-Текст чанков уходит провайдеру эмбеддингов как есть, а найденные фрагменты —
-в LLM; поэтому индексировать стоит только каталоги без чувствительного текста.
+**Секреты и egress.** Портал **не маскирует** содержимое индексов: обфускации при
+индексации нет (обоснование и меры — [docs/MEMORY.md](./MEMORY.md) §5). Текст чанков уходит
+провайдеру эмбеддингов как есть, а найденные фрагменты — в LLM; поэтому индексировать стоит только
+каталоги без чувствительного текста. Факты же защищены на **записи**: текст обфусцируется (значения —
+плейсхолдерами), а паттерн секрета даёт отказ `MEMORY_SECRET_REJECTED` (ADR-160 §5).
 Из корпуса **всегда** исключаются каталоги и файлы секретов — политика ядра
 `engine/security/secret-files.ts` (`.ssh`, `.gnupg`, `.aws`, `.kube`, `.docker`,
 `.terraform`, `.gcloud`, `secrets`; `.env*`, `credentials*.json`,
@@ -4018,14 +4031,18 @@ managed портал дополнительно закрыт ролевым guar
 `*.pem|key|p12|pfx|jks|keystore|ppk|kdbx`, `*.tfstate*`); отключить исключения
 нельзя. Рекомендация — **локальные** эмбеддинги (`plugins.embeddingProvider=ollama`):
 тогда корпус не покидает хост. Модели, размерность и латентность —
-[docs/MEMORY.md](./MEMORY.md) §2.4; смена модели помечает индексы `stale`
+[docs/MEMORY.md](./MEMORY.md) §12.3; смена модели помечает индексы `stale`
 (пересборка — `POST /memory/indexes/:id/rebuild`).
 
 | Метод | Путь | Сборка | Назначение / req-resp |
 |---|---|---|---|
-| GET | `/api/v2/memory/status` | оба | Состояние портала: `{provider:{id,mode,active}, readiness, namespace, facts:{total,active}, indexes:{total,ready,stale,failed,building}}`. `provider.id` = namespace, `provider.mode` = `inline` (плагин памяти по дизайну `inline`) или `null`, `provider.active` — активен ли плагин `synth-plugin-memory` в процессе. `readiness`: `ready` (сервис доступен, нет проблемных индексов) / `degraded` (есть индексы `failed`/`stale`) / `unavailable` (порты памяти не сконфигурированы — ответ **200**, портал показывает «память недоступна»). Счётчики — через порты (`count` фактов, выборка индексов) |
-| GET | `/api/v2/memory/facts` | оба | Страница фактов: `{items, total, limit, offset}`. Параметры: `query` (подстрока по `text`, регистронезависимо; ищется **в памяти** после выборки — полнотекстовый поиск М2), `kind`, `status` (`candidate`\|`active`\|`superseded`\|`retracted`\|`all`; по умолчанию `active`), `projectId`, `limit` (1..200, по умолчанию 50), `offset` (≥ 0, по умолчанию 0). `total` — число записей **под фильтрами** (не длина страницы). Мусор в параметрах → 400 `VALIDATION_ERROR` |
+| GET | `/api/v2/memory/status` | оба | Состояние портала: `{provider:{id,mode,active}, readiness, namespace, facts:{total,active}, indexes:{total,ready,stale,failed,building}}`. `provider.id` = namespace (`plugin:<провайдер>`), `provider.mode` = `inline` (плагин памяти по дизайну `inline`) или `null`, `provider.active` — активен ли выбранный провайдер (политика: `?provider=` → `project.memory.provider` → `plugins.memory.defaultProvider`). `readiness`: `ready` (сервис доступен, нет проблемных индексов) / `degraded` (есть индексы `failed`/`stale`) / `unavailable` (провода нет/провайдер не активен — ответ **200**, портал показывает «память недоступна»). Счётчики — через порты (`count` фактов, выборка индексов) |
+| GET | `/api/v2/memory/providers` | оба | ADR-160: активные провайдеры памяти и `missing`. `{providers:[{name, title?, description?, capabilities, version, trustLevel?}], missing:[…]}` — из реестра активных плагинов с `provides.memory`; `missing` — имена из `project.memory.provider` проектов инстанса, которых нет среди активных (висячая ссылка не чистится автоматически) |
+| GET | `/api/v2/memory/providers/:name/stats` | оба | ADR-160: статистика провайдера по namespace. Query `projectId?` → `{provider, namespace, projectId, facts:{total, byStatus, byAudience, byScope}, indexes:{total, byState}}`. С `projectId` — только видимое в проекте (факты: `projectId` матч / `scope:'projects'` содержит `projectId` / `instance`; индексы: `projectId` матч либо `scope:'instance'`); без него — инстансные агрегаты. Неизвестный/неактивный провайдер → 404 `MEMORY_PROVIDER_NOT_FOUND` |
+| DELETE | `/api/v2/memory/providers/:name/data` | оба | ADR-160: очистка данных провайдера. `?projectId=` (факты и индексы этого проекта) **или** `?scope=instance` (вся память провайдера, включая инстансные факты и индексы с чанками) → `{provider, projectId, deletedFacts, deletedIndexes}`. Ни то, ни другое → 400 `VALIDATION_ERROR`; оба сразу или неизвестный `scope` → 400 `VALIDATION_ERROR`; нет проекта → 404 `PROJECT_NOT_FOUND`. Аудит: scope `memory`, `action:'clear'` (проект) / `'purge'` (инстанс) — в записи `{provider, projectId, deletedFacts, deletedIndexes}`, без текстов и значений |
+| GET | `/api/v2/memory/facts` | оба | Страница фактов: `{items, total, limit, offset}`. Параметры: `query` (подстрока по `text`, регистронезависимо; ищется **в памяти** после выборки), `kind`, `status` (`candidate`\|`active`\|`superseded`\|`retracted`\|`all`; по умолчанию `active`), `projectId`, **`audience`** (`agent`\|`shared`), **`scope`** (`project`\|`projects`\|`instance`), **`agentRole`**, **`tags`** (через запятую; факт проходит, если содержит **каждый** из перечисленных), `limit` (1..200, по умолчанию 50), `offset` (≥ 0, по умолчанию 0). `total` — число записей **под фильтрами** (не длина страницы). Мусор в параметрах (в т.ч. невалидные `audience`/`scope`/`tags`) → 400 `VALIDATION_ERROR` |
 | GET | `/api/v2/memory/facts/:id` | оба | Факт по id (`MemoryFactRecord` как есть); нет факта (или он чужого namespace) → 404 `MEMORY_FACT_NOT_FOUND` |
+| PATCH | `/api/v2/memory/facts/:id` | оба | ADR-160: правка видимости факта. Тело строго `{audience?, scope?, projectIds?, tags?}` (пустое тело или лишние поля → 400 `VALIDATION_ERROR`); `audience` — `agent`\|`shared`, `scope` — `project`\|`projects`\|`instance`, `scope:'projects'` требует непустого `projectIds` (править `projectIds` можно только у факта со `scope:'projects'`), `audience:'agent'` допустим только у факта с `agentRole`; теги нормализуются (`[a-z0-9][a-z0-9._-]*`, ≤ 32, ≤ 8). → 200 обновлённый факт; нет факта/чужой namespace → 404 `MEMORY_FACT_NOT_FOUND`; не владелец проекта и не `ADMIN` → 403; `instance`/межпроектные факты — только `ADMIN` |
 | GET | `/api/v2/memory/indexes` | оба | Страница индексов: `{items, total}` — записи `MemoryIndexRecord` **без чанков** (чанки — отдельный порт). Параметры: `projectId`, `state` (`building`\|`ready`\|`stale`\|`failed`\|`all`; по умолчанию `all`), `scope` (`project`\|`instance`\|`all`; по умолчанию `all` — без фильтра). Мусор в `state`/`scope` → 400 `VALIDATION_ERROR` |
 | PATCH | `/api/v2/memory/indexes/:id` | оба | Тело `{enabled:boolean}` → 200 `{index}`: включить/выключить **проектный** индекс (не участвует в recall/search, остаётся в списке). `scope:'instance'` — 409 `MEMORY_INDEX_NOT_TOGGLEABLE` (общий индекс не отключается); нет индекса/чужой namespace → 404; не boolean → 400 `VALIDATION_ERROR` |
 | POST | `/api/v2/memory/indexes` | оба | Создание индекса: тело `{name?, source?:{kind:'files'\|'facts', filter?}, projectId?, scope?:'project'\|'instance', force?}` → **202** `{index, message}`. `scope` не задан → `'project'` (прежнее поведение); `'instance'` — **инстансный** индекс (виден всем на инстансе), права проекта не применяются, а `projectId` для `source.kind:'files'` — источник корпуса (для `'facts'` — не используется). `index` — запись `MemoryIndexRecord` из порта (по `metadata.indexId` тула), если записи ещё нет — `metadata` тула; `index.scope` приходит из порта. `message` — локализованное подтверждение. Границы: проект обязателен (индекс файлов строится в проекте; для `scope:'instance'` — только при `source.kind:'files'`) → 400 `MEMORY_PROJECT_REQUIRED`; нет проекта → 404 `PROJECT_NOT_FOUND`; у проекта нет workspace при `source.kind === 'files'` → 400 `MEMORY_WORKSPACE_REQUIRED`; неизвестный `scope` → 400 `VALIDATION_ERROR`; провайдер недоступен → 409 `MEMORY_PROVIDER_UNAVAILABLE`; провал тула → 422 `MEMORY_INDEX_FAILED` |
@@ -4038,8 +4055,8 @@ managed портал дополнительно закрыт ролевым guar
 принадлежит **плагину** (PROP-047 §3: ядро владеет данными, плагин — логикой),
 поэтому портал **не пишет в порт индексов напрямую**: он проверяет границы
 (проект, workspace, доступность провайдера, права) и вызывает **админ-тул
-плагина памяти** `plugin_synth_plugin_memory_memory_index`
-(`pluginToolFullName('synth-plugin-memory', 'memory_index')`, ADR-090) через
+плагина памяти** `plugin_synth_memory_index`
+(`pluginToolFullName('<провайдер>', 'index')`, ADR-090/ADR-160) через
 реестр тулов — `executeToolDef` (`engine/tools/tool-execution.ts`). Тул —
 **единственный владелец логики индекса**: создание, пересборка и удаление
 делает он, портал отвечает только за HTTP-контракт.
@@ -4066,8 +4083,8 @@ managed портал дополнительно закрыт ролевым guar
 
 **Консолидация фактов.** Консолидация (PROP-047 §2.1) — тоже **логика
 плагина**: портал не считает кластеры сам, а вызывает админ-тул плагина
-памяти `plugin_synth_plugin_memory_memory_consolidate`
-(`pluginToolFullName('synth-plugin-memory', 'memory_consolidate')`, ADR-090)
+памяти `plugin_synth_memory_consolidate`
+(`pluginToolFullName('<провайдер>', 'consolidate')`, ADR-090/ADR-160)
 тем же способом, что и мутации индексов. Плагин группирует факты в
 **кластеры по косинусу сходства** эмбеддингов, в каждом кластере выбирает
 **канон** (факт-эталон) и помечает остальные факты как `superseded` —
@@ -4086,8 +4103,8 @@ managed портал дополнительно закрыт ролевым guar
 **Чтение графа памяти.** Граф (PROP-047 §2.1, М5) — тоже **логика плагина**:
 сущности и их со-встречаемости плагин извлекает из текста фактов сам (ядро IR
 графа не строит). Поэтому портал вызывает админ-тул плагина памяти
-`plugin_synth_plugin_memory_memory_graph`
-(`pluginToolFullName('synth-plugin-memory', 'memory_graph')`, ADR-090) тем же
+`plugin_synth_memory_graph`
+(`pluginToolFullName('<провайдер>', 'graph')`, ADR-090/ADR-160) тем же
 способом, что и мутации индексов и консолидация: guard — **тот же**, что у
 чтения (managed — ADMIN); недоступный провайдер (инвокер не задан или плагин не
 активен) → 409 `MEMORY_PROVIDER_UNAVAILABLE`; провал тула → 422
@@ -4117,9 +4134,15 @@ workspace). Скоуп проекта уходит в **контекст выз�
 **Коды ошибок:** `VALIDATION_ERROR` (400), `MEMORY_PROJECT_REQUIRED` (400),
 `MEMORY_WORKSPACE_REQUIRED` (400), `PROJECT_NOT_FOUND` (404),
 `MEMORY_FACT_NOT_FOUND` (404), `MEMORY_INDEX_NOT_FOUND` (404),
-`MEMORY_PROVIDER_UNAVAILABLE` (409), `MEMORY_INDEX_FAILED` (422),
-`MEMORY_CONSOLIDATION_FAILED` (422), `MEMORY_GRAPH_FAILED` (422),
-`MEMORY_UNAVAILABLE` (503).
+`MEMORY_PROVIDER_NOT_FOUND` (404), `MEMORY_PROVIDER_UNAVAILABLE` (409),
+`MEMORY_INDEX_FAILED` (422), `MEMORY_CONSOLIDATION_FAILED` (422),
+`MEMORY_GRAPH_FAILED` (422), `MEMORY_UNAVAILABLE` (503).
+
+**Аудит и события (ADR-160).** Очистка данных провайдера пишет запись security-аудита
+`scope: 'memory'` (`SECURITY_AUDIT_SCOPES`), действие `clear` (проект) или `purge` (инстанс); в записи —
+`{provider, projectId, deletedFacts, deletedIndexes}` — ни текстов фактов, ни значений, ни путей
+(инвариант 13); ошибка журнала не отменяет очистку. Событие `memory.updated` (инстансный канал) с
+ADR-160 несёт `provider` — имя провайдера, чьи данные изменились.
 
 **Пример.**
 
@@ -4127,9 +4150,29 @@ workspace). Скоуп проекта уходит в **контекст выз�
 # Статус портала памяти.
 curl http://localhost:5000/api/v2/memory/status -H 'Authorization: Bearer admin-key-123'
 
+# Активные провайдеры памяти и висячие имена (= missing).
+curl http://localhost:5000/api/v2/memory/providers -H 'Authorization: Bearer admin-key-123'
+
+# Статистика провайдера в скоупе проекта (без projectId — агрегаты инстанса).
+curl 'http://localhost:5000/api/v2/memory/providers/synth-memory/stats?projectId=prj_1' \
+  -H 'Authorization: Bearer admin-key-123'
+
+# Очистка данных провайдера в проекте (владелец проекта / ADMIN) — аудит memory/clear.
+curl -X DELETE 'http://localhost:5000/api/v2/memory/providers/synth-memory/data?projectId=prj_1' \
+  -H 'Authorization: Bearer admin-key-123'
+
 # Активные факты с поиском по подстроке.
 curl 'http://localhost:5000/api/v2/memory/facts?status=all&query=fleet&limit=20' \
   -H 'Authorization: Bearer admin-key-123'
+
+# Фильтры скоупа: shared-факты скоупа instance с тегом deploy.
+curl 'http://localhost:5000/api/v2/memory/facts?audience=shared&scope=instance&tags=deploy' \
+  -H 'Authorization: Bearer admin-key-123'
+
+# Правка видимости факта (владелец проекта / ADMIN).
+curl -X PATCH http://localhost:5000/api/v2/memory/facts/<factId> \
+  -H 'Authorization: Bearer admin-key-123' -H 'Content-Type: application/json' \
+  -d '{"scope":"projects","projectIds":["prj_1","prj_2"],"tags":["deploy"]}'
 
 # Индексы, требующие пересборки.
 curl 'http://localhost:5000/api/v2/memory/indexes?state=stale' \
@@ -4943,7 +4986,7 @@ in-memory и PostgreSQL (`documents(kind='model-group')`).
 | Пайплайны проекта, прогоны и шаблоны (ADR-101, Э6) | `packages/core/src/server/routes/pipeline-project-routes.ts`, `packages/core/src/engine/pipelines/*`, `packages/core/src/storage/ports/project-pipeline-repository.ts`, `packages/core/src/storage/ports/pipeline-run-repository.ts`, `packages/shared/src/types/pipeline-engine.ts` |
 | Плагины (ADR-090) | `packages/core/src/server/routes/plugins.ts`, `packages/core/src/engine/plugins/*` (хост, загрузчик, установщик, рантайм), `packages/shared/src/types/{pack,plugin-audit,plugin-lock,plugin-scan,prompt-blocks,llm-filters,plugin-tools}.ts` |
 | Внешние доступы (ADR-105) | `packages/core/src/server/routes/oauth.ts`, `packages/core/src/engine/oauth/*` (клиент, сервис, реестр, аудит), `packages/core/src/storage/external-credential-store.ts`, `packages/core/src/storage/ports/{external-credential-repository,credential-audit-repository}.ts`, `packages/shared/src/types/external-credentials.ts` |
-| Память: портал и метрики (ADR-107, PROP-047) | `packages/core/src/server/routes/memory.ts`, `packages/core/src/metrics/collectors/memory.ts`, `packages/core/src/storage/ports/{memory-fact-repository,memory-index-repository}.ts`, `packages/core/src/engine/plugins/scoped-memory.ts` |
+| Память: портал, провайдеры и метрики (ADR-107 / ADR-160, PROP-047) | `packages/core/src/server/routes/memory.ts`, `packages/core/src/engine/memory/{providers,policy}.ts`, `packages/core/src/metrics/collectors/memory.ts`, `packages/core/src/storage/ports/{memory-fact-repository,memory-index-repository}.ts`, `packages/core/src/engine/plugins/{scoped-memory,secrets-service,settings}.ts`, `packages/core/src/storage/memory-migrations.ts`, `packages/storage-postgres/src/migrations/059..063-*.ts` |
 | Фоновые прогоны: реестр, сервисы, HTTP-контур (ADR-111, PROP-096/097) | `packages/core/src/server/routes/processes.ts`, `packages/core/src/engine/background/*`, `packages/core/src/engine/processes/*`, `packages/core/src/storage/ports/background-run-repository.ts`, `packages/backend/src/routes/processes.ts`, `packages/shared/src/types/background.ts` |
 | Worktrees: сервис, порт инвентаря, HTTP-контур, событие (ADR-114) | `packages/core/src/engine/worktree/*`, `packages/core/src/storage/ports/worktree-repository.ts`, `packages/core/src/storage/file-worktree-store.ts`, `packages/core/src/server/routes/projects.ts`, `packages/core/src/server/routes/sessions.ts`, `packages/core/src/engine/tools/worktree.ts`, `packages/shared/src/types/worktree.ts` |
 | Терминалы: сервис, кольцевой буфер, аудит, метрики, снимки, HTTP-контур (ADR-132) | `packages/core/src/engine/terminal/*`, `packages/core/src/server/routes/terminals.ts`, `packages/core/src/server/app/terminal-service.ts`, `packages/core/src/server/app/terminal-port.ts`, `packages/shared/src/types/bus-events.ts` |

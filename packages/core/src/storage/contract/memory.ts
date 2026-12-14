@@ -232,6 +232,153 @@ export function describeMemoryFactRepository(
       expect(await repo.count({ offset: 2 })).toBe(3);
     });
 
+    it('факт: поля audience/scope/projectIds/agentRole/tags сохраняются и читаются', async () => {
+      const { repo } = await make();
+      await repo.save(
+        fact('fact-scoped', {
+          audience: 'agent',
+          scope: 'projects',
+          projectIds: ['project-1', 'project-2'],
+          agentRole: 'devops',
+          tags: ['deploy', 'fleet'],
+        }),
+      );
+      const saved = await repo.get('fact-scoped');
+      expect(saved?.audience).toBe('agent');
+      expect(saved?.scope).toBe('projects');
+      expect(saved?.projectIds).toEqual(['project-1', 'project-2']);
+      expect(saved?.agentRole).toBe('devops');
+      expect(saved?.tags).toEqual(['deploy', 'fleet']);
+
+      // Старая запись без новых полей читается как раньше (поля отсутствуют).
+      await repo.save(fact('fact-legacy'));
+      const legacy = await repo.get('fact-legacy');
+      expect(legacy?.audience).toBeUndefined();
+      expect(legacy?.scope).toBeUndefined();
+      expect(legacy?.projectIds).toBeUndefined();
+      expect(legacy?.agentRole).toBeUndefined();
+      expect(legacy?.tags).toBeUndefined();
+    });
+
+    it('факты: фильтры audience/scope/agentRole — точное совпадение', async () => {
+      const { repo } = await make();
+      await repo.save(
+        fact('fact-agent', {
+          audience: 'agent',
+          scope: 'instance',
+          agentRole: 'devops',
+        }),
+      );
+      await repo.save(
+        fact('fact-shared', {
+          audience: 'shared',
+          scope: 'project',
+          agentRole: 'general',
+        }),
+      );
+
+      expect((await repo.list({ audience: 'agent' })).map((f) => f.id)).toEqual(['fact-agent']);
+      expect((await repo.list({ audience: 'shared' })).map((f) => f.id)).toEqual(['fact-shared']);
+      expect((await repo.list({ scope: 'instance' })).map((f) => f.id)).toEqual(['fact-agent']);
+      expect((await repo.list({ scope: 'project' })).map((f) => f.id)).toEqual(['fact-shared']);
+      expect((await repo.list({ scope: 'projects' }))).toEqual([]);
+      expect((await repo.list({ agentRole: 'devops' })).map((f) => f.id)).toEqual(['fact-agent']);
+      expect(await repo.list({ agentRole: 'missing' })).toEqual([]);
+      // AND: несколько осей сразу.
+      expect(
+        (await repo.list({ audience: 'agent', scope: 'instance', agentRole: 'devops' })).map(
+          (f) => f.id,
+        ),
+      ).toEqual(['fact-agent']);
+      expect(
+        await repo.list({ audience: 'agent', scope: 'instance', agentRole: 'general' }),
+      ).toEqual([]);
+    });
+
+    it('факты: projectIds/tags — «содержит все» (пустой результат при несовпадении)', async () => {
+      const { repo } = await make();
+      await repo.save(
+        fact('fact-both', {
+          projectIds: ['project-1', 'project-2', 'project-3'],
+          tags: ['deploy', 'fleet', 'ops'],
+        }),
+      );
+      await repo.save(fact('fact-p1', { projectIds: ['project-1'], tags: ['deploy'] }));
+      await repo.save(fact('fact-none'));
+
+      expect(
+        (await repo.list({ projectIds: ['project-1'] })).map((f) => f.id).sort(),
+      ).toEqual(['fact-both', 'fact-p1']);
+      expect((await repo.list({ projectIds: ['project-1', 'project-2'] })).map((f) => f.id)).toEqual([
+        'fact-both',
+      ]);
+      expect(await repo.list({ projectIds: ['project-1', 'project-9'] })).toEqual([]);
+      expect((await repo.list({ tags: ['deploy'] })).map((f) => f.id).sort()).toEqual([
+        'fact-both',
+        'fact-p1',
+      ]);
+      expect((await repo.list({ tags: ['deploy', 'fleet'] })).map((f) => f.id)).toEqual([
+        'fact-both',
+      ]);
+      expect(await repo.list({ tags: ['deploy', 'unknown'] })).toEqual([]);
+      // Пустой список требований — фильтр не ограничивает.
+      expect((await repo.list({ projectIds: [] })).length).toBe(3);
+      expect((await repo.list({ tags: [] })).length).toBe(3);
+    });
+
+    it('факты: новые фильтры сочетаются с существующими и count', async () => {
+      const { repo } = await make();
+      await repo.save(
+        fact('fact-1', {
+          namespace: 'plugin:a',
+          audience: 'agent',
+          scope: 'instance',
+          agentRole: 'devops',
+          projectIds: ['project-1', 'project-2'],
+          tags: ['deploy', 'fleet'],
+        }),
+      );
+      await repo.save(
+        fact('fact-2', {
+          namespace: 'plugin:a',
+          audience: 'shared',
+          scope: 'projects',
+          projectIds: ['project-1', 'project-2'],
+          tags: ['deploy'],
+        }),
+      );
+      await repo.save(
+        fact('fact-3', {
+          namespace: 'plugin:b',
+          audience: 'agent',
+          scope: 'instance',
+          agentRole: 'devops',
+          tags: ['deploy', 'fleet'],
+        }),
+      );
+
+      expect(
+        (
+          await repo.list({
+            namespace: 'plugin:a',
+            audience: 'agent',
+            scope: 'instance',
+            agentRole: 'devops',
+            projectIds: ['project-1', 'project-2'],
+            tags: ['deploy'],
+          })
+        ).map((f) => f.id),
+      ).toEqual(['fact-1']);
+      expect(await repo.count({ namespace: 'plugin:a', tags: ['deploy', 'fleet'] })).toBe(1);
+      expect(await repo.count({ audience: 'agent' })).toBe(2);
+      expect(
+        await repo.count({
+          namespace: 'plugin:a',
+          projectIds: ['project-1', 'project-2', 'project-3'],
+        }),
+      ).toBe(0);
+    });
+
     it('факт: версия и история ревизий сохраняются', async () => {
       const { repo } = await make();
       await repo.save(

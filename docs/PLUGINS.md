@@ -61,7 +61,13 @@
   своего namespace'а** (§4.5);
 - получать эмбеддинги через шлюз (`facade.embed`) — с теми же guard'ами, rate-limit и аудитом,
   что у обычных LLM-вызовов (§4.6);
-- читать свои настройки (`facade.getSettings`) — запись своего плагина в `plugins.json` (§4.7).
+- читать свои настройки (`facade.getSettings`) — запись своего плагина в `plugins.json` (§4.7);
+  писать их пользователь может через `PUT /api/v2/plugins/:name/settings`, схема формы —
+  `provides.settings` (§3.3);
+- обфусцировать/деобфусцировать секреты сессии (`facade.secrets`, §4.8) — чтобы не сохранить
+  секрет в память и подставить значение для внешнего I/O;
+- объявить себя **провайдером памяти** (`provides.memory`, §3.2) и объявить шаблоны пайплайнов
+  инстанса (`provides.pipelines`, §3.4).
 
 ### 1.2. Что плагин не может
 
@@ -114,7 +120,7 @@ in-tree плагины (те, что лежат в этом репозитори
 сверяет `host` каждого `synth.pack` — включая раскладку `docker/plugins/*` — с версией
 Synth и падает, если диапазон её не покрывает. Практическое следствие: **нижняя граница
 поднимается вместе с отказом от старых версий**, а верхняя у in-tree плагинов **не ставится**
-(в `synth-plugin-memory` — `">=0.12.0"`): совместимость держит семвер-гейт контрактов
+(в `synth-memory` — `">=0.12.0"`): совместимость держит семвер-гейт контрактов
 (`contracts`), а закрытый минор-диапазон требует ручного подъёма на каждом релизе и один
 пропущенный PR снова гасит плагин — именно так и случилось на 0.14. Для **сторонних**
 плагинов закрытый диапазон (`>=0.14.0 <0.15.0`) остаётся правилом: у них нет гейта в CI
@@ -423,7 +429,18 @@ synth plugin list
 "provides": {
   "tools": ["notes_search"],
   "promptBlocks": [{ "key": "plugin.my-plugin.notes", "tier": "context", "order": 120, "title": "Заметки проекта" }],
-  "llmFilters": [{ "id": "plugin:my-plugin:dlp", "phase": "pre_request", "failMode": "closed", "timeoutMs": 200 }]
+  "llmFilters": [{ "id": "plugin:my-plugin:dlp", "phase": "pre_request", "failMode": "closed", "timeoutMs": 200 }],
+  "memory": { "title": "Память проекта", "description": "Факты и поиск", "capabilities": ["search", "write"] },
+  "settings": {
+    "type": "object",
+    "properties": {
+      "limit": { "type": "integer", "title": "Лимит", "minimum": 1, "maximum": 50, "default": 10 },
+      "mode": { "type": "string", "enum": ["fast", "deep"], "default": "fast" }
+    }
+  },
+  "pipelines": [
+    { "id": "plugin:my-plugin:nightly", "definition": { "name": "Ночной прогон", "mode": "act", "nodes": [ /* … */ ], "exits": [{ "kind": "none" }] } }
+  ]
 }
 ```
 
@@ -432,14 +449,75 @@ synth plugin list
 | `tools[]` | массив строк | непустые, без дублей; **локальные** имена (без `plugin_`-префикса) |
 | `promptBlocks[]` | `{ key, tier, order, title?, provenance? }` | `tier` — только `context`/`volatile`; `stable` невалиден; `key` уникален в массиве; `order` — целое; лишние поля запрещены |
 | `llmFilters[]` | `{ id, phase, failMode?, timeoutMs? }` | `phase` — `pre_request`/`post_response`/`embedding`; `timeoutMs` — положительное целое; лишние поля запрещены |
+| `memory` | `{ title?, description?, capabilities? }` | ADR-160: плагин — **провайдер памяти** (§3.2). Схема строгая, лишнее поле — ошибка манифеста |
+| `settings` | упрощённая JSON-Schema (объект) | ADR-160: схема настроек плагина для UI и валидации записи (§3.3) |
+| `pipelines[]` | `{ id, path?, definition? }` | inline-`definition` в формате `PipelineSpec` — **шаблон инстанса** (§3.4) |
 
-Ключи `mcp`/`skills`/`agents`/`pipelines` у плагина обычно пустые: они относятся к другим классам
-расширений. Если плагин объявляет `tools`/`promptBlocks`/`llmFilters`, **фактические регистрации
-обязаны совпасть с объявлением поимённо** — иначе активация отклоняется с
+Ключи `mcp`/`skills`/`agents` у плагина обычно пустые: они относятся к другим классам расширений
+(контент-паки, аддоны). Если плагин объявляет `tools`/`promptBlocks`/`llmFilters`, **фактические
+регистрации обязаны совпасть с объявлением поимённо** — иначе активация отклоняется с
 `plugin.provides_mismatch` (§4.4).
 
 > **Пустой `provides` невалиден.** Плагин без единого вклада не установится: `validatePackManifest`
 > требует хотя бы один элемент.
+
+### 3.2. `provides.memory` — провайдер памяти (ADR-160)
+
+Объявил `provides.memory` — плагин становится **провайдером памяти**: ядро показывает его в реестре
+(`GET /api/v2/memory/providers`), а политика проекта/сессии (`project.memory.provider` →
+`plugins.memory.defaultProvider`) выбирает **одного** провайдера на проект
+(спецификация — [MEMORY.md](./MEMORY.md) §1–§2).
+
+```json
+{ "provides": { "memory": { "title": "Память Synth", "description": "…", "capabilities": ["search", "write", "index"] } } }
+```
+
+| Правило | Детали |
+|---|---|
+| `title?` / `description?` | метаданные для UI и каталога |
+| `capabilities?` | **необязательная** декларация умений для UI (что провайдер умеет), не разрешение; непустые строки без дублей |
+| схема строгая | `.strict()` — опечатка в манифесте это ошибка манифеста, а не молчаливый проход |
+| только `inline` | провайдеру нужны `facade.memory`/`facade.embed`; `provides.memory` у `remote`-плагина — отказ активации |
+| нужен тул памяти | обязан быть зарегистрирован хотя бы один тул с capability `memory`, иначе активация отклоняется |
+| trust `community` | активация требует явного approve (`plugin.approval_required`, TTL 24 ч; §7.3) |
+| явность | наличие тула с capability `memory` само по себе провайдером **не** делает — нужна декларация |
+
+### 3.3. `provides.settings` — схема настроек плагина
+
+**Упрощённая** JSON-Schema-совместимая схема (полноценный JSON-Schema-рендерер в UI не тянем —
+форма генерируется без него, `packages/shared/src/types/settings-schema.ts`):
+
+| Что | Поддержано |
+|---|---|
+| корень | `{ type: 'object', title?, description?, properties? }` |
+| поле | `type` — `string` / `number` / `integer` / `boolean` / `object` |
+| метаданные поля | `title`, `description`, `default` |
+| ограничения | `enum` (непустой массив значений того же типа — только `string`/`number`/`integer`), `minimum`/`maximum` (только `number`/`integer`) |
+| вложенность | `properties` — только у `object`, рекурсивно |
+| обязательность | обязательных полей нет: отсутствующее необязательное поле допустимо |
+| строгость | неизвестные ключи объекта (корня и вложенного `object`-поля) при заданной схеме → ошибка валидации значения; неизвестное поле **схемы** → ошибка разбора манифеста |
+
+**Где применяется.** Схема отдаётся в `GET /api/v2/plugins/:name/settings` (`schema`), по ней
+валидируется тело `PUT /api/v2/plugins/:name/settings` (`400 VALIDATION_ERROR` с деталями) и
+генерируется форма в админ-разделе «Плагины». Схемы нет — настройки произвольной формы (принимается
+любой объект). Значения читает сам плагин через `facade.getSettings` (§4.7).
+
+### 3.4. `provides.pipelines` — пайплайны плагина (inline-определения)
+
+Плагин объявляет **шаблоны пайплайнов инстанса**: `{ id, definition }`, где `definition` —
+спецификация движка [`PipelineSpec`](./PIPELINES.md) §2.2 (без серверных полей `version`/`status`/
+`projectId` — их проставляет синхронизация).
+
+| Правило | Детали |
+|---|---|
+| id | `plugin:<имя плагина>:<id>` (правило имён — §2.3.1; id контента важнее id внутри `definition` при расхождении — будет `warn`) |
+| формат | `mode`, `nodes`, `exits` (и опциональные `io`/`vars`) — `packPipelineSpecDefinitionSchema` (`shared/src/types/pack.ts`); legacy-форма ADR-100 (`steps`) остаётся допустимой только для контент-паков и шаблоном движка не становится |
+| активация | при старте инстанса и на хуках жизненного цикла плагинов хост вызывает `syncPluginPipelines`: создаёт запись `scope:'instance'` (`installedBy: {pack, version}`) и опубликованную версию `1` (`publishedBy: 'system'`) |
+| идемпотентность | существующий шаблон **не перезаписывается** (правка шаблона в UI переживает рестарт) |
+| деактивация | шаблоны неактивного плагина (и пайплайны, убранные из манифеста) удаляются; legacy-шаблоны с провенансом `builtin` синхронизация не трогает |
+| ошибка | некорректная спецификация одного пайплайна не ломает остальные и не роняет старт (запись в лог и в `failed`) |
+
+Подробности и примеры — [PIPELINES.md](./PIPELINES.md) §2.16.
 
 ---
 
@@ -459,6 +537,13 @@ export interface PluginFacade {
   memory?: {                                  // сервис памяти (§4.5); может отсутствовать
     readonly facts: MemoryFactRepository;
     readonly indexes: MemoryIndexRepository;
+  };
+  embed(texts: readonly string[], opts?: { provider?: string; model?: string }): Promise<number[][]>;
+  getSettings<T extends Record<string, unknown>>(): Readonly<T>;
+  secrets?: {                                  // ADR-160: обфускация/деобфускация (§4.8)
+    obfuscate(sessionId: string, text: string): Promise<string>;
+    deobfuscate(sessionId: string, text: string): Promise<string>;
+    containsSecrets(text: string): boolean;
   };
 }
 ```
@@ -515,6 +600,8 @@ export interface PromptBlockContext {
 | Override промпта | если у сессии задан `settings.systemPrompt`, блоки плагинов **не добавляются** (пользовательский промпт заменяет всё) |
 | Саб-агент `task` | известное ограничение: промпт саб-агента собирается мимо Composer, блок плагина туда не попадёт |
 | Шаг пайплайна | идёт через Composer, но с суженным контекстом: `sessionId` = `pipeline:<runId>:<nodeId>`, `query`/`turnId`/`timestamp` не заполняются |
+| Имена тулов в тексте блока | ADR-160: пишите плейсхолдеры `{{tool:<local>}}` — хост подставит полное имя `plugin_<ns>_<local>` из `provides.tools[]`; остался неразрешённый плейсхолдер → блок в промпт **не добавляется** и в лог идёт `warn` (fail-closed) |
+| Блоки провайдеров памяти | ADR-160: хост собирает блоки плагинов-провайдеров памяти **только для выбранного** политикой проекта провайдера (`project.memory.provider` → `plugins.memory.defaultProvider`); провайдер не выбран — блоки всех провайдеров памяти исключаются, прочие плагины не затрагиваются |
 
 **Пример: блок с retrieval по вопросу хода.**
 
@@ -653,7 +740,8 @@ namespace — имя плагина в нижнем регистре, небук
 
 **Capabilities.** Обязательны и непусты, значения — из `ToolCapability`:
 `file_read`, `file_write`, `shell`, `search`, `web`, `git_read`, `git_write`, `task`, `user`,
-`memory` (память: `memory_search`/`memory_write`/`memory_forget`)
+`memory` (память: тулы провайдера — `search`/`write`/`forget`/`index`/`consolidate`/`graph`,
+полные имена `plugin_synth_memory_*`)
 (`mcp` и `runtime` **зарезервированы**: первый — слой MCP, второй — неотключаемые админом
 примитивы ядра). Без capabilities тул был бы невидим permission-слою и админ-отключению, поэтому
 регистрация отклоняется.
@@ -920,6 +1008,15 @@ facade.memory?.indexes;  // MemoryIndexRepository: saveIndex/getIndex/listIndexe
 сконфигурирован. Это **не ошибка активации**: плагин обязан проверять наличие сервиса
 (фича-детект) и корректно работать без него.
 
+**Секреты и событие (ADR-160 Ф7).** Через scoped-обёртку (`engine/plugins/scoped-memory.ts`):
+
+- при записи **факта** применяется политика секретов хоста (`MemorySecretPolicy`: `reject` —
+  по умолчанию, `mask`, `off`): текст с паттерном секрета не пишется, ошибка несёт машинный код
+  `MEMORY_SECRET_REJECTED` (значения секрета в сообщении нет);
+- каждая успешная мутация факта или индекса публикует `memory.updated` в инстансный канал
+  (`{ scope: 'facts'|'indexes', action, id?, provider? }` — без текстов фактов — и корпуса индекса);
+- для безопасной записи текста и подстановки секрета во внешний I/O есть `facade.secrets` (§4.8).
+
 **Только `inline`.** По проводу (`out-of-process`, §5) сервис памяти не экспонируется: удалённый
 плагин получает только сериализуемые DTO (§5.3).
 
@@ -995,8 +1092,8 @@ wire-протокол покрывает только три точки расш
 
 ### 4.7. Свои настройки (`facade.getSettings`)
 
-Настройки плагина живут в `plugins.json` рядом с lock-файлом
-(`plugins[<имя плагина>].settings`). Фасад отдаёт **свою** запись:
+Настройки плагина живут в `plugins.json` рядом с lock-файлом (`plugins[<имя плагина>].settings`).
+Фасад отдаёт **свою** запись:
 
 ```typescript
 const settings = facade.getSettings<{ namespace?: string; limit?: number }>();
@@ -1011,11 +1108,48 @@ const settings = facade.getSettings<{ namespace?: string; limit?: number }>();
 - **Снимок читается на каждый вызов** (файл маленький), поэтому изменения
   применяются **без рестарта**. Влияние на уже активированные регистрации
   (блоки промпта, фильтры, тулы) — на усмотрение плагина.
-- **События изменения нет**: writer'а per-plugin настроек пока не существует
-  (нет и API их изменения) — мёртвый API не вводим.
+- **Схема — `provides.settings`** (§3.3): её отдаёт API, по ней валидируется запись и генерируется форма
+  в UI. Схемы нет — настройки произвольной формы (принимается любой объект).
+
+**Запись и API (ADR-160 Ф5, S6).** Появился writer: `writePluginSettings`
+(`engine/plugins/settings.ts`) — атомарная read-modify-write (tmp → rename, ADR-005), сохраняет
+записи других плагинов и `enabled` своего; файл читается на каждый `getSettings`, так что плагин
+видит новое значение без рестарта. HTTP-контур (права **ADMIN** в managed; `docs/API_V2.md` §5.36):
+
+| Метод | Путь | Ответ |
+|---|---|---|
+| GET | `/api/v2/plugins/:name/settings` | `{ plugin, settings, schema? }` — `schema` — из `provides.settings` установленного плагина |
+| PUT | `/api/v2/plugins/:name/settings` | тело строго `{ settings: { … } }` → `{ plugin, settings }`; валидация по схеме: `400 VALIDATION_ERROR` с `details: string[]` |
+
+После успешной записи: аудит плагинов (действие `settings` — значения настроек в журнал не пишутся) и
+событие `plugins.updated { action: 'settings' }` в инстансный канал (инвариант 27) — клиенты и UI
+перечитывают значение без перезагрузки.
 
 **Только `inline`.** По проводу (`out-of-process`, §5) сервис не экспонируется:
 wire-протокол покрывает только три точки расширения (§5.3).
+
+### 4.8. Секреты сессии (`facade.secrets`, ADR-160 Ф7)
+
+Плагинный тул не получает `ctx.extra` с internals ядра (`narrowToolContext`), поэтому не мог ни
+замаскировать секрет сессии перед записью, ни подставить значение для внешнего I/O. Сервис даёт
+плагину единственный шов к карте обфускации сессии (ADR-036) и резолверу vault
+([ADR-151](./arch_decisions/adr-151-vault-secrets-layer.md)):
+
+```typescript
+const mask = await facade.secrets?.obfuscate(sessionId, text);   // известные секреты → плейсхолдеры
+const real = await facade.secrets?.deobfuscate(sessionId, text); // обратная подстановка (fail-closed)
+const bad = facade.secrets?.containsSecrets(text);              // есть ли паттерны секретов
+```
+
+| Правило | Детали |
+|---|---|
+| `obfuscate(sessionId, text)` | маскирует значения карты сессии, разрешённые `obfuscationRefs` и значения vault, доступные сессии; новые значения дописывает в карту/ссылки точечной мутацией метаданных сессии |
+| `deobfuscate(sessionId, text)` | восстанавливает значения по плейсхолдерам; неразрешённый v2-токен — **fail-closed** `SECRET_UNRESOLVED` (не глотается) |
+| `containsSecrets(text)` | паттерн-детект без раскрытия значений |
+| сессия обфускации | карта/ссылки этой сессии; если оба пусты и есть `parentId` — карта родителя (сабагент); нет сессии — ошибка |
+| аудит | при фактической подстановке/обнаружении — запись `scope:'vault'`, `action:'use'`, `actor:'plugin:<имя>'`, `after:{consumer, op, count}` — **без значений и текста** (инвариант 13; best-effort) |
+| отсутствие сервиса | `facade.secrets === undefined` — фича-детект: плагин обязан деградировать (ядро всё равно прогнает детектор секретов на порте, §4.5) |
+| только `inline` | по проводу сервис не экспонируется |
 
 ---
 
@@ -1857,6 +1991,10 @@ X-Synth-Plugin-Id: my-plugin
 | `plugin.embed_invalid_result` | провайдер вернул не столько векторов, сколько текстов, либо векторы разной длины | это ошибка конфигурации/провайдера, а не плагина; повторять вызов смысла нет |
 
 Ошибки самого провайдера приходят **как есть** (без обёртки) — плагин видит причину.
+
+Отказ записи с секретом (политика секретов памятного порта, §4.5) несёт код
+`MEMORY_SECRET_REJECTED`: сообщение говорит, что в тексте есть секрет, значения в нём нет — модель
+учится не сохранять секреты.
 
 ---
 

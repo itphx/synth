@@ -33,8 +33,8 @@ import type { CatalogTrustLevel } from './trust.js';
  * пишется (инвариант 13).
  *
  * Порядок — жизненный цикл расширения: установка → активация → деактивация →
- * откат версии → снятие, затем диагностические действия (`scan`/`filter`) и
- * выдача токена (`token`).
+ * откат версии → снятие, затем диагностические действия (`scan`/`filter`),
+ * выдача токена (`token`) и изменения настроек плагина (`settings`, ADR-160 Ф5).
  */
 export const PLUGIN_AUDIT_ACTIONS = [
   'install',
@@ -45,6 +45,7 @@ export const PLUGIN_AUDIT_ACTIONS = [
   'scan',
   'filter',
   'token',
+  'settings',
 ] as const;
 export type PluginAuditAction = (typeof PLUGIN_AUDIT_ACTIONS)[number];
 

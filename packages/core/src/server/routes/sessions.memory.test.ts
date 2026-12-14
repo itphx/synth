@@ -13,7 +13,10 @@ import { join } from 'node:path';
 import { MessageRole, generateId, makeTextPart, nowISO } from '@itphx/synth-shared';
 import type { AuthKit } from '../../auth/local.js';
 import { EventBus, FileStore, SessionManager } from '../../index.js';
-import { MEMORY_NAMESPACE } from '../../engine/plugins/memory-namespace.js';
+
+/** ADR-160: имя провайдера памяти и его namespace. */
+const MEMORY_PROVIDER = 'synth-memory';
+const MEMORY_NAMESPACE = `plugin:${MEMORY_PROVIDER}`;
 import type { MemoryFactRepository } from '../../storage/ports/memory-fact-repository.js';
 import type { MemoryIndexRepository } from '../../storage/ports/memory-index-repository.js';
 import { createSessionRoutes } from './sessions.js';
@@ -80,9 +83,10 @@ function createApp(
   memory?: {
     facts: MemoryFactRepository;
     indexes: MemoryIndexRepository;
-    isPluginActive: () => boolean;
+    isPluginActive: (providerName: string) => boolean;
+    defaultProvider?: string;
   },
-  projectStore?: { load: (id: string) => Promise<{ memory?: { enabled?: boolean } } | null> },
+  projectStore?: { load: (id: string) => Promise<{ memory?: { provider?: string | null } } | null> },
 ): Stand {
   const app = new Hono();
   const sessionManager = new SessionManager(new FileStore({ dataDir: tmpDir }));
@@ -134,7 +138,8 @@ describe('GET /api/v2/sessions/:id/memory', () => {
     const { app, sessionManager } = createApp({
       facts,
       indexes,
-      isPluginActive: () => true,
+      isPluginActive: (name: string) => name === MEMORY_PROVIDER,
+      defaultProvider: MEMORY_PROVIDER,
     });
     const session = await sessionManager.createSession({ title: 'S', projectId: 'p1' });
     await sessionManager.addMessage(session.id, {
@@ -168,9 +173,9 @@ describe('GET /api/v2/sessions/:id/memory', () => {
     } & Record<string, unknown>;
 
     expect(body).toMatchObject({
-      provider: { active: true },
+      provider: { name: MEMORY_PROVIDER, active: true, readiness: 'degraded' },
       scope: { projectId: 'p1' },
-      projectMemory: { enabled: true },
+      projectMemory: { provider: null },
       lastContext: {
         facts: { chars: 100, estTokens: 25, status: 'loaded' },
         recall: { chars: 0, estTokens: 0, status: 'empty' },
@@ -187,24 +192,87 @@ describe('GET /api/v2/sessions/:id/memory', () => {
     expect(body.indexes.items.find((item: { scope: string }) => item.scope === 'instance')?.enabled).toBe(true);
   });
 
-  it('project.memory.enabled=false → projectMemory.enabled=false', async () => {
+  it('project.memory.provider → projectMemory.provider (выбор проекта)', async () => {
     const facts = { list: vi.fn(async () => []) } as unknown as MemoryFactRepository;
     const indexes = { listIndexes: vi.fn(async () => []) } as unknown as MemoryIndexRepository;
     const { app, sessionManager } = createApp(
-      { facts, indexes, isPluginActive: () => true },
-      { load: async () => ({ memory: { enabled: false } }) },
+      {
+        facts,
+        indexes,
+        isPluginActive: (name: string) => name === 'other-memory',
+        defaultProvider: MEMORY_PROVIDER,
+      },
+      { load: async () => ({ memory: { provider: 'other-memory' } }) },
     );
     const session = await sessionManager.createSession({ title: 'S', projectId: 'p1' });
 
     const res = await app.request(`/api/v2/sessions/${session.id}/memory`);
     expect(res.status).toBe(200);
-    expect(((await res.json()) as { projectMemory: unknown }).projectMemory).toEqual({ enabled: false });
+    const body = (await res.json()) as {
+      projectMemory: unknown;
+      provider: { name: string | null; active: boolean; readiness: string };
+      readiness: string;
+    };
+    expect(body.projectMemory).toEqual({ provider: 'other-memory' });
+    expect(body.provider).toEqual({ name: 'other-memory', active: true, readiness: 'ready' });
+    expect(body.readiness).toBe('ready');
+  });
+
+  it('провайдер проекта не активен → missing: true, readiness unavailable', async () => {
+    const facts = { list: vi.fn(async () => []) } as unknown as MemoryFactRepository;
+    const indexes = { listIndexes: vi.fn(async () => []) } as unknown as MemoryIndexRepository;
+    const { app, sessionManager } = createApp(
+      {
+        facts,
+        indexes,
+        isPluginActive: (name: string) => name === MEMORY_PROVIDER,
+        defaultProvider: MEMORY_PROVIDER,
+      },
+      { load: async () => ({ memory: { provider: 'ghost-memory' } }) },
+    );
+    const session = await sessionManager.createSession({ title: 'S', projectId: 'p1' });
+
+    const body = (await (await app.request(`/api/v2/sessions/${session.id}/memory`)).json()) as {
+      provider: { name: string | null; active: boolean; readiness: string; missing?: boolean };
+      projectMemory: unknown;
+      readiness: string;
+    };
+    expect(body.provider).toEqual({
+      name: 'ghost-memory',
+      active: false,
+      readiness: 'unavailable',
+      missing: true,
+    });
+    expect(body.projectMemory).toEqual({ provider: 'ghost-memory' });
+    expect(body.readiness).toBe('unavailable');
+  });
+
+  it('дефолт инстанса пуст и проекта нет → провайдера нет (readiness unavailable)', async () => {
+    const facts = { list: vi.fn(async () => []) } as unknown as MemoryFactRepository;
+    const indexes = { listIndexes: vi.fn(async () => []) } as unknown as MemoryIndexRepository;
+    const { app, sessionManager } = createApp({ facts, indexes, isPluginActive: () => true });
+    const session = await sessionManager.createSession({ title: 'S' });
+
+    const body = (await (await app.request(`/api/v2/sessions/${session.id}/memory`)).json()) as {
+      provider: { name: string | null; active: boolean; readiness: string; missing?: boolean };
+      projectMemory: unknown;
+      readiness: string;
+    };
+    expect(body.provider).toEqual({ name: null, active: false, readiness: 'unavailable' });
+    expect(body.provider.missing).toBeUndefined();
+    expect(body.projectMemory).toBeNull();
+    expect(body.readiness).toBe('unavailable');
   });
 
   it('без ходов — lastContext: null', async () => {
     const facts = { list: vi.fn(async () => []) } as unknown as MemoryFactRepository;
     const indexes = { listIndexes: vi.fn(async () => []) } as unknown as MemoryIndexRepository;
-    const { app, sessionManager } = createApp({ facts, indexes, isPluginActive: () => true });
+    const { app, sessionManager } = createApp({
+      facts,
+      indexes,
+      isPluginActive: (name: string) => name === MEMORY_PROVIDER,
+      defaultProvider: MEMORY_PROVIDER,
+    });
     const session = await sessionManager.createSession({ title: 'S' });
 
     const res = await app.request(`/api/v2/sessions/${session.id}/memory`);
@@ -219,11 +287,12 @@ describe('GET /api/v2/sessions/:id/memory', () => {
     const res = await app.request(`/api/v2/sessions/${session.id}/memory`);
     expect(res.status).toBe(200);
     const body = (await res.json()) as {
-      provider: { active: boolean };
+      provider: { name: string | null; active: boolean };
       readiness: string;
       indexes: { total: number };
     };
     expect(body.provider.active).toBe(false);
+    expect(body.provider.name).toBeNull();
     expect(body.readiness).toBe('unavailable');
     expect(body.indexes.total).toBe(0);
   });

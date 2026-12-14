@@ -430,6 +430,214 @@ describe('synth memory drop', () => {
   });
 });
 
+describe('synth memory providers', () => {
+  const PROVIDERS_BODY = {
+    providers: [
+      {
+        name: 'synth-memory',
+        title: 'Память Synth',
+        description: 'Факты с provenance',
+        capabilities: ['search', 'write'],
+        version: '1.0.0',
+        trustLevel: 'verified',
+      },
+    ],
+    missing: ['gone-memory'],
+  };
+
+  it('--json → GET /memory/providers и печать JSON', async () => {
+    const result = await runMemory(['providers', '--json'], {
+      responders: [() => json(200, PROVIDERS_BODY)],
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.calls).toHaveLength(1);
+    expect(result.calls[0]?.url).toBe('http://127.0.0.1:5000/api/v2/memory/providers');
+    expect(result.calls[0]?.method).toBe('GET');
+    expect(JSON.parse(result.out)).toEqual(PROVIDERS_BODY);
+  });
+
+  it('человекочитаемый вывод: провайдеры, возможности и отсутствующие имена', async () => {
+    const result = await runMemory(['providers'], {
+      responders: [() => json(200, PROVIDERS_BODY)],
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.out).toContain('Провайдеры памяти: 1');
+    expect(result.out).toContain('synth-memory v1.0.0 — Память Synth');
+    expect(result.out).toContain('capabilities: search, write');
+    expect(result.out).toContain('Нет на инстансе (указаны в проектах): gone-memory');
+  });
+
+  it('пустой список → понятное сообщение', async () => {
+    const result = await runMemory(['providers'], {
+      responders: [() => json(200, { providers: [], missing: [] })],
+    });
+    expect(result.code).toBe(0);
+    expect(result.out).toContain('Провайдеры памяти не установлены');
+  });
+});
+
+describe('synth memory stats', () => {
+  const STATS_BODY = {
+    provider: 'synth-memory',
+    namespace: 'plugin:synth-memory',
+    projectId: 'p-1',
+    facts: {
+      total: 5,
+      byStatus: { candidate: 1, active: 4, superseded: 0, retracted: 0 },
+      byAudience: { agent: 1, shared: 4 },
+      byScope: { project: 2, projects: 1, instance: 2 },
+    },
+    indexes: { total: 2, byState: { building: 0, ready: 1, stale: 1, failed: 0 } },
+  };
+
+  it('--provider + --project → stats с projectId в query, человекочитаемый вывод', async () => {
+    const result = await runMemory(
+      ['stats', '--provider', 'synth-memory', '--project', 'p-1'],
+      { responders: [() => json(200, STATS_BODY)] },
+    );
+
+    expect(result.code).toBe(0);
+    expect(result.calls).toHaveLength(1);
+    expect(result.calls[0]?.url).toBe(
+      'http://127.0.0.1:5000/api/v2/memory/providers/synth-memory/stats?projectId=p-1',
+    );
+    expect(result.out).toContain('Провайдер: synth-memory');
+    expect(result.out).toContain('Скоуп: проект p-1');
+    expect(result.out).toContain('Факты: всего 5');
+    expect(result.out).toContain('Аудитория: agent 1, shared 4');
+    expect(result.out).toContain('Скоуп: project 2, projects 1, instance 2');
+    expect(result.out).toContain('Индексы: всего 2');
+  });
+
+  it('--json → печать JSON-ответа', async () => {
+    const result = await runMemory(['stats', '--provider', 'synth-memory', '--json'], {
+      responders: [() => json(200, { ...STATS_BODY, projectId: null })],
+    });
+    expect(result.code).toBe(0);
+    expect(result.calls[0]?.url).toBe(
+      'http://127.0.0.1:5000/api/v2/memory/providers/synth-memory/stats',
+    );
+    expect(JSON.parse(result.out)).toEqual({ ...STATS_BODY, projectId: null });
+  });
+
+  it('без --provider: провайдер берётся из проекта (GET /memory/status?projectId=)', async () => {
+    const result = await runMemory(['stats', '--project', 'p-1'], {
+      responders: [
+        () => json(200, STATUS_BODY),
+        () => json(200, STATS_BODY),
+      ],
+    });
+
+    expect(result.code).toBe(0);
+    expect(result.calls).toHaveLength(2);
+    expect(result.calls[0]?.url).toBe(
+      'http://127.0.0.1:5000/api/v2/memory/status?projectId=p-1',
+    );
+    expect(result.calls[1]?.url).toBe(
+      'http://127.0.0.1:5000/api/v2/memory/providers/synth-plugin-memory/stats?projectId=p-1',
+    );
+    expect(result.out).toContain('Провайдер: synth-memory');
+  });
+
+  it('без --provider и без --project: первый активный из GET /memory/providers', async () => {
+    const result = await runMemory(['stats'], {
+      responders: [
+        () => json(200, { providers: [{ name: 'synth-memory' }], missing: [] }),
+        () => json(200, { ...STATS_BODY, projectId: null }),
+      ],
+    });
+    expect(result.code).toBe(0);
+    expect(result.calls[1]?.url).toBe(
+      'http://127.0.0.1:5000/api/v2/memory/providers/synth-memory/stats',
+    );
+  });
+
+  it('нет активных провайдеров → код 1 PROVIDER_REQUIRED, stats не запрашивается', async () => {
+    const result = await runMemory(['stats'], {
+      responders: [() => json(200, { providers: [], missing: [] })],
+    });
+    expect(result.code).toBe(1);
+    expect(result.err).toContain('PROVIDER_REQUIRED');
+    expect(result.calls).toHaveLength(1);
+  });
+});
+
+describe('synth memory clear', () => {
+  const CLEAR_BODY = {
+    provider: 'synth-memory',
+    projectId: 'p-1',
+    deletedFacts: 4,
+    deletedIndexes: 2,
+  };
+
+  it('без --yes → отказ (код 1) и DELETE не отправляется', async () => {
+    const result = await runMemory(
+      ['clear', '--provider', 'synth-memory', '--project', 'p-1'],
+      { responders: [] },
+    );
+    expect(result.code).toBe(1);
+    expect(result.err).toContain('--yes');
+    expect(result.calls).toHaveLength(0);
+  });
+
+  it('--project + --yes → DELETE /providers/:name/data?projectId=, печать счётчиков', async () => {
+    const result = await runMemory(
+      ['clear', '--provider', 'synth-memory', '--project', 'p-1', '--yes'],
+      { responders: [() => json(200, CLEAR_BODY)] },
+    );
+    expect(result.code).toBe(0);
+    expect(result.calls).toHaveLength(1);
+    expect(result.calls[0]?.method).toBe('DELETE');
+    expect(result.calls[0]?.url).toBe(
+      'http://127.0.0.1:5000/api/v2/memory/providers/synth-memory/data?projectId=p-1',
+    );
+    expect(result.out).toContain('Очищено: провайдер synth-memory');
+    expect(result.out).toContain('проект p-1');
+    expect(result.out).toContain('фактов 4, индексов 2');
+  });
+
+  it('--scope instance + --yes → DELETE с scope=instance, --json печатает JSON', async () => {
+    const result = await runMemory(
+      ['clear', '--provider', 'synth-memory', '--scope', 'instance', '--yes', '--json'],
+      { responders: [() => json(200, { ...CLEAR_BODY, projectId: null })] },
+    );
+    expect(result.code).toBe(0);
+    expect(result.calls[0]?.url).toBe(
+      'http://127.0.0.1:5000/api/v2/memory/providers/synth-memory/data?scope=instance',
+    );
+    expect(JSON.parse(result.out)).toEqual({ ...CLEAR_BODY, projectId: null });
+  });
+
+  it('без адреса / оба адреса / неверный scope → код 1 VALIDATION_ERROR, запросов нет', async () => {
+    for (const args of [
+      ['clear', '--provider', 'synth-memory', '--yes'],
+      ['clear', '--provider', 'synth-memory', '--project', 'p-1', '--scope', 'instance', '--yes'],
+      ['clear', '--provider', 'synth-memory', '--scope', 'project', '--yes'],
+    ]) {
+      const result = await runMemory(args, { responders: [] });
+      expect(result.code, args.join(' ')).toBe(1);
+      expect(result.err, args.join(' ')).toContain('VALIDATION_ERROR');
+      expect(result.calls, args.join(' ')).toHaveLength(0);
+    }
+  });
+
+  it('без --provider провайдер резолвится как у stats (по проекту)', async () => {
+    const result = await runMemory(['clear', '--project', 'p-1', '--yes'], {
+      responders: [
+        () => json(200, STATUS_BODY),
+        () => json(200, CLEAR_BODY),
+      ],
+    });
+    expect(result.code).toBe(0);
+    expect(result.calls[1]?.method).toBe('DELETE');
+    expect(result.calls[1]?.url).toBe(
+      'http://127.0.0.1:5000/api/v2/memory/providers/synth-plugin-memory/data?projectId=p-1',
+    );
+  });
+});
+
 describe('synth memory: ошибки', () => {
   it('HTTP 409 → код и сообщение из тела в stderr, код выхода 1', async () => {
     const result = await runMemory(['status'], {

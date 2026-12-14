@@ -5,7 +5,7 @@
  * фрагментов и длительность. Проверяется:
  * - блок recall: `kind: 'recall'`, исход `hit`/`empty`, хиты = число строк
  *   выдачи, длительность неотрицательна;
- * - тул `memory_search`: `kind: 'search'`, исход `hit`/`empty`/`error`, тул
+ * - тул `search`: `kind: 'search'`, исход `hit`/`empty`/`error`, тул
  *   по-прежнему отвечает `isError` при недоступной памяти;
  * - сбой телеметрии не ломает ни блок, ни тул.
  */
@@ -193,7 +193,7 @@ describe('телеметрия памяти: блок recall', () => {
   });
 });
 
-describe('телеметрия памяти: тул memory_search', () => {
+describe('телеметрия памяти: тул search', () => {
   it('найденные фрагменты → kind=search, outcome=hit, hits = число строк', async () => {
     const { search, events } = await makeIndexed();
 

@@ -157,7 +157,7 @@ export interface EgressRequestLogEntry {
  * id элементов, режим и счётчики: **текста сообщений и вложений нет**
  * (очередь — пользовательский ввод, а не политика).
  */
-export const SECURITY_AUDIT_SCOPES = ['tools', 'webhooks', 'mcp', 'proxy', 'tls', 'attachments', 'context-window', 'context-defaults', 'sticky-notes', 'agents', 'projects', 'limits', 'permission', 'ssh', 'timer', 'session', 'background', 'vault', 'models', 'recovery', 'auth', 'queue'] as const;
+export const SECURITY_AUDIT_SCOPES = ['tools', 'webhooks', 'mcp', 'proxy', 'tls', 'attachments', 'context-window', 'context-defaults', 'sticky-notes', 'agents', 'projects', 'limits', 'permission', 'ssh', 'timer', 'session', 'background', 'vault', 'models', 'recovery', 'auth', 'queue', 'memory'] as const;
 export type SecurityAuditScope = (typeof SECURITY_AUDIT_SCOPES)[number];
 
 /**
@@ -191,7 +191,7 @@ export type SecurityAuditScope = (typeof SECURITY_AUDIT_SCOPES)[number];
  *   `POST /queue/:sessionId/steer`, ADR-104): сообщение уходит из обычной
  *   очереди в `steerInbox`; `after: { sessionId, id, mode }`.
  */
-export const SECURITY_AUDIT_ACTIONS = ['update', 'reset', 'grant', 'revoke', 'create', 'remove', 'fire', 'move', 'allow', 'deny', 'use', 'rotate', 'return', 'clear', 'steer'] as const;
+export const SECURITY_AUDIT_ACTIONS = ['update', 'reset', 'grant', 'revoke', 'create', 'remove', 'fire', 'move', 'allow', 'deny', 'use', 'rotate', 'return', 'clear', 'steer', 'purge'] as const;
 export type SecurityAuditAction = (typeof SECURITY_AUDIT_ACTIONS)[number];
 
 /**

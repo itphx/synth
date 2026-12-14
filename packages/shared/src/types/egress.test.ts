@@ -1,5 +1,10 @@
 import { describe, it, expect } from 'vitest';
-import { DEFAULT_EGRESS_TOOLS_POLICY, DEFAULT_EGRESS_WEBHOOKS_POLICY } from './egress.js';
+import {
+  DEFAULT_EGRESS_TOOLS_POLICY,
+  DEFAULT_EGRESS_WEBHOOKS_POLICY,
+  SECURITY_AUDIT_ACTIONS,
+  SECURITY_AUDIT_SCOPES,
+} from './egress.js';
 import { DEFAULT_MCP_PRIVATE_CIDRS } from './mcp.js';
 
 /**
@@ -24,6 +29,12 @@ describe('дефолтные egress-политики используют кан
   it('списки дефолтов — независимые копии (правка одного не меняет другой)', () => {
     expect(DEFAULT_EGRESS_TOOLS_POLICY.list).not.toBe(DEFAULT_EGRESS_WEBHOOKS_POLICY.list);
     expect(DEFAULT_EGRESS_TOOLS_POLICY.list).not.toBe(DEFAULT_MCP_PRIVATE_CIDRS);
+  });
+
+  it('ADR-160: аудит памяти — scope `memory`, действия `clear`/`purge`', () => {
+    expect(SECURITY_AUDIT_SCOPES).toContain('memory');
+    expect(SECURITY_AUDIT_ACTIONS).toContain('clear');
+    expect(SECURITY_AUDIT_ACTIONS).toContain('purge');
   });
 
   it('в дефолтах есть multicast/broadcast/reserved', () => {

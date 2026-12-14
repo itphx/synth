@@ -15,6 +15,7 @@ import type {
   LlmFilterFailMode,
   PackManifest,
   PackPluginMode,
+  PackProvides,
   PluginAuditReason,
   PluginScanFinding,
   PluginScanVerdict,
@@ -146,6 +147,14 @@ export interface PluginActivationHandle {
   contentHash?: string;
   /** Режим исполнения, объявленный манифестом. */
   mode?: PackPluginMode;
+  /**
+   * ADR-160: объявленные манифестом вклады (`provides`) на момент активации.
+   *
+   * По ним реестр провайдеров памяти (`engine/memory/providers.ts`) отличает
+   * плагин-провайдер (`provides.memory`) от обычного плагина — явная
+   * декларация, а не наличие тула с capability `memory`.
+   */
+  provides?: PackProvides;
   /** Disposer'ы в порядке регистрации (деактивация — обратный порядок). */
   disposers: PluginDisposer[];
 }
@@ -282,6 +291,23 @@ export type PluginMemoryTelemetryFn = (input: {
 }) => void;
 
 /**
+ * ADR-160 Ф7 (S13 п1): сервис секретов фасада (`facade.secrets`).
+ *
+ * Плагинному тулу `ctx.extra` не отдаётся (`narrowToolContext`, ADR-090), поэтому
+ * единственный шов плагина к карте обфускации сессии и vault-резолверу — этот
+ * сервис. Значения секретов наружу (в плагин как данные) не отдаются: только
+ * маскирование/подстановка в переданной строке.
+ */
+export interface PluginSecretsService {
+  /** Замаскировать известные секреты сессии (карта+vault-ссылки) плейсхолдерами; новые значения добавляет в карту/ссылки. */
+  obfuscate(sessionId: string, text: string): Promise<string>;
+  /** Восстановить значения по плейсхолдерам сессии (fail-closed: SECRET_UNRESOLVED бросает). */
+  deobfuscate(sessionId: string, text: string): Promise<string>;
+  /** Есть ли в тексте паттерны секретов (без раскрытия значений). */
+  containsSecrets(text: string): boolean;
+}
+
+/**
  * Фасад плагина (ADR-090, шаг 7).
  *
  * Ф1: только сбор disposers. **Ф3а**: регистрация провайдера блока системного
@@ -368,6 +394,13 @@ export interface PluginFacade {
     /** Индексы памяти и их чанки (scoped к namespace'у плагина). */
     readonly indexes: MemoryIndexRepository;
   };
+  /**
+   * ADR-160 Ф7 (S13 п1): обфускация/деобфускация секретов сессии.
+   *
+   * Не задан (`undefined`) — сервис недоступен (хост без `sessionManager`):
+   * плагин обязан это учитывать (фича-детект, не ошибка активации).
+   */
+  readonly secrets?: PluginSecretsService;
   /**
    * Эмбеддинги (ADR-090, WP-F) — **только через LLM-шлюз** (ADR-036).
    *

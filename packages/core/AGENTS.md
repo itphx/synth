@@ -2122,7 +2122,7 @@ O4a): в `_processMessage` один `const st = ...`, обращения — `st
   `STATE_MESSAGE_MAX_CHARS` (32 000) и `STATE_ITEM_DESCRIPTION_MAX_CHARS` (200) с хвостом-подсказкой
   на `plan_read`/`todo_list`. Мягкий гейт «утверждает действие без tool-вызовов»: ключ
   `turn.tool_error_remark` (i18n ядра, одноразовая ремарка после ошибки инструмента, в историю не
-  пишется). Блок `memory.guide` (`prompts/system/MEMORY.{ru,en}.md`, тир context, order 25) подключается только при доступной памяти — резолвер `context/memory-availability.ts` (проект не выключил память, capability `memory`, есть включённый тул плагина). Блок `environment` (`prompts/system/ENVIRONMENT.<kind>.{ru,en}.md`, stable) добавляется **всегда**
+  пишется). Блок инструкции по памяти — **плагинный** (ADR-160): `plugin.<имя>.guide` (tier context, order 25) регистрируется провайдером памяти (у `synth-memory` — `plugin.synth-memory.guide`), а ядро собирает его только для выбранного политикой провайдера (`composer.ts`); имена тулов в тексте блока — плейсхолдеры `{{tool:<local>}}` (подстановка `engine/context/plugin-tool-placeholders.ts`, fail-closed: неразрешённый плейсхолдер → блок не добавляется); ядровых `prompts/system/MEMORY.{ru,en}.md` и резолвера `context/memory-availability.ts` больше нет. Блок `environment` (`prompts/system/ENVIRONMENT.<kind>.{ru,en}.md`, stable) добавляется **всегда**
   и описывает среду исполнения: `inline` (standalone/hybrid), `remote-instance` (общий пул на
   инстанс, смонтирован весь workspace) или `remote-project` (пул на проект/сессию, только его
   каталог; браузер — отдельный контейнер). Вид вычисляет оркестратор (`resolveExecutionEnvironmentKind`:
@@ -3154,8 +3154,8 @@ O4a): в `_processMessage` один `const st = ...`, обращения — `st
   прокруткой disposers (отклонённый плагин не оставляет блоков/фильтров/тулов в живых реестрах).
   Отклонённая регистрация (например, тир `stable`) «зарегистрированной» не считается.
   **Ф3в:** сверяются все три вида — `provides.promptBlocks[]`, `provides.llmFilters[]`,
-  `provides.tools[]`; тулы — по **локальным** именам (в манифесте `"tools": ["memory_search"]`, в реестре
-  `plugin_<ns>_memory_search`). Опции хоста: `promptBlocks` (**Ф3а**), `llmFilters` (**Ф3б**, тот же
+  `provides.tools[]`; тулы — по **локальным** именам (в манифесте `"tools": ["search"]`, в реестре
+  `plugin_synth_memory_search`). Опции хоста: `promptBlocks` (**Ф3а**), `llmFilters` (**Ф3б**, тот же
   экземпляр, что у `GatewayProvider`, — `orchestrator.getLlmFilters()`), `tools` (**Ф3в**, общий
   `ToolRegistry` — тот же, что у оркестратора и permission-слоя); не переданы — точка недоступна
   (предупреждение, no-op).
@@ -3301,8 +3301,8 @@ O4a): в `_processMessage` один `const st = ...`, обращения — `st
   процессе проверяют пайплайн, но не переключают живой инстанс (для этого API/UI). Подключён в
   `main.ts` **и** `packages/synth/src/cli.ts` (subpath-экспорт `./cli/plugin-commands.js` — точный путь,
   wildcard не резолвится TS).
-- `cli/memory-commands.ts` — **CLI `synth memory`** (ADR-107): тонкий клиент HTTP API v2 портала
-  памяти (`status`/`list`/`index`/`rebuild`/`drop`; логики памяти в CLI нет — только вызовы
+- `cli/memory-commands.ts` — **CLI `synth memory`** (ADR-107 / ADR-160): тонкий клиент HTTP API v2 портала
+  памяти (`status`/`list`/`index`/`rebuild`/`drop` + `providers`/`stats`/`clear`; логики памяти в CLI нет — только вызовы
   `/api/v2/memory/*` **работающего** инстанса, поэтому нужны запущенный инстанс и токен).
   Подключение: `--url` → `remote.backendUrl` → `http://127.0.0.1:<port>`; ключ — `--token` →
   `SYNTH_API_KEY` → `core.apiKey` → файл `{dataDir}/secrets/api-key` (файл читается, не создаётся;
@@ -3420,7 +3420,7 @@ O4a): в `_processMessage` один `const st = ...`, обращения — `st
   `GatewayProvider.embed`; лимиты 64 текста / 8 000 символов / 64 000 суммарно; код
   `plugin.embedding_not_configured`; конфиг `plugins.embeddingProvider`/`embeddingModel`) и
   `getSettings` (чтение `plugins[<имя>].settings` из `plugins.json`; ридер по умолчанию — `runtime.ts`
-  по `layout.settingsPath`), `embedding` (фактическая модель хоста `provider/model` из
+  по `layout.settingsPath`; запись — `engine/plugins/settings.ts` `writePluginSettings` + `PUT /api/v2/plugins/:name/settings`, ADR-160 Ф5), `secrets` (ADR-160 Ф7: `obfuscate`/`deobfuscate`/`containsSecrets` поверх карты сессии и vault-резолвера — `engine/plugins/secrets-service.ts`, аудит `scope:'vault'`/`action:'use'` без значений), `embedding` (фактическая модель хоста `provider/model` из
   `plugins.embeddingProvider`/`embeddingModel` — нужна плагину для фингерпринта индекса: смена
   модели при той же размерности помечает индекс `stale`) и `security` (предикаты «файл/каталог
   секрета» — `engine/security/secret-files.ts`; список имён живёт в ядре, потому что сканер
@@ -3467,7 +3467,7 @@ O4a): в `_processMessage` один `const st = ...`, обращения — `st
   `securityContentFilter` — живой `{ getConfig, dictionaryStore }` для IPI-фильтра шага) — глобальных
   синглтонов нет, сборка — в `server/app/deps.ts` (standalone) и `backend/app/deps.ts`
   (managed).
-- `engine/pipelines/builtin.ts` — встроенные шаблоны памяти: `builtin:memory-consolidation` (сессия → факты, `agent`), `builtin:memory-consolidate-facts` (`memory_consolidate`), `builtin:memory-reindex` (`memory_index action=rebuild_all`, `wait:true`). Сид при старте идемпотентен; `POST /pipeline-templates/:tid/instantiate` с `ensure:true` возвращает существующий пайплайн проекта по `installedBy.templateId` (200) или создаёт (201).
+- `engine/pipelines/plugin-pipelines.ts` — ADR-160 (Ф10): **шаблоны пайплайнов плагинов** инстанса (`syncPluginPipelines`): активные плагины с `provides.pipelines[].definition` (`PipelineSpec` без серверных полей, id `plugin:<name>:<id>`) → записи `scope:'instance'` с провенансом `installedBy: {pack, version}` и опубликованной версией 1; идемпотентно (существующий шаблон не перезаписывается), записи неактивных плагинов удаляются, legacy `builtin:memory-*` не трогаются (миграция Ф11). Вызывается при старте (`main.ts` после старт-активации), в хуках жизненного цикла плагинов (`mount-routes`) и при сборке движка. Встроенных шаблонов памяти в ядре больше нет. `POST /pipeline-templates/:tid/instantiate` с `ensure:true` возвращает существующий пайплайн проекта по `installedBy.templateId` (200) или создаёт (201).
 - `server/routes/pipeline-project-routes.ts` — ADR-101 (Э6): `createPipelineProjectRoutes`
   — единая фабрика (core + backend) для трёх контуров: пайплайны проекта
   (`/projects/:id/pipelines*` — создание, правка черновика, публикация неизменяемой
@@ -4309,7 +4309,7 @@ O4a): в `_processMessage` один `const st = ...`, обращения — `st
   | Провайдеры/модели | `models.updated` — инстансный | `events/models-events.ts`: `server/routes/providers.ts` (`POST /`, `PATCH|DELETE /:name`), `models.ts` (`POST /fetch`, `POST /`, `PATCH|DELETE /:id` и `?id=`) | `providersStore.applyEvent()` — селект модели в чате, админ-панели моделей/провайдеров |
   | Профили исполнения | `execution.updated` — инстансный | `events/execution-events.ts`: `server/routes/settings.ts` (`PUT|DELETE /execution` — каталог профилей), `server/routes/execution.ts` (пулы: `POST /pools/:key/drain`, `DELETE /pools/:key`) | `executionProfilesStore.applyEvent()` — раздел «Исполнение», селекторы профиля агента/проекта/сессии |
   | Внешние доступы | `credentials.updated` — инстансный | `events/credentials-events.ts`: `server/routes/oauth.ts` (`POST /credentials` — выдача, `POST /credentials/:id/refresh`, `DELETE /credentials/:id`, `POST /credentials/:id/bind`) | `credentialsStore.applyEvent()` — раздел «Внешние доступы» |
-  | Память | `memory.updated` — инстансный (админский: в `USER_FACING_INSTANCE_EVENTS` его нет) | `events/memory-events.ts`: **chokepoint записи** `engine/plugins/scoped-memory.ts` (факты и индексы плагина — тулы `memory_write`/`memory_forget`/`memory_consolidate`/`memory_index`, а через них и мутации портала, которые исполняет тул плагина) плюс сам `server/routes/memory.ts` (`PATCH /indexes/:id` — переключатель `enabled`, единственный путь, пишущий порт мимо фасада) | `memoryStore.applyEvent()` — портал памяти (раздел «Память»: статус, факты и индексы перечитываются) |
+  | Память | `memory.updated` — инстансный (админский: в `USER_FACING_INSTANCE_EVENTS` его нет) | `events/memory-events.ts`: **chokepoint записи** `engine/plugins/scoped-memory.ts` (факты и индексы провайдера — тулы `write`/`forget`/`consolidate`/`index` (`plugin_synth_memory_*`), а через них и мутации портала, которые исполняет тул плагина, плюс `PATCH /facts/:id`) и сам `server/routes/memory.ts` (`PATCH /indexes/:id` — переключатель `enabled`, `DELETE /providers/:name/data` — очистка; пути, пишущие порты мимо фасада) | `memoryStore.applyEvent()` — портал памяти (раздел «Память»: статус, факты и индексы перечитываются) |
   | Пайплайны проекта | `pipeline.updated` — каналы **сессий проекта** | `engine/pipelines/events.ts`: `server/routes/pipeline-project-routes.ts` (`POST/PUT/DELETE /projects/:id/pipelines*`, `POST .../publish`, `POST /pipeline-templates/:tid/instantiate`), `engine/tools/pipeline-authoring.ts`, `pipeline-templates.ts` (через `notifyPipelineChanged`) | `pipelinesStore.invalidateProject(projectId)` — вкладка «Пайплайны» левой панели |
   | Webhooks | `webhooks.updated` — инстансный (админский: в `USER_FACING_INSTANCE_EVENTS` его нет) | `events/webhooks-events.ts`: `server/routes/webhooks.ts` (`POST /`, `PATCH /:id`, `DELETE /:id`, `POST /:id/regenerate`, `POST /:id/revoke`, `POST /:id/test` — тест пишет в подписку `lastStatus`/`lastDeliveryAt`, видимые в списке); payload — только `{action, subscriptionId?}`, signing-секрета и целевого URL в нём нет | `webhooksStore.applyEvent()` — раздел «Webhooks» (список подписок и статусы последней доставки перечитываются) |
   | Словари классификации | `dictionaries.updated` — инстансный (write-путь под write-guard: managed — ADMIN, поэтому в `USER_FACING_INSTANCE_EVENTS` его нет) | `events/dictionaries-events.ts`: `server/routes/dictionaries.ts` (`PUT /:category/:lang` — `action: 'save'` для обоих форматов тела, `DELETE /:category/:lang` — `action: 'reset'`); содержимого словаря (YAML, `keywords`/`tools`) в payload нет | `dictionariesStore.applyEvent()` — секция «Словари» в настройках маршрутизации (`DictionarySection`) |
@@ -4326,8 +4326,8 @@ O4a): в `_processMessage` один `const st = ...`, обращения — `st
   У памяти публикация посажена на **запись в порт** (chokepoint `engine/plugins/scoped-memory.ts`),
   а не на HTTP-роут: через обёртку ходят и плагин, и портал (мутации индексов и консолидация
   исполняются тулом плагина), поэтому «роут публикует, плагин молчит» невозможно по построению;
-  гейт проверяет chokepoint отдельным тестом. Payload события — только `{scope, action, id?}`:
-  ни текста фактов, ни эмбеддингов, ни корпуса индекса (docs/MEMORY.md §10, инвариант 13).
+  гейт проверяет chokepoint отдельным тестом. Payload события — только `{scope, action, id?, provider?}` (ADR-160: `provider` — имя провайдера памяти):
+  ни текста фактов, ни эмбеддингов, ни корпуса индекса (docs/MEMORY.md §5, инвариант 13).
 - **Стор — только через порт (ADR-096):** домену передаётся доменный порт из
   `StorageContext` (а не конкретный класс); новая реализация стора обязана пройти
   контрактный suite `storage/contract/*` (и иметь memory-эквивалент для тестов).

@@ -7,8 +7,9 @@
  * заводит (ADR-094: наблюдаемость — контракт ядра).
  *
  * Три серии:
- * - `synth_memory_facts{status}` — число фактов в namespace плагина памяти по
- *   статусам (`candidate`/`active`/`superseded`/`retracted`);
+ * - `synth_memory_facts{provider,status,audience}` — число фактов по
+ *   статусам (`candidate`/`active`/`superseded`/`retracted`) и аудитории
+ *   (`agent`/`shared`; старые факты без поля — `shared`, ADR-160);
  * - `synth_memory_indexes{status}` — число индексов по состояниям
  *   (`building`/`ready`/`stale`/`failed`);
  * - `synth_memory_index_chunks{status}` — суммарное число чанков по индексам
@@ -24,9 +25,9 @@
  * - `synth_memory_recall_duration_seconds{kind}` — длительность recall-запроса.
  *
  * Правила:
- * - **кардинальность ограничена**: лейбл только `status` с фиксированным
- *   набором значений; `namespace`/`project_id`/`session_id` в лейблах нет
- *   (ADR-094 п. 5);
+ * - **кардинальность ограничена**: лейблы `provider`/`status`/`audience` с
+ *   фиксированным набором значений (кроме имени провайдера — оно из реестра);
+ *   `namespace`/`project_id`/`session_id` в лейблах нет (ADR-094 п. 5);
  * - **пересчёт на скрейпе** (коллектор `registry.addCollector`): значения
  *   снимаются из портов при рендере `/metrics`;
  * - **порта нет — серий нет**: без порта значения не публикуются (нули-обманки
@@ -35,7 +36,7 @@
  */
 import type { MemoryFactRepository, MemoryFactStatus } from '../../storage/ports/memory-fact-repository.js';
 import type { MemoryIndexRepository, MemoryIndexState } from '../../storage/ports/memory-index-repository.js';
-import { MEMORY_NAMESPACE } from '../../engine/plugins/memory-namespace.js';
+import { pluginMemoryNamespace } from '../../engine/plugins/scoped-memory.js';
 import type { MetricsRegistry } from '../registry.js';
 
 /** Имя метрики числа фактов памяти (по статусам). */
@@ -115,8 +116,13 @@ export interface MemoryMetricsSources {
   facts?: MemoryFactRepository;
   /** Порт индексов памяти (нет — серия индексов не публикуется). */
   indexes?: MemoryIndexRepository;
-  /** Namespace, который считаем (по умолчанию — namespace плагина памяти). */
-  namespace?: string;
+  /**
+   * ADR-160: имена активных провайдеров памяти на момент скрейпа (late-bound).
+   *
+   * По каждому — свой namespace (`plugin:<name>`). Пусто/не задано — серии не
+   * публикуются (нули-обманки не показываем, как без портов).
+   */
+  providers?: () => readonly string[];
 }
 
 /**
@@ -129,74 +135,85 @@ export function startMemoryMetrics(
   registry: MetricsRegistry,
   sources: MemoryMetricsSources,
 ): () => void {
-  const namespace = sources.namespace ?? MEMORY_NAMESPACE;
-
   const factsGauge = registry.gauge(
     MEMORY_FACTS_METRIC,
-    'Number of memory facts in the plugin memory namespace by status.',
-    ['status'],
+    'Number of memory facts in the plugin memory namespace by status and audience.',
+    ['provider', 'status', 'audience'],
   );
   const indexesGauge = registry.gauge(
     MEMORY_INDEXES_METRIC,
     'Number of memory indexes in the plugin memory namespace by state.',
-    ['status'],
+    ['provider', 'status'],
   );
   const indexChunksGauge = registry.gauge(
     MEMORY_INDEX_CHUNKS_METRIC,
     'Number of memory index chunks in the plugin memory namespace by index state.',
-    ['status'],
+    ['provider', 'status'],
   );
 
   let stopped = false;
   let inFlight = false;
 
-  /** Пересчёт: значения снимаются из портов и публикуются в реестре. */
+  /** Пересчёт: значения снимаются из портов по каждому активному провайдеру. */
   const refresh = async (): Promise<void> => {
     if (stopped || inFlight) return;
     inFlight = true;
     try {
-      const facts = sources.facts;
-      if (facts) {
-        for (const status of MEMORY_METRIC_FACT_STATUSES) {
-          const value = await facts.count({ namespace, status });
-          factsGauge.set({ status }, value);
-        }
-      }
-
-      const indexes = sources.indexes;
-      if (indexes) {
-        // В порту индексов нет `count` — состояния считаются по выборке
-        // (индексов на инстанс единицы, выборка полная).
-        const list = await indexes.listIndexes({ namespace, limit: MEMORY_INDEX_LIST_LIMIT });
-        const counts: Record<MemoryIndexState, number> = {
-          building: 0,
-          ready: 0,
-          stale: 0,
-          failed: 0,
-        };
-        const chunkCounts: Record<MemoryIndexState, number> = {
-          building: 0,
-          ready: 0,
-          stale: 0,
-          failed: 0,
-        };
-        for (const index of list) {
-          if (index.state in counts) counts[index.state] += 1;
-          // Объём корпуса — чанки **актуального поколения** индекса; индекс
-          // без поколения (`generation = 0`) ещё не собран — чанков нет.
-          const generation = index.generation;
-          if (!Number.isFinite(generation) || generation <= 0) continue;
-          try {
-            const chunks = await indexes.countChunks(index.id, generation);
-            if (index.state in chunkCounts) chunkCounts[index.state] += chunks;
-          } catch {
-            // Ошибка по одному индексу — индекс пропускаем, остальные считаем
-            // (скрейп метрик не ломаем).
+      const providers = sources.providers?.() ?? [];
+      for (const provider of providers) {
+        const namespace = pluginMemoryNamespace(provider);
+        try {
+          const facts = sources.facts;
+          if (facts) {
+            for (const status of MEMORY_METRIC_FACT_STATUSES) {
+              // Старые факты без `audience` читаются как `shared` (ADR-160): порт
+              // матчит `audience` точно, поэтому `shared` = всего − `agent`.
+              const total = await facts.count({ namespace, status });
+              const agent = await facts.count({ namespace, status, audience: 'agent' });
+              const shared = Math.max(0, total - agent);
+              factsGauge.set({ provider, status, audience: 'agent' }, agent);
+              factsGauge.set({ provider, status, audience: 'shared' }, shared);
+            }
           }
-        }
-        for (const state of MEMORY_METRIC_INDEX_STATES) {
-          indexesGauge.set({ status: state }, counts[state]);
-          indexChunksGauge.set({ status: state }, chunkCounts[state]);
+
+          const indexes = sources.indexes;
+          if (indexes) {
+            // В порту индексов нет `count` — состояния считаются по выборке
+            // (индексов на инстанс единицы, выборка полная).
+            const list = await indexes.listIndexes({ namespace, limit: MEMORY_INDEX_LIST_LIMIT });
+            const counts: Record<MemoryIndexState, number> = {
+              building: 0,
+              ready: 0,
+              stale: 0,
+              failed: 0,
+            };
+            const chunkCounts: Record<MemoryIndexState, number> = {
+              building: 0,
+              ready: 0,
+              stale: 0,
+              failed: 0,
+            };
+            for (const index of list) {
+              if (index.state in counts) counts[index.state] += 1;
+              // Объём корпуса — чанки **актуального поколения** индекса; индекс
+              // без поколения (`generation = 0`) ещё не собран — чанков нет.
+              const generation = index.generation;
+              if (!Number.isFinite(generation) || generation <= 0) continue;
+              try {
+                const chunks = await indexes.countChunks(index.id, generation);
+                if (index.state in chunkCounts) chunkCounts[index.state] += chunks;
+              } catch {
+                // Ошибка по одному индексу — индекс пропускаем, остальные считаем
+                // (скрейп метрик не ломаем).
+              }
+            }
+            for (const state of MEMORY_METRIC_INDEX_STATES) {
+              indexesGauge.set({ provider, status: state }, counts[state]);
+              indexChunksGauge.set({ provider, status: state }, chunkCounts[state]);
+            }
+          }
+        } catch {
+          // Ошибка порта по одному провайдеру не ломает скрейп остальных.
         }
       }
     } catch {

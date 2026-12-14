@@ -1,11 +1,13 @@
 /**
- * Плагин памяти Synth (`synth-plugin-memory`) — точки доставки и движок RAG.
+ * Плагин памяти Synth (`synth-memory`) — точки доставки и движок RAG.
  *
- * Точки расширения (ADR-090): `promptBlocks` (2 блока) и `tools` (6 тулов).
+ * Точки расширения (ADR-090): `promptBlocks` (3 блока) и `tools` (6 тулов).
  * Данные — через `facade.memory` (ADR-107): ядро владеет фактами и индексами,
  * плагин — логикой памяти (PROP-047, docs/MEMORY.md).
  *
  * Состав:
+ * - `blocks/guide-block.ts` — инструкция агенту по работе с памятью (tier
+ *   `context`, order 25; имена тулов — плейсхолдеры `{{tool:<local>}}`);
  * - `blocks/facts-block.ts` — устойчивые факты в контексте хода (tier
  *   `context`, order 100);
  * - `blocks/recall-block.ts` — retrieval по вопросу хода (tier `volatile`,
@@ -22,6 +24,7 @@
 import type { PluginFacade } from '@itphx/synth-core';
 
 import { createFactsBlock } from './blocks/facts-block.js';
+import { createGuideBlock } from './blocks/guide-block.js';
 import { createRecallBlock } from './blocks/recall-block.js';
 import { MemoryProviderLite } from './provider.js';
 import { createMemoryConsolidateTool } from './tools/consolidate.js';
@@ -41,6 +44,7 @@ import { createMemoryWriteTool } from './tools/write.js';
 export function apply(facade: PluginFacade): void {
   const provider = new MemoryProviderLite(facade);
 
+  facade.registerPromptBlock(createGuideBlock());
   facade.registerPromptBlock(createFactsBlock(provider));
   facade.registerPromptBlock(createRecallBlock(provider));
 
@@ -54,6 +58,12 @@ export function apply(facade: PluginFacade): void {
 
 export default { apply };
 
+export {
+  createGuideBlock,
+  GUIDE_BLOCK_KEY,
+  GUIDE_BLOCK_TITLE,
+  guideBlockText,
+} from './blocks/guide-block.js';
 export { createFactsBlock, FACTS_BLOCK_KEY, FACTS_BLOCK_TITLE } from './blocks/facts-block.js';
 export {
   createRecallBlock,
@@ -73,10 +83,22 @@ export {
   MemoryProviderLite,
   MemoryUnavailableError,
   SupersedeTextRequiredError,
+  factAudience,
+  factScope,
+  factSpecificity,
   formatFactDate,
   formatFactLine,
   formatFactLineWithMeta,
+  isFactVisible,
 } from './provider.js';
+export {
+  boostedScore,
+  isValidTag,
+  normalizeTags,
+  tagBoost,
+  TAG_BOOST,
+  TAG_PATTERN,
+} from './tags.js';
 export { keywordScore, tokenize } from './scoring.js';
 export {
   elapsedMs,
@@ -88,7 +110,9 @@ export {
   MAX_CONSOLIDATE_THRESHOLD,
   MIN_CONSOLIDATE_THRESHOLD,
   resolveMemorySettings,
+  type AgentMemorySettings,
   type MemoryPluginSettings,
+  type TagsSettings,
 } from './settings.js';
 export { CHUNKER_VERSION, chunkText, type TextChunk } from './engine/chunker.js';
 export {

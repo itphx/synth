@@ -126,6 +126,11 @@ export interface CreateTelemetryInput {
   sessionManager: SessionManager;
   /** Живое состояние секции `attachments` (retention GC — на каждом прогоне). */
   attachmentsSettings: LiveAttachmentsSettings;
+  /**
+   * ADR-160: имена активных провайдеров памяти на момент скрейпа
+   * (late-bound: реестр читает активации хоста плагинов на каждый вызов).
+   */
+  memoryProviders?: () => readonly string[];
 }
 
 /**
@@ -147,6 +152,7 @@ export async function createTelemetry(input: CreateTelemetryInput) {
     eventBus,
     sessionManager,
     attachmentsSettings,
+    memoryProviders,
   } = input;
   const {
     sessions: fileStore,
@@ -235,6 +241,7 @@ export async function createTelemetry(input: CreateTelemetryInput) {
     stopMetricsCollectors.push(startMemoryMetrics(metrics, {
       facts: storage.memoryFacts,
       indexes: storage.memoryIndexes,
+      ...(memoryProviders ? { providers: memoryProviders } : {}),
     }));
   }
 

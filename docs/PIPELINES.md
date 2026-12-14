@@ -570,7 +570,8 @@ staging-загрузкой (`POST /api/v2/attachments`). Контур — тол
 1. **legacy-реестр ADR-100** — `{dataDir}/pipelines/definitions.json` (порт `PipelineRepository`):
    определения, которые ставит установщик пакета расширения (`provides.pipelines[]`);
 2. **записи `scope:'instance'`** нового порта `ProjectPipelineRepository` — шаблоны в формате
-   ADR-101 (спецификация движка).
+   ADR-101 (спецификация движка), в т.ч. **шаблоны плагинов** (`provides.pipelines[]`), которые
+   создаёт `syncPluginPipelines` (§2.16).
 
 Список шаблонов объединяет оба источника; в ответе формат помечен полем `format`
 (`adr-100`/`adr-101`). **Миграции legacy-определений в шаблоны нет**: конвертация выполняется
@@ -873,68 +874,61 @@ containment'а файла (ADR-075) и санитизацией наружу (AD
 `stores/pipelinesStore.ts` (`applyRunEvent`) обновляет детали прогона; второй транспорт не
 заводим (ADR-024/ADR-089, инвариант 6).
 
-### 2.16. Встроенные шаблоны
+### 2.16. Шаблоны плагинов (ADR-160 Ф10) и память
 
-> **Реализовано (М4b):** встроенный шаблон пайплайна **«Память: консолидация сессии»** —
-> `packages/core/src/engine/pipelines/builtin.ts`
-> (`buildMemoryConsolidationPipelineSpec`, `ensureBuiltinPipelines`,
-> `MEMORY_CONSOLIDATION_PIPELINE_ID = 'builtin:memory-consolidation'`).
+> **Реализовано (ADR-160 Ф10):** `packages/core/src/engine/pipelines/plugin-pipelines.ts`
+> (`syncPluginPipelines`); встроенных шаблонов памяти в ядре **больше нет** — `builtin:memory-*` и
+> `engine/pipelines/builtin.ts` удалены, уже засидированные шаблоны сносит миграция (`061`, файловый
+> шаг `drop-builtin-memory-pipelines-v1`).
 
-**Что это.** Шаблон инстанца (`scope:'instance'`), объявленный **в коде** и засеянный в порт
-спецификаций при старте процесса — по образцу встроенных скиллов (`engine/skills/builtin.ts`,
-ADR-126 §15): отдельного asset-каталога и пакета расширения не нужно. Сидирование —
-**идемпотентное**: существующая запись не перезаписывается (правка шаблона в UI переживает
-рестарт), ошибка сидирования не роняет старт (только `warn` в лог), в деградированном режиме
-(ADR-098) запись не выполняется вовсе. **Удалённый** шаблон вернётся при следующем старте —
-он поставляется ядром.
-
-**Точки вызова:** `packages/core/src/server/app/deps.ts` (standalone) и
-`packages/backend/src/app/deps.ts` (managed) — после сборки `storageContext`.
-
-**Спецификация шаблона.**
+**Что это.** Шаблон инстанца (`scope:'instance'`), объявленный **плагином** в `provides.pipelines[]`:
+`{ id, definition }`, где `definition` — спецификация движка `PipelineSpec` (§2.2) без серверных
+полей (`id`/`version`/`status`/`projectId` — их проставляет синхронизация).
 
 | Часть | Значение |
 |---|---|
-| `id` / `name` | `builtin:memory-consolidation` / «Память: консолидация сессии» |
-| `mode` | `act` (шаг пишет факты — режим должен разрешать запись) |
-| Вход | `io.input` — JSON Schema `{sessionId: string}` (обязателен); `vars.sessionId` ← `trigger.payload.sessionId` |
-| Узел | один узел `kind:'agent'`, `agent:'assistant'`, `timeoutSec: 600`, `input: ['trigger.payload.sessionId']` |
-| Выход | `none` (прогон завершается без внешнего следа) |
-| Провенанс | `installedBy: {pack:'builtin', version:'1'}`; опубликованная версия 1 (`publishedBy:'system'`) |
+| id | `plugin:<имя плагина>:<id>` (правило имён — [PLUGINS.md](./PLUGINS.md) §2.3.1; расхождение с `definition.id` → `warn`, побеждает id вклада) |
+| форма `definition` | `mode`/`nodes`/`exits` + опциональные `io`/`vars` (`packPipelineSpecDefinitionSchema`, `shared/src/types/pack.ts`); legacy-форма ADR-100 (`steps`) допустима только для контент-паков и шаблоном движка не становится |
+| провенанс | `installedBy: { pack: <имя плагина>, version: <версия> }`; опубликованная версия 1 (`publishedBy:'system'`) |
+| кто сидит | `syncPluginPipelines` — при старте инстанса (после старт-активации плагинов, `main.ts`), на хуках жизненного цикла плагинов (`mount-routes`) и при сборке движка (`pruneInactive:false` до активации) |
+| идемпотентность | существующий шаблон **не перезаписывается** (правка шаблона в UI переживает рестарт) — попадает в `skipped` |
+| удаление | шаблоны неактивного плагина (или пайплайн, убранный из манифеста) удаляются с версиями; legacy-шаблоны с провенансом `builtin` синхронизация не трогает |
+| ошибки | ошибка одного шаблона — в лог (`warn`) и в `failed`; старт инстанса не падает; в деградированном режиме (ADR-098) запись не выполняется |
 
-**Другие встроенные шаблоны памяти.**
+**Шаблоны плагина памяти `synth-memory`.**
 
 | `id` | Узлы | Вход | Назначение |
 |---|---|---|---|
-| `builtin:memory-consolidation` | `agent` (`assistant`) | `{sessionId}` | извлечь устойчивые утверждения из сессии и записать факты |
-| `builtin:memory-consolidate-facts` | `tool` `plugin_synth_plugin_memory_memory_consolidate` | — | слить дубли фактов проекта (`dryRun:false`) |
-| `builtin:memory-reindex` | `tool` `plugin_synth_plugin_memory_memory_index` | — | `action:'rebuild_all'`, `wait:true` — пересобрать все **проектные** индексы |
+| `plugin:synth-memory:consolidation` | `agent` (`assistant`) | `{sessionId}` | извлечь устойчивые утверждения из сессии и записать факты |
+| `plugin:synth-memory:consolidate-facts` | `tool` `plugin_synth_memory_consolidate` | — | слить дубли фактов проекта (`dryRun:false`) |
+| `plugin:synth-memory:reindex` | `tool` `plugin_synth_memory_index` | — | `action:'rebuild_all'`, `wait:true` — пересобрать все **проектные** индексы |
 
 Все три — `scope:'instance'`, версия 1, `mode:'act'`, `exits:[{kind:'none'}]`. Общие
 (`instance`) индексы `rebuild_all` не трогает: это ресурс инстанса, пересборка — только
 портал/ADMIN. Для дедупликации и переиндексации расписание осмысленно; для извлечения из
-сессии — обычно только разовый прогон с `{sessionId}`.
+сессии — обычно только разовый прогон с `{sessionId}`. Нет активного плагина-провайдера памяти —
+нет и этих шаблонов (и тулов памяти в шагах).
 
 **Идемпотентное инстанцирование.** `POST /pipeline-templates/:tid/instantiate` с
 `{"projectId":"…","ensure":true}` возвращает существующий пайплайн проекта
 (`installedBy.templateId === tid`) или создаёт новый; повторный вызов не плодит копии.
 Дальше — обычная публикация и прогон/расписание.
 
-**Что делает шаблон.** Агентский шаг:
+**Что делает шаблон `plugin:synth-memory:consolidation`.** Агентский шаг:
 
 1. читает сессию тулом `read_session_reference` (`session_id` = `sessionId` из входа);
 2. выделяет **устойчивые** утверждения (решения, ограничения/правила, ссылки на артефакты и
    системы, устойчивые предпочтения) — разовые договорённости, вопросы и рассуждения в память
    не идут; ничего не выдумывается;
-3. пишет каждое утверждение **отдельным** вызовом тула `memory_write` (в наборе инструментов
-   он называется `plugin_synth_plugin_memory_memory_write`): `kind` — по смыслу (`decision` /
+3. пишет каждое утверждение **отдельным** вызовом тула записи факта (в наборе инструментов
+   он называется `plugin_synth_memory_write`): `kind` — по смыслу (`decision` /
    `constraint` / `reference` / `preference` / `observation`), `confidence` — 0..1, `ttlDays` —
    **только** если в сессии явно назван срок; дубли не создаются;
 4. возвращает короткий отчёт `{"candidates": N, "written": M}`.
 
 Тулы памяти живут в плагине (`packages/plugin-memory`, ADR-090/ADR-107): если плагин не
-установлен, тула записи факта в наборе инструментов нет — шаг ничего не пишет и объясняет это
-в отчёте.
+установлен или не выбран провайдером памяти проекта, тула записи факта в наборе инструментов нет —
+шаг ничего не пишет и объясняет это в отчёте.
 
 **Как инстанцировать и запустить.**
 
@@ -945,7 +939,7 @@ curl -H "Authorization: Bearer $KEY" http://localhost:5000/api/v2/pipeline-templ
 # 2. инстанцирование в проект (копия спецификации → черновик пайплайна проекта)
 curl -X POST -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
   -d '{"projectId":"proj_…"}' \
-  http://localhost:5000/api/v2/pipeline-templates/builtin:memory-consolidation/instantiate
+  http://localhost:5000/api/v2/pipeline-templates/plugin:synth-memory:consolidation/instantiate
 
 # 3. публикация версии пайплайна проекта (иначе прогон запустить нельзя)
 curl -X POST -H "Authorization: Bearer $KEY" \

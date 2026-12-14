@@ -18,6 +18,7 @@ import type {
   LLMGatewayConfig,
   LLMResponse,
   PackManifest,
+  PackMemoryProvide,
   PluginsConfig,
   PromptBlockProvider,
   Session,
@@ -1644,6 +1645,185 @@ function countingLoader(): { loader: PluginLoader; calls: () => number } {
     calls: () => calls,
   };
 }
+
+// ── ADR-160: активация плагина-провайдера памяти (`provides.memory`) ──
+
+/** Манифест плагина-провайдера памяти (объявляет тул `memory_search`). */
+function manifestWithMemory(over: Partial<PackMemoryProvide> = {}): PackManifest {
+  return manifest({
+    provides: {
+      ...manifest().provides,
+      tools: ['memory_search'],
+      memory: { title: 'Память Synth', capabilities: ['search'], ...over },
+    },
+  });
+}
+
+describe('PluginHost: ADR-160 — активация плагина-провайдера памяти', () => {
+  /** Хост с реестром тулов и загрузчиком, регистрирующим тул `memory_search`. */
+  function memoryHost(
+    over: Partial<ConstructorParameters<typeof PluginHost>[0]> = {},
+    toolCapabilities: ToolCapability[] = [ToolCapability.MEMORY],
+  ): { host: PluginHost; tools: ToolRegistry } {
+    const tools = new ToolRegistry();
+    const { host } = makeHost({
+      config: config({ executionEnabled: true }),
+      tools,
+      loader: toolLoader([{ name: 'memory_search', capabilities: toolCapabilities }]),
+      ...over,
+    });
+    return { host, tools };
+  }
+
+  it('provides.memory + тул capability memory, trust trusted → активируется', async () => {
+    const { host, tools } = memoryHost();
+    const result = await host.activate(
+      descriptor({ manifest: manifestWithMemory(), trustLevel: 'trusted' }),
+    );
+
+    expect(result.outcome).toBe('activated');
+    expect(tools.get('plugin_demo_plugin_memory_search')).toBeDefined();
+    // Провайды манифеста на момент активации есть в хэндле (для реестра провайдеров).
+    expect(result.activation?.provides?.memory).toEqual({
+      title: 'Память Synth',
+      capabilities: ['search'],
+    });
+    expect(host.listActivations()[0]?.provides?.memory).toBeDefined();
+  });
+
+  it('provides.memory + тул capability memory, trust builtin → активируется', async () => {
+    const { host } = memoryHost();
+    const result = await host.activate(
+      descriptor({ manifest: manifestWithMemory(), trustLevel: 'builtin' }),
+    );
+    expect(result.outcome).toBe('activated');
+  });
+
+  it('provides.memory без тула capability memory → plugin.provides_mismatch с откатом', async () => {
+    const { host, tools } = memoryHost({}, [ToolCapability.SEARCH]);
+    const result = await host.activate(
+      descriptor({ manifest: manifestWithMemory(), trustLevel: 'trusted' }),
+    );
+
+    expect(result.outcome).toBe('rejected');
+    expect(result.reason).toBe('plugin.provides_mismatch');
+    expect(result.step).toBe('facade');
+    expect(result.message).toContain('capability memory');
+    expect(host.isActive('demo-plugin')).toBe(false);
+    // Уже зарегистрированные вклады откачены.
+    expect(tools.listPlugin()).toHaveLength(0);
+  });
+
+  it('provides.memory без единого тула → plugin.provides_mismatch', async () => {
+    const tools = new ToolRegistry();
+    const { host } = makeHost({
+      config: config({ executionEnabled: true }),
+      tools,
+      loader: async () => ({ apply: () => undefined }),
+    });
+    // Тулы не объявлены и не зарегистрированы — расхождение `provides.tools`
+    // отсутствует, срабатывает именно проверка capability `memory`.
+    const noToolsManifest = manifest({
+      provides: {
+        ...manifest().provides,
+        tools: [],
+        memory: { title: 'Память Synth', capabilities: ['search'] },
+      },
+    });
+    const result = await host.activate(
+      descriptor({ manifest: noToolsManifest, trustLevel: 'trusted' }),
+    );
+
+    expect(result.outcome).toBe('rejected');
+    expect(result.reason).toBe('plugin.provides_mismatch');
+    expect(result.message).toContain('capability memory');
+    expect(tools.listPlugin()).toHaveLength(0);
+  });
+
+  it('provides.memory в remote-режиме → plugin.provides_mismatch', async () => {
+    const inline = countingLoader();
+    const remote = countingLoader();
+    const { host } = memoryHost({
+      loaders: { inline: inline.loader, remote: remote.loader },
+      loader: undefined,
+    });
+    const result = await host.activate(
+      descriptor({
+        manifest: { ...manifestWithMemory(), mode: 'remote' },
+        trustLevel: 'trusted',
+      }),
+    );
+
+    expect(result.outcome).toBe('rejected');
+    expect(result.reason).toBe('plugin.provides_mismatch');
+    expect(result.message).toContain('inline-плагином');
+    // Код удалённого плагина не загружался.
+    expect(remote.calls()).toBe(0);
+    expect(inline.calls()).toBe(0);
+    expect(host.isActive('demo-plugin')).toBe(false);
+  });
+
+  it('community-плагин с provides.memory без approve → plugin.approval_required', async () => {
+    const approvals = new MemoryPluginApprovalStore();
+    const { host } = memoryHost({
+      config: config({ executionEnabled: true, trustFloor: 'community' }),
+      approvals,
+      now: () => '2026-12-14T12:00:00.000Z',
+    });
+    const result = await host.activate(
+      descriptor({ manifest: manifestWithMemory(), trustLevel: 'community' }),
+    );
+
+    expect(result.outcome).toBe('rejected');
+    expect(result.reason).toBe('plugin.approval_required');
+    expect(result.step).toBe('trust');
+    expect(host.isActive('demo-plugin')).toBe(false);
+  });
+
+  it('community-плагин с provides.memory + действующий approve → активирован', async () => {
+    const approvals = new MemoryPluginApprovalStore();
+    const files = { 'dist/index.js': 'console.log(1);' };
+    const contentHash = computePluginContentHash(files);
+    await approvals.save(
+      buildPluginApproval({
+        name: 'demo-plugin',
+        version: '1.0.0',
+        contentHash,
+        approvedBy: 'admin',
+        approvedAt: '2026-12-14T10:00:00.000Z',
+      }),
+    );
+    const { host } = memoryHost({
+      config: config({ executionEnabled: true, trustFloor: 'community' }),
+      approvals,
+      now: () => '2026-12-14T12:00:00.000Z',
+    });
+    const result = await host.activate(
+      descriptor({
+        manifest: manifestWithMemory(),
+        trustLevel: 'community',
+        files,
+        contentHash,
+      }),
+    );
+
+    expect(result.outcome).toBe('activated');
+    expect(host.isActive('demo-plugin')).toBe(true);
+  });
+
+  it('community/safe без provides.memory активируется как раньше (подтверждение не нужно)', async () => {
+    const approvals = new MemoryPluginApprovalStore();
+    const { host } = makeHost({
+      config: config({ executionEnabled: true, trustFloor: 'community' }),
+      approvals,
+      loader: async () => ({ apply: () => undefined }),
+      now: () => '2026-12-14T12:00:00.000Z',
+    });
+    const result = await host.activate(descriptor({ trustLevel: 'community' }));
+
+    expect(result.outcome).toBe('activated');
+  });
+});
 
 describe('PluginHost: Ф4б-2 — выбор транспорта загрузчика', () => {
   /** Хост с двумя считающими загрузчиками (исполнение кода включено). */

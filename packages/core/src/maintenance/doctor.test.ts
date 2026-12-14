@@ -13,6 +13,7 @@ import { SSHKeyStore } from '../storage/ssh-key-store.js';
 import { clearMasterKeyCache } from '../security/crypto.js';
 import { MemoryVaultSecretRepository } from '../storage/memory/vault-secrets.js';
 import { MemoryDocumentRepository } from '../storage/memory/document-repository.js';
+import { MemoryFactRepository as MemoryFactRepositoryImpl } from '../storage/memory/facts.js';
 import type { McpRegistryRepository } from '../storage/ports/mcp-registry-repository.js';
 import type { VaultSecretRepository } from '../storage/ports/vault-secret-repository.js';
 import type { StorageHealth } from '../storage/storage-context.js';
@@ -379,8 +380,9 @@ describe('runDoctor — backend=postgres (ADR-097)', () => {
     // + `provider-plaintext-key` (документы в БД — PROP-145 шаг 3b)
     // + `tool-pairs` (нет источника истории сессий — ADR-155 п. 9)
     // + `agent-model-prefix` (нет портов агентов/провайдеров — этап
-    //   «модель агента авторитетна»).
-    expect(text).toContain('skipped: 14');
+    //   «модель агента авторитетна»)
+    // + `memory-secrets` (нет порта фактов памяти — ADR-160 Ф7, S13 п4).
+    expect(text).toContain('skipped: 15');
   });
 });
 
@@ -1772,5 +1774,69 @@ describe('runDoctor — agent-model-prefix (модель агента автор
     });
 
     expect(byId(result.checks, 'agent-model-prefix')?.status).toBe('ok');
+  });
+});
+
+describe('runDoctor — memory-secrets (ADR-160 Ф7)', () => {
+  let tmpDir: string;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-doctor-'));
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  function byId(checks: DoctorCheck[], id: string): DoctorCheck | undefined {
+    return checks.find((c) => c.id === id);
+  }
+
+  function fact(id: string, text: string) {
+    return {
+      id,
+      namespace: 'plugin:synth-memory',
+      version: 1,
+      text,
+      kind: 'observation',
+      provenance: { sourceKind: 'agent', sourceId: 's1', capturedAt: '2026-01-01T00:00:00.000Z' },
+      confidence: 0.7,
+      status: 'active' as const,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+  }
+
+  it('факт с токеном-паттерном → warn, в detail только счётчик (без значения)', async () => {
+    const memoryFacts = new MemoryFactRepositoryImpl();
+    const token = ['sk-', 'abcdefghijklmnopqrst'].join('');
+    await memoryFacts.save(fact('f-1', 'обычный факт'));
+    await memoryFacts.save(fact('f-2', `ключ доступа: ${token}`));
+
+    const result = await runDoctor({ dataDir: tmpDir, memoryFacts });
+
+    const check = byId(result.checks, 'memory-secrets');
+    expect(check?.status).toBe('warn');
+    expect(check?.detail).toContain('1');
+    expect(check?.detail).toContain('2');
+    expect(check?.detail).not.toContain(token);
+    expect(check?.hint).toBeTruthy();
+    // warn не делает ok=false (диагностика, не поломка).
+    expect(result.ok).toBe(true);
+  });
+
+  it('факты без секретов → ok', async () => {
+    const memoryFacts = new MemoryFactRepositoryImpl();
+    await memoryFacts.save(fact('f-1', 'деплой идёт через Fleet'));
+
+    const check = byId((await runDoctor({ dataDir: tmpDir, memoryFacts })).checks, 'memory-secrets');
+    expect(check?.status).toBe('ok');
+    expect(check?.detail).toContain('секретов не обнаружено');
+  });
+
+  it('без порта memoryFacts → skipped (остальные проверки живы)', async () => {
+    const result = await runDoctor({ dataDir: tmpDir });
+    expect(byId(result.checks, 'memory-secrets')?.status).toBe('skipped');
+    expect(byId(result.checks, 'data-dir')?.status).toBe('ok');
   });
 });

@@ -140,7 +140,7 @@ synth update [--check] [--apply] [--channel auto|stable|beta] [--to <version>] [
 synth uninstall              # удаление инстанса (--purge|--purge-db|--dry-run|--yes; по умолчанию данные сохраняются) — ADR-092
 synth storage migrate --to postgres|file  # перенос данных инстанса между backend'ами хранения, идемпотентно (--dry-run|--yes) — ADR-097
 synth analytics rebuild [--from <date>] [--dry-run|--yes]  # идемпотентная пересборка суточных роллапов аналитики (ADR-102)
-synth memory status|list|index|rebuild|drop  # портал памяти: индексы и факты (--scope, --wait, --json) — ADR-107
+synth memory status|list|index|rebuild|drop|providers|stats|clear  # портал памяти: провайдеры, факты, индексы, очистка (--scope, --wait, --json) — ADR-107/ADR-160
 synth mcp list|add|test|remove|reconnect  # реестр MCP локального инстанса; ключ читается внутри, не печатается — ADR-071/ADR-131
 synth service install|status|start|stop|restart|enable|disable|logs|uninstall  # userspace-сервис systemd (--user): шаблонный unit, автозапуск, linger, логи — ADR-134
 ```
@@ -209,7 +209,7 @@ $SYNTH_DATA_DIR/ → sessions/ projects/ providers/ models/ agents/ context/ blo
 
 ### Память (ADR-107, ADR-122)
 
-Память — плагин (продукт и портал — [ADR-122](./docs/arch_decisions/adr-122-memory-product.md)); ядро даёт порты (`MemoryFactRepository`/`MemoryIndexRepository`), портал `/api/v2/memory/*` и сервисы фасада (`facade.memory`/`embed`/`security`). Область индекса — `project`/`instance` (инстансный создаёт только портал/ADMIN и **не отключается** — 409); мутации индексов, консолидация и граф — админ-тулами плагина. Обфускации при индексации **нет** (рекомендуются локальные эмбеддинги), политика исключений — `engine/security/secret-files.ts` через `facade.security`. Устройство, UI, CLI и метрики — [docs/MEMORY.md](./docs/MEMORY.md).
+Память — плагин (продукт и портал — [ADR-122](./docs/arch_decisions/adr-122-memory-product.md), мультипровайдерная модель — [ADR-160](./docs/arch_decisions/adr-160-memory-multi-provider.md)): провайдер — активный `inline`-плагин с `provides.memory` (реестр `engine/memory/providers.ts`), на проект — один (`project.memory.provider` → `plugins.memory.defaultProvider`, env `SYNTH_PLUGINS_MEMORY_DEFAULT_PROVIDER`), сессии без проекта видят только `instance`-факты. Ядро даёт порты (`MemoryFactRepository`/`MemoryIndexRepository`), портал `/api/v2/memory/*`, сервисы фасада (`facade.memory`/`embed`/`security`/`secrets`/`getSettings`) и оси факта (`audience`×`scope`×`tags`). Область индекса — `project`/`instance` (инстансный создаёт только портал/ADMIN и **не отключается** — 409); мутации индексов, консолидация и граф — тулами провайдера (`plugin_synth_memory_*`). Обфускации при индексации **нет** (рекомендуются локальные эмбеддинги), политика исключений — `engine/security/secret-files.ts` через `facade.security`; на записи факт обфусцируется, секрет в тексте → `MEMORY_SECRET_REJECTED`. Устройство, UI, CLI и метрики — [docs/MEMORY.md](./docs/MEMORY.md).
 
 ### Аутентификация
 
@@ -426,8 +426,8 @@ env SYNTH_DEFAULT_WORKSPACE > config storage.defaultWorkspace > {DATA}/workspace
 Сводка собирается скриптом: `pnpm adr:write` (`node scripts/adr-check.mjs --write`), проверка — `pnpm adr:check`. Полные таблицы и темы — [docs/arch_decisions/README.md](./docs/arch_decisions/README.md); правила и статусы — [docs/ARCH_DECISIONS.md](./docs/ARCH_DECISIONS.md); сроки — [docs/roadmap.md](./docs/roadmap.md).
 
 <!-- ad-index:start -->
-Всего документов: 139 (Решения: 78, Частично: 28, Предложения: 20, Vision: 7, Icebox: 2, Legacy: 4).
-Удалено: 34 (принятые и поглощённые предложения).
+Всего документов: 139 (Решения: 78, Частично: 29, Предложения: 19, Vision: 7, Icebox: 2, Legacy: 4).
+Удалено: 35 (принятые и поглощённые предложения).
 Полные таблицы и темы — [docs/arch_decisions/README.md](./docs/arch_decisions/README.md); правила и статусы — [docs/ARCH_DECISIONS.md](./docs/ARCH_DECISIONS.md).
 <!-- ad-index:end -->
 

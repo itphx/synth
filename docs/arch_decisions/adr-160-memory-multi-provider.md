@@ -1,7 +1,8 @@
-# PROP-148: Мультипровайдерная память — провайдеры, скоупы (агент/проект/инстанс), теги, настройки плагинов и секреты
+# ADR-160: Мультипровайдерная память — провайдеры, скоупы (агент/проект/инстанс), теги, настройки плагинов и секреты
 
-> **Статус:** 🧩 Предложение
-> **Решение до:** 2027-02-28
+> **Статус:** ⚠️ Частично (Ф1–Ф12 реализованы — код и документация в рабочем дереве на 2026-12-15; остаток — **Ф13: деплой и приёмка на test**; реализация начата 2026-12-14: Ф0 — ADR; далее по плану фаз: Ф1 — плагин `synth-memory`, Ф2 — реестр провайдеров, Ф3 — политика проекта, Ф4 — плагинные инструкции, Ф5 — настройки плагинов, Ф6 — скоупы факта, Ф7 — секреты, Ф8 — портал/аудит, Ф9 — UI, Ф10 — пайплайны, Ф11 — миграции, Ф12 — документация, Ф13 — деплой/приёмка)
+> **Дата:** 2026-12-14
+> **Источник:** PROP-148
 > **Связано:** [ADR-090](./adr-090-extension-api.md) (слой плагинов: три точки, `provides`, trust/scan),
 > [ADR-107](./adr-107-plugin-facade-services.md) (сервисы фасада: `facade.memory`/`embed`/`getSettings`),
 > [ADR-122](./adr-122-memory-product.md) (продукт памяти), [ADR-096](./adr-096-storage-layer.md) (порты хранения),
@@ -66,7 +67,7 @@
 6. UI не различает «память недоступна», «в проекте не подключена» и «подключена».
 7. **Нет измерения «агент»**: факт знает `projectId`/`userId`, но не роль — специализированные агенты (DevOps, админ) не могут иметь свою память, не засоряя общую.
 8. **Нет межпроектной видимости**: факт либо в одном проекте, либо «без проекта»; выбрать «виден в dev и ops, но не в addons» нельзя.
-9. **Настройки плагинов только на чтение**: `facade.getSettings()` читает `plugins.json`, но writer'а, API, UI и события нет — «отключаемая в настройках плагина» фича нереализуема пользователем.
+9. **Настройки плагинов только на чтение**: `facade.getSettings()` читает `plugins.json`, но writer'а, API, UI и событий нет — «отключаемая в настройках плагина» фича нереализуема пользователем.
 10. **Секреты могут попасть в память**: `memory_write` не проверяет текст, а плагинный тул не может ни обфусцировать (сохранить плейсхолдер), ни деобфусцировать (подставить значение для внешнего I/O) — `narrowToolContext` режет `extra`.
 
 ## Решение (принято владельцем 2026-12-14)
@@ -94,13 +95,13 @@
 | S4 | Разделять блок фактов на секции | **нет**: один блок, маркер `[agent]` в строке, сортировка по специфичности, кэп `agentFactsLimit` |
 | S5 | Теги | закладываем сразу: **отдельная ось** (retrieval), не видимость и не приоритет |
 | S6 | Настройки плагинов | делать **writer + API + UI + событие** (сейчас только чтение) |
-| S7 | Куда писать | **расширяем PROP-148** (не отдельный PROP) |
+| S7 | Куда писать | **в ADR-160** (расширение PROP-148; не отдельный PROP) |
 | S8 | Кто пишет `instance`-факт | **настройка плагина**, по умолчанию **все агенты** |
 | S9 | `projects[]` (межпроектная видимость) | список id в туле, мультиселект в UI, фильтр в портале |
 | S10 | `agent`-факт: проект или инстанс | **инстанс** (знание агента во всех проектах) |
 | S11 | Кэп agent-фактов в блоке | **да + настройка** (`agentFactsLimit`, дефолт 3 при `factsLimit` 6) |
 | S12 | Теги в recall | **фильтр + boost** (совпал тег с темой хода → выше) |
-| S13 | `facade.secrets` | **сейчас**, в составе PROP-148 (без него память нельзя безопасно писать) |
+| S13 | `facade.secrets` | **сейчас**, в составе ADR-160 (без него память нельзя безопасно писать) |
 
 **Производные решения** (следствия, подтверждены владельцем):
 
@@ -133,8 +134,8 @@
 
 Правила (валидируются хостом, по образцу `provides.tools`/`provides.promptBlocks`):
 
+- `provides.memory` = `{ title, description, capabilities? }`; `capabilities` — **необязательная** декларация для UI (что провайдер умеет), не разрешение;
 - объявил `provides.memory` → обязан зарегистрировать хотя бы один тул с capability `memory` (иначе `plugin.provides_mismatch`);
-- `capabilities` — декларация для UI (что провайдер умеет), не разрешение;
 - провайдером памяти может быть только `inline`-плагин (нужны `facade.memory`/`facade.embed`);
 - trust `community` → активация требует approve (Q5).
 
@@ -147,7 +148,8 @@
 ```text
 project.memory.provider задан      → он
 проект есть, provider не задан     → plugins.memory.defaultProvider (пусто → ничего)
-сессии без проекта                 → ничего (Q2)
+сессии без проекта                 → plugins.memory.defaultProvider; видимость фактов
+                                     ограничена `instance`-скоупом (Q2, пересмотр)
 имя не установлено на инстансе     → ничего + missing:true в UI
 ```
 
@@ -181,7 +183,8 @@ project.memory.provider задан      → он
 - `agent`-факт всегда `instance`-скоуп (S10) — знание агента переезжает между проектами;
 - видимость: агент видит `shared` в своём скоупе **+ свои** `agent`; чужие `agent`-факты не видит (изоляция);
 - **приоритет — специфичность, не теги** (S4): `agent → project → projects[] → instance`, внутри — `confidence ↓ → updatedAt ↓ → id ↑`; в строке блока маркер `[agent]`; кэп `agentFactsLimit` (S11, дефолт 3 при `factsLimit` 6), чтобы общие факты не голодали;
-- **теги** (S5, S12): `[a-z0-9][a-z0-9._-]*`, ≤ 32 символов, ≤ 8 на факт, нормализация (lowercase/trim); фильтр в `memory_search` + boost в recall (совпал тег с темой хода → выше); на видимость и приоритет не влияют.
+- **теги** (S5, S12): только ASCII — `^[a-z0-9][a-z0-9._-]*$`, ≤ 32 символов, ≤ 8 тегов на факт, нормализация (lowercase/trim); фильтр в `memory_search` + boost в recall (совпал тег с темой хода → выше); на видимость и приоритет не влияют;
+- `validFrom` у факта **не вводим** — остаются `createdAt`/`updatedAt`/`validUntil`.
 
 Хранение и запросы:
 
@@ -201,20 +204,20 @@ project.memory.provider задан      → он
 ### Пайплайны
 
 - `builtin:memory-consolidation`, `builtin:memory-consolidate-facts`, `builtin:memory-reindex` удаляются из `engine/pipelines/builtin.ts` (ids, спеки, сидирование) вместе с константами `MEMORY_*_TOOL_NAME`;
-- плагин объявляет свои через `provides.pipelines` (id с namespace плагина);
+- плагин объявляет свои через `provides.pipelines`; id плагинных пайплайнов — `plugin:<name>:<id>`;
 - миграция удаляет уже засидированные определения/версии (иначе останутся битые — они ссылаются на старые имена тулов).
 
 ### Настройки плагинов
 
 Сейчас: `facade.getSettings()` читает `plugins[<name>].settings` из `{dataDir}/plugin/plugins.json`; **writer'а нет** — `engine/plugins/settings.ts` прямо фиксирует: «Writer'а per-plugin настроек сегодня нет (нет и API изменения)». API, UI и события изменения тоже нет. То есть «фича отключается в настройках плагина» сегодня нереализуемо пользователем (только ручная правка файла).
 
-Нужно (S6):
+Реализация (S6):
 
 | Что | Как |
 |---|---|
 | writer | `PUT /api/v2/plugins/:name/settings` (ADMIN), атомарная запись tmp→rename (ADR-005), аудит |
-| схема | манифест `provides.settings` (JSON Schema): валидация на записи + генерация формы; нет схемы — принимаем произвольный объект (как сейчас) |
-| событие | `plugin.settings.updated` в инстансный канал (инвариант 27) + инвалидация в UI |
+| схема | манифест `provides.settings` — упрощённая JSON-Schema-совместимая схема: объект с `properties` (типы `string\|number\|integer\|boolean\|object`, `title`, `description`, `default`, `enum`, `minimum`, `maximum`, вложенные объекты); валидация значения на записи по этой схеме; нет схемы — принимаем произвольный объект (как сейчас) |
+| событие | `pluginsupdated` с `action: 'settings'` в инстансный канал (инвариант 27; существующий тип события не плодим) + инвалидация в UI |
 | UI | секция настроек плагина в админ-разделе «Плагины», поля из схемы |
 
 Настройки памяти (пример): `agentMemory: {enabled, defaultAudience, agentFactsLimit, allowInstanceWrite}`, `factsLimit`, `recallLimit`, `minScore`, `tags: {enabled, max}`.
@@ -253,11 +256,13 @@ project.memory.provider задан      → он
 | Операция | Роут | Права |
 |---|---|---|
 | список провайдеров | `GET /memory/providers` | чтение (как сейчас) |
-| статистика провайдера | `GET /memory/providers/:name/stats?projectId=` | чтение |
+| статистика провайдера | `GET /memory/providers/:name/stats?projectId=` | чтение; без выбранного проекта — инстансные агрегаты |
 | очистка данных | `DELETE /memory/providers/:name/data?projectId=` | владелец проекта / `ADMIN`; `?scope=instance` — `ADMIN` |
 | данные портала | существующие `/memory/{status,facts,indexes,graph,consolidate}` + `?provider=` | без изменений |
 | фильтры фактов | `?audience=&scope=&tags=&agentRole=` в `GET /memory/facts` | чтение |
 | правка видимости факта | `PATCH /memory/facts/:id` (`audience`/`scope`/`projectIds`/`tags`) | владелец проекта / `ADMIN` |
+
+`agent`-факты в портале видны любому, у кого есть право чтения данных проекта (отдельного ограничения нет).
 
 Аудит: scope `memory` (`SECURITY_AUDIT_SCOPES`, `shared/src/types/egress.ts`), действия `clear` (проект) / `purge` (инстанс); в записи — провайдер, проект/инстанс, сколько удалено. Значения и тексты фактов в аудит не попадают (инвариант 13).
 
@@ -286,7 +291,7 @@ project.memory.provider задан      → он
 - **Миграция данных между провайдерами — невозможна встроенными средствами.** Это следствие изоляции: `facade.memory` не даёт доступа к чужому namespace, значит ядро физически не может перенести факты/индексы из одного провайдера в другой, не ломая границу. Перенос — только внешними средствами самого плагина (экспорт/импорт), вне ядра. Смена провайдера в проекте = «память проекта для нового пуста»; данные старого остаются и доступны, если вернуть его.
 - Несколько провайдеров в одном проекте (Q3=1) — расширение до списка аддитивно позже.
 - **Теги не управляют видимостью и не дают приоритет** (S5): видимость — структурные `audience`/`scope`, приоритет — специфичность. Тег, случайно совпавший с чужим, не должен делать факт видимым.
-- **Чужие `agent`-факты не видны** (S3): агент читает только свои; ADMIN — через портал.
+- **Чужие `agent`-факты агенту не видны** (S3): агент читает только свои; в портале `agent`-факты видны любому, у кого есть право чтения данных проекта.
 - Retention/GC памяти — отдельная тема.
 - Переопределение инструкции памяти на инстансе — не делаем.
 - Агрегированный `memory_search` в ядре — не делаем (тул принадлежит плагину).
@@ -315,24 +320,46 @@ project.memory.provider задан      → он
 - **Совместимость:** `project.memory.enabled` удаляется (старые клиенты получат 400 на это поле); сессии без проекта видят только `instance`-факты; имена тулов меняются (`memory_*` → `plugin_synth_memory_*`); `memory_write` по умолчанию пишет `audience: 'agent'` (раньше все факты были «общими» — бэкфилл сохраняет прежнее поведение для существующих). Всё — в `docs/UPGRADE.md`.
 - **Наблюдаемость:** новый лейбл `provider` в `synth_memory_*`; новый scope аудита `memory`; метрики `synth_memory_facts{provider,status,audience}`.
 
+## Статус в коде
+
+Реализовано (Ф1–Ф12, рабочее дерево на 2026-12-15); остаток — Ф13 (деплой и приёмка на test).
+
+| Что | Где |
+|---|---|
+| Плагин-провайдер `synth-memory`: манифест (`provides.memory`/`settings`/`pipelines`/`promptBlocks`), 6 тулов, 3 блока (`guide`/`facts`/`recall`) | `packages/plugin-memory/synth.pack`, `packages/plugin-memory/src/{index,provider,settings,tags}.ts`, `src/blocks/{guide-block,facts-block,recall-block}.ts`, `src/tools/{search,write,forget,index-tool,consolidate,graph}.ts` |
+| Реестр провайдеров + политика проекта (`project.memory.provider` → `plugins.memory.defaultProvider`) | `packages/core/src/engine/memory/{providers,policy}.ts` |
+| Фильтрация блоков/тулов по выбранному провайдеру | `packages/core/src/engine/context/composer.ts`, `packages/core/src/engine/orchestrator/phases/process-setup.ts`, `packages/core/src/engine/orchestrator/prompt.ts` |
+| Подстановка `{{tool:…}}` + удаление ядрового `MEMORY.md` | `packages/core/src/engine/context/plugin-tool-placeholders.ts` (файлы `packages/core/prompts/system/MEMORY.{ru,en}.md` и `engine/context/memory-availability.ts` удалены) |
+| Валидация `provides.memory`/`settings`/`pipelines`, approve для `community`, inline-only, тул с capability `memory` | `packages/core/src/engine/plugins/plugin-host.ts`, `packages/shared/src/types/{pack,settings-schema}.ts` |
+| Настройки плагина: чтение + запись + API + событие + аудит | `packages/core/src/engine/plugins/settings.ts`, `packages/core/src/server/routes/plugins.ts`, `packages/ui/src/components/settings/PluginSettingsSection.tsx` |
+| Секреты: `facade.secrets`, обфускация на записи, `MEMORY_SECRET_REJECTED`, политика `scoped-memory` | `packages/core/src/engine/plugins/secrets-service.ts`, `packages/core/src/engine/plugins/scoped-memory.ts`, `packages/core/src/maintenance/doctor.ts` (`memory-secrets`) |
+| Скоупы факта (`audience`/`scope`/`projectIds`/`agentRole`/`tags`), видимость, сортировка, `agentFactsLimit` | `packages/core/src/storage/ports/memory-fact-repository.ts`, `packages/plugin-memory/src/{provider,tags}.ts`, `packages/plugin-memory/src/engine/*` |
+| Портал: провайдеры/статистика/очистка, фильтры фактов, `PATCH /facts/:id`, аудит `memory` | `packages/core/src/server/routes/memory.ts`, `packages/core/src/server/routes/sessions-summary.ts` (`GET /:id/memory`) |
+| Метрики (`provider`/`audience`), события (`memory.updated` с `provider`) | `packages/core/src/metrics/collectors/memory.ts`, `packages/core/src/events/memory-events.ts`, `packages/shared/src/types/{bus-events,egress}.ts` |
+| CLI `synth memory providers|stats|clear` | `packages/core/src/cli/memory-commands.ts` |
+| Пайплайны плагина (`plugin:synth-memory:*`), синхронизация шаблонов | `packages/core/src/engine/pipelines/plugin-pipelines.ts`; `engine/pipelines/builtin.ts` удалён |
+| Миграции: PG `059`–`063`, файловые шаги (схема данных v8) | `packages/storage-postgres/src/migrations/059..063-*.ts`, `packages/core/src/storage/memory-migrations.ts`, `packages/core/src/storage/instance-meta.ts` |
+| UI: вкладка «Память» (состояния провайдера, скоупы/теги, очистка) | `packages/ui/src/components/panels/MemoryTab.tsx`, `packages/ui/src/components/panels/memory/*`, `packages/ui/src/lib/api/{memory,plugins}.ts` |
+| Спецификации | [docs/MEMORY.md](../MEMORY.md), [docs/PLUGINS.md](../PLUGINS.md) (+EN), [docs/PIPELINES.md](../PIPELINES.md) §2.16, [docs/API_V2.md](../API_V2.md) §5.38, [docs/UPGRADE.md](../UPGRADE.md) |
+
 ## План фаз
 
-| Фаза | Что | Критерий |
-|---|---|---|
-| Ф0 | ADR по этому PROP + правило имён в `docs/PLUGINS.md` | `pnpm adr:check` |
-| Ф1 | плагин `synth-memory`: переименование, `provides.memory`, `provides.pipelines`, `provides.settings`, блок `guide` | тесты плагина, `pnpm plugins:check` |
-| Ф2 | реестр провайдеров вместо константы; валидация `provides.memory`; approve для community | тесты core |
-| Ф3 | `project.memory.provider` + `plugins.memory.defaultProvider` + фильтрация блоков/тулов | тесты: проект с провайдером / без / с несуществующим / сессия без проекта |
-| Ф4 | плагинные инструкции + подстановка `{{tool:…}}` + удаление core `MEMORY.md` | в промпте нет литералов `plugin_…` |
-| Ф5 | **настройки плагинов**: writer + `PUT /plugins/:name/settings` + `provides.settings` + событие + UI | тесты: запись/валидация/права/событие |
-| Ф6 | **скоупы факта**: `audience`/`scope`/`projectIds`/`agentRole`/`tags` в порту и запросах; фильтры в блоке/recall/search; сортировка специфичности + `agentFactsLimit`; консолидация и индекс `facts` внутри скоупа | тесты: agent/shared × project/projects/instance; чужие agent-факты не видны |
-| Ф7 | **секреты**: `facade.secrets`, обфускация на записи, `MEMORY_SECRET_REJECTED`, детектор в `scoped-memory`, doctor-скан | тесты: секрет в `memory_write` → отказ; результат плагинного тула фильтруется |
-| Ф8 | портал (`providers`/`stats`/`clear`, фильтры `audience`/`scope`/`tags`, `PATCH /facts/:id`), метрики с `provider`, событие, аудит `memory`, CLI | тесты роутов и прав |
-| Ф9 | UI вкладки «Память» (три состояния, скоупы, теги) + плагинные тулы в «Статистике» | тесты UI |
-| Ф10 | удаление встроенных пайплайнов + миграция | в списке нет `builtin:memory-*` |
-| Ф11 | миграции данных (namespace, `enabled`→`provider`, скоупы, ссылки на тулы) | `synth migrate --dry-run` + прогон на копии |
-| Ф12 | документация (`MEMORY.md`, `PLUGINS.md` RU/EN, `PIPELINES.md`, `API_V2.md`, `UPGRADE.md`, CHANGELOG) | гейты |
-| Ф13 | деплой и приёмка на test | `plugin_audit` ok, тулы и блок `guide` в промпте, факты в портале |
+| Фаза | Что | Критерий | Статус |
+|---|---|---|---|
+| Ф0 | ADR по этому PROP + правило имён в `docs/PLUGINS.md` | `pnpm adr:check` | сделано (2026-12-14) |
+| Ф1 | плагин `synth-memory`: переименование, `provides.memory`, `provides.pipelines`, `provides.settings`, блок `guide` | тесты плагина, `pnpm plugins:check` | сделано |
+| Ф2 | реестр провайдеров вместо константы; валидация `provides.memory`; approve для community | тесты core | сделано |
+| Ф3 | `project.memory.provider` + `plugins.memory.defaultProvider` + фильтрация блоков/тулов | тесты: проект с провайдером / без / с несуществующим / сессия без проекта | сделано |
+| Ф4 | плагинные инструкции + подстановка `{{tool:…}}` + удаление core `MEMORY.md` | в промпте нет литералов `plugin_…` | сделано |
+| Ф5 | **настройки плагинов**: writer + `PUT /plugins/:name/settings` + `provides.settings` + событие + UI | тесты: запись/валидация/права/событие | сделано |
+| Ф6 | **скоупы факта**: `audience`/`scope`/`projectIds`/`agentRole`/`tags` в порту и запросах; фильтры в блоке/recall/search; сортировка специфичности + `agentFactsLimit`; консолидация и индекс `facts` внутри скоупа | тесты: agent/shared × project/projects/instance; чужие agent-факты не видны | сделано |
+| Ф7 | **секреты**: `facade.secrets`, обфускация на записи, `MEMORY_SECRET_REJECTED`, детектор в `scoped-memory`, doctor-скан | тесты: секрет в `memory_write` → отказ; результат плагинного тула фильтруется | сделано |
+| Ф8 | портал (`providers`/`stats`/`clear`, фильтры `audience`/`scope`/`tags`, `PATCH /facts/:id`), метрики с `provider`, событие, аудит `memory`, CLI, doctor-чек «в проекте выбран провайдер, но память пуста» (`warn`) | тесты роутов и прав | сделано |
+| Ф9 | UI вкладки «Память» (три состояния, скоупы, теги) + плагинные тулы в «Статистике» | тесты UI | сделано |
+| Ф10 | удаление встроенных пайплайнов + миграция | в списке нет `builtin:memory-*` | сделано |
+| Ф11 | миграции данных (namespace, `enabled`→`provider`, скоупы, ссылки на тулы) | `synth migrate --dry-run` + прогон на копии | сделано |
+| Ф12 | документация (`MEMORY.md`, `PLUGINS.md` RU/EN, `PIPELINES.md`, `API_V2.md`, `UPGRADE.md`, CHANGELOG) | гейты | сделано (2026-12-15) |
+| Ф13 | деплой и приёмка на test | `plugin_audit` ok, тулы и блок `guide` в промпте, факты в портале | в плане |
 
 ## Риски
 
@@ -343,7 +370,7 @@ project.memory.provider задан      → он
 | Удаление встроенных пайплайнов ломает расписания | миграция удаляет определения; `doctor` warn по расписаниям на них |
 | Community-провайдер в system prompt | approve обязателен + скан + правило «память — данные, не инструкции» |
 | Висячий `provider` в проекте | `missing: true` + предупреждение в UI, не 400 |
-| Объём работ (11 фаз) | резать: Ф1–Ф3 (ядро) → Ф4–Ф6 (UX) → Ф7–Ф10 |
+| Объём работ (14 фаз) | резать: Ф1–Ф3 (ядро) → Ф4–Ф6 (UX) → Ф7–Ф10 |
 
 ## Открытые вопросы
 
@@ -356,7 +383,19 @@ project.memory.provider задан      → он
 7. Нужен ли `validFrom` у факта (сейчас есть только `createdAt`/`updatedAt`/`validUntil`) — для временных утверждений и графа.
 8. Нормализация тегов: разрешать ли кириллицу (сейчас предложен `[a-z0-9._-]`) — влияет на UX ввода.
 
+## Решения по открытым вопросам (приняты при старте реализации 2026-12-14)
+
+1. `provides.memory` = `{ title, description, capabilities? }`; `capabilities` — необязательная декларация для UI.
+2. id плагинных пайплайнов — `plugin:<name>:<id>`.
+3. doctor-чек «в проекте выбран провайдер, но память пуста» — добавить в Ф8 как предупреждение (`warn`).
+4. «Статистика» провайдера без выбранного проекта — инстансные агрегаты.
+5. `provides.settings` — упрощённая JSON-Schema-совместимая схема: объект с `properties` (типы `string|number|integer|boolean|object`, `title`, `description`, `default`, `enum`, `minimum`, `maximum`, вложенные объекты); валидация значения на записи по этой схеме.
+6. `agent`-факты в портале — видны любому, у кого есть право чтения данных проекта (отдельного ограничения нет).
+7. `validFrom` у факта — не вводим (остаются `createdAt`/`updatedAt`/`validUntil`).
+8. Теги — только ASCII: `^[a-z0-9][a-z0-9._-]*$`, ≤ 32 символов, ≤ 8 тегов на факт, нормализация lowercase/trim.
+
 ## История
 
-- 2026-12-14 — предложение создано: 10 решений владельца (опросник), модель, non-goals, план фаз.
-- 2026-12-14 — расширено вторым раундом: индивидуальная память агентов (`audience`/`scope`/`tags`), пересмотр Q2 (сессии без проекта → `instance`-факты), настройки плагинов (writer/API/UI/событие), секреты в памяти (`facade.secrets`, обфускация на записи, `MEMORY_SECRET_REJECTED`); фазы Ф5–Ф7 и миграции 062–063.
+- 2026-12-15 — **Ф12 (документация):** статус уточнён (Ф1–Ф12 сделаны, остаток — Ф13 деплой/приёмка), добавлен раздел «Статус в коде», в плане фаз отмечены Ф1–Ф12; переписаны `docs/MEMORY.md`, `docs/PLUGINS.md` (RU/EN), `docs/PIPELINES.md` §2.16, `docs/API_V2.md` (RU/EN) §5.38, добавлены записи в `docs/UPGRADE.md` (0.15.0) и CHANGELOG (RU/EN).
+- 2026-12-14 — решения по открытым вопросам приняты при старте реализации (Ф1–Ф11: реестр провайдеров, политика проекта, `provides.settings`/`pipelines`, `facade.secrets`, скоупы факта, портал, метрики, CLI, миграции PG `059`–`063` и файловая схема v8).
+- 2026-12-14 — PROP-148 принят как ADR-160 (источник PROP-148 удалён).

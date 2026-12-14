@@ -431,6 +431,12 @@ export function createMaintenanceRoutes(
         settingsStore: storage.settings,
         sessionManager: new SessionManager(storage.sessions),
         projectStore: storage.projects,
+        // ADR-160 (Ф11): порты миграций данных памяти/пайплайнов/проектов.
+        memoryFacts: storage.memoryFacts,
+        memoryIndexes: storage.memoryIndexes,
+        projects: storage.projects,
+        projectPipelines: storage.projectPipelines,
+        pipelines: storage.pipelines,
         audit: deps.audit,
         actor: userId(c),
       });

@@ -501,6 +501,38 @@ describe('createPluginsRoutes — событие plugins.updated на write-пу
     expect(stand.published).toEqual([]);
   });
 
+  it('PUT /:name/settings публикует { action: settings, pluginName }; 400/404 молчат', async () => {
+    const stand = await makeStand();
+    await installQuiet(stand);
+
+    const put = await jsonReq(stand.app, 'PUT', '/api/v2/plugins/demo-plugin/settings', {
+      settings: { limit: 3 },
+    });
+    expect(put.status).toBe(200);
+    expect(stand.published).toEqual([
+      {
+        channel: 'instance',
+        type: 'plugins.updated',
+        data: { action: 'settings', pluginName: 'demo-plugin' },
+      },
+    ]);
+    // Значения настроек в событие не попадают (payload — только имя и действие).
+    expect(JSON.stringify(stand.published)).not.toContain('"limit":3');
+    stand.published.length = 0;
+
+    // 404 (нет плагина) — событие не публикуется.
+    const missing = await jsonReq(stand.app, 'PUT', '/api/v2/plugins/absent/settings', {
+      settings: { a: 1 },
+    });
+    expect(missing.status).toBe(404);
+    expect(stand.published).toEqual([]);
+
+    // 400 (тело не по форме) — событие не публикуется.
+    const bad = await jsonReq(stand.app, 'PUT', '/api/v2/plugins/demo-plugin/settings', {});
+    expect(bad.status).toBe(400);
+    expect(stand.published).toEqual([]);
+  });
+
   it('каждая фактическая мутация — ровно одно событие в инстансном канале', async () => {
     const stand = await makeStand();
     await installQuiet(stand);

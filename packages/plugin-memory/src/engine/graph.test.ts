@@ -21,7 +21,7 @@ import {
 function fact(id: string, text: string): MemoryFactRecord {
   return {
     id,
-    namespace: 'plugin:synth-plugin-memory',
+    namespace: 'plugin:synth-memory',
     version: 1,
     text,
     kind: 'observation',

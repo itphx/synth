@@ -2301,6 +2301,9 @@ export function mergePluginsConfig(
     // `plugin.embedding_not_configured` и решает сам, деградировать ли).
     embeddingProvider: r.embeddingProvider ?? base?.embeddingProvider ?? '',
     embeddingModel: r.embeddingModel ?? base?.embeddingModel ?? '',
+    // ADR-160: инстансный дефолт провайдера памяти — только config.yaml/env
+    // (runtime-секция его не управляет).
+    memory: { defaultProvider: base?.memory?.defaultProvider ?? '' },
     // Ф7: серверная политика плагинов в гибриде. Режим и список мержатся
     // по отдельности (runtime может переключить режим, не затирая список).
     hybrid: {

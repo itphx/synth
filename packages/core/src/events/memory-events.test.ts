@@ -130,6 +130,29 @@ describe('publishMemoryUpdated / memoryChangedPublisher', () => {
     expect(serialized).not.toContain('кусок корпуса индекса');
   });
 
+  it('ADR-160: provider пробрасывается; audience/scope факта в payload не уходят', () => {
+    const bus = new EventBus();
+    const events = collect(bus);
+
+    publishMemoryUpdated(bus, {
+      scope: 'facts',
+      action: 'delete',
+      provider: 'synth-memory',
+      // Данные факта — не адрес перечитывания: в payload не попадают.
+      audience: 'agent',
+      projectIds: ['p-1'],
+      tags: ['fleet'],
+    } as never);
+
+    expect(events).toHaveLength(1);
+    expect(events[0]!.data).toEqual({
+      scope: 'facts',
+      action: 'delete',
+      provider: 'synth-memory',
+    });
+    expect(Object.keys(events[0]!.data).sort()).toEqual(['action', 'provider', 'scope']);
+  });
+
   it('без шины — no-op (хук необязателен), падений нет', () => {
     expect(() => publishMemoryUpdated(undefined, { scope: 'facts', action: 'create' })).not.toThrow();
     expect(() => publishMemoryUpdated(null, { scope: 'indexes', action: 'delete' })).not.toThrow();

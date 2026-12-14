@@ -85,6 +85,20 @@ import {
 } from './056-pending-approval-call-session.js';
 import { MIGRATION_057_PROJECT_LLM, MIGRATION_057_NAME } from './057-project-llm.js';
 import { MIGRATION_058_BLOB_REFS_SIZE, MIGRATION_058_NAME } from './058-blob-refs-size.js';
+import {
+  MIGRATION_059_MEMORY_NAMESPACE_RENAME,
+  MIGRATION_059_NAME,
+} from './059-memory-namespace-rename.js';
+import {
+  MIGRATION_060_PROJECT_MEMORY_PROVIDER,
+  MIGRATION_060_NAME,
+} from './060-project-memory-provider.js';
+import {
+  MIGRATION_061_DROP_BUILTIN_MEMORY_PIPELINES,
+  MIGRATION_061_NAME,
+} from './061-drop-builtin-memory-pipelines.js';
+import { MIGRATION_062_MEMORY_SCOPES, MIGRATION_062_NAME } from './062-memory-scopes.js';
+import { MIGRATION_063_MEMORY_SECRET_SCAN, MIGRATION_063_NAME } from './063-memory-secret-scan.js';
 
 /** Одна версионированная SQL-миграция. */
 export interface PostgresMigration {
@@ -192,6 +206,21 @@ export const MIGRATIONS: readonly PostgresMigration[] = [
   // объекта в учёте ссылок (`blob_refs.size`) — расход владельца считается
   // запросом к порту, а не обходом blob-каталога.
   { version: 58, id: MIGRATION_058_NAME, sql: MIGRATION_058_BLOB_REFS_SIZE },
+  // ADR-160 (Ф11): переименование провайдера памяти (`synth-plugin-memory` →
+  // `synth-memory`): namespace данных, provider_id индексов и старые полные
+  // имена тулов в сохранённых JSON (пайплайны, permission/toolsDisabled, сессии).
+  { version: 59, id: MIGRATION_059_NAME, sql: MIGRATION_059_MEMORY_NAMESPACE_RENAME },
+  // ADR-160 (Q7): project.memory.enabled → project.memory.provider.
+  { version: 60, id: MIGRATION_060_NAME, sql: MIGRATION_060_PROJECT_MEMORY_PROVIDER },
+  // ADR-160 (Q6): удаление засидированных встроенных шаблонов `builtin:memory-*`
+  // (версии — каскадом; прогоны-история остаются).
+  { version: 61, id: MIGRATION_061_NAME, sql: MIGRATION_061_DROP_BUILTIN_MEMORY_PIPELINES },
+  // ADR-160 (Ф6/Ф11): скоупы факта — audience/scope/project_ids/agent_role/tags,
+  // индексы (btree + GIN) и бэкфилл существующих фактов.
+  { version: 62, id: MIGRATION_062_NAME, sql: MIGRATION_062_MEMORY_SCOPES },
+  // ADR-160 (S13 п.5): отчёт по фактам с признаками секретов (RAISE NOTICE,
+  // без изменений данных).
+  { version: 63, id: MIGRATION_063_NAME, sql: MIGRATION_063_MEMORY_SECRET_SCAN },
 ];
 
 /** Последняя (ожидаемая) версия схемы. */

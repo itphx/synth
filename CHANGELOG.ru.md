@@ -22,6 +22,55 @@
 заметки. Каждая запись ниже отслеживается либо до подготовленной заметки о релизе, либо до
 коммитов соответствующего диапазона тегов.
 
+## [Unreleased]
+
+### Добавлено
+
+- **Мультипровайдерная память (ADR-160, Ф1–Ф12).** Провайдер памяти — активный `inline`-плагин с
+  декларацией `provides.memory` (реестр `engine/memory/providers.ts`); на проект выбирается **один**
+  провайдер: `project.memory.provider` → инстансный дефолт `plugins.memory.defaultProvider`
+  (env `SYNTH_PLUGINS_MEMORY_DEFAULT_PROVIDER`); сессии без проекта видят только `instance`-факты;
+  trust `community` требует `approve` (`plugin.approval_required`, 24 ч).
+- **Плагин `synth-memory`** (бывший `synth-plugin-memory`): тулы `plugin_synth_memory_*`, блок
+  инструкции `plugin.synth-memory.guide` (имена тулов — плейсхолдеры `{{tool:…}}`, подставляются
+  хостом fail-closed), объявленные шаблоны пайплайнов `plugin:synth-memory:*`
+  (`consolidation`/`consolidate-facts`/`reindex`) и схема настроек `provides.settings`.
+- **Оси видимости факта:** `audience` (`agent`/`shared`), `scope` (`project`/`projects`/`instance`),
+  `tags` (только retrieval: фильтр в поиске и boost в recall). Дефолт записи агентом — `agent`
+  (личная память, видна только ему); сортировка по специфичности, маркер `[agent]`, кэп
+  `agentFactsLimit`; консолидация и индекс `facts` — внутри (audience, scope).
+- **Настройки плагинов:** writer `writePluginSettings`, API `GET/PUT /api/v2/plugins/:name/settings`
+  (ADMIN), упрощённая JSON-Schema `provides.settings`, аудит `settings` и событие
+  `plugins.updated { action: 'settings' }`, форма в админ-разделе «Плагины».
+- **Секреты в памяти:** `facade.secrets` (`obfuscate`/`deobfuscate`/`containsSecrets`, аудит
+  `scope:'vault'`/`action:'use'` без значений), обфускация текста факта при записи, отказ
+  `MEMORY_SECRET_REJECTED` на паттерн секрета, политика хоста `reject|mask|off` в scoped-memory,
+  проверка `synth doctor` `memory-secrets`.
+- **Портал памяти:** `GET /memory/providers` (провайдеры + `missing`), `GET /memory/providers/:name/stats`,
+  `DELETE /memory/providers/:name/data` (владелец проекта / `ADMIN`; `scope=instance` — только `ADMIN`),
+  фильтры фактов `audience`/`scope`/`agentRole`/`tags`, `PATCH /memory/facts/:id` (правка видимости);
+  аудит `scope:'memory'` с действиями `clear`/`purge`; метрика `synth_memory_facts{provider,status,audience}`;
+  событие `memory.updated` с `provider`.
+- **CLI:** `synth memory providers|stats|clear` (плюс прежние `status`/`list`/`index`/`rebuild`/`drop`).
+- **Миграции:** PostgreSQL `059`–`063` (переименование namespace/имён тулов, `enabled`→`provider`,
+  удаление `builtin:memory-*`, оси факта + бэкфилл, отчёт по секретам) и файловая схема данных **v8**.
+
+### Изменено
+
+- `GET /api/v2/sessions/:id/memory`: `provider` — `{name, active, readiness, missing?}`,
+  `projectMemory` — `{provider}`.
+- `project.memory` — `{provider?: string}` вместо `{enabled?: boolean}`.
+- Плагин `synth-memory`: id плагина, namespace данных `plugin:synth-memory` и имена тулов
+  `plugin_synth_memory_*` (правило имён PLUGINS §2.3.1); npm-пакет `@itphx/synth-plugin-memory`
+  не переименован.
+
+### Удалено
+
+- `project.memory.enabled` (400 на старое поле), ядровые `prompts/system/MEMORY.{ru,en}.md` и
+  резолвер `context/memory-availability.ts` (инструкция переехала в плагин), встроенные шаблоны
+  пайплайнов `builtin:memory-*` и `engine/pipelines/builtin.ts`, константы
+  `MEMORY_PLUGIN_NAME`/`MEMORY_NAMESPACE` (`memory-namespace.ts`).
+
 ## [0.14.0] — 2026-12-11
 
 Управляемые модели и провайдеры: каталог с отображаемыми именами и доступами, проектные LLM-политики

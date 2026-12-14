@@ -304,33 +304,57 @@ describe('Project API Routes (opts: RBAC / stats / MCP / managed)', () => {
     expect((await store.load(id))!.name).toBe('Edited');
   });
 
-  it('canEditContent: память проекта (project.memory.enabled) — владелец, 400/403', async () => {
+  it('canEditContent: память проекта (project.memory.provider) — владелец/чужой 403/сброс/валидация', async () => {
     const app = makeApp(ownerRbac());
     const id = await seedOwner();
 
-    const off = await app.request(`/api/v2/projects/${id}`, {
-      method: 'PUT', headers: header('owner'), body: JSON.stringify({ memory: { enabled: false } }),
+    // Владелец выбирает провайдера.
+    const set = await app.request(`/api/v2/projects/${id}`, {
+      method: 'PUT', headers: header('owner'), body: JSON.stringify({ memory: { provider: 'synth-memory' } }),
     });
-    expect(off.status).toBe(200);
-    expect((await store.load(id))!.memory).toEqual({ enabled: false });
+    expect(set.status).toBe(200);
+    expect((await store.load(id))!.memory).toEqual({ provider: 'synth-memory' });
 
-    const on = await app.request(`/api/v2/projects/${id}`, {
-      method: 'PUT', headers: header('owner'), body: JSON.stringify({ memory: { enabled: true } }),
+    // Существование провайдера на роуте НЕ проверяется: висячее имя — `missing` в UI.
+    const ghost = await app.request(`/api/v2/projects/${id}`, {
+      method: 'PUT', headers: header('owner'), body: JSON.stringify({ memory: { provider: 'ghost-memory' } }),
     });
-    expect(on.status).toBe(200);
-    expect((await store.load(id))!.memory).toEqual({ enabled: true });
+    expect(ghost.status).toBe(200);
+    expect((await store.load(id))!.memory).toEqual({ provider: 'ghost-memory' });
 
+    // Пустая строка нормализуется в `null` (сброс выбора — действует дефолт инстанса).
+    const cleared = await app.request(`/api/v2/projects/${id}`, {
+      method: 'PUT', headers: header('owner'), body: JSON.stringify({ memory: { provider: '  ' } }),
+    });
+    expect(cleared.status).toBe(200);
+    expect((await store.load(id))!.memory).toEqual({ provider: null });
+
+    const explicitNull = await app.request(`/api/v2/projects/${id}`, {
+      method: 'PUT', headers: header('owner'), body: JSON.stringify({ memory: { provider: null } }),
+    });
+    expect(explicitNull.status).toBe(200);
+    expect((await store.load(id))!.memory).toEqual({ provider: null });
+
+    // Чужой — 403, значение не меняется.
     const denied = await app.request(`/api/v2/projects/${id}`, {
-      method: 'PUT', headers: header('other'), body: JSON.stringify({ memory: { enabled: false } }),
+      method: 'PUT', headers: header('other'), body: JSON.stringify({ memory: { provider: 'synth-memory' } }),
     });
     expect(denied.status).toBe(403);
-    expect((await store.load(id))!.memory).toEqual({ enabled: true });
+    expect((await store.load(id))!.memory).toEqual({ provider: null });
 
+    // Невалид: не строка.
     const invalid = await app.request(`/api/v2/projects/${id}`, {
-      method: 'PUT', headers: header('owner'), body: JSON.stringify({ memory: { enabled: 'нет' } }),
+      method: 'PUT', headers: header('owner'), body: JSON.stringify({ memory: { provider: ['нет'] } }),
     });
     expect(invalid.status).toBe(400);
-    expect((await store.load(id))!.memory).toEqual({ enabled: true });
+    expect((await store.load(id))!.memory).toEqual({ provider: null });
+
+    // ADR-160 (Q7): старое поле `enabled` больше не принимается — 400.
+    const legacy = await app.request(`/api/v2/projects/${id}`, {
+      method: 'PUT', headers: header('owner'), body: JSON.stringify({ memory: { enabled: true } }),
+    });
+    expect(legacy.status).toBe(400);
+    expect((await store.load(id))!.memory).toEqual({ provider: null });
   });
 
   it('getCurrentUserId: POST создаёт проект с владельцем из opts', async () => {

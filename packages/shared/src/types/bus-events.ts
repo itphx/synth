@@ -858,6 +858,11 @@ export type MemoryUpdatedEventData = {
   action: MemoryChangeAction;
   /** id записи, которой коснулась мутация (факт/индекс; не задан — изменение целиком). */
   id?: string;
+  /**
+   * ADR-160: имя провайдера памяти, чьи данные изменились (плагин-провайдер).
+   * Не задан — прежнее поведение (провайдер неизвестен).
+   */
+  provider?: string;
 };
 
 /**
@@ -1009,7 +1014,11 @@ export type PacksUpdatedEventData = {
  *   `trustFloor`/`scan`/`allowlist`/`denylist`/`managedReadonly` и бюджеты. Это
  *   видимое состояние раздела «Плагины» (блок политики рядом с реестром), а не
  *   только конфиг процесса: панель показывает `isOverridden`/`restartRequired`
- *   и эффективные значения, поэтому сигнал публикуется.
+ *   и эффективные значения, поэтому сигнал публикуется;
+ * - `settings` — изменены настройки плагина (`PUT /api/v2/plugins/:name/settings`,
+ *   ADR-160 Ф5): форма настроек плагина перечитывает значение (`GET
+ *   /api/v2/plugins/:name/settings`) без перезагрузки страницы. Сами значения
+ *   настроек в событие не попадают (payload — только имя и вид мутации).
  */
 export type PluginChangeAction =
   | 'install'
@@ -1019,7 +1028,8 @@ export type PluginChangeAction =
   | 'disable'
   | 'rollback'
   | 'uninstall'
-  | 'policy';
+  | 'policy'
+  | 'settings';
 
 /**
  * Payload события `pluginsupdated` — реестр плагинов слоя расширений изменился.

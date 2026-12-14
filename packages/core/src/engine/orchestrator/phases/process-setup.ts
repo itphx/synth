@@ -24,7 +24,7 @@ import type {
   ToolForLLM,
   ToolsPolicy,
 } from '@itphx/synth-shared';
-import { MessageRole, PLUGIN_PROMPT_BLOCK_KEY_PREFIX } from '@itphx/synth-shared';
+import { MessageRole, PLUGIN_PROMPT_BLOCK_KEY_PREFIX, pluginToolFullName } from '@itphx/synth-shared';
 import type { BaseProvider, CachePolicy, CancellationToken, LLMMessage, SystemPromptPayload } from '../../../providers/base.js';
 import type { DebugCollector } from '../../../debug.js';
 import type { SessionManager } from '../../../sessions/manager.js';
@@ -36,7 +36,8 @@ import type { ContextOptimizer } from '../../context/optimizer.js';
 import type { ContextFileRepository } from '../../../storage/ports/context-file-repository.js';
 import type { ComposerContext, ComposerInstructions, ComposerMcpServer, SystemPromptComposer } from '../../context/composer.js';
 import type { PromptBlock } from '../../context/prompt-blocks.js';
-import { MEMORY_PLUGIN_NAME } from '../../plugins/memory-namespace.js';
+import { MemoryProviderRegistry } from '../../memory/providers.js';
+import { resolveMemoryProvider } from '../../memory/policy.js';
 import type { InstructionsFileInfo } from '../../context/instructions.js';
 import type { UnavailableTool } from '../../context/state-messages.js';
 import type { ComposerSkillsCatalog } from '../../skills/catalog.js';
@@ -82,35 +83,44 @@ export interface ProcessSetupResult {
   canRetry?: boolean;
 }
 
-/**
- * Ключи блоков промпта памяти (плагин памяти, ADR-107).
- *
- * Плагин регистрирует блоки через точку `promptBlocks` (ADR-090), поэтому
- * ключи — с префиксом `plugin.` и именем плагина.
- */
-const MEMORY_FACTS_BLOCK_KEY = `${PLUGIN_PROMPT_BLOCK_KEY_PREFIX}${MEMORY_PLUGIN_NAME}.facts`;
-const MEMORY_RECALL_BLOCK_KEY = `${PLUGIN_PROMPT_BLOCK_KEY_PREFIX}${MEMORY_PLUGIN_NAME}.recall`;
+/** Пустой реестр провайдеров памяти (моки/шаги без оркестратора). */
+const EMPTY_MEMORY_PROVIDERS = new MemoryProviderRegistry({ listActivations: () => [] });
+
+/** ADR-160: провайдер памяти для фильтра тулов (имя и локальные имена тулов). */
+export interface MemoryProviderTools {
+  name: string;
+  tools?: readonly string[];
+}
 
 /**
- * Префикс полного имени тула плагина памяти в реестре (`plugin_<ns>_`).
+ * ADR-160: убрать тулы провайдеров памяти, **кроме выбранного**.
  *
- * Namespace — то же правило, что у `pluginToolFullName` (небуквенно-цифровые
- * символы → `_`), но здесь нужен **префикс для набора** тулов: имя конкретного
- * тула заранее неизвестно.
- */
-const MEMORY_TOOL_NAME_PREFIX = `plugin_${MEMORY_PLUGIN_NAME.replace(/-/g, '_')}_`;
-
-/**
- * ADR-107: убрать тулы плагина памяти из выбранного набора.
- *
- * Применяется, когда память проекта выключена (`project.memory.enabled ===
- * false`): модель не должна видеть эти тулы вовсе (а не получать отказ
- * permission-слоя). Остальные плагинные тулы не затрагиваются.
+ * Набор скрываемых имён — **точный**: `pluginToolFullName(provider, local)` по
+ * манифесту провайдера (`provides.tools[]` из активации/реестра), а не
+ * `startsWith`: иначе чужой плагин `memory-extra` пострадал бы по совпадению
+ * префикса. Провайдер не выбран (`selected = null`) — скрываются тулы всех
+ * провайдеров памяти. Остальные плагинные тулы не затрагиваются.
  */
 export function withoutMemoryPluginTools<T extends { function: { name: string } }>(
   tools: readonly T[],
+  providers: readonly MemoryProviderTools[] = [],
+  selected: string | null = null,
 ): T[] {
-  return tools.filter((tool) => !tool.function.name.startsWith(MEMORY_TOOL_NAME_PREFIX));
+  const hidden = new Set<string>();
+  for (const provider of providers) {
+    if (provider.name === selected) continue;
+    for (const local of provider.tools ?? []) {
+      hidden.add(pluginToolFullName(provider.name, local));
+    }
+  }
+  if (hidden.size === 0) return [...tools];
+  return tools.filter((tool) => !hidden.has(tool.function.name));
+}
+
+/** Ключи блоков памяти выбранного провайдера (`plugin.<provider>.facts|recall`). */
+function memoryBlockKeys(provider: string): { facts: string; recall: string } {
+  const prefix = `${PLUGIN_PROMPT_BLOCK_KEY_PREFIX}${provider}`;
+  return { facts: `${prefix}.facts`, recall: `${prefix}.recall` };
 }
 
 /**
@@ -128,20 +138,27 @@ export interface MemoryContextEntry {
 }
 
 /**
- * ADR-107: собрать блоки памяти, ушедшие в промпт хода.
+ * ADR-107 / ADR-160: собрать блоки памяти выбранного провайдера, ушедшие в
+ * промпт хода.
  *
  * Источник — блоки провайдера промпта (`source: 'provider'`) с ключами
- * плагина памяти. Блока нет — он в промпт не попал (плагин не активен или
- * ничего не вернул) — тогда в `meta` соответствующего поля нет.
+ * `plugin.<provider>.facts` / `.recall` (провайдер — выбранный политикой).
+ * Блока нет — он в промпт не попал (провайдер не активен или ничего не
+ * вернул) — тогда в `meta` соответствующего поля нет; `meta.provider`
+ * выставляется, если найден хотя бы один блок.
  */
 export function collectMemoryPromptContext(
   blocks: readonly PromptBlock[],
+  provider?: string | null,
 ): { meta?: PromptMemoryMeta; entries: MemoryContextEntry[] } {
   const entries: MemoryContextEntry[] = [];
   const meta: PromptMemoryMeta = {};
+  const name = (provider ?? '').trim();
+  if (!name) return { entries };
+  const keys = memoryBlockKeys(name);
   const pairs = [
-    ['facts', MEMORY_FACTS_BLOCK_KEY],
-    ['recall', MEMORY_RECALL_BLOCK_KEY],
+    ['facts', keys.facts],
+    ['recall', keys.recall],
   ] as const;
   for (const [block, key] of pairs) {
     const found = blocks.find((b) => b.key === key && b.source === 'provider');
@@ -156,7 +173,9 @@ export function collectMemoryPromptContext(
     };
     entries.push({ block, status, chars });
   }
-  return entries.length > 0 ? { meta, entries } : { entries };
+  if (entries.length === 0) return { entries };
+  meta.provider = name;
+  return { meta, entries };
 }
 
 /** ADR-069 §2.1/§7: результат резолва проектных инструкций для текущего хода. */
@@ -360,6 +379,10 @@ export interface ProcessSetupDeps {
     turnId?: string;
     /** Фоновая работа разрешена — блок `background` (промпт-правило фона). */
     backgroundAvailable?: boolean;
+    /** ADR-160: выбранный провайдер памяти (`null` — памяти нет). */
+    memoryProvider?: string | null;
+    /** ADR-160: имена всех активных провайдеров памяти. */
+    memoryProviders?: string[];
   }) => ComposerContext;
   collectComposerMcpServers: (decisions: McpScopeDecision[]) => ComposerMcpServer[] | undefined;
   interviewEligible: (
@@ -396,6 +419,13 @@ export interface ProcessSetupDeps {
    * Не задана — телеметрия не ведётся; ошибка колбэка не влияет на ход.
    */
   onMemoryContext?: (entries: readonly MemoryContextEntry[]) => void;
+  /**
+   * ADR-160: реестр активных провайдеров памяти (политика проекта и фильтр
+   * тулов/блоков по выбранному провайдеру). Не задан — реестр пуст.
+   */
+  memoryProviders?: MemoryProviderRegistry;
+  /** ADR-160: инстансный дефолт провайдера памяти (`plugins.memory.defaultProvider`). */
+  memoryDefaultProvider?: string;
   /**
    * ADR-155 (аддендум): закрыть открытые tool-вызовы **до** сборки запроса
    * (резолвер → переисполнение `replay` → tombstone).
@@ -861,6 +891,14 @@ export async function runProcessSetup(
     );
   }
   const schedulerActive = await deps.resolveSchedulerActive(session);
+  // ADR-160: политика памяти проекта — выбранный провайдер (или дефолт
+  // инстанса) и набор всех активных провайдеров (блоки/тулы — только его).
+  const memoryRegistry = deps.memoryProviders ?? EMPTY_MEMORY_PROVIDERS;
+  const memoryResolution = resolveMemoryProvider({
+    project: projectForState,
+    defaultProvider: deps.memoryDefaultProvider ?? '',
+    registry: memoryRegistry,
+  });
   const composerCtx: ComposerContext = deps.buildComposerContext({
     session, agentDef, effectiveAgentRole, workingDir, language, summaryContent,
     // ADR-114: фактический рабочий каталог сессии может отличаться от корня
@@ -888,6 +926,10 @@ export async function runProcessSetup(
     // Правило фоновой работы в промпте — только при включённом фоне
     // (живой геттер: runtime-тумблер применяется без рестарта).
     backgroundAvailable: deps.isBackgroundEnabled?.() ?? false,
+    // ADR-160: выбранный провайдер памяти и все активные провайдеры —
+    // композер собирает блоки только выбранного провайдера.
+    memoryProvider: memoryResolution.provider,
+    memoryProviders: memoryRegistry.names(),
     // ADR-090: контекст текущего хода для провайдеров
     // блоков промпта — «вопрос хода» (текст последнего сообщения пользователя)
     // и метка хода. Системные/state-сообщения в вопрос не попадают.
@@ -895,10 +937,10 @@ export async function runProcessSetup(
     turnId: streamId,
   });
   const composed = await deps.composer.compose(composerCtx);
-  // ADR-107: блоки памяти (факты/recall плагина памяти), фактически ушедшие
+  // ADR-107 / ADR-160: блоки памяти выбранного провайдера, фактически ушедшие
   // в промпт хода. Собираются сразу после сборки промпта — манифест блоков
   // уже готов, а `promptMeta.memory` заполняется ниже.
-  const memoryContext = collectMemoryPromptContext(composed.blocks);
+  const memoryContext = collectMemoryPromptContext(composed.blocks, memoryResolution.provider);
   // ADR-070 §2.2: в провайдер уходит payload с границей stable-префикса и
   // ключом кэша (стабильный id сессии). При override
   // `session.settings.systemPrompt` stablePrefix не задаём (безопаснее).
@@ -1027,12 +1069,14 @@ export async function runProcessSetup(
   // ADR-090: порядок слоёв — встроенные → плагинные → MCP.
   // `stableToolCount` считает только встроенные: плагинные и MCP-тулы меняются
   // в runtime (активация/деактивация, серверы сессии) и вне stable-префикса.
-  // ADR-107: память проекта выключена — тулы плагина памяти модели не
-  // показываются (остальные плагинные тулы остаются).
+  // ADR-160: убираем тулы провайдеров памяти, кроме выбранного политикой
+  // (точный набор имён по манифесту; остальные плагинные тулы остаются).
   const pluginTools = toolSelection.plugin ?? [];
-  const visiblePluginTools = projectForState?.memory?.enabled === false
-    ? withoutMemoryPluginTools(pluginTools)
-    : pluginTools;
+  const visiblePluginTools = withoutMemoryPluginTools(
+    pluginTools,
+    memoryRegistry.list(),
+    memoryResolution.provider,
+  );
   const tools = deps.toolRegistry
     ? [
       ...toolSelection.builtin,

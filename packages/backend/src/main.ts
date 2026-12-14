@@ -82,6 +82,17 @@ try {
     `[plugins] старт-активация не выполнена: ${err instanceof Error ? err.message : String(err)}`,
   );
 }
+// ADR-160 (Ф10): состав активаций после старта — синхронизировать шаблоны
+// пайплайнов плагинов (идемпотентно, ошибка не роняет старт).
+try {
+  await handle.syncPluginPipelines();
+} catch (err) {
+  console.warn(
+    `[pipelines] синхронизация шаблонов плагинов не выполнена: ${
+      err instanceof Error ? err.message : String(err)
+    }`,
+  );
+}
 
 let shuttingDown = false;
 

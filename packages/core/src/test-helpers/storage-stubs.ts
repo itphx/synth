@@ -60,7 +60,6 @@ export function stubContextFiles(
     getContentRules: (): string => '',
     getRules: (): string => '',
     getGatewayInstructions: (): string => '',
-    getMemoryInstructions: (): string => '',
     getSecurityMessage: (): string | null => null,
     getOutputLimitNotice: (): string => '',
     getModePrompt: (): string | null => null,

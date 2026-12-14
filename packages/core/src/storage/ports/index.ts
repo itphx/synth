@@ -191,6 +191,8 @@ export type {
   MemoryFactRecord,
   MemoryFactQuery,
   MemoryFactStatus,
+  MemoryFactAudience,
+  MemoryFactScope,
   MemoryFactProvenance,
   MemoryFactRevision,
 } from './memory-fact-repository.js';

@@ -45,6 +45,7 @@ import type { HookBus } from '../hooks/hook-bus.js';
 import type { InstanceRuntimeMeta } from '../instance/meta.js';
 import type { ProviderLoadRegistry } from '../llm/concurrency.js';
 import type { McpManager } from '../mcp/manager.js';
+import type { MemoryProviderSource } from '../memory/providers.js';
 import type { MemoryContextEntry } from './phases/process-setup.js';
 import type { ApprovalRegistry } from '../permission/approval.js';
 import type { PermissionAuditSink } from '../permission/permission-audit.js';
@@ -514,6 +515,20 @@ export interface OrchestratorCoreOptions {
    * Не задана — телеметрия не ведётся; ошибка колбэка не влияет на ход.
    */
   onMemoryContext?: (entries: readonly MemoryContextEntry[]) => void;
+  /**
+   * ADR-160: источник активных провайдеров памяти (`PluginHost` —
+   * `listActivations()`). Не задан — реестр пуст (провайдеров памяти нет).
+   *
+   * Политика проекта (`resolveMemoryProvider`) и фильтрация блоков/тулов по
+   * выбранному провайдеру читают именно этот реестр.
+   */
+  memoryProviders?: MemoryProviderSource;
+  /**
+   * ADR-160: инстансный дефолт провайдера памяти
+   * (`plugins.memory.defaultProvider`). Пусто — дефолта нет (памяти нет,
+   * если в проекте провайдер не выбран).
+   */
+  memoryDefaultProvider?: string;
   /**
    * ADR-106 Ф1: шов shadow-наблюдения Authority-слоя. Задан — решения
    * permission-слоя дополнительно считаются моделью «действие × цель» и

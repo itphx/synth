@@ -35,8 +35,8 @@ import { RUNTIME_DEP_BINARY, type RuntimeDeps } from '../tools/runtime-deps.js';
 import type { DebugCollector } from '../../debug.js';
 import { warning } from '../../logger.js';
 import { truncateHeadTailWithMarker } from './instructions.js';
-import { MEMORY_PLUGIN_NAME } from '../plugins/memory-namespace.js';
 import { buildWarnLine } from '../security/prompt-injection.js';
+import { substitutePluginToolPlaceholders } from './plugin-tool-placeholders.js';
 
 /** Эвристика оценки токенов (ADR-070 §2.5, открытый вопрос 4 — chars/4). */
 const EST_TOKENS_DIVISOR = 4;
@@ -66,19 +66,21 @@ function formatMcpErrorReason(reason: string): string {
 }
 
 /**
- * ADR-107: блок принадлежит плагину памяти.
+ * ADR-160: имя плагина-провайдера памяти, которому принадлежит блок.
  *
  * Признак — provenance регистрации (`plugin:<имя>`) или ключ провайдера
- * (`plugin.<имя>.…`); строку имени не дублируем — берём `MEMORY_PLUGIN_NAME`.
+ * (`plugin.<имя>.…`), где имя ∈ `memoryProviders` (активные провайдеры памяти).
+ * Блоки остальных плагинов — `null` (политикой памяти не затрагиваются).
  */
-function isMemoryPluginBlock(registration: {
-  provider: { key: string };
-  provenance?: string;
-}): boolean {
-  if (registration.provenance === `plugin:${MEMORY_PLUGIN_NAME}`) return true;
-  return registration.provider.key.startsWith(
-    `${PLUGIN_PROMPT_BLOCK_KEY_PREFIX}${MEMORY_PLUGIN_NAME}.`,
-  );
+function memoryPluginBlockOwner(
+  registration: { provider: { key: string }; provenance?: string },
+  memoryProviders: readonly string[],
+): string | null {
+  for (const name of memoryProviders) {
+    if (registration.provenance === `plugin:${name}`) return name;
+    if (registration.provider.key.startsWith(`${PLUGIN_PROMPT_BLOCK_KEY_PREFIX}${name}.`)) return name;
+  }
+  return null;
 }
 
 /** Человекочитаемые подписи блоков манифеста (UI локализует по `key`). */
@@ -96,7 +98,6 @@ const PROMPT_BLOCK_LABELS: Record<string, string> = {
   environment: 'Execution environment',
   profile: 'User profile',
   'project.info': 'Project info',
-  'memory.guide': 'Memory guide',
   instructions: 'Project instructions',
   scheduler: 'Scheduler notice',
   'scheduler.turn': 'Scheduler current turn',
@@ -282,10 +283,24 @@ export interface ComposerContext {
    */
   interviewEligible?: boolean;
   /**
-   * ADR-107: память доступна в сессии — добавляет блок `memory.guide`
-   * (`prompts/system/MEMORY.{lang}.md`). Вычисляет оркестратор.
+   * ADR-160: выбранный провайдер памяти (имя плагина; `null` — памяти нет).
+   * Блоки провайдеров памяти собираются только для этого провайдера; не
+   * выбран — блоки всех провайдеров памяти исключаются.
    */
-  memoryAvailable?: boolean;
+  memoryProvider?: string | null;
+  /**
+   * ADR-160: имена всех активных провайдеров памяти (реестр).
+   * По ним блок относится к провайдеру памяти; блоки чужих плагинов не
+   * фильтруются.
+   */
+  memoryProviders?: string[];
+  /**
+   * ADR-160: локальные имена тулов плагина (без namespace) — источник для
+   * подстановки `{{tool:<local>}}` в содержимом блоков с provenance
+   * `plugin:<name>`. Не задан — локальных тулов нет (любой плейсхолдер
+   * неразрешён → блок не добавляется).
+   */
+  pluginLocalTools?: (pluginName: string) => readonly string[];
   /**
    * Фоновая работа разрешена в сессии — добавляет блок `background`
    * (`prompts/system/BACKGROUND.{lang}.md`): уведомление о завершении придёт
@@ -653,7 +668,6 @@ export class SystemPromptComposer {
           language: lang,
           showInterview: ctx.showInterview,
           interviewEligible: ctx.interviewEligible,
-          memoryAvailable: ctx.memoryAvailable,
           backgroundAvailable: ctx.backgroundAvailable,
           stickyNotes: ctx.stickyNotes,
           summaryContent: ctx.summaryContent,
@@ -930,17 +944,19 @@ export class SystemPromptComposer {
     // Override пользователя заменяет системный промпт целиком — блоки
     // провайдеров не добавляются (как `instructions`/`skills.catalog`).
     if (override) return [];
-    // ADR-107: память проекта выключена — блоки плагина памяти не собираются
-    // (провайдеры не вызываются, в промпт ничего не попадает). Остальные
-    // плагины политикой памяти не затрагиваются.
-    const memoryDisabled = ctx.project?.memory?.enabled === false;
+    // ADR-160: блоки провайдеров памяти собираются ТОЛЬКО для выбранного
+    // провайдера (`memoryProvider`); провайдер не выбран — блоки всех
+    // провайдеров памяти исключаются. Остальные плагины не затрагиваются.
+    const memoryProviders = ctx.memoryProviders ?? [];
+    const selectedMemoryProvider = ctx.memoryProvider ?? null;
 
     const budget = ctx.promptBlockMaxChars ?? DEFAULT_PROMPT_BLOCK_MAX_CHARS;
     const providerCtx = this._providerContext(ctx);
     const blocks: PromptBlock[] = [];
 
     for (const registration of registrations) {
-      if (memoryDisabled && isMemoryPluginBlock(registration)) continue;
+      const memoryOwner = memoryPluginBlockOwner(registration, memoryProviders);
+      if (memoryOwner !== null && memoryOwner !== selectedMemoryProvider) continue;
       const { provider } = registration;
       let content = '';
       let status: PromptManifestStatus | undefined;
@@ -979,6 +995,28 @@ export class SystemPromptComposer {
           source: 'provider',
         });
         continue;
+      }
+
+      // ADR-160: блоки плагинов (`provenance: plugin:<name>`) пишут имена тулов
+      // плейсхолдерами `{{tool:<local>}}` — плагин не знает свой namespace.
+      // Хост подставляет полное имя тула; неразрешённый плейсхолдер → блок не
+      // добавляется (fail-closed) + предупреждение в лог.
+      const pluginName = provenance?.startsWith('plugin:')
+        ? provenance.slice('plugin:'.length)
+        : undefined;
+      if (pluginName !== undefined) {
+        const localTools = ctx.pluginLocalTools?.(pluginName) ?? [];
+        const substituted = substitutePluginToolPlaceholders(content, pluginName, localTools);
+        if (substituted.content === null) {
+          warning(
+            'PROMPT',
+            `Блок промпта «${provider.key}» плагина «${pluginName}» содержит ` +
+            `неразрешённые плейсхолдеры инструментов: ${substituted.unresolved.join(', ')} — ` +
+            'блок исключён из промпта.',
+          );
+          continue;
+        }
+        content = substituted.content;
       }
 
       // Бюджет символов блока: провайдер обязан уложиться, иначе хост обрезает

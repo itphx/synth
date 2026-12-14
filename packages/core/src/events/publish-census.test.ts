@@ -459,6 +459,10 @@ const WRITE_PATHS: readonly WritePath[] = [
   { file: 'server/routes/memory.ts', key: 'createMemoryRoutes POST /indexes/:id/rebuild', resource: 'memory', via: ['invokeIndexTool'] },
   { file: 'server/routes/memory.ts', key: 'createMemoryRoutes DELETE /indexes/:id', resource: 'memory', via: ['invokeIndexTool'] },
   { file: 'server/routes/memory.ts', key: 'createMemoryRoutes POST /consolidate', resource: 'memory', via: ['invokeMemoryTool'] },
+  // ADR-160 Ф8: очистка данных провайдера и правка видимости факта — пишут
+  // порт напрямую (мимо фасада плагина) и публикуют событие сами.
+  { file: 'server/routes/memory.ts', key: 'createMemoryRoutes DELETE /providers/:name/data', resource: 'memory' },
+  { file: 'server/routes/memory.ts', key: 'createMemoryRoutes PATCH /facts/:id', resource: 'memory' },
 
   // ── Webhooks: `webhooks.updated` (инстансный канал) ──────────────────
   // Реестр подписок на исходящие события (ADR-052 этап II) мутирует одна
@@ -501,6 +505,8 @@ const WRITE_PATHS: readonly WritePath[] = [
   { file: 'server/routes/plugins.ts', key: 'createPluginsRoutes POST /:name/rollback', resource: 'plugins' },
   { file: 'server/routes/plugins.ts', key: 'createPluginsRoutes POST /:name/disable', resource: 'plugins' },
   { file: 'server/routes/plugins.ts', key: 'createPluginsRoutes DELETE /:name', resource: 'plugins' },
+  // ADR-160 Ф5: настройки плагина — `plugins.updated { action: 'settings' }`.
+  { file: 'server/routes/plugins.ts', key: 'createPluginsRoutes PUT /:name/settings', resource: 'plugins' },
   { file: 'server/routes/plugins.ts', key: 'createPluginSettingsRoutes PUT /plugins', resource: 'plugins' },
   { file: 'server/routes/plugins.ts', key: 'createPluginSettingsRoutes DELETE /plugins', resource: 'plugins' },
 
@@ -1125,7 +1131,7 @@ describe('перепись публикаций: мутация видна кл�
         .sort();
       // Payload собирается по-белому списку: область, вид мутации и id записи.
       expect(keys, `${file}:${lineOf(text, call.index ?? 0)} — лишние поля в payload`)
-        .toEqual(['action', 'id', 'scope']);
+        .toEqual(['action', 'id', 'provider', 'scope']);
     }
 
     // Содержимое памяти в событие не попадает: ни текста факта, ни

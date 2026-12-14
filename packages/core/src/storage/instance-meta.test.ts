@@ -46,10 +46,15 @@ describe('instance-meta (ADR-092)', () => {
     // записанных ходов (`migrations.message-stream-v2-step-parts`); версия 4 —
     // видимость шагов с карточками инструментов
     // (`migrations.message-stream-v2-visible-steps`).
-    expect(SCHEMA_VERSION).toBe(4);
+    // ADR-160 (Ф11): версии 5–8 — файловые миграции данных памяти.
+    expect(SCHEMA_VERSION).toBe(8);
     expect(MIGRATIONS.map((m) => m.id)).toContain('message-stream-v2');
     expect(MIGRATIONS.map((m) => m.id)).toContain('migrations.message-stream-v2-step-parts');
     expect(MIGRATIONS.map((m) => m.id)).toContain('migrations.message-stream-v2-visible-steps');
+    expect(MIGRATIONS.map((m) => m.id)).toContain('memory-namespace-rename-v1');
+    expect(MIGRATIONS.map((m) => m.id)).toContain('project-memory-provider-v1');
+    expect(MIGRATIONS.map((m) => m.id)).toContain('drop-builtin-memory-pipelines-v1');
+    expect(MIGRATIONS.map((m) => m.id)).toContain('memory-scopes-v1');
   });
 
   it('свежий каталог: pending (current 0), meta отсутствует, ничего не создано', async () => {
@@ -72,6 +77,8 @@ describe('instance-meta (ADR-092)', () => {
   it('dry-run: planned непустой, meta.json не создан', async () => {
     const result = await runMigrations({ dataDir: tmpDir, deps: { settingsStore }, dryRun: true });
     expect(result.planned).toContain('session-scope-snapshots-v1');
+    expect(result.planned).toContain('memory-namespace-rename-v1');
+    expect(result.planned).toContain('memory-scopes-v1');
     expect(result.applied).toEqual([]);
     expect(result.updated).toBe(0);
     expect(await exists(metaPath())).toBe(false);

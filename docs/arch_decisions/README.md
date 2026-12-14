@@ -123,6 +123,7 @@
 | ADR-137 | Изоляция исполнителя — non-root, сеть и файловая система | ⚠️ Частично | [adr-137-executor-isolation.md](./adr-137-executor-isolation.md) |
 | ADR-138 | Контур исполнения плагинных инструментов — capability → пул, `ctx.runtime` | ⚠️ Частично | [adr-138-plugin-execution-contour.md](./adr-138-plugin-execution-contour.md) |
 | ADR-148 | Хранение истории сессии — постранично вместо единого документа | ⚠️ Частично | [adr-148-history-storage-page.md](./adr-148-history-storage-page.md) |
+| ADR-160 | Мультипровайдерная память — провайдеры, скоупы (агент/проект/инстанс), теги, настройки плагинов и секреты | ⚠️ Частично | [adr-160-memory-multi-provider.md](./adr-160-memory-multi-provider.md) |
 
 ## Предложения
 
@@ -147,7 +148,6 @@
 | PROP-140 | Класс исполнителей MCP — пулы, хостящие MCP-серверы | 🧩 Предложение | [prop-140-mcp-executor-class.md](./prop-140-mcp-executor-class.md) |
 | PROP-144 | MCP Events (SEP-3415) — события апстрима как источник автоматизаций; курс на protocol 2026-07-28 и SDK v2 | 🧩 Предложение | [prop-144-mcp-events-extension.md](./prop-144-mcp-events-extension.md) |
 | PROP-147 | Внешние хранилища секретов (HashiCorp Vault и др.) — шов backend, вид `external`, замена порта | 🧩 Предложение | [prop-147-external-secret-backends.md](./prop-147-external-secret-backends.md) |
-| PROP-148 | Мультипровайдерная память — провайдеры, скоупы (агент/проект/инстанс), теги, настройки плагинов и секреты | 🧩 Предложение | [prop-148-memory-multi-provider.md](./prop-148-memory-multi-provider.md) |
 | PROP-050 | Внешние движки (opencode/cline) — Runner: EngineManager, адаптеры, WS-канал backend↔runner, LLM Proxy :9090 | 🧊 Icebox | [prop-050-external-engines-runner.md](./prop-050-external-engines-runner.md) |
 | PROP-053 | CLI и TUI: паритет публикуемого и dev-CLI, CLI как клиент API v2, TUI | 🧊 Icebox | [prop-053-cli-tui.md](./prop-053-cli-tui.md) |
 
@@ -201,6 +201,7 @@
 | PROP-141 | [ADR-143](./adr-143-tool-timeouts.md) | принято |
 | PROP-142 | [ADR-149](./adr-149-subagent-control-auto-recovery.md) | управление сабагентом на ходу и автовосстановление прерванных прогонов |
 | PROP-143 | [ADR-150](./adr-150-stop-reason-history.md) | причина остановки хода в истории |
+| PROP-148 | [ADR-160](./adr-160-memory-multi-provider.md) | принято |
 
 ## Legacy
 
@@ -213,5 +214,5 @@
 
 ---
 
-Всего документов: 139 (Решения: 78, Частично: 28, Предложения: 20, Vision: 7, Icebox: 2, Legacy: 4).
-Удалено: 34 (принятые и поглощённые предложения; связь — в таблице «Принятые и поглощённые (файлы удалены)»).
+Всего документов: 139 (Решения: 78, Частично: 29, Предложения: 19, Vision: 7, Icebox: 2, Legacy: 4).
+Удалено: 35 (принятые и поглощённые предложения; связь — в таблице «Принятые и поглощённые (файлы удалены)»).

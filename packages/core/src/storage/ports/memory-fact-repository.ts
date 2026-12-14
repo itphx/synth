@@ -36,6 +36,20 @@
 export type MemoryFactStatus = 'candidate' | 'active' | 'superseded' | 'retracted';
 
 /**
+ * Кому виден факт (ось `audience` ADR-160): `agent` — только пишущему
+ * агенту, `shared` — всем. У старых записей поля нет — потребители читают его
+ * как `shared`.
+ */
+export type MemoryFactAudience = 'agent' | 'shared';
+
+/**
+ * Где виден факт (ось `scope` ADR-160): `project` — один проект, `projects` —
+ * перечисленные `projectIds`, `instance` — весь инстанс. При отсутствии
+ * выводится: есть `projectId` → `project`, иначе `instance`.
+ */
+export type MemoryFactScope = 'project' | 'projects' | 'instance';
+
+/**
  * Провенанс факта — откуда взялось утверждение.
  *
  * `sourceKind` — вид источника (`session`/`project`/`file`/`external`/…),
@@ -101,6 +115,16 @@ export interface MemoryFactRecord {
   revisions?: MemoryFactRevision[];
   /** Произвольные метаданные (теги, веса, ссылки на сущности). */
   metadata?: Record<string, unknown>;
+  /** Кому виден факт (`agent` — только агенту-владельцу, `shared` — всем; отсутствие — как `shared`). */
+  audience?: MemoryFactAudience;
+  /** Где виден факт (отсутствие — выводится: есть `projectId` → `project`, иначе `instance`). */
+  scope?: MemoryFactScope;
+  /** Список id проектов для `scope: 'projects'`. */
+  projectIds?: string[];
+  /** Роль агента-владельца для `audience: 'agent'`. */
+  agentRole?: string;
+  /** Нормализованные метки (нижний регистр: `[a-z0-9][a-z0-9._-]*`, ≤ 32 символов). */
+  tags?: string[];
 }
 
 /** Фильтр выборки фактов (`list`/`count`). Фильтры соединяются по «И». */
@@ -115,6 +139,16 @@ export interface MemoryFactQuery {
   status?: MemoryFactStatus | readonly MemoryFactStatus[];
   /** Только факты этого вида. */
   kind?: string;
+  /** Только факты с этой аудиторией (точное совпадение). */
+  audience?: MemoryFactAudience;
+  /** Только факты с этим скоупом (точное совпадение). */
+  scope?: MemoryFactScope;
+  /** Только факты этого агента-владельца (точное совпадение). */
+  agentRole?: string;
+  /** Факт проходит, если его `projectIds` содержит КАЖДЫЙ из перечисленных. */
+  projectIds?: readonly string[];
+  /** Факт проходит, если его `tags` содержит КАЖДЫЙ из перечисленных. */
+  tags?: readonly string[];
   /** Потолок выборки (дефолт 100, максимум 1000). */
   limit?: number;
   /** Пропуск записей (пагинация). */

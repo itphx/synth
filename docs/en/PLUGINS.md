@@ -66,7 +66,12 @@ and they land in the existing subsystems (`SystemPromptComposer`, `GatewayProvid
 - get embeddings through the gateway (`facade.embed`) — with the same guards, rate limit and
   audit as ordinary LLM calls (§4.6);
 - read its own settings (`facade.getSettings`) — the record of its own plugin in `plugins.json`
-  (§4.7).
+  (§4.7); the user writes them through `PUT /api/v2/plugins/:name/settings`, the form schema is
+  `provides.settings` (§3.3);
+- obfuscate/deobfuscate session secrets (`facade.secrets`, §4.8) — so as not to store a secret in
+  memory and to substitute a value for external I/O;
+- declare itself a **memory provider** (`provides.memory`, §3.2) and declare instance pipeline
+  templates (`provides.pipelines`, §3.4).
 
 ### 1.2. What a plugin cannot do
 
@@ -119,7 +124,7 @@ plugins (the ones living in this repository) are checked by the `pnpm plugins:ch
 compares the `host` of every `synth.pack` — including the `docker/plugins/*` staging output — with the
 Synth version and fails if the range does not cover it. Practical consequence: **the lower bound is
 raised together with dropping support for older versions**, while in-tree plugins keep **no upper
-bound** (`"\>=0.12.0"` in `synth-plugin-memory`): compatibility is held by the semver gate of the
+bound** (`"\>=0.12.0"` in `synth-memory`): compatibility is held by the semver gate of the
 contracts (`contracts`), and a closed minor range requires a manual bump on every release where a
 single missed PR silently kills the plugin again — exactly what happened on 0.14. For **third-party**
 plugins a closed range (`>=0.14.0 <0.15.0`) remains the rule: the author has no gate in CI, and
@@ -434,7 +439,18 @@ gate the plugin did not pass.
 "provides": {
   "tools": ["notes_search"],
   "promptBlocks": [{ "key": "plugin.my-plugin.notes", "tier": "context", "order": 120, "title": "Project notes" }],
-  "llmFilters": [{ "id": "plugin:my-plugin:dlp", "phase": "pre_request", "failMode": "closed", "timeoutMs": 200 }]
+  "llmFilters": [{ "id": "plugin:my-plugin:dlp", "phase": "pre_request", "failMode": "closed", "timeoutMs": 200 }],
+  "memory": { "title": "Project memory", "description": "Facts and search", "capabilities": ["search", "write"] },
+  "settings": {
+    "type": "object",
+    "properties": {
+      "limit": { "type": "integer", "title": "Limit", "minimum": 1, "maximum": 50, "default": 10 },
+      "mode": { "type": "string", "enum": ["fast", "deep"], "default": "fast" }
+    }
+  },
+  "pipelines": [
+    { "id": "plugin:my-plugin:nightly", "definition": { "name": "Nightly run", "mode": "act", "nodes": [ /* … */ ], "exits": [{ "kind": "none" }] } }
+  ]
 }
 ```
 
@@ -443,14 +459,76 @@ gate the plugin did not pass.
 | `tools[]` | an array of strings | non-empty, without duplicates; **local** names (without the `plugin_` prefix) |
 | `promptBlocks[]` | `{ key, tier, order, title?, provenance? }` | `tier` — only `context`/`volatile`; `stable` is invalid; `key` is unique within the array; `order` is an integer; extra fields are forbidden |
 | `llmFilters[]` | `{ id, phase, failMode?, timeoutMs? }` | `phase` — `pre_request`/`post_response`/`embedding`; `timeoutMs` is a positive integer; extra fields are forbidden |
+| `memory` | `{ title?, description?, capabilities? }` | ADR-160: the plugin is a **memory provider** (§3.2). The schema is strict — an extra field is a manifest error |
+| `settings` | a simplified JSON Schema (object) | ADR-160: the plugin settings schema for the UI and for write validation (§3.3) |
+| `pipelines[]` | `{ id, path?, definition? }` | an inline `definition` in the `PipelineSpec` format — an **instance template** (§3.4) |
 
-The `mcp`/`skills`/`agents`/`pipelines` keys are usually empty for a plugin: they belong to other
-extension classes. If a plugin declares `tools`/`promptBlocks`/`llmFilters`, the **actual
-registrations must match the declaration by name** — otherwise activation is rejected with
+The `mcp`/`skills`/`agents` keys are usually empty for a plugin: they belong to other extension
+classes (content packs, add-ons). If a plugin declares `tools`/`promptBlocks`/`llmFilters`, the
+**actual registrations must match the declaration by name** — otherwise activation is rejected with
 `plugin.provides_mismatch` (§4.4).
 
 > **An empty `provides` is invalid.** A plugin without a single contribution will not install:
 > `validatePackManifest` requires at least one element.
+
+### 3.2. `provides.memory` — a memory provider (ADR-160)
+
+Once `provides.memory` is declared, the plugin becomes a **memory provider**: the core lists it in the
+registry (`GET /api/v2/memory/providers`), and the project/session policy
+(`project.memory.provider` → `plugins.memory.defaultProvider`) selects **one** provider per project
+(specification — `docs/MEMORY.md` §1–§2, Russian).
+
+```json
+{ "provides": { "memory": { "title": "Synth memory", "description": "…", "capabilities": ["search", "write", "index"] } } }
+```
+
+| Rule | Details |
+|---|---|
+| `title?` / `description?` | metadata for the UI and the registry |
+| `capabilities?` | an **optional** declaration of what the provider can do (UI only), not a permission; non-empty strings without duplicates |
+| strict schema | `.strict()` — a typo in the manifest is a manifest error, not a silent pass |
+| `inline` only | the provider needs `facade.memory`/`facade.embed`; `provides.memory` on a `remote` plugin fails activation |
+| a memory tool is required | at least one registered tool with the `memory` capability, otherwise activation is rejected |
+| trust `community` | activation requires an explicit approve (`plugin.approval_required`, TTL 24 h; §7.3) |
+| explicitness | having a tool with the `memory` capability does **not** make a provider by itself — the declaration is required |
+
+### 3.3. `provides.settings` — the plugin settings schema
+
+A **simplified** JSON-Schema-compatible schema (no full JSON-Schema renderer is pulled into the UI —
+the form is generated without it, `packages/shared/src/types/settings-schema.ts`):
+
+| What | Supported |
+|---|---|
+| root | `{ type: 'object', title?, description?, properties? }` |
+| field | `type` — `string` / `number` / `integer` / `boolean` / `object` |
+| field metadata | `title`, `description`, `default` |
+| constraints | `enum` (a non-empty array of values of the same type — only `string`/`number`/`integer`), `minimum`/`maximum` (only `number`/`integer`) |
+| nesting | `properties` — only on `object`, recursively |
+| required | there are no required fields: a missing optional field is allowed |
+| strictness | unknown keys of an object (the root and a nested `object` field) under a declared schema → a value validation error; an unknown field of the **schema** → a manifest parse error |
+
+**Where it is used.** The schema is returned by `GET /api/v2/plugins/:name/settings` (`schema`), the
+`PUT /api/v2/plugins/:name/settings` body is validated against it (`400 VALIDATION_ERROR` with
+details), and the form in the admin “Plugins” section is generated from it. Without a schema the
+settings have an arbitrary shape (any object is accepted). The values are read by the plugin itself
+via `facade.getSettings` (§4.7).
+
+### 3.4. `provides.pipelines` — plugin pipelines (inline definitions)
+
+A plugin declares **instance pipeline templates**: `{ id, definition }`, where `definition` is the
+engine specification `PipelineSpec` (`docs/PIPELINES.md` §2.2, Russian; without the server fields
+`version`/`status`/`projectId` — the sync fills them in).
+
+| Rule | Details |
+|---|---|
+| id | `plugin:<plugin name>:<id>` (the naming rule — §2.3.1; if the contribution id and the `definition` id diverge, the contribution id wins with a `warn`) |
+| shape | `mode`, `nodes`, `exits` (plus optional `io`/`vars`) — `packPipelineSpecDefinitionSchema` (`shared/src/types/pack.ts`); the ADR-100 legacy shape (`steps`) stays valid for content packs only and never becomes an engine template |
+| activation | on instance start and on plugin lifecycle hooks the host calls `syncPluginPipelines`: it creates a `scope:'instance'` record (`installedBy: {pack, version}`) and a published version `1` (`publishedBy: 'system'`) |
+| idempotency | an existing template is **not overwritten** (a UI edit of the template survives restarts) |
+| deactivation | templates of an inactive plugin (and pipelines removed from the manifest) are deleted; legacy templates with the `builtin` provenance are not touched by the sync |
+| errors | an invalid specification of one pipeline does not break the others and does not fail the start (a log record and `failed`) |
+
+Details and examples — `docs/PIPELINES.md` §2.16 (Russian).
 
 ---
 
@@ -471,6 +549,13 @@ export interface PluginFacade {
   memory?: {                                  // the memory service (§4.5); may be absent
     readonly facts: MemoryFactRepository;
     readonly indexes: MemoryIndexRepository;
+  };
+  embed(texts: readonly string[], opts?: { provider?: string; model?: string }): Promise<number[][]>;
+  getSettings<T extends Record<string, unknown>>(): Readonly<T>;
+  secrets?: {                                  // ADR-160: obfuscation/deobfuscation (§4.8)
+    obfuscate(sessionId: string, text: string): Promise<string>;
+    deobfuscate(sessionId: string, text: string): Promise<string>;
+    containsSecrets(text: string): boolean;
   };
 }
 ```
@@ -526,6 +611,8 @@ concatenation, one manifest. In the manifest (`GET /api/v2/sessions/:id/prompt`)
 | no turn question | `query` is not set for the `task` subagent and for a pipeline step; a `volatile` block should sensibly stay empty in that case (the host does not require it) |
 | prompt override | if the session has `settings.systemPrompt`, plugin blocks are **not added** (the user prompt replaces everything) |
 | the `task` subagent | a known limitation: the subagent prompt is assembled outside the Composer, so a plugin block does not get there |
+| Tool names in the block text | ADR-160: write `{{tool:<local>}}` placeholders — the host substitutes the full name `plugin_<ns>_<local>` from `provides.tools[]`; if any placeholder stays unresolved, the block is **not added** to the prompt and a `warn` is logged (fail-closed) |
+| Blocks of memory providers | ADR-160: the host collects blocks of memory-provider plugins **only for the provider selected** by the project policy (`project.memory.provider` → `plugins.memory.defaultProvider`); with no provider selected, the blocks of all memory providers are excluded, other plugins are untouched |
 | a pipeline step | it goes through the Composer, but with a narrowed context: `sessionId` = `pipeline:<runId>:<nodeId>`, `query`/`turnId`/`timestamp` are not filled in |
 
 **Example: a block with retrieval against the turn's question.**
@@ -668,7 +755,8 @@ local name: `^[A-Za-z0-9][A-Za-z0-9_-]*$`, the `plugin_` prefix is forbidden (ot
 
 **The capabilities.** Mandatory and non-empty, the values are from `ToolCapability`: `file_read`,
 `file_write`, `shell`, `search`, `web`, `git_read`, `git_write`, `task`, `user`,
-`memory` (memory: `memory_search`/`memory_write`/`memory_forget`) (`mcp` and `runtime`
+`memory` (memory: provider tools — `search`/`write`/`forget`/`index`/`consolidate`/`graph`, full
+names `plugin_synth_memory_*`) (`mcp` and `runtime`
 are **reserved**: the first is the MCP layer, the second is core primitives that an admin cannot
 disable). Without capabilities the tool would be invisible to the permission layer and to the
 admin's disabling, therefore the registration is rejected.
@@ -936,6 +1024,15 @@ discover the contents of a foreign memory.
 service configured. That is **not an activation error**: a plugin must check for the service
 (feature detection) and work correctly without it.
 
+**Secrets and the event (ADR-160 F7).** Through the scoped wrapper (`engine/plugins/scoped-memory.ts`):
+
+- when a **fact** is written, the host secret policy applies (`MemorySecretPolicy`: `reject` — the
+  default, `mask`, `off`): a text with a secret pattern is not written, and the error carries the
+  machine code `MEMORY_SECRET_REJECTED` (no secret value in the message);
+- every successful fact or index mutation publishes `memory.updated` to the instance channel
+  (`{ scope: 'facts'|'indexes', action, id?, provider? }` — no fact texts and no index corpus);
+- for safe text storage and secret substitution in external I/O there is `facade.secrets` (§4.8).
+
 **`inline` only.** Over the wire (`out-of-process`, §5) the memory service is not exported: a
 remote plugin receives only serializable DTOs (§5.3).
 
@@ -1025,11 +1122,50 @@ The rules:
 - **The snapshot is read on every call** (the file is small), so changes apply **without a
   restart**. The effect on the already registered contributions (prompt blocks, filters,
   tools) is up to the plugin.
-- **There is no change event**: there is no per-plugin settings writer yet (nor an API to
-  change them) — a dead API is not introduced.
+- **The schema is `provides.settings`** (§3.3): the API returns it, the write is validated against it
+  and the UI form is generated from it. Without a schema the settings have an arbitrary shape (any
+  object is accepted).
+
+**Writing and the API (ADR-160 F5, S6).** The writer now exists: `writePluginSettings`
+(`engine/plugins/settings.ts`) — an atomic read-modify-write (tmp → rename, ADR-005) that keeps the
+records of the other plugins and the `enabled` flag of its own; the file is read on every
+`getSettings`, so the plugin sees the new value without a restart. HTTP surface (**ADMIN** in
+managed; `docs/API_V2.md` §5.36):
+
+| Method | Path | Response |
+|---|---|---|
+| GET | `/api/v2/plugins/:name/settings` | `{ plugin, settings, schema? }` — `schema` comes from `provides.settings` of the installed plugin |
+| PUT | `/api/v2/plugins/:name/settings` | the body is strictly `{ settings: { … } }` → `{ plugin, settings }`; schema validation: `400 VALIDATION_ERROR` with `details: string[]` |
+
+After a successful write: a plugin audit record (action `settings` — the setting values are never
+journaled) and the `plugins.updated { action: 'settings' }` event on the instance channel
+(invariant 27) — clients and the UI re-read the value without a reload.
 
 **`inline` only.** Over the wire (`out-of-process`, §5) the service is not exported: protocol
 v1 covers only the three extension points (§5.3).
+
+### 4.8. Session secrets (`facade.secrets`, ADR-160 F7)
+
+A plugin tool does not receive `ctx.extra` with core internals (`narrowToolContext`), so it could
+neither mask a session secret before storing it nor substitute a value for external I/O. The service
+gives the plugin the only seam to the session obfuscation map (ADR-036) and the vault resolver
+(ADR-151):
+
+```typescript
+const mask = await facade.secrets?.obfuscate(sessionId, text);   // known secrets → placeholders
+const real = await facade.secrets?.deobfuscate(sessionId, text); // inverse substitution (fail-closed)
+const bad = facade.secrets?.containsSecrets(text);              // does the text contain secret patterns
+```
+
+| Rule | Details |
+|---|---|
+| `obfuscate(sessionId, text)` | masks the session map values, the allowed `obfuscationRefs` and the vault values available to the session; new values are appended to the session map/refs by a pinpoint metadata mutation |
+| `deobfuscate(sessionId, text)` | restores values from placeholders; an unresolved v2 token is **fail-closed** `SECRET_UNRESOLVED` (never swallowed) |
+| `containsSecrets(text)` | pattern detection without revealing the values |
+| the obfuscation session | the map/refs of this session; if both are empty and `parentId` exists — the parent's map (a subagent); no session — an error |
+| audit | on an actual substitution/detection — a `scope:'vault'`, `action:'use'`, `actor:'plugin:<name>'`, `after:{consumer, op, count}` record — **without values and text** (invariant 13; best-effort) |
+| service absent | `facade.secrets === undefined` — feature detection: the plugin must degrade (the core still runs the secret detector on the port, §4.5) |
+| `inline` only | the service is not exported over the wire |
 
 ---
 
@@ -1890,6 +2026,10 @@ facade service (`facade.embed`); they have a `code` field (`PluginFacadeError`).
 | `plugin.embed_invalid_result` | the provider returned a number of vectors different from the number of texts, or vectors of different lengths | this is a provider/configuration problem, not a plugin one; retrying makes no sense |
 
 Provider errors themselves arrive **as is** (not wrapped) — the plugin sees the reason.
+
+A refused write with a secret (the memory port secret policy, §4.5) carries the
+`MEMORY_SECRET_REJECTED` code: the message says the text contains a secret, with no value in it —
+the model learns not to store secrets.
 
 ---
 

@@ -43,7 +43,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT" || die "не удалось перейти в корень репозитория: $ROOT"
 PLUGIN_DIR="$ROOT/packages/plugin-memory"
-PLUGIN_NAME="synth-plugin-memory"
+PLUGIN_NAME="synth-memory" # id плагина в synth.pack (ADR-160); npm-пакет — @itphx/synth-plugin-memory
 OUT_DIR="$ROOT/docker/plugins"
 DEST="$OUT_DIR/$PLUGIN_NAME"
 
@@ -70,6 +70,10 @@ pnpm --filter "@itphx/synth-plugin-memory" build
 
 info "── раскладка в docker/plugins/$PLUGIN_NAME ──"
 rm -rf "$DEST" # идемпотентность: прошлая раскладка удаляется целиком
+# ADR-160: до переименования плагина раскладка лежала под старым id — убираем,
+# иначе в образ уехали бы два плагина памяти (старый манифест с битыми именами тулов).
+rm -rf "$OUT_DIR/synth-plugin-memory"
+
 mkdir -p "$DEST/dist"
 cp "$PLUGIN_DIR/synth.pack" "$DEST/synth.pack"
 cp "$PLUGIN_DIR/dist/index.js" "$DEST/dist/index.js"

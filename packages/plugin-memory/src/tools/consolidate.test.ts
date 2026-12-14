@@ -1,5 +1,5 @@
 /**
- * М4a: тесты тула `memory_consolidate` (консолидация фактов памяти).
+ * М4a: тесты тула `consolidate` (консолидация фактов памяти).
  *
  * Проверяются: имя и capability тула, скоуп по проекту сессии (аргумент
  * модели игнорируется), пробный прогон (`dryRun`), понятная ошибка при
@@ -66,7 +66,7 @@ async function statusOf(storage: StorageContext, id: string): Promise<string | u
   return (await storage.memoryFacts.get(id))?.status;
 }
 
-describe('тул memory_consolidate', () => {
+describe('тул consolidate', () => {
   it('имя тула и capability — как в манифесте', () => {
     const { tool } = makeTool(fakeNgramEmbed);
     expect(tool.name).toBe(MEMORY_CONSOLIDATE_TOOL_NAME);

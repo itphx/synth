@@ -211,7 +211,9 @@ describe('Гибрид: правая панель (remote-ветки роуто�
       { requireAuth: createMockAuth().requireAuth } as never,
       {
         ...(indexes ? { memory: { indexes: indexes as never } } : {}),
-        isPluginActive: () => true,
+        // ADR-160: активность по имени провайдера; дефолт инстанса задан.
+        isPluginActive: (providerName: string) => providerName === 'synth-memory',
+        defaultProvider: 'synth-memory',
         getRemoteClient: () => asClient(remote),
       },
     ));

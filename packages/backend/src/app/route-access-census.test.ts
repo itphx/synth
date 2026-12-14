@@ -496,6 +496,11 @@ const DECLARED_PARAM_ROUTES: readonly ParamRoute[] = [
   r('PATCH', '/api/v2/memory/indexes/:id', G_ADMIN, [403], { body: {} }),
   r('DELETE', '/api/v2/memory/indexes/:id', G_ADMIN, [403]),
   r('POST', '/api/v2/memory/indexes/:id/rebuild', G_ADMIN, [403], { body: {} }),
+  // ADR-160 Ф8: провайдеры/статистика/очистка и правка видимости факта —
+  // тот же ADMIN-guard портала.
+  r('GET', '/api/v2/memory/providers/:name/stats', G_ADMIN, [403]),
+  r('DELETE', '/api/v2/memory/providers/:name/data', G_ADMIN, [403]),
+  r('PATCH', '/api/v2/memory/facts/:id', G_ADMIN, [403], { body: { tags: ['x'] } }),
 
   // --- Вложения (ADR-115): staging без сессии, content-addressed ---
   r('GET', '/api/v2/attachments/:sha256', G_SCOPE, [404]),
@@ -512,6 +517,9 @@ const DECLARED_PARAM_ROUTES: readonly ParamRoute[] = [
   r('POST', '/api/v2/packs/:name/approve', G_ADMIN, [403], { body: {} }),
   r('DELETE', '/api/v2/packs/:name', G_ADMIN, [403]),
   r('GET', '/api/v2/plugins/:name', G_ADMIN, [403]),
+  // ADR-160 Ф5: настройки плагина (чтение и запись — только ADMIN).
+  r('GET', '/api/v2/plugins/:name/settings', G_ADMIN, [403]),
+  r('PUT', '/api/v2/plugins/:name/settings', G_ADMIN, [403], { body: { settings: {} } }),
   r('POST', '/api/v2/plugins/:name/approve', G_ADMIN, [403], { body: {} }),
   r('DELETE', '/api/v2/plugins/:name', G_ADMIN, [403]),
   r('POST', '/api/v2/plugins/:name/enable', G_ADMIN_OR_SCOPE, [403], { body: {} }),

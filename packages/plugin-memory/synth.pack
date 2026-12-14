@@ -1,5 +1,5 @@
 {
-  "name": "synth-plugin-memory",
+  "name": "synth-memory",
   "version": "0.1.0",
   "kind": "plugin",
   "description": "Память агентов: факты с provenance, recall по вопросу хода, поиск/запись/отзыв фактов, консолидация дубликатов, граф сущностей",
@@ -11,23 +11,268 @@
   },
   "mode": "inline",
   "provides": {
+    "pipelines": [
+      {
+        "id": "plugin:synth-memory:consolidation",
+        "definition": {
+          "id": "plugin:synth-memory:consolidation",
+          "name": "Память: консолидация сессии",
+          "description": "Извлекает устойчивые утверждения из сессии (вход: sessionId в payload триггера) и записывает их в память как факты. Запуск: вручную (trigger.kind=manual, по умолчанию) или по расписанию (trigger.kind=schedule) — триггер задаётся при запуске прогона.",
+          "mode": "act",
+          "io": {
+            "input": {
+              "type": "object",
+              "properties": {
+                "sessionId": {
+                  "type": "string",
+                  "description": "Идентификатор сессии, из которой извлекаются факты"
+                }
+              },
+              "required": [
+                "sessionId"
+              ]
+            }
+          },
+          "vars": {
+            "sessionId": "trigger.payload.sessionId"
+          },
+          "nodes": [
+            {
+              "id": "consolidate",
+              "kind": "agent",
+              "title": "Консолидация сессии в память",
+              "agent": "assistant",
+              "prompt": "Консолидация сессии в память: извлеки устойчивые утверждения и запиши их как факты.\n\nВход шага: идентификатор сессии (sessionId) — он передан в блоке [INPUT].\n\nШаги:\n1. Прочитай сессию тулом `read_session_reference` (параметр `session_id` = sessionId из входа). Если сессии нет или она пустая — верни отчёт `{\"candidates\": 0, \"written\": 0}` и причину.\n2. Выдели только УСТОЙЧИВЫЕ утверждения: принятые решения, ограничения и правила, ссылки на важные артефакты/системы, устойчивые предпочтения. Не бери разовые договорённости, вопросы, рассуждения и догадки. Ничего не выдумывай: в память идёт только то, что прямо следует из текста сессии.\n3. Каждое утверждение запиши отдельным вызовом тула записи факта `plugin_synth_memory_write`:\n   - `text` — одно самодостаточное утверждение (не пересказ диалога);\n   - `kind` — по смыслу: `decision` (решение), `constraint` (ограничение/правило), `reference` (ссылка на артефакт или систему), `preference` (устойчивое предпочтение), `observation` — только если ничего лучше не подходит;\n   - `confidence` — 0..1, насколько утверждение устойчиво;\n   - `ttlDays` — только если в сессии явно назван срок; иначе не указывай (факт бессрочный).\n   Дубли не создавай: если такое утверждение уже есть в памяти, пропусти его.\n4. Если тула записи факта нет в наборе инструментов — ничего не записывай и объясни это в отчёте.\n5. В конце верни короткий отчёт одной строкой в формате JSON: `{\"candidates\": <сколько кандидатов найдено>, \"written\": <сколько фактов записано>}`.",
+              "input": [
+                "trigger.payload.sessionId"
+              ],
+              "timeoutSec": 600
+            }
+          ],
+          "exits": [
+            {
+              "kind": "none"
+            }
+          ]
+        }
+      },
+      {
+        "id": "plugin:synth-memory:consolidate-facts",
+        "definition": {
+          "id": "plugin:synth-memory:consolidate-facts",
+          "name": "Память: слияние дублей фактов",
+          "description": "Находит дубли среди фактов памяти и сливает их (оставляет одно утверждение, остальные помечает заменёнными). Запуск: вручную (trigger.kind=manual, по умолчанию) или по расписанию (trigger.kind=schedule).",
+          "mode": "act",
+          "io": {
+            "input": {
+              "type": "object",
+              "properties": {}
+            }
+          },
+          "nodes": [
+            {
+              "id": "consolidate-facts",
+              "kind": "tool",
+              "title": "Слияние дублей фактов",
+              "tool": "plugin_synth_memory_consolidate",
+              "toolArgs": {
+                "dryRun": false
+              },
+              "timeoutSec": 600
+            }
+          ],
+          "exits": [
+            {
+              "kind": "none"
+            }
+          ]
+        }
+      },
+      {
+        "id": "plugin:synth-memory:reindex",
+        "definition": {
+          "id": "plugin:synth-memory:reindex",
+          "name": "Память: переиндексация проекта",
+          "description": "Пересобирает все индексы памяти проекта (файлы и факты). Запуск: вручную (trigger.kind=manual, по умолчанию) или по расписанию (trigger.kind=schedule).",
+          "mode": "act",
+          "io": {
+            "input": {
+              "type": "object",
+              "properties": {}
+            }
+          },
+          "nodes": [
+            {
+              "id": "reindex",
+              "kind": "tool",
+              "title": "Переиндексация проекта",
+              "tool": "plugin_synth_memory_index",
+              "toolArgs": {
+                "action": "rebuild_all",
+                "wait": true
+              },
+              "timeoutSec": 900
+            }
+          ],
+          "exits": [
+            {
+              "kind": "none"
+            }
+          ]
+        }
+      }
+    ],
+    "memory": {
+      "title": "Память Synth",
+      "description": "Факты с provenance, гибридный recall, индексы корпуса",
+      "capabilities": [
+        "search",
+        "write",
+        "forget",
+        "index",
+        "consolidate",
+        "graph"
+      ]
+    },
+    "settings": {
+      "type": "object",
+      "title": "Память Synth — настройки",
+      "description": "Параметры блоков фактов/recall, лимитов поиска, консолидации и индивидуальной памяти агентов",
+      "properties": {
+        "factsLimit": {
+          "type": "integer",
+          "title": "Фактов в блоке",
+          "description": "Сколько фактов показывать в блоке «Факты памяти»",
+          "minimum": 1,
+          "maximum": 20,
+          "default": 6
+        },
+        "recallLimit": {
+          "type": "integer",
+          "title": "Фактов в recall",
+          "description": "Сколько фактов показывать в блоке воспоминания по вопросу хода",
+          "minimum": 1,
+          "maximum": 20,
+          "default": 5
+        },
+        "minScore": {
+          "type": "number",
+          "title": "Порог скоринга",
+          "description": "Минимальный порог keyword-скоринга для recall (0..1)",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 0.34
+        },
+        "topK": {
+          "type": "integer",
+          "title": "Результатов поиска",
+          "description": "Сколько результатов отдавать из поиска по индексу корпуса",
+          "minimum": 1,
+          "maximum": 50,
+          "default": 5
+        },
+        "consolidateThreshold": {
+          "type": "number",
+          "title": "Порог консолидации",
+          "description": "Порог косинусной похожести для слияния дубликатов фактов",
+          "minimum": 0.5,
+          "maximum": 0.99,
+          "default": 0.9
+        },
+        "embeddingModel": {
+          "type": "string",
+          "title": "Модель эмбеддингов",
+          "description": "Модель эмбеддингов (пусто — модель инстанса)",
+          "default": ""
+        },
+        "dimensionProbeTtlMs": {
+          "type": "integer",
+          "title": "TTL пробы размерности",
+          "description": "Время жизни кэша пробы размерности вектора, мс (0 — без кэша)",
+          "minimum": 0,
+          "maximum": 600000,
+          "default": 30000
+        },
+        "agentMemory": {
+          "type": "object",
+          "title": "Индивидуальная память агентов",
+          "description": "Факты, адресованные конкретному агенту (audience = agent)",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "title": "Включена",
+              "description": "Разрешить индивидуальную память агентов",
+              "default": true
+            },
+            "defaultAudience": {
+              "type": "string",
+              "title": "Аудитория по умолчанию",
+              "description": "Кому адресован факт, записанный агентом без явного указания (agent — только пишущему агенту, shared — всем)",
+              "enum": ["agent", "shared"],
+              "default": "agent"
+            },
+            "agentFactsLimit": {
+              "type": "integer",
+              "title": "Фактов агента в блоке",
+              "description": "Сколько agent-фактов показывать в блоке фактов",
+              "minimum": 0,
+              "maximum": 20,
+              "default": 3
+            },
+            "allowInstanceWrite": {
+              "type": "boolean",
+              "title": "Запись инстансных фактов",
+              "description": "Разрешить агентам писать факты со скоупом instance",
+              "default": true
+            }
+          }
+        },
+        "tags": {
+          "type": "object",
+          "title": "Теги",
+          "description": "Метки фактов для фильтрации и boost в recall",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "title": "Включены",
+              "description": "Использовать теги при записи и поиске фактов",
+              "default": true
+            },
+            "max": {
+              "type": "integer",
+              "title": "Тегов на факт",
+              "description": "Максимальное число тегов на один факт",
+              "minimum": 0,
+              "maximum": 8,
+              "default": 8
+            }
+          }
+        }
+      }
+    },
     "tools": [
-      "memory_search",
-      "memory_write",
-      "memory_forget",
-      "memory_index",
-      "memory_consolidate",
-      "memory_graph"
+      "search",
+      "write",
+      "forget",
+      "index",
+      "consolidate",
+      "graph"
     ],
     "promptBlocks": [
       {
-        "key": "plugin.synth-plugin-memory.facts",
+        "key": "plugin.synth-memory.guide",
+        "tier": "context",
+        "order": 25,
+        "title": "Инструкция по работе с памятью"
+      },
+      {
+        "key": "plugin.synth-memory.facts",
         "tier": "context",
         "order": 100,
         "title": "Факты памяти"
       },
       {
-        "key": "plugin.synth-plugin-memory.recall",
+        "key": "plugin.synth-memory.recall",
         "tier": "volatile",
         "order": 110,
         "title": "Воспоминание по вопросу хода"

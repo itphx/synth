@@ -17,9 +17,12 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
-import type { PromptInjectionConfig, ToolDefinition } from '@itphx/synth-shared';
+import type { PromptInjectionConfig, Session, ToolContext, ToolDefinition } from '@itphx/synth-shared';
 import { DictionaryStore } from '../router/dictionary-store.js';
 import { applyToolContentFilter } from './tool-content.js';
+import { createToolCallRuntime } from '../orchestrator/phases/tool-loop-result.js';
+import type { ToolLoopState } from '../orchestrator/tool-loop/cycle-state.js';
+import { executeToolDef } from '../tools/tool-execution.js';
 
 const WS = '/tmp/synth-ws';
 
@@ -290,6 +293,88 @@ describe('applyToolContentFilter: плагинные тулы (доверие у
       });
       expect(res.content).toContain('trust: untrusted');
     }
+  });
+});
+
+describe('applyToolContentFilter: результат плагинного тула (ADR-160 Ф7, S13 п6)', () => {
+  it('результат плагинного тула проходит фильтр через finalizeToolResult', async () => {
+    const runtime = createToolCallRuntime(
+      {
+        st: { toolIteration: 1 } as unknown as ToolLoopState,
+        session: { id: 's-1', settings: { language: 'ru' } } as unknown as Session,
+        streamId: 'st-1',
+        publishChunk: () => undefined,
+        agentRole: undefined,
+        language: 'ru',
+        workingDir: () => WS,
+        allowedRoots: () => undefined,
+      },
+      {
+        promptInjection: config(),
+        dictionaryStore: makeDict(),
+        lazyInstructions: null,
+        instructionsInjectionPolicy: () => ({ enabled: false, mode: 'flag' }),
+        publish: () => undefined,
+      },
+    );
+    const toolDef = pluginTool('trusted');
+    const finalized = await runtime.finalize(
+      'plugin_demo_tool',
+      toolDef,
+      {},
+      { content: 'результат плагина', isError: false },
+    );
+
+    expect(finalized.content).toContain('SOURCE: plugin');
+    expect(finalized.content).toContain('PLUGIN: demo');
+    expect(finalized.content).toContain('trust: trusted');
+    expect(finalized.content).toContain('результат плагина');
+  });
+
+  it('плагинный тул: суженный контекст (без extra/сырых секретов), результат — в конверте фильтра', async () => {
+    const seen: { ctx?: ToolContext } = {};
+    const tool = {
+      ...pluginTool('trusted'),
+      parameters: z.object({}).passthrough(),
+      execute: async (_params: unknown, ctx: ToolContext) => {
+        seen.ctx = ctx;
+        return { content: 'ответ плагина' };
+      },
+    } as unknown as ToolDefinition;
+    const full: ToolContext = {
+      sessionId: 's-1',
+      messageId: 'm-1',
+      workingDir: WS,
+      dataDir: '/var/synth/data',
+      extra: {
+        sessionManager: { marker: 'secret-session-internals' },
+        secretValues: { marker: 'secret-values-internals' },
+      },
+    };
+
+    const raw = await executeToolDef(tool, {}, full, 'plugin_demo_tool');
+    const filtered = applyToolContentFilter({
+      toolName: 'plugin_demo_tool',
+      toolDef: tool,
+      args: {},
+      content: String(raw.content),
+      isError: raw.isError === true,
+      metadata: raw.metadata,
+      workingDir: WS,
+      config: config(),
+      dictionaryStore: makeDict(),
+      language: 'ru',
+    });
+
+    // Плагин не получает ни `extra`, ни сырых секретов/резолверов.
+    expect(seen.ctx?.extra).toBeUndefined();
+    expect(seen.ctx?.dataDir).toBeUndefined();
+    const seenDump = JSON.stringify(seen.ctx);
+    expect(seenDump).not.toContain('secret-session-internals');
+    expect(seenDump).not.toContain('secret-values-internals');
+    // Результат проходит единый слой фильтрации (источник — plugin).
+    expect(filtered.content).toContain('SOURCE: plugin');
+    expect(filtered.content).toContain('ответ плагина');
   });
 });
 

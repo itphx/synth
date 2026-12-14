@@ -2493,6 +2493,7 @@ scheduler:
 | `plugins.managedReadonly` | Management-плагин (`deployDir`, lock `source: 'deploy'`) **нельзя** снять или переустановить через API/CLI — `403 plugin.managed_readonly`. Меняется только новым образом/переразвёртыванием. Действует независимо от режима инстанса | `true` |
 | `plugins.embeddingProvider` | Провайдер эмбеддингов для сервиса фасада `facade.embed` (ADR-090, WP-F). Пусто — эмбеддинги не сконфигурированы: `facade.embed` бросает `plugin.embedding_not_configured` (плагин сам решает, деградировать ли). Плагин может перекрыть провайдера/модель в вызове | `''` |
 | `plugins.embeddingModel` | Модель эмбеддингов для `facade.embed`. Пусто — берётся дефолтная модель провайдера | `''` |
+| `plugins.memory.defaultProvider` | ADR-160: имя плагина-провайдера памяти по умолчанию (провайдер — активный `inline`-плагин с `provides.memory`, см. [MEMORY.md](./MEMORY.md) §1–§2) — действует для проектов без `project.memory.provider` и для сессий без проекта; env `SYNTH_PLUGINS_MEMORY_DEFAULT_PROVIDER`; имя, которого нет на инстансе, не ошибка — `missing:true` в `GET /api/v2/memory/providers`. Пусто — памяти нет | `''` |
 | `plugins.hybrid.mode` | Режим **серверной политики плагинов в гибридном режиме** (Ф7): `off` — сервер **не ограничивает** плагины; `allowlist` — разрешены только плагины из `plugins.hybrid.allow` (пустой список — не разрешён никто) | `off` |
 | `plugins.hybrid.allow` | Имена плагинов, которым сервер разрешает работать (релевантно только при `mode: 'allowlist'`) | `[]` |
 

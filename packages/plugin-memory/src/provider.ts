@@ -27,8 +27,10 @@
 import { randomUUID } from 'node:crypto';
 
 import type {
+  MemoryFactAudience,
   MemoryFactQuery,
   MemoryFactRecord,
+  MemoryFactScope,
   MemoryIndexScope,
   PluginFacade,
 } from '@itphx/synth-core';
@@ -36,7 +38,7 @@ import type {
 import { embedTexts } from './engine/embedder.js';
 import { IndexManager, type IndexStatus } from './engine/index-manager.js';
 import type { CreateIndexInput, RebuildIndexInput } from './engine/index-manager.js';
-import { searchIndex, type SearchOutcome } from './engine/search.js';
+import { searchIndex, type SearchItem, type SearchOutcome } from './engine/search.js';
 import {
   FactNotFoundError,
   MemoryUnavailableError,
@@ -48,6 +50,7 @@ import {
 } from './settings.js';
 import { enumOf } from './schema.js';
 import { keywordScore } from './scoring.js';
+import { boostedScore } from './tags.js';
 import type { MemoryTelemetryInput } from './telemetry.js';
 
 /** Порт фактов памяти — тот же тип, что у фасада (`facade.memory.facts`). */
@@ -64,7 +67,7 @@ export const FACT_KIND_VALUES = [
 export type FactKind = (typeof FACT_KIND_VALUES)[number];
 /** Перечень видов фактов (итерация, справка). */
 export const FACT_KINDS: readonly FactKind[] = FACT_KIND_VALUES;
-/** Схема вида факта — по ней хост валидирует аргумент `kind` тула `memory_write`. */
+/** Схема вида факта — по ней хост валидирует аргумент `kind` тула `write`. */
 export const factKindSchema = enumOf(FACT_KIND_VALUES);
 
 /**
@@ -93,12 +96,21 @@ export {
 /** Уверенность факта, записанного агентом без явного `confidence`. */
 export const DEFAULT_FACT_CONFIDENCE = 0.7;
 /**
- * Сколько активных фактов просматриваем за ход.
+ * Сколько активных фактов просматриваем за ход (после фильтра видимости).
  *
  * Потолок выборки порта — 1000, дефолт — 100; здесь берём 200: этого хватает
  * и блоку фактов, и recall, а лишнее не тянем из хранилища.
  */
 export const CANDIDATE_LIMIT = 200;
+
+/**
+ * Потолок выборки из порта при фильтрации видимости в памяти.
+ *
+ * Видимость (и фильтры) применяются после чтения, поэтому из хранилища нужно
+ * брать с запасом — иначе лимит порта отрезал бы видимые факты до фильтра.
+ * Значение равно потолку порта (`resolveCollectionLimit` — 1000).
+ */
+export const MAX_FACT_SCAN_LIMIT = 1000;
 
 /**
  * Потолок выборки фактов для **инстансного** индекса (источник `facts`).
@@ -108,13 +120,20 @@ export const CANDIDATE_LIMIT = 200;
  */
 export const INSTANCE_FACTS_LIMIT = 1000;
 
-/** Скоуп фактов в ходе: проект сессии (не задан — только факты без проекта). */
+/**
+ * Скоуп фактов в ходе (ADR-160): проект сессии и роль агента.
+ *
+ * Видимость факта определяется обеими осями (`audience` × `scope`) — правило
+ * одно в {@link isFactVisible} для блоков промпта, тулов и индекса.
+ */
 export interface FactScope {
   /** Проект сессии (`ctx.projectId`); не задан — сессия без проекта. */
   projectId?: string;
+  /** Роль агента хода (`ctx.agentRole`); нужна для своих agent-фактов. */
+  agentRole?: string;
 }
 
-/** Вход записи факта (тул `memory_write`). */
+/** Вход записи факта (тул `write`). */
 export interface WriteFactInput {
   /** Текст утверждения. */
   text: string;
@@ -126,6 +145,16 @@ export interface WriteFactInput {
   confidence?: number;
   /** Срок действия в днях (не задан — бессрочно). */
   ttlDays?: number;
+  /** Кому виден факт (`agent` — только агенту-владельцу, `shared` — всем). */
+  audience?: MemoryFactAudience;
+  /** Где виден факт (`project`/`projects`/`instance`). */
+  scope?: MemoryFactScope;
+  /** Список id проектов для `scope: 'projects'`. */
+  projectIds?: string[];
+  /** Роль агента-владельца (только `audience: 'agent'`). */
+  agentRole?: string;
+  /** Нормализованные теги (retrieval, не видимость). */
+  tags?: string[];
   /** Идентификатор сессии — провенанс записи. */
   sessionId: string;
 }
@@ -138,7 +167,7 @@ export interface WriteFactResult {
   version: number;
 }
 
-/** Вход отзыва факта (тул `memory_forget`). */
+/** Вход отзыва факта (тул `forget`). */
 export interface ForgetFactInput {
   /** id факта, который отзывают. */
   factId: string;
@@ -146,6 +175,10 @@ export interface ForgetFactInput {
   mode: 'supersede' | 'retract';
   /** Новый текст факта (обязателен для `supersede`). */
   text?: string;
+  /** Проект хода — факт вне видимости запроса ведёт себя как «не найден». */
+  projectId?: string;
+  /** Роль агента хода — чужие agent-факты недоступны. */
+  agentRole?: string;
   /** Идентификатор сессии — провенанс новой версии. */
   sessionId: string;
 }
@@ -188,26 +221,86 @@ export function formatFactDate(iso: string | undefined): string {
  */
 export function formatFactLine(fact: MemoryFactRecord): string {
   const { sourceKind, sourceId } = fact.provenance;
-  return `- ${fact.text} (src: ${sourceKind} ${sourceId}, ${formatFactDate(fact.provenance.capturedAt)})`;
+  // S4 (ADR-160): одна секция фактов, agent-факт помечается маркером в строке.
+  const marker = factAudience(fact) === 'agent' ? '[agent] ' : '';
+  return `- ${marker}${fact.text} (src: ${sourceKind} ${sourceId}, ${formatFactDate(fact.provenance.capturedAt)})`;
 }
 
-/** Строка факта с id и уверенностью — формат выдачи тула `memory_search`. */
+/** Строка факта с id и уверенностью — формат выдачи тула `search`. */
 export function formatFactLineWithMeta(fact: MemoryFactRecord): string {
   return `${formatFactLine(fact)}; id: ${fact.id}, conf: ${fact.confidence}`;
 }
 
+/** Аудитория факта с учётом легаси-записей (без поля — `shared`). */
+export function factAudience(fact: MemoryFactRecord): MemoryFactAudience {
+  return fact.audience ?? 'shared';
+}
+
 /**
- * Факт в скоупе хода: проект сессии задан → его факты **и** факты без проекта
- * (общие утверждения видны всем проектам); не задан → только факты **без**
- * проекта (чужие проекты в выдачу не попадают).
- *
- * Единственное место правила скоупа: блоки промпта и тул `memory_search`
- * ходят в хранилище через провайдер — значит, правило одно (docs/MEMORY.md §3,
- * «одна реализация recall»).
+ * Скоуп факта с учётом легаси-записей: нет поля → `project`, если есть
+ * `projectId`, иначе `instance`.
  */
-function inScope(fact: MemoryFactRecord, scope: FactScope): boolean {
-  if (scope.projectId) return fact.projectId === undefined || fact.projectId === scope.projectId;
-  return fact.projectId === undefined;
+export function factScope(fact: MemoryFactRecord): MemoryFactScope {
+  return fact.scope ?? (fact.projectId ? 'project' : 'instance');
+}
+
+/**
+ * Единственное место правила видимости факта (ADR-160).
+ *
+ * - `audience: 'agent'` — виден только агенту-владельцу: `agentRole` факта
+ *   задан и равен роли запроса; нет роли запроса → не виден (чужие
+ *   agent-факты изолированы);
+ * - `scope: 'instance'` — виден всегда;
+ * - `scope: 'project'` — виден, если проект запроса задан и совпадает с
+ *   `fact.projectId`;
+ * - `scope: 'projects'` — виден, если проект запроса входит в `fact.projectIds`.
+ *
+ * Сессия без проекта видит только `instance`-факты (и свои agent-факты — они
+ * всегда `instance`, S10).
+ */
+export function isFactVisible(
+  fact: MemoryFactRecord,
+  ctx: { projectId?: string; agentRole?: string },
+): boolean {
+  if (factAudience(fact) === 'agent') {
+    if (!ctx.agentRole || !fact.agentRole || fact.agentRole !== ctx.agentRole) return false;
+  }
+  const scope = factScope(fact);
+  if (scope === 'instance') return true;
+  if (scope === 'project') return Boolean(ctx.projectId) && fact.projectId === ctx.projectId;
+  if (scope === 'projects') {
+    return Boolean(ctx.projectId) && (fact.projectIds ?? []).includes(ctx.projectId as string);
+  }
+  return false;
+}
+
+/**
+ * Видимость по одной оси `audience` — для инстансного корпуса (`allProjects`),
+ * где проект запроса не задан, но agent-факты чужих ролей утекать не должны.
+ */
+function isAudienceVisible(fact: MemoryFactRecord, agentRole?: string): boolean {
+  if (factAudience(fact) === 'shared') return true;
+  return Boolean(agentRole) && fact.agentRole === agentRole;
+}
+
+/** Специфичность факта для сортировки блока (S4): agent → project → projects → instance. */
+export function factSpecificity(fact: MemoryFactRecord): number {
+  if (factAudience(fact) === 'agent') return 0;
+  const scope = factScope(fact);
+  if (scope === 'project') return 1;
+  if (scope === 'projects') return 2;
+  return 3;
+}
+
+/** Детерминированный порядок фактов блока: специфичность → confidence ↓ → updatedAt ↓ → id ↑. */
+function compareFactPriority(a: MemoryFactRecord, b: MemoryFactRecord): number {
+  const specA = factSpecificity(a);
+  const specB = factSpecificity(b);
+  if (specA !== specB) return specA - specB;
+  if (b.confidence !== a.confidence) return b.confidence - a.confidence;
+  const byUpdated = Date.parse(b.updatedAt) - Date.parse(a.updatedAt);
+  if (!Number.isNaN(byUpdated) && byUpdated !== 0) return byUpdated;
+  return a.id.localeCompare(b.id);
 }
 
 /**
@@ -245,6 +338,37 @@ export class MemoryProviderLite {
   /** Настройки плагина — нормализованные (вне диапазона → дефолт). */
   settings(): MemoryPluginSettings {
     return resolveMemorySettings(this._facade.getSettings());
+  }
+
+  /**
+   * ADR-160 Ф7 (S13 п2–3): защита текста факта перед записью в память.
+   *
+   * - паттерн секрета (`facade.secrets.containsSecrets`) → отказ с кодом
+   *   `MEMORY_SECRET_REJECTED` (факт НЕ сохраняется — модель учится не
+   *   записывать секреты);
+   * - известные секреты сессии (карта/vault-ссылки) → маскируются
+   *   плейсхолдерами (`facade.secrets.obfuscate`), в хранилище лежат они, а не
+   *   значения;
+   * - `facade.secrets` не задан — деградация: текст как раньше (belt-and-braces
+   *   в ядре `scoped-memory` всё равно прогнадёт детектор).
+   */
+  async guardFactText(
+    sessionId: string,
+    text: string,
+  ): Promise<{ ok: true; text: string } | { ok: false; message: string }> {
+    const secrets = this._facade.secrets;
+    if (!secrets) return { ok: true, text };
+    if (secrets.containsSecrets(text)) {
+      return {
+        ok: false,
+        message:
+          'MEMORY_SECRET_REJECTED: текст содержит секрет (токен, ключ или пароль) — ' +
+          'сохранять секреты в памяти запрещено; опишите его без значения или используйте плейсхолдер ⟦SYNTH_SECRET:…⟧',
+      };
+    }
+    // Известные секреты сессии (карта/vault-ссылки) → плейсхолдеры.
+    const masked = await secrets.obfuscate(sessionId, text);
+    return { ok: true, text: typeof masked === 'string' ? masked : text };
   }
 
   // ── Телеметрия (ADR-107) ──────────────────────────────────────────────
@@ -285,58 +409,112 @@ export class MemoryProviderLite {
    * `namespace` в запрос не передаётся: его навязывает хост (ADR-107).
    */
   async candidates(scope: FactScope): Promise<MemoryFactRecord[]> {
-    return this.listFacts({ status: 'active', projectId: scope.projectId });
+    return this.listFacts({
+      status: 'active',
+      ...(scope.projectId ? { projectId: scope.projectId } : {}),
+      ...(scope.agentRole ? { agentRole: scope.agentRole } : {}),
+    });
   }
 
   /**
-   * Факты по фильтру статуса/вида в скоупе хода — для тула `memory_search`.
+   * Факты по фильтру статуса/вида в скоупе хода — для тулов и движков.
    *
-   * Скоуп применяется **тем же** правилом, что и в блоках промпта
-   * ({@link inScope}): проект сессии задан → его факты и факты без проекта;
-   * не задан → только факты без проекта. Одна реализация recall — блок и тул
-   * не должны разойтись (docs/MEMORY.md §3).
+   * Видимость применяется **единым** правилом {@link isFactVisible}: учитываются
+   * и проект хода, и роль агента (чужие agent-факты не видны). Выборка из
+   * хранилища идёт с запасом ({@link MAX_FACT_SCAN_LIMIT} — потолок порта), а
+   * фильтрация — в памяти: иначе лимит порта отрезал бы видимые факты до
+   * фильтра.
    *
-   * `allProjects` — **все** факты инстанса, без фильтра по проекту (сборка
-   * инстансного индекса по фактам).
+   * `allProjects` — корпус всего инстанса (инстансный индекс): проект не
+   * ограничивает, но ось `audience` соблюдается — только `shared` и agent-факты
+   * запрашивающей роли.
    *
-   * `limit` — потолок выборки (по умолчанию {@link CANDIDATE_LIMIT}; для
-   * консолидации — 1000, потолок порта). Больше порт не отдаёт в любом случае.
+   * `limit` — потолок выдачи после фильтрации (по умолчанию
+   * {@link CANDIDATE_LIMIT}; для консолидации/индекса — 1000).
    */
   async listFacts(opts: {
     status?: 'active' | 'candidate' | 'all';
     kind?: string;
-    /** Проект сессии (`ctx.projectId`); не задан — только факты без проекта. */
+    /** Проект сессии (`ctx.projectId`); не задан — только `instance`-факты. */
     projectId?: string;
-    /** Все факты инстанса (без фильтра по проекту). */
+    /** Роль агента запроса (`ctx.agentRole`) — для видимости своих agent-фактов. */
+    agentRole?: string;
+    /** Все факты инстанса (без фильтра по проекту; ось audience соблюдается). */
     allProjects?: boolean;
+    /** Явный фильтр по аудитории (`search`). */
+    audience?: MemoryFactAudience;
+    /** Явный фильтр по скоупу (`search`). */
+    scope?: MemoryFactScope;
+    /** Явный фильтр по тегам: содержит КАЖДЫЙ из перечисленных. */
+    tags?: readonly string[];
+    /** Явный фильтр по роли агента-владельца (`search`). */
+    filterAgentRole?: string;
     /** Потолок выборки (по умолчанию {@link CANDIDATE_LIMIT}). */
     limit?: number;
   }): Promise<MemoryFactRecord[]> {
-    const query: MemoryFactQuery = {
-      limit: opts.limit ?? (opts.allProjects ? INSTANCE_FACTS_LIMIT : CANDIDATE_LIMIT),
-    };
+    const query: MemoryFactQuery = { limit: MAX_FACT_SCAN_LIMIT };
     if (opts.status && opts.status !== 'all') query.status = opts.status;
     if (opts.kind) query.kind = opts.kind;
-    const facts = await this._facts().list(query);
-    if (opts.allProjects) return facts;
-    return facts.filter((fact) => inScope(fact, { projectId: opts.projectId }));
+    let facts = await this._facts().list(query);
+
+    if (opts.allProjects) {
+      facts = facts.filter((fact) => isAudienceVisible(fact, opts.agentRole));
+    } else {
+      const scope: FactScope = {
+        ...(opts.projectId ? { projectId: opts.projectId } : {}),
+        ...(opts.agentRole ? { agentRole: opts.agentRole } : {}),
+      };
+      facts = facts.filter((fact) => isFactVisible(fact, scope));
+    }
+
+    if (opts.audience !== undefined) {
+      const audience = opts.audience;
+      facts = facts.filter((fact) => factAudience(fact) === audience);
+    }
+    if (opts.scope !== undefined) {
+      const scope = opts.scope;
+      facts = facts.filter((fact) => factScope(fact) === scope);
+    }
+    if (opts.filterAgentRole !== undefined) {
+      const role = opts.filterAgentRole;
+      facts = facts.filter((fact) => fact.agentRole === role);
+    }
+    if (opts.tags && opts.tags.length > 0) {
+      const wanted = opts.tags;
+      facts = facts.filter((fact) => {
+        const factTags = fact.tags ?? [];
+        return wanted.every((tag) => factTags.includes(tag));
+      });
+    }
+
+    const limit = opts.limit ?? (opts.allProjects ? INSTANCE_FACTS_LIMIT : CANDIDATE_LIMIT);
+    return facts.slice(0, limit);
   }
 
   /**
-   * Факты блока «project facts»: уверенность ↓ → свежесть ↓ → id ↑.
+   * Факты блока «project facts» (S4, ADR-160).
+   *
+   * Сортировка по специфичности: `agent → project → projects → instance`,
+   * внутри — уверенность ↓ → свежесть ↓ → id ↑. Кэп общий `factsLimit`, при
+   * этом agent-фактов — не больше `agentMemory.agentFactsLimit` (чтобы общие
+   * факты не голодали).
    *
    * Порядок **детерминирован** (одинаковый вход → одинаковый текст блока).
    */
   selectFacts(candidates: readonly MemoryFactRecord[]): MemoryFactRecord[] {
-    const { factsLimit } = this.settings();
-    return [...candidates]
-      .sort((a, b) => {
-        if (b.confidence !== a.confidence) return b.confidence - a.confidence;
-        const byUpdated = Date.parse(b.updatedAt) - Date.parse(a.updatedAt);
-        if (!Number.isNaN(byUpdated) && byUpdated !== 0) return byUpdated;
-        return a.id.localeCompare(b.id);
-      })
-      .slice(0, factsLimit);
+    const { factsLimit, agentMemory } = this.settings();
+    const sorted = [...candidates].sort(compareFactPriority);
+    const selected: MemoryFactRecord[] = [];
+    let agentCount = 0;
+    for (const fact of sorted) {
+      if (selected.length >= factsLimit) break;
+      if (factAudience(fact) === 'agent') {
+        if (agentCount >= agentMemory.agentFactsLimit) continue;
+        agentCount += 1;
+      }
+      selected.push(fact);
+    }
+    return selected;
   }
 
   /**
@@ -356,7 +534,9 @@ export class MemoryProviderLite {
     const { recallLimit, minScore } = this.settings();
     const scored = candidates
       .filter((fact) => !excludeIds.has(fact.id))
-      .map((fact) => ({ fact, score: keywordScore(query, fact.text) }))
+      // S12: boost тегов — совпал тег факта с темой хода → балл выше; на
+      // видимость и приоритет блока фактов теги не влияют.
+      .map((fact) => ({ fact, score: boostedScore(keywordScore(query, fact.text), fact.tags, query) }))
       .filter((entry) => entry.score >= minScore);
     scored.sort((a, b) => {
       if (b.score !== a.score) return b.score - a.score;
@@ -369,7 +549,7 @@ export class MemoryProviderLite {
   }
 
   /**
-   * Записать факт (тул `memory_write`).
+   * Записать факт (тул `write`).
    *
    * Факт получает `status: 'active'`, `version: 1` и провенанс
    * `{sourceKind: 'agent', sourceId: <сессия>}`. `namespace` перезаписывает
@@ -392,6 +572,13 @@ export class MemoryProviderLite {
       status: 'active',
       createdAt: iso,
       updatedAt: iso,
+      ...(input.audience ? { audience: input.audience } : {}),
+      ...(input.scope ? { scope: input.scope } : {}),
+      ...(input.projectIds && input.projectIds.length > 0
+        ? { projectIds: [...input.projectIds] }
+        : {}),
+      ...(input.agentRole ? { agentRole: input.agentRole } : {}),
+      ...(input.tags && input.tags.length > 0 ? { tags: [...input.tags] } : {}),
       ...(input.ttlDays !== undefined
         ? { validUntil: new Date(now.getTime() + input.ttlDays * 86_400_000).toISOString() }
         : {}),
@@ -401,7 +588,7 @@ export class MemoryProviderLite {
   }
 
   /**
-   * Отозвать факт (тул `memory_forget`).
+   * Отозвать факт (тул `forget`).
    *
    * - `supersede` — новая версия утверждения (version + 1), старый факт
    *   помечается `superseded` и получает `supersededBy`;
@@ -415,6 +602,16 @@ export class MemoryProviderLite {
     const facts = this._facts();
     const old = await facts.get(input.factId);
     if (!old) throw new FactNotFoundError();
+    // Факт вне видимости запроса (чужая роль/проект) ведёт себя как не
+    // найденный: иначе перебором id можно было бы трогать чужие agent-факты.
+    if (
+      !isFactVisible(old, {
+        ...(input.projectId ? { projectId: input.projectId } : {}),
+        ...(input.agentRole ? { agentRole: input.agentRole } : {}),
+      })
+    ) {
+      throw new FactNotFoundError();
+    }
 
     const now = new Date();
     const iso = now.toISOString();
@@ -434,6 +631,11 @@ export class MemoryProviderLite {
         status: 'active',
         createdAt: iso,
         updatedAt: iso,
+        ...(old.audience ? { audience: old.audience } : {}),
+        ...(old.scope ? { scope: old.scope } : {}),
+        ...(old.projectIds ? { projectIds: [...old.projectIds] } : {}),
+        ...(old.agentRole ? { agentRole: old.agentRole } : {}),
+        ...(old.tags ? { tags: [...old.tags] } : {}),
         ...(old.validUntil ? { validUntil: old.validUntil } : {}),
       };
       await facts.save(record);
@@ -575,18 +777,50 @@ export class MemoryProviderLite {
     return usable[0] ?? null;
   }
 
-  /** Гибридный поиск по индексу (keyword + вектор + RRF). */
+  /**
+   * Гибридный поиск по индексу (keyword + вектор + RRF).
+   *
+   * `scope` (проект и роль запроса) дополнительно отбрасывает фрагменты-факты,
+   * невидимые запросу: корпус мог быть собран другой ролью (или до смены
+   * видимости), а чужие agent-факты утекать не должны. Проверка — через факт по
+   * id (`metadata.factId`); файловые фрагменты не затрагиваются.
+   */
   async searchIndex(
     indexId: string,
     query: string,
-    options: { topK?: number; maxChunks?: number } = {},
+    options: { topK?: number; maxChunks?: number; scope?: FactScope } = {},
   ): Promise<SearchOutcome> {
     const status = await this._indexes.getStatus(indexId);
-    return searchIndex(this._facade, indexId, query, {
+    const outcome = await searchIndex(this._facade, indexId, query, {
       ...(options.topK !== undefined ? { topK: options.topK } : {}),
       ...(options.maxChunks !== undefined ? { maxChunks: options.maxChunks } : {}),
       ...(status ? { index: status.index, stale: status.stale } : {}),
     });
+    if (!options.scope) return outcome;
+    return this._filterVisibleItems(outcome, options.scope);
+  }
+
+  /** Отбросить фрагменты-факты, невидимые запросу (проверка через факт по id). */
+  private async _filterVisibleItems(outcome: SearchOutcome, scope: FactScope): Promise<SearchOutcome> {
+    if (!outcome.items.some((item) => typeof item.metadata?.factId === 'string')) return outcome;
+    const facts = this._facts();
+    const cache = new Map<string, MemoryFactRecord | null>();
+    const items: SearchItem[] = [];
+    for (const item of outcome.items) {
+      const factId = item.metadata?.factId;
+      if (typeof factId !== 'string') {
+        items.push(item);
+        continue;
+      }
+      let fact = cache.get(factId);
+      if (fact === undefined) {
+        fact = await facts.get(factId);
+        cache.set(factId, fact);
+      }
+      if (!fact || !isFactVisible(fact, scope)) continue;
+      items.push(item);
+    }
+    return { ...outcome, items };
   }
 }
 

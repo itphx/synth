@@ -40,6 +40,17 @@ function matches(fact: MemoryFactRecord, query: MemoryFactQuery | undefined): bo
   if (query.kind !== undefined && fact.kind !== query.kind) return false;
   const statuses = statusList(query.status);
   if (statuses !== undefined && !statuses.includes(fact.status)) return false;
+  if (query.audience !== undefined && fact.audience !== query.audience) return false;
+  if (query.scope !== undefined && fact.scope !== query.scope) return false;
+  if (query.agentRole !== undefined && fact.agentRole !== query.agentRole) return false;
+  if (query.projectIds !== undefined && query.projectIds.length > 0) {
+    const factProjectIds = fact.projectIds ?? [];
+    if (!query.projectIds.every((id) => factProjectIds.includes(id))) return false;
+  }
+  if (query.tags !== undefined && query.tags.length > 0) {
+    const factTags = fact.tags ?? [];
+    if (!query.tags.every((tag) => factTags.includes(tag))) return false;
+  }
   return true;
 }
 

@@ -494,6 +494,10 @@ export const defaultConfig: SynthConfig = {
     // `plugin.embedding_not_configured`, плагин решает, деградировать ли).
     embeddingProvider: '',
     embeddingModel: '',
+    // ADR-160: провайдер памяти по умолчанию (пусто — памяти нет).
+    memory: {
+      defaultProvider: '',
+    },
     // Ф7: серверная политика плагинов в гибриде. По умолчанию сервер не
     // ограничивает плагины (`off`); allow-list включается явно.
     hybrid: {

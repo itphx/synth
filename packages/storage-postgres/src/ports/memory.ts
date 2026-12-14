@@ -122,6 +122,11 @@ type MemoryFactRow = {
   superseded_by: string | null;
   revisions: unknown;
   metadata: unknown;
+  audience: string | null;
+  scope: string | null;
+  project_ids: unknown;
+  agent_role: string | null;
+  tags: unknown;
 };
 
 /** Запись факта из колонок. */
@@ -143,6 +148,11 @@ function toFact(row: MemoryFactRow): MemoryFactRecord {
     supersededBy: row.superseded_by ?? undefined,
     revisions: (row.revisions ?? undefined) as MemoryFactRecord['revisions'],
     metadata: (row.metadata ?? undefined) as Record<string, unknown> | undefined,
+    audience: (row.audience ?? undefined) as MemoryFactRecord['audience'],
+    scope: (row.scope ?? undefined) as MemoryFactRecord['scope'],
+    projectIds: (row.project_ids ?? undefined) as string[] | undefined,
+    agentRole: row.agent_role ?? undefined,
+    tags: (row.tags ?? undefined) as string[] | undefined,
   }) as MemoryFactRecord;
 }
 
@@ -155,9 +165,10 @@ export class PgMemoryFactRepository implements MemoryFactRepository {
       `INSERT INTO memory_facts
          (id, namespace, version, text, kind, project_id, user_id, provenance,
           confidence, status, created_at, updated_at, valid_until, superseded_by,
-          revisions, metadata)
+          revisions, metadata, audience, scope, project_ids, agent_role, tags)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11::timestamptz,
-               $12::timestamptz, $13::timestamptz, $14, $15::jsonb, $16::jsonb)
+               $12::timestamptz, $13::timestamptz, $14, $15::jsonb, $16::jsonb, $17, $18,
+               $19::jsonb, $20, $21::jsonb)
        ON CONFLICT (id) DO UPDATE SET
          namespace = EXCLUDED.namespace,
          version = EXCLUDED.version,
@@ -173,7 +184,12 @@ export class PgMemoryFactRepository implements MemoryFactRepository {
          valid_until = EXCLUDED.valid_until,
          superseded_by = EXCLUDED.superseded_by,
          revisions = EXCLUDED.revisions,
-         metadata = EXCLUDED.metadata`,
+         metadata = EXCLUDED.metadata,
+         audience = EXCLUDED.audience,
+         scope = EXCLUDED.scope,
+         project_ids = EXCLUDED.project_ids,
+         agent_role = EXCLUDED.agent_role,
+         tags = EXCLUDED.tags`,
       [
         fact.id,
         fact.namespace,
@@ -191,6 +207,11 @@ export class PgMemoryFactRepository implements MemoryFactRepository {
         fact.supersededBy ?? null,
         jsonbParam(fact.revisions),
         jsonbParam(fact.metadata),
+        fact.audience ?? null,
+        fact.scope ?? null,
+        jsonbParam(fact.projectIds),
+        fact.agentRole ?? null,
+        jsonbParam(fact.tags),
       ],
     );
   }
@@ -226,6 +247,26 @@ export class PgMemoryFactRepository implements MemoryFactRepository {
     if (statuses !== undefined) {
       params.push(statuses as unknown as string[]);
       where.push(`status = ANY($${params.length}::text[])`);
+    }
+    if (query?.audience !== undefined) {
+      params.push(query.audience);
+      where.push(`audience = $${params.length}`);
+    }
+    if (query?.scope !== undefined) {
+      params.push(query.scope);
+      where.push(`scope = $${params.length}`);
+    }
+    if (query?.agentRole !== undefined) {
+      params.push(query.agentRole);
+      where.push(`agent_role = $${params.length}`);
+    }
+    if (query?.projectIds !== undefined && query.projectIds.length > 0) {
+      params.push(jsonbParam(query.projectIds));
+      where.push(`project_ids @> $${params.length}::jsonb`);
+    }
+    if (query?.tags !== undefined && query.tags.length > 0) {
+      params.push(jsonbParam(query.tags));
+      where.push(`tags @> $${params.length}::jsonb`);
     }
     params.push(resolveLimit(query?.limit));
     const limitParam = params.length;
@@ -286,6 +327,26 @@ export class PgMemoryFactRepository implements MemoryFactRepository {
     if (statuses !== undefined) {
       params.push(statuses as unknown as string[]);
       where.push(`status = ANY($${params.length}::text[])`);
+    }
+    if (query?.audience !== undefined) {
+      params.push(query.audience);
+      where.push(`audience = $${params.length}`);
+    }
+    if (query?.scope !== undefined) {
+      params.push(query.scope);
+      where.push(`scope = $${params.length}`);
+    }
+    if (query?.agentRole !== undefined) {
+      params.push(query.agentRole);
+      where.push(`agent_role = $${params.length}`);
+    }
+    if (query?.projectIds !== undefined && query.projectIds.length > 0) {
+      params.push(jsonbParam(query.projectIds));
+      where.push(`project_ids @> $${params.length}::jsonb`);
+    }
+    if (query?.tags !== undefined && query.tags.length > 0) {
+      params.push(jsonbParam(query.tags));
+      where.push(`tags @> $${params.length}::jsonb`);
     }
     const sql =
       'SELECT count(*)::int AS n FROM memory_facts' +

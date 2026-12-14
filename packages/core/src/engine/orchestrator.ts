@@ -38,6 +38,7 @@ import type { SessionControlDeps } from './tools/instance-sessions.js';
 import type { DiagnosticsDeps } from './tools/instance-diagnostics.js';
 import type { AgentRegistry } from './agents/registry.js';
 import type { McpManager } from './mcp/manager.js';
+import { MemoryProviderRegistry } from './memory/providers.js';
 import type { RemoteBackendClient } from '../remote/client.js';
 import type { McpRegistryRepository } from '../storage/ports/mcp-registry-repository.js';
 import type { VaultSecretRepository } from '../storage/ports/vault-secret-repository.js';
@@ -553,6 +554,10 @@ export class ChatOrchestrator {
     | null;
   /** ADR-107: телеметрия блоков памяти в промпте хода (метрики `synth_memory_context_*`). */
   private readonly _onMemoryContext: ((entries: readonly MemoryContextEntry[]) => void) | undefined;
+  /** ADR-160: реестр активных провайдеров памяти (политика проекта). */
+  private readonly _memoryProviderRegistry: MemoryProviderRegistry;
+  /** ADR-160: инстансный дефолт провайдера памяти (`plugins.memory.defaultProvider`). */
+  private readonly _memoryDefaultProvider: string;
   /** ADR-106 Ф1: шов shadow-наблюдения Authority-слоя (не меняет решения прав). */
   private readonly _authorityShadow: AuthorityShadowHook | undefined;
   /** ADR-106 Ф2: шов решения Authority-слоя (считает, журналит и применяет). */
@@ -982,6 +987,8 @@ export class ChatOrchestrator {
       obfMapStore: this._obfMapStore,
       obfuscateUserMessageForHistory: bindSource(obfuscateUserMessageForHistory, () => this._depsSource()),
       onMemoryContext: this._onMemoryContext,
+      memoryProviders: this._memoryProviderRegistry,
+      memoryDefaultProvider: this._memoryDefaultProvider,
       onTokenRatioCalibrated: this._onTokenRatioCalibrated,
       optimizer: this._optimizer,
       pendingApprovalRepository: this._pendingApprovalRepository,
@@ -1371,6 +1378,12 @@ export class ChatOrchestrator {
     // ADR-156: опробованные в ходу варианты — основа failover на повторе шага.
     this._modelGroupAttempts = options.modelGroupAttempts ?? null;
     this._onMemoryContext = options.onMemoryContext;
+    // ADR-160: реестр активных провайдеров памяти и инстансный дефолт —
+    // политика проекта (`resolveMemoryProvider`) читает их.
+    this._memoryProviderRegistry = new MemoryProviderRegistry(
+      options.memoryProviders ?? { listActivations: () => [] },
+    );
+    this._memoryDefaultProvider = options.memoryDefaultProvider ?? '';
     // ADR-106 Ф1: shadow-наблюдение Authority-слоя (решение прав не меняется).
     this._authorityShadow = options.authorityShadow;
     // ADR-106 Ф2: шов решения Authority-слоя (guard) — считает, журналит и

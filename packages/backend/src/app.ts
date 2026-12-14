@@ -49,6 +49,7 @@ import type {
   SettingsRepository, EventRouter, RequestSessionService, EventBindingRepository,
   EventJournalRepository, EventIngress, ScheduleRepository, SchedulerService,
   WebhookRepository, WebhookService, StorageContext, PluginRuntime, McpManager,
+  SyncPluginPipelinesResult,
 } from '@itphx/synth-core';
 import { createStorageDegradedGuard, createStorageStatusRoutes } from '@itphx/synth-core/server/storage-degraded.js';
 import { resolveStorageLostConnectionRestartAfterMs } from '@itphx/synth-shared';
@@ -122,6 +123,11 @@ export interface BackendAppHandle {
    * (`main.ts`) и точки для HTTP API/CLI (Ф5б-2/3).
    */
   pluginRuntime: PluginRuntime;
+  /**
+   * ADR-160 (Ф10): синхронизация шаблонов пайплайнов плагинов с активациями
+   * хоста (старт-вызов после старт-активации в `main.ts`).
+   */
+  syncPluginPipelines: () => Promise<SyncPluginPipelinesResult>;
   /**
    * ADR-071 §2.5: менеджер MCP. Конфиг серверов приходит из единого реестра
    * (в т.ч. после привязки внешнего доступа к коннектору, ADR-105 Ф4).
@@ -584,6 +590,9 @@ export async function createBackendApp(opts: CreateBackendAppOptions = {}): Prom
       // ADR-090 (Ф5б-1): рантайм плагинов — старт-активация в `main.ts`
       // и точки для HTTP API/CLI (Ф5б-2/3).
       pluginRuntime: deps.pluginRuntime,
+      // ADR-160 (Ф10): синхронизация шаблонов пайплайнов плагинов с активациями
+      // хоста (старт-вызов после старт-активации в `main.ts`).
+      syncPluginPipelines: deps.syncPluginPipelines,
       mcpManager: deps.mcpManager,
       // ADR-051 (срез) / ADR-089: реестр расписаний и планировщик.
       scheduleStore: deps.scheduleStore,

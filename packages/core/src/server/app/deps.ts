@@ -161,6 +161,8 @@ import { createEventIngress } from './event-ingress.js';
 // ADR-029) — отдельный доменный сборщик (`app/orchestrator-services.ts`), чтобы
 // контейнер зависимостей не разрастался.
 import { createOrchestratorServices } from './orchestrator-services.js';
+import type { MemoryProviderSource } from '../../engine/memory/providers.js';
+import { MemoryProviderRegistry } from '../../engine/memory/providers.js';
 import type { MetricsRegistry } from '../../metrics/registry.js';
 import { ProviderLoadRegistry, createBootStartGate } from '../../engine/llm/concurrency.js';
 import type { StandaloneConfig } from '../app.js';
@@ -813,6 +815,15 @@ export async function createStandaloneDeps(
         // Живой резолвер: retention-настройка применяется на каждом тике.
         getRetentionDays: () => backgroundSettings.getRetentionDays(),
       });
+  // ADR-160: реестр провайдеров памяти читает активации хоста плагинов на
+  // каждый вызов; сам `PluginRuntime` создаётся ниже (он зависит от
+  // оркестратора) — источник late-bound.
+  let pluginActivationHost: { listActivations(): ReturnType<MemoryProviderSource['listActivations']> } | null = null;
+  const memoryProviderSource: MemoryProviderSource = {
+    listActivations: () => pluginActivationHost?.listActivations() ?? [],
+  };
+  const memoryProviderRegistry = new MemoryProviderRegistry(memoryProviderSource);
+
   // ADR-095 (шаг 3): телеметрия, метрики и журналы — отдельный доменный
   // сборщик (`app/telemetry.ts`): доменные коллекторы ADR-094 и их хуки, GC
   // осиротевших вложений и временных каталогов медиа (ADR-115), телеметрия
@@ -835,6 +846,8 @@ export async function createStandaloneDeps(
     sessionManager,
     attachmentsSettings,
     effectiveSecurityConfig,
+    // ADR-160: метрики памяти — по активным провайдерам (лейбл `provider`).
+    memoryProviders: () => memoryProviderRegistry.names(),
   });
 
   // ADR-095 (шаг 10): вебхуки (секция конфига с дефолтами, движок доставок над
@@ -1006,6 +1019,12 @@ export async function createStandaloneDeps(
       settingsStore,
       sessionManager,
       projectStore,
+      // ADR-160 (Ф11): порты миграций данных памяти/пайплайнов/проектов.
+      memoryFacts: storageContext.memoryFacts,
+      memoryIndexes: storageContext.memoryIndexes,
+      projects: storageContext.projects,
+      projectPipelines: storageContext.projectPipelines,
+      pipelines: storageContext.pipelines,
       // ADR-097: под PG — advisory-лок драйвера вместо файлового `{dataDir}/migrate`.
       ...(storageContext.locks
         ? { mutex: storageContext.locks.createMutex({ name: 'startup-migrate' }) }
@@ -1209,6 +1228,7 @@ export async function createStandaloneDeps(
       maintenanceAudit: storageContext.maintenanceAudit,
       secrets: storageContext.secrets,
       sessions: storageContext.sessions,
+      memoryFacts: storageContext.memoryFacts,
       health: storageContext.health,
       schemaMigrations: storageContext.schemaMigrations,
       blobs: storageContext.blobs,
@@ -1252,6 +1272,8 @@ export async function createStandaloneDeps(
     modelGroupAttempts,
     modelGroupHealth,
     memoryTelemetry,
+    memoryProviderSource,
+    memoryDefaultProvider: effectivePluginsConfig.memory?.defaultProvider ?? '',
     commandAuditLog,
     commandPolicyProvider,
     providerLoadRegistry,
@@ -1319,6 +1341,10 @@ export async function createStandaloneDeps(
       secrets: storageContext.secrets,
       memoryFacts: storageContext.memoryFacts,
       memoryIndexes: storageContext.memoryIndexes,
+      // ADR-160 Ф7 (S13 п1): проекты (загрузчик для canEditProject) и журнал
+      // security-аудита — для `facade.secrets`.
+      projects: storageContext.projects,
+      securityAudit: storageContext.securityAudit,
     },
     // ADR-036: эмбеддинги фасада идут тем же путём, что остальные LLM-вызовы —
     // обёртка Gateway и реестр фильтров берутся у оркестратора (инвариант 3).
@@ -1335,6 +1361,10 @@ export async function createStandaloneDeps(
     eventBus,
     // ADR-107: телеметрия recall/search-запросов памяти (`synth_memory_recall_*`).
     memoryTelemetry,
+    // ADR-160 Ф7 (S13 п1): сервис секретов фасада — карта сессии + vault-резолвер.
+    sessionManager,
+    ...(secretAuthority ? { secretAuthority } : {}),
+    instanceMode: config.hybridEnabled ? 'hybrid' : 'standalone',
     // Ф7 (ADR-090): серверная политика плагинов в гибриде — геттер (рантайм
     // спрашивает её при активации). Не задан — сервера нет: плагины работают
     // в режиме cooperative.
@@ -1342,6 +1372,9 @@ export async function createStandaloneDeps(
       ? { getServerPluginPolicy: accessors.getServerPluginPolicy }
       : {}),
   });
+  // ADR-160: хост плагинов готов — реестр провайдеров памяти читает его
+  // активации (late-bound источник выше).
+  pluginActivationHost = pluginRuntime.host;
 
   const processMessage = orchestrator.createProcessMessage();
 
@@ -1455,7 +1488,7 @@ export async function createStandaloneDeps(
   // (ADR-096), permission-слой (ADR-029), промпт (ADR-070), Gateway (ADR-036).
   // HTTP-роутов у движка нет (Э6): его получают рантайм автоматизации, шедулер
   // (`mode:'pipeline'`) и роут прогонов.
-  const { pipelineArtifacts, pipelineEngine } = await createPipelineServices({
+  const { pipelineArtifacts, pipelineEngine, syncPluginPipelines } = await createPipelineServices({
     config,
     dataDir,
     // Порты слоя хранения (ADR-096): спецификации пайплайнов проекта, прогоны и
@@ -1467,6 +1500,9 @@ export async function createStandaloneDeps(
       blobRefs: storageContext.blobRefs,
     },
     storageDegraded,
+    // ADR-160 (Ф10): активные плагины — источник шаблонов пайплайнов инстанса.
+    // Геттер читает активации хоста в момент вызова (хост уже создан выше).
+    pluginActivations: () => pluginActivationHost?.listActivations() ?? [],
     metrics,
     runtimeDeps,
     permissionSettings,
@@ -1762,6 +1798,9 @@ export async function createStandaloneDeps(
     // ADR-101 §9 / ADR-116: хранилище артефактов прогонов — раздача байтов
     // в HTTP-контуре пайплайнов (`createPipelineProjectRoutes`).
     pipelineArtifacts,
+    // ADR-160 (Ф10): синхронизация шаблонов пайплайнов плагинов (старт-вызов
+    // в `main.ts` и хуки жизненного цикла плагинов).
+    syncPluginPipelines,
     // ADR-115 × ADR-101: сервис вложений — проверка `attachments[]` в теле
     // запуска прогона (тот же экземпляр, что у приёма событий).
     pipelineAttachments: eventAttachmentService,

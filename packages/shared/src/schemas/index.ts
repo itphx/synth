@@ -353,8 +353,20 @@ export const projectLlmUpdateSchema = z.object({
   allowedModels: z.array(projectLlmPairSchema).nullable().optional(),
 });
 
-/** ADR-107: проектная политика памяти (undefined — не менять). */
-export const projectMemoryUpdateSchema = z.object({ enabled: z.boolean().optional() });
+/**
+ * ADR-160: проектная политика памяти (`provider`).
+ *
+ * `undefined` — значение не меняется; `null` — выбор сброшен (пустая строка
+ * нормализуется в `null` на роуте). Существование провайдера на инстансе не
+ * проверяется на роуте (висячее имя — `missing` в UI, не 400).
+ */
+export const projectMemoryUpdateSchema = z
+  .object({
+    provider: z.string().min(1).nullable().optional(),
+  })
+  // ADR-160 (Q7): поле `enabled` удалено — старый клиент получает 400, а не
+  // молчаливое игнорирование (`.strict()` вместо тихого `strip`).
+  .strict();
 
 /**
  * PROP-135 Ф6a: профиль исполнения проекта (`PUT /api/v2/projects/:id`).

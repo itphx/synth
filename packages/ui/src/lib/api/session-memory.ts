@@ -76,16 +76,24 @@ export interface SessionMemoryIndexes {
   items: SessionMemoryIndexItem[]
 }
 
-/** Настройки памяти проекта (эффективное значение). */
+/**
+ * ADR-160: настройки памяти проекта — выбранный провайдер
+ * (`null`/undefined — выбор сброшен, действует инстансный дефолт).
+ */
 export interface SessionProjectMemory {
-  /** Включена ли память проекта. */
-  enabled: boolean
+  /** Имя выбранного провайдера памяти (`null` — не выбран). */
+  provider: string | null
 }
 
 /** Ответ `GET /sessions/:id/memory`. */
 export interface SessionMemoryResponse {
-  /** Провайдер памяти (активен ли плагин). */
-  provider: { active: boolean }
+  /** ADR-160: провайдер памяти сессии (имя, активность, готовность, `missing`). */
+  provider: {
+    name?: string | null
+    active: boolean
+    readiness?: SessionMemoryReadiness
+    missing?: boolean
+  }
   /** Скоуп памяти сессии (проект, если сессия в проекте). */
   scope: { projectId?: string }
   /** Блоки памяти из последнего хода (`null` — ходов ещё не было). */

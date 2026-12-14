@@ -19,7 +19,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtemp, rm, mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Project, PromptBlockContext, PromptBlockProvider, Session } from '@itphx/synth-shared';
+import type { PromptBlockContext, PromptBlockProvider, Session } from '@itphx/synth-shared';
 
 import { ContextConfig } from './config.js';
 import { ContextBuilder } from './builder.js';
@@ -127,53 +127,138 @@ describe('SystemPromptComposer: точка promptBlocks', () => {
     expect(entry!.label).not.toBe('plugin.demo.memory');
   });
 
-  it('ADR-107: память проекта выключена → блоки плагина памяти не собираются', async () => {
+  it('ADR-160: блоки выбранного провайдера видны, чужие скрыты, без выбора скрыты все, обычный плагин не тронут', async () => {
     const loadFacts = vi.fn(() => 'ФАКТЫ ПАМЯТИ');
     const loadRecall = vi.fn(() => 'RECALL ПАМЯТИ');
     registry.register(
       {
-        key: 'plugin.synth-plugin-memory.facts',
+        key: 'plugin.synth-memory.facts',
         tier: 'context',
         order: 100,
         load: loadFacts,
       },
-      { provenance: 'plugin:synth-plugin-memory' },
+      { provenance: 'plugin:synth-memory' },
     );
     registry.register({
-      key: 'plugin.synth-plugin-memory.recall',
+      key: 'plugin.synth-memory.recall',
       tier: 'volatile',
       order: 101,
       load: loadRecall,
     });
-    // Чужой плагин политикой памяти не затрагивается.
-    registry.register({ key: 'plugin.demo.other', tier: 'context', order: 102, load: () => 'ДРУГОЙ' });
+    // Второй активный провайдер памяти — тоже блок промпта.
+    registry.register(
+      { key: 'plugin.other-memory.facts', tier: 'context', order: 102, load: () => 'ЧУЖАЯ ПАМЯТЬ' },
+      { provenance: 'plugin:other-memory' },
+    );
+    // Чужой плагин (не провайдер памяти) политикой не затрагивается.
+    registry.register({ key: 'plugin.demo.other', tier: 'context', order: 103, load: () => 'ДРУГОЙ' });
     const composer = makeComposer();
-    const project = { id: 'p1', memory: { enabled: false } } as unknown as Project;
+    const memoryProviders = ['synth-memory', 'other-memory'];
 
-    const disabled = await composer.compose(
-      makeCtx(makeSession({ projectId: 'p1' }), { project }),
+    // Выбран synth-memory: его блоки видны, чужие провайдеры и плагин demo — нет?
+    // demo — обычный плагин, остаётся.
+    const selected = await composer.compose(
+      makeCtx(makeSession({ projectId: 'p1' }), {
+        memoryProvider: 'synth-memory',
+        memoryProviders,
+      }),
+    );
+    expect(loadFacts).toHaveBeenCalled();
+    expect(selected.system).toContain('ФАКТЫ ПАМЯТИ');
+    expect(selected.system).toContain('RECALL ПАМЯТИ');
+    expect(selected.system).not.toContain('ЧУЖАЯ ПАМЯТЬ');
+    expect(selected.system).toContain('ДРУГОЙ');
+
+    // Провайдер не выбран → блоки ВСЕХ провайдеров памяти исключены.
+    loadFacts.mockClear();
+    loadRecall.mockClear();
+    const none = await composer.compose(
+      makeCtx(makeSession({ projectId: 'p1' }), { memoryProvider: null, memoryProviders }),
     );
     expect(loadFacts).not.toHaveBeenCalled();
     expect(loadRecall).not.toHaveBeenCalled();
-    expect(disabled.blocks.find((b) => b.key === 'plugin.synth-plugin-memory.facts')).toBeUndefined();
-    expect(disabled.blocks.find((b) => b.key === 'plugin.synth-plugin-memory.recall')).toBeUndefined();
-    expect(disabled.system).not.toContain('ФАКТЫ ПАМЯТИ');
-    expect(disabled.system).not.toContain('RECALL ПАМЯТИ');
-    // Остальные плагинные блоки остаются.
-    expect(disabled.system).toContain('ДРУГОЙ');
+    expect(none.blocks.find((b) => b.key === 'plugin.synth-memory.facts')).toBeUndefined();
+    expect(none.blocks.find((b) => b.key === 'plugin.synth-memory.recall')).toBeUndefined();
+    expect(none.blocks.find((b) => b.key === 'plugin.other-memory.facts')).toBeUndefined();
+    expect(none.system).not.toContain('ФАКТЫ ПАМЯТИ');
+    expect(none.system).not.toContain('ЧУЖАЯ ПАМЯТЬ');
+    expect(none.system).toContain('ДРУГОЙ');
+  });
 
-    // `true` и отсутствие поля — память включена (легаси).
-    const enabledProject = { id: 'p1', memory: { enabled: true } } as unknown as Project;
-    const enabled = await composer.compose(
-      makeCtx(makeSession({ projectId: 'p1' }), { project: enabledProject }),
+  it('ADR-160: подстановка {{tool:<local>}} в блоке plugin:synth-memory → полное имя тула', async () => {
+    registry.register(
+      {
+        key: 'plugin.synth-memory.guide',
+        tier: 'context',
+        order: 25,
+        load: () => 'Используй `{{tool:search}}` и `{{tool:graph}}`.',
+      },
+      { provenance: 'plugin:synth-memory' },
     );
-    expect(loadFacts).toHaveBeenCalled();
-    expect(enabled.system).toContain('ФАКТЫ ПАМЯТИ');
+    const composer = makeComposer();
 
-    const legacy = await composer.compose(
-      makeCtx(makeSession({ projectId: 'p1' }), { project: { id: 'p1' } as unknown as Project }),
+    const composed = await composer.compose(
+      makeCtx(makeSession(), { pluginLocalTools: () => ['search', 'graph'] }),
     );
-    expect(legacy.system).toContain('ФАКТЫ ПАМЯТИ');
+    const block = composed.blocks.find((b) => b.key === 'plugin.synth-memory.guide');
+    expect(block).toBeDefined();
+    expect(block!.content).toBe(
+      'Используй `plugin_synth_memory_search` и `plugin_synth_memory_graph`.',
+    );
+    expect(block!.content).not.toContain('{{tool:');
+    expect(composed.system).toContain('plugin_synth_memory_search');
+  });
+
+  it('ADR-160: неизвестный {{tool:nope}} → блока нет и warning в лог', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      registry.register(
+        {
+          key: 'plugin.synth-memory.guide',
+          tier: 'context',
+          order: 25,
+          load: () => 'Используй `{{tool:search}}` и `{{tool:nope}}`.',
+        },
+        { provenance: 'plugin:synth-memory' },
+      );
+      const composer = makeComposer();
+
+      const composed = await composer.compose(
+        makeCtx(makeSession(), { pluginLocalTools: () => ['search'] }),
+      );
+      expect(composed.blocks.find((b) => b.key === 'plugin.synth-memory.guide')).toBeUndefined();
+      expect(composed.system).not.toContain('plugin_synth_memory_search');
+      expect(composed.system).not.toContain('{{tool:');
+
+      const manifest = await composer.manifest(
+        makeCtx(makeSession(), { pluginLocalTools: () => ['search'] }),
+      );
+      expect(manifest.entries.find((e) => e.key === 'plugin.synth-memory.guide')).toBeUndefined();
+
+      expect(warn).toHaveBeenCalled();
+      const logged = warn.mock.calls.map((call) => call.map(String).join(' ')).join('\n');
+      expect(logged).toContain('plugin.synth-memory.guide');
+      expect(logged).toContain('nope');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('ADR-160: блок без provenance plugin: не подставляется и не трогается', async () => {
+    registry.register({
+      key: 'plugin.demo.plain',
+      tier: 'context',
+      order: 100,
+      load: () => 'Скобки {{tool:search}} остаются как есть.',
+    });
+    const composer = makeComposer();
+
+    const composed = await composer.compose(
+      makeCtx(makeSession(), { pluginLocalTools: () => ['search'] }),
+    );
+    const block = composed.blocks.find((b) => b.key === 'plugin.demo.plain');
+    expect(block).toBeDefined();
+    expect(block!.content).toBe('Скобки {{tool:search}} остаются как есть.');
   });
 
   it('тир stable отклоняется на регистрации (понятная причина)', () => {

@@ -529,6 +529,8 @@ export type {
   PluginsPolicyValues,
   PluginsSettingsInfo,
   PluginsPolicyPatch,
+  PluginSettingsResponse,
+  PluginSettingsUpdateInput,
 } from './plugins'
 // ADR-107 / PROP-047: портал памяти — состояние, факты, индексы + операции с индексами.
 export {
@@ -546,6 +548,8 @@ export type {
   MemoryProviderMode,
   MemoryFactStatus,
   MemoryFactStatusFilter,
+  MemoryFactAudience,
+  MemoryFactScope,
   MemoryIndexState,
   MemoryIndexScope,
   MemoryIndexSourceKind,
@@ -559,6 +563,14 @@ export type {
   MemoryIndexList,
   MemoryFactListParams,
   MemoryIndexListParams,
+  MemoryProviderInfo,
+  MemoryProvidersResponse,
+  MemoryProviderStats,
+  MemoryProviderStatsFacts,
+  MemoryProviderStatsIndexes,
+  ClearProviderDataInput,
+  MemoryProviderDataClearResult,
+  MemoryFactPatch,
   CreateMemoryIndexInput,
   MemoryConsolidationCluster,
   MemoryConsolidationReport,

@@ -44,6 +44,8 @@ import type { EventType } from '@itphx/synth-shared';
 import type { SessionManager } from '../../../sessions/manager.js';
 import type { DebugCollector } from '../../../debug.js';
 import { withoutMemoryPluginTools } from './process-setup.js';
+import { resolveMemoryProvider } from '../../memory/policy.js';
+import type { MemoryProviderRegistry } from '../../memory/providers.js';
 import { buildPlanUpdatedContent } from '../../context/state-messages.js';
 import { t as sm } from '../../system-messages.js';
 import type { ToolLoopState } from '../tool-loop/cycle-state.js';
@@ -152,6 +154,13 @@ export interface ToolCallCommitDeps {
   securityMessage: (decision: PermissionDecision, lang: string) => string | undefined;
   /** Реестр инструментов: набор тулов хода пересобирается при смене проекта. */
   toolRegistry: ToolRegistry | null;
+  /**
+   * ADR-160: реестр активных провайдеров памяти — политика памяти проекта
+   * пересчитывается при смене проекта/workspace в ходе. Не задан — пуст.
+   */
+  memoryProviders?: MemoryProviderRegistry;
+  /** ADR-160: инстансный дефолт провайдера памяти. */
+  memoryDefaultProvider?: string;
 }
 
 /**
@@ -403,11 +412,20 @@ export async function commitToolCall(
         sessionMode, planMode, planApproved, workspaceReady,
       });
       const rebuiltSelection = rebuilt.select();
-      // ADR-107: политика памяти проекта действует и после смены
-      // проекта/workspace в ходе — тулы плагина памяти не возвращаются.
-      const rebuiltPlugin = projectForState?.memory?.enabled === false
-        ? withoutMemoryPluginTools(rebuiltSelection.plugin ?? [])
-        : (rebuiltSelection.plugin ?? []);
+      // ADR-160: политика памяти проекта действует и после смены
+      // проекта/workspace в ходе — тулы провайдеров памяти, кроме
+      // выбранного, модели не возвращаются.
+      const memoryRegistry = deps.memoryProviders;
+      const memoryResolution = resolveMemoryProvider({
+        project: projectForState,
+        defaultProvider: deps.memoryDefaultProvider ?? '',
+        registry: memoryRegistry ?? { isProvider: () => false },
+      });
+      const rebuiltPlugin = withoutMemoryPluginTools(
+        rebuiltSelection.plugin ?? [],
+        memoryRegistry?.list() ?? [],
+        memoryResolution.provider,
+      );
       st.tools = toolRegistry
         ? [
           ...rebuiltSelection.builtin,

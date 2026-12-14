@@ -498,6 +498,8 @@ describe('mergePluginsConfig (ADR-090)', () => {
     // ADR-090 (WP-F): провайдер/модель эмбеддингов для `facade.embed`.
     embeddingProvider: 'ollama',
     embeddingModel: 'nomic-embed-text',
+    // ADR-160: инстансный дефолт провайдера памяти.
+    memory: { defaultProvider: 'synth-memory' },
     // Ф7: серверная политика плагинов в гибридном режиме.
     hybrid: { mode: 'off' as const, allow: [] },
   };
@@ -537,6 +539,8 @@ describe('mergePluginsConfig (ADR-090)', () => {
       // ADR-090 (WP-F): провайдер/модель эмбеддингов — из runtime.
       embeddingProvider: 'openai',
       embeddingModel: 'text-embedding-3-small',
+      // ADR-160: инстансный дефолт провайдера памяти наследуется из base.
+      memory: { defaultProvider: 'synth-memory' },
       // Ф7: серверная политика плагинов наследуется из base.
       hybrid: { mode: 'off', allow: [] },
     });
@@ -575,6 +579,8 @@ describe('mergePluginsConfig (ADR-090)', () => {
       // ADR-090 (WP-F): дефолты схемы — эмбеддинги не сконфигурированы.
       embeddingProvider: '',
       embeddingModel: '',
+      // ADR-160: дефолт схемы — провайдер памяти не задан.
+      memory: { defaultProvider: '' },
       // Ф7: серверная политика плагинов — дефолт схемы (сервер не ограничивает).
       hybrid: { mode: 'off', allow: [] },
     });

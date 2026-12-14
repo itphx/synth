@@ -19,6 +19,12 @@ export type MemoryProviderMode = 'inline' | 'remote' | null
 /** Жизненный цикл факта памяти (ADR-096, порт фактов). */
 export type MemoryFactStatus = 'candidate' | 'active' | 'superseded' | 'retracted'
 
+/** ADR-160: кому виден факт памяти (`agent` — только агенту-владельцу). */
+export type MemoryFactAudience = 'agent' | 'shared'
+
+/** ADR-160: где виден факт памяти (один проект / несколько / весь инстанс). */
+export type MemoryFactScope = 'project' | 'projects' | 'instance'
+
 /** Состояние индекса памяти (ADR-096, порт индексов). */
 export type MemoryIndexState = 'building' | 'ready' | 'stale' | 'failed'
 
@@ -64,6 +70,16 @@ export interface MemoryFact {
   validUntil?: string
   /** id новой версии (если факт заменён). */
   supersededBy?: string
+  /** ADR-160: аудитория факта (отсутствие — читается как `shared`). */
+  audience?: MemoryFactAudience
+  /** ADR-160: область видимости факта (отсутствие — по `projectId`). */
+  scope?: MemoryFactScope
+  /** ADR-160: список id проектов для `scope: 'projects'`. */
+  projectIds?: string[]
+  /** ADR-160: роль агента-владельца для `audience: 'agent'`. */
+  agentRole?: string
+  /** ADR-160: нормализованные теги-метки. */
+  tags?: string[]
 }
 
 /** Фингерпринт эмбеддинга — конфигурация, при которой векторы переиспользуемы. */
@@ -151,10 +167,85 @@ export interface MemoryFactListParams {
   status?: MemoryFactStatusFilter
   /** Проект-владелец факта. */
   projectId?: string
+  /** ADR-160: фильтр по аудитории факта. */
+  audience?: MemoryFactAudience
+  /** ADR-160: фильтр по области видимости факта. */
+  scope?: MemoryFactScope
+  /** ADR-160: фильтр по роли агента-владельца. */
+  agentRole?: string
+  /** ADR-160: фильтр по тегам (уходит как `tags=a,b`). */
+  tags?: string[]
+  /** ADR-160: явный провайдер памяти (по умолчанию — провайдер проекта). */
+  provider?: string
   /** Размер страницы (по умолчанию 50). */
   limit?: number
   /** Смещение страницы (по умолчанию 0). */
   offset?: number
+}
+
+/** ADR-160: метаданные активного провайдера памяти (`GET /memory/providers`). */
+export interface MemoryProviderInfo {
+  name: string
+  title?: string
+  description?: string
+  capabilities: string[]
+  version: string
+  trustLevel?: string
+}
+
+/** Ответ `GET /memory/providers`: активные провайдеры и отсутствующие имена. */
+export interface MemoryProvidersResponse {
+  providers: MemoryProviderInfo[]
+  /** Имена из `project.memory.provider`, которых нет среди активных. */
+  missing: string[]
+}
+
+/** ADR-160: счётчики фактов в статистике провайдера. */
+export interface MemoryProviderStatsFacts {
+  total: number
+  byStatus: Record<MemoryFactStatus, number>
+  byAudience: Record<MemoryFactAudience, number>
+  byScope: Record<MemoryFactScope, number>
+}
+
+/** ADR-160: счётчики индексов в статистике провайдера. */
+export interface MemoryProviderStatsIndexes {
+  total: number
+  byState: Record<MemoryIndexState, number>
+}
+
+/** Ответ `GET /memory/providers/:name/stats`. */
+export interface MemoryProviderStats {
+  provider: string
+  namespace: string
+  /** Проект-скоуп статистики (`null` — агрегаты инстанса). */
+  projectId: string | null
+  facts: MemoryProviderStatsFacts
+  indexes: MemoryProviderStatsIndexes
+}
+
+/** Цель очистки данных провайдера (`DELETE /memory/providers/:name/data`). */
+export interface ClearProviderDataInput {
+  /** Проект-скоуп (владелец проекта/ADMIN); взаимоисключим с `scope: 'instance'`. */
+  projectId?: string
+  /** Инстанс-скоуп: все данные namespace (только ADMIN). */
+  scope?: 'instance'
+}
+
+/** Ответ `DELETE /memory/providers/:name/data`. */
+export interface MemoryProviderDataClearResult {
+  provider: string
+  projectId: string | null
+  deletedFacts: number
+  deletedIndexes: number
+}
+
+/** ADR-160: тело правки видимости факта (`PATCH /memory/facts/:id`). */
+export interface MemoryFactPatch {
+  audience?: MemoryFactAudience
+  scope?: MemoryFactScope
+  projectIds?: string[]
+  tags?: string[]
 }
 
 /** Фильтры выборки индексов. */
@@ -332,22 +423,86 @@ export const memoryApi = {
     return fetchJSON<MemoryStatus>(`${BASE_URL}/memory/status`)
   },
 
-  /** GET /memory/facts — факты с фильтрами и пагинацией. */
-  async listMemoryFacts(params: MemoryFactListParams = {}): Promise<MemoryFactList> {
+  /**
+   * GET /memory/providers — активные провайдеры памяти и отсутствующие имена
+   * (`missing`, ADR-160).
+   */
+  async getMemoryProviders(): Promise<MemoryProvidersResponse> {
+    return fetchJSON<MemoryProvidersResponse>(`${BASE_URL}/memory/providers`)
+  },
+
+  /**
+   * GET /memory/providers/:name/stats — статистика провайдера по namespace.
+   * Без `projectId` — агрегаты инстанса, с ним — видимое в проекте.
+   */
+  async getProviderStats(name: string, projectId?: string): Promise<MemoryProviderStats> {
+    const query = buildQuery({ projectId })
+    return fetchJSON<MemoryProviderStats>(
+      `${BASE_URL}/memory/providers/${encodeURIComponent(name)}/stats${query}`,
+    )
+  },
+
+  /**
+   * DELETE /memory/providers/:name/data — очистка данных провайдера.
+   *
+   * Цель: `{projectId}` (владелец проекта/ADMIN) либо `{scope: 'instance'}`
+   * (только ADMIN). Ответ — сколько фактов и индексов удалено.
+   */
+  async clearProviderData(
+    name: string,
+    input: ClearProviderDataInput,
+  ): Promise<MemoryProviderDataClearResult> {
+    const query = buildQuery({
+      projectId: input.scope === 'instance' ? undefined : input.projectId,
+      scope: input.scope === 'instance' ? 'instance' : undefined,
+    })
+    return fetchJSON<MemoryProviderDataClearResult>(
+      `${BASE_URL}/memory/providers/${encodeURIComponent(name)}/data${query}`,
+      { method: 'DELETE' },
+    )
+  },
+
+  /**
+   * GET /memory/facts — факты с фильтрами (в т.ч. ADR-160: аудитория, скоуп,
+   * агент, теги, провайдер) и пагинацией.
+   */
+  async getMemoryFacts(params: MemoryFactListParams = {}): Promise<MemoryFactList> {
     const query = buildQuery({
       query: params.query,
       kind: params.kind,
       status: params.status ?? MEMORY_FACTS_DEFAULT_STATUS,
       projectId: params.projectId,
+      provider: params.provider,
+      audience: params.audience,
+      scope: params.scope,
+      agentRole: params.agentRole,
+      tags: params.tags && params.tags.length > 0 ? params.tags.join(',') : undefined,
       limit: params.limit ?? MEMORY_FACTS_DEFAULT_LIMIT,
       offset: params.offset ?? 0,
     })
     return fetchJSON<MemoryFactList>(`${BASE_URL}/memory/facts${query}`)
   },
 
+  /** Синоним `getMemoryFacts` (историческое имя домена). */
+  async listMemoryFacts(params: MemoryFactListParams = {}): Promise<MemoryFactList> {
+    return memoryApi.getMemoryFacts(params)
+  },
+
   /** GET /memory/facts/:id — факт по id (404 `MEMORY_FACT_NOT_FOUND`). */
   async getMemoryFact(id: string): Promise<MemoryFact> {
     return fetchJSON<MemoryFact>(`${BASE_URL}/memory/facts/${encodeURIComponent(id)}`)
+  },
+
+  /**
+   * PATCH /memory/facts/:id — правка видимости факта (`audience`/`scope`/
+   * `projectIds`/`tags`, ADR-160). Ошибки: 400 `VALIDATION_ERROR`, 403
+   * `FORBIDDEN`.
+   */
+  async patchMemoryFact(id: string, body: MemoryFactPatch): Promise<MemoryFact> {
+    return fetchJSON<MemoryFact>(`${BASE_URL}/memory/facts/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    })
   },
 
   /** GET /memory/indexes — индексы с фильтрами. */

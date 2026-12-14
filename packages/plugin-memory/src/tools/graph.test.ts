@@ -1,5 +1,5 @@
 /**
- * М5: тесты тула `memory_graph` (граф сущностей памяти).
+ * М5: тесты тула `graph` (граф сущностей памяти).
  *
  * Проверяются: имя и capability тула, скоуп по проекту сессии (чужие проекты
  * не видны), валидация `depth`/`limit`, недоступная память и текст ответа
@@ -50,7 +50,7 @@ function makeTool() {
   return { storage, provider, tool: createMemoryGraphTool(provider) };
 }
 
-describe('тул memory_graph', () => {
+describe('тул graph', () => {
   it('имя тула и capability — как в манифесте', () => {
     const { tool } = makeTool();
     expect(tool.name).toBe(MEMORY_GRAPH_TOOL_NAME);

@@ -87,6 +87,12 @@ export async function runMigrateCommand(opts: MigrateCommandOptions): Promise<nu
     settingsStore: storage.settings,
     sessionManager: new SessionManager(storage.sessions),
     projectStore: storage.projects,
+    // ADR-160 (Ф11): порты миграций данных памяти/пайплайнов/проектов.
+    memoryFacts: storage.memoryFacts,
+    memoryIndexes: storage.memoryIndexes,
+    projects: storage.projects,
+    projectPipelines: storage.projectPipelines,
+    pipelines: storage.pipelines,
   };
 
   try {

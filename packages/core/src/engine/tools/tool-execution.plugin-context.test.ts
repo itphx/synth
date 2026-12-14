@@ -37,6 +37,7 @@ function fullContext(): ToolContext {
     dataDir: '/var/synth/data',
     extra: {
       sessionManager: { marker: 'core-internals' },
+      secretValues: { marker: 'secret-values-internals' },
       projectStore: { marker: 'core-internals' },
       eventBus: { marker: 'core-internals' },
       profilesStore: { marker: 'core-internals' },
@@ -93,9 +94,11 @@ describe('executeToolDef — контекст тула по источнику (
     expect(result.isError).toBeFalsy();
     const ctx = seen.ctx!;
     expect(ctx).toBeDefined();
-    // Internals ядра наружу не отдаются.
+    // Internals ядра наружу не отдаются (включая сырые секреты/резолверы).
     expect(ctx.extra).toBeUndefined();
     expect(ctx.dataDir).toBeUndefined();
+    expect(JSON.stringify(ctx)).not.toContain('secret-values-internals');
+    expect(JSON.stringify(ctx)).not.toContain('core-internals');
     // Разрешённые поля на месте.
     expect(ctx.sessionId).toBe('sess-1');
     expect(ctx.messageId).toBe('msg-1');

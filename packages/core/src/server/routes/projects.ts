@@ -1357,15 +1357,26 @@ export function createProjectRoutes(
       }, 400);
     }
 
-    // ADR-107: политика памяти проекта (`{enabled}`). Поле не задано — не
-    // трогаем; `enabled: undefined` внутри объекта тоже не затирает значение.
+    // ADR-160: политика памяти проекта (`{ provider }`). Поле не задано — не
+    // трогаем; `provider: undefined` внутри объекта тоже не затирает значение.
+    // Пустая строка нормализуется в `null` (сброс выбора); существование
+    // провайдера на инстансе здесь НЕ проверяется (висячее имя — `missing` в UI).
     if (body.memory !== undefined) {
-      const parsedMemory = projectMemoryUpdateSchema.safeParse(body.memory);
+      const rawMemory = body.memory;
+      const normalizedMemory =
+        rawMemory && typeof rawMemory === 'object' && !Array.isArray(rawMemory)
+        && typeof (rawMemory as Record<string, unknown>).provider === 'string'
+          ? {
+              ...(rawMemory as Record<string, unknown>),
+              provider: ((rawMemory as Record<string, unknown>).provider as string).trim() || null,
+            }
+          : rawMemory;
+      const parsedMemory = projectMemoryUpdateSchema.safeParse(normalizedMemory);
       if (!parsedMemory.success) {
         return c.json({ error: { code: 'VALIDATION_ERROR', message: parsedMemory.error.message } }, 400);
       }
-      if (parsedMemory.data.enabled !== undefined) {
-        project.memory = { ...project.memory, enabled: parsedMemory.data.enabled };
+      if (parsedMemory.data.provider !== undefined) {
+        project.memory = { ...project.memory, provider: parsedMemory.data.provider };
       }
     }
 

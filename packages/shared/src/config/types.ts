@@ -1888,6 +1888,14 @@ export const pluginsConfigSchema = z.object({
    */
   embeddingModel: z.string().default(''),
   /**
+   * ADR-160: секция памяти плагинов (`plugins.memory.*`).
+   *
+   * `defaultProvider` — имя плагина-провайдера памяти по умолчанию: действует
+   * для проектов без выбранного `project.memory.provider` и для сессий без
+   * проекта; пусто — памяти нет (ни одного провайдера).
+   */
+  memory: z.object({ defaultProvider: z.string().default('') }).prefault({}),
+  /**
    * Ф7: серверная политика плагинов для гибридного режима.
    *
    * - `mode` — `off` (дефолт): сервер **не ограничивает** плагины;

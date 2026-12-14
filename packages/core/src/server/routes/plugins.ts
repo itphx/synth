@@ -71,12 +71,15 @@ import {
   catalogTrustLevelSchema,
   generateId,
   isKnownScope,
+  packSettingsProvideSchema,
   patchObjectSchema,
   pluginsConfigSchema,
   PLUGIN_INVOKE_SCOPE,
+  validateSettingsValue,
 } from '@itphx/synth-shared';
 import type {
   CatalogTrustLevel,
+  PackSettingsSchema,
   PluginAuditReason,
   PluginsConfig,
   PluginServerPolicy,
@@ -85,7 +88,7 @@ import type {
 
 import { pluginInstalledDir } from '../../engine/plugins/layout.js';
 import { describePluginServerPolicy, resolvePluginServerPolicy } from '../../engine/plugins/hybrid-policy.js';
-import type { PluginRuntime } from '../../engine/plugins/runtime.js';
+import type { PluginRuntime, PluginRuntimeEntry } from '../../engine/plugins/runtime.js';
 import {
   isPluginInstallSourceKind,
   isValidNpmPackageName,
@@ -196,6 +199,12 @@ export interface PluginsRoutesOptions {
   approveGuard?: Middleware;
   /** Guard снятия (managed — только ADMIN). */
   uninstallGuard?: Middleware;
+  /**
+   * Guard записи настроек плагина (`PUT /:name/settings`, ADR-160 Ф5).
+   * Managed — только ADMIN (ADR-160: «PUT /api/v2/plugins/:name/settings (ADMIN)»);
+   * по умолчанию — `writeGuard` (core — `auth.requireAuth`).
+   */
+  settingsGuard?: Middleware;
   /**
    * Guard выдачи server-scoped токена плагину (Ф7, Уровень 2).
    * Managed — только ADMIN (токен даёт машинный доступ к серверу);
@@ -403,6 +412,11 @@ function optionalString(value: unknown): string | undefined {
   return trimmed ? trimmed : undefined;
 }
 
+/** Обычный объект (не массив, не null). */
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 /**
  * Разобрать тело `POST /plugins/install` (fail-closed: неизвестный вид,
  * отсутствующее обязательное поле, не-npm имя, не-https URL, URL без pin —
@@ -497,6 +511,9 @@ export function createPluginsRoutes(
   const approveGuard: Middleware = opts.approveGuard ?? auth.requireAuth;
   const uninstallGuard: Middleware = opts.uninstallGuard ?? auth.requireAuth;
   const tokenGuard: Middleware = opts.tokenGuard ?? auth.requireAuth;
+  // ADR-160 Ф5: запись настроек плагина — тот же guard, что у мутаций
+  // жизненного цикла (managed передаёт ADMIN в `settingsGuard`).
+  const settingsGuard: Middleware = opts.settingsGuard ?? writeGuard;
   // Инвариант 27: успешная мутация реестра плагинов видна второму клиенту.
   const onPluginsChanged = opts.onPluginsChanged;
 
@@ -507,6 +524,25 @@ export function createPluginsRoutes(
   const findEntry = async (name: string) => {
     const entries = await deps.runtime.list();
     return entries.find((entry) => entry.name === name);
+  };
+
+  /**
+   * Схема настроек из манифеста установленного плагина (`provides.settings`).
+   *
+   * Нет манифеста/декларации или она невалидна — `undefined` (настройки без
+   * схемы: принимается произвольный объект, как раньше).
+   */
+  const settingsSchemaOf = async (
+    entry: PluginRuntimeEntry,
+  ): Promise<PackSettingsSchema | undefined> => {
+    const dir = pluginInstalledDir(deps.runtime.layout, entry.name, entry.version);
+    const manifest = await readJsonObject(dir, MANIFEST_FILE);
+    const provides = manifest?.provides;
+    if (!isPlainObject(provides)) return undefined;
+    const raw = provides.settings;
+    if (raw === undefined) return undefined;
+    const parsed = packSettingsProvideSchema.safeParse(raw);
+    return parsed.success ? parsed.data : undefined;
   };
 
   // GET /api/v2/plugins — установленные плагины и статус активации.
@@ -867,6 +903,80 @@ export function createPluginsRoutes(
       ...(manifest ? { manifest } : {}),
       ...(integrity ? { integrity } : {}),
     });
+  });
+
+  // GET /api/v2/plugins/:name/settings — настройки плагина + схема (ADR-160 Ф5).
+  // Схема — из манифеста установленного плагина (`provides.settings`), если
+  // объявлена; иначе поля `schema` нет (настройки произвольной формы).
+  app.get('/:name/settings', readGuard, async (c) => {
+    const name = c.req.param('name');
+    const entry = await findEntry(name);
+    if (!entry) {
+      return c.json({ error: { code: 'plugin.not_found', message: messages.notFound(c) } }, 404);
+    }
+    const schema = await settingsSchemaOf(entry);
+    const settings = deps.runtime.readSettings(name);
+    return c.json({
+      plugin: name,
+      settings,
+      ...(schema ? { schema } : {}),
+    });
+  });
+
+  // PUT /api/v2/plugins/:name/settings — запись настроек плагина (ADR-160 Ф5,
+  // S6). Тело — строго `{ settings: Record<string, unknown> }`. Схема объявлена —
+  // значение валидируется по ней (`400 VALIDATION_ERROR` с деталями); схемы
+  // нет — принимается любой объект. После успешной записи: аудит (`settings`)
+  // и событие `plugins.updated { action: 'settings' }` (инвариант 27).
+  app.put('/:name/settings', settingsGuard, async (c) => {
+    const name = c.req.param('name');
+    const entry = await findEntry(name);
+    if (!entry) {
+      return c.json({ error: { code: 'plugin.not_found', message: messages.notFound(c) } }, 404);
+    }
+
+    const rawBody = (await c.req.json().catch(() => null)) as unknown;
+    const body = isPlainObject(rawBody) ? rawBody : undefined;
+    const extraKeys = body ? Object.keys(body).filter((key) => key !== 'settings') : [];
+    const rawSettings = body?.settings;
+    if (!body || extraKeys.length > 0 || !isPlainObject(rawSettings)) {
+      const reason =
+        extraKeys.length > 0
+          ? `неизвестные поля: ${extraKeys.join(', ')}`
+          : 'ожидается объект { settings: { ... } }';
+      return c.json(
+        { error: { code: 'VALIDATION_ERROR', message: `${messages.invalidBody(c)}: ${reason}` } },
+        400,
+      );
+    }
+
+    const schema = await settingsSchemaOf(entry);
+    if (schema) {
+      const problems = validateSettingsValue(schema, rawSettings);
+      if (problems.length > 0) {
+        return c.json(
+          {
+            error: {
+              code: 'VALIDATION_ERROR',
+              message: `${messages.invalidBody(c)}: ${problems.join('; ')}`,
+              details: problems,
+            },
+          },
+          400,
+        );
+      }
+    }
+
+    const written = await deps.runtime.writeSettings(name, rawSettings);
+    // Аудит: действие `settings` (значения настроек в журнал не пишутся).
+    await deps.runtime.recordSettingsUpdated({
+      plugin: name,
+      version: entry.version,
+      actor: actorOf(c),
+    });
+    // Инвариант 27: форма настроек перечитывает значение без перезагрузки.
+    onPluginsChanged?.({ pluginName: name, action: 'settings' });
+    return c.json({ plugin: name, settings: written });
   });
 
   // POST /api/v2/plugins/:name/approve — подтверждение бандла из карантина.

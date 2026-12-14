@@ -35,12 +35,15 @@ import type { StorageContext } from '../../storage/storage-context.js';
 import type { MemoryIndexRecord } from '../../storage/ports/memory-index-repository.js';
 import {
   createMemoryRoutes,
-  MEMORY_NAMESPACE,
-  MEMORY_CONSOLIDATE_TOOL_NAME,
-  MEMORY_INDEX_TOOL_NAME,
 } from './memory.js';
 import type { MemoryToolInvokeInput, MemoryToolInvoker } from './memory.js';
 import { memoryChangedPublisher } from '../../events/memory-events.js';
+
+/** ADR-160: имя провайдера памяти и его namespace (в тестах — `synth-memory`). */
+const MEMORY_PROVIDER = 'synth-memory';
+const MEMORY_NAMESPACE = `plugin:${MEMORY_PROVIDER}`;
+const MEMORY_INDEX_TOOL_NAME = 'plugin_synth_memory_index';
+const MEMORY_CONSOLIDATE_TOOL_NAME = 'plugin_synth_memory_consolidate';
 
 /** Записанное событие (канал + тип + payload). */
 interface PublishedEvent {
@@ -123,7 +126,8 @@ function createApp(options: AppOptions): { app: Hono; storage: StorageContext } 
       {
         memory: { facts: storage.memoryFacts, indexes: storage.memoryIndexes },
         ...(options.denyAll ? { guard: deny as never } : {}),
-        isPluginActive: () => true,
+        isPluginActive: (providerName: string) => providerName === MEMORY_PROVIDER,
+        defaultProvider: MEMORY_PROVIDER,
         ...(options.invokeTool ? { invokeTool: options.invokeTool } : {}),
         resolveProject: async (projectId: string) => ({ id: projectId, workspace: WORKSPACE }),
         // Тот же хук, что прокидывает точка сборки (`memoryChangedPublisher(eventBus)`).
@@ -165,7 +169,7 @@ describe('PATCH /memory/indexes/:id — событие memory.updated', () => {
       {
         channel: 'instance',
         type: 'memory.updated',
-        data: { scope: 'indexes', action: 'update', id: 'i-1' },
+        data: { scope: 'indexes', action: 'update', id: 'i-1', provider: 'synth-memory' },
       },
     ]);
   });
@@ -186,7 +190,7 @@ describe('PATCH /memory/indexes/:id — событие memory.updated', () => {
     expect(res.status).toBe(200);
 
     expect(events).toHaveLength(1);
-    expect(Object.keys(events[0]!.data).sort()).toEqual(['action', 'id', 'scope']);
+    expect(Object.keys(events[0]!.data).sort()).toEqual(['action', 'id', 'provider', 'scope']);
     const serialized = JSON.stringify(events[0]);
     // Содержимое записи (имя корпуса, статистика, фингерпринт) не просочилось.
     expect(serialized).not.toContain('корпус проекта demo');

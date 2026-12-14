@@ -1871,35 +1871,35 @@ UI. Каталог серий и контракт — [OBSERVABILITY.md](./OBSER
 
 ```bash
 # 1. Проверить бандл без установки (ничего не пишет): вердикт сканера, находки, content-hash
-synth plugin scan ./synth-plugin-memory
+synth plugin scan ./synth-memory
 
 # 2. Установить из каталога (скан → trust-floor → install-policy). trust по умолчанию community
-synth plugin install ./synth-plugin-memory --trust trusted
+synth plugin install ./synth-memory --trust trusted
 
 # 2а. Из локального архива — вид источника выводится по расширению (.tgz/.tar.gz)
-synth plugin install ./dist/synth-plugin-memory-1.0.0.tgz --trust trusted
+synth plugin install ./dist/synth-memory-1.0.0.tgz --trust trusted
 
 # 2б. Из npm: имя пакета и точная версия (в lock пишется точная, «всегда latest» нет)
 synth plugin install @itphx/synth-plugin-memory --version 1.0.0 --trust trusted
 
 # 2в. По https-URL архива — обязателен pin sha256 (произвольный адрес не ставится)
-synth plugin install https://example.com/synth-plugin-memory-1.0.0.tgz \
+synth plugin install https://example.com/synth-memory-1.0.0.tgz \
   --sha256 <64-hex> --trust trusted
 
 # 3. Список установленного и статус активации
 synth plugin list          # или --json
 
 # 4. Включить (исполняет код плагина; при executionEnabled=false — отказ с подсказкой)
-synth plugin enable synth-plugin-memory
+synth plugin enable synth-memory
 
 # 5. Выключить / снять
-synth plugin disable synth-plugin-memory
-synth plugin remove synth-plugin-memory --yes          # --keep-files — оставить каталог бандла
+synth plugin disable synth-memory
+synth plugin remove synth-memory --yes          # --keep-files — оставить каталог бандла
 
 # 6. Обновить из источника записи lock и откатить на предыдущую версию
-synth plugin update synth-plugin-memory                # npm: latest; --version — точная
-synth plugin update synth-plugin-memory --sha256 <64-hex>   # url: обязателен новый pin
-synth plugin rollback synth-plugin-memory              # обратно — ещё раз rollback
+synth plugin update synth-memory                # npm: latest; --version — точная
+synth plugin update synth-memory --sha256 <64-hex>   # url: обязателен новый pin
+synth plugin rollback synth-memory              # обратно — ещё раз rollback
 ```
 
 **Источники `install <ref>`:** путь (каталог), `.tgz`/`.tar.gz`, npm-имя (`name`/`@scope/name`) или

@@ -395,6 +395,8 @@ describe('defaultConfig', () => {
       // `facade.embed` бросает `plugin.embedding_not_configured`).
       embeddingProvider: '',
       embeddingModel: '',
+      // ADR-160: провайдер памяти по умолчанию не задан (памяти нет).
+      memory: { defaultProvider: '' },
       // Ф7: серверная политика гибрида — по умолчанию сервер не ограничивает.
       hybrid: { mode: 'off', allow: [] },
     });

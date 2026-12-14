@@ -84,8 +84,6 @@ export interface ContextFileRepository {
   /** @deprecated Читает `CONTENT_RULES` — используйте `getContentRules`. */
   getRules(language?: string): string;
   getGatewayInstructions(language?: string): string;
-  /** ADR-107: инструкция по работе с памятью (prompts/system/MEMORY.{lang}.md). */
-  getMemoryInstructions(language?: string): string;
   getSecurityMessage(
     messageId: string,
     language?: string,

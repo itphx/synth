@@ -23,12 +23,6 @@ export interface BuildSystemPromptParams {
   stickyNotes?: StickyNote[];
   summaryContent?: string;
   /**
-   * ADR-107: память доступна в текущей сессии (плагин активен, тулы памяти не
-   * отключены, проект не выключил память). Только тогда в промпт попадает
-   * инструкция prompts/system/MEMORY.{lang}.md.
-   */
-  memoryAvailable?: boolean;
-  /**
    * Фоновая работа разрешена в сессии (`background.enabled`, живой геттер
    * оркестратора `isBackgroundEnabled()`). Только тогда в промпт попадает
    * правило поведения prompts/system/BACKGROUND.{lang}.md.
@@ -137,15 +131,7 @@ export class ContextBuilder {
     // 7. Project prompt (context)
     const projectContent = (await this._getProjectPrompt(params.projectName)) ?? '';
 
-    // 8. Memory guide (context). Инструкция нужна только при доступной памяти:
-    // иначе модель видела бы советы про отсутствующие инструменты.
-    let memoryContent = '';
-    if (params.memoryAvailable) {
-      memoryContent = this._config.getMemoryInstructions(lang);
-      if (memoryContent) this._debugAdd('memory', { loaded: true, language: lang });
-    }
-
-    // 8.1 Background work rules (context). Правило «не поллить, уведомление
+    // 8. Background work rules (context). Правило «не поллить, уведомление
     // придёт само» нужно только при разрешённой фоновой работе: иначе модель
     // видела бы инструкции про недоступные ей режимы.
     let backgroundContent = '';
@@ -177,12 +163,7 @@ export class ContextBuilder {
       { key: 'additional', tier: 'stable', order: 20, content: additionalContent, provenance: 'context' },
       { key: 'profile', tier: 'context', order: 10, content: profileContent, provenance: 'profile' },
       { key: 'project.info', tier: 'context', order: 20, content: projectContent, provenance: params.projectName ? `projects/${params.projectName}/info.md` : 'projects' },
-      // Подключаем блок только при доступной памяти: иначе в манифесте
-      // появлялась бы пустая «инструкция», хотя инструментов у агента нет.
-      ...(params.memoryAvailable
-        ? [{ key: 'memory.guide', tier: 'context' as const, order: 25, content: memoryContent, provenance: 'prompts/system/MEMORY' }]
-        : []),
-      // Правило фоновой работы — рядом с памятью, в том же тире `context`.
+      // Правило фоновой работы — тир `context`.
       // Пустой файл (или отсутствие) — блок не попадает в промпт и манифест.
       ...(backgroundContent
         ? [{ key: 'background', tier: 'context' as const, order: 26, content: backgroundContent, provenance: 'prompts/system/BACKGROUND' }]

@@ -26,6 +26,7 @@ import { join } from 'node:path';
 
 import {
   DEFAULT_EXTENSION_CONTRACT,
+  ToolCapability,
   checkExtensionCompatibility,
   diffPackProvides,
   generateId,
@@ -80,7 +81,12 @@ import { evaluatePluginServerPolicy } from './hybrid-policy.js';
 import { computePluginContentHash, verifyPluginIntegrity } from './integrity.js';
 import { DEFAULT_PLUGIN_ENTRY } from './inline-loader.js';
 import { createPluginScanHook } from './scan/hook.js';
-import { createScopedMemory, type PluginMemoryPorts } from './scoped-memory.js';
+import { createPluginSecretsService, type PluginSecretsConfig } from './secrets-service.js';
+import {
+  createScopedMemory,
+  type MemorySecretPolicy,
+  type PluginMemoryPorts,
+} from './scoped-memory.js';
 import type { InstanceEventPublisherLike } from '../../events/memory-events.js';
 
 /**
@@ -284,6 +290,19 @@ export interface PluginHostOptions {
    * прежнее, падений нет.
    */
   memoryEvents?: InstanceEventPublisherLike;
+  /**
+   * ADR-160 Ф7 (S13 п4): политика секретов при записи факта плагина
+   * (`createScopedMemory`, chokepoint scoped-обёртки). Default — `'reject'`.
+   */
+  memorySecretPolicy?: MemorySecretPolicy;
+  /**
+   * ADR-160 Ф7 (S13 п1): сервис секретов фасада (`facade.secrets`) —
+   * обфускация/деобфускация поверх карты обфускации сессии и vault-резолвера.
+   *
+   * Не задан — `facade.secrets` не задаётся (плагин обязан учитывать:
+   * фича-детект, не ошибка активации).
+   */
+  secrets?: PluginSecretsConfig;
   /** Логгер (по умолчанию — `console.warn`). */
   logger?: PluginLogger;
 }
@@ -339,6 +358,10 @@ export class PluginHost {
   private readonly _memoryTelemetry: PluginMemoryTelemetryFn | undefined;
   /** Инвариант 27: шина для `memory.updated` (мутации памяти плагином). */
   private readonly _memoryEvents: InstanceEventPublisherLike | undefined;
+  /** ADR-160 Ф7 (S13 п4): политика секретов при записи факта плагина. */
+  private readonly _memorySecretPolicy: MemorySecretPolicy;
+  /** ADR-160 Ф7 (S13 п1): конфиг сервиса секретов фасада (`facade.secrets`). */
+  private readonly _secretsConfig: PluginSecretsConfig | undefined;
   private readonly _logger: PluginLogger;
   /** Реестр активных плагинов: имя → дескриптор активации. */
   private readonly _activations = new Map<string, PluginActivationHandle>();
@@ -369,6 +392,8 @@ export class PluginHost {
     this._serverPolicy = options.serverPolicy;
     this._memoryTelemetry = options.memoryTelemetry;
     this._memoryEvents = options.memoryEvents;
+    this._memorySecretPolicy = options.memorySecretPolicy ?? 'reject';
+    this._secretsConfig = options.secrets;
     this._explicitExceptions = options.exactHostExceptions;
     this._logger = options.logger ?? {
       warn: (message: string) => {
@@ -502,6 +527,17 @@ export class PluginHost {
     if (!selected.ok) {
       return failure('import', 'plugin.loader_unavailable', selected.message);
     }
+    // ADR-160: провайдер памяти обязан быть `inline`-плагином (ему нужны
+    // `facade.memory`/`facade.embed` в процессе ядра; remote-исполнение
+    // декларации `provides.memory` не соответствует).
+    if (ready.manifest.provides?.memory && selected.transport !== 'inline') {
+      return failure(
+        'facade',
+        'plugin.provides_mismatch',
+        `Плагин «${ready.name}» объявил provides.memory, но провайдер памяти обязан быть inline-плагином ` +
+        `(транспорт активации — «${selected.transport}») — активация отклонена.`,
+      );
+    }
 
     // ── Шаг 7: facade + шаг 8: сбор disposers ─────────────────────────
     const handle: PluginActivationHandle = {
@@ -511,6 +547,9 @@ export class PluginHost {
       trustLevel: ready.trustLevel,
       ...(integrity.actual ? { contentHash: integrity.actual } : {}),
       ...(ready.manifest.mode ? { mode: ready.manifest.mode } : {}),
+      // ADR-160: объявленные вклады — по ним реестр провайдеров памяти
+      // отличает провайдера (`provides.memory`) от обычного плагина.
+      ...(ready.manifest.provides ? { provides: ready.manifest.provides } : {}),
       disposers: [],
     };
     /**
@@ -521,6 +560,8 @@ export class PluginHost {
     const registeredPromptBlocks: string[] = [];
     const registeredLlmFilters: string[] = [];
     const registeredTools: string[] = [];
+    /** Capability успешно зарегистрированных тулов (ADR-160 — проверка `provides.memory`). */
+    const registeredToolCapabilities: ToolCapability[] = [];
     const facade: PluginFacade = {
       registerDisposer: (disposer: PluginDisposer) => {
         handle.disposers.push(disposer);
@@ -630,6 +671,9 @@ export class PluginHost {
         // деталь реестра, а не контракта манифеста.
         const local = pluginToolLocalName(fullName, handle.plugin);
         if (local) registeredTools.push(local);
+        if (Array.isArray(def.capabilities)) {
+          registeredToolCapabilities.push(...def.capabilities);
+        }
         return disposer;
       },
       // PROP-047 §2.1: сервис памяти — **scoped**-доступ (namespace навязывает
@@ -637,7 +681,16 @@ export class PluginHost {
       // выглядят как «не найдено». Портов нет — сервис не задан (плагин обязан
       // это учитывать), ошибок активации не бросаем.
       ...(this._memory
-        ? { memory: createScopedMemory(handle.plugin, this._memory, this._memoryEvents) }
+        ? {
+            memory: createScopedMemory(handle.plugin, this._memory, this._memoryEvents, {
+              secretPolicy: this._memorySecretPolicy,
+            }),
+          }
+        : {}),
+      // ADR-160 Ф7 (S13 п1): секреты фасада — обфускация/деобфускация
+      // поверх карты сессии и vault-резолвера (значения наружу не отдаются).
+      ...(this._secretsConfig
+        ? { secrets: createPluginSecretsService(handle.plugin, this._secretsConfig) }
         : {}),
       // ADR-090 (WP-F): эмбеддинги — только через инъецированную функцию
       // (GatewayProvider, инвариант 3). Лимиты и политика провайдера/модели —
@@ -737,6 +790,17 @@ export class PluginHost {
         'plugin.provides_mismatch',
         `Расхождение provides и фактических регистраций плагина «${ready.name}»: ` +
         `${mismatches.map(describeProvidesMismatch).join('; ')} — активация отклонена.`,
+      );
+    }
+    // ADR-160: объявил `provides.memory` — обязан зарегистрировать хотя бы
+    // один тул с capability `memory` (иначе провайдер без API).
+    if (declared?.memory && !registeredToolCapabilities.includes(ToolCapability.MEMORY)) {
+      await this._runDisposers(handle);
+      return failure(
+        'facade',
+        'plugin.provides_mismatch',
+        `Плагин «${ready.name}» объявил provides.memory, но не зарегистрировал ни одного тула ` +
+        'с capability memory — активация отклонена.',
       );
     }
 
@@ -963,12 +1027,26 @@ export class PluginHost {
           'установка/активация заблокированы.',
       };
     }
-    if (action === 'ask') {
+    // Q5/ADR-160: провайдер памяти с фактическим trust `community` требует
+    // явного подтверждения установки (тот же механизм, что и для `caution`:
+    // content-hash бандла + TTL 24 ч). Обычный `community`+`safe` для плагинов
+    // без `provides.memory` активируется как раньше.
+    const isMemoryProvider = Boolean(descriptor.manifest.provides?.memory);
+    const needsMemoryApproval = level === 'community' && isMemoryProvider;
+    if (action === 'ask' || needsMemoryApproval) {
       // ADR-090 п. 9: подтверждение установки (content-hash, срок 24 ч)
       // выдано при постановке бандла в карантин и **учитывается здесь**:
       // без действующего подтверждения плагин с вердиктом `caution`
-      // активировать нельзя.
-      const approval = await this._checkApproval(descriptor, actualContentHash, scan.verdict);
+      // (или community-провайдер памяти) активировать нельзя.
+      const approval = await this._checkApproval(
+        descriptor,
+        actualContentHash,
+        scan.verdict,
+        action === 'ask'
+          ? undefined
+          : `Провайдер памяти «${descriptor.name}@${descriptor.version}» с уровнем доверия ` +
+            '«community» — требуется явное подтверждение установки: ',
+      );
       if (approval.ok) return { ok: true };
       return {
         ok: false,
@@ -997,19 +1075,20 @@ export class PluginHost {
     descriptor: PluginActivationDescriptor,
     actualContentHash: string | undefined,
     verdict: PluginScanVerdict,
+    basePrefix?: string,
   ): Promise<{ ok: true } | { ok: false; message: string }> {
     const plugin = descriptor.name;
     const version = descriptor.version;
     const base =
+      basePrefix ??
       `Install-policy: вердикт сканера «${verdict}» для плагина «${plugin}@${version}» — `;
 
     if (!this._approvals) {
-      // Хранилище не подключено — поведение прежнее: подтверждение не спросить.
+      // Хранилище не подключено — подтверждение не спросить.
       return {
         ok: false,
         message:
-          `Install-policy: вердикт сканера «${verdict}» для плагина — ` +
-          'требуется явное подтверждение владельца (решение не принято автоматически).',
+          base + 'требуется явное подтверждение владельца (решение не принято автоматически).',
       };
     }
 
@@ -1244,6 +1323,25 @@ export class PluginHost {
   }): Promise<void> {
     await this._writeAudit({
       action: 'token',
+      plugin: input.plugin,
+      version: input.version ?? '',
+      outcome: 'ok',
+      ...(input.actor ? { actor: input.actor } : {}),
+    });
+  }
+
+  /**
+   * Запись события в журнал аудита плагинов извне (ADR-160 Ф5 — изменение
+   * настроек плагина, действие `settings`). Значения настроек в журнал не
+   * пишутся (инвариант 13) — только имя плагина, версия и актор.
+   */
+  async recordSettingsUpdated(input: {
+    plugin: string;
+    version?: string;
+    actor?: string;
+  }): Promise<void> {
+    await this._writeAudit({
+      action: 'settings',
       plugin: input.plugin,
       version: input.version ?? '',
       outcome: 'ok',

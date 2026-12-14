@@ -61,6 +61,21 @@ import {
   MIGRATION_056_PENDING_APPROVAL_CALL_SESSION,
   MIGRATION_056_NAME,
 } from './056-pending-approval-call-session.js';
+import {
+  MIGRATION_059_MEMORY_NAMESPACE_RENAME,
+  MIGRATION_059_NAME,
+  MEMORY_TOOL_NAME_RENAMES,
+} from './059-memory-namespace-rename.js';
+import {
+  MIGRATION_060_PROJECT_MEMORY_PROVIDER,
+  MIGRATION_060_NAME,
+} from './060-project-memory-provider.js';
+import {
+  MIGRATION_061_DROP_BUILTIN_MEMORY_PIPELINES,
+  MIGRATION_061_NAME,
+} from './061-drop-builtin-memory-pipelines.js';
+import { MIGRATION_062_MEMORY_SCOPES, MIGRATION_062_NAME } from './062-memory-scopes.js';
+import { MIGRATION_063_MEMORY_SECRET_SCAN, MIGRATION_063_NAME } from './063-memory-secret-scan.js';
 import { MIGRATIONS, latestSchemaVersion } from './index.js';
 
 describe('миграция 023_session_worktree (ADR-114)', () => {
@@ -351,7 +366,7 @@ describe('миграция 035_project_access (список доступа к п
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('035_project_access');
     expect(migration!.sql).toBe(MIGRATION_035_PROJECT_ACCESS);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(56);
+    expect(latestSchemaVersion(MIGRATIONS)).toBeGreaterThanOrEqual(56);
   });
 
   it('добавляет колонки group_members и everyone_role идемпотентно', () => {
@@ -385,7 +400,7 @@ describe('миграция 036_message_mentions (@-упоминания, ADR-126
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('036_message_mentions');
     expect(migration!.sql).toBe(MIGRATION_036_MESSAGE_MENTIONS);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(56);
+    expect(latestSchemaVersion(MIGRATIONS)).toBeGreaterThanOrEqual(56);
   });
 
   it('добавляет messages.mentions jsonb идемпотентно', () => {
@@ -402,7 +417,7 @@ describe('миграция 037_timers (таймеры и будильники, P
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('037_timers');
     expect(migration!.sql).toBe(MIGRATION_037_TIMERS);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(56);
+    expect(latestSchemaVersion(MIGRATIONS)).toBeGreaterThanOrEqual(56);
   });
 
   it('заводит таблицу timers: проект и сессия обязательны, повтор — jsonb', () => {
@@ -432,7 +447,7 @@ describe('миграция 038_schedule_project_id (проект расписа�
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('038_schedule_project_id');
     expect(migration!.sql).toBe(MIGRATION_038_SCHEDULE_PROJECT_ID);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(56);
+    expect(latestSchemaVersion(MIGRATIONS)).toBeGreaterThanOrEqual(56);
   });
 
   it('добавляет колонку project_id идемпотентно + индекс по ней', () => {
@@ -475,7 +490,7 @@ describe('миграция 039_session_context_usage (кэш занятости 
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('039_session_context_usage');
     expect(migration!.sql).toBe(MIGRATION_039_SESSION_CONTEXT_USAGE);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(56);
+    expect(latestSchemaVersion(MIGRATIONS)).toBeGreaterThanOrEqual(56);
   });
 
   it('добавляет колонки кэша идемпотентно и только аддитивно', () => {
@@ -505,7 +520,7 @@ describe('миграция 040_mcp_registry_scope (проектный скоуп
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('040_mcp_registry_scope');
     expect(migration!.sql).toBe(MIGRATION_040_MCP_REGISTRY_SCOPE);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(56);
+    expect(latestSchemaVersion(MIGRATIONS)).toBeGreaterThanOrEqual(56);
   });
 
   it('добавляет nullable-колонку scope_id идемпотентно', () => {
@@ -542,7 +557,7 @@ describe('миграция 041_vault_secrets (единый слой секрет
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('041_vault_secrets');
     expect(migration!.sql).toBe(MIGRATION_041_VAULT_SECRETS);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(56);
+    expect(latestSchemaVersion(MIGRATIONS)).toBeGreaterThanOrEqual(56);
   });
 
   it('заводит таблицу vault_secrets со скоупом в ключе', () => {
@@ -597,7 +612,7 @@ describe('миграция 042_vault_secret_description (описание сек
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('042_vault_secret_description');
     expect(migration!.sql).toBe(MIGRATION_042_VAULT_SECRET_DESCRIPTION);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(56);
+    expect(latestSchemaVersion(MIGRATIONS)).toBeGreaterThanOrEqual(56);
   });
 
   it('добавляет nullable-колонку description идемпотентно', () => {
@@ -637,7 +652,7 @@ describe('миграция 043_session_obfuscation_refs (ссылки обфус
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('043_session_obfuscation_refs');
     expect(migration!.sql).toBe(MIGRATION_043_SESSION_OBFUSCATION_REFS);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(56);
+    expect(latestSchemaVersion(MIGRATIONS)).toBeGreaterThanOrEqual(56);
   });
 
   it('добавляет колонку obfuscation_refs jsonb идемпотентно', () => {
@@ -673,7 +688,7 @@ describe('миграция 044_ssh_key_secret_ref (материал SSH-ключ
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('044_ssh_key_secret_ref');
     expect(migration!.sql).toBe(MIGRATION_044_SSH_KEY_SECRET_REF);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(56);
+    expect(latestSchemaVersion(MIGRATIONS)).toBeGreaterThanOrEqual(56);
   });
 
   it('добавляет колонку secret_ref jsonb идемпотентно', () => {
@@ -715,7 +730,7 @@ describe('миграция 046_authority_secret_context (контекст сек
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('046_authority_secret_context');
     expect(migration!.sql).toBe(MIGRATION_046_AUTHORITY_SECRET_CONTEXT);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(56);
+    expect(latestSchemaVersion(MIGRATIONS)).toBeGreaterThanOrEqual(56);
   });
 
   it('добавляет колонку secret_context jsonb идемпотентно', () => {
@@ -761,7 +776,7 @@ describe('миграция 047_vault_secret_state (состояние запис
     expect(migration).toBeDefined();
     expect(migration!.id).toBe('047_vault_secret_state');
     expect(migration!.sql).toBe(MIGRATION_047_VAULT_SECRET_STATE);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(56);
+    expect(latestSchemaVersion(MIGRATIONS)).toBeGreaterThanOrEqual(56);
   });
 
   it('снимает NOT NULL с material: запись без значения (`pending`) — легальное состояние', () => {
@@ -903,7 +918,7 @@ describe('миграция 051_session_archived_by_project (PROP-154 Ф4)', () =
 
 describe('реестр миграций — версии монотонны и последние', () => {
   it('latestSchemaVersion — 56 (ADR-155 B2 добавил 056 последней)', () => {
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(56);
+    expect(latestSchemaVersion(MIGRATIONS)).toBeGreaterThanOrEqual(56);
   });
 });
 describe('миграция 052_session_parent_call_id (ADR-155 п. 5)', () => {
@@ -1106,7 +1121,7 @@ describe('миграция 056_pending_approval_call_session (ADR-155, адде�
     // Версия — максимальная: реестр применяется по возрастанию, «потерянная»
     // версия в середине оставила бы колонку непримененной на живых инстансах, и
     // владельца истории вызова там не было бы (ответ снова пошёл бы обходом дерева).
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(migration!.version);
+    expect(latestSchemaVersion(MIGRATIONS)).toBeGreaterThanOrEqual(migration!.version);
   });
 
   it('добавляет nullable-колонку call_session_id идемпотентно', () => {
@@ -1134,5 +1149,193 @@ describe('миграция 056_pending_approval_call_session (ADR-155, адде�
     );
     expect(MIGRATION_056_PENDING_APPROVAL_CALL_SESSION).not.toMatch(/UPDATE\s+/i);
     expect(MIGRATION_056_PENDING_APPROVAL_CALL_SESSION).not.toMatch(/DELETE\s+FROM/i);
+  });
+});
+
+
+describe('миграция 059_memory_namespace_rename (ADR-160, Ф11)', () => {
+  it('зарегистрирована в реестре под версией 59', () => {
+    const migration = MIGRATIONS.find((m) => m.version === 59);
+    expect(migration).toBeDefined();
+    expect(migration!.id).toBe(MIGRATION_059_NAME);
+    expect(migration!.id).toBe('059_memory_namespace_rename');
+    expect(migration!.sql).toBe(MIGRATION_059_MEMORY_NAMESPACE_RENAME);
+    expect(migration!.version).toBeLessThanOrEqual(latestSchemaVersion(MIGRATIONS));
+  });
+
+  it('меняет namespace фактов/индексов и provider_id на plugin:synth-memory', () => {
+    const sql = MIGRATION_059_MEMORY_NAMESPACE_RENAME;
+    expect(sql).toContain(
+      "UPDATE memory_facts\n   SET namespace = 'plugin:synth-memory'\n WHERE namespace = 'plugin:synth-plugin-memory';",
+    );
+    expect(sql).toContain(
+      "UPDATE memory_indexes\n   SET namespace = 'plugin:synth-memory'\n WHERE namespace = 'plugin:synth-plugin-memory';",
+    );
+    expect(sql).toContain(
+      "UPDATE memory_indexes\n   SET provider_id = 'plugin:synth-memory'\n WHERE provider_id = 'plugin:synth-plugin-memory';",
+    );
+  });
+
+  it('заменяет все 6 старых полных имён тулов через replace(col::text, old, new)::jsonb', () => {
+    const sql = MIGRATION_059_MEMORY_NAMESPACE_RENAME;
+    expect(MEMORY_TOOL_NAME_RENAMES).toHaveLength(6);
+    for (const [oldName, newName] of MEMORY_TOOL_NAME_RENAMES) {
+      expect(sql).toContain(`'${oldName}'`);
+      expect(sql).toContain(`'${newName}'`);
+      expect(sql).toContain(`replace(`);
+    }
+    expect(sql).toContain('replace(draft::text');
+    expect(sql).toContain('replace(spec::text');
+    expect(sql).toContain('replace(value::text');
+    expect(sql).toContain('replace(settings::text');
+    expect(sql).toMatch(/:jsonb/);
+  });
+
+  it('правит jsonb-колонки пайплайнов, настроек (permission/toolsDisabled) и сессий', () => {
+    const sql = MIGRATION_059_MEMORY_NAMESPACE_RENAME;
+    expect(sql).toContain('UPDATE pipeline_specs');
+    expect(sql).toContain('UPDATE pipeline_versions');
+    expect(sql).toContain('UPDATE settings');
+    expect(sql).toContain("key IN ('permission', 'toolsDisabled')");
+    expect(sql).toContain('UPDATE sessions');
+    expect(sql).toContain("settings::text LIKE '%plugin_synth_plugin_memory_%'");
+  });
+
+  it('идемпотентна: только UPDATE с условием по старым значениям, без DROP/DDL', () => {
+    const sql = MIGRATION_059_MEMORY_NAMESPACE_RENAME;
+    expect(sql).not.toMatch(/DROP\s+(COLUMN|TABLE|INDEX|CONSTRAINT)/i);
+    expect(sql).not.toMatch(/ALTER\s+TABLE/i);
+    expect(sql).not.toMatch(/INSERT\s+INTO/i);
+    // Каждый UPDATE ограничен старым значением/подстрокой.
+    const updates = sql.match(/^UPDATE /gm) ?? [];
+    const wheres = sql.match(/^ WHERE /gm) ?? [];
+    expect(updates.length).toBeGreaterThan(0);
+    expect(wheres.length).toBe(updates.length);
+  });
+});
+
+describe('миграция 060_project_memory_provider (ADR-160, Q7)', () => {
+  it('зарегистрирована в реестре под версией 60', () => {
+    const migration = MIGRATIONS.find((m) => m.version === 60);
+    expect(migration).toBeDefined();
+    expect(migration!.id).toBe(MIGRATION_060_NAME);
+    expect(migration!.id).toBe('060_project_memory_provider');
+    expect(migration!.sql).toBe(MIGRATION_060_PROJECT_MEMORY_PROVIDER);
+  });
+
+  it('переводит enabled !== false в provider=synth-memory, enabled:false — в {}', () => {
+    const sql = MIGRATION_060_PROJECT_MEMORY_PROVIDER;
+    expect(sql).toContain('UPDATE projects');
+    expect(sql).toContain("memory->>'enabled' = 'false'");
+    expect(sql).toContain("'{}'::jsonb");
+    expect(sql).toContain("jsonb_build_object('provider', 'synth-memory')");
+    expect(sql).toContain("jsonb_typeof(memory) = 'object'");
+    expect(sql).toContain("memory ? 'enabled'");
+  });
+
+  it('не трогает проекты без memory и ничего не удаляет', () => {
+    const sql = MIGRATION_060_PROJECT_MEMORY_PROVIDER;
+    expect(sql).toContain('memory IS NOT NULL');
+    expect(sql).not.toMatch(/DROP\s+(COLUMN|TABLE|INDEX|CONSTRAINT)/i);
+    expect(sql).not.toMatch(/DELETE\s+FROM/i);
+    expect(sql).not.toMatch(/INSERT\s+INTO/i);
+  });
+});
+
+describe('миграция 061_drop_builtin_memory_pipelines (ADR-160, Q6/Ф10)', () => {
+  it('зарегистрирована в реестре под версией 61', () => {
+    const migration = MIGRATIONS.find((m) => m.version === 61);
+    expect(migration).toBeDefined();
+    expect(migration!.id).toBe(MIGRATION_061_NAME);
+    expect(migration!.id).toBe('061_drop_builtin_memory_pipelines');
+    expect(migration!.sql).toBe(MIGRATION_061_DROP_BUILTIN_MEMORY_PIPELINES);
+  });
+
+  it('удаляет pipeline_specs builtin:memory-* и их версии', () => {
+    const sql = MIGRATION_061_DROP_BUILTIN_MEMORY_PIPELINES;
+    expect(sql).toContain('DELETE FROM pipeline_versions');
+    expect(sql).toContain('DELETE FROM pipeline_specs');
+    expect(sql).toContain("LIKE 'builtin:memory-%'");
+    // Прогоны — история, не удаляются.
+    expect(sql).not.toMatch(/DELETE\s+FROM\s+pipeline_runs/i);
+    expect(sql).not.toMatch(/DELETE\s+FROM\s+pipeline_instances/i);
+  });
+
+  it('идемпотентна (повторный DELETE по отсутствующим строкам — no-op)', () => {
+    const sql = MIGRATION_061_DROP_BUILTIN_MEMORY_PIPELINES;
+    expect(sql).not.toMatch(/DROP\s+TABLE/i);
+    expect(sql).not.toMatch(/ALTER\s+TABLE/i);
+  });
+});
+
+describe('миграция 062_memory_scopes (ADR-160, Ф6/Ф11)', () => {
+  it('зарегистрирована в реестре под версией 62', () => {
+    const migration = MIGRATIONS.find((m) => m.version === 62);
+    expect(migration).toBeDefined();
+    expect(migration!.id).toBe(MIGRATION_062_NAME);
+    expect(migration!.id).toBe('062_memory_scopes');
+    expect(migration!.sql).toBe(MIGRATION_062_MEMORY_SCOPES);
+  });
+
+  it('добавляет колонки audience/scope/project_ids/agent_role/tags идемпотентно', () => {
+    const sql = MIGRATION_062_MEMORY_SCOPES;
+    expect(sql).toContain('ALTER TABLE memory_facts ADD COLUMN IF NOT EXISTS audience text;');
+    expect(sql).toContain('ALTER TABLE memory_facts ADD COLUMN IF NOT EXISTS scope text;');
+    expect(sql).toContain('ALTER TABLE memory_facts ADD COLUMN IF NOT EXISTS project_ids jsonb;');
+    expect(sql).toContain('ALTER TABLE memory_facts ADD COLUMN IF NOT EXISTS agent_role text;');
+    expect(sql).toContain('ALTER TABLE memory_facts ADD COLUMN IF NOT EXISTS tags jsonb;');
+  });
+
+  it('заводит btree-индексы и GIN по project_ids/tags', () => {
+    const sql = MIGRATION_062_MEMORY_SCOPES;
+    expect(sql).toMatch(/CREATE INDEX IF NOT EXISTS memory_facts_audience_idx\s+ON memory_facts \(audience\);/);
+    expect(sql).toMatch(/CREATE INDEX IF NOT EXISTS memory_facts_scope_idx\s+ON memory_facts \(scope\);/);
+    expect(sql).toMatch(/CREATE INDEX IF NOT EXISTS memory_facts_agent_role_idx\s+ON memory_facts \(agent_role\);/);
+    expect(sql).toContain('USING gin (project_ids)');
+    expect(sql).toContain('USING gin (tags)');
+  });
+
+  it('бэкфиллит audience=shared и scope по project_id только где NULL', () => {
+    const sql = MIGRATION_062_MEMORY_SCOPES;
+    expect(sql).toContain("SET audience = 'shared'");
+    expect(sql).toContain('WHERE audience IS NULL');
+    expect(sql).toContain("WHEN project_id IS NOT NULL THEN 'project'");
+    expect(sql).toContain("ELSE 'instance'");
+    expect(sql).toContain('WHERE scope IS NULL');
+  });
+
+  it('идемпотентна (IF NOT EXISTS / WHERE IS NULL)', () => {
+    const sql = MIGRATION_062_MEMORY_SCOPES;
+    expect(sql).not.toMatch(/ADD COLUMN(?! IF NOT EXISTS)/);
+    expect(sql).not.toMatch(/CREATE INDEX(?! IF NOT EXISTS)/);
+    expect(sql).not.toMatch(/DROP\s+(COLUMN|TABLE|INDEX)/i);
+  });
+});
+
+describe('миграция 063_memory_secret_scan (ADR-160, S13 п.5)', () => {
+  it('зарегистрирована в реестре под версией 63 и последняя', () => {
+    const migration = MIGRATIONS.find((m) => m.version === 63);
+    expect(migration).toBeDefined();
+    expect(migration!.id).toBe(MIGRATION_063_NAME);
+    expect(migration!.id).toBe('063_memory_secret_scan');
+    expect(migration!.sql).toBe(MIGRATION_063_MEMORY_SECRET_SCAN);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(63);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(migration!.version);
+  });
+
+  it('только отчёт (DO + RAISE NOTICE) по явным паттернам sk-/Bearer/DSN', () => {
+    const sql = MIGRATION_063_MEMORY_SECRET_SCAN;
+    expect(sql).toContain('DO $memory_secret_scan$');
+    expect(sql).toContain('RAISE NOTICE');
+    expect(sql).toContain('sk-');
+    expect(sql).toContain('Bearer');
+    expect(sql).toContain('://');
+    expect(sql).toContain('count(*)');
+  });
+
+  it('ничего не изменяет (нет UPDATE/DELETE/INSERT/ALTER/DROP)', () => {
+    expect(MIGRATION_063_MEMORY_SECRET_SCAN).not.toMatch(
+      /\b(UPDATE|DELETE|INSERT|ALTER|DROP)\s/i,
+    );
   });
 });

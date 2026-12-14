@@ -250,10 +250,6 @@ export class PgContextFileRepository implements ContextFileRepository, ContextOv
     return this._config.getGatewayInstructions(language);
   }
 
-  getMemoryInstructions(language?: string): string {
-    return this._config.getMemoryInstructions(language);
-  }
-
   getSecurityMessage(
     messageId: string,
     language?: string,
