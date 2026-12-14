@@ -13,16 +13,37 @@
  */
 import type { Ref } from 'react'
 import { Icon } from '../icon/Icon'
+import { ProviderIcon } from '@/components/admin/ProviderIcon'
+import type { ProviderInfo } from '@/lib/api/providers'
 import type { AgentModelView } from '@/lib/agentModel'
 
 export interface AgentModelTriggerProps {
   view: AgentModelView
   /** Компактный вид (узкие места: панель сессии, мобильная шапка). */
   compact?: boolean
+  /**
+   * Провайдер пары агента — иконка мобильного триггера.
+   *
+   * В мобильной раскладке подписи нет (как и у незафиксированной модели), и
+   * триггер обязан остаться **иконкой провайдера**: иначе в тулбаре висел бы
+   * один щит без единой подсказки, чья это модель.
+   */
+  provider?: ProviderInfo | null
+  /**
+   * Показывать подпись модели. Правило то же, что у обычного триггера
+   * (`!isMobile || alwaysShowLabel`): на телефоне остаётся только иконка.
+   */
+  showLabel?: boolean
   triggerRef?: Ref<HTMLButtonElement>
 }
 
-export function AgentModelTrigger({ view, compact = false, triggerRef }: AgentModelTriggerProps) {
+export function AgentModelTrigger({
+  view,
+  compact = false,
+  provider = null,
+  showLabel = true,
+  triggerRef,
+}: AgentModelTriggerProps) {
   return (
     <button
       ref={triggerRef}
@@ -35,18 +56,33 @@ export function AgentModelTrigger({ view, compact = false, triggerRef }: AgentMo
       title={view.text || undefined}
       data-title-tip-lines={JSON.stringify(view.lines)}
     >
-      {/* Модель агента — не выбор человека: иконка фиксации (щит), а не логотип
-          провайдера (провайдер пары может быть не разрешён в каталоге). */}
-      <Icon name="shield-keyhole" className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-      <span
-        className={
-          compact
-            ? 'font-medium text-foreground text-xs truncate'
-            : 'min-w-0 font-medium text-xs text-foreground whitespace-nowrap max-w-[12.5rem] truncate'
-        }
-      >
-        {view.label}
-      </span>
+      {showLabel ? (
+        // Модель агента — не выбор человека: иконка фиксации (щит) рядом с
+        // подписью (провайдер пары может быть не разрешён в каталоге).
+        <Icon name="shield-keyhole" className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+      ) : (
+        // Мобильная раскладка: только иконка провайдера пары — так же выглядит
+        // триггер незафиксированной модели. Причина фиксации — в подсказке.
+        <ProviderIcon
+          icon={provider?.icon ?? ''}
+          iconUrl={provider?.icon_url}
+          enabled={provider?.enabled !== false}
+          baseUrl={provider?.url}
+          size={14}
+          className="text-muted-foreground shrink-0"
+        />
+      )}
+      {showLabel && (
+        <span
+          className={
+            compact
+              ? 'font-medium text-foreground text-xs truncate'
+              : 'min-w-0 font-medium text-xs text-foreground whitespace-nowrap max-w-[12.5rem] truncate'
+          }
+        >
+          {view.label}
+        </span>
+      )}
     </button>
   )
 }

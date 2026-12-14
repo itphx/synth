@@ -47,6 +47,15 @@ vi.mock('@/lib/api/synthApi', async (importOriginal) => {
 if (typeof Element.prototype.scrollTo !== 'function') {
   Element.prototype.scrollTo = () => {}
 }
+
+/**
+ * Зона устройства: в jsdom `matchMedia` нет и `useDevice` вернул бы desktop.
+ * Мобильная раскладка переключается здесь же — от неё зависит форма триггера.
+ */
+const device = vi.hoisted(() => ({ type: 'desktop' as 'desktop' | 'phone' | 'tablet' }))
+vi.mock('@/hooks/useDevice', () => ({
+  useDevice: () => ({ deviceType: device.type, isTouch: device.type !== 'desktop' }),
+}))
 if (typeof (globalThis as unknown as { ResizeObserver?: unknown }).ResizeObserver === 'undefined') {
   class ResizeObserverStub {
     observe(): void {}
@@ -58,7 +67,9 @@ if (typeof (globalThis as unknown as { ResizeObserver?: unknown }).ResizeObserve
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const PROVIDERS: ProviderInfo[] = [
-  { name: 'deepseek', type: 'openai', icon: '', url: '', model: '', enabled: true },
+  // Брендовая иконка: по ней в мобильном триггере видно, что это иконка
+  // провайдера пары (`<img>`), а не щит фиксации (svg-иконка)].
+  { name: 'deepseek', type: 'openai', icon: 'brand:deepseek', url: '', model: '', enabled: true },
 ]
 
 const AGENT_MODEL: ModelInfo = {
@@ -123,6 +134,7 @@ function setSession(agentModel: SessionData['agent_model']): void {
 }
 
 beforeEach(() => {
+  device.type = 'desktop'
   useProvidersStore.setState({
     providers: PROVIDERS,
     models: [AGENT_MODEL, SESSION_MODEL],
@@ -244,5 +256,45 @@ describe('ModelSelector: модель задана агентом', () => {
     const container = await mount()
     expect(trigger(container).textContent).toContain('DeepSeek Pro')
     expect(trigger(container).textContent).not.toContain('fast')
+  })
+})
+
+describe('ModelSelector: модель задана агентом — мобильная раскладка', () => {
+  /** Иконка провайдера — `img` бренда; щит фиксации — svg-иконка. */
+  const providerIconSrc = (button: HTMLElement): string | null =>
+    button.querySelector('img')?.getAttribute('src') ?? null
+
+  it('на телефоне — только иконка провайдера, подписи нет (как у незафиксированной модели)', async () => {
+    device.type = 'phone'
+    const container = await mount()
+    const button = trigger(container)
+
+    // Подпись скрыта — в триггере только иконка провайдера пары.
+    expect(button.textContent?.trim()).toBe('')
+    expect(providerIconSrc(button)).toBe('/assets/providers/deepseek.svg')
+    // Кнопка по-прежнему отключена, причина — в подсказке.
+    expect(button.hasAttribute('disabled')).toBe(true)
+    expect(button.getAttribute('aria-label')).toBe('DeepSeek Pro')
+    expect(tooltipLines(container).map((line) => line.text)).toContain('chat.modelControls.agentModelFixed')
+  })
+
+  it('на телефоне незафиксированная модель выглядит так же: только иконка провайдера', async () => {
+    device.type = 'phone'
+    setSession(null)
+    const container = await mount()
+    const button = trigger(container)
+
+    expect(button.textContent?.trim()).toBe('')
+    expect(providerIconSrc(button)).toBe('/assets/providers/deepseek.svg')
+    expect(button.hasAttribute('disabled')).toBe(false)
+  })
+
+  it('на десктопе — иконка фиксации (щит) и подпись модели', async () => {
+    const container = await mount()
+    const button = trigger(container)
+
+    expect(button.textContent).toContain('DeepSeek Pro')
+    // Щит — svg-иконка (`Icon`), а не картинка провайдера.
+    expect(providerIconSrc(button)).toBeNull()
   })
 })

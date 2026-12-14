@@ -190,6 +190,10 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
   const [collapsedProviders, setCollapsedProviders] = useState<Set<string>>(new Set())
 
   const currentProvider = providers.find((p) => p.name === selectedProviderName)
+  /** Провайдер пары агента — иконка мобильного триггера (подписи в мобильном нет). */
+  const agentProviderInfo = agentModelView?.provider
+    ? providers.find((p) => p.name === agentModelView.provider) ?? null
+    : null
   /**
    * Запись каталога выбранной пары и её видимое имя (`displayName`, иначе
    * `name`). Точечная догрузка — в хуке: подпись не должна ждать полного
@@ -1046,9 +1050,11 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
    * Модель задана агентом — селектор **отключён**: дропдаун не открывается ни на
    * десктопе, ни на мобильном (иначе человек выбрал бы пару, которую движок
    * проигнорирует). Причина — в подсказке (`title` + строки для общего тултипа).
+   * На мобильном — как у незафиксированной модели: только иконка провайдера
+   * (`!isMobile || alwaysShowLabel` — то же правило, что у обычного триггера).
    */
   if (agentModelView) {
-    return <AgentModelTrigger view={agentModelView} triggerRef={triggerRef} />
+    return <AgentModelTrigger view={agentModelView} provider={agentProviderInfo} showLabel={!isMobile || alwaysShowLabel} triggerRef={triggerRef} />
   }
 
   /**
