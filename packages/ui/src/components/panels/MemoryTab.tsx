@@ -13,7 +13,6 @@ import { PanelTab } from './PanelTab'
 import { Section, statusOf } from './memory/shared'
 import { MemoryProviderStatusSection } from './memory/MemoryProviderStatusSection'
 import { MemoryProviderDisabledSection } from './memory/MemoryProviderDisabledSection'
-import { MemoryProviderActions } from './memory/MemoryProviderActions'
 import { MemoryProviderStatsSection } from './memory/MemoryProviderStats'
 import { MemoryFactsSection } from './memory/MemoryFactsSection'
 import { MemoryIndexesSection } from './memory/MemoryIndexesSection'
@@ -29,9 +28,14 @@ import { MemoryLastContextSection } from './memory/MemoryLastContextSection'
  * 2. провайдеры есть, но в проекте не подключены (или выбранный провайдер не
  *    установлен — `missing`) → селектор провайдера + «Подключить»
  *    (`PUT /projects/:id { memory: { provider } }`);
- * 3. провайдер подключён → статус/готовность, действия (отключить, очистить
- *    данные), факты/recall последнего хода, индексы, статистика провайдера и
- *    список фактов со скоупами/тегами и правкой видимости.
+ * 3. провайдер подключён → статус/готовность, факты/recall последнего хода,
+ *    индексы, статистика провайдера и список фактов со скоупами/тегами и
+ *    правкой видимости.
+ *
+ * Действия провайдера («Отключить», «Очистить данные», «Очистить данные
+ * инстанса») — только в админ-разделе «Настройки → Память» (`MemorySettings`,
+ * `settings/MemoryProviderActions.tsx`): во вкладке их нет намеренно, здесь
+ * остаётся подключение провайдера к проекту (селектор + «Подключить»).
  *
  * Сессия без проекта видит только `instance`-скоуп (факты и индексы инстанса),
  * проектных действий нет (ADR-160 Q2).
@@ -221,15 +225,6 @@ export const MemoryTab: React.FC = () => {
             >
               {t('rightPanel.memory.remoteNotice')}
             </div>
-          )}
-
-          {(projectId || isAdmin) && (
-            <MemoryProviderActions
-              providerName={providerName as string}
-              projectId={projectId}
-              isAdmin={isAdmin}
-              onChanged={reloadAll}
-            />
           )}
 
           <MemoryLastContextSection lastContext={data.lastContext ?? null} />

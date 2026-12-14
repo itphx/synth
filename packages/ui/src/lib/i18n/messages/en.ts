@@ -3188,20 +3188,6 @@ export const dict = {
     'Session without project: only instance-scope facts and indexes are available; project actions are unavailable.',
   'rightPanel.memory.remoteNotice':
     'Remote session: the memory portal data is available on the session server only.',
-  'rightPanel.memory.actions.title': 'Provider actions',
-  'rightPanel.memory.actions.disconnect': 'Disconnect',
-  'rightPanel.memory.actions.clearProject': 'Clear data',
-  'rightPanel.memory.actions.clearInstance': 'Clear instance data',
-  'rightPanel.memory.actions.clearConfirmProject':
-    'Delete project facts and indexes of the provider? This cannot be undone.',
-  'rightPanel.memory.actions.clearConfirmInstance':
-    'Delete ALL facts and indexes of the provider on the instance? This cannot be undone.',
-  'rightPanel.memory.actions.confirm': 'Delete',
-  'rightPanel.memory.actions.cancel': 'Cancel',
-  'rightPanel.memory.actions.cleared': 'Deleted facts: {facts}, indexes: {indexes}',
-  'rightPanel.memory.actions.clearError': 'Failed to clear provider data: {error}',
-  'rightPanel.memory.actions.forbidden': 'Not enough rights to clear provider data',
-  'rightPanel.memory.actions.working': 'Working...',
   'rightPanel.memory.stats.title': 'Provider statistics',
   'rightPanel.memory.stats.loading': 'Loading statistics...',
   'rightPanel.memory.stats.error': 'Failed to load statistics: {error}',
@@ -5910,6 +5896,31 @@ export const dict = {
   'settings.memory.indexes.scopeBadge.instance': 'Instance',
   'settings.memory.indexes.column.actions': 'Actions',
 
+  // --- Provider actions (ADR-160): admin settings only ---
+  'settings.memory.actions.title': 'Provider actions',
+  'settings.memory.actions.description':
+    'Disconnect memory in a project or delete provider data on the instance. Actions are irreversible.',
+  'settings.memory.actions.provider': 'Provider',
+  'settings.memory.actions.project': 'Project',
+  'settings.memory.actions.projectNone': 'No project selected',
+  'settings.memory.actions.projectHint':
+    'Pick a project to disconnect memory or clear its data.',
+  'settings.memory.actions.disconnect': 'Disconnect',
+  'settings.memory.actions.clearProject': 'Clear data',
+  'settings.memory.actions.clearInstance': 'Clear instance data',
+  'settings.memory.actions.clearConfirmProject':
+    'Delete project facts and indexes of the provider? This cannot be undone.',
+  'settings.memory.actions.clearConfirmInstance':
+    'Delete ALL facts and indexes of the provider on the instance? This cannot be undone.',
+  'settings.memory.actions.confirm': 'Delete',
+  'settings.memory.actions.cancel': 'Cancel',
+  'settings.memory.actions.cleared': 'Deleted facts: {facts}, indexes: {indexes}',
+  'settings.memory.actions.clearError': 'Failed to clear provider data: {error}',
+  'settings.memory.actions.forbidden': 'Not enough rights to clear provider data',
+  'settings.memory.actions.working': 'Working...',
+  'settings.memory.actions.disconnectForbidden': 'Not enough rights to change memory',
+  'settings.memory.actions.disconnectError': 'Failed to disconnect provider: {error}',
+
   // --- Консолидация фактов (PROP-047) ---
   'settings.memory.consolidate.open': 'Consolidate',
   'settings.memory.consolidate.title': 'Consolidation of facts',
@@ -6373,6 +6384,8 @@ export const dict = {
     'Built corpora for retrieval: source, state, generation and the embedding fingerprint (model, dimension, chunker version).',
   'settings.help.memory.section.memory-graph':
     'Graph of the memory plugin: entities extracted from facts and the relations between them. Click an entity to rebuild the graph around it.',
+  'settings.help.memory.section.memory-actions':
+    'Disconnecting memory in the selected project and deleting provider data (project or the whole instance). Rights are enforced by the server.',
   'settings.help.debug.section.debug-ai': 'Log levels for AI providers and models; includes every group except the service ones.',
   'settings.help.debug.section.debug-service': 'Instance service groups: routes, storage, WebSocket, and the debug output itself.',
   'settings.help.debug.levels': 'NONE — off, DEBUG — verbose, INFO — regular events, WARNING — problems, ERROR — errors only.',

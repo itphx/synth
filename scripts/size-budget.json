@@ -164,7 +164,7 @@
     "packages/ui/src/components/settings/ExecutionSettings.tsx": 1843,
     "packages/ui/src/components/settings/MaintenanceSettings.tsx": 1301,
     "packages/ui/src/components/settings/McpSettings.tsx": 1105,
-    "packages/ui/src/components/settings/MemorySettings.tsx": 2084,
+    "packages/ui/src/components/settings/MemorySettings.tsx": 2120,
     "packages/ui/src/components/settings/MultimodalSettings.tsx": 1428,
     "packages/ui/src/components/settings/PluginsSettings.tsx": 1217,
     "packages/ui/src/components/settings/ProxyProfilesSection.tsx": 1060,
@@ -179,8 +179,8 @@
     "packages/ui/src/lib/api/projects.ts": 895,
     "packages/ui/src/lib/api/sessions.ts": 1196,
     "packages/ui/src/lib/api/synthApi.ts": 877,
-    "packages/ui/src/lib/i18n/messages/en.ts": 7273,
-    "packages/ui/src/lib/i18n/messages/ru.ts": 8156,
+    "packages/ui/src/lib/i18n/messages/en.ts": 7286,
+    "packages/ui/src/lib/i18n/messages/ru.ts": 8169,
     "packages/ui/src/lib/settings-catalog.ts": 3391,
     "packages/ui/src/lib/theme/cssGenerator.ts": 801,
     "packages/ui/src/stores/chatStore.ts": 1870,
@@ -303,7 +303,7 @@
     "packages/ui/src/components/chat/ChatInput.autocomplete.test.tsx": 1111,
     "packages/ui/src/components/chat/MarkdownContent.test.tsx": 1283,
     "packages/ui/src/components/chat/QuestionDock.test.tsx": 928,
-    "packages/ui/src/components/panels/MemoryTab.test.tsx": 1394,
+    "packages/ui/src/components/panels/MemoryTab.test.tsx": 1328,
     "packages/ui/src/components/panels/ProcessesTab.test.tsx": 1065,
     "packages/ui/src/components/panels/ProjectTab.test.tsx": 1200,
     "packages/ui/src/components/panels/SessionSettingsTab.test.tsx": 1030,
@@ -312,7 +312,7 @@
     "packages/ui/src/components/settings/ExecutionSettings.test.tsx": 940,
     "packages/ui/src/components/settings/MaintenanceSettings.test.tsx": 870,
     "packages/ui/src/components/settings/McpSettings.test.tsx": 931,
-    "packages/ui/src/components/settings/MemorySettings.test.tsx": 1188,
+    "packages/ui/src/components/settings/MemorySettings.test.tsx": 1358,
     "packages/ui/src/components/settings/MultimodalSettings.test.tsx": 969,
     "packages/ui/src/components/settings/ProxyStatusSection.test.tsx": 1292,
     "packages/ui/src/components/settings/SecretsSettings.test.tsx": 817,
@@ -324,11 +324,11 @@
   "exceptions": {
     "packages/ui/src/lib/i18n/messages/ru.ts": {
       "reason": "Декларативный каталог переводов (плоская таблица ключ→строка), не логика. Делить по секциям можно, но тогда ключи перестанут быть видны одним поиском, а рост каталога и так виден в диффе.",
-      "ceiling": 8156
+      "ceiling": 8169
     },
     "packages/ui/src/lib/i18n/messages/en.ts": {
       "reason": "EN-пара каталога переводов: та же плоская таблица, что ru.ts, и должна оставаться с ним структурно симметричной (иначе расхождения переводов не видны при ревью).",
-      "ceiling": 7273
+      "ceiling": 7286
     },
     "packages/core/src/index.ts": {
       "reason": "Barrel публичного API пакета: список реэкспортов без логики. Делить на несколько barrel'ов — менять публичную точку входа @itphx/synth-core (ломающее изменение для потребителей).",

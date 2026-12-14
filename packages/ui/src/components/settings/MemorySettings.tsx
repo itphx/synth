@@ -11,6 +11,7 @@ import { Button } from '../ui/button'
 import { Icon } from '../icon/Icon'
 import { SelectContent, SelectItem } from '../ui/select'
 import { MemoryGraphCanvas } from './MemoryGraphCanvas'
+import { MemoryProviderActions } from './MemoryProviderActions'
 import {
   InfoField,
   NumberField,
@@ -42,6 +43,7 @@ import {
   type MemoryIndexScope,
   type MemoryIndexSourceKind,
   type MemoryIndexState,
+  type MemoryProvidersResponse,
   type MemoryReadiness,
   type MemoryStatus,
 } from '@/lib/api/synthApi'
@@ -50,9 +52,11 @@ import {
  * ADR-107 / PROP-047: админ-раздел «Память» — портал плагина памяти:
  * состояние провайдера, факты (с провенансом и версиями) и индексы для поиска.
  *
- * Чтение: состояние провайдера, факты, индексы. Мутации — операции с
- * индексами: создание, пересборка и удаление (инлайн-форма + кнопки в строках),
- * плюс консолидация фактов (дубли → заменённые). Отзыв факта — вне этой волны.
+ * Чтение: состояние провайдера, активные провайдеры, факты, индексы. Мутации —
+ * операции с индексами: создание, пересборка и удаление (инлайн-форма + кнопки
+ * в строках), консолидация фактов (дубли → заменённые) и действия провайдера
+ * (отключить в проекте, очистить данные проекта/инстанса — ADR-160; во вкладке
+ * правой панели этих действий нет намеренно). Отзыв факта — вне этой волны.
  *
  * Плагин памяти может быть не установлен: тогда портал отвечает 503, а
  * раздел объясняет это понятным текстом (`settings.memory.unavailable`).
@@ -260,6 +264,9 @@ export function MemorySettings() {
   const [statusLoading, setStatusLoading] = useState(true)
   const [statusError, setStatusError] = useState<string | null>(null)
 
+  /** Активные провайдеры памяти (`GET /memory/providers`) — имя для секции действий. */
+  const [providers, setProviders] = useState<MemoryProvidersResponse | null>(null)
+
   const [facts, setFacts] = useState<MemoryFactList | null>(null)
   const [factsLoading, setFactsLoading] = useState(true)
   const [factsError, setFactsError] = useState<string | null>(null)
@@ -403,9 +410,25 @@ export function MemorySettings() {
     }
   }, [describeError, t])
 
+  /**
+   * Список активных провайдеров (`GET /memory/providers`): даёт имя для секции
+   * действий провайдера (ADR-160). Сбой чтения не ломает раздел — секции нет.
+   */
+  const loadProviders = useCallback(async () => {
+    try {
+      setProviders(await synthApi.getMemoryProviders())
+    } catch {
+      setProviders(null)
+    }
+  }, [])
+
   useEffect(() => {
     void loadStatus()
   }, [loadStatus])
+
+  useEffect(() => {
+    void loadProviders()
+  }, [loadProviders])
 
   useEffect(() => {
     void loadFacts()
@@ -857,11 +880,11 @@ export function MemorySettings() {
     if (refreshing) return
     setRefreshing(true)
     try {
-      await Promise.all([loadStatus(), loadFacts(), loadIndexes()])
+      await Promise.all([loadStatus(), loadFacts(), loadIndexes(), loadProviders()])
     } finally {
       setRefreshing(false)
     }
-  }, [loadFacts, loadIndexes, loadStatus, refreshing])
+  }, [loadFacts, loadIndexes, loadProviders, loadStatus, refreshing])
 
   /** Применение поиска по тексту: фильтр меняется — страница возвращается на первую. */
   const applyQuery = useCallback(() => {
@@ -978,6 +1001,9 @@ export function MemorySettings() {
     if (!selected || !graph) return []
     return factsOfEntity(graph.nodes, graph.edges, selected)
   }, [graph, graphSelected])
+
+  /** Провайдер для секции действий: первый активный; без него секции нет. */
+  const actionProvider = providers?.providers[0]?.name ?? null
 
   return (
     <SettingsPanel
@@ -1111,7 +1137,17 @@ export function MemorySettings() {
         )}
       </SettingsSection>
 
-      {/* 2. Факты: фильтры, постраничный список, детали факта. */}
+      {/* 2. Действия с провайдером: отключить в проекте и очистить данные.
+          Только админ-настройки (ADR-160): во вкладке правой панели их нет. */}
+      {actionProvider && (
+        <MemoryProviderActions
+          providerName={actionProvider}
+          projects={projects}
+          onChanged={handleRefresh}
+        />
+      )}
+
+      {/* 3. Факты: фильтры, постраничный список, детали факта. */}
       <SettingsSection
         id="memory-facts"
         title={t('settings.memory.facts.title')}
@@ -1517,7 +1553,7 @@ export function MemorySettings() {
         )}
       </SettingsSection>
 
-      {/* 3. Граф: сущности, связи и связанные факты (только списки, без canvas). */}
+      {/* 4. Граф: сущности, связи и связанные факты (только списки, без canvas). */}
       <SettingsSection
         id="memory-graph"
         title={t('settings.memory.graph.title')}
@@ -1758,7 +1794,7 @@ export function MemorySettings() {
         )}
       </SettingsSection>
 
-      {/* 4. Индексы: корпуса для поиска + операции с индексами. */}
+      {/* 5. Индексы: корпуса для поиска + операции с индексами. */}
       <SettingsSection
         id="memory-indexes"
         title={t('settings.memory.indexes.title')}

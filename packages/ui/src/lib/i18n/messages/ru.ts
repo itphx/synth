@@ -3177,20 +3177,6 @@ export const dict = {
     'Сессия без проекта: доступны только факты и индексы области инстанса; проектные действия недоступны.',
   'rightPanel.memory.remoteNotice':
     'Удалённая сессия: данные портала памяти доступны только на сервере сессии.',
-  'rightPanel.memory.actions.title': 'Действия с провайдером',
-  'rightPanel.memory.actions.disconnect': 'Отключить',
-  'rightPanel.memory.actions.clearProject': 'Очистить данные',
-  'rightPanel.memory.actions.clearInstance': 'Очистить данные инстанса',
-  'rightPanel.memory.actions.clearConfirmProject':
-    'Удалить проектные факты и индексы провайдера? Действие необратимо.',
-  'rightPanel.memory.actions.clearConfirmInstance':
-    'Удалить ВСЕ факты и индексы провайдера на инстансе? Действие необратимо.',
-  'rightPanel.memory.actions.confirm': 'Удалить',
-  'rightPanel.memory.actions.cancel': 'Отмена',
-  'rightPanel.memory.actions.cleared': 'Удалено фактов: {facts}, индексов: {indexes}',
-  'rightPanel.memory.actions.clearError': 'Не удалось очистить данные провайдера: {error}',
-  'rightPanel.memory.actions.forbidden': 'Недостаточно прав для очистки данных провайдера',
-  'rightPanel.memory.actions.working': 'Выполняется...',
   'rightPanel.memory.stats.title': 'Статистика провайдера',
   'rightPanel.memory.stats.loading': 'Загрузка статистики...',
   'rightPanel.memory.stats.error': 'Не удалось загрузить статистику: {error}',
@@ -6838,6 +6824,31 @@ export const dict = {
   'settings.memory.indexes.scopeBadge.instance': 'Инстанс',
   'settings.memory.indexes.column.actions': 'Действия',
 
+  // --- Действия с провайдером памяти (ADR-160): только админ-настройки ---
+  'settings.memory.actions.title': 'Действия с провайдером',
+  'settings.memory.actions.description':
+    'Отключить память в проекте или удалить данные провайдера на инстансе. Действия необратимы.',
+  'settings.memory.actions.provider': 'Провайдер',
+  'settings.memory.actions.project': 'Проект',
+  'settings.memory.actions.projectNone': 'Проект не выбран',
+  'settings.memory.actions.projectHint':
+    'Выберите проект, чтобы отключить память или очистить его данные.',
+  'settings.memory.actions.disconnect': 'Отключить',
+  'settings.memory.actions.clearProject': 'Очистить данные',
+  'settings.memory.actions.clearInstance': 'Очистить данные инстанса',
+  'settings.memory.actions.clearConfirmProject':
+    'Удалить проектные факты и индексы провайдера? Действие необратимо.',
+  'settings.memory.actions.clearConfirmInstance':
+    'Удалить ВСЕ факты и индексы провайдера на инстансе? Действие необратимо.',
+  'settings.memory.actions.confirm': 'Удалить',
+  'settings.memory.actions.cancel': 'Отмена',
+  'settings.memory.actions.cleared': 'Удалено фактов: {facts}, индексов: {indexes}',
+  'settings.memory.actions.clearError': 'Не удалось очистить данные провайдера: {error}',
+  'settings.memory.actions.forbidden': 'Недостаточно прав для очистки данных провайдера',
+  'settings.memory.actions.working': 'Выполняется...',
+  'settings.memory.actions.disconnectForbidden': 'Недостаточно прав для изменения памяти',
+  'settings.memory.actions.disconnectError': 'Не удалось отключить провайдера: {error}',
+
   // --- Консолидация фактов (PROP-047) ---
   'settings.memory.consolidate.open': 'Консолидировать',
   'settings.memory.consolidate.title': 'Консолидация фактов',
@@ -7301,6 +7312,8 @@ export const dict = {
     'Построенные корпусы для поиска: источник, состояние, поколение и фингерпринт эмбеддинга (модель, размерность, версия чанкера).',
   'settings.help.memory.section.memory-graph':
     'Граф плагина памяти: сущности, извлечённые из фактов, и связи между ними. Клик по сущности перестраивает граф вокруг неё.',
+  'settings.help.memory.section.memory-actions':
+    'Отключение памяти в выбранном проекте и удаление данных провайдера (проекта или всего инстанса). Права проверяет сервер.',
   'settings.help.debug.section.debug-ai': 'Уровни логирования AI-провайдеров и моделей; сюда попадают все группы, кроме служебных.',
   'settings.help.debug.section.debug-service': 'Служебные группы инстанса: маршруты, хранилище, WebSocket и сам отладочный вывод.',
   'settings.help.debug.levels': 'NONE — выключено, DEBUG — подробно, INFO — обычные события, WARNING — проблемы, ERROR — только ошибки.',

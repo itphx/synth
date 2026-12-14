@@ -26,6 +26,9 @@ vi.hoisted(() => {
 
 const mocks = vi.hoisted(() => ({
   getMemoryStatus: vi.fn(),
+  getMemoryProviders: vi.fn(),
+  clearProviderData: vi.fn(),
+  updateProject: vi.fn(),
   listMemoryFacts: vi.fn(),
   getMemoryFact: vi.fn(),
   listMemoryIndexes: vi.fn(),
@@ -120,6 +123,19 @@ const BUILDING_INDEX: MemoryIndex = {
 }
 
 const PROJECT = { id: 'project-1', name: 'Project One', origin: 'local' }
+
+/** Активные провайдеры памяти (`GET /memory/providers`, ADR-160). */
+const PROVIDERS = {
+  providers: [
+    {
+      name: 'synth-memory',
+      title: 'Memory Synth',
+      capabilities: ['search', 'write'],
+      version: '1.0.0',
+    },
+  ],
+  missing: [],
+}
 
 /** Отчёт консолидации: кластеры дубликатов (PROP-047). */
 const REPORT = {
@@ -235,6 +251,14 @@ async function renderSettings(): Promise<HTMLElement> {
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.getMemoryStatus.mockResolvedValue(STATUS)
+  mocks.getMemoryProviders.mockResolvedValue(PROVIDERS)
+  mocks.clearProviderData.mockResolvedValue({
+    provider: 'synth-memory',
+    projectId: 'project-1',
+    deletedFacts: 2,
+    deletedIndexes: 1,
+  })
+  mocks.updateProject.mockResolvedValue({})
   mocks.listMemoryFacts.mockResolvedValue({
     items: [FACT],
     total: 120,
@@ -1149,6 +1173,152 @@ describe('MemorySettings — граф памяти', () => {
     await flush()
 
     expect((byTestId(container, 'memory-graph-build') as HTMLButtonElement).disabled).toBe(false)
+  })
+})
+
+describe('MemorySettings — действия с провайдером (ADR-160)', () => {
+  /** Выбирает проект в селекте секции действий. */
+  async function pickProject(container: HTMLElement, name = 'Project One'): Promise<void> {
+    await selectOption(container, 'memory-actions-project', name)
+  }
+
+  it('секция показывает провайдера и селектор проекта', async () => {
+    const container = await renderSettings()
+
+    expect(mocks.getMemoryProviders).toHaveBeenCalled()
+    expect(bySection(container, 'memory-actions')).toBeTruthy()
+    expect(byTestId(container, 'memory-provider-actions')?.textContent).toContain('Disconnect')
+    expect(byTestId(container, 'memory-provider-actions')?.textContent).toContain(
+      'Clear instance data',
+    )
+    expect(byTestId(container, 'memory-actions-project')).toBeTruthy()
+  })
+
+  it('без активных провайдеров секции действий нет', async () => {
+    mocks.getMemoryProviders.mockResolvedValue({ providers: [], missing: [] })
+    const container = await renderSettings()
+
+    expect(bySection(container, 'memory-actions')).toBeNull()
+    expect(container.querySelector('[data-testid="memory-provider-actions"]')).toBeNull()
+    // Остальные секции раздела на месте.
+    expect(bySection(container, 'memory-status')).toBeTruthy()
+  })
+
+  it('ошибка списка провайдеров не ломает раздел — секции действий нет', async () => {
+    mocks.getMemoryProviders.mockRejectedValue(new Error('providers down'))
+    const container = await renderSettings()
+
+    expect(bySection(container, 'memory-actions')).toBeNull()
+    expect(bySection(container, 'memory-status')).toBeTruthy()
+  })
+
+  it('проектные действия заблокированы, пока проект не выбран', async () => {
+    const container = await renderSettings()
+
+    expect(
+      (byTestId(container, 'memory-disconnect-project') as HTMLButtonElement).disabled,
+    ).toBe(true)
+    expect((byTestId(container, 'memory-clear-project') as HTMLButtonElement).disabled).toBe(true)
+    // Инстансное действие проект не адресует.
+    expect((byTestId(container, 'memory-clear-instance') as HTMLButtonElement).disabled).toBe(
+      false,
+    )
+  })
+
+  it('«Отключить» шлёт updateProject({memory.provider:null}) и перечитывает раздел', async () => {
+    const container = await renderSettings()
+    await pickProject(container)
+
+    const statusCalls = mocks.getMemoryStatus.mock.calls.length
+    await clickTestId(container, 'memory-disconnect-project')
+
+    expect(mocks.updateProject).toHaveBeenCalledWith('project-1', {
+      memory: { provider: null },
+    })
+    expect(mocks.getMemoryStatus.mock.calls.length).toBeGreaterThan(statusCalls)
+  })
+
+  it('«Очистить данные» проекта: inline-подтверждение → clearProviderData({projectId}) и итог', async () => {
+    const container = await renderSettings()
+    await pickProject(container)
+
+    await clickTestId(container, 'memory-clear-project')
+    expect(byTestId(container, 'memory-clear-confirm-block')).toBeTruthy()
+    expect(mocks.clearProviderData).not.toHaveBeenCalled()
+
+    const statusCalls = mocks.getMemoryStatus.mock.calls.length
+    await clickTestId(container, 'memory-clear-confirm')
+
+    expect(mocks.clearProviderData).toHaveBeenCalledWith('synth-memory', {
+      projectId: 'project-1',
+    })
+    expect(byTestId(container, 'memory-clear-result')?.textContent).toContain(
+      'Deleted facts: 2, indexes: 1',
+    )
+    expect(mocks.getMemoryStatus.mock.calls.length).toBeGreaterThan(statusCalls)
+  })
+
+  it('отмена подтверждения не вызывает API', async () => {
+    const container = await renderSettings()
+    await pickProject(container)
+
+    await clickTestId(container, 'memory-clear-project')
+    await clickTestId(container, 'memory-clear-cancel')
+
+    expect(byTestId(container, 'memory-clear-confirm-block')).toBeNull()
+    expect(mocks.clearProviderData).not.toHaveBeenCalled()
+  })
+
+  it('«Очистить данные инстанса» → clearProviderData({scope: instance})', async () => {
+    const container = await renderSettings()
+
+    await clickTestId(container, 'memory-clear-instance')
+    expect(byTestId(container, 'memory-clear-confirm-block')?.textContent).toContain(
+      'ALL facts and indexes',
+    )
+    await clickTestId(container, 'memory-clear-confirm')
+
+    expect(mocks.clearProviderData).toHaveBeenCalledWith('synth-memory', { scope: 'instance' })
+  })
+
+  it('ошибка 403 при очистке → понятное inline-сообщение', async () => {
+    mocks.clearProviderData.mockRejectedValue(
+      Object.assign(new Error('forbidden'), { status: 403 }),
+    )
+    const container = await renderSettings()
+    await pickProject(container)
+
+    await clickTestId(container, 'memory-clear-project')
+    await clickTestId(container, 'memory-clear-confirm')
+
+    expect(byTestId(container, 'memory-clear-error')?.textContent).toBe(
+      'Not enough rights to clear provider data',
+    )
+  })
+
+  it('ошибка 500 при очистке → текст ошибки сервера', async () => {
+    mocks.clearProviderData.mockRejectedValue(new Error('boom'))
+    const container = await renderSettings()
+    await pickProject(container)
+
+    await clickTestId(container, 'memory-clear-project')
+    await clickTestId(container, 'memory-clear-confirm')
+
+    expect(byTestId(container, 'memory-clear-error')?.textContent).toBe(
+      'Failed to clear provider data: boom',
+    )
+  })
+
+  it('ошибка 403 при отключении → «недостаточно прав для изменения памяти»', async () => {
+    mocks.updateProject.mockRejectedValue(Object.assign(new Error('forbidden'), { status: 403 }))
+    const container = await renderSettings()
+    await pickProject(container)
+
+    await clickTestId(container, 'memory-disconnect-project')
+
+    expect(byTestId(container, 'memory-clear-error')?.textContent).toBe(
+      'Not enough rights to change memory',
+    )
   })
 })
 

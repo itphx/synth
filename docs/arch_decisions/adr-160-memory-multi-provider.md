@@ -277,11 +277,12 @@ project.memory.provider задан      → он
 |---|---|
 | на инстансе нет активных провайдеров | «память недоступна: плагин не установлен» + ссылка в настройки |
 | провайдеры есть, в проекте не подключены | уведомление «память в проекте отключена» + селектор + «Подключить» |
-| подключён | секции провайдера: готовность, факты/recall последнего хода, индексы, статистика + «Отключить» + «Очистить данные» |
+| подключён | секции провайдера: готовность, факты/recall последнего хода, индексы, статистика (действий провайдера во вкладке нет) |
 | имя в проекте не установлено | предупреждение `missing` + предложение выбрать другого |
 
 Дополнительно:
 
+- действия провайдера («Отключить» в проекте, «Очистить данные» проекта, «Очистить данные инстанса») — только в админ-разделе «Настройки → Память» (секция «Действия с провайдером»: селектор проекта, inline-подтверждение, показ результата/ошибки; `MemorySettings.tsx` + `settings/MemoryProviderActions.tsx`); во вкладке правой панели их нет — там остаётся подключение провайдера к проекту (селектор + «Подключить»);
 - в списке фактов — колонки/бейджи `audience` (`agent`/`shared`), `scope` (`project`/`projects`/`instance`), `tags`; фильтры по ним; правка видимости (владелец проекта/`ADMIN`);
 - настройки провайдера — секция в админ-разделе «Плагины» (поля из `provides.settings`), включая `agentMemory.enabled` (фича индивидуальной памяти отключаема);
 - плагинные тулы показываются в правой панели «Статистика» (`toolsDetail` = `listBuiltin()` + `listPlugin()`, source `plugin`) — сейчас там только встроенные.
@@ -339,7 +340,7 @@ project.memory.provider задан      → он
 | CLI `synth memory providers|stats|clear` | `packages/core/src/cli/memory-commands.ts` |
 | Пайплайны плагина (`plugin:synth-memory:*`), синхронизация шаблонов | `packages/core/src/engine/pipelines/plugin-pipelines.ts`; `engine/pipelines/builtin.ts` удалён |
 | Миграции: PG `059`–`063`, файловые шаги (схема данных v8) | `packages/storage-postgres/src/migrations/059..063-*.ts`, `packages/core/src/storage/memory-migrations.ts`, `packages/core/src/storage/instance-meta.ts` |
-| UI: вкладка «Память» (состояния провайдера, скоупы/теги, очистка) | `packages/ui/src/components/panels/MemoryTab.tsx`, `packages/ui/src/components/panels/memory/*`, `packages/ui/src/lib/api/{memory,plugins}.ts` |
+| UI: вкладка «Память» (состояния провайдера, скоупы/теги) + секция действий провайдера в админ-настройках «Память» | `packages/ui/src/components/panels/MemoryTab.tsx`, `packages/ui/src/components/panels/memory/*`, `packages/ui/src/components/settings/{MemorySettings,MemoryProviderActions}.tsx`, `packages/ui/src/lib/api/{memory,plugins}.ts` |
 | Спецификации | [docs/MEMORY.md](../MEMORY.md), [docs/PLUGINS.md](../PLUGINS.md) (+EN), [docs/PIPELINES.md](../PIPELINES.md) §2.16, [docs/API_V2.md](../API_V2.md) §5.38, [docs/UPGRADE.md](../UPGRADE.md) |
 
 ## План фаз

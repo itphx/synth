@@ -466,24 +466,6 @@ describe('MemoryTab — управление памятью проекта (ADR-
     expect(mocks.getSessionMemory).toHaveBeenCalledTimes(1)
   })
 
-  it('«Отключить» шлёт updateProject({memory.provider:null}) и перечитывает данные', async () => {
-    const container = await renderMemory()
-
-    const disconnect = container.querySelector(
-      '[data-testid="memory-disconnect-project"]',
-    ) as HTMLButtonElement
-    expect(disconnect).not.toBeNull()
-
-    await act(async () => {
-      disconnect.click()
-    })
-    await act(async () => {})
-    await flush(5)
-
-    expect(mocks.updateProject).toHaveBeenCalledWith('p1', { memory: { provider: null } })
-    expect(mocks.getSessionMemory.mock.calls.length).toBeGreaterThanOrEqual(2)
-  })
-
   it('сессия без проекта: память доступна (instance-дефолт), проектных действий нет', async () => {
     mocks.getSessionMemory.mockResolvedValue(
       memoryPayload({ scope: {}, projectMemory: null }),
@@ -597,8 +579,8 @@ describe('MemoryTab — создание индексов', () => {
     expect(
       container.querySelector('[data-testid="memory-index-idx-1"] [role="switch"]'),
     ).toBeNull()
-    // Действие «Отключить» доступно и не-ADMIN (права проверит сервер).
-    expect(container.querySelector('[data-testid="memory-disconnect-project"]')).not.toBeNull()
+    // Действие «Отключить» во вкладке нет: оно только в админ-настройках «Память».
+    expect(container.querySelector('[data-testid="memory-disconnect-project"]')).toBeNull()
   })
 })
 
@@ -1088,86 +1070,38 @@ describe('MemoryTab — три состояния (ADR-160 §UI)', () => {
   })
 })
 
-describe('MemoryTab — очистка данных провайдера (ADR-160)', () => {
-  it('проектная очистка: inline-подтверждение → clearProviderData({projectId}) и итог', async () => {
+describe('MemoryTab — действия провайдера только в админ-настройках (ADR-160)', () => {
+  it('подключённый провайдер: «Отключить»/«Очистить» во вкладке не рендерятся', async () => {
     const container = await renderMemory()
 
-    const clear = container.querySelector('[data-testid="memory-clear-project"]') as HTMLButtonElement
-    expect(clear).not.toBeNull()
-    await act(async () => {
-      clear.click()
-    })
-    expect(container.querySelector('[data-testid="memory-clear-confirm-block"]')).not.toBeNull()
+    // Само состояние провайдера и секции вкладки на месте.
+    expect(container.querySelector('[data-testid="memory-readiness-badge"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="memory-facts-section"]')).not.toBeNull()
 
-    await act(async () => {
-      ;(container.querySelector('[data-testid="memory-clear-confirm"]') as HTMLButtonElement).click()
-    })
-    await act(async () => {})
-    await flush(5)
-
-    expect(mocks.clearProviderData).toHaveBeenCalledWith('synth-memory', { projectId: 'p1' })
-    const result = container.querySelector('[data-testid="memory-clear-result"]')
-    expect(result?.textContent).toContain('Deleted facts: 2, indexes: 1')
-  })
-
-  it('отмена подтверждения не вызывает API', async () => {
-    const container = await renderMemory()
-
-    await act(async () => {
-      ;(container.querySelector('[data-testid="memory-clear-project"]') as HTMLButtonElement).click()
-    })
-    await act(async () => {
-      ;(container.querySelector('[data-testid="memory-clear-cancel"]') as HTMLButtonElement).click()
-    })
-
-    expect(container.querySelector('[data-testid="memory-clear-confirm-block"]')).toBeNull()
+    // Действий провайдера во вкладке нет: они живут в «Настройки → Память».
+    expect(container.querySelector('[data-testid="memory-provider-actions"]')).toBeNull()
+    expect(container.querySelector('[data-testid="memory-disconnect-project"]')).toBeNull()
+    expect(container.querySelector('[data-testid="memory-clear-project"]')).toBeNull()
+    expect(container.querySelector('[data-testid="memory-clear-instance"]')).toBeNull()
+    expect(mocks.updateProject).not.toHaveBeenCalled()
     expect(mocks.clearProviderData).not.toHaveBeenCalled()
   })
 
-  it('инстансная очистка доступна только ADMIN и шлёт scope=instance', async () => {
-    useAuthStore.setState({ user: { id: 'u2', username: 'user', roles: ['USER'] } as never })
-    const container = await renderMemory()
-    expect(container.querySelector('[data-testid="memory-clear-instance"]')).toBeNull()
-  })
-
-  it('ADMIN: инстансная очистка → clearProviderData({scope: instance})', async () => {
-    const container = await renderMemory()
-
-    const clear = container.querySelector('[data-testid="memory-clear-instance"]') as HTMLButtonElement
-    expect(clear).not.toBeNull()
-    await act(async () => {
-      clear.click()
-    })
-    expect(
-      container.querySelector('[data-testid="memory-clear-confirm-block"]')?.textContent,
-    ).toContain('ALL facts and indexes')
-    await act(async () => {
-      ;(container.querySelector('[data-testid="memory-clear-confirm"]') as HTMLButtonElement).click()
-    })
-    await act(async () => {})
-    await flush(5)
-
-    expect(mocks.clearProviderData).toHaveBeenCalledWith('synth-memory', { scope: 'instance' })
-  })
-
-  it('ошибка 403 при очистке → понятное inline-сообщение', async () => {
-    mocks.clearProviderData.mockRejectedValue(
-      Object.assign(new Error('forbidden'), { status: 403 }),
+  it('проект без провайдера: селектор и «Подключить» остаются во вкладке', async () => {
+    mocks.getSessionMemory.mockResolvedValue(
+      memoryPayload({
+        provider: { name: null, active: false, readiness: 'unavailable' },
+        projectMemory: { provider: null },
+        readiness: 'unavailable',
+      }),
     )
 
     const container = await renderMemory()
-    await act(async () => {
-      ;(container.querySelector('[data-testid="memory-clear-project"]') as HTMLButtonElement).click()
-    })
-    await act(async () => {
-      ;(container.querySelector('[data-testid="memory-clear-confirm"]') as HTMLButtonElement).click()
-    })
-    await act(async () => {})
-    await flush(5)
 
-    const errorBox = container.querySelector('[data-testid="memory-clear-error"]')
-    expect(errorBox).not.toBeNull()
-    expect(errorBox?.textContent).toBe('Not enough rights to clear provider data')
+    expect(container.querySelector('[data-testid="memory-provider-select"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="memory-connect-provider"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="memory-provider-actions"]')).toBeNull()
+    expect(container.querySelector('[data-testid="memory-clear-instance"]')).toBeNull()
   })
 })
 
