@@ -16,7 +16,11 @@ import { isSelectableModel, selectableProvidersByName } from '@/lib/modelOptions
 import { OverlayScrollbar } from '../ui/OverlayScrollbar'
 import { Divider } from '../ui/Divider'
 import { SelectorSearchRow } from './SelectorSearchRow'
-import { modelTooltipLines, modelTooltipText } from '@/lib/composerTooltips'
+import { balancerTooltipLines, balancerTooltipText, modelTooltipLines, modelTooltipText } from '@/lib/composerTooltips'
+import { modelHasDistinctDisplayName, modelTechnicalName, modelVisibleName } from '@/lib/modelLabel'
+import { useAgentModelView } from '@/hooks/useAgentModelView'
+import { useSelectedModelInfo } from '@/hooks/useSelectedModelInfo'
+import { AgentModelTrigger } from './AgentModelTrigger'
 import {
   MobileMenuSheet,
   sheetTriggerHandlers,
@@ -153,6 +157,15 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
   const sessionProviderSetting = useSessionsStore((s) => sessionSettingOf(s.sessions, sessionId, 'provider'))
   const sessionModelSetting = useSessionsStore((s) => sessionSettingOf(s.sessions, sessionId, 'model'))
   /**
+   * Модель, заданная **агентом** сессии (`agent_model` в DTO).
+   *
+   * Пара агента авторитетна: движок перекрывает ею настройки сессии, роутер и
+   * балансир, поэтому при заданной паре триггер показывает **её**, а селектор
+   * отключается (иначе человек видел бы модель, которой ход не пойдёт).
+   * Правило достройки половины пары — серверное (`resolveAgentModelPair`).
+   */
+  const agentModelView = useAgentModelView(sessionId, composerSelection.agentRole, projectId || undefined)
+  /**
    * Основная подпись балансира: `displayName`, иначе `id`. Пока реестр групп не
    * загружен (или группа удалена), честно показываем сам id — пустая подпись
    * выглядела бы как «модель не выбрана».
@@ -177,6 +190,16 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
   const [collapsedProviders, setCollapsedProviders] = useState<Set<string>>(new Set())
 
   const currentProvider = providers.find((p) => p.name === selectedProviderName)
+  /**
+   * Запись каталога выбранной пары и её видимое имя (`displayName`, иначе
+   * `name`). Точечная догрузка — в хуке: подпись не должна ждать полного
+   * каталога (он грузится лениво при первом открытии списка).
+   */
+  const { info: selectedModelInfo, label: modelLabel } = useSelectedModelInfo(
+    selectedProviderName,
+    selectedModelName,
+    projectId || undefined,
+  )
   const scrollContainerRef = useRef<HTMLElement | null>(null)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
   /**
@@ -292,6 +315,14 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
 
   if (compact) {
     const compactModels = catalogModels.filter(selectable).slice(0, 10)
+    /**
+     * Компактный триггер (узкие места: панель сессии, мобильная шапка).
+     * Модель агента авторитетна — показываем её и **не** даём открыть список;
+     * иначе — имя балансира либо видимое имя модели сессии.
+     */
+    if (agentModelView) {
+      return <AgentModelTrigger view={agentModelView} compact />
+    }
     return (
       <DropdownMenu.Root
         onOpenChange={(next) => {
@@ -303,7 +334,7 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
             <ProviderIcon icon={currentProvider?.icon ?? ''} iconUrl={currentProvider?.icon_url} enabled={currentProvider?.enabled !== false} baseUrl={currentProvider?.url} size={14} className="text-muted-foreground shrink-0" />
             <span className="font-medium text-foreground text-xs truncate">
               {/* ADR-156: выбран балансир — в компактном триггере его имя. */}
-              {groupLabel || selectedModelName || currentProvider?.model || '—'}
+              {groupLabel || modelLabel || '—'}
             </span>
           </button>
         </DropdownMenu.Trigger>
@@ -335,7 +366,12 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
                 className="text-xs flex items-center gap-2 px-2 py-1.5 rounded-lg cursor-pointer hover:bg-interactive-hover data-[highlighted]:bg-interactive-selection outline-none"
               >
                 <ProviderIcon icon={p?.icon ?? ''} iconUrl={p?.icon_url} enabled={p?.enabled !== false} baseUrl={p?.url} size={14} className="text-muted-foreground shrink-0" />
-                <span className="font-medium truncate flex-1">{m.name}</span>
+                <span
+                  className="font-medium truncate flex-1"
+                  title={modelHasDistinctDisplayName(m) ? modelTechnicalName(m) : undefined}
+                >
+                  {modelVisibleName(m)}
+                </span>
                 {selectedModelName === m.name && (
                   <Icon name="check" className="size-3.5 text-primary shrink-0" />
                 )}
@@ -356,12 +392,15 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
     if (!searchQuery.trim()) return filteredModels
     const q = searchQuery.trim().toLowerCase()
     // Локальная фильтрация по полному каталогу — те же поля, что и у
-    // серверного поиска (id/имя/провайдер), но без задержки.
+    // серверного поиска (id/имя/провайдер/**видимое имя**), но без задержки.
+    // `displayName` обязателен: человек ищет модель так, как она подписана в
+    // интерфейсе, а не по техническому имени у провайдера.
     return filteredModels.filter(
       (m) =>
         m.name.toLowerCase().includes(q) ||
         m.id.toLowerCase().includes(q) ||
-        m.provider.toLowerCase().includes(q),
+        m.provider.toLowerCase().includes(q) ||
+        (m.displayName ?? '').toLowerCase().includes(q),
     )
   }, [filteredModels, searchQuery])
 
@@ -863,28 +902,21 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
   )
 
   /**
-   * Данные для подсказки кнопки выбора модели. Каталог грузится лениво при
-   * открытии списка, поэтому до первой загрузки размер контекста неизвестен —
-   * запрос ради тултипа не дёргаем.
-   */
-  const selectedModelInfo = useMemo(
-    () => catalogModels.find((m) => m.provider === selectedProviderName && m.name === selectedModelName) ?? null,
-    [catalogModels, selectedProviderName, selectedModelName],
-  )
-  const modelLabel = selectedModelName || currentProvider?.model || ''
-  /**
    * п.13: выбранная пара **вне allowlist проекта** (проект ограничили позже).
    *
    * Сервер уже мягко подменяет пару дефолтом проекта при ходе; UI объясняет
    * происходящее, а не молчит: иначе триггер показывал бы модель, которая не
    * применится. Признак считается только когда каталог проекта реально
    * загружен (иначе «не найдено» было бы враньём), и не применяется к
-   * балансиру (там пара — результат резолва движка).
+   * балансиру (там пара — результат резолва движка) и к паре агента (она
+   * авторитетна: плашка «модель вне allowlist» считалась бы по паре сессии и
+   * врала бы).
    */
   const projectModelUnavailable =
     !!projectId
     && catalogLoaded
     && !selectedGroupId
+    && !agentModelView
     && !!selectedModelName
     && !catalogModels.some(
       (m) =>
@@ -918,50 +950,70 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
     ? (groupResolvedPair || t('chat.modelControls.groupPairPending'))
     : ''
   const groupComposition = selectedGroup ? modelGroupComposition(selectedGroup) : ''
-  /** Основная подпись триггера: имя группы либо модель. */
-  const triggerLabel = selectedGroupId ? groupLabel : (selectedModelName || currentProvider?.model || '—')
+  /**
+   * Основная подпись триггера: модель агента (пара авторитетна) → имя группы
+   * (балансир) → видимое имя модели сессии.
+   */
+  const triggerLabel = agentModelView
+    ? agentModelView.label
+    : selectedGroupId
+      ? groupLabel
+      : (modelLabel || '—')
   /**
    * Подсказка кнопки — через `title`: её показывает общий `TitleTooltipBridge`
    * (тот же вид, что у соседних кнопок тулбара). Многострочно: провайдер,
-   * модель, размер контекстного окна (если задан); у балансира — метка, статус
-   * пары и состав группы.
+   * видимое имя модели, техническое имя (если отличается), размер контекстного
+   * окна (если задан); у балансира — метка, статус пары и состав группы; у
+   * модели агента — причина, агент и предупреждение об отказе пары.
    */
-  const tooltipText = selectedGroupId
-    ? [
-        groupLabel,
-        t('chat.modelControls.balancerBadge'),
-        groupCaption,
-        groupComposition ? `${t('chat.modelControls.balancerComposition')}: ${groupComposition}` : '',
-      ].filter(Boolean).join('\n')
-    : modelTooltipText({
-        providerName: currentProvider?.name ?? selectedProviderName,
-        modelName: modelLabel,
-        contextWindow: selectedModelInfo?.context_window ?? null,
-        contextLabel: t('rightPanel.stats.contextWindow'),
-      })
-  /** Строки для общего тултипа: модель — обычная, провайдер и окно — приглушённые. */
-  const tooltipLines = JSON.stringify(
-    selectedGroupId
-      ? [
-          { text: groupLabel },
-          { text: t('chat.modelControls.balancerBadge'), muted: true },
-          { text: groupCaption, muted: true },
-          ...(groupComposition
-            ? [{ text: `${t('chat.modelControls.balancerComposition')}: ${groupComposition}`, muted: true }]
-            : []),
-        ]
-      : modelTooltipLines({
+  const tooltipText = agentModelView
+    ? agentModelView.text
+    : selectedGroupId
+      ? balancerTooltipText({
+          label: groupLabel,
+          badge: t('chat.modelControls.balancerBadge'),
+          caption: groupCaption,
+          compositionLabel: t('chat.modelControls.balancerComposition'),
+          composition: groupComposition,
+        })
+      : modelTooltipText({
           providerName: currentProvider?.name ?? selectedProviderName,
           modelName: modelLabel,
+          technicalName: selectedModelInfo ? modelTechnicalName(selectedModelInfo) : null,
+          technicalLabel: t('chat.modelControls.technicalName'),
           contextWindow: selectedModelInfo?.context_window ?? null,
           contextLabel: t('rightPanel.stats.contextWindow'),
-        }),
+        })
+  /** Строки для общего тултипа: модель — обычная, провайдер и окно — приглушённые. */
+  const tooltipLines = JSON.stringify(
+    agentModelView
+      ? agentModelView.lines
+      : selectedGroupId
+        ? balancerTooltipLines({
+            label: groupLabel,
+            badge: t('chat.modelControls.balancerBadge'),
+            caption: groupCaption,
+            compositionLabel: t('chat.modelControls.balancerComposition'),
+            composition: groupComposition,
+          })
+        : modelTooltipLines({
+            providerName: currentProvider?.name ?? selectedProviderName,
+            modelName: modelLabel,
+            technicalName: selectedModelInfo ? modelTechnicalName(selectedModelInfo) : null,
+            technicalLabel: t('chat.modelControls.technicalName'),
+            contextWindow: selectedModelInfo?.context_window ?? null,
+            contextLabel: t('rightPanel.stats.contextWindow'),
+          }),
   )
 
   /** Содержимое триггера: одинаковое для дропдауна и мобильной панели. */
   const triggerInner = (
     <>
-      {selectedGroupId ? (
+      {agentModelView ? (
+        // Модель агента — не выбор человека: иконка фиксации (щит), а не логотип
+        // провайдера (провайдер пары может быть не разрешён в каталоге).
+        <Icon name="shield-keyhole" className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+      ) : selectedGroupId ? (
         // Балансир — не один провайдер: иконка группы, а не логотип провайдера.
         <Icon name="git-branch" className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
       ) : (
@@ -969,7 +1021,7 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
       )}
       {(!isMobile || alwaysShowLabel) && (
         <>
-          {!selectedGroupId && alwaysShowLabel && currentProvider?.name && (
+          {!agentModelView && !selectedGroupId && alwaysShowLabel && currentProvider?.name && (
             <span className="min-w-0 max-w-[7.5rem] truncate text-xs text-muted-foreground">
               {currentProvider.name}
             </span>
@@ -977,7 +1029,7 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
           <span className="min-w-0 font-medium text-xs text-foreground whitespace-nowrap max-w-[12.5rem] truncate">
             {triggerLabel}
           </span>
-          {groupCaption && (
+          {groupCaption && !agentModelView && (
             <span
               data-testid="model-selector-group-caption"
               className="min-w-0 max-w-[9rem] truncate text-[0.6875rem] text-muted-foreground whitespace-nowrap"
@@ -989,6 +1041,15 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
       )}
     </>
   )
+
+  /**
+   * Модель задана агентом — селектор **отключён**: дропдаун не открывается ни на
+   * десктопе, ни на мобильном (иначе человек выбрал бы пару, которую движок
+   * проигнорирует). Причина — в подсказке (`title` + строки для общего тултипа).
+   */
+  if (agentModelView) {
+    return <AgentModelTrigger view={agentModelView} triggerRef={triggerRef} />
+  }
 
   /**
    * Кнопка выбора модели с подсказкой (наведение мышью): провайдер, название
@@ -1134,7 +1195,13 @@ const VirtualModelRow = memo(function VirtualModelRow({
       className="text-xs group flex items-center gap-2 pl-4 pr-2 py-1.5 rounded-lg cursor-pointer hover:bg-interactive-hover outline-none"
     >
       <ProviderIcon icon={provider.icon || ''} iconUrl={provider.icon_url} enabled={provider.enabled !== false} baseUrl={provider.url} size={14} className="text-muted-foreground shrink-0" />
-      <span className="font-medium truncate flex-1">{model.name}</span>
+      {/* Подпись — видимое имя (`displayName`), техническое — в подсказке строки. */}
+      <span
+        className="font-medium truncate flex-1"
+        title={modelHasDistinctDisplayName(model) ? modelTechnicalName(model) : undefined}
+      >
+        {modelVisibleName(model)}
+      </span>
       {isSelected && <Icon name="check" className="h-3.5 w-3.5 text-primary shrink-0" />}
       {model.context_window != null && model.context_window > 0 && (
         <span className="text-[0.625rem] text-muted-foreground shrink-0">{model.context_window}</span>

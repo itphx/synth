@@ -132,6 +132,9 @@ import {
   // Пара агента авторитетна — резолв половины пары по каталогу/реестру.
   resolveAgentModelPair,
   modelProvidersOf,
+  // DTO сессии: поле `agent_model` (какая модель задана агентом) — тот же
+  // резолвер, ставится один раз при сборке приложения (см. core `serialize.ts`).
+  setAgentModelResolver,
   // ADR-156: модель-группы (балансиры) — та же core-фабрика, что в standalone.
   createModelGroupRoutes,
 } from '@itphx/synth-core';
@@ -419,6 +422,13 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
   ));
 
   // Sessions routes
+  // DTO сессии (`agent_model`): тот же резолвер пары агента, что у приёма
+  // промпта и движка. Ставится один раз при сборке приложения — иначе поле
+  // терялось бы в `session.updated` (публикуется из мест без доступа к сторам).
+  setAgentModelResolver((agent) => resolveAgentModelPair(agent, {
+    providerLoader: (name: string) => providerCache.get(name) ?? null,
+    resolveModelProviders: (modelName: string) => modelProvidersOf(modelCache.values(), modelName),
+  }));
   app.route('/api/v2/sessions', createSessionRoutes(
     auth, sessionManager, eventBus, queueManager, processMessage, orchestrator, eventHub,
     contextOptimizer, projectStore, profilesStore, getDefaultAgentId, requestSessionService, analytics,

@@ -2033,6 +2033,22 @@ O4a): в `_processMessage` один `const st = ...`, обращения — `st
   при старте — `ChatOrchestrator.restorePendingApprovals()` →
   `PermissionApprovalManager.restoreFromRepository()` (вызывается в `deps.ts` core и
   backend рядом с `questionService.recoverOnStart()`).
+
+- **Модель, заданная агентом, — в DTO сессии** (`agent_model`). Пара
+  `AgentDefinition.provider`/`model` авторитетна: движок перекрывает ею настройки сессии,
+  роутер и балансир (`phases/process-setup.ts`, `routeProvider` — группа работает только
+  когда ход идёт «моделью сессии»), поэтому композер обязан показывать именно её, а
+  селектор модели — отключать. Поле аддитивное:
+  `agent_model: { provider, model, failure } | null` (`null` — агент пару не задаёт);
+  недостающая половина достраивается **тем же** резолвером, что у движка
+  (`resolveAgentModelPair`: только `provider` → его `defaultModel`, только `model` →
+  единственное совпадение по каталогу), `failure` — код отказа (`agent_model_unknown`/
+  `agent_model_ambiguous`/`agent_provider_unknown`), при котором ход завершится ошибкой.
+  Резолвер подключается **один раз при старте** (`setAgentModelResolver` в
+  `server/app/mount-routes.ts` core и backend) — модульным значением, как
+  `setSummaryRecoveryBudget`: `session.updated` публикуется из десятка мест без доступа к
+  сторам провайдеров/моделей, и опция на каждом вызове давала бы «то есть поле, то нет»
+  (пропало → селектор снова «включился»). Второй экземпляр правила в клиенте не заводить.
   **Жизненный цикл записи:** появляется при публикации запроса (`permission.asked`),
   снимается при ответе, таймауте, отмене хода и каскадном отказе (тот же путь `finish`).
   **Вид ожидания** — `ChatOrchestrator.resolvePendingApproval(session, approvalId)`:

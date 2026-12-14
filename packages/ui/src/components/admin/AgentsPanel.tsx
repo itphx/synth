@@ -10,6 +10,7 @@ import { SelectContent, SelectItem } from '@/components/ui/select'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 import { isSelectableModel, isSelectableProvider, selectableProvidersByName } from '@/lib/modelOptions'
+import { modelHasDistinctDisplayName, modelTechnicalName, modelVisibleName } from '@/lib/modelLabel'
 import { useI18n } from '@/lib/i18n'
 import { confirm } from '@/lib/confirm'
 import { useAgentsStore } from '@/stores/agentsStore'
@@ -579,7 +580,7 @@ export const AgentsPanel = () => {
     }))
   }
 
-  const availableModels = (): { name: string }[] => {
+  const availableModels = (): { name: string; displayName?: string | null }[] => {
     const providerName = form.provider.trim()
     if (!providerName) return []
     // Отключённый администратором провайдер моделей не предлагает, но
@@ -603,7 +604,11 @@ export const AgentsPanel = () => {
     // (provider, name): `id` у вручную созданных моделей произвольный.
     const saved = form.model.trim()
     if (saved && !names.includes(saved)) names.push(saved)
-    return names.map((name) => ({ name }))
+    // Видимое имя (`displayName`) — из каталога провайдера; у сохранённой
+    // модели, выпавшей из списка, его может не быть — тогда подпись = `name`.
+    const displayOf = (name: string): string | undefined =>
+      (modelsByProvider[providerName] ?? []).find((m) => m.name === name)?.displayName
+    return names.map((name) => ({ name, displayName: displayOf(name) }))
   }
 
   /**
@@ -732,7 +737,15 @@ export const AgentsPanel = () => {
           >
             <SelectContent>
               <SelectItem value="">{t('admin.agents.default_2')}</SelectItem>
-              {availableModels().map((m) => <SelectItem key={m.name} value={m.name}>{m.name}</SelectItem>)}
+              {availableModels().map((m) => (
+                <SelectItem
+                  key={m.name}
+                  value={m.name}
+                  title={modelHasDistinctDisplayName(m) ? modelTechnicalName(m) : undefined}
+                >
+                  {modelVisibleName(m)}
+                </SelectItem>
+              ))}
             </SelectContent>
           </SelectField>
 

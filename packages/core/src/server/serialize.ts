@@ -80,7 +80,16 @@ function resolveContextUsage(source: ContextUsageSource, session: Session): Cont
 
 /** Минимальный тип реестра агентов для вычисления modeApplicable. */
 export interface SerializeAgentRegistry {
-  get(id: string): { capabilities?: readonly string[] } | undefined;
+  /**
+   * Определение агента по id. Поля — только те, что нужны DTO:
+   * `capabilities` (`mode_applicable`) и `provider`/`model` (`agent_model`).
+   * Реестр отдаёт полное `AgentDefinition` — структурно совместимо.
+   */
+  get(id: string): {
+    capabilities?: readonly string[];
+    provider?: string;
+    model?: string;
+  } | undefined;
 }
 
 export interface SerializeSessionOptions {
@@ -196,6 +205,85 @@ export function getSummaryRecoveryBudget(): RecoveryBudgetConfig | undefined {
 }
 
 /**
+ * Пара «провайдер+модель», которую объявил агент, — в форме, которую отдаёт
+ * резолвер движка (`resolveAgentModelPair`).
+ *
+ * Тип **структурный** (без импорта из `engine/orchestrator/routing.ts`): DTO
+ * сессии не должен тянуть движок ради типа, а форма — ровно та, что нужна
+ * полю `agent_model`.
+ */
+export interface AgentModelPairLike {
+  provider?: string;
+  model?: string;
+  failure?: { code: string };
+}
+
+/**
+ * Резолвер пары агента: объявленные половины → разрешённая пара либо отказ.
+ * Реализация — `resolveAgentModelPair` (движок), подключается boot-контуром.
+ */
+export type AgentModelResolver = (agent: { provider?: string; model?: string }) => AgentModelPairLike;
+
+/**
+ * Резолвер пары агента для DTO сессии (`agent_model`).
+ *
+ * Зачем модульное значение, а не опция `serializeSession`: `session.updated`
+ * публикуется из десятка мест (`queue/processor`, оркестратор, роуты, перенос
+ * сессии, `task`), у которых нет доступа к сторам провайдеров/моделей. Опция
+ * на каждом вызове означала бы, что в событиях поле то есть, то нет — а UI
+ * держит по нему отключённый селектор модели (пропало поле → селектор снова
+ * «включился»). Тот же приём и по той же причине, что у
+ * `setSummaryRecoveryBudget`.
+ *
+ * Значение задаёт boot-контур один раз при старте (там, где собраны
+ * `providerCache`/`modelCache`); не задано — DTO отдаёт **объявленные**
+ * половины пары без достройки (аддитивно: клиент покажет то, что задано).
+ */
+let agentModelResolver: AgentModelResolver | undefined;
+
+/** Задать резолвер пары агента для DTO (`agent_model`). Boot-контур. */
+export function setAgentModelResolver(resolver?: AgentModelResolver): void {
+  agentModelResolver = resolver;
+}
+
+/** Текущий резолвер пары агента (для тестов/диагностики). */
+export function getAgentModelResolver(): AgentModelResolver | undefined {
+  return agentModelResolver;
+}
+
+/**
+ * Поле DTO `agent_model`: какая модель задана **агентом** сессии.
+ *
+ * `null` — агент пару не задаёт (композер работает как прежде: модель сессии
+ * или глобальный выбор). Объект — задаёт хотя бы половину: `provider`/`model`
+ * — пара, которой реально пойдёт ход (недостающая половина достроена
+ * резолвером движка: только `provider` → его `defaultModel`, только `model` →
+ * единственное совпадение по каталогу), `failure` — код отказа, если пара не
+ * разрешается (ход завершится ошибкой `agent_model_*`).
+ *
+ * Почему в DTO, а не в UI: правило достройки половины пары одно — движковое
+ * (`resolveAgentModelPair`); второй экземпляр правила в клиенте разъехался бы
+ * с движком (как только что разъехались `displayName` в админке и в чате).
+ */
+function agentModelDto(
+  agent: { provider?: string; model?: string } | undefined,
+): { provider: string | null; model: string | null; failure: string | null } | null {
+  if (!agent) return null;
+  const provider = (agent.provider ?? '').trim();
+  const model = (agent.model ?? '').trim();
+  if (!provider && !model) return null;
+  const declared = { provider: provider || null, model: model || null };
+  if (!agentModelResolver) return { ...declared, failure: null };
+  const resolved = agentModelResolver({ provider, model });
+  if (resolved.failure) return { ...declared, failure: resolved.failure.code };
+  return {
+    provider: (resolved.provider ?? '').trim() || null,
+    model: (resolved.model ?? '').trim() || null,
+    failure: null,
+  };
+}
+
+/**
  * ADR-149: “автовосстановление запрещено бюджетом” для DTO.
  *
  * Бюджет берётся из опций; для **сводок** (`includeMessages: false` — то есть
@@ -286,6 +374,15 @@ export function serializeSession(session: Session, opts?: SerializeSessionOption
     mode_by_principal: session.modeByPrincipal ?? null,
     /** ADR-025: применим ли переключатель режимов к агенту сессии (по capabilities). */
     mode_applicable: isModeApplicable(agent),
+    /**
+     * Модель, заданная **агентом** сессии (`AgentDefinition.provider`/`model`).
+     *
+     * Пара агента авторитетна: движок перекрывает ею настройки сессии, роутер и
+     * балансир (`process-setup`, `routeProvider`), поэтому композер обязан
+     * показывать именно её, а селектор модели — отключать. `null` — агент пару
+     * не задаёт. Форма и правила — `agentModelDto`.
+     */
+    agent_model: agentModelDto(agent),
     todos: session.todos || null,
     session_origin: session.sessionOrigin,
     user_id: session.userId || null,

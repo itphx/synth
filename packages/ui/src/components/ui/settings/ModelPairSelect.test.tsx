@@ -90,8 +90,50 @@ describe('ModelPairSelect — подписи и подсказки (ADR-072/ADR-
   })
 })
 
-describe('ModelPairSelect — постраничный каталог моделей (ADR-095, C1)', () => {
-  it('выбранная модель видна, даже если её нет в загруженной странице', async () => {
+describe('ModelPairSelect — видимое имя модели (displayName)', () => {
+  it('в пункте списка — displayName, техническое имя — в подсказке пункта', async () => {
+    const host = await renderPair({
+      model: 'model-a',
+      models: [{ name: 'model-a', provider: 'itphx', displayName: 'Модель А' }],
+    })
+
+    const trigger = host.querySelector('[data-testid="pair-model"]') as HTMLElement
+    await act(async () => {
+      trigger.click()
+    })
+    await act(async () => {})
+
+    const options = [...document.body.querySelectorAll('[role="option"]')]
+    const option = options.find((el) => (el.textContent ?? '').trim() === 'Модель А')
+    expect(option).toBeTruthy()
+    expect(option!.getAttribute('title')).toBe('model-a')
+    // Техническое имя в списке не показывается как подпись.
+    expect(options.some((el) => (el.textContent ?? '').trim() === 'model-a')).toBe(false)
+  })
+
+  it('триггер показывает displayName выбранной модели', async () => {
+    const host = await renderPair({
+      model: 'model-a',
+      models: [{ name: 'model-a', provider: 'itphx', displayName: 'Модель А' }],
+    })
+
+    const trigger = host.querySelector('[data-testid="pair-model"]') as HTMLElement
+    expect(trigger.textContent).toContain('Модель А')
+  })
+
+  it('без displayName подпись — техническое имя, подсказки нет', async () => {
+    const host = await renderPair({
+      model: 'model-a',
+      models: [{ name: 'model-a', provider: 'itphx' }],
+    })
+
+    const trigger = host.querySelector('[data-testid="pair-model"]') as HTMLElement
+    expect(trigger.textContent).toContain('model-a')
+    expect(trigger.getAttribute('title')).toBeNull()
+  })
+})
+
+describe('ModelPairSelect — постраничный каталог моделей (ADR-095, C1)', () => {  it('выбранная модель видна, даже если её нет в загруженной странице', async () => {
     const host = await renderPair({
       model: 'model-off-page',
       models: [{ name: 'model-a', provider: 'itphx' }],

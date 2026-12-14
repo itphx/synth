@@ -1,10 +1,16 @@
 import { useMemo } from 'react'
 import { isSelectableModel, isSelectableProvider, selectableProvidersByName } from '@/lib/modelOptions'
+import { modelHasDistinctDisplayName, modelTechnicalName, modelVisibleName } from '@/lib/modelLabel'
 import { SelectContent, SelectItem } from '../select'
 import { SelectField } from './controls/SelectField'
 
 export interface ModelPairOption {
   name: string
+  /**
+   * Видимое имя модели (`ModelConfig.displayName`). Пусто — подпись берётся из
+   * `name` (техническое имя у провайдера).
+   */
+  displayName?: string | null
   provider?: string
   enabled?: boolean
 }
@@ -123,11 +129,26 @@ export function ModelPairSelect({
       ariaLabel={modelAria}
       tooltip={compact ? undefined : modelTooltip}
       triggerTestId={modelTestId}
+      /**
+       * Триггер показывает **видимое** имя выбранной модели: Base UI резолвит
+       * label по `items`, а без них рисовал бы сырое значение (`name` —
+       * идентификатор у провайдера). Пустой пункт не включаем — для него
+       * остаётся placeholder.
+       */
+      items={availableModels
+        .filter((m) => m.name !== '')
+        .map((m) => ({ value: m.name, label: modelVisibleName(m) }))}
     >
       <SelectContent>
         <SelectItem value="">{modelLabel}</SelectItem>
         {availableModels.map((m) => (
-          <SelectItem key={m.name} value={m.name}>{m.name}</SelectItem>
+          <SelectItem
+            key={m.name}
+            value={m.name}
+            title={modelHasDistinctDisplayName(m) ? modelTechnicalName(m) : undefined}
+          >
+            {modelVisibleName(m)}
+          </SelectItem>
         ))}
       </SelectContent>
     </SelectField>

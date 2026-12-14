@@ -106,8 +106,10 @@ interface ProvidersStore {
    * Точечно догрузить модель по ссылке (`provider/model` или имя): каталог
    * постраничный, нужная модель может быть не на загруженной странице.
    * Возвращает найденную модель (или `null`).
+   *
+   * `opts.projectId` (п.13) — проектный контекст запроса (allowlist проекта).
    */
-  ensureModelLoaded: (modelRef: string) => Promise<ModelInfo | null>
+  ensureModelLoaded: (modelRef: string, opts?: { projectId?: string }) => Promise<ModelInfo | null>
   setSelectedProvider: (name: string | null) => void
   setSelectedModel: (name: string | null) => void
   /**
@@ -128,12 +130,16 @@ interface ProvidersStore {
  *
  * Возвращает модель только при **точном** совпадении id или имени: подстрочный
  * поиск иначе подсунул бы чужую модель (например, `gemini` → `gemini-2.5`).
+ *
+ * `projectId` (п.13) — проектный контекст: запрос идёт с `?project_id=`, как и
+ * загрузка каталога, иначе точечная догрузка обходила бы allowlist проекта.
  */
-async function findModelByRef(ref: string, provider?: string): Promise<ModelInfo | null> {
+async function findModelByRef(ref: string, provider?: string, projectId?: string): Promise<ModelInfo | null> {
   try {
     const { page } = await synthApi.getModelGroups({
       search: ref,
       ...(provider ? { provider } : {}),
+      ...(projectId ? { project_id: projectId } : {}),
       limit: 5,
     })
     return (
@@ -356,8 +362,9 @@ export const useProvidersStore = create<ProvidersStore>((set, get) => ({
     }
   },
 
-  ensureModelLoaded: async (modelRef) => {
+  ensureModelLoaded: async (modelRef, opts) => {
     if (!modelRef) return null
+    const projectId = opts?.projectId
     const { modelGroups } = get()
     const known = modelGroups
       .flatMap((g) => g.models)
@@ -369,14 +376,14 @@ export const useProvidersStore = create<ProvidersStore>((set, get) => ({
     // черте выдал бы несуществующего провайдера `GigaChat` → пустой поиск →
     // модель не попадает в список, а окно контекста остаётся «неизвестным»
     // (фолбэк 200 000 при реальном 1 000 000).
-    let model = await findModelByRef(modelRef)
+    let model = await findModelByRef(modelRef, undefined, projectId)
 
     // 2. Не нашлось — значит ссылка, вероятно, `provider/name`: отделяем
     // провайдера по первой косой черте и ищем имя целиком (с фильтром).
     if (!model) {
       const slash = modelRef.indexOf('/')
       if (slash > 0) {
-        model = await findModelByRef(modelRef.slice(slash + 1), modelRef.slice(0, slash))
+        model = await findModelByRef(modelRef.slice(slash + 1), modelRef.slice(0, slash), projectId)
       }
     }
     if (!model) return null

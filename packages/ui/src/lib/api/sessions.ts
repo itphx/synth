@@ -61,6 +61,23 @@ export interface SessionData {
   mode?: SessionMode
   /** Применим ли переключатель режимов к агенту сессии (ADR-025). false для read-only агентов. undefined → считается true. */
   mode_applicable?: boolean
+  /**
+   * Модель, заданная **агентом** сессии (`AgentDefinition.provider`/`model`).
+   *
+   * Пара агента авторитетна: движок перекрывает ею настройки сессии, роутер и
+   * балансир, поэтому композер показывает именно её, а селектор модели
+   * отключает. `null`/отсутствует — агент пару не задаёт (работает как прежде).
+   *
+   * `provider`/`model` — **разрешённая** пара (недостающая половина достроена
+   * сервером тем же резолвером, что у движка); `failure` — код отказа
+   * (`agent_model_unknown`/`agent_model_ambiguous`/`agent_provider_unknown`),
+   * при котором ход завершится ошибкой, а половины — то, что объявлено.
+   */
+  agent_model?: {
+    provider: string | null
+    model: string | null
+    failure: 'agent_model_unknown' | 'agent_model_ambiguous' | 'agent_provider_unknown' | null
+  } | null
   user_id: string | null
   owner_id: string | null
   project_id: string | null

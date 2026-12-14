@@ -5,6 +5,9 @@ import { useChatStore, selectLiveSubagentUsage } from '@/stores/chatStore'
 import { useSessionsStore } from '@/stores/sessionsStore'
 import { useAgentsStore } from '@/stores/agentsStore'
 import { useSkillsStore } from '@/stores/skillsStore'
+import { useProvidersStore } from '@/stores/providersStore'
+import { useEnsureModelsLoaded } from '@/hooks/useEnsureModelsLoaded'
+import { modelHasDistinctDisplayName, modelTechnicalName, modelVisibleName } from '@/lib/modelLabel'
 import { useUIStore } from '@/stores/useUIStore'
 import { useI18n } from '@/lib/i18n'
 import { synthApi } from '@/lib/api/synthApi'
@@ -351,6 +354,24 @@ export const StatsTab: React.FC = () => {
     ? (liveStreamUsageEstimated ? '~' : '')
     : (fallbackUsageMsg?.metadata?.usage_estimated === true ? '~' : '')
   const displayModel = liveStreamModel ?? lastAssistantMsg?.model
+  /**
+   * Видимое имя модели ответа (`displayName`, иначе `name`).
+   *
+   * В сообщении хранится только техническое имя модели (без провайдера),
+   * поэтому ищем по имени в каталоге; не нашли — показываем как есть (врать
+   * «красивым» именем чужой модели нельзя). Точечная догрузка — один запрос на
+   * модель, а не полный каталог ради подписи.
+   */
+  const catalogModels = useProvidersStore((s) => s.catalogModels)
+  const pageModels = useProvidersStore((s) => s.models)
+  useEnsureModelsLoaded([displayModel ?? null])
+  const displayModelInfo = useMemo(() => {
+    if (!displayModel) return null
+    return catalogModels.find((m) => m.name === displayModel)
+      ?? pageModels.find((m) => m.name === displayModel)
+      ?? null
+  }, [catalogModels, pageModels, displayModel])
+  const displayModelLabel = displayModelInfo ? modelVisibleName(displayModelInfo) : displayModel
   // Пока стрим активен, длительность ответа ещё не финализирована (скорость
   // показываем всегда — с последним известным значением, см. `displayTps`).
   const displayDurationMs = hasLiveUsage ? undefined : lastDurationMs
@@ -547,7 +568,16 @@ export const StatsTab: React.FC = () => {
                 <span className="size-1.5 rounded-full bg-primary animate-pulse" />
                 {t('rightPanel.stats.live')}
               </span>
-              {displayModel && <span className="text-foreground">{displayModel}</span>}
+              {displayModel && (
+                <span
+                  className="text-foreground"
+                  title={displayModelInfo && modelHasDistinctDisplayName(displayModelInfo)
+                    ? modelTechnicalName(displayModelInfo)
+                    : undefined}
+                >
+                  {displayModelLabel}
+                </span>
+              )}
               {liveSegments.map((segment, i) => (
                 <Fragment key={i}>
                   {i > 0 && <span aria-hidden="true">·</span>}

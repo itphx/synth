@@ -196,14 +196,23 @@ afterEach(async () => {
 })
 
 describe('ModelSelector: полный каталог без пагинации', () => {
+  /**
+   * Запросы **каталога** (страницы по 500) — в отличие от точечной догрузки
+   * выбранной модели (`limit: 5`, `search`), которая идёт с монтирования ради
+   * видимого имени (`displayName`) в подписи.
+   */
+  const catalogCalls = () =>
+    getModelGroups.mock.calls.filter((call) => (call[0] as { limit?: number } | undefined)?.limit === 500)
+
   it('каталог грузится при первом открытии; модель со второй страницы находится локальным поиском', async () => {
     const container = await mount()
-    // На монтировании модели не грузятся — только провайдеры.
-    expect(getModelGroups).not.toHaveBeenCalled()
+    // На монтировании полный каталог не грузится — только провайдеры и
+    // точечная догрузка выбранной модели (для подписи).
+    expect(catalogCalls()).toHaveLength(0)
 
     await openMenu(container)
     // Две страницы по 500/…: каталог собран целиком.
-    expect(getModelGroups).toHaveBeenCalledTimes(2)
+    expect(catalogCalls()).toHaveLength(2)
 
     await typeSearch('target-model')
     expect(document.body.textContent).toContain('target-model')
@@ -214,7 +223,7 @@ describe('ModelSelector: полный каталог без пагинации',
   it('повторное открытие не грузит каталог заново', async () => {
     const container = await mount()
     await openMenu(container)
-    expect(getModelGroups).toHaveBeenCalledTimes(2)
+    expect(catalogCalls()).toHaveLength(2)
 
     await act(async () => {
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
@@ -222,7 +231,7 @@ describe('ModelSelector: полный каталог без пагинации',
     await flush()
 
     await openMenu(container)
-    expect(getModelGroups).toHaveBeenCalledTimes(2)
+    expect(catalogCalls()).toHaveLength(2)
   })
 
   it('выбранная отключённая пара остаётся в триггере (обычный и compact)', async () => {

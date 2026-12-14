@@ -3350,6 +3350,14 @@ export const dict = {
   'chat.modelControls.balancerBadge': 'балансир',
   'chat.modelControls.balancerComposition': 'Состав',
   'chat.modelControls.groupPairPending': 'пара определится после первого хода',
+  // Модель задана в параметрах агента (пара агента авторитетна — селектор отключён)
+  'chat.modelControls.agentModelFixed': 'Модель задана в параметрах агента',
+  'chat.modelControls.agentModelAgent': 'Агент: {name}',
+  'chat.modelControls.agentModelUnknown': 'Модели нет в каталоге — ход завершится ошибкой',
+  'chat.modelControls.agentModelAmbiguous': 'Модель есть у нескольких провайдеров — ход завершится ошибкой',
+  'chat.modelControls.agentProviderUnknown': 'У провайдера агента нет модели по умолчанию — ход завершится ошибкой',
+  // Видимое имя модели: техническое имя — в подсказке, если отличается
+  'chat.modelControls.technicalName': 'Техническое имя',
 
   // Уровень размышлений
   'chat.reasoning.title': 'Уровень размышлений',

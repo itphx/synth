@@ -149,6 +149,9 @@ import type { DefaultModelPair, LiveSessionMaxAge } from '../../storage/runtime-
 import { resolveProjectWorkspace } from '../fs-workspace.js';
 import { modelProvidersOf } from '../../engine/router/model-lookup.js';
 import { resolveAgentModelPair } from '../../engine/orchestrator/routing.js';
+// DTO сессии: поле `agent_model` (какая модель задана агентом) — резолвер тот
+// же, что у движка, ставится один раз при сборке приложения (см. `serialize.ts`).
+import { setAgentModelResolver } from '../serialize.js';
 import { LOCAL_USER_ID } from '../local-owner.js';
 // ACL моделей: тот же резолвер принципала и шов, что у сессий/WS/движка.
 import { resolveSessionModelAccessPrincipal } from '../../models/model-access.js';
@@ -264,6 +267,13 @@ export function mountStandaloneRoutes(
   const setEventsSettings = deps.setEventsSettings;
 
   // Sessions
+  // DTO сессии (`agent_model`): тот же резолвер пары агента, что у приёма
+  // промпта и движка. Ставится один раз при сборке приложения — иначе поле
+  // терялось бы в `session.updated` (публикуется из мест без доступа к сторам).
+  setAgentModelResolver((agent) => resolveAgentModelPair(agent, {
+    providerLoader: (name) => providerCache.get(name) ?? null,
+    resolveModelProviders: (modelName) => modelProvidersOf(modelCache.values(), modelName),
+  }));
   app.route('/api/v2/sessions', createSessionRoutes(
     auth,
     {

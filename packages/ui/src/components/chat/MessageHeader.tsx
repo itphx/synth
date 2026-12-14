@@ -7,6 +7,7 @@ import { useProvidersStore } from '@/stores/providersStore'
 import { ProviderIcon } from '@/components/admin/ProviderIcon'
 import { QualityBadge } from './QualityBadge'
 import { resolveColor } from '@/lib/utils'
+import { modelHasDistinctDisplayName, modelTechnicalName, modelVisibleName } from '@/lib/modelLabel'
 import { useI18n } from '@/lib/i18n'
 
 interface MessageHeaderProps {
@@ -106,6 +107,20 @@ function MessageHeaderInner({ message, isSubagent, onOriginClick, processing, ba
 
   const agents = useAgentsStore((s) => s.agents)
   const providers = useProvidersStore((s) => s.providers)
+  /**
+   * Видимое имя модели реплики (`displayName`, иначе `name`).
+   *
+   * В сообщении хранится только техническое имя (без провайдера), поэтому
+   * ищем по имени в уже загруженном каталоге — **без** запросов: шапка
+   * рендерится на каждое сообщение, догрузка здесь недопустима. Не нашли —
+   * показываем техническое имя как есть.
+   */
+  const catalogModels = useProvidersStore((s) => s.catalogModels)
+  const pageModels = useProvidersStore((s) => s.models)
+  const modelInfo = model
+    ? (catalogModels.find((m) => m.name === model) ?? pageModels.find((m) => m.name === model) ?? null)
+    : null
+  const modelLabel = modelInfo ? modelVisibleName(modelInfo) : model
 
   const agentInfo = agentRole
     ? agents.find((a) => a.id === agentRole)
@@ -168,7 +183,9 @@ function MessageHeaderInner({ message, isSubagent, onOriginClick, processing, ba
         size={12}
         className="shrink-0"
       />
-      <span>{model}</span>
+      <span title={modelInfo && modelHasDistinctDisplayName(modelInfo) ? modelTechnicalName(modelInfo) : undefined}>
+        {modelLabel}
+      </span>
     </span>
   )
 

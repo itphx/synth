@@ -3330,6 +3330,14 @@ export const dict = {
   'chat.modelControls.balancerBadge': 'balancer',
   'chat.modelControls.balancerComposition': 'Composition',
   'chat.modelControls.groupPairPending': 'the pair is decided on the first turn',
+  // Model is set in the agent settings (the agent pair is authoritative — selector disabled)
+  'chat.modelControls.agentModelFixed': 'Model is set in the agent settings',
+  'chat.modelControls.agentModelAgent': 'Agent: {name}',
+  'chat.modelControls.agentModelUnknown': 'Model is not in the catalog — the turn will fail',
+  'chat.modelControls.agentModelAmbiguous': 'Model exists for several providers — the turn will fail',
+  'chat.modelControls.agentProviderUnknown': "The agent's provider has no default model — the turn will fail",
+  // Visible model name: the technical name goes to the tooltip when it differs
+  'chat.modelControls.technicalName': 'Technical name',
 
   // Reasoning level
   'chat.reasoning.title': 'Reasoning level',

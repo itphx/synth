@@ -3,7 +3,7 @@
   "threshold": 800,
   "code": {
     "packages/backend/src/app/deps.ts": 1875,
-    "packages/backend/src/app/mount-routes.ts": 2393,
+    "packages/backend/src/app/mount-routes.ts": 2403,
     "packages/backend/src/app/orchestrator-services.ts": 923,
     "packages/backend/src/routes/sessions.ts": 1212,
     "packages/core/src/cli/plugin-commands.ts": 875,
@@ -68,7 +68,7 @@
     "packages/core/src/execution/router.ts": 954,
     "packages/core/src/git/git-service.ts": 874,
     "packages/core/src/git/ssh-env.ts": 813,
-    "packages/core/src/index.ts": 4208,
+    "packages/core/src/index.ts": 4211,
     "packages/core/src/main.ts": 1972,
     "packages/core/src/maintenance/doctor.ts": 1741,
     "packages/core/src/maintenance/storage-migrate.ts": 1218,
@@ -83,10 +83,11 @@
     "packages/core/src/security/tls.ts": 839,
     "packages/core/src/server/app.ts": 951,
     "packages/core/src/server/app/deps.ts": 1824,
-    "packages/core/src/server/app/mount-routes.ts": 2074,
+    "packages/core/src/server/app/mount-routes.ts": 2084,
     "packages/core/src/server/app/orchestrator-services.ts": 919,
     "packages/core/src/server/app/ws-events.ts": 966,
     "packages/core/src/server/openapi/public-openapi.ts": 1324,
+    "packages/core/src/server/serialize.ts": 884,
     "packages/core/src/server/routes/agents.ts": 917,
     "packages/core/src/server/routes/attachments.ts": 1059,
     "packages/core/src/server/routes/fs.ts": 1433,
@@ -136,7 +137,7 @@
     "packages/storage-postgres/src/ports/sessions.ts": 1551,
     "packages/storage-postgres/src/ports/vault-secrets.ts": 811,
     "packages/synth/src/cli.ts": 1460,
-    "packages/ui/src/components/admin/AgentsPanel.tsx": 1192,
+    "packages/ui/src/components/admin/AgentsPanel.tsx": 1205,
     "packages/ui/src/components/admin/ModelGroupsPanel.tsx": 862,
     "packages/ui/src/components/admin/ModelsPanel.tsx": 2436,
     "packages/ui/src/components/admin/ProvidersPanel.tsx": 970,
@@ -147,12 +148,12 @@
     "packages/ui/src/components/chat/ChatMessage.tsx": 2343,
     "packages/ui/src/components/chat/ChatTab.tsx": 1380,
     "packages/ui/src/components/chat/MessageList.tsx": 1377,
-    "packages/ui/src/components/chat/ModelSelector.tsx": 1203,
+    "packages/ui/src/components/chat/ModelSelector.tsx": 1276,
     "packages/ui/src/components/panels/MemoryTab.tsx": 1268,
     "packages/ui/src/components/panels/ProcessesTab.tsx": 980,
     "packages/ui/src/components/panels/ProjectTab.tsx": 2558,
     "packages/ui/src/components/panels/SessionSettingsTab.tsx": 1998,
-    "packages/ui/src/components/panels/StatsTab.tsx": 1265,
+    "packages/ui/src/components/panels/StatsTab.tsx": 1295,
     "packages/ui/src/components/panels/automation/AutomationTab.tsx": 928,
     "packages/ui/src/components/panels/left-panel/GitTab.tsx": 1116,
     "packages/ui/src/components/panels/left-panel/ProjectsTab.tsx": 1392,
@@ -174,10 +175,10 @@
     "packages/ui/src/components/ui/MobileMenuSheet.tsx": 816,
     "packages/ui/src/contexts/ThemeSystemContext.tsx": 834,
     "packages/ui/src/lib/api/projects.ts": 895,
-    "packages/ui/src/lib/api/sessions.ts": 1179,
+    "packages/ui/src/lib/api/sessions.ts": 1196,
     "packages/ui/src/lib/api/synthApi.ts": 865,
-    "packages/ui/src/lib/i18n/messages/en.ts": 7173,
-    "packages/ui/src/lib/i18n/messages/ru.ts": 8056,
+    "packages/ui/src/lib/i18n/messages/en.ts": 7181,
+    "packages/ui/src/lib/i18n/messages/ru.ts": 8064,
     "packages/ui/src/lib/settings-catalog.ts": 3391,
     "packages/ui/src/lib/theme/cssGenerator.ts": 801,
     "packages/ui/src/stores/chatStore.ts": 1870,
@@ -321,15 +322,15 @@
   "exceptions": {
     "packages/ui/src/lib/i18n/messages/ru.ts": {
       "reason": "Декларативный каталог переводов (плоская таблица ключ→строка), не логика. Делить по секциям можно, но тогда ключи перестанут быть видны одним поиском, а рост каталога и так виден в диффе.",
-      "ceiling": 8056
+      "ceiling": 8064
     },
     "packages/ui/src/lib/i18n/messages/en.ts": {
       "reason": "EN-пара каталога переводов: та же плоская таблица, что ru.ts, и должна оставаться с ним структурно симметричной (иначе расхождения переводов не видны при ревью).",
-      "ceiling": 7173
+      "ceiling": 7181
     },
     "packages/core/src/index.ts": {
       "reason": "Barrel публичного API пакета: список реэкспортов без логики. Делить на несколько barrel'ов — менять публичную точку входа @itphx/synth-core (ломающее изменение для потребителей).",
-      "ceiling": 4208
+      "ceiling": 4211
     },
     "packages/core/src/storage/runtime-settings.ts": {
       "reason": "Слой runtime-настроек: доменные секции + Zod-схемы + live-резолверы в одном модуле намеренно (единый источник приоритета env > runtime > config). Делится по секциям, но это отдельная волна по слою хранения.",
