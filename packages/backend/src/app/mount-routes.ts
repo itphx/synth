@@ -1708,6 +1708,8 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
         : {
             secrets: deps.storageContext.secrets,
             sshKeys: deps.storageContext.sshKeys,
+            // ADR-160 Ф7 (S13 п. 5): скан фактов памяти на секреты (`memory-secrets`).
+            memoryFacts: deps.storageContext.memoryFacts,
             // ADR-155 п. 9: непарные tool-пары в истории — через порт сессий.
             sessionHistory: createSessionRepositoryHistorySource(deps.storageContext.sessions),
             // ADR-155 п. 9: чистка tool-пар (`POST /tool-pairs/repair`) — тот же

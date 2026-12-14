@@ -27,6 +27,7 @@ import type { MaintenanceAuditEntry, MaintenanceAuditOp } from '@itphx/synth-sha
 import type { MaintenanceAuditRepository } from '../../storage/ports/index.js';
 import type { VaultSecretRepository } from '../../storage/ports/vault-secret-repository.js';
 import type { SSHKeyRepository } from '../../storage/ports/ssh-key-repository.js';
+import type { MemoryFactRepository } from '../../storage/ports/memory-fact-repository.js';
 import type {
   StorageBackendKind,
   StorageHealth,
@@ -114,6 +115,11 @@ export interface MaintenanceRoutesDeps {
    * записи». Не задан (в т.ч. на деградированном хранилище) — проверка `skipped`.
    */
   sshKeys?: SSHKeyRepository;
+  /**
+   * ADR-160 Ф7 (S13 п. 5): порт фактов памяти — проверка `memory-secrets`
+   * в `doctor`. Не задан (на деградированном хранилище) — проверка `skipped`.
+   */
+  memoryFacts?: MemoryFactRepository;
   /**
    * ADR-155 п. 9: источник истории сессий — проверка `tool-pairs` в `doctor`.
    * Не задан — проверка `skipped` (диагностировать историю нечем).
@@ -360,6 +366,8 @@ export function createMaintenanceRoutes(
       sshKeys: deps.sshKeys,
       // ADR-155 п. 9: непарные tool-пары — история через порт сессий.
       ...(deps.sessionHistory ? { sessionHistory: deps.sessionHistory } : {}),
+      // ADR-160 Ф7 (S13 п. 5): скан фактов памяти на секреты.
+      ...(deps.memoryFacts ? { memoryFacts: deps.memoryFacts } : {}),
     });
     return c.json(result);
   });
