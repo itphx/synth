@@ -43,7 +43,7 @@
     "packages/core/src/engine/permission/evaluator.ts": 1181,
     "packages/core/src/engine/pipelines/engine.ts": 1393,
     "packages/core/src/engine/pipelines/executors/agent-step.ts": 1295,
-    "packages/core/src/engine/plugins/installer.ts": 2334,
+    "packages/core/src/engine/plugins/installer.ts": 2336,
     "packages/core/src/engine/plugins/plugin-host.ts": 1565,
     "packages/core/src/engine/processes/service.ts": 940,
     "packages/core/src/engine/security/shell-guard.ts": 1200,

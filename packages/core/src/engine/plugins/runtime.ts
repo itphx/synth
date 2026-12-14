@@ -101,6 +101,14 @@ export interface PluginDeployInstallResult {
   skipped: string[];
   /** Не установленные: `reason` — код отказа (`plugin.*`) или причина сбоя. */
   failed: Array<{ name: string; reason: string }>;
+  /**
+   * Снятые устаревшие deploy-записи: плагин был поставлен развёртыванием
+   * (`source: 'deploy'`), но его бандла больше нет в `plugins.deployDir`
+   * (переименование/снятие плагина в образе, ADR-160: `synth-plugin-memory` →
+   * `synth-memory`). Снимаются из lock и деактивируются — иначе старый бандл
+   * продолжал бы активироваться на каждом старте.
+   */
+  removed: string[];
 }
 
 /** Зависимости `PluginRuntime`. */
@@ -432,7 +440,7 @@ export class PluginRuntime {
   async installDeployPlugins(
     opts: { actor?: string } = {},
   ): Promise<PluginDeployInstallResult> {
-    const result: PluginDeployInstallResult = { installed: [], skipped: [], failed: [] };
+    const result: PluginDeployInstallResult = { installed: [], skipped: [], failed: [], removed: [] };
     const deployDir = (this.config.deployDir ?? '').trim();
     if (!deployDir) return result;
 
@@ -500,6 +508,47 @@ export class PluginRuntime {
         );
         // Бандл не читается/не раскладывается — «источник недоступен».
         result.failed.push({ name: entry.name, reason: 'plugin.source_unavailable' });
+      }
+    }
+
+    // ADR-160: снять устаревшие deploy-записи — бандла плагина больше нет в
+    // deployDir (его переименовали или убрали из образа). Раньше такие записи
+    // оставались в lock и продолжали активироваться на каждом старте рядом с
+    // новым плагином (старый `synth-plugin-memory` рядом с `synth-memory`).
+    // Пользовательские плагины (`source !== 'deploy'`) не трогаем.
+    const present = new Set(entries.map((entry) => entry.name));
+    let locked: Awaited<ReturnType<PluginLockRepository['list']>> = [];
+    try {
+      locked = await this._lock.list();
+    } catch (err) {
+      this._logger.warn(
+        `не удалось прочитать lock плагинов для чистки устаревших deploy-записей: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
+    for (const lockedEntry of locked) {
+      if (lockedEntry.source !== 'deploy' || present.has(lockedEntry.name)) continue;
+      try {
+        const outcome = await this.installer.uninstall(lockedEntry.name, {
+          actor,
+          // Внутренняя операция развёртывания: `managedReadonly` защищает от
+          // ручного снятия через API/CLI, а не от синхронизации с образом.
+          internal: true,
+        });
+        if (outcome.removed) {
+          result.removed.push(lockedEntry.name);
+          this._logger.warn(
+            `deploy-плагин «${lockedEntry.name}@${lockedEntry.version}» исчез из deployDir — ` +
+              'запись lock снята, плагин деактивирован.',
+          );
+        }
+      } catch (err) {
+        this._logger.warn(
+          `не удалось снять устаревший deploy-плагин «${lockedEntry.name}»: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
       }
     }
     return result;

@@ -155,7 +155,7 @@ describe('PluginRuntime.installDeployPlugins (Ф5в)', () => {
 
     const result = await runtime.installDeployPlugins({ actor: 'startup' });
 
-    expect(result).toEqual({ installed: [], skipped: [], failed: [] });
+    expect(result).toEqual({ installed: [], skipped: [], failed: [], removed: [] });
     expect(await lock.list()).toEqual([]);
   });
 
@@ -233,5 +233,24 @@ describe('PluginRuntime.installDeployPlugins (Ф5в)', () => {
     const result = await runtime.installDeployPlugins();
     expect(result.installed).toEqual(['alpha']);
     expect(result.skipped).toEqual([]);
+  });
+
+  it('ADR-160: deploy-запись, чьего бандла больше нет в deployDir, снимается (lock очищен, плагин деактивирован)', async () => {
+    const alpha = await makeBundle({ manifest: manifest({ name: 'alpha' }) });
+    const root = await makeDeployDir([{ sub: 'alpha', dir: alpha }]);
+    const { runtime, lock } = await makeRuntime({ deployDir: root, managedReadonly: true });
+    expect((await runtime.installDeployPlugins()).installed).toEqual(['alpha']);
+    expect(await lock.get('alpha')).not.toBeNull();
+
+    // Новый образ: бандл переименован/убран — в deployDir его больше нет,
+    // а запись в lock прежнего развёртывания осталась.
+    await rm(join(root, 'alpha'), { recursive: true, force: true });
+
+    const result = await runtime.installDeployPlugins();
+
+    expect(result.removed).toEqual(['alpha']);
+    expect(result.failed).toEqual([]);
+    expect(await lock.get('alpha')).toBeNull();
+    expect((await runtime.list()).map((entry) => entry.name)).toEqual([]);
   });
 });

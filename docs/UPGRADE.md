@@ -246,12 +246,14 @@
 - `[!]` **Сессии без проекта видят только `instance`-факты** (факты с `scope: 'instance'` и свои
   `agent`-факты): проектная память им недоступна (ADR-160 Q2, пересмотр 2026-12-14).
 - `[!]` **Плагин `synth-memory` нужно поставить/включить.** Лок-файл хранит запись старого id
-  (`synth-plugin-memory`): старая запись больше не соответствует ни одному бандлу. Порядок:
-  поставить новый (deploy-time — стейджится в `docker/plugins/`; вручную — `synth plugin install
-  ./packages/plugin-memory --trust trusted`, затем `synth plugin enable synth-memory`), убедиться в
-  активном провайдере (`synth memory providers` / `GET /api/v2/memory/providers`), и **только
-  потом** удалить старую запись (`synth plugin remove synth-plugin-memory --yes`). Провайдер с
-  trust `community` требует явного `approve` (`plugin.approval_required`, TTL 24 ч).
+  (`synth-plugin-memory`): старая запись больше не соответствует ни одному бандлу. В
+  deploy-развёртывании (`plugins.deployDir`) устаревшая deploy-запись снимается автоматически при
+  старте (бандла больше нет в `deployDir` — синхронизация снимает запись и деактивирует плагин,
+  `installDeployPlugins`). При ручной установке порядок прежний: поставить новый (`synth plugin
+  install ./packages/plugin-memory --trust trusted`, затем `synth plugin enable synth-memory`),
+  убедиться в активном провайдере (`synth memory providers` / `GET /api/v2/memory/providers`), и
+  **только потом** удалить старую запись (`synth plugin remove synth-plugin-memory --yes`).
+  Провайдер с trust `community` требует явного `approve` (`plugin.approval_required`, TTL 24 ч).
 - После обновления: `synth doctor` (в т.ч. проверка `memory-secrets` — скан существующих фактов на
   секреты), `GET /health`, `GET /ready`, `synth memory providers`.
 

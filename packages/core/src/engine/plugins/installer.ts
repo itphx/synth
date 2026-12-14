@@ -1644,7 +1644,7 @@ export class PluginInstaller {
    */
   async uninstall(
     name: string,
-    opts: { removeFiles?: boolean; actor?: string } = {},
+    opts: { removeFiles?: boolean; actor?: string; internal?: boolean } = {},
   ): Promise<PluginUninstallResult> {
     const actor = opts.actor ?? 'system';
     const entry = await this._lock.get(name);
@@ -1653,7 +1653,9 @@ export class PluginInstaller {
     // Ф5в: management-плагин (образ/PVC) снимается только развёртыванием —
     // через API/CLI его снять нельзя (иначе следующий старт поставил бы его
     // заново, а «снятие» было бы ложью оператору).
-    if (this._isManagedReadonly(entry)) {
+    // `internal` — синхронизация с образом (`installDeployPlugins`): бандл уже
+    // исчез из deployDir, и снятие устаревшей записи — часть развёртывания.
+    if (!opts.internal && this._isManagedReadonly(entry)) {
       return this._rejectUninstall(name, entry, actor);
     }
 
