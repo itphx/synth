@@ -79,6 +79,7 @@ const AGENT_MODEL: ModelInfo = {
   provider: 'deepseek',
   enabled: true,
   isDefault: false,
+  context_window: 200000,
 }
 
 const SESSION_MODEL: ModelInfo = {
@@ -205,12 +206,16 @@ describe('ModelSelector: модель задана агентом', () => {
     expect(document.body.querySelector('input')).toBeNull()
   })
 
-  it('в подсказке — причина и имя агента', async () => {
+  it('в подсказке — причина, имя агента и сведения о модели (как у обычной модели)', async () => {
     const container = await mount()
     const lines = tooltipLines(container).map((line) => line.text)
     expect(lines[0]).toBe('chat.modelControls.agentModelFixed')
     expect(lines).toContain('chat.modelControls.agentModelAgent Фиксер')
-    // Техническое имя — тоже в подсказке (оно отличается от видимого).
+    // Провайдер, видимое имя и окно контекста — тот же состав, что у
+    // незаблокированной модели; техническое имя — если отличается от видимого.
+    expect(lines).toContain('deepseek')
+    expect(lines).toContain('DeepSeek Pro')
+    expect(lines).toContain(`rightPanel.stats.contextWindow: ${(200000).toLocaleString()}`)
     expect(lines).toContain('chat.modelControls.technicalName: deepseek-v4-pro')
   })
 
@@ -260,7 +265,7 @@ describe('ModelSelector: модель задана агентом', () => {
 })
 
 describe('ModelSelector: модель задана агентом — мобильная раскладка', () => {
-  /** Иконка провайдера — `img` бренда; щит фиксации — svg-иконка. */
+  /** Иконка провайдера — `img` бренда. */
   const providerIconSrc = (button: HTMLElement): string | null =>
     button.querySelector('img')?.getAttribute('src') ?? null
 
@@ -289,12 +294,12 @@ describe('ModelSelector: модель задана агентом — мобил
     expect(button.hasAttribute('disabled')).toBe(false)
   })
 
-  it('на десктопе — иконка фиксации (щит) и подпись модели', async () => {
+  it('на десктопе — иконка провайдера (как у обычной модели) и подпись модели', async () => {
     const container = await mount()
     const button = trigger(container)
 
     expect(button.textContent).toContain('DeepSeek Pro')
-    // Щит — svg-иконка (`Icon`), а не картинка провайдера.
-    expect(providerIconSrc(button)).toBeNull()
+    expect(providerIconSrc(button)).toBe('/assets/providers/deepseek.svg')
+    expect(button.hasAttribute('disabled')).toBe(true)
   })
 })

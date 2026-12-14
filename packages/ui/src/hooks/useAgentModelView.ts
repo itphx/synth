@@ -71,6 +71,7 @@ export function useAgentModelView(
         fixed: t('chat.modelControls.agentModelFixed'),
         agent: (name) => t('chat.modelControls.agentModelAgent', { name }),
         technical: t('chat.modelControls.technicalName'),
+        contextLabel: t('rightPanel.stats.contextWindow'),
         failure: (code) => t(
           code === 'agent_model_ambiguous'
             ? 'chat.modelControls.agentModelAmbiguous'

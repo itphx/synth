@@ -325,7 +325,7 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
      * иначе — имя балансира либо видимое имя модели сессии.
      */
     if (agentModelView) {
-      return <AgentModelTrigger view={agentModelView} compact />
+      return <AgentModelTrigger view={agentModelView} compact provider={agentProviderInfo} />
     }
     return (
       <DropdownMenu.Root

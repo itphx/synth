@@ -23,11 +23,15 @@ export type AgentModel = NonNullable<SessionData['agent_model']>
 export interface AgentModelView {
   /** Подпись триггера: видимое имя модели агента (или объявленная половина). */
   label: string
-  /** Строки подсказки: причина, агент, предупреждение об отказе, тех. имя. */
+  /**
+   * Строки подсказки: причина фиксации, агент, предупреждение об отказе пары и
+   * тот же состав, что у обычной модели (провайдер, имя, техническое имя,
+   * окно контекста).
+   */
   lines: ComposerTooltipLine[]
   /** Тот же набор строк одной строкой — для `title`. */
   text: string
-  /** Запись каталога (окно контекста, иконка провайдера); нет — `null`. */
+  /** Запись каталога (окно контекста); нет — `null`. */
   model: ModelInfo | null
   /** Провайдер пары (для иконки триггера); нет — `null`. */
   provider: string | null
@@ -41,6 +45,8 @@ export interface AgentModelTexts {
   agent: (name: string) => string
   /** «Техническое имя». */
   technical: string
+  /** Подпись строки окна («Контекстное окно»). */
+  contextLabel: string
   /** Предупреждение по коду отказа пары. */
   failure: (code: NonNullable<AgentModel['failure']>) => string
 }
@@ -71,9 +77,12 @@ export function findAgentModel(
  * Собрать показ модели агента: подпись и строки подсказки.
  *
  * Подсказка отвечает на вопрос «почему нельзя выбрать модель»: причина
- * (пара задана агентом), имя агента (где менять), предупреждение, если пара не
- * разрешается (ход завершится ошибкой), и техническое имя, если оно отличается
- * от видимого.
+ * (пара задана агентом), имя агента (где менять) и предупреждение, если пара
+ * не разрешается (ход завершится ошибкой). Дальше — **тот же состав**, что у
+ * обычного (незаблокированного) триггера (`modelTooltipLines`): провайдер,
+ * видимое имя модели, техническое имя (если отличается) и размер контекстного
+ * окна (если задан) — иначе у заблокированной кнопки не было бы ничего о самой
+ * модели.
  */
 export function buildAgentModelView(
   agentModel: AgentModel,
@@ -84,6 +93,7 @@ export function buildAgentModelView(
   const model = findAgentModel(agentModel, catalogModels)
   const declaredModel = (agentModel.model ?? '').trim()
   const declaredProvider = (agentModel.provider ?? '').trim()
+  const providerName = model?.provider ?? declaredProvider
   const label = model
     ? modelVisibleName(model)
     : declaredModel || declaredProvider || '—'
@@ -92,11 +102,16 @@ export function buildAgentModelView(
   const name = (agentName ?? '').trim()
   if (name) lines.push({ text: texts.agent(name), muted: true })
   if (agentModel.failure) lines.push({ text: texts.failure(agentModel.failure) })
+
+  // Сведения о модели — как у обычного триггера.
+  if (providerName) lines.push({ text: providerName, muted: true })
+  if (label && label !== '—') lines.push({ text: label })
   if (model && modelHasDistinctDisplayName(model)) {
     lines.push({ text: `${texts.technical}: ${modelTechnicalName(model)}`, muted: true })
-  } else if (!model && declaredModel && declaredModel !== label) {
-    // Каталог ещё не загружен: техническое имя — то, что объявлено агентом.
-    lines.push({ text: `${texts.technical}: ${declaredModel}`, muted: true })
+  }
+  const window = model?.context_window
+  if (typeof window === 'number' && Number.isFinite(window) && window > 0) {
+    lines.push({ text: `${texts.contextLabel}: ${window.toLocaleString()}`, muted: true })
   }
 
   return {
@@ -104,6 +119,6 @@ export function buildAgentModelView(
     lines,
     text: lines.map((line) => line.text).join('\n'),
     model,
-    provider: model?.provider ?? (declaredProvider || null),
+    provider: providerName || null,
   }
 }
