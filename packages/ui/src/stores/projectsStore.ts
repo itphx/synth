@@ -109,6 +109,15 @@ export const PROJECTS_PAGE_LIMIT = 100
  * состояние — иначе бейдж режима в дереве «мигал» бы. Поэтому каждое поле
  * переносится по отдельности: `undefined` в сводке — «сервер не знает»,
  * значение (включая `null`) — авторитетно.
+ *
+ * ADR-154: серверные счётчики сессий (`main_session_count`/
+ * `archived_session_count`) переносятся тем же правилом, но признак «знаю» —
+ * **число** (`typeof === 'number'`): отсутствие поля в пришедшем DTO (старый
+ * сервер/частичный payload), `undefined` и `null` — «сервер не знает»,
+ * известное значение сохраняется. Потеря этих чисел ломала не косметику: бейдж
+ * группы в дереве считается именно по счётчику, и после перечитывания детали
+ * он «схлопывался» до числа загруженных строк (84 → 10), а итог «все 84» не
+ * рисовался вовсе.
  */
 function mergeProjectSummary(existing: ProjectData | undefined, incoming: ProjectData): ProjectData {
   if (!existing) return incoming
@@ -124,6 +133,16 @@ function mergeProjectSummary(existing: ProjectData | undefined, incoming: Projec
     // без поля (старое событие/точечный ответ) НЕ затирает метку: отсутствие
     // поля — «сервер не знает», значение (включая `null`) — авторитетно.
     archived_at: incoming.archived_at !== undefined ? incoming.archived_at : existing.archived_at,
+    // ADR-154: серверные счётчики сессий — авторитетно только **число**
+    // (`undefined`/`null` — «сервер не знает»): сохраняем уже известное.
+    main_session_count:
+      typeof incoming.main_session_count === 'number'
+        ? incoming.main_session_count
+        : existing.main_session_count,
+    archived_session_count:
+      typeof incoming.archived_session_count === 'number'
+        ? incoming.archived_session_count
+        : existing.archived_session_count,
   }
 }
 
@@ -222,13 +241,19 @@ export const useProjectsStore = create<ProjectsStore>((set, get) => ({
   },
 
   // Загружает проект по id и кладёт его в стор (upsert). Возвращает null при ошибке.
+  //
+  // Слияние (`mergeProjectSummary`), а не замена записи целиком: деталь может
+  // прийти без серверных счётчиков сессий (старый сервер/частичный ответ), а
+  // UI считает бейдж группы именно по ним — без слияния счёт терялся.
   getProject: async (id) => {
     try {
       const project = await synthApi.getProject(id)
       set((s) => {
-        const exists = s.projects.some((p) => p.id === project.id)
-        if (exists) {
-          return { projects: s.projects.map((p) => (p.id === project.id ? project : p)) }
+        const existing = s.projects.find((p) => p.id === project.id)
+        if (existing) {
+          return {
+            projects: s.projects.map((p) => (p.id === project.id ? mergeProjectSummary(existing, project) : p)),
+          }
         }
         return { projects: [project, ...s.projects] }
       })
@@ -262,8 +287,11 @@ export const useProjectsStore = create<ProjectsStore>((set, get) => ({
   updateProject: async (id, data) => {
     try {
       const updated = await synthApi.updateProject(id, data)
+      // Слияние, а не замена: ответ мутации — DTO проекта, но частичный
+      // (счётчики могут отсутствовать) — серверный счёт основных сессий и
+      // загруженный план должны сохраниться (см. `mergeProjectSummary`).
       set((s) => ({
-        projects: s.projects.map((p) => (p.id === id ? updated : p)),
+        projects: s.projects.map((p) => (p.id === id ? mergeProjectSummary(p, updated) : p)),
       }))
       return updated
     } catch (e) {
@@ -302,7 +330,9 @@ export const useProjectsStore = create<ProjectsStore>((set, get) => ({
   archiveProject: async (id, force?) => {
     try {
       const updated = await synthApi.archiveProject(id, { force })
-      set((s) => ({ projects: s.projects.map((p) => (p.id === id ? updated : p)) }))
+      set((s) => ({
+        projects: s.projects.map((p) => (p.id === id ? mergeProjectSummary(p, updated) : p)),
+      }))
       return updated
     } catch (e) {
       set({ error: (e as Error).message })
@@ -314,7 +344,9 @@ export const useProjectsStore = create<ProjectsStore>((set, get) => ({
   unarchiveProject: async (id) => {
     try {
       const updated = await synthApi.unarchiveProject(id)
-      set((s) => ({ projects: s.projects.map((p) => (p.id === id ? updated : p)) }))
+      set((s) => ({
+        projects: s.projects.map((p) => (p.id === id ? mergeProjectSummary(p, updated) : p)),
+      }))
       return updated
     } catch (e) {
       set({ error: (e as Error).message })

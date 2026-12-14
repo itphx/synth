@@ -34,8 +34,10 @@ import type { ExecutionProfileCatalog } from '../../execution/profile-binding.js
 import type { ProjectRepository } from '../../storage/ports/project-repository.js';
 import type { SecurityAuditRepository } from '../../storage/ports/security-audit-repository.js';
 import { provisionWorkspace, resolveWorkspaceForLocalProject } from '../../engine/workspace-provision.js';
-import { serializeProject, serializeProjectSummary } from '../serialize.js';
+import { serializeProjectSummary } from '../serialize.js';
 import { paginate, parseBoundedInt } from '../pagination.js';
+// ADR-154: счётчики сессий проекта в DTO — единый шов (список, деталь, мутации).
+import { computeProjectSessionCounts, createProjectSessionCountsAttacher } from './project-session-counts.js';
 import {
   isRemoteRef, toLocalId, toRemote, mergeItems, remoteErrorToHttp,
   toRemoteWorktree, toRemoteWorktreeList,
@@ -771,6 +773,23 @@ export function createProjectRoutes(
   };
 
   /**
+   * Приклеиватели серверных счётчиков сессий к DTO проекта (шов —
+   * `./project-session-counts.ts`).
+   *
+   * Счётчики обязаны быть в **любом** ответе с проектом (деталь `GET /:id`,
+   * ответы мутаций), а не только в сводке списка: UI перечитывает деталь на
+   * каждое `project.updated` и кладёт её в стор — без полей бейдж группы в
+   * дереве «схлопывался» до числа уже загруженных строк (84 → 10).
+   *
+   * Вызывается **после** мутации: для `archive`/`unarchive` каскад архивации
+   * сессий уже отработал, числа описывают записанное состояние.
+   */
+  const {
+    detail: projectDetailWithCounts,
+    summary: projectSummaryWithCounts,
+  } = createProjectSessionCountsAttacher(opts.sessionManager);
+
+  /**
    * ADR-052: проектная проекция service-key (`allowedProjects`) — prefix-guard
    * на `/:id` и `/:id/*` **до** загрузки проекта, до RBAC (`canManage`/
    * `canEditContent`/`canRead`) и до порта, как у сессийного prefix-guard'а
@@ -902,9 +921,9 @@ export function createProjectRoutes(
     // невидимым записям.
     const projects = visible(listed).filter((p) => !projectionDenied(c, p.id));
     /**
-     * Счётчики сессий проекта — двумя числами из **одного** прохода:
-     * `main_session_count` — число **основных** (не саб-агентских) активных
-     * сессий проекта, `archived_session_count` — число основных **архивных**.
+     * Счётчики сессий по проектам — из **одного** прохода по метаданным
+     * (см. `computeProjectSessionCounts`: та же карта уходит и в деталь проекта,
+     * иначе числа списка и детали разъезжались бы).
      *
      * Зачем на сервере: бейдж проекта в дереве UI считался как «сколько сессий
      * проекта попало в первую страницу глобального списка `GET /sessions`»
@@ -913,46 +932,11 @@ export function createProjectRoutes(
      * строк, чем было загружено. Здесь же счёт не зависит от пагинации списка
      * сессий.
      *
-     * ADR-154: UI показывает архивные сессии внутри группы проекта (с бейджем
-     * «архив») — группе нужно и второе число, иначе бейдж расходится с числом
-     * строк. Поэтому листинг запрашивается с `includeArchived: true`, а деление
-     * на активные/архивные делает тот же проход (саб-агентские и сессии без
-     * проекта отбрасываются).
-     *
-     * Цена — тот же **один** лёгкий листинг на запрос списка проектов:
-     * `listSessions` отдаёт метаданные **без историй** (инвариант «списки
-     * лёгкие», ADR-148/ADR-089). Список проектов запрашивается страницей и не
-     * чаще, чем пользователь обновляет дерево, поэтому лишний проход по
-     * метаданным допустим.
-     *
-     * `null` — счётчики не считались (нет `sessionManager` или ошибка листинга):
-     * оба поля в ответ не добавляются, UI берёт фолбэк из загруженного списка.
+     * Пустой список — листинг не нужен (считать нечего).
      */
-    const sessionCounts = await (async (): Promise<Map<string, { main: number; archived: number }> | null> => {
-      if (!opts.sessionManager || projects.length === 0) return null;
-      try {
-        const sessions = await opts.sessionManager.listSessions({}, { includeArchived: true });
-        const counts = new Map<string, { main: number; archived: number }>();
-        for (const s of sessions) {
-          if (s.sessionOrigin === 'subagent') continue;
-          const pid = s.projectId;
-          if (!pid) continue;
-          // Один проход на оба счётчика: `archivedAt` делит записи на активные
-          // и архивные (менеджер их больше не отфильтровывает — просили архив).
-          const entry = counts.get(pid) ?? { main: 0, archived: 0 };
-          if (s.archivedAt) entry.archived += 1;
-          else entry.main += 1;
-          counts.set(pid, entry);
-        }
-        return counts;
-      } catch (err) {
-        // Счётчики — украшение сводки: их ошибка не должна валить список.
-        console.warn(
-          `[projects] счётчики сессий проекта не посчитаны: ${err instanceof Error ? err.message : String(err)}`,
-        );
-        return null;
-      }
-    })();
+    const sessionCounts = projects.length === 0
+      ? null
+      : await computeProjectSessionCounts(opts.sessionManager);
     /**
      * Сводка локального проекта: к DTO приклеиваются серверные счётчики основных
      * сессий (оба — из одной карты, чтобы «активные» и «архивные» не разъезжались).
@@ -1118,7 +1102,9 @@ export function createProjectRoutes(
       project.plan = (planResult.data ?? undefined) as Project['plan'] | undefined;
     }
     await store.save(project);
-    return c.json(serializeProject(project), 201);
+    // Счётчики — для единой формы DTO у всех ответов с проектом (новый проект:
+    // 0/0, если менеджер сессий подключён).
+    return c.json(await projectDetailWithCounts(project), 201);
   });
 
   app.get('/:id', auth.requireAuth, async (c) => {
@@ -1146,7 +1132,10 @@ export function createProjectRoutes(
     if (!canRead(c, project, await currentUserId(c))) {
       return jsonForbidden(c);
     }
-    return c.json(serializeProject(project));
+    // Счётчики в детали — не «украшение»: UI перечитывает деталь на каждое
+    // `project.updated` и кладёт её в стор вместо сводки списка (иначе бейдж
+    // группы терялся и «схлопывался» до числа загруженных строк).
+    return c.json(await projectDetailWithCounts(project));
   });
 
   // ADR-071 §2.4: проектный MCP-скоуп (только при заданном источнике серверов).
@@ -1574,7 +1563,7 @@ export function createProjectRoutes(
     // проекта надо пересчитать, иначе доступ применяется только к новым
     // подключениям.
     await opts.onProjectChanged?.(project.id, accessChange ? 'access' : 'updated');
-    return c.json(serializeProject(project));
+    return c.json(await projectDetailWithCounts(project));
   });
 
   /**
@@ -1669,7 +1658,7 @@ export function createProjectRoutes(
     // ADR-140 Ф2: смена состояния доступа — вид `access` (подписки клиентов
     // на сессии проекта пересчитываются).
     await opts.onProjectChanged?.(updated.id, 'access');
-    return c.json(serializeProject(updated));
+    return c.json(await projectDetailWithCounts(updated));
   });
 
   // POST /api/v2/projects/:id/archive — PROP-154 (Ф1): архив (read-only). Владелец/ADMIN/LEAD.
@@ -1680,7 +1669,7 @@ export function createProjectRoutes(
     const uid = await currentUserId(c);
     const elevated = (await opts.resolveElevated?.(c)) ?? false;
     if (!canManage(c, project, uid) && !elevated) return jsonForbidden(c);
-    if (project.archivedAt) return c.json(serializeProjectSummary(project), 200);
+    if (project.archivedAt) return c.json(await projectSummaryWithCounts(project), 200);
     const body = (await c.req.json().catch(() => ({}))) as { force?: boolean };
     if (!body.force) {
       const blockers = await opts.archivePreflightProject?.(id) ?? [];
@@ -1729,7 +1718,8 @@ export function createProjectRoutes(
     // Инвариант 27: мутация видна другому клиенту — `project.updated` в каналы сессий проекта.
     // Вид `archive`: у клиентов поменялась архивность сессий — перечитать списки.
     await opts.onProjectChanged?.(project.id, 'archive');
-    return c.json(serializeProjectSummary(project), 200);
+    // Счётчики — **после** каскада: сессии только что переехали в архивные.
+    return c.json(await projectSummaryWithCounts(project), 200);
   });
 
   // POST /api/v2/projects/:id/unarchive — PROP-154 (Ф1): выход из архива (без preflight).
@@ -1741,7 +1731,7 @@ export function createProjectRoutes(
     const uid = await currentUserId(c);
     const elevated = (await opts.resolveElevated?.(c)) ?? false;
     if (!canManage(c, project, uid) && !elevated) return jsonForbidden(c);
-    if (!project.archivedAt) return c.json(serializeProjectSummary(project), 200);
+    if (!project.archivedAt) return c.json(await projectSummaryWithCounts(project), 200);
     project.archivedAt = undefined;
     // `project.updatedAt` не присваиваем — та же причина: служебная метка не
     // должна переставлять проект в дереве (PROP-154 Ф4).
@@ -1751,7 +1741,8 @@ export function createProjectRoutes(
     // архива проекта его не отменяет.
     await cascadeProjectSessions(id, 'unarchive');
     await opts.onProjectChanged?.(project.id, 'unarchive');
-    return c.json(serializeProjectSummary(project), 200);
+    // Счётчики — **после** каскада: каскадно погашенные сессии уже вернулись в активные.
+    return c.json(await projectSummaryWithCounts(project), 200);
   });
 
   // POST /api/v2/projects/:id/favorite — PROP-154 (Ф2): toggle «Избранного» у текущего пользователя.

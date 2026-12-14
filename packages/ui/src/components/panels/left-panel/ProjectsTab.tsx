@@ -1044,6 +1044,13 @@ export function ProjectsTab() {
    * От группы дерева отличается тем, что не принимает перенос сессии
    * (`droppable={false}`: у секции нет проекта, переносить в неё нечего) и
    * своим состоянием свёрнутости (один и тот же проект виден и в дереве).
+   *
+   * Догрузка сессий — **та же**, что в дереве (`scopeNextOffset`/`scopeLoading`/
+   * `onLoadScopePage` по `project.id`): без этих пропов группа считала страницы
+   * исчерпанными и упиралась в число уже загруженных строк (симптом: «ещё 5» и
+   * никакого «все 84» у проекта с 84 сессиями в «Избранном»). Строки приходят в
+   * общий `sessionsByProject[project.id]` — секция и дерево показывают один и
+   * тот же состав, без второй копии данных.
    */
   const renderSectionProject = (project: ProjectData, section: 'favorites' | 'archive') => {
     const archived = section === 'archive'
@@ -1062,6 +1069,12 @@ export function ProjectsTab() {
         onToggle={() => setSectionCollapsed((prev) => ({ ...prev, [key]: !isCollapsed }))}
         sessions={sessionsByProject[project.id] || []}
         mainCount={projectSessionTotal(project)}
+        // Адресная догрузка работает и в секциях: страницы — только этого
+        // проекта (`GET /sessions?project_id=`), архивные в них входят
+        // (`include_archived=true` в сторе), поэтому «Архив» ведёт себя так же.
+        scopeNextOffset={sessionScopes[project.id]?.nextOffset}
+        scopeLoading={sessionScopes[project.id]?.loading ?? false}
+        onLoadScopePage={() => loadSessionScope(project.id)}
         renderSessionNode={renderSessionNode}
         childrenByParentId={childrenByParentId}
         expandedSessions={expandedSessions}
