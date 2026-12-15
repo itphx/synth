@@ -6537,8 +6537,8 @@ export const dict = {
     'Source: a directory or archive on disk (standalone), an npm package, or an https archive with a mandatory sha256 pin. Installation is an explicit owner/ADMIN action.',
   'plugins.install.ref': 'Source',
   'plugins.install.refHint':
-    'Directory path, .tgz/.tar.gz, npm package name (name or @scope/name), or an https archive URL. The source kind is inferred automatically.',
-  'plugins.install.refPlaceholder': '/opt/plugins/my-plugin or @scope/plugin',
+    'Directory path, .tgz/.tar.gz, npm package name (name, @scope/name, name@version or @scope/name@version), or an https archive URL. The source kind is inferred automatically.',
+  'plugins.install.refPlaceholder': '/opt/plugins/my-plugin or @scope/plugin@0.2.0',
   'plugins.install.sha256': 'sha256 (for URL)',
   'plugins.install.sha256Hint':
     'Mandatory for an https archive: 64 hex characters. Not needed for local or npm sources.',

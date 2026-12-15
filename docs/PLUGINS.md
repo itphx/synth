@@ -1680,13 +1680,21 @@ describe('контракт плагина my-plugin', () => {
 |---|---|---|---|
 | каталог | `synth plugin install ./my-plugin` | нет (файлы читает установщик) | `source: local`, абсолютный путь |
 | локальный архив | `synth plugin install ./dist/my-plugin-0.1.0.tgz` | `ref = sha256:<hash архива>` считается по факту | `source: local`, путь, `ref` |
-| npm | `synth plugin install my-plugin --version 0.1.0` | **обязателен** SRI `sha512` (`dist.integrity`), `shasum` — дополнительно; нет SRI → отказ | `source: npm`, точная версия, `registry` |
+| npm | `synth plugin install my-plugin --version 0.1.0` (или `my-plugin@0.1.0`, `@scope/my-plugin@0.1.0`) | **обязателен** SRI `sha512` (`dist.integrity`), `shasum` — дополнительно; нет SRI → отказ | `source: npm`, точная версия, `registry` |
 | https-URL | `synth plugin install https://…/my-plugin-0.1.0.tgz --sha256 <64-hex>` | **обязателен** pin `sha256` | `source: url`, URL, `ref` |
 
 Вид источника выводится из `<ref>`; можно задать явно `--source dir|archive|npm|url`. Для URL pin
 обязателен: произвольный адрес без хеша не ставится. Сеть идёт через общий egress-слой (прокси,
 TLS/CA, [ADR-099](./arch_decisions/adr-099-egress-tls-trust.md)), редиректы проверяются (переход на
 `http:` отклоняется), лимит скачивания — 32 МиБ.
+
+**Синтаксис npm-спеки (`name@version`).** В форме «Настройки → Плагины → Установка» и в CLI
+(`synth plugin install`) npm-источник можно указать целиком строкой `name@version` (например,
+`my-plugin@0.1.0`), `@scope/name@version` (например, `@itphx/synth-plugin-memory@0.2.0`) или
+тегом (`name@latest`): имя и версия разбираются автоматически и уходят в источник `npm` (в
+CLI версия из спеки равнозначна `--version`, расхождение с явным `--version` — ошибка ввода).
+Явные пути (`./`, `/`, `~`), архивы `.tgz`/`.tar.gz` и `https://`-адреса по-прежнему
+выводятся в `dir`/`archive`/`url`.
 
 **Реестр npm-источника (ADR-161).** Источник `npm` берёт метаданные и бандл из реестра
 `plugins.registry` (дефолт — `https://registry.npmjs.org`; env `SYNTH_PLUGINS_REGISTRY`,
@@ -1721,8 +1729,9 @@ synth plugin remove <name> [--keep-files] [--yes]
 synth plugin scan <path> [--json]
 ```
 
-`install <name>` (npm-имя `name`/`@scope/name`) — установка **по имени из реестра** `plugins.registry`
-(версия — `--version` или `latest`/dist-tag). `outdated` сверяет установленное с доступным в
+`install <name>` (npm-имя `name`/`@scope/name`, спека `name@version`/`@scope/name@version`) —
+установка **по имени из реестра** `plugins.registry`
+(версия — из спеки, `--version` или `latest`/dist-tag). `outdated` сверяет установленное с доступным в
 источнике записи lock (для npm — тот же `registry` записи); `--json` отдаёт машинно-читаемый список
 (имя, текущая и доступная версии, реестр, ошибка доступа к реестру, если она есть). `update --all`
 обновляет все, у которых доступна версия; плагины без обновления и `managedReadonly` пропускаются,

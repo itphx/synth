@@ -114,15 +114,39 @@ const AUDIT_OUTCOME_BADGE_CLASS: Record<'ok' | 'rejected', string> = {
   rejected: 'bg-destructive/15 text-destructive',
 }
 
+/** npm-имя пакета: `name` или `@scope/name` (то же правило, что у сервера). */
+const NPM_NAME_REGEX = /^(@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/
+/** Версия/тег в npm-спеке (`0.2.0`, `latest`, `1.0.0-beta.1`). */
+const NPM_SPEC_VERSION_REGEX = /^[0-9A-Za-z][0-9A-Za-z._+-]*$/
+
+/** Разбор npm-спеки `name[@version]` / `@scope/name[@version]` (локальная копия серверного правила). */
+function parseNpmSpec(ref: string): { name: string; version?: string } | null {
+  const value = ref.trim()
+  if (!value) return null
+  let name = value
+  let version: string | undefined
+  const at = value.lastIndexOf('@')
+  if (at > 0) {
+    name = value.slice(0, at)
+    const suffix = value.slice(at + 1)
+    if (!suffix || !NPM_SPEC_VERSION_REGEX.test(suffix)) return null
+    version = suffix
+  }
+  if (!NPM_NAME_REGEX.test(name)) return null
+  return version ? { name, version } : { name }
+}
+
 /**
  * Вид источника установки по строке ввода (тот же вывод, что у сервера):
- * `https://…` → `url`; `.tgz`/`.tar.gz` → `archive`; npm-имя → `npm`; иначе `dir`.
+ * `https://…` → `url`; `.tgz`/`.tar.gz` → `archive`;
+ * npm-спека (`name`, `@scope/name`, `name@version`, `@scope/name@version`) → `npm`;
+ * иначе `dir`.
  */
 export function inferInstallSource(ref: string): PluginInstallSourceKind {
   const value = ref.trim()
   if (/^https:\/\//i.test(value)) return 'url'
   if (/\.(tgz|tar\.gz)$/i.test(value)) return 'archive'
-  if (/^(@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/i.test(value)) return 'npm'
+  if (parseNpmSpec(value) !== null) return 'npm'
   return 'dir'
 }
 
@@ -135,12 +159,16 @@ export function buildInstallInput(
   const value = ref.trim()
   const kind = inferInstallSource(value)
   const pin = sha256.trim().toLowerCase()
+  const npmSpec = kind === 'npm' ? parseNpmSpec(value) : null
   return {
     source: kind,
     ...(kind === 'url'
       ? { url: value, ...(pin ? { sha256: pin } : {}) }
       : kind === 'npm'
-        ? { name: value }
+        ? {
+            name: npmSpec?.name ?? value,
+            ...(npmSpec?.version ? { version: npmSpec.version } : {}),
+          }
         : { path: value }),
     trustLevel,
   }

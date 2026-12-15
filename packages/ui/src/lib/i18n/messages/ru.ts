@@ -7465,8 +7465,8 @@ export const dict = {
     'Источник: каталог или архив на диске (standalone), npm-пакет либо https-архив с обязательным пином sha256. Установка — явная операция владельца/ADMIN.',
   'plugins.install.ref': 'Источник',
   'plugins.install.refHint':
-    'Путь к каталогу, .tgz/.tar.gz, npm-имя пакета (name или @scope/name) либо https-URL архива. Вид источника выводится автоматически.',
-  'plugins.install.refPlaceholder': '/opt/plugins/my-plugin или @scope/plugin',
+    'Путь к каталогу, .tgz/.tar.gz, npm-имя пакета (name, @scope/name, name@version или @scope/name@version) либо https-URL архива. Вид источника выводится автоматически.',
+  'plugins.install.refPlaceholder': '/opt/plugins/my-plugin или @scope/plugin@0.2.0',
   'plugins.install.sha256': 'sha256 (для URL)',
   'plugins.install.sha256Hint':
     'Обязателен для https-архива: 64 hex-символа. Для локальных и npm-источников не нужен.',

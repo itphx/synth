@@ -594,6 +594,62 @@ describe('synth plugin install — источники установки (Д1)',
     expect(result.code).toBe(1);
     expect(result.err).toContain('plugin.source_unavailable');
   });
+
+  it('npm-спека @itphx/synth-plugin-memory@0.2.0 → npm-установка версии из спеки', async () => {
+    const harness = await makeHarness();
+    // `latest` в packument — 0.1.0: установка обязана взять версию из спеки (0.2.0).
+    const fetch = npmRegistryFetch({
+      '@itphx/synth-plugin-memory': {
+        '0.2.0': npmTarball(npmManifest('synth-memory', '0.2.0')),
+        '0.1.0': npmTarball(npmManifest('synth-memory', '0.1.0')),
+      },
+    });
+
+    const result = await runPlugin(
+      harness,
+      ['install', '@itphx/synth-plugin-memory@0.2.0', '--trust', 'trusted'],
+      { sourceContext: { fetch } },
+    );
+
+    expect(result.code).toBe(0);
+    expect(result.out).toContain('Установлен: synth-memory@0.2.0');
+    expect((await readLock(harness))['synth-memory']?.version).toBe('0.2.0');
+    const lockRaw = JSON.parse(
+      await readFile(join(harness.dataDir, 'plugin', 'plugins.lock.json'), 'utf-8'),
+    ) as { plugins?: Array<{ name?: string; identifier?: string; version?: string }> };
+    expect(lockRaw.plugins?.[0]).toMatchObject({
+      name: 'synth-memory',
+      identifier: '@itphx/synth-plugin-memory',
+      version: '0.2.0',
+    });
+  });
+
+  it('npm-спека + совпадающий --version → 0; несовпадающий --version → 1', async () => {
+    const harness = await makeHarness();
+    const fetch = npmRegistryFetch({
+      '@itphx/synth-plugin-memory': {
+        '0.2.0': npmTarball(npmManifest('synth-memory', '0.2.0')),
+      },
+    });
+
+    const conflict = await runPlugin(harness, [
+      'install',
+      '@itphx/synth-plugin-memory@0.2.0',
+      '--version',
+      '0.3.0',
+    ]);
+    expect(conflict.code).toBe(1);
+    expect(conflict.err).toContain('не совпадает');
+    expect(existsSync(join(harness.dataDir, 'plugin'))).toBe(false);
+
+    const same = await runPlugin(
+      harness,
+      ['install', '@itphx/synth-plugin-memory@0.2.0', '--version', '0.2.0', '--trust', 'trusted'],
+      { sourceContext: { fetch } },
+    );
+    expect(same.code).toBe(0);
+    expect(same.out).toContain('Установлен: synth-memory@0.2.0');
+  });
 });
 
 describe('synth plugin update / rollback (долги Д2)', () => {
@@ -748,8 +804,9 @@ function npmRegistryFetch(
       tarballs.set(tarball, bytes);
       latest = version;
     }
+    const encoded = name.startsWith('@') ? name.replace('/', '%2F') : name;
     packuments.set(
-      `${registry}/${name}`,
+      `${registry}/${encoded}`,
       JSON.stringify({ 'dist-tags': { latest }, versions: meta }),
     );
   }

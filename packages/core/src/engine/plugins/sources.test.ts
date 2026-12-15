@@ -15,7 +15,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { buildTarGz } from '../../test-helpers/tar-fixture.js';
-import { fetchNpmPackument, resolvePluginSource, PluginSourceError } from './sources.js';
+import {
+  fetchNpmPackument,
+  inferPluginSourceKind,
+  parseNpmSpec,
+  resolvePluginSource,
+  PluginSourceError,
+} from './sources.js';
 
 /** Временные каталоги теста (убираются в `afterEach`). */
 const tempDirs: string[] = [];
@@ -560,5 +566,66 @@ describe('fetchNpmPackument — packument реестра (ADR-090)', () => {
       'не JSON',
       'network',
     );
+  });
+});
+
+describe('parseNpmSpec — npm-спека name@version / @scope/name@version', () => {
+  it('scope, unscoped, версия и тег latest', () => {
+    expect(parseNpmSpec('demo-plugin')).toEqual({ name: 'demo-plugin' });
+    expect(parseNpmSpec('@scope/demo')).toEqual({ name: '@scope/demo' });
+    expect(parseNpmSpec('demo-plugin@1.2.3')).toEqual({
+      name: 'demo-plugin',
+      version: '1.2.3',
+    });
+    expect(parseNpmSpec('@scope/demo@2.0.0')).toEqual({
+      name: '@scope/demo',
+      version: '2.0.0',
+    });
+    expect(parseNpmSpec('@itphx/synth-plugin-memory@0.2.0')).toEqual({
+      name: '@itphx/synth-plugin-memory',
+      version: '0.2.0',
+    });
+    expect(parseNpmSpec('@itphx/synth-plugin-memory@020')).toEqual({
+      name: '@itphx/synth-plugin-memory',
+      version: '020',
+    });
+    expect(parseNpmSpec('demo-plugin@latest')).toEqual({
+      name: 'demo-plugin',
+      version: 'latest',
+    });
+  });
+
+  it('невалидные случаи → null', () => {
+    expect(parseNpmSpec('')).toBeNull();
+    expect(parseNpmSpec('@scope')).toBeNull();
+    expect(parseNpmSpec('name@')).toBeNull();
+    expect(parseNpmSpec('@scope/name@')).toBeNull();
+    expect(parseNpmSpec('./x')).toBeNull();
+    expect(parseNpmSpec('/abs')).toBeNull();
+    expect(parseNpmSpec('https://example.com/plugin.tgz')).toBeNull();
+    expect(parseNpmSpec('name@1.0.0@x')).toBeNull();
+    expect(parseNpmSpec('name@-bad')).toBeNull();
+  });
+});
+
+describe('inferPluginSourceKind', () => {
+  it('npm-спека → npm (scope, unscoped, версия, тег)', () => {
+    expect(inferPluginSourceKind('demo-plugin')).toBe('npm');
+    expect(inferPluginSourceKind('@scope/demo')).toBe('npm');
+    expect(inferPluginSourceKind('demo-plugin@1.2.3')).toBe('npm');
+    expect(inferPluginSourceKind('@itphx/synth-plugin-memory@0.2.0')).toBe('npm');
+    expect(inferPluginSourceKind('@itphx/synth-plugin-memory@020')).toBe('npm');
+    expect(inferPluginSourceKind('demo-plugin@latest')).toBe('npm');
+  });
+
+  it('явные пути, архивы и URL сохраняют прежний вид', () => {
+    expect(inferPluginSourceKind('./x')).toBe('dir');
+    expect(inferPluginSourceKind('/abs')).toBe('dir');
+    expect(inferPluginSourceKind('~/bundle')).toBe('dir');
+    expect(inferPluginSourceKind('x.tgz')).toBe('archive');
+    expect(inferPluginSourceKind('x.tar.gz')).toBe('archive');
+    expect(inferPluginSourceKind('https://example.com/x.tgz')).toBe('url');
+    expect(inferPluginSourceKind('@scope')).toBe('dir');
+    expect(inferPluginSourceKind('name@')).toBe('dir');
   });
 });

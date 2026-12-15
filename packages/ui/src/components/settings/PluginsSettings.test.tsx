@@ -240,6 +240,11 @@ describe('PluginsSettings — вспомогательные функции', ()
     expect(inferInstallSource('/tmp/plugin.tgz')).toBe('archive')
     expect(inferInstallSource('@scope/plugin')).toBe('npm')
     expect(inferInstallSource('plugin-name')).toBe('npm')
+    expect(inferInstallSource('plugin-name@0.2.0')).toBe('npm')
+    expect(inferInstallSource('@itphx/synth-plugin-memory@0.2.0')).toBe('npm')
+    expect(inferInstallSource('@scope/plugin@latest')).toBe('npm')
+    expect(inferInstallSource('@scope')).toBe('dir')
+    expect(inferInstallSource('plugin@')).toBe('dir')
   })
 
   it('тело установки собирается по виду источника', () => {
@@ -252,6 +257,18 @@ describe('PluginsSettings — вспомогательные функции', ()
       source: 'npm',
       name: 'plugin-name',
       trustLevel: 'trusted',
+    })
+    expect(buildInstallInput('@itphx/synth-plugin-memory@0.2.0', 'trusted')).toEqual({
+      source: 'npm',
+      name: '@itphx/synth-plugin-memory',
+      version: '0.2.0',
+      trustLevel: 'trusted',
+    })
+    expect(buildInstallInput('plugin-name@latest', 'community')).toEqual({
+      source: 'npm',
+      name: 'plugin-name',
+      version: 'latest',
+      trustLevel: 'community',
     })
     expect(buildInstallInput('https://example.com/p.tgz', 'verified', 'AB'.repeat(32))).toEqual({
       source: 'url',
@@ -425,6 +442,20 @@ describe('PluginsSettings — установка', () => {
       trustLevel: 'community',
     })
     expect(mocks.listPlugins.mock.calls.length).toBeGreaterThan(1)
+  })
+
+  it('npm-спека name@version шлёт name и version (без версии в name)', async () => {
+    const container = await renderSettings()
+
+    await typeInto(container, 'plugins-install-ref', '@itphx/synth-plugin-memory@0.2.0')
+    await clickTestId(container, 'plugins-install-submit')
+
+    expect(mocks.installPlugin).toHaveBeenCalledWith({
+      source: 'npm',
+      name: '@itphx/synth-plugin-memory',
+      version: '0.2.0',
+      trustLevel: 'community',
+    })
   })
 
   it('202 (approval_required) показывает карточку карантина с подтверждением', async () => {

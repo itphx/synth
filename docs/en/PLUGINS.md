@@ -1713,13 +1713,22 @@ Check on your plugin the same things the passport checks:
 |---|---|---|---|
 | a directory | `synth plugin install ./my-plugin` | none (the installer reads the files) | `source: local`, the absolute path |
 | a local archive | `synth plugin install ./dist/my-plugin-0.1.0.tgz` | `ref = sha256:<hash of the archive>` is computed on the fly | `source: local`, the path, `ref` |
-| npm | `synth plugin install my-plugin --version 0.1.0` | the SRI `sha512` (`dist.integrity`) is **mandatory**, `shasum` — additionally; no SRI → a refusal | `source: npm`, the exact version, `registry` |
+| npm | `synth plugin install my-plugin --version 0.1.0` (or `my-plugin@0.1.0`, `@scope/my-plugin@0.1.0`) | the SRI `sha512` (`dist.integrity`) is **mandatory**, `shasum` — additionally; no SRI → a refusal | `source: npm`, the exact version, `registry` |
 | an https URL | `synth plugin install https://…/my-plugin-0.1.0.tgz --sha256 <64-hex>` | the `sha256` pin is **mandatory** | `source: url`, the URL, `ref` |
 
 The kind of the source is derived from the `<ref>`; it can be set explicitly with
 `--source dir|archive|npm|url`. For a URL the pin is mandatory: an arbitrary address without a hash
 is not installed. The network goes through the shared egress layer (proxy, TLS/CA, ADR-099), the
 redirects are checked (a transition to `http:` is rejected), the download limit is 32 MiB.
+
+**The npm spec syntax (`name@version`).** In the “Settings → Plugins → Install” form and in the
+CLI (`synth plugin install`), an npm source can be given as a whole string `name@version` (for
+example, `my-plugin@0.1.0`), `@scope/name@version` (for example,
+`@itphx/synth-plugin-memory@0.2.0`) or a tag (`name@latest`): the name and the version are parsed
+automatically and go to the `npm` source (in the CLI the version from the spec is equivalent to
+`--version`; a mismatch with an explicit `--version` is a usage error). Explicit paths (`./`,
+`/`, `~`), archives `.tgz`/`.tar.gz` and `https://` addresses still resolve to
+`dir`/`archive`/`url`.
 
 **The npm source registry (ADR-161).** The `npm` source takes the metadata and the bundle from the
 `plugins.registry` registry (the default is `https://registry.npmjs.org`; env
@@ -1755,8 +1764,9 @@ synth plugin remove <name> [--keep-files] [--yes]
 synth plugin scan <path> [--json]
 ```
 
-`install <name>` (an npm name `name`/`@scope/name`) is the installation **by name from the
-`plugins.registry` registry** (the version is `--version` or `latest`/a dist-tag). `outdated` compares
+`install <name>` (an npm name `name`/`@scope/name`, a spec `name@version`/`@scope/name@version`)
+is the installation **by name from the `plugins.registry` registry** (the version comes from the
+spec, `--version` or `latest`/a dist-tag). `outdated` compares
 what is installed with what is available in the source of the lock record (for npm — the `registry`
 of the record); `--json` returns a machine-readable list (the name, the current and the available
 version, the registry, an error of the registry access if any). `update --all` updates every plugin

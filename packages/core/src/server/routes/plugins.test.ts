@@ -1102,6 +1102,54 @@ describe('Plugins API — источники установки (Д1)', () => {
 
     expect(res.status).toBe(502);
   });
+
+  it('{name:"@itphx/synth-plugin-memory@0.2.0"} без source → npm-установка версии из спеки', async () => {
+    // `latest` в packument — 0.1.0: установка обязана взять версию из спеки (0.2.0).
+    const fetch = npmRegistryFetch({
+      '@itphx/synth-plugin-memory': {
+        '0.2.0': npmTarball(manifest({ name: 'synth-memory', version: '0.2.0' })),
+        '0.1.0': npmTarball(manifest({ name: 'synth-memory', version: '0.1.0' })),
+      },
+    });
+    const { app, runtime } = await makeStand({ sourceContext: { fetch } });
+
+    const res = await jsonReq(app, 'POST', '/api/v2/plugins/install', {
+      name: '@itphx/synth-plugin-memory@0.2.0',
+      trustLevel: 'trusted',
+    });
+
+    expect(res.status).toBe(201);
+    const installed = await runtime.list();
+    expect(installed.map((entry) => [entry.name, entry.version])).toEqual([
+      ['synth-memory', '0.2.0'],
+    ]);
+  });
+
+  it('{source:"npm", name:"@scope/name@0.2.0"} → 201; конфликт name-спеки и version → 400', async () => {
+    const fetch = npmRegistryFetch({
+      '@itphx/synth-plugin-memory': {
+        '0.2.0': npmTarball(manifest({ name: 'synth-memory', version: '0.2.0' })),
+      },
+    });
+    const { app } = await makeStand({ sourceContext: { fetch } });
+
+    const conflict = await jsonReq(app, 'POST', '/api/v2/plugins/install', {
+      source: 'npm',
+      name: '@itphx/synth-plugin-memory@0.2.0',
+      version: '0.3.0',
+    });
+    expect(conflict.status).toBe(400);
+    const body = await errorOf(conflict);
+    expect(body.code).toBe('VALIDATION_ERROR');
+    expect(body.message).toContain('version');
+
+    const ok = await jsonReq(app, 'POST', '/api/v2/plugins/install', {
+      source: 'npm',
+      name: '@itphx/synth-plugin-memory@0.2.0',
+      trustLevel: 'trusted',
+    });
+    expect(ok.status).toBe(201);
+  });
 });
 
 describe('настройки плагинов: живые бюджеты (долги Д3)', () => {
@@ -1405,8 +1453,9 @@ function npmRegistryFetch(
       tarballs.set(tarball, bytes);
       latest = version;
     }
+    const encoded = name.startsWith('@') ? name.replace('/', '%2F') : name;
     packuments.set(
-      `${registry}/${name}`,
+      `${registry}/${encoded}`,
       JSON.stringify({ 'dist-tags': { latest }, versions: meta }),
     );
   }

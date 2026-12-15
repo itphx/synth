@@ -93,6 +93,7 @@ import type { PluginRuntime, PluginRuntimeEntry } from '../../engine/plugins/run
 import {
   isPluginInstallSourceKind,
   isValidNpmPackageName,
+  parseNpmSpec,
 } from '../../engine/plugins/sources.js';
 import type {
   PluginInstallSourceKind,
@@ -462,13 +463,34 @@ function parseInstallBody(body: PluginInstallBody): InstallBodyParseResult {
     }
     case 'npm': {
       if (!name) return { ok: false, message: 'для source="npm" поле "name" обязательно' };
-      if (!isValidNpmPackageName(name)) {
+      // Обратная совместимость и вежливый приём npm-спеки `name@version` /
+      // `@scope/name@version` в поле `name` (строгий контракт — `name` + `version`).
+      const spec = parseNpmSpec(name);
+      let npmName = name;
+      let npmVersion = version;
+      if (spec) {
+        npmName = spec.name;
+        if (spec.version) {
+          if (version && version !== spec.version) {
+            return {
+              ok: false,
+              message:
+                `версия в "name" («${name}») не совпадает с полем "version" («${version}»)`,
+            };
+          }
+          npmVersion = spec.version;
+        }
+      }
+      if (!isValidNpmPackageName(npmName)) {
         return {
           ok: false,
           message: `"name" — npm-имя пакета (name или @scope/name), получено «${name}»`,
         };
       }
-      return { ok: true, request: { kind, ref: name, ...(version ? { version } : {}) } };
+      return {
+        ok: true,
+        request: { kind, ref: npmName, ...(npmVersion ? { version: npmVersion } : {}) },
+      };
     }
     case 'url': {
       if (!url) return { ok: false, message: 'для source="url" поле "url" обязательно' };

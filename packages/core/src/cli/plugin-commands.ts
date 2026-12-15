@@ -66,6 +66,7 @@ import {
   PLUGIN_INSTALL_SOURCE_KINDS,
   inferPluginSourceKind,
   isPluginInstallSourceKind,
+  parseNpmSpec,
 } from '../engine/plugins/sources.js';
 import type { PluginLayout } from '../engine/plugins/layout.js';
 import { resolvePluginLayout } from '../engine/plugins/layout.js';
@@ -112,7 +113,7 @@ export interface PluginCliContext {
 export interface PluginCommandDeps {
   createContext: (opts: PluginCliOptions) => Promise<PluginCliContext>;
   /**
-   * Инъекция контекста источников (сеть/лимиты) для `outdated`/`update` — тесты и
+   * Инъекция контекста источников (сеть/лимиты) для `install`/`outdated`/`update` — тесты и
    * встраивание; не задано — источники используют `egressFetch` (ADR-099).
    */
   sourceContext?: PluginSourceContext;
@@ -517,11 +518,17 @@ function createInstallCommand(deps: PluginCommandDeps): Command {
       '(манифест → скан → install-policy)',
   );
   // `.argument()` до опций: commander ожидает аргументы в объявленном порядке.
-  cmd.argument('<ref>', 'путь (каталог или архив), npm-имя пакета либо https-URL архива');
+  cmd.argument(
+    '<ref>',
+    'путь (каталог или архив), npm-спека (name[@version], @scope/name[@version]) либо https-URL архива',
+  );
   addCommonOptions(
     cmd
       .option('--source <kind>', 'вид источника: dir | archive | npm | url (по умолчанию — по <ref>)')
-      .option('--version <version>', 'npm: точная версия или latest (по умолчанию latest)')
+      .option(
+        '--version <version>',
+        'npm: точная версия или latest (по умолчанию latest; если задана в <ref> — должна совпадать)',
+      )
       .option('--sha256 <hex>', 'url: обязательный pin — sha256 архива (64 hex-символа)')
       .option(
         '--trust <level>',
@@ -556,8 +563,25 @@ function createInstallCommand(deps: PluginCommandDeps): Command {
       kind = inferPluginSourceKind(rawRef);
     }
     // Локальные источники — абсолютный путь (одинаково для CLI и lock-записи).
-    const sourceRef =
-      kind === 'dir' || kind === 'archive' ? resolve(rawRef) : rawRef;
+    let sourceRef = kind === 'dir' || kind === 'archive' ? resolve(rawRef) : rawRef;
+    const optionVersion = typeof options.version === 'string' ? options.version.trim() : '';
+    let specVersion = '';
+    if (kind === 'npm') {
+      // npm-спека `name@version` / `@scope/name@version`: имя — без версии,
+      // версия — из суффикса (совпадение с явным `--version` обязательно).
+      const spec = parseNpmSpec(rawRef);
+      if (spec) {
+        sourceRef = spec.name;
+        specVersion = spec.version ?? '';
+        if (specVersion && optionVersion && optionVersion !== specVersion) {
+          console.error(
+            `Ошибка: версия в источнике «${rawRef}» (${specVersion}) не совпадает с --version ${optionVersion}.`,
+          );
+          process.exitCode = 1;
+          return;
+        }
+      }
+    }
 
     const sha256 = typeof options.sha256 === 'string' ? options.sha256.trim().toLowerCase() : '';
     if (kind === 'url' && !/^[0-9a-f]{64}$/.test(sha256)) {
@@ -579,7 +603,7 @@ function createInstallCommand(deps: PluginCommandDeps): Command {
       return;
     }
     const trustLevel: CatalogTrustLevel = trustParsed.data;
-    const version = typeof options.version === 'string' ? options.version.trim() : '';
+    const version = specVersion || optionVersion;
     const activate = options.activate === true;
     if (activate && !(await confirmActivation(sourceRef, options.yes === true))) {
       console.error('Отменено: активация не подтверждена.');
@@ -601,6 +625,7 @@ function createInstallCommand(deps: PluginCommandDeps): Command {
         installKind: 'deploy',
         ...(activate ? { activate: true } : {}),
         actor: ACTOR,
+        ...sourceContextOf(deps),
       });
       return printInstallOutcome(outcome);
     });

@@ -20,6 +20,18 @@ What follows is a compressed, human-readable journal of the released versions wi
 notes. Every entry below is traceable either to a prepared release note or to the commits of the
 corresponding tag range.
 
+## [Unreleased]
+
+### Fixed
+
+- **Installing a plugin by the npm spec `name@version` / `@scope/name@version`.** The “Settings →
+  Plugins → Install” form, `synth plugin install <ref>` and `POST /api/v2/plugins/install` understand
+  a string like `@itphx/synth-plugin-memory@0.2.0`: the name and the version are parsed and sent to
+  the npm source (previously the UI/CLI treated such a string as a `dir` directory and got “Bundle
+  directory not found”). In the CLI the version from the spec is equivalent to `--version` (a
+  mismatch is a usage error); `POST /install` still accepts the strict `name` + `version` contract
+  and parses the spec in `name` for backward compatibility.
+
 ## [0.14.4] — 2026-12-15
 
 ### Added

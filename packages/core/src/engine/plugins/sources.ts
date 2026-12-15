@@ -63,6 +63,9 @@ const MAX_REDIRECTS = 3;
 /** npm-имя пакета: `name` или `@scope/name` (ни URL, ни путь). */
 const NPM_NAME_REGEX = /^(@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/;
 
+/** Версия/тег в npm-спеке: непустой суффикс разумной формы (`0.2.0`, `latest`, `1.0.0-beta.1`). */
+const NPM_SPEC_VERSION_REGEX = /^[0-9A-Za-z][0-9A-Za-z._+-]*$/;
+
 /** Код причины отказа источника (для HTTP-маппинга: 400 vs 502). */
 export type PluginSourceErrorCode = 'invalid_request' | 'network' | 'integrity' | 'archive';
 
@@ -127,11 +130,36 @@ export function isValidNpmPackageName(name: string): boolean {
 }
 
 /**
+ * Разобрать npm-спеку `name[@version]` / `@scope/name[@version]`.
+ *
+ * Имя — валидное npm-имя (`isValidNpmPackageName`), версия/тег — непустой
+ * суффикс после **последнего** `@` (для scoped имени первый `@` — часть
+ * области видимости). Некорректная спека (`@scope`, `name@`,
+ * `@scope/name@` с пустой версией, `./x`, `/abs`, URL) → `null`.
+ */
+export function parseNpmSpec(ref: string): { name: string; version?: string } | null {
+  const value = ref.trim();
+  if (!value) return null;
+  let name = value;
+  let version: string | undefined;
+  const at = value.lastIndexOf('@');
+  if (at > 0) {
+    name = value.slice(0, at);
+    const suffix = value.slice(at + 1);
+    if (!suffix || !NPM_SPEC_VERSION_REGEX.test(suffix)) return null;
+    version = suffix;
+  }
+  if (!isValidNpmPackageName(name)) return null;
+  return version ? { name, version } : { name };
+}
+
+/**
  * Угадать источник по строке (CLI: `install <ref>` без `--source`).
  *
  * Правила: `https?://` → `url`; явный путь (`.`/`/`/`~`, обратный слэш,
- * `.tgz`/`.tar.gz`) → `archive`/`dir`; валидное npm-имя → `npm`; иначе `dir`
- * (ошибку даст резолвинг с понятным текстом про отсутствующий манифест).
+ * `.tgz`/`.tar.gz`) → `archive`/`dir`; npm-спека (`name`, `@scope/name`,
+ * `name@version`, `@scope/name@version`) → `npm`; иначе `dir` (ошибку даст
+ * резолвинг с понятным текстом про отсутствующий манифест).
  */
 export function inferPluginSourceKind(ref: string): PluginInstallSourceKind {
   const value = ref.trim();
@@ -143,7 +171,7 @@ export function inferPluginSourceKind(ref: string): PluginInstallSourceKind {
     value.includes('\\') ||
     /\.(tgz|tar\.gz)$/i.test(value);
   if (looksLikePath) return /\.(tgz|tar\.gz)$/i.test(value) ? 'archive' : 'dir';
-  if (isValidNpmPackageName(value)) return 'npm';
+  if (parseNpmSpec(value) !== null) return 'npm';
   return 'dir';
 }
 
