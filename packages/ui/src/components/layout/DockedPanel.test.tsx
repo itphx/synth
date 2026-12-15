@@ -142,4 +142,22 @@ describe('DockedPanel — закреплённая панель в потоке'
     })
     expect(onClose).toHaveBeenCalledTimes(1)
   })
+
+  it('в шапке левой панели крестик в левом углу (close → pin)', async () => {
+    const container = await renderDock({ side: 'left' })
+
+    const header = container.querySelector('aside > div')!
+    const titles = [...header.querySelectorAll('button')].map((b) => b.getAttribute('title'))
+
+    expect(titles).toEqual([enDict['header.hideLeftPanel'], enDict['header.unpinPanel']])
+  })
+
+  it('в шапке правой панели крестик в правом углу (pin → close)', async () => {
+    const container = await renderDock({ side: 'right' })
+
+    const header = container.querySelector('aside > div')!
+    const titles = [...header.querySelectorAll('button')].map((b) => b.getAttribute('title'))
+
+    expect(titles).toEqual([enDict['header.unpinPanel'], enDict['header.hideRightPanel']])
+  })
 })

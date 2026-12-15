@@ -1,4 +1,7 @@
+import { cn } from '@/lib/utils'
+
 import { Icon } from '../icon/Icon'
+import { ChatFloatingButton } from './ChatFloating'
 
 interface ScrollToBottomButtonProps {
   visible: boolean
@@ -11,15 +14,13 @@ export function ScrollToBottomButton({ visible, onClick, left }: ScrollToBottomB
   if (!visible) return null
 
   return (
-    <button
+    <ChatFloatingButton
       onClick={onClick}
       data-testid="scroll-to-bottom"
-      className={`absolute bottom-4 z-10 rounded-full bg-card border border-border shadow-md p-2 text-muted-foreground hover:text-foreground hover:bg-interactive-hover transition-all animate-in fade-in slide-in-from-bottom-2 ${
-        left == null ? 'right-6' : ''
-      }`}
+      className={cn('absolute bottom-4 z-10', left == null ? 'right-6' : '')}
       style={left != null ? { left } : undefined}
     >
       <Icon name="arrow-down" className="size-4" />
-    </button>
+    </ChatFloatingButton>
   )
 }

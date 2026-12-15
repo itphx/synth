@@ -33,6 +33,29 @@ export const PanelShell: React.FC<PanelShellProps> = ({
   const hideLabel = side === 'left' ? t('header.hideLeftPanel') : t('header.hideRightPanel')
   const pinLabel = pinned ? t('header.unpinPanel') : t('header.pinPanel')
 
+  const closeButton = (
+    <button
+      onClick={onClose}
+      className="rounded-lg p-2 text-muted-foreground transition-colors hover:bg-interactive-hover hover:text-foreground"
+      title={hideLabel}
+    >
+      <Icon name="close" className="h-5 w-5" />
+    </button>
+  )
+  const pinButton = (
+    <button
+      onClick={onTogglePin}
+      aria-pressed={pinned}
+      className={cn(
+        'rounded-lg p-2 transition-colors hover:bg-interactive-hover',
+        pinned ? 'text-primary' : 'text-muted-foreground hover:text-foreground'
+      )}
+      title={pinLabel}
+    >
+      <Icon name="pushpin" className="h-5 w-5" />
+    </button>
+  )
+
   return (
     <>
       <div
@@ -42,25 +65,21 @@ export const PanelShell: React.FC<PanelShellProps> = ({
           side === 'right' && 'justify-end'
         )}
       >
-        <button
-          onClick={onClose}
-          className="rounded-lg p-2 text-muted-foreground transition-colors hover:bg-interactive-hover hover:text-foreground"
-          title={hideLabel}
-        >
-          <Icon name="close" className="h-5 w-5" />
-        </button>
-        <button
-          onClick={onTogglePin}
-          aria-pressed={pinned}
-          className={cn(
-            'rounded-lg p-2 transition-colors hover:bg-interactive-hover',
-            pinned ? 'text-primary' : 'text-muted-foreground hover:text-foreground'
-          )}
-          title={pinLabel}
-        >
-          <Icon name="pushpin" className="h-5 w-5" />
-        </button>
-        {side === 'left' && headerActions}
+        {/* «Закрыть» всегда в наружном углу панели, «закрепить» — ближе к
+            середине: у левой панели угол левый (порядок close→pin), у правой —
+            правый, поэтому там кнопки идут наоборот (pin→close). */}
+        {side === 'right' ? (
+          <>
+            {pinButton}
+            {closeButton}
+          </>
+        ) : (
+          <>
+            {closeButton}
+            {pinButton}
+            {headerActions}
+          </>
+        )}
       </div>
       <div className="flex flex-col flex-1 overflow-hidden pb-safe">{children}</div>
     </>

@@ -28,6 +28,8 @@ corresponding tag range.
 
 ### Fixed
 
+- **Mobile UI: the close button sits in the outer corner of the panel header, with the pin to its left.** On the right panel the order was `[close][pin]`, so the cross was not in the corner; it is now `[pin][close]`. The left panel keeps `[close][pin]`.
+- **Mobile UI: the floating “Down” and “Terminal” buttons in the chat are the same size.** Their classes lived in two components and diverged: `pointer-coarse:p-2.5` was only on the terminal button (38px vs 34px on a phone). Both buttons now render through the shared `ChatFloatingButton`; the positions are unchanged (`bottom-4` and `bottom-[3.625rem]`).
 - **The live tool card no longer shows empty arguments (`{}`) for providers that deliver
   `functionarguments` as an object.** Ollama and Anthropic pass tool-call arguments as an object
   rather than a JSON string; the server accepts both forms, but the UI normalisation

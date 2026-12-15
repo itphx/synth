@@ -6,9 +6,11 @@
 
 import React from 'react'
 
+import { cn } from '@/lib/utils'
 import { useI18n } from '@/lib/i18n'
 import { Icon } from '@/components/icon/Icon'
 import { useTerminalLauncher } from '@/hooks/useTerminalLauncher'
+import { ChatFloatingButton } from './ChatFloating'
 
 export interface TerminalFloatingButtonProps {
   /** Сессия активного чата. */
@@ -30,16 +32,15 @@ export const TerminalFloatingButton: React.FC<TerminalFloatingButtonProps> = ({
   if (!hasTerminal) return null
 
   return (
-    <button
-      type="button"
+    <ChatFloatingButton
       data-testid="terminal-fab"
-      className={`pointer-events-auto absolute bottom-[3.625rem] z-20 rounded-full border border-border bg-card p-2 text-muted-foreground shadow-md transition-colors hover:bg-interactive-hover hover:text-foreground animate-in fade-in slide-in-from-bottom-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:p-2.5 ${left == null ? 'right-6' : ''}`}
+      className={cn('absolute bottom-[3.625rem] z-20', left == null ? 'right-6' : '')}
       style={left != null ? { left } : undefined}
       onClick={() => void open()}
       title={t('terminal.open')}
       aria-label={t('terminal.open')}
     >
       <Icon name="terminal-box" className="size-4" />
-    </button>
+    </ChatFloatingButton>
   )
 }
