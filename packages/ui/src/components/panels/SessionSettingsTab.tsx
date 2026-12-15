@@ -879,7 +879,7 @@ export function SessionSettingsTab() {
 
   return (
     <PanelTab>
-        <PanelBlock title={t('rightPanel.params.session')}>
+        <PanelBlock title={t('rightPanel.params.session')} testId="session-info-section">
           <Field
             label={t('rightPanel.params.name')}
             valueNode={
@@ -923,6 +923,7 @@ export function SessionSettingsTab() {
             </span>
           }
           count={sessionWorktreesCount === undefined ? undefined : String(sessionWorktreesCount)}
+          testId="session-worktrees-section"
         >
           <WorktreeSelector sessionId={session.id} projectId={session.project_id} />
         </PanelSection>
@@ -931,6 +932,7 @@ export function SessionSettingsTab() {
         <PanelSection
           title={t('sessionTab.instructions.title')}
           count={sessionInstructionsCount === undefined ? undefined : String(sessionInstructionsCount)}
+          testId="session-instructions-section"
         >
           <ProjectInstructions sessionId={session.id} />
         </PanelSection>
@@ -939,6 +941,7 @@ export function SessionSettingsTab() {
         <PanelSection
           title={t('sessionSettings.allow.title')}
           count={String(sessionAllowRules.length)}
+          testId="session-allow-section"
         >
           {sessionAllowRules.length === 0 ? (
             <PanelSectionEmpty
@@ -977,6 +980,7 @@ export function SessionSettingsTab() {
           <PanelSection
             title={t('sessionSettings.mcp.title')}
             count={String(mcpEffective.length)}
+            testId="session-mcp-section"
           >
             {mcpLoading && mcpEffective.length === 0 ? null : (
               <div className="flex min-w-0 flex-col gap-2" data-testid="session-mcp-list">
@@ -1032,7 +1036,7 @@ export function SessionSettingsTab() {
                         error={srv.error}
                         details={srv.description ? {
                           testId: `${mcpTestId}-details`,
-                          content: <span>{srv.description}</span>,
+                          content: <span className="text-xs">{srv.description}</span>,
                         } : undefined}
                       />
                     )
@@ -1047,6 +1051,7 @@ export function SessionSettingsTab() {
           <PanelSection
             title={t('sessionSettings.skills.title')}
             count={String(sessionSkills.length)}
+            testId="session-skills-section"
           >
             {skillsLoading && sessionSkills.length === 0 ? null : (
               <div className="flex min-w-0 flex-col gap-2" data-testid="session-skills-list">
@@ -1093,7 +1098,7 @@ export function SessionSettingsTab() {
                         details={{
                           testId: `${skillTestId}-details`,
                           content: (
-                            <div className="flex flex-col gap-0.5">
+                            <div className="flex flex-col gap-0.5 text-xs">
                               {skill.description && <span>{skill.description}</span>}
                               <span>
                                 {skill.disabled
@@ -1115,7 +1120,7 @@ export function SessionSettingsTab() {
         )}
 
         {/* Единый блок настроек сессии: подразделы в согласованном порядке, пояснения — в тултипах. */}
-        <PanelBlock title={t('sessionSettings.section.title')} testId="session-settings">
+        <PanelBlock testId="session-settings">
           <div className="space-y-2">
             <SettingGroup title={t('sessionSettings.providerModel')} testId="session-settings-group-provider-model">
               <ModelSelector sessionId={sessionId} alwaysShowLabel />

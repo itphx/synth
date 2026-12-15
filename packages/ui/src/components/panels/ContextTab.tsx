@@ -245,6 +245,7 @@ export function ContextTab() {
           }}
           min={10}
           max={100}
+          suffix="%"
           selected={swMode === 'tokens'}
           onSelect={() => {
             const prev = swMode
@@ -292,6 +293,7 @@ export function ContextTab() {
           }}
           min={10}
           max={100}
+          suffix="%"
           selected={sumMode === 'tokens'}
           onSelect={() => {
             const prev = sumMode
@@ -425,34 +427,22 @@ function RadioSetting({
         </button>
         <span className="text-xs text-muted-foreground">{label}</span>
       </div>
-      <div className="flex items-center gap-1">
-        <button
-          onClick={() => selected && onChange(Math.max(min, value - 1))}
-          disabled={!selected}
-          data-compact
-          className="flex h-5 w-5 items-center justify-center rounded text-xs text-muted-foreground hover:bg-interactive-hover hover:text-foreground disabled:pointer-events-none disabled:opacity-0"
-        >
-          −
-        </button>
+      <div className="relative w-20 shrink-0">
         <PanelInput
           type="number"
           value={value}
           onChange={(e) => { if (selected) onChange(Math.min(max, Math.max(min, parseInt(e.target.value) || 0))) }}
           disabled={!selected}
           aria-label={label}
-          className="w-16 px-1 py-0 text-center text-xs [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none [-moz-appearance:textfield] disabled:pointer-events-none"
+          className={`w-full text-right disabled:pointer-events-none${suffix ? ' pr-7' : ''}`}
           min={min}
           max={max}
         />
-        {suffix && <span className="text-xs text-muted-foreground">{suffix}</span>}
-        <button
-          onClick={() => selected && onChange(Math.min(max, value + 1))}
-          disabled={!selected}
-          data-compact
-          className="flex h-5 w-5 items-center justify-center rounded text-xs text-muted-foreground hover:bg-interactive-hover hover:text-foreground disabled:pointer-events-none disabled:opacity-0"
-        >
-          +
-        </button>
+        {suffix && (
+          <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">
+            {suffix}
+          </span>
+        )}
       </div>
     </div>
   )
@@ -476,31 +466,21 @@ function NumberSetting({
   return (
     <div className="flex items-center justify-between gap-2">
       <span className="text-xs text-muted-foreground">{label}</span>
-      <div className="flex items-center gap-1">
-        <button
-          onClick={() => onChange(Math.max(min, value - 1))}
-          data-compact
-          className="flex h-5 w-5 items-center justify-center rounded text-xs text-muted-foreground hover:bg-interactive-hover hover:text-foreground"
-        >
-          −
-        </button>
+      <div className="relative w-20 shrink-0">
         <PanelInput
           type="number"
           value={value}
           onChange={(e) => onChange(Math.min(max, Math.max(min, parseInt(e.target.value) || 0)))}
           aria-label={label}
-          className="w-16 px-1 py-0 text-center text-xs [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none [-moz-appearance:textfield]"
+          className={`w-full text-right${suffix ? ' pr-7' : ''}`}
           min={min}
           max={max}
         />
-        {suffix && <span className="text-xs text-muted-foreground">{suffix}</span>}
-        <button
-          onClick={() => onChange(Math.min(max, value + 1))}
-          data-compact
-          className="flex h-5 w-5 items-center justify-center rounded text-xs text-muted-foreground hover:bg-interactive-hover hover:text-foreground"
-        >
-          +
-        </button>
+        {suffix && (
+          <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">
+            {suffix}
+          </span>
+        )}
       </div>
     </div>
   )

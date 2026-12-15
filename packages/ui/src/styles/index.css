@@ -3,6 +3,22 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* Числовые поля — единый вид без кнопок-счётчиков: стрелки spinner нативного
+   `input[type=number]` (вверх/вниз) скрыты во всём приложении, значение
+   вводится с клавиатуры, шаг/пределы остаются в min/max/step. */
+input[type='number']::-webkit-inner-spin-button,
+input[type='number']::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  appearance: none;
+  margin: 0;
+}
+
+input[type='number'] {
+  -webkit-appearance: none;
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+
 @theme {
   --font-sans: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, monospace;

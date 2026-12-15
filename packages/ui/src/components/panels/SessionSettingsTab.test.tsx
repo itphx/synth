@@ -236,10 +236,10 @@ afterEach(async () => {
   vi.clearAllMocks()
 })
 
-/** Находит секцию с заголовком (PanelSection: корень `section`, шапка — первый ребёнок). */
+/** Находит секцию с заголовком (PanelSection: корень `section`, заголовок — `[data-testid$="-title"]`). */
 function findSection(container: HTMLElement, title: string): HTMLElement | undefined {
   return [...container.querySelectorAll('section')].find(
-    (s) => s.firstElementChild?.textContent?.trim() === title,
+    (s) => s.querySelector('[data-testid$="-title"]')?.textContent?.trim() === title,
   ) as HTMLElement | undefined
 }
 
@@ -1096,11 +1096,12 @@ describe('SessionSettingsTab — сессионные shell-одобрения (
 })
 
 describe('SessionSettingsTab — структура вкладки: порядок разделов и единый блок настроек', () => {
-  it('разделы идут в заданном порядке; блок «Доступные агенты» убран', async () => {
+  it('разделы идут в заданном порядке; блок «Доступные агенты» убран, у настроек нет заголовка', async () => {
     const container = await renderTab()
-    const titles = [...container.querySelectorAll('section')].map(
-      (s) => s.firstElementChild?.textContent?.trim(),
-    )
+    // Заголовок секции — самостоятельный `[data-testid$="-title"]` (у блока настроек его нет).
+    const titles = [...container.querySelectorAll('section')]
+      .map((s) => s.querySelector('[data-testid$="-title"]')?.textContent?.trim() ?? null)
+      .filter((title) => title !== null)
     expect(titles).toEqual([
       'Session',
       'ToDo',
@@ -1108,14 +1109,14 @@ describe('SessionSettingsTab — структура вкладки: порядо
       'Project instructions',
       'Session approvals',
       'MCP servers',
-      'Settings',
     ])
+    expect(container.querySelector('[data-testid="session-settings-title"]')).toBeNull()
     expect(container.textContent).not.toContain('Available agents')
     // Загрузки списка агентов больше нет.
     expect(mocks.getAgents).not.toHaveBeenCalled()
   })
 
-  it('настройки — один PanelBlock «Настройки» с подразделами в заданном порядке', async () => {
+  it('настройки — один PanelBlock с подразделами в заданном порядке', async () => {
     const container = await renderTab()
     const settings = container.querySelector('[data-testid="session-settings"]')!
     expect(settings).toBeTruthy()

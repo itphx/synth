@@ -125,6 +125,14 @@ async function renderTab(): Promise<HTMLElement> {
   return container
 }
 
+/** Дождаться окна автосохранения (debounce 500 мс). */
+const flushAccess = async () => {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 550))
+  })
+  await act(async () => {})
+}
+
 const byTestId = (id: string): HTMLElement | null =>
   document.body.querySelector(`[data-testid="${id}"]`)
 
@@ -172,7 +180,29 @@ beforeEach(() => {
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.getProject.mockResolvedValue(PROJECT)
-  mocks.updateProject.mockResolvedValue(PROJECT)
+  // Сервер отвечает актуальным состоянием доступа (как настоящий backend):
+  // автосохранение применяет ответ и сверяется по нему.
+  mocks.updateProject.mockImplementation(async (_id: string, body: Record<string, unknown>) => {
+    if ('members' in body || 'group_members' in body || 'everyone_role' in body) {
+      const members = (body.members as Record<string, string> | undefined) ?? {}
+      const groupMembers = (body.group_members as Record<string, string> | undefined) ?? {}
+      const everyoneRole = (body.everyone_role as string | null | undefined) ?? null
+      const visibility =
+        everyoneRole !== null
+          ? 'all'
+          : Object.keys(members).length > 0 || Object.keys(groupMembers).length > 0
+            ? 'selected'
+            : 'author'
+      return {
+        ...PROJECT,
+        visibility,
+        members: { u1: 'owner', ...members },
+        group_members: groupMembers,
+        everyone_role: everyoneRole,
+      }
+    }
+    return { ...PROJECT, ...body }
+  })
   mocks.getProjectMcp.mockResolvedValue({ enabled: [], defaultOn: [], knownServers: [] })
   mocks.getMcpRegistry.mockResolvedValue({ entries: [] })
   mocks.getProjectSkills.mockResolvedValue({ project_id: 'p1', skills: [], enabled: [], defaultOn: [] })
@@ -241,8 +271,7 @@ describe('ProjectTab — блок «Доступ» (PROP-133 §4)', () => {
     expect(roleSelect).toBeTruthy()
     expect(roleSelect.value).toBe('viewer')
 
-    await click(byTestId('project-access-save'))
-    await act(async () => {})
+    await flushAccess()
 
     expect(mocks.updateProject).toHaveBeenCalledTimes(1)
     expect(mocks.updateProject).toHaveBeenCalledWith('p1', {
@@ -267,8 +296,7 @@ describe('ProjectTab — блок «Доступ» (PROP-133 §4)', () => {
       roleSelect.dispatchEvent(new Event('change', { bubbles: true }))
     })
 
-    await click(byTestId('project-access-save'))
-    await act(async () => {})
+    await flushAccess()
 
     expect(mocks.updateProject).toHaveBeenCalledWith('p1', {
       members: { u2: 'editor' },
@@ -288,8 +316,7 @@ describe('ProjectTab — блок «Доступ» (PROP-133 §4)', () => {
     ) as HTMLButtonElement
     expect(toggle.getAttribute('aria-checked')).toBe('false')
 
-    await click(byTestId('project-access-save'))
-    await act(async () => {})
+    await flushAccess()
     expect(mocks.updateProject).toHaveBeenLastCalledWith('p1', {
       members: {},
       group_members: {},
@@ -298,8 +325,7 @@ describe('ProjectTab — блок «Доступ» (PROP-133 §4)', () => {
 
     await click(toggle)
     await act(async () => {})
-    await click(byTestId('project-access-save'))
-    await act(async () => {})
+    await flushAccess()
     expect(mocks.updateProject).toHaveBeenLastCalledWith('p1', {
       members: {},
       group_members: {},
@@ -307,7 +333,7 @@ describe('ProjectTab — блок «Доступ» (PROP-133 §4)', () => {
     })
   })
 
-  it('смена проекции на «Только автору» сбрасывает список участников', async () => {
+  it('смена проекции на «Только автору» сбрасывает список участников (без запроса, если итог = сохранённому)', async () => {
     await renderTab()
 
     await click(projectionRadio('selected'))
@@ -316,14 +342,10 @@ describe('ProjectTab — блок «Доступ» (PROP-133 §4)', () => {
     await act(async () => {})
     await click(projectionRadio('author'))
     await act(async () => {})
-    await click(byTestId('project-access-save'))
-    await act(async () => {})
+    await flushAccess()
 
-    expect(mocks.updateProject).toHaveBeenCalledWith('p1', {
-      members: {},
-      group_members: {},
-      everyone_role: null,
-    })
+    // Черновик вернулся к сохранённому состоянию — отправлять нечего.
+    expect(mocks.updateProject).not.toHaveBeenCalled()
   })
 
   it('403 — понятное уведомление, состояние не «залипает»', async () => {
@@ -332,8 +354,7 @@ describe('ProjectTab — блок «Доступ» (PROP-133 §4)', () => {
 
     await click(projectionRadio('all'))
     await act(async () => {})
-    await click(byTestId('project-access-save'))
-    await act(async () => {})
+    await flushAccess()
 
     expect(mocks.notify).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -349,8 +370,7 @@ describe('ProjectTab — блок «Доступ» (PROP-133 §4)', () => {
 
     await click(projectionRadio('all'))
     await act(async () => {})
-    await click(byTestId('project-access-save'))
-    await act(async () => {})
+    await flushAccess()
 
     expect(mocks.notify).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -412,8 +432,7 @@ describe('ProjectTab — блок «Доступ»: группы (ADR-140 Ф2)',
     expect(roleSelect).toBeTruthy()
     expect(roleSelect.value).toBe('viewer')
 
-    await click(byTestId('project-access-save'))
-    await act(async () => {})
+    await flushAccess()
 
     expect(mocks.updateProject).toHaveBeenCalledTimes(1)
     expect(mocks.updateProject).toHaveBeenCalledWith('p1', {
@@ -438,8 +457,7 @@ describe('ProjectTab — блок «Доступ»: группы (ADR-140 Ф2)',
       roleSelect.dispatchEvent(new Event('change', { bubbles: true }))
     })
 
-    await click(byTestId('project-access-save'))
-    await act(async () => {})
+    await flushAccess()
 
     expect(mocks.updateProject).toHaveBeenCalledWith('p1', {
       members: {},
@@ -458,8 +476,7 @@ describe('ProjectTab — блок «Доступ»: группы (ADR-140 Ф2)',
     await click(byTestId('project-access-group-platform'))
     await act(async () => {})
 
-    await click(byTestId('project-access-save'))
-    await act(async () => {})
+    await flushAccess()
 
     expect(mocks.updateProject).toHaveBeenCalledTimes(1)
     expect(mocks.updateProject).toHaveBeenCalledWith('p1', {
@@ -469,7 +486,7 @@ describe('ProjectTab — блок «Доступ»: группы (ADR-140 Ф2)',
     })
   })
 
-  it('смена проекции на «Только автору» сбрасывает и группы', async () => {
+  it('смена проекции на «Только автору» сбрасывает и группы (без запроса при возврате к сохранённому)', async () => {
     await renderTab()
 
     await click(projectionRadio('selected'))
@@ -478,14 +495,9 @@ describe('ProjectTab — блок «Доступ»: группы (ADR-140 Ф2)',
     await act(async () => {})
     await click(projectionRadio('author'))
     await act(async () => {})
-    await click(byTestId('project-access-save'))
-    await act(async () => {})
+    await flushAccess()
 
-    expect(mocks.updateProject).toHaveBeenCalledWith('p1', {
-      members: {},
-      group_members: {},
-      everyone_role: null,
-    })
+    expect(mocks.updateProject).not.toHaveBeenCalled()
   })
 
   it('грант группе вне каталога не теряется и снимается явной кнопкой', async () => {
@@ -512,8 +524,7 @@ describe('ProjectTab — блок «Доступ»: группы (ADR-140 Ф2)',
     // Выбор группы из каталога не стирает грант вне каталога (мерж).
     await click(byTestId('project-access-group-platform'))
     await act(async () => {})
-    await click(byTestId('project-access-save'))
-    await act(async () => {})
+    await flushAccess()
 
     expect(mocks.updateProject).toHaveBeenLastCalledWith('p1', {
       members: {},
@@ -524,8 +535,7 @@ describe('ProjectTab — блок «Доступ»: группы (ADR-140 Ф2)',
     // Явное снятие — грант уходит, а не «теряется» молча.
     await click(byTestId('project-access-group-remove-legacy'))
     await act(async () => {})
-    await click(byTestId('project-access-save'))
-    await act(async () => {})
+    await flushAccess()
 
     expect(mocks.updateProject).toHaveBeenLastCalledWith('p1', {
       members: {},

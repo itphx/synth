@@ -147,6 +147,14 @@ const click = async (el: Element | null | undefined) => {
   await act(async () => {})
 }
 
+/** Дождаться окна автосохранения (debounce 500 мс). */
+const flushAuto = async () => {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 550))
+  })
+  await act(async () => {})
+}
+
 async function renderSection(opts: { canManage?: boolean; project?: ProjectData } = {}): Promise<void> {
   useI18nStore.setState({ locale: 'en', dictionary: enDict, loadingLocale: null })
   const container = document.createElement('div')
@@ -229,23 +237,21 @@ describe('ProjectLlmBlock — секция «Модели и агенты» (п.
     const modelsArgs = apiMock.getModelGroups.mock.calls.map((call) => call[0] ?? {})
     expect(modelsArgs.every((arg) => !('project_id' in arg))).toBe(true)
 
-    // Пустая секция — «без ограничения», кнопки «сохранить/снять» неактивны.
+    // Пустая секция — «без ограничения»; кнопок сохранить/снять нет (автосейв).
     const body = document.body.textContent ?? ''
     expect(body).toContain(enDict['projectTab.llm.noLimits'])
-    expect((byTestId('project-llm-save') as HTMLButtonElement).disabled).toBe(true)
-    expect((byTestId('project-llm-clear') as HTMLButtonElement).disabled).toBe(true)
+    expect(byTestId('project-llm-save')).toBeNull()
+    expect(byTestId('project-llm-revert')).toBeNull()
+    expect(byTestId('project-llm-clear')).toBeNull()
   })
 
-  it('сохраняет только изменённую секцию `llm`', async () => {
+  it('сохраняет только изменённую секцию `llm` (автосейв через debounce)', async () => {
     await renderSection()
 
     // Отмечаем агента и модель — это и есть правка секции.
     await click(byTestId('project-llm-allowed-agent-fixer'))
     await click(byTestId('project-llm-model-itphx-m2'))
-
-    const save = byTestId('project-llm-save') as HTMLButtonElement
-    expect(save.disabled).toBe(false)
-    await click(save)
+    await flushAuto()
 
     expect(apiMock.updateProject).toHaveBeenCalledTimes(1)
     const [projectId, body] = apiMock.updateProject.mock.calls[0] as [string, Record<string, unknown>]
@@ -269,7 +275,7 @@ describe('ProjectLlmBlock — секция «Модели и агенты» (п.
 
     // Разрешаем другую модель — дефолт обязан остаться в списке.
     await click(byTestId('project-llm-model-itphx-m2'))
-    await click(byTestId('project-llm-save'))
+    await flushAuto()
 
     const [, body] = apiMock.updateProject.mock.calls[0] as [string, { llm: Record<string, unknown> }]
     expect(body.llm.allowedModels).toEqual([
@@ -278,19 +284,19 @@ describe('ProjectLlmBlock — секция «Модели и агенты» (п.
     ])
   })
 
-  it('«снять ограничения» сбрасывает секцию пустыми значениями (не `llm: null`)', async () => {
+  it('снятие ограничений (пустые списки) автосохраняется без кнопок', async () => {
     const project: ProjectData = {
       ...PROJECT,
       llm: {
-        defaultAgent: 'fixer',
-        defaultModel: { provider: 'itphx', model: 'm2' },
         allowedAgents: ['fixer'],
         allowedModels: [{ provider: 'itphx', model: 'm2' }],
       },
     }
     await renderSection({ project })
 
-    await click(byTestId('project-llm-clear'))
+    await click(byTestId('project-llm-allowed-agent-fixer'))
+    await click(byTestId('project-llm-model-itphx-m2'))
+    await flushAuto()
 
     expect(apiMock.updateProject).toHaveBeenCalledTimes(1)
     const [, body] = apiMock.updateProject.mock.calls[0] as [string, { llm: Record<string, unknown> }]
@@ -313,7 +319,7 @@ describe('ProjectLlmBlock — секция «Модели и агенты» (п.
     )
 
     await click(byTestId('project-llm-model-itphx-m2'))
-    await click(byTestId('project-llm-save'))
+    await flushAuto()
 
     const alert = byTestId('project-llm-error')
     expect(alert).toBeTruthy()

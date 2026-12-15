@@ -178,7 +178,7 @@ describe('ProjectTab — проектный скоуп скиллов (ADR-126 �
     expect(details.textContent).toContain('Review API')
   })
 
-  it('системный скилл тоже управляем проектом (два тумблера) и hint поясняет семантику', async () => {
+  it('системный скилл тоже управляем проектом (два тумблера); нижней подписи-комментария нет', async () => {
     mocks.getProjectSkills.mockResolvedValue(projectSkills({
       skills: [
         { name: 'sys-skill', description: 'System skill', level: 'system', scope: 'instance', trusted: true, available: true, enabled: false, disabled: false },
@@ -201,8 +201,8 @@ describe('ProjectTab — проектный скоуп скиллов (ADR-126 �
       enabled: ['sys-skill'],
       defaultOn: [],
     })
-    // Подпись секции поясняет жёсткий гейт и дефолт новых сессий.
-    expect(container.textContent).toContain('is unavailable even in existing sessions')
+    // Нижняя подпись-комментарий из списка убрана (стандарт кита).
+    expect(container.textContent).not.toContain(enDict['projectTab.skills.hint'])
   })
 
   it('без описания кат не рендерится', async () => {

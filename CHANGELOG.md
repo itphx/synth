@@ -22,6 +22,14 @@ corresponding tag range.
 
 ## [Unreleased]
 
+### Changed
+
+- **Project settings are auto-saved.** The “Save access” button is gone (access saves automatically on any change, ~500 ms debounce, rolls back to the server state on error), likewise “Save”/“Revert”/“Clear restrictions” in “Models and agents” (debounced auto-save; an empty allowlist means no restrictions) and “Save” in “Working directory” (saved on picker choice, Enter/blur, with the outside-root confirmation). Invariants are a standard `PanelCard` with text (click to expand), an inline `PanelEditor` right in the panel, and a window-opening button in the section header.
+- **Project tab: settings in one block at the bottom.** “Working directory”, “Execution”, “Models and agents” and “Access” are merged into one block (`project-settings-block`) and moved to the bottom of the tab after all lists (subsections are separated by a line); Access has no comment and “Save access” is a compact `save` icon button in the “ACCESS” heading row (its text is in the tooltip); MCP/skill “Details” (both tabs) use `text-xs`, matching the text-card details fields.
+- **Numeric fields share one look with no buttons or arrows.** The “−/+” buttons around numeric fields in Context are gone, and native number-input spinners are hidden globally (`styles/index.css`); values are right-aligned. The percent in threshold fields (sliding-window fill, summarization context window, compaction threshold) sits inside the field as a suffix, and labels no longer start with “%”.
+- **Project tab: a tighter top block.** The Secrets block is removed entirely (secrets live in their own tab); Ownership and Access are moved into the top Project block; ownership has no sub-heading or separator, and “Transfer ownership” is a compact icon button in the owner row to the right of the name (its text is in the tooltip). The Worktree section lost its caption under the heading, “Create” is now the standard “+” in the section header and “Prune” is a `delete-bin` icon button to its left (same 24px height).
+- **Session tab: the “Settings” heading is removed** from the single settings block.
+
 ### Added
 
 - **Memory in the prompt: the list of facts (`promptMeta.memory.facts.factIds`) and counters (`itemCount`).** The `plugin.<provider>.facts` block returns `meta: { factIds, itemCount }` (the ids of the facts and their number), `recall` — `meta: { itemCount }` (the number of fragments); the host moves `PromptBlockContent.meta` (`shared/src/types/prompt-blocks.ts`) into `PromptBlock.meta` (it never goes into the prompt text; the remote loader caps it at ~8 KiB), and `collectMemoryPromptContext` puts `factIds`/`itemCount` into `promptMeta.memory.<facts|recall>` (type `PromptMemoryBlock`). The Memory tab uses `factIds` for the “In prompt” filter and the counters for the “Memory in the prompt” line in Statistics.

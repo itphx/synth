@@ -188,19 +188,29 @@ afterEach(async () => {
   mocks.workModalProps.length = 0
 })
 
+const setTextAreaValue = async (el: HTMLTextAreaElement, value: string) => {
+  const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')!.set!
+  await act(async () => {
+    setter.call(el, value)
+    el.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+}
+
 describe('ProjectTab — инварианты (PROP-054)', () => {
-  it('инварианты отрендерены как Markdown (не plain-текст)', async () => {
+  it('инварианты отрисованы стандартной карточкой PanelCard', async () => {
     const project = { ...PROJECT, invariants: '# Правило\n\n- не ломать API' }
     mocks.getProject.mockResolvedValue(project)
     useProjectsStore.setState({ projects: [project] as never })
 
     const container = await renderTab()
 
+    const card = container.querySelector('[data-testid="project-invariants"]')!
+    expect(card).toBeTruthy()
+    expect(card.tagName).toBe('LI')
     const preview = container.querySelector('[data-testid="project-invariants-preview"]')!
     expect(preview).toBeTruthy()
-    // Полный markdown-рендер: заголовок became <h1>, список — <ul>.
-    expect(preview.querySelector('h1')?.textContent).toBe('Правило')
-    expect(preview.querySelector('ul li')?.textContent).toBe('не ломать API')
+    expect(preview.textContent).toContain('Правило')
+    expect(preview.textContent).toContain('не ломать API')
   })
 
   it('секция инвариантов идёт сразу под планом', async () => {
@@ -212,18 +222,53 @@ describe('ProjectTab — инварианты (PROP-054)', () => {
     expect(invariantsIndex).toBeGreaterThan(planIndex)
   })
 
-  it('кнопка «+» в заголовке открывает модальное окно на вкладке инвариантов', async () => {
+  it('кнопка окна в заголовке открывает модальное окно на вкладке инвариантов', async () => {
     const project = { ...PROJECT, invariants: 'правило' }
     mocks.getProject.mockResolvedValue(project)
     useProjectsStore.setState({ projects: [project] as never })
 
     const container = await renderTab()
-    await clickEl(container.querySelector('[data-testid="project-invariants-add"]'))
+    await clickEl(container.querySelector('[data-testid="project-invariants-board"]'))
 
     const last = mocks.workModalProps[mocks.workModalProps.length - 1]
     expect(last.open).toBe(true)
     expect(last.initialTab).toBe('invariants')
     expect(last.canEdit).toBe(true)
+  })
+
+  it('«+» в заголовке открывает inline-редактор; сохранение шлёт PATCH инвариантов', async () => {
+    const project = { ...PROJECT, invariants: 'правило' }
+    mocks.getProject.mockResolvedValue(project)
+    useProjectsStore.setState({ projects: [project] as never })
+    mocks.updateProject.mockImplementationOnce(async (_id: string, body: Record<string, unknown>) => ({
+      ...PROJECT,
+      invariants: (body.invariants as string) ?? '',
+    }))
+
+    const container = await renderTab()
+    await clickEl(container.querySelector('[data-testid="project-invariants-add"]'))
+
+    const textarea = container.querySelector(
+      '[data-testid="project-invariants-textarea"]',
+    ) as HTMLTextAreaElement
+    expect(textarea).toBeTruthy()
+    expect(textarea.value).toBe('правило')
+    await setTextAreaValue(textarea, 'новое правило')
+    await clickEl(container.querySelector('[data-testid="project-invariants-save"]'))
+    await act(async () => {})
+
+    expect(mocks.updateProject).toHaveBeenCalledWith('p1', { invariants: 'новое правило' })
+  })
+
+  it('кнопка редактирования на карточке тоже открывает inline-редактор', async () => {
+    const project = { ...PROJECT, invariants: 'правило' }
+    mocks.getProject.mockResolvedValue(project)
+    useProjectsStore.setState({ projects: [project] as never })
+
+    const container = await renderTab()
+    expect(container.querySelector('[data-testid="project-invariants-editor"]')).toBeNull()
+    await clickEl(container.querySelector('[data-testid="project-invariants-edit"]'))
+    expect(container.querySelector('[data-testid="project-invariants-editor"]')).not.toBeNull()
   })
 
   it('пустые инварианты: «не заданы» и стандартная «+» в заголовке', async () => {

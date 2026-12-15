@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useI18n } from '@/lib/i18n'
-import { useUIStore } from '@/stores/useUIStore'
 import { useSessionsStore } from '@/stores/sessionsStore'
 import { useProjectsStore } from '@/stores/projectsStore'
 import { useAuthStore } from '@/stores/authStore'
@@ -17,11 +16,13 @@ import { Button } from '@/components/ui/button'
 import { resolveIconName, resolveIconColor } from '@/lib/entityIcon'
 import { useEntityEditStore } from '@/stores/entityEditStore'
 import { InfoField as Field, MultiSelectField } from '@/components/ui/settings'
-import { PanelAddButton, PanelField, PanelIconButton, PanelInput, PanelSelect } from '@/components/ui/PanelControls'
+import { PanelAddButton, PanelField, PanelIconButton, PanelInput, PanelSelect, PanelTextarea } from '@/components/ui/PanelControls'
+import { PanelEditor } from '@/components/ui/PanelEditor'
 import {
   PanelBlock,
   PanelSection,
   PanelSectionEmpty,
+  PanelSectionHeader,
 } from './PanelSection'
 import { PanelCard, type PanelCardBadge } from '@/components/ui/PanelCard'
 import { DirectoryPickerDialog } from '@/components/ui/DirectoryPickerDialog'
@@ -45,7 +46,6 @@ import { canEditSessionContent } from '@/lib/sessionAccess'
 import { useUsersDirectory } from '@/hooks/useUsersDirectory'
 import { useGroupsCatalog } from '@/hooks/useGroupsCatalog'
 import { selectHasFeature, useInstanceCapabilitiesStore } from '@/stores/instanceCapabilitiesStore'
-import { MarkdownText } from './work/MarkdownText'
 import { markdownToPlain } from '@/lib/markdown/plain'
 import { PlanSummary, type PlanItemDraft } from './work/PlanSummary'
 import { WorkModal, type WorkTab } from './work/WorkModal'
@@ -82,7 +82,6 @@ export function ProjectTab() {
   const { projectId, sessionId } = useActiveProject()
   // PROP-145: секреты проекта живут в отдельной вкладке правой панели — блок
   // секретов в панели проекта лишь переключает её.
-  const setRightPanelTab = useUIStore((s) => s.setRightPanelTab)
   const session = useSessionsStore((s) =>
     sessionId ? s.sessions.find((ses) => ses.id === sessionId) : undefined,
   )
@@ -147,10 +146,7 @@ export function ProjectTab() {
   const projectUpdatedAt = storeProject?.updated_at ?? ''
   const projectMcpRevision = useMcpStore((s) => mcpRevisionForProject(s, projectId))
   const projectSkillsRevision = useSkillsStore((s) => skillsRevisionForProject(s, projectId))
-  // Числовые счётчики секций-списков (стандарт кита: заголовок «ЗАГОЛОВОК · N»).
-  const projectWorktreesCount = useWorktreesStore((s) =>
-    projectId ? s.byProject[projectId]?.length : undefined,
-  )
+  // Числовой счётчик секции-списка журнала (стандарт кита: заголовок «ЗАГОЛОВОК · N»).
   const projectLogTotal = useProjectLogStore((s) =>
     projectId ? s.byProject[projectId]?.total : undefined,
   )
@@ -454,13 +450,15 @@ export function ProjectTab() {
     })
   }
 
-  const handleSaveWorkspace = async () => {
+  const handleSaveWorkspace = async (pathArg?: string) => {
     if (!project) return
-    const path = workspaceDraft.trim()
+    const path = (pathArg ?? workspaceDraft).trim()
     if (!path) {
       notify({ text: t('projectTab.workspace.pathRequired'), type: 'warning', category: 'error', sessionId: sessionId || undefined })
       return
     }
+    // Автосохранение: без изменений — тихо ничего не отправляем.
+    if (path === (project.workspace ?? '')) return
     await performSaveWorkspace(path)
   }
 
@@ -596,6 +594,20 @@ export function ProjectTab() {
           <Field label={t('projectTab.info.creator')} value={project?.owner_id || '—'} />
           <Field label={t('projectTab.info.created')} value={formatDateTime(project?.created_at, locale)} />
         </div>
+
+        {/* ADR-140 Ф3: владение проектом — передача другому пользователю. */}
+        {project && (
+          <div className="space-y-2">
+            <ProjectOwnershipBlock
+              project={project}
+              sessionId={sessionId ?? undefined}
+              onUpdated={(updated) => {
+                setProject(updated)
+                useProjectsStore.getState().updateProjectInList(updated)
+              }}
+            />
+          </div>
+        )}
       </PanelBlock>
 
       {/* PROP-054: компактный план — группы по колонкам, полный список — в модальном окне. */}
@@ -611,146 +623,41 @@ export function ProjectTab() {
         onOpenBoard={() => setWorkTab('board')}
       />
 
-      {/* PROP-054: инварианты — под планом: компактное отрендеренное превью + правка в модалке. */}
-      <PanelSection
-        title={t('projectTab.invariants.title')}
-        actions={
-          canEditProject ? (
-            <PanelAddButton
-              label={t('work.invariants.edit')}
-              onClick={() => setWorkTab('invariants')}
-              testId="project-invariants-add"
-            />
-          ) : undefined
-        }
-      >
-        <InvariantsPreview invariants={project?.invariants ?? ''} />
-      </PanelSection>
-
-      <PanelBlock title={t('projectTab.workspace.title')}>
-        <div className="flex gap-2">
-          <PanelInput
-            type="text"
-            value={workspaceDraft}
-            onChange={(e) => setWorkspaceDraft(e.target.value)}
-            placeholder={t('projectTab.workspace.placeholder')}
-            readOnly={workspaceReadOnly}
-            className={`flex-1 font-mono${workspaceReadOnly ? ' cursor-default opacity-70' : ''}`}
-            onKeyDown={(e) => !workspaceReadOnly && e.key === 'Enter' && handleSaveWorkspace()}
-            data-testid="project-workspace-input"
-          />
-          {!workspaceReadOnly && (
-            <button
-              type="button"
-              onClick={() => setPickerOpen(true)}
-              className="shrink-0 rounded-md border border-border px-3 py-1.5 text-xs font-medium text-foreground hover:bg-interactive-hover transition-colors"
-              data-testid="project-workspace-browse"
-            >
-              {t('workspace.select')}
-            </button>
-          )}
-          {!workspaceReadOnly && (
-            <button
-              onClick={handleSaveWorkspace}
-              disabled={isPending('workspace')}
-              className="shrink-0 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90 transition-opacity disabled:opacity-50"
-              data-testid="project-workspace-save"
-            >
-              {isPending('workspace') ? t('projectTab.workspace.saving') : t('projectTab.workspace.save')}
-            </button>
-          )}
-        </div>
-        {workspaceReadOnly && (
-          <div className="text-[0.625rem] text-muted-foreground/70" data-testid="project-workspace-readonly">
-            {t('workspace.managedReadOnly')}
-          </div>
-        )}
-        <div className="text-[0.625rem] text-muted-foreground/60">{t('projectTab.workspace.hint')}</div>
-      </PanelBlock>
-
-      {/* ADR-140 Ф3: владение проектом — передача другому пользователю. */}
-      {project && (
-        <PanelBlock title={t('project.access.transfer.title')}>
-          <ProjectOwnershipBlock
-            project={project}
-            sessionId={sessionId ?? undefined}
-            onUpdated={(updated) => {
-              setProject(updated)
-              useProjectsStore.getState().updateProjectInList(updated)
-            }}
-          />
-        </PanelBlock>
-      )}
-
-      {/* PROP-133 §4: блок «Доступ» — три проекции состояния списка доступа. */}
-      {canManageAccess && project && (
-        <PanelSection title={t('project.access.title')}>
-          <ProjectAccessBlock
-            project={project}
-            sessionId={sessionId ?? undefined}
-            onUpdated={(updated) => {
-              setProject(updated)
-              useProjectsStore.getState().updateProjectInList(updated)
-            }}
-          />
-        </PanelSection>
-      )}
+      {/* PROP-054: инварианты — карточка + inline-редактор в панели; окно — в заголовке. */}
+      <InvariantsSection
+        projectId={project?.id ?? null}
+        invariants={project?.invariants ?? ''}
+        canEdit={canEditProject}
+        onOpenBoard={() => setWorkTab('invariants')}
+        onSaved={(updated) => {
+          setProject(updated)
+          useProjectsStore.getState().updateProjectInList(updated)
+        }}
+      />
 
       <DirectoryPickerDialog
         open={pickerOpen}
         onOpenChange={setPickerOpen}
         value={workspaceDraft}
-        onSelect={(path) => setWorkspaceDraft(path)}
+        onSelect={(path) => {
+          setWorkspaceDraft(path)
+          void handleSaveWorkspace(path)
+        }}
       />
 
       {/* ADR-114 §9: инвентарь worktree проекта (per-session рабочий каталог). */}
       {project && session && (
-        <PanelSection
-          title={t('worktrees.title')}
-          count={projectWorktreesCount === undefined ? undefined : String(projectWorktreesCount)}
-        >
-          <WorktreesBlock projectId={project.id} sessionId={session.id} />
-        </PanelSection>
-      )}
-
-      {/* PROP-135 Ф6a/6b-2a: профиль исполнения проекта и потолок профилей.
-          Право — управление проектом (owner/LEAD/ADMIN), как workspace/MCP. */}
-      {project && (
-        <PanelBlock title={t('projectTab.executor.title')}>
-          <ProjectExecutorBlock
-            project={project}
-            canManage={canManageMcp}
-            sessionId={sessionId ?? undefined}
-            onUpdated={(updated) => {
-              setProject(updated)
-              useProjectsStore.getState().updateProjectInList(updated)
-            }}
-          />
-        </PanelBlock>
-      )}
-
-      {/* п.13: дефолтный агент/модель проекта и allowlist агентов/моделей.
-          Право — управление проектом (owner/LEAD/ADMIN), как у workspace/MCP:
-          секция влияет на сессии всех участников. Остальные видят read-only. */}
-      {project && (
-        <PanelBlock title={t('projectTab.llm.title')}>
-          <ProjectLlmBlock
-            project={project}
-            canManage={canManageMcp}
-            sessionId={sessionId ?? undefined}
-            onUpdated={(updated) => {
-              setProject(updated)
-              useProjectsStore.getState().updateProjectInList(updated)
-            }}
-          />
-        </PanelBlock>
+        <WorktreesBlock projectId={project.id} sessionId={session.id} />
       )}
 
       <ConfirmDialog
         open={confirmOpen}
         onOpenChange={(next) => {
           setConfirmOpen(next)
-          if (!next) setPendingWorkspace(null)
+          if (!next) {
+            setPendingWorkspace(null)
+            setWorkspaceDraft(project?.workspace ?? '')
+          }
         }}
         title={t('workspace.outsideRootConfirmTitle')}
         message={t('workspace.outsideRootConfirmMessage', { path: pendingWorkspace ?? '' })}
@@ -772,28 +679,7 @@ export function ProjectTab() {
         />
       )}
 
-      {/* PROP-145: секреты проекта живут в правой панели — вкладка «Секреты».
-          Здесь осталась только ссылка-переключатель: своей модалки у секретов
-          больше нет (решение владельца по дизайну UI). */}
-      {project && (
-        <PanelBlock title={t('projectTab.secrets.title')}>
-          <div className="flex flex-col gap-1.5 min-w-0" data-testid="project-secrets-block">
-            <div className="text-[0.625rem] text-muted-foreground/70 break-words">
-              {t('projectTab.secrets.description')}
-            </div>
-            <div>
-              <Button
-                variant="outline"
-                onClick={() => setRightPanelTab('secrets')}
-                data-testid="project-secrets-open"
-              >
-                <Icon name="shield-keyhole" className="size-3.5" />
-                {t('projectTab.secrets.open')}
-              </Button>
-            </div>
-          </div>
-        </PanelBlock>
-      )}
+      {/* PROP-145: секреты проекта живут в отдельной вкладке «Секреты» — в блоке «Проект» их нет. */}
 
       {canManageMcp && (
         <PanelSection
@@ -836,6 +722,90 @@ export function ProjectTab() {
       >
         <ProjectJournalPreview projectId={projectId} />
       </PanelSection>
+
+      {/* Настройки проекта — одним блоком внизу вкладки (после всех списков):
+          рабочий каталог → исполнение → модели и агенты. */}
+      <PanelBlock testId="project-settings-block">
+        <div className="space-y-2">
+          <PanelSectionHeader title={t('projectTab.workspace.title')} />
+          <div className="flex gap-2">
+            <PanelInput
+              type="text"
+              value={workspaceDraft}
+              onChange={(e) => setWorkspaceDraft(e.target.value)}
+              placeholder={t('projectTab.workspace.placeholder')}
+              readOnly={workspaceReadOnly}
+              className={`flex-1 font-mono${workspaceReadOnly ? ' cursor-default opacity-70' : ''}`}
+              onKeyDown={(e) => !workspaceReadOnly && e.key === 'Enter' && void handleSaveWorkspace()}
+              onBlur={() => !workspaceReadOnly && void handleSaveWorkspace()}
+              data-testid="project-workspace-input"
+            />
+            {!workspaceReadOnly && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="shrink-0"
+                onClick={() => setPickerOpen(true)}
+                data-testid="project-workspace-browse"
+              >
+                {t('workspace.select')}
+              </Button>
+            )}
+          </div>
+          {workspaceReadOnly && (
+            <div className="text-[0.625rem] text-muted-foreground/70" data-testid="project-workspace-readonly">
+              {t('workspace.managedReadOnly')}
+            </div>
+          )}
+          <div className="text-[0.625rem] text-muted-foreground/60">{t('projectTab.workspace.hint')}</div>
+        </div>
+
+        {/* PROP-135 Ф6a/6b-2a: профиль исполнения проекта и потолок профилей. */}
+        {project && (
+          <div className="space-y-2 border-t border-border pt-2">
+            <PanelSectionHeader title={t('projectTab.executor.title')} />
+            <ProjectExecutorBlock
+              project={project}
+              canManage={canManageMcp}
+              sessionId={sessionId ?? undefined}
+              onUpdated={(updated) => {
+                setProject(updated)
+                useProjectsStore.getState().updateProjectInList(updated)
+              }}
+            />
+          </div>
+        )}
+
+        {/* п.13: дефолтный агент/модель проекта и allowlist агентов/моделей. */}
+        {project && (
+          <div className="space-y-2 border-t border-border pt-2">
+            <PanelSectionHeader title={t('projectTab.llm.title')} />
+            <ProjectLlmBlock
+              project={project}
+              canManage={canManageMcp}
+              sessionId={sessionId ?? undefined}
+              onUpdated={(updated) => {
+                setProject(updated)
+                useProjectsStore.getState().updateProjectInList(updated)
+              }}
+            />
+          </div>
+        )}
+
+        {/* PROP-133 §4: блок «Доступ» — три проекции состояния списка доступа. */}
+        {canManageAccess && project && (
+          <div className="space-y-2 border-t border-border pt-2" data-testid="project-access-section">
+            <ProjectAccessBlock
+              project={project}
+              sessionId={sessionId ?? undefined}
+              onUpdated={(updated) => {
+                setProject(updated)
+                useProjectsStore.getState().updateProjectInList(updated)
+              }}
+            />
+          </div>
+        )}
+      </PanelBlock>
 
       {/* PROP-054: модальное рабочее окно (доска/ToDo/журнал/инварианты/статистика). */}
       <WorkModal
@@ -1004,30 +974,29 @@ function WorktreesBlock({ projectId, sessionId }: { projectId: string; sessionId
   }
 
   return (
-    <div className="worktrees-panel space-y-2" data-testid="project-worktrees">
-      <div className="flex items-start justify-between gap-2">
-        <div className="text-[0.625rem] text-muted-foreground/60">{t('worktrees.description')}</div>
-        <div className="flex shrink-0 items-center gap-1.5">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setFormOpen((v) => !v)}
-            data-testid="worktrees-create-toggle"
-          >
-            {t('worktrees.create')}
-          </Button>
-          <Button
-            variant="outline-muted"
-            size="sm"
+    <PanelSection
+      title={t('worktrees.title')}
+      count={worktrees === undefined ? undefined : String(worktrees.length)}
+      testId="project-worktrees-section"
+      actions={
+        <>
+          <PanelIconButton
+            compact
+            icon="delete-bin"
+            label={t('worktrees.action.prune')}
             onClick={() => void handlePrune()}
             disabled={busy}
-            data-testid="worktrees-prune"
-          >
-            {t('worktrees.action.prune')}
-          </Button>
-        </div>
-      </div>
-
+            testId="worktrees-prune"
+          />
+          <PanelAddButton
+            label={t('worktrees.create')}
+            onClick={() => setFormOpen((v) => !v)}
+            testId="worktrees-create-toggle"
+          />
+        </>
+      }
+    >
+    <div className="worktrees-panel space-y-2" data-testid="project-worktrees">
       {formOpen && (
         <div className="space-y-2 rounded-lg border border-border bg-surface-inset px-3 py-2" data-testid="worktrees-create-form">
           <PanelField label={t('worktrees.form.branch')}>
@@ -1159,6 +1128,7 @@ function WorktreesBlock({ projectId, sessionId }: { projectId: string; sessionId
         </div>
       )}
     </div>
+    </PanelSection>
   )
 }
 
@@ -1821,7 +1791,7 @@ function ProjectMcpBlock({
                   }
                   details={
                     detailsText
-                      ? { testId: `${mcpTestId}-details`, content: <span>{detailsText}</span> }
+                      ? { testId: `${mcpTestId}-details`, content: <span className="text-xs">{detailsText}</span> }
                       : undefined
                   }
                   actions={
@@ -1942,7 +1912,7 @@ function ProjectSkillsBlock({
               }
               details={
                 skill.description
-                  ? { testId: `${skillTestId}-details`, content: <span>{skill.description}</span> }
+                  ? { testId: `${skillTestId}-details`, content: <span className="text-xs">{skill.description}</span> }
                   : undefined
               }
             />
@@ -1951,6 +1921,38 @@ function ProjectSkillsBlock({
       </ul>
     </div>
   )
+}
+
+/** Окно автосохранения формы доступа (мс), как у остальных настроек панели. */
+const PROJECT_ACCESS_AUTOSAVE_DEBOUNCE_MS = 500
+
+/** Черновик формы доступа для сравнения/автосохранения. */
+interface AccessDraftSnapshot {
+  projection: ProjectAccessProjection
+  members: Record<string, ProjectGrantRole>
+  everyoneRole: ProjectGrantRole
+  groupMembers: Record<string, ProjectGrantRole>
+}
+
+function accessSnapshotOf(project: ProjectData): AccessDraftSnapshot {
+  return {
+    projection: accessProjectionOf(project),
+    members: draftMembersOf(project),
+    everyoneRole: everyoneRoleOf(project),
+    groupMembers: draftGroupMembersOf(project),
+  }
+}
+
+/** Стабильный ключ черновика (порядок ключей записей не важен). */
+function accessDraftKey(snapshot: AccessDraftSnapshot): string {
+  const entries = (record: Record<string, ProjectGrantRole>) =>
+    Object.keys(record).sort().map((key) => [key, record[key]])
+  return JSON.stringify([
+    snapshot.projection,
+    entries(snapshot.members),
+    snapshot.everyoneRole,
+    entries(snapshot.groupMembers),
+  ])
 }
 
 /**
@@ -1977,7 +1979,7 @@ function ProjectAccessBlock({
   onUpdated: (updated: ProjectData) => void
 }) {
   const { t } = useI18n()
-  const { run, isPending } = usePanelSettingSave({ sessionId })
+  const { run } = usePanelSettingSave({ sessionId })
 
   // Признак «инстанс обслуживает /users*» (PROP-125): без него выбирать
   // участников нечем (и эндпоинта может не быть вовсе).
@@ -2006,14 +2008,80 @@ function ProjectAccessBlock({
     draftGroupMembersOf(project),
   )
 
-  // Синхронизация с сервером: доступ мог поменять другой клиент
-  // (`project.updated`) — черновик возвращается к актуальному состоянию.
+  // Автосохранение: ключ текущего черновика vs последнего сохранённого.
+  const draftSnapshot: AccessDraftSnapshot = { projection, members, everyoneRole, groupMembers }
+  const draftKey = accessDraftKey(draftSnapshot)
+  const draftRef = useRef<AccessDraftSnapshot>(draftSnapshot)
+  draftRef.current = draftSnapshot
+  const savedKeyRef = useRef(draftKey)
+  const projectRef = useRef(project)
+  projectRef.current = project
+
+  // Синхронизация с сервером: внешнее изменение (`project.updated`) или ответ
+  // на нашу же запись применяются, только если нет незавершённых локальных
+  // правок — иначе ответ затирал бы то, что пользователь успел изменить.
   useEffect(() => {
-    setProjection(accessProjectionOf(project))
-    setMembers(draftMembersOf(project))
-    setEveryoneRole(everyoneRoleOf(project))
-    setGroupMembers(draftGroupMembersOf(project))
+    if (accessDraftKey(draftRef.current) !== savedKeyRef.current) return
+    const next = accessSnapshotOf(project)
+    savedKeyRef.current = accessDraftKey(next)
+    setProjection(next.projection)
+    setMembers(next.members)
+    setEveryoneRole(next.everyoneRole)
+    setGroupMembers(next.groupMembers)
   }, [project])
+
+  /** Автосохранение доступа: черновик уходит на сервер через debounce. */
+  const persistAccess = async (): Promise<void> => {
+    const next = draftRef.current
+    const key = accessDraftKey(next)
+    if (key === savedKeyRef.current) return
+    const body = buildProjectAccessBody(
+      next.projection,
+      next.members,
+      next.everyoneRole,
+      next.groupMembers,
+    )
+    await run({
+      key: 'project-access',
+      run: () => synthApi.updateProject(projectRef.current.id, body),
+      onSuccess: (updated) => {
+        const server = accessSnapshotOf(updated)
+        savedKeyRef.current = accessDraftKey(server)
+        if (accessDraftKey(draftRef.current) === key) {
+          setProjection(server.projection)
+          setMembers(server.members)
+          setEveryoneRole(server.everyoneRole)
+          setGroupMembers(server.groupMembers)
+        }
+        onUpdated(updated)
+      },
+      // Ошибка: тост уже показан хуком — откатываем черновик к серверному.
+      onError: () => {
+        const fallback = accessSnapshotOf(projectRef.current)
+        savedKeyRef.current = accessDraftKey(fallback)
+        setProjection(fallback.projection)
+        setMembers(fallback.members)
+        setEveryoneRole(fallback.everyoneRole)
+        setGroupMembers(fallback.groupMembers)
+      },
+      // 403 — нет права управлять доступом; 400 — недопустимое состояние
+      // (например, роль владельца понижена). Остальное — общий текст панели.
+      errorKey: (err) => {
+        const status = (err as { status?: number })?.status
+        if (status === 403) return 'project.access.forbidden'
+        if (status === 400) return 'project.access.invalid'
+        return 'panel.saveError'
+      },
+    })
+  }
+
+  useEffect(() => {
+    if (draftKey === savedKeyRef.current) return
+    const timer = setTimeout(() => {
+      void persistAccess()
+    }, PROJECT_ACCESS_AUTOSAVE_DEBOUNCE_MS)
+    return () => clearTimeout(timer)
+  }, [draftKey])
 
   const userLabel = (id: string): string => {
     const found = directory.users.find((u) => u.id === id)
@@ -2098,23 +2166,6 @@ function ProjectAccessBlock({
     })
   }
 
-  const handleSave = async () => {
-    const body = buildProjectAccessBody(projection, members, everyoneRole, groupMembers)
-    await run({
-      key: 'project-access',
-      run: () => synthApi.updateProject(project.id, body),
-      onSuccess: (updated) => onUpdated(updated),
-      // 403 — нет права управлять доступом; 400 — недопустимое состояние
-      // (например, роль владельца понижена). Остальное — общий текст панели.
-      errorKey: (err) => {
-        const status = (err as { status?: number })?.status
-        if (status === 403) return 'project.access.forbidden'
-        if (status === 400) return 'project.access.invalid'
-        return 'panel.saveError'
-      },
-    })
-  }
-
   const projectionOptions: { value: ProjectAccessProjection; label: string }[] = hasUsers
     ? [
         { value: 'author', label: t('project.access.author') },
@@ -2123,11 +2174,11 @@ function ProjectAccessBlock({
       ]
     : [{ value: 'author', label: t('project.access.author') }]
 
-  const busy = isPending('project-access')
   const selectedIds = Object.keys(members)
 
   return (
     <div className="flex min-w-0 flex-col gap-2" data-testid="project-access">
+      <PanelSectionHeader title={t('project.access.title')} />
       <ProjectAccessProjectionField
         value={projection}
         options={projectionOptions}
@@ -2324,24 +2375,6 @@ function ProjectAccessBlock({
           />
         </label>
       )}
-
-      {hasUsers && (
-        <div className="text-[0.625rem] text-muted-foreground/60">{t('project.access.hint')}</div>
-      )}
-
-      {hasUsers && (
-        <div className="flex items-center justify-end">
-          <Button
-            variant="primary"
-            size="sm"
-            onClick={() => void handleSave()}
-            disabled={busy}
-            data-testid="project-access-save"
-          >
-            {busy ? t('project.access.saving') : t('project.access.save')}
-          </Button>
-        </div>
-      )}
     </div>
   )
 }
@@ -2446,31 +2479,27 @@ function ProjectOwnershipBlock({
 
   return (
     <div className="flex min-w-0 flex-col gap-2" data-testid="project-transfer">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex min-w-0 items-center gap-2">
         <span className="shrink-0 text-xs text-muted-foreground">
           {t('project.access.transfer.owner')}
         </span>
         <span
-          className="min-w-0 truncate text-xs text-foreground"
+          className="min-w-0 flex-1 truncate text-right text-xs text-foreground"
           data-testid="project-transfer-owner"
         >
           {ownerLabel}
         </span>
-      </div>
-
-      {canTransfer && (
-        <div className="flex justify-end">
-          <Button
-            variant="outline"
-            size="sm"
+        {canTransfer && (
+          <PanelIconButton
+            compact
+            icon="arrow-left-right"
+            label={t('project.access.transfer.action')}
             onClick={() => setPickerOpen((v) => !v)}
             disabled={busy}
-            data-testid="project-transfer-open"
-          >
-            {t('project.access.transfer.action')}
-          </Button>
-        </div>
-      )}
+            testId="project-transfer-open"
+          />
+        )}
+      </div>
 
       {canTransfer && pickerOpen && (
         <div className="flex min-w-0 flex-col gap-1.5" data-testid="project-transfer-picker">
@@ -2530,37 +2559,123 @@ function ProjectOwnershipBlock({
 }
 
 /**
- * PROP-054: компактное превью инвариантов — отрендеренный Markdown + правка
- * в модальном окне (лимит 64 КиБ проверяет редактор и сервер).
- *
- * В панели инварианты — только чтение: полная правка (Markdown-редактор) —
- * в модальном рабочем окне.
+ * PROP-054: инварианты — стандартная карточка `PanelCard` + inline-редактор
+ * `PanelEditor` прямо в панели; кнопка окна (полная правка Markdown) — в
+ * заголовке секции (лимит 64 КиБ проверяет редактор и сервер).
  */
-function InvariantsPreview({
+function InvariantsSection({
+  projectId,
   invariants,
+  canEdit,
+  onOpenBoard,
+  onSaved,
 }: {
+  projectId: string | null
   invariants: string
+  canEdit: boolean
+  onOpenBoard: () => void
+  onSaved: (updated: ProjectData) => void
 }) {
   const { t } = useI18n()
-  const [expanded, setExpanded] = useState(false)
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
   const hasText = invariants.trim().length > 0
-  // Длинные инварианты (несколько абзацев/список) в панели обрезаем; полный
-  // текст доступен по «Показать полностью» и в модальном редакторе.
-  const isLong = invariants.length > 280 || invariants.split('\n').length > 4
+
+  const openEditor = () => {
+    setDraft(invariants)
+    setError(null)
+    setEditing(true)
+  }
+  const closeEditor = () => {
+    setEditing(false)
+    setError(null)
+  }
+
+  const save = async () => {
+    if (!projectId || saving) return
+    setSaving(true)
+    setError(null)
+    try {
+      const updated = await synthApi.updateProject(projectId, { invariants: draft })
+      setSaving(false)
+      setEditing(false)
+      onSaved(updated)
+    } catch (err) {
+      setSaving(false)
+      const message = err instanceof Error ? err.message : String(err)
+      setError(`${t('panel.saveError')}: ${message}`)
+    }
+  }
 
   return (
-    <div className="flex min-w-0 flex-col gap-2" data-testid="project-invariants">
-      {hasText ? (
-        <div
-          className={`min-w-0 ${isLong && !expanded ? 'line-clamp-4' : ''}`}
-        >
-          <MarkdownText
-            content={invariants}
-            mode="render"
-            className="text-xs"
-            testId="project-invariants-preview"
+    <PanelSection
+      title={t('projectTab.invariants.title')}
+      testId="project-invariants-section"
+      actions={
+        <>
+          <PanelIconButton
+            compact
+            icon="layout-masonry"
+            label={t('work.modal.tab.invariants')}
+            onClick={onOpenBoard}
+            testId="project-invariants-board"
           />
-        </div>
+          {canEdit && (
+            <PanelAddButton
+              label={t('work.invariants.edit')}
+              onClick={() => (editing ? closeEditor() : openEditor())}
+              testId="project-invariants-add"
+            />
+          )}
+        </>
+      }
+    >
+      {editing ? (
+        <PanelEditor
+          testId="project-invariants-editor"
+          title={t('work.invariants.title')}
+          onSubmit={() => void save()}
+          onCancel={closeEditor}
+          saving={saving}
+          error={error}
+          errorTestId="project-invariants-error"
+          saveTestId="project-invariants-save"
+          cancelTestId="project-invariants-cancel"
+        >
+          <PanelField label={t('work.invariants.title')}>
+            <PanelTextarea
+              autoFocus
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              rows={8}
+              aria-label={t('work.invariants.title')}
+              data-testid="project-invariants-textarea"
+            />
+          </PanelField>
+        </PanelEditor>
+      ) : hasText ? (
+        <ul className="space-y-2">
+          <PanelCard
+            testId="project-invariants"
+            text={markdownToPlain(invariants)}
+            textTestId="project-invariants-preview"
+            actions={
+              canEdit
+                ? [
+                    {
+                      key: 'edit',
+                      icon: 'edit-2',
+                      label: t('work.invariants.edit'),
+                      onClick: openEditor,
+                      testId: 'project-invariants-edit',
+                    },
+                  ]
+                : undefined
+            }
+          />
+        </ul>
       ) : (
         <PanelSectionEmpty
           icon="shield"
@@ -2568,20 +2683,7 @@ function InvariantsPreview({
           testId="project-invariants-empty"
         />
       )}
-
-      {hasText && isLong && (
-        <div className="flex min-w-0 items-center">
-          <button
-            type="button"
-            onClick={() => setExpanded((v) => !v)}
-            data-testid="project-invariants-expand"
-            className="min-h-6 shrink-0 rounded border border-border px-2 py-1 text-[0.625rem] text-muted-foreground transition-colors hover:bg-interactive-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            {expanded ? t('work.invariants.collapse') : t('work.invariants.expand')}
-          </button>
-        </div>
-      )}
-    </div>
+    </PanelSection>
   )
 }
 

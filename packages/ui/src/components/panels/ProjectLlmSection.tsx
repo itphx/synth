@@ -22,7 +22,6 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
-import { Icon } from '@/components/icon/Icon'
 import { MultiSelectField, ModelPairSelect, SelectField } from '@/components/ui/settings'
 import { SelectContent, SelectItem } from '@/components/ui/select'
 import { useCatalogModels } from '@/hooks/useCatalogModels'
@@ -61,20 +60,18 @@ function draftOf(llm: ProjectData['llm']): LlmDraft {
   }
 }
 
-/** Черновик «пустой» (секция снята). */
-function emptyDraft(): LlmDraft {
-  return { defaultAgent: '', defaultModel: null, allowedAgents: [], allowedModels: [] }
-}
+/** Окно автосохранения секции (мс), как у остальных настроек панели. */
+const PROJECT_LLM_AUTOSAVE_DEBOUNCE_MS = 500
 
-/** Сравнимы ли два черновика (порядок списков не важен). */
-function sameDraft(a: LlmDraft, b: LlmDraft): boolean {
-  if (a.defaultAgent !== b.defaultAgent) return false
-  const aPair = a.defaultModel ? pairKey(a.defaultModel) : ''
-  const bPair = b.defaultModel ? pairKey(b.defaultModel) : ''
-  if (aPair !== bPair) return false
-  const norm = (list: string[]): string => [...list].sort().join('\u0000')
-  if (norm(a.allowedAgents) !== norm(b.allowedAgents)) return false
-  return norm(a.allowedModels.map(pairKey)) === norm(b.allowedModels.map(pairKey))
+/** Стабильный ключ черновика (тело `llm` с отсортированными списками). */
+function llmDraftKey(draft: LlmDraft): string {
+  const body = projectLlmBody(draft)
+  return JSON.stringify([
+    body.defaultAgent ?? '',
+    body.defaultModel ? pairKey(body.defaultModel) : '',
+    [...(body.allowedAgents ?? [])].sort(),
+    (body.allowedModels ?? []).map(pairKey).sort(),
+  ])
 }
 
 /**
@@ -208,20 +205,28 @@ export function ProjectLlmBlock({ project, canManage, sessionId, onUpdated }: Pr
   const { t } = useI18n()
   const { notify } = useNotification()
   const { run, isPending } = usePanelSettingSave({ sessionId })
+  const busy = isPending('project-llm')
 
   const configured = project.llm ?? null
   const [draft, setDraft] = useState<LlmDraft>(() => draftOf(configured))
   /** Последнее сохранённое состояние — база для «грязности» и отката. */
   const savedRef = useRef<LlmDraft>(draftOf(configured))
+  const draftRef = useRef<LlmDraft>(draft)
+  draftRef.current = draft
+  const editKey = llmDraftKey(draft)
+  const savedKeyRef = useRef(llmDraftKey(draftOf(configured)))
   const [errorLines, setErrorLines] = useState<LlmErrorLine[]>([])
   const [agents, setAgents] = useState<AgentInfo[]>([])
   const [search, setSearch] = useState('')
 
-  // Серверное состояние изменилось (сохранение, другой клиент, `project.updated`)
-  // — черновик следует за ним: «залипших» правок не остаётся.
+  // Серверное состояние изменилось (другой клиент, `project.updated`, ответ
+  // на нашу же запись) — черновик следует за ним, только если нет
+  // незавершённых локальных правок: иначе ответ затёр бы новое изменение.
   useEffect(() => {
+    if (llmDraftKey(draftRef.current) !== savedKeyRef.current) return
     const next = draftOf(configured)
     savedRef.current = next
+    savedKeyRef.current = llmDraftKey(next)
     setDraft(next)
     setErrorLines([])
   }, [configured])
@@ -342,11 +347,6 @@ export function ProjectLlmBlock({ project, canManage, sessionId, onUpdated }: Pr
     return modelOptions.filter((pair) => pairKey(pair).toLowerCase().includes(query))
   }, [modelOptions, search])
 
-  const saved = savedRef.current
-  const dirty = !sameDraft(draft, saved)
-  const sectionEmpty = sameDraft(saved, emptyDraft())
-  const busy = isPending('project-llm')
-
   const toggleAllowedModel = (pair: ProjectLlmPair): void => {
     const key = pairKey(pair)
     setDraft((prev) => {
@@ -360,20 +360,26 @@ export function ProjectLlmBlock({ project, canManage, sessionId, onUpdated }: Pr
     })
   }
 
-  /** Сохранение секции: в тело уходит **только** `llm`. */
-  const handleSave = async (): Promise<void> => {
-    const body = projectLlmBody(draft)
+  /** Автосохранение секции: в тело уходит **только** `llm`. */
+  const persistLlm = async (): Promise<void> => {
+    const next = draftRef.current
+    const key = llmDraftKey(next)
+    if (key === savedKeyRef.current) return
     setErrorLines([])
     await run({
       key: 'project-llm',
-      run: () => synthApi.updateProject(project.id, { llm: body }),
+      run: () => synthApi.updateProject(project.id, { llm: projectLlmBody(next) }),
       // Ошибку показываем построчно в самой секции (`role="alert"`) — тост
       // «не удалось сохранить» дублировал бы её и терял путь поля.
       silentError: true,
-      onSuccess: (project) => {
-        savedRef.current = draftOf(project.llm)
-        setDraft(draftOf(project.llm))
-        onUpdated(project)
+      onSuccess: (savedProject) => {
+        const server = draftOf(savedProject.llm)
+        savedRef.current = server
+        savedKeyRef.current = llmDraftKey(server)
+        // Если пользователь не успел изменить черновик ещё раз — применяем
+        // серверную (нормализованную) версию.
+        if (llmDraftKey(draftRef.current) === key) setDraft(server)
+        onUpdated(savedProject)
       },
       onError: (err) => {
         const lines = projectLlmErrorLines(err)
@@ -388,39 +394,13 @@ export function ProjectLlmBlock({ project, canManage, sessionId, onUpdated }: Pr
     })
   }
 
-  /** «Сбросить»: значения формы возвращаются к сохранённым (данные не чистятся). */
-  const handleRevert = (): void => {
-    setDraft(draftOf(configured))
-    setErrorLines([])
-  }
-
-  /**
-   * «Снять ограничения»: секция снимается целиком (`defaultAgent`/`defaultModel`
-   * → `null`, списки → `[]`). Поле `llm: null` схема сервера не принимает,
-   * поэтому сброс выражается пустыми значениями.
-   */
-  const handleClearSection = async (): Promise<void> => {
-    setErrorLines([])
-    await run({
-      key: 'project-llm',
-      run: () => synthApi.updateProject(project.id, { llm: projectLlmBody(emptyDraft()) }),
-      silentError: true,
-      onSuccess: (project) => {
-        savedRef.current = draftOf(project.llm)
-        setDraft(draftOf(project.llm))
-        onUpdated(project)
-      },
-      onError: (err) => {
-        setErrorLines(projectLlmErrorLines(err))
-        notify({
-          text: t('projectTab.llm.saveFailed'),
-          type: 'error',
-          category: 'error',
-          sessionId,
-        })
-      },
-    })
-  }
+  useEffect(() => {
+    if (editKey === savedKeyRef.current) return
+    const timer = setTimeout(() => {
+      void persistLlm()
+    }, PROJECT_LLM_AUTOSAVE_DEBOUNCE_MS)
+    return () => clearTimeout(timer)
+  }, [editKey])
 
   if (!canManage) {
     // Read-only вид: значения видны (человек понимает, почему селекты в чате
@@ -609,37 +589,6 @@ export function ProjectLlmBlock({ project, canManage, sessionId, onUpdated }: Pr
           ))}
         </div>
       )}
-
-      <div className="flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          onClick={() => void handleSave()}
-          disabled={busy || !dirty}
-          data-testid="project-llm-save"
-          className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
-        >
-          {busy ? t('projectTab.llm.saving') : t('projectTab.llm.save')}
-        </button>
-        <button
-          type="button"
-          onClick={handleRevert}
-          disabled={busy || !dirty}
-          data-testid="project-llm-revert"
-          className="rounded-md border border-border px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-interactive-hover disabled:opacity-50"
-        >
-          {t('projectTab.llm.revert')}
-        </button>
-        <button
-          type="button"
-          onClick={() => void handleClearSection()}
-          disabled={busy || sectionEmpty}
-          data-testid="project-llm-clear"
-          className="inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-interactive-hover disabled:opacity-50"
-        >
-          <Icon name="delete-back-2" className="size-3.5" />
-          {t('projectTab.llm.clear')}
-        </button>
-      </div>
     </div>
   )
 }

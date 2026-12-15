@@ -588,26 +588,16 @@ describe('ProjectTab — ссылки на секрет vault (PROP-145)', () =>
   })
 })
 
-// PROP-145: собственной модалки у секретов больше нет — блок панели проекта лишь
-// переключает правую панель на вкладку «Секреты» (там живёт список проекта).
+// PROP-145: собственной модалки у секретов больше нет, а отдельного блока
+// «Секреты» в панели проекта тоже нет — секреты живут во вкладке «Секреты».
 describe('ProjectTab — секреты проекта в правой панели (PROP-145)', () => {
-  it('кнопка блока секретов открывает вкладку «Секреты» и не создаёт модалку', async () => {
+  it('блока секретов в панели проекта нет', async () => {
     useUIStore.setState({ rightPanelTab: 'project' })
     const container = await renderTab()
 
-    const block = container.querySelector('[data-testid="project-secrets-block"]')
-    expect(block, 'блок секретов в панели проекта').toBeTruthy()
-    expect(block!.textContent).toContain(enDict['projectTab.secrets.open'])
-    // Список секретов в панели проекта не рендерится — он в своей вкладке.
-    expect(container.querySelector('[data-testid="secrets-panel"]')).toBeNull()
-
-    await clickEl(container.querySelector('[data-testid="project-secrets-open"]'))
-
-    expect(useUIStore.getState().rightPanelTab).toBe('secrets')
-    // Модального окна секретов нет (ни в DOM, ни в портале).
-    expect(document.querySelector('[role="dialog"]')).toBeNull()
-    expect(document.querySelector('[data-testid="project-secrets-modal"]')).toBeNull()
-    expect(document.querySelector('[data-testid="secrets-modal"]')).toBeNull()
+    expect(container.querySelector('[data-testid="project-secrets-block"]')).toBeNull()
+    expect(container.querySelector('[data-testid="project-secrets-open"]')).toBeNull()
+    expect(container.textContent).not.toContain(enDict['projectTab.secrets.title'])
   })
 })
 
@@ -646,6 +636,15 @@ const selectOption = async (trigger: HTMLElement, label: string): Promise<void> 
 const apiError = (status: number, code: string, message = 'error'): Error =>
   Object.assign(new Error(message), { status, code })
 
+/** Уход фокуса с поля — триггер автосохранения рабочего каталога. */
+const blurEl = async (el: HTMLInputElement) => {
+  await act(async () => {
+    el.focus()
+    el.blur()
+  })
+  await act(async () => {})
+}
+
 /**
  * Тексты бейджей строки — точное сравнение, а не подстрока.
  *
@@ -662,8 +661,7 @@ describe('ProjectTab — рабочий каталог (ADR-075)', () => {
     expect(input).not.toBeNull()
 
     await setInputValue(input, '/home/user/ws')
-    await clickEl(container.querySelector('[data-testid="project-workspace-save"]'))
-    await act(async () => {})
+    await blurEl(input)
 
     expect(mocks.updateProject).toHaveBeenCalledWith('p1', {
       workspace: '/home/user/ws',
@@ -688,8 +686,7 @@ describe('ProjectTab — рабочий каталог (ADR-075)', () => {
     const container = await renderTab()
     const input = container.querySelector('[data-testid="project-workspace-input"]') as HTMLInputElement
     await setInputValue(input, '/outside/ws')
-    await clickEl(container.querySelector('[data-testid="project-workspace-save"]'))
-    await act(async () => {})
+    await blurEl(input)
 
     expect(mocks.updateProject).toHaveBeenNthCalledWith(1, 'p1', {
       workspace: '/outside/ws',
@@ -716,8 +713,7 @@ describe('ProjectTab — рабочий каталог (ADR-075)', () => {
     const container = await renderTab()
     const input = container.querySelector('[data-testid="project-workspace-input"]') as HTMLInputElement
     await setInputValue(input, '/outside/ws')
-    await clickEl(container.querySelector('[data-testid="project-workspace-save"]'))
-    await act(async () => {})
+    await blurEl(input)
 
     expect(mocks.updateProject).toHaveBeenCalledTimes(1)
     expect(mocks.notify).toHaveBeenCalledWith(
