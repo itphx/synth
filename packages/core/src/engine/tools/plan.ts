@@ -10,7 +10,7 @@ import type { ProjectStoreContract } from '../../storage/project-store.js';
 import { isAborted, abortedResult } from './abort.js';
 import { canEditProject } from './project-access.js';
 import { loadSessionProject, loadWritableSessionProject } from './project-manage.js';
-import type { PrincipalExtra } from './project-resolve.js';
+import { actorFromExtra, type PrincipalExtra } from './project-resolve.js';
 import { t as sm, i18n as i18nMeta } from '../system-messages.js';
 import { argErrorResult } from './arg-error.js';
 import { embedMultiline } from '../markdown.js';
@@ -405,14 +405,18 @@ export const planWriteTool: ToolDefinition = {
     try {
       switch (params.action) {
         case 'create_item':
-          savedPlan = await service.createItem(project.id, {
-            title: params.title,
-            ...(params.description !== undefined ? { description: params.description } : {}),
-            ...(params.columnId !== undefined ? { columnId: params.columnId } : {}),
-            ...(params.priority !== undefined ? { priority: params.priority } : {}),
-            ...(params.dependsOn !== undefined ? { dependsOn: params.dependsOn } : {}),
-            ...(params.tags !== undefined ? { tags: params.tags } : {}),
-          });
+          savedPlan = await service.createItem(
+            project.id,
+            {
+              title: params.title,
+              ...(params.description !== undefined ? { description: params.description } : {}),
+              ...(params.columnId !== undefined ? { columnId: params.columnId } : {}),
+              ...(params.priority !== undefined ? { priority: params.priority } : {}),
+              ...(params.dependsOn !== undefined ? { dependsOn: params.dependsOn } : {}),
+              ...(params.tags !== undefined ? { tags: params.tags } : {}),
+            },
+            { actor: actorFromExtra(extra) },
+          );
           break;
         case 'update_item':
           savedPlan = await service.updateItem(project.id, params.itemId, {

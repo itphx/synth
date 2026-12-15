@@ -8,6 +8,7 @@ import { publishSessionSummary } from '../../sessions/session-events.js';
 import { t as sm, i18n as i18nMeta } from '../system-messages.js';
 import { argErrorResult } from './arg-error.js';
 import { embedMultiline } from '../markdown.js';
+import { actorFromExtra, type PrincipalExtra } from './project-resolve.js';
 import {
   SessionArchivedError,
   TodoService,
@@ -337,8 +338,11 @@ export const todoWriteTool: ToolDefinition = {
 
     const todos = params.todos.map(toTodoItem);
 
+    let saved: TodoItem[];
     try {
-      await todoServiceWithHook(extra).replaceAll(todoSessionId, todos);
+      saved = await todoServiceWithHook(extra).replaceAll(todoSessionId, todos, {
+        actor: actorFromExtra(extra as PrincipalExtra | undefined),
+      });
     } catch (err) {
       return {
         content: sm('todo.save_error', { error: todoServiceError(err) }),
@@ -348,12 +352,12 @@ export const todoWriteTool: ToolDefinition = {
 
     extra!.eventBus?.publish(todoSessionId, 'todos.updated', {
       session_id: todoSessionId,
-      todos,
+      todos: saved,
     });
 
     return {
-      content: renderTodoList(todos),
-      metadata: { todos },
+      content: renderTodoList(saved),
+      metadata: { todos: saved },
     };
   },
 };
@@ -455,6 +459,7 @@ export const todoAddTool: ToolDefinition = {
           ...(one.priority !== undefined ? { priority: one.priority } : {}),
           ...(one.planItemId !== undefined ? { planItemId: one.planItemId } : {}),
         })),
+        { actor: actorFromExtra(extra as PrincipalExtra | undefined) },
       );
     } catch (err) {
       return {

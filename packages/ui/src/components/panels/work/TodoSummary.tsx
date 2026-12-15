@@ -3,6 +3,7 @@ import { Fragment, useState } from 'react'
 import type { TodoItem, TodoPriority, TodoStatus } from '@itphx/synth-shared/types'
 
 import { useI18n } from '@/lib/i18n'
+import { formatDateTime } from '@/lib/formatDate'
 import { markdownToPlain } from '@/lib/markdown/plain'
 import { Icon } from '@/components/icon/Icon'
 import {
@@ -110,7 +111,7 @@ export function TodoSummary({
   adding: addingProp,
   onAddingChange,
 }: TodoSummaryProps) {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const [addingState, setAddingState] = useState(false)
   const adding = addingProp ?? addingState
   const setAdding = (next: boolean) => {
@@ -171,6 +172,15 @@ export function TodoSummary({
         value: todo.priority ? t(TODO_PRIORITY_LABEL_KEYS[todo.priority]) : t('work.todo.priorityNone'),
       },
     ]
+    if (todo.createdBy) {
+      fields.push({ label: t('work.todo.field.createdBy'), value: todo.createdBy })
+    }
+    if (todo.createdAt) {
+      fields.push({
+        label: t('work.todo.field.createdAt'),
+        value: formatDateTime(todo.createdAt, locale),
+      })
+    }
     if (todo.planItemId) {
       fields.push({
         label: t('work.todo.field.planItem'),

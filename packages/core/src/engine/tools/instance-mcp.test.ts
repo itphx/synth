@@ -127,6 +127,7 @@ function makeManager(status: 'connected' | 'error' | 'circuit-open' | 'disconnec
     getServerScopeId: vi.fn(() => null),
     setServerTrusts: vi.fn(),
     setServerAuthors: vi.fn(),
+    setServerCreatedAts: vi.fn(),
     setDefaultServers: vi.fn(),
     setServerSystemEnabled: vi.fn(),
   } as unknown as McpManager;

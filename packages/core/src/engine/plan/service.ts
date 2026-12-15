@@ -277,7 +277,11 @@ export class PlanService {
   }
 
   /** Создать пункт плана. */
-  async createItem(projectId: string, input: PlanItemCreateInput): Promise<ProjectPlan> {
+  async createItem(
+    projectId: string,
+    input: PlanItemCreateInput,
+    opts?: { actor?: string },
+  ): Promise<ProjectPlan> {
     if (!input.title?.trim()) throw new PlanValidationError('Item title is required');
     if (input.title.length > PLAN_ITEM_TITLE_MAX) {
       throw new PlanValidationError(`Item title exceeds ${PLAN_ITEM_TITLE_MAX} characters`);
@@ -297,6 +301,7 @@ export class PlanService {
         order: sortedItems(plan, column.id).length,
         dependsOn: input.dependsOn ?? [],
         ...(input.tags !== undefined ? { tags: input.tags } : {}),
+        ...(opts?.actor !== undefined ? { createdBy: opts.actor } : {}),
         createdAt: now,
         updatedAt: now,
       };

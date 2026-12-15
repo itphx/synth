@@ -26,6 +26,10 @@ export interface Snippet {
   scope: SnippetScope
   /** Файл-источник (absolute path). */
   file: string
+  /** Кто создал сниппет (userId из frontmatter `createdBy`; у legacy-файлов может отсутствовать). */
+  createdBy?: string
+  /** Когда создан сниппет (ISO из frontmatter `createdAt`; для legacy — mtime файла). */
+  createdAt?: string
   /** Доверен ли источник: `false` — сниппет не раскрывается. */
   trusted: boolean
 }

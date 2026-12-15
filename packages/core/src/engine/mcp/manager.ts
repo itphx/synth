@@ -102,6 +102,8 @@ interface ServerEntry {
   registeredToolNames: string[];
   errorCount: number;
   lastErrorTime: number;
+  /** Время установления текущего соединения (ISO) — для «Подробнее» в UI. */
+  connectedAt?: string;
 }
 
 /** Нормализация списка скрытых серверов: trim, без пустых имён, без дублей. */
@@ -134,6 +136,8 @@ export class McpManager {
   private _serverTrusts = new Map<string, McpRegistryTrust>();
   /** ADR-071 §2.5: авторы записей реестра (имя → автор) для отображения. */
   private _serverAuthors = new Map<string, McpRegistryAuthor>();
+  /** Имя → ISO-время добавления записи в реестр MCP (для «Подробнее»). */
+  private _serverCreatedAts = new Map<string, string>();
   /**
    * ADR-071 §2.4: instance-серверы, включённые по умолчанию (`enabledByDefault`).
    * Переосмыслено: сид для НОВЫХ ПРОЕКТОВ. `null` — явный набор не задан, берётся
@@ -717,6 +721,16 @@ export class McpManager {
     return this._serverAuthors.get(name) ?? null;
   }
 
+  /** Время добавления записи в реестр (ISO; undefined — legacy/внереестровый). */
+  setServerCreatedAts(map: Record<string, string>): void {
+    this._serverCreatedAts = new Map(Object.entries(map ?? {}));
+  }
+
+  /** Время добавления записи в реестр (`undefined` — нет записи/времени). */
+  getServerCreatedAt(name: string): string | undefined {
+    return this._serverCreatedAts.get(name);
+  }
+
   /**
    * ADR-071 §2.4: instance default-on набор (`enabledByDefault` из реестра).
    * Если не задан явно — деривируется из `config.enabledByDefault`.
@@ -865,6 +879,16 @@ export class McpManager {
   }
 
   /**
+   * Время установления **текущего** соединения (ISO). `undefined` — сервер не
+   * подключён или соединение установлено до появления поля.
+   */
+  getServerConnectedAt(name: string): string | undefined {
+    const entry = this._servers.get(name);
+    if (!entry || !entry.client.isConnected) return undefined;
+    return entry.connectedAt;
+  }
+
+  /**
    * ADR-071 §2.2: статус подключения сервера для volatile-блока `mcp.status`.
    * `disabled` (opt-out/конфиг) определяется вызывающей стороной — менеджер
    * знает только транспортное состояние. Возвращает:
@@ -919,6 +943,7 @@ export class McpManager {
         registeredToolNames: [],
         errorCount: 0,
         lastErrorTime: 0,
+        connectedAt: new Date().toISOString(),
       });
     } catch (err) {
       this._recordError(name);

@@ -351,6 +351,57 @@ describe('RBAC /api/v2/snippets', () => {
   });
 });
 
+describe('Авторство сниппета (createdBy/createdAt)', () => {
+  interface SnippetMeta {
+    name?: string;
+    createdBy?: string;
+    createdAt?: string;
+  }
+
+  it('POST ставит createdBy текущего пользователя и createdAt', async () => {
+    const { app } = makeApp();
+    const created = await send(app, 'POST', '/api/v2/snippets', {
+      name: 'authored',
+      body: 'текст',
+      scope: 'user',
+    }, 'user-1');
+    expect(created.status).toBe(201);
+    const body = (await created.json()) as SnippetMeta;
+    expect(body.createdBy).toBe('user-1');
+    expect(body.createdAt).toBeTruthy();
+  });
+
+  it('PATCH правка и переименование сохраняют createdBy/createdAt', async () => {
+    const { app } = makeApp();
+    const createdRes = await send(app, 'POST', '/api/v2/snippets', {
+      name: 'authored',
+      body: 'текст',
+      scope: 'user',
+    }, 'user-1');
+    const created = (await createdRes.json()) as SnippetMeta;
+
+    const patched = await send(app, 'PATCH', '/api/v2/snippets/authored', {
+      body: 'новый',
+      scope: 'user',
+    }, 'user-1');
+    expect(patched.status).toBe(200);
+    const updated = (await patched.json()) as SnippetMeta;
+    expect(updated.createdBy).toBe('user-1');
+    expect(updated.createdAt).toBe(created.createdAt);
+
+    const renamed = await send(app, 'PATCH', '/api/v2/snippets/authored', {
+      name: 'renamed',
+      body: 'новый',
+      scope: 'user',
+    }, 'user-1');
+    expect(renamed.status).toBe(200);
+    const renamedBody = (await renamed.json()) as SnippetMeta;
+    expect(renamedBody.name).toBe('renamed');
+    expect(renamedBody.createdBy).toBe('user-1');
+    expect(renamedBody.createdAt).toBe(created.createdAt);
+  });
+});
+
 describe('POST /api/v2/snippets/expand — раскрытие', () => {
   it('раскрывает #name и оставляет неизвестный токен текстом', async () => {
     const { app } = makeApp();

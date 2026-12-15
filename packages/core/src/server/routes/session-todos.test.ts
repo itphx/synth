@@ -54,6 +54,30 @@ describe('HTTP списка задач сессии (ADR-130)', () => {
     return app;
   }
 
+  it('POST /todos ставит createdBy из resolveUserId и createdAt', async () => {
+    const app = new Hono();
+    app.route(
+      '/api/v2/sessions',
+      createSessionTodoRoutes({
+        requireAuth: async (_c: Context, next: Next) => { await next(); },
+        sessionManager,
+        eventBus,
+        resolveUserId: () => 'alice',
+      }),
+    );
+    const created = await app.request(`/api/v2/sessions/${sessionId}/todos`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ content: 'шаг' }),
+    });
+    expect(created.status).toBe(200);
+    const body = (await created.json()) as {
+      todos: Array<{ createdBy?: string; createdAt?: string }>;
+    };
+    expect(body.todos[0]!.createdBy).toBe('alice');
+    expect(body.todos[0]!.createdAt).toBeTruthy();
+  });
+
   it('POST/GET/PATCH/DELETE пункта ToDo', async () => {
     const app = makeLocalApp();
     const created = await app.request(`/api/v2/sessions/${sessionId}/todos`, {

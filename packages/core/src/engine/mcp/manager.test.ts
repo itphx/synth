@@ -143,6 +143,31 @@ describe('McpManager', () => {
     expect(servers[0]!.connected).toBe(false);
   });
 
+  it('getServerCreatedAt/getServerConnectedAt: время записи и текущего соединения', async () => {
+    manager.setServerCreatedAts({ 'test-server': '2026-01-01T00:00:00.000Z' });
+    expect(manager.getServerCreatedAt('test-server')).toBe('2026-01-01T00:00:00.000Z');
+    expect(manager.getServerCreatedAt('unknown')).toBeUndefined();
+
+    // До подключения connectedAt нет.
+    expect(manager.getServerConnectedAt('test-server')).toBeUndefined();
+
+    mockClientConnected = true;
+    await manager.connectServer('test-server');
+    const connectedAt = manager.getServerConnectedAt('test-server');
+    expect(connectedAt).toBeTruthy();
+    expect(Number.isNaN(Date.parse(connectedAt!))).toBe(false);
+
+    // Соединение потеряно — connectedAt не отдаётся.
+    mockClientConnected = false;
+    expect(manager.getServerConnectedAt('test-server')).toBeUndefined();
+
+    // После отключения и переподключения время обновляется.
+    await manager.disconnectServer('test-server');
+    mockClientConnected = true;
+    await manager.connectServer('test-server');
+    expect(manager.getServerConnectedAt('test-server')).toBeTruthy();
+  });
+
   it('connectServer подключает сервер', async () => {
     mockClientConnected = true;
     await manager.connectServer('test-server');

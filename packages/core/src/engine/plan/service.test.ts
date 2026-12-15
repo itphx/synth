@@ -47,6 +47,23 @@ describe('PlanService', () => {
     expect(stored.plan!.items).toHaveLength(1);
   });
 
+  it('createItem с actor ставит createdBy; updateItem/moveItem его не меняют', async () => {
+    const plan = await service.createItem(projectId, { title: 'A' }, { actor: 'alice' });
+    const item = plan.items[0]!;
+    expect(item.createdBy).toBe('alice');
+
+    const updated = await service.updateItem(projectId, item.id, { title: 'A2' });
+    expect(updated.items[0]!.createdBy).toBe('alice');
+
+    const moved = await service.moveItem(projectId, item.id, { columnId: 'done' });
+    expect(moved.items[0]!.createdBy).toBe('alice');
+  });
+
+  it('createItem без actor — createdBy отсутствует (legacy-совместимость)', async () => {
+    const plan = await service.createItem(projectId, { title: 'A' });
+    expect(plan.items[0]!.createdBy).toBeUndefined();
+  });
+
   it('без columnId берёт первую колонку по order, если backlog отсутствует', async () => {
     await store.mutate(projectId, (project) => {
       project.plan = {

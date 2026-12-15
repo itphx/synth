@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useI18n } from '@/lib/i18n'
+import { formatDateTime } from '@/lib/formatDate'
 import { snippetsApi, type Snippet, type SnippetScope } from '@/lib/api/snippets'
 import { useSnippetsStore } from '@/stores/snippetsStore'
-import { PanelCard, type PanelCardBadge } from '../ui/PanelCard'
+import { PanelCard, type PanelCardBadge, type PanelCardField } from '../ui/PanelCard'
 import {
   PanelAddButton,
   PanelField,
@@ -43,7 +44,7 @@ export function SnippetScopeEditor({
   /** `panel` — стандартный список правой панели (своя `PanelSection`, «+» в шапке, `PanelEditor` в карточке). */
   variant?: 'default' | 'panel'
 }) {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const [items, setItems] = useState<Snippet[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -165,6 +166,21 @@ export function SnippetScopeEditor({
     }
   }
 
+  /** Поля «Подробностей» сниппета: создатель и время создания (когда есть). */
+  const snippetDetailFields = (item: Snippet): PanelCardField[] => {
+    const fields: PanelCardField[] = []
+    if (item.createdBy) {
+      fields.push({ label: t('snippets.field.createdBy'), value: item.createdBy })
+    }
+    if (item.createdAt) {
+      fields.push({
+        label: t('snippets.field.createdAt'),
+        value: formatDateTime(item.createdAt, locale),
+      })
+    }
+    return fields
+  }
+
   const panelFields = (
     <>
       <PanelField label={t('snippets.name')}>
@@ -258,6 +274,7 @@ export function SnippetScopeEditor({
               if (!item.trusted) {
                 badges.push({ label: t('snippets.untrusted'), tone: 'warning' })
               }
+              const detailFields = snippetDetailFields(item)
               return (
                 <PanelCard
                   key={`${item.scope}:${item.name}`}
@@ -267,6 +284,7 @@ export function SnippetScopeEditor({
                   badges={badges}
                   details={{
                     testId: `${snippetTestId}-details`,
+                    ...(detailFields.length > 0 ? { fields: detailFields } : {}),
                     content: (
                       <div className="flex flex-col gap-0.5">
                         {item.description && <span>{item.description}</span>}
@@ -395,6 +413,7 @@ export function SnippetScopeEditor({
             if (!item.trusted) {
               badges.push({ label: t('snippets.untrusted'), tone: 'warning' })
             }
+            const detailFields = snippetDetailFields(item)
             return (
               <PanelCard
                 key={`${item.scope}:${item.name}`}
@@ -412,6 +431,7 @@ export function SnippetScopeEditor({
                 badges={badges}
                 details={{
                   testId: `${snippetTestId}-details`,
+                  ...(detailFields.length > 0 ? { fields: detailFields } : {}),
                   content: (
                     <div className="flex flex-col gap-0.5">
                       {item.description && <span>{item.description}</span>}

@@ -22,6 +22,10 @@ corresponding tag range.
 
 ## [Unreleased]
 
+### Added
+
+- **Creator and creation time for entities (shown in “Details”).** ToDo items get `createdBy`/`createdAt` (the `todo_add`/`todo_write` tools and `POST /sessions/:id/todos` stamp them with the actor), plan items get `createdBy` (`plan_write` and `POST /projects/:id/plan/items`); project invariants get the `invariantsMeta` metadata (`createdBy`/`createdAt` of the first write and `updatedBy`/`updatedAt` of the last one; exposed as `invariants_meta` in `GET/PUT /projects/:id/invariants` and in the project DTO); project snippets store `createdBy`/`createdAt` in their frontmatter (legacy ones without a date fall back to the file mtime); MCP servers gain `createdAt` (registry record) and `connectedAt` (current connection time) in `McpServerEffective`. In the right panel the card “Details” show “Creator”/“Created” (ToDo, plan, invariants, snippets), invariants additionally show “Updated by”/“Updated”, and MCP shows “Creator”, “Connected” and “Added”.
+
 ### Changed
 
 - **Project settings are auto-saved.** The “Save access” button is gone (access saves automatically on any change, ~500 ms debounce, rolls back to the server state on error), likewise “Save”/“Revert”/“Clear restrictions” in “Models and agents” (debounced auto-save; an empty allowlist means no restrictions) and “Save” in “Working directory” (saved on picker choice, Enter/blur, with the outside-root confirmation). Invariants are a standard `PanelCard` with text (click to expand), an inline `PanelEditor` right in the panel, and a window-opening button in the section header.

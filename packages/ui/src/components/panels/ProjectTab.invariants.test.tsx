@@ -72,6 +72,7 @@ vi.mock('./work/WorkModal', () => ({
 }))
 
 import { I18nProvider, useI18nStore } from '@/lib/i18n'
+import { formatDateTime } from '@/lib/formatDate'
 import { dict as enDict } from '@/lib/i18n/messages/en'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { ProjectTab } from './ProjectTab'
@@ -278,6 +279,99 @@ describe('ProjectTab — инварианты (PROP-054)', () => {
     const add = container.querySelector('[data-testid="project-invariants-add"]')!
     expect(add).toBeTruthy()
     expect(add.getAttribute('aria-label')).toBe(enDict['work.invariants.edit'])
+  })
+
+  it('«Подробности» показывают создателя, время создания, автора и время изменения', async () => {
+    const createdAt = '2026-11-01T00:00:00.000Z'
+    const updatedAt = '2026-11-02T00:00:00.000Z'
+    const project = {
+      ...PROJECT,
+      invariants: 'правило',
+      invariants_meta: {
+        createdBy: 'u1',
+        createdAt,
+        updatedBy: 'u2',
+        updatedAt,
+      },
+    }
+    mocks.getProject.mockResolvedValue(project)
+    useProjectsStore.setState({ projects: [project] as never })
+
+    const container = await renderTab()
+
+    const details = container.querySelector(
+      '[data-testid="project-invariants-details"]',
+    ) as HTMLDetailsElement
+    expect(details).toBeTruthy()
+    await act(async () => {
+      details.querySelector('summary')!.click()
+    })
+    const text = details.textContent ?? ''
+    expect(text).toContain(enDict['projectTab.invariants.field.createdBy'])
+    expect(text).toContain('u1')
+    expect(text).toContain(enDict['projectTab.invariants.field.createdAt'])
+    expect(text).toContain(formatDateTime(createdAt, 'en'))
+    expect(text).toContain(enDict['projectTab.invariants.field.updatedBy'])
+    expect(text).toContain('u2')
+    expect(text).toContain(enDict['projectTab.invariants.field.updatedAt'])
+    expect(text).toContain(formatDateTime(updatedAt, 'en'))
+  })
+
+  it('в «Подробностях» только присутствующие поля меты', async () => {
+    const project = {
+      ...PROJECT,
+      invariants: 'правило',
+      invariants_meta: { updatedAt: '2026-11-02T00:00:00.000Z' },
+    }
+    mocks.getProject.mockResolvedValue(project)
+    useProjectsStore.setState({ projects: [project] as never })
+
+    const container = await renderTab()
+    const details = container.querySelector(
+      '[data-testid="project-invariants-details"]',
+    ) as HTMLDetailsElement
+    expect(details).toBeTruthy()
+    expect(details.textContent).toContain(enDict['projectTab.invariants.field.updatedAt'])
+    expect(details.textContent).not.toContain(enDict['projectTab.invariants.field.createdBy'])
+    expect(details.textContent).not.toContain(enDict['projectTab.invariants.field.updatedBy'])
+  })
+
+  it('без invariants_meta блок «Подробности» не рисуется', async () => {
+    const project = { ...PROJECT, invariants: 'правило', invariants_meta: null }
+    mocks.getProject.mockResolvedValue(project)
+    useProjectsStore.setState({ projects: [project] as never })
+
+    const container = await renderTab()
+    expect(container.querySelector('[data-testid="project-invariants"]')).toBeTruthy()
+    expect(container.querySelector('[data-testid="project-invariants-details"]')).toBeNull()
+  })
+
+  it('после сохранения мета из ответа PATCH попадает в «Подробности»', async () => {
+    const project = { ...PROJECT, invariants: 'правило' }
+    const updatedAt = '2026-11-03T12:00:00.000Z'
+    mocks.getProject.mockResolvedValue(project)
+    useProjectsStore.setState({ projects: [project] as never })
+    mocks.updateProject.mockImplementationOnce(async (_id: string, body: Record<string, unknown>) => ({
+      ...PROJECT,
+      invariants: (body.invariants as string) ?? '',
+      invariants_meta: { createdBy: 'u1', createdAt: updatedAt, updatedBy: 'u1', updatedAt },
+    }))
+
+    const container = await renderTab()
+    await clickEl(container.querySelector('[data-testid="project-invariants-add"]'))
+    const textarea = container.querySelector(
+      '[data-testid="project-invariants-textarea"]',
+    ) as HTMLTextAreaElement
+    await setTextAreaValue(textarea, 'новое правило')
+    await clickEl(container.querySelector('[data-testid="project-invariants-save"]'))
+    await act(async () => {})
+
+    const details = container.querySelector(
+      '[data-testid="project-invariants-details"]',
+    ) as HTMLDetailsElement
+    expect(details).toBeTruthy()
+    expect(details.textContent).toContain(enDict['projectTab.invariants.field.updatedBy'])
+    expect(details.textContent).toContain('u1')
   })
 
   it('VIEWER не видит кнопки правки инвариантов', async () => {

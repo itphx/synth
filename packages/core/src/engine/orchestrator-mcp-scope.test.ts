@@ -82,7 +82,12 @@ class ToolCaptureProvider extends BaseProvider {
 }
 
 /** Мок McpManager: лениво регистрирует MCP-тулы активных серверов. */
-function makeMockMcpManager(opts: { defaultOn?: string[]; descriptions?: Record<string, string> } = {}): McpManager {
+function makeMockMcpManager(opts: {
+  defaultOn?: string[];
+  descriptions?: Record<string, string>;
+  createdAt?: Record<string, string>;
+  connectedAt?: Record<string, string>;
+} = {}): McpManager {
   const tools: Record<string, string[]> = { srvA: ['search'], srvB: ['fetch'], projSrv: ['deploy'] };
   const descriptions: Record<string, string> = opts.descriptions ?? {
     srvA: 'Сервер A',
@@ -141,6 +146,13 @@ function makeMockMcpManager(opts: { defaultOn?: string[]; descriptions?: Record<
     },
     getServerAuthor() {
       return null;
+    },
+    getServerCreatedAt(name: string) {
+      return opts.createdAt?.[name];
+    },
+    getServerConnectedAt(name: string) {
+      // Время соединения есть только у реально подключённого сервера.
+      return connected.has(name) ? opts.connectedAt?.[name] : undefined;
     },
     isDefaultServer(name: string) {
       return (opts.defaultOn ?? []).includes(name);
@@ -450,6 +462,26 @@ describe('ChatOrchestrator — per-session MCP scope (ADR-071 §2.1)', () => {
     expect(servers.find((s) => s.name === 'srvB')).toBeDefined();
     expect(servers.find((s) => s.name === 'srvB')!.description).toBeUndefined();
     expect('description' in servers.find((s) => s.name === 'srvB')!).toBe(false);
+  });
+
+  it('resolveMcpServers отдаёт createdAt из реестра и connectedAt подключённого сервера', async () => {
+    orchestrator = makeOrchestrator(makeMockMcpManager({
+      createdAt: { srvA: '2026-01-01T00:00:00.000Z' },
+      connectedAt: { srvA: '2026-01-02T00:00:00.000Z' },
+    }));
+    const session = await createSession([], ['srvA', 'srvB']);
+    await runTurn(session.id);
+
+    const servers = await orchestrator.resolveMcpServers(session);
+    const srvA = servers.find((s) => s.name === 'srvA')!;
+    expect(srvA.createdAt).toBe('2026-01-01T00:00:00.000Z');
+    expect(srvA.connectedAt).toBe('2026-01-02T00:00:00.000Z');
+
+    // У сервера без записи в реестре/времени соединения поля не появляются.
+    const srvB = servers.find((s) => s.name === 'srvB')!;
+    expect(srvB.createdAt).toBeUndefined();
+    expect('createdAt' in srvB).toBe(false);
+    expect(srvB.connectedAt).toBeUndefined();
   });
 
   /** PROP-146: проектная запись реестра видна только сессии своего проекта. */

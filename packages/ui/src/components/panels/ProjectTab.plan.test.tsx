@@ -81,6 +81,7 @@ vi.mock('./work/WorkModal', () => ({
 }))
 
 import { I18nProvider, useI18nStore } from '@/lib/i18n'
+import { formatDateTime } from '@/lib/formatDate'
 import { dict as enDict } from '@/lib/i18n/messages/en'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { ProjectTab } from './ProjectTab'
@@ -396,6 +397,40 @@ describe('ProjectTab — компактный план (PROP-054)', () => {
     expect(container.querySelector('[data-testid="plan-summary-item-i1-delete"]')).toBeNull()
     const last = mocks.workModalProps[mocks.workModalProps.length - 1]
     expect(last.canEdit).toBe(false)
+  })
+
+  it('«Подробности» пункта плана показывают создателя и время создания', async () => {
+    const createdAt = '2026-11-01T00:00:00.000Z'
+    const plan = {
+      ...PLAN,
+      items: [
+        { ...makeItem('i1', 'c1', 0), createdBy: 'u1', createdAt },
+        { ...makeItem('i2', 'c1', 1), createdBy: undefined, createdAt: undefined },
+      ],
+    }
+    mocks.getProject.mockResolvedValue({ ...PROJECT, plan })
+    useProjectsStore.setState({ projects: [{ ...PROJECT, plan }] as never })
+
+    const container = await renderTab()
+
+    const details = container.querySelector(
+      '[data-testid="plan-summary-item-i1-details"]',
+    ) as HTMLDetailsElement
+    expect(details).toBeTruthy()
+    await act(async () => {
+      details.querySelector('summary')!.click()
+    })
+    expect(details.textContent).toContain(enDict['work.plan.field.createdBy'])
+    expect(details.textContent).toContain('u1')
+    expect(details.textContent).toContain(enDict['work.plan.field.createdAt'])
+    expect(details.textContent).toContain(formatDateTime(createdAt, 'en'))
+
+    const withoutMeta = container.querySelector(
+      '[data-testid="plan-summary-item-i2-details"]',
+    ) as HTMLDetailsElement
+    expect(withoutMeta).toBeTruthy()
+    expect(withoutMeta.textContent).not.toContain(enDict['work.plan.field.createdBy'])
+    expect(withoutMeta.textContent).not.toContain(enDict['work.plan.field.createdAt'])
   })
 
   it('удаление пункта плана — с подтверждением', async () => {

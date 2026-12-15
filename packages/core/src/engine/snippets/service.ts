@@ -1,8 +1,9 @@
-import { mkdir, rm, stat, writeFile, rename } from 'node:fs/promises';
+import { mkdir, readFile, rm, stat, writeFile, rename } from 'node:fs/promises';
 import { join } from 'node:path';
-import { atomicWrite, stringifyFrontmatter } from '@itphx/synth-shared';
+import { atomicWrite, nowISO, parseFrontmatter, stringifyFrontmatter } from '@itphx/synth-shared';
 import { isProjectTrusted } from '../skills/trust.js';
 import {
+  asIsoTimestamp,
   buildSnippetSources,
   instanceSnippetsDir,
   projectSnippetsDir,
@@ -71,6 +72,14 @@ export interface SnippetWriteInput extends SnippetScopeContext {
   description?: string;
   aliases?: string[];
   scope: SnippetScope;
+  /** Автор создания (frontmatter `createdBy`); в `create` штампует `createdAt: now` */
+  createdBy?: string;
+  /**
+   * Исходное время создания (frontmatter `createdAt`) — передаётся при
+   * переименовании/переносе, чтобы сохранить оригинал; в обычном `create`
+   * не задаётся (тогда `createdAt` ставится как `nowISO()`).
+   */
+  createdAt?: string;
 }
 
 /** Идентификатор пользователя в пути: без разделителей и `..`. */
@@ -146,19 +155,35 @@ export class SnippetService {
     if (await exists(target.file)) {
       throw new SnippetError('conflict', `Сниппет "${name}" уже существует: ${target.file}`);
     }
-    await this._write(target, input);
-    return this._toSnippet(name, input, target);
+    // Авторство: `createdBy` штампует `createdAt` (если время не передано
+    // явно — например, при переименовании/переносе старого сниппета).
+    const createdBy = input.createdBy?.trim() || undefined;
+    const createdAt = input.createdAt?.trim() || (createdBy ? nowISO() : undefined);
+    const normalized: SnippetWriteInput = {
+      ...input,
+      ...(createdBy ? { createdBy } : {}),
+      ...(createdAt ? { createdAt } : {}),
+    };
+    await this._write(target, normalized);
+    return this._toSnippet(name, normalized, target);
   }
 
-  /** Обновление существующего сниппета. */
+  /** Обновление существующего сниппета (с сохранением `createdBy`/`createdAt`). */
   async update(input: SnippetWriteInput): Promise<Snippet> {
     const target = this._resolveTarget(input);
     const name = input.name.trim();
     if (!(await exists(target.file))) {
       throw new SnippetError('not-found', `Сниппет "${name}" не найден: ${target.file}`);
     }
-    await this._write(target, input);
-    return this._toSnippet(name, input, target);
+    // Создатель/время создания — из существующего файла: правка их не затирает.
+    const origin = await readSnippetOrigin(target.file);
+    const normalized: SnippetWriteInput = {
+      ...input,
+      ...(origin.createdBy !== undefined ? { createdBy: origin.createdBy } : {}),
+      ...(origin.createdAt !== undefined ? { createdAt: origin.createdAt } : {}),
+    };
+    await this._write(target, normalized);
+    return this._toSnippet(name, normalized, target);
   }
 
   /** Удаление сниппета. `false` — файла нет (идемпотентно). */
@@ -184,11 +209,15 @@ export class SnippetService {
     const name = input.name.trim();
     const aliases = normalizeAliases(input.aliases ?? [], name);
     const description = input.description?.trim();
+    const createdBy = input.createdBy?.trim() || undefined;
+    const createdAt = input.createdAt?.trim() || undefined;
     const content = stringifyFrontmatter(
       {
         name,
         ...(description ? { description } : {}),
         ...(aliases.length > 0 ? { aliases } : {}),
+        ...(createdBy ? { createdBy } : {}),
+        ...(createdAt ? { createdAt } : {}),
       },
       input.body.trim(),
     );
@@ -203,6 +232,8 @@ export class SnippetService {
   }
 
   private _toSnippet(name: string, input: SnippetWriteInput, target: SnippetTarget): Snippet {
+    const createdBy = input.createdBy?.trim() || undefined;
+    const createdAt = input.createdAt?.trim() || undefined;
     return {
       name,
       description: input.description?.trim(),
@@ -210,6 +241,8 @@ export class SnippetService {
       body: input.body.trim(),
       scope: input.scope,
       file: target.file,
+      ...(createdBy !== undefined ? { createdBy } : {}),
+      ...(createdAt !== undefined ? { createdAt } : {}),
       trusted: target.trusted,
     };
   }
@@ -288,5 +321,40 @@ async function exists(path: string): Promise<boolean> {
     return true;
   } catch {
     return false;
+  }
+}
+
+/**
+ * Создатель/время создания существующего файла сниппета (для `update`).
+ *
+ * Читает frontmatter (`createdBy`/`createdAt`); если `createdAt` в frontmatter
+ * нет (legacy-сниппет) — время модификации файла (тот же фоллбек, что у
+ * discovery при сканировании). Ошибка чтения/стата — пустой результат: правка
+ * не должна падать из-за метаданных.
+ */
+async function readSnippetOrigin(
+  file: string,
+): Promise<{ createdBy?: string; createdAt?: string }> {
+  try {
+    const raw = await readFile(file, 'utf-8');
+    const data = parseFrontmatter(raw).data;
+    const createdBy =
+      typeof data.createdBy === 'string' && data.createdBy.trim()
+        ? data.createdBy.trim()
+        : undefined;
+    let createdAt = asIsoTimestamp(data.createdAt);
+    if (createdAt === undefined) {
+      try {
+        createdAt = (await stat(file)).mtime.toISOString();
+      } catch {
+        createdAt = undefined;
+      }
+    }
+    return {
+      ...(createdBy !== undefined ? { createdBy } : {}),
+      ...(createdAt !== undefined ? { createdAt } : {}),
+    };
+  } catch {
+    return {};
   }
 }

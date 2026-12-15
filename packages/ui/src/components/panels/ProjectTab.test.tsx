@@ -64,6 +64,7 @@ vi.mock('@/components/ui/popover', async () => {
 
 import type { VaultSecretMeta } from '@itphx/synth-shared'
 import { I18nProvider, useI18nStore } from '@/lib/i18n'
+import { formatDateTime } from '@/lib/formatDate'
 import { dict as enDict } from '@/lib/i18n/messages/en'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { ProjectTab } from './ProjectTab'
@@ -267,6 +268,60 @@ describe('ProjectTab — проектный MCP-скоуп (ADR-071 §2.4, PROP-
     expect(prjRow.querySelector('[data-testid="project-mcp-prj-delete"]')).not.toBeNull()
     // Проектная запись доступна сессиям проекта по умолчанию — тумблеров нет.
     expect(prjRow.querySelectorAll('button[role="switch"]')).toHaveLength(0)
+  })
+
+  it('«Подробности» MCP-сервера показывают создателя и время добавления записи', async () => {
+    const createdAt = '2026-11-01T09:15:00.000Z'
+    mocks.getProjectMcp.mockResolvedValue({
+      enabled: [],
+      defaultOn: [],
+      knownServers: ['prj'],
+    })
+    mocks.getMcpRegistry.mockResolvedValue({
+      entries: [
+        {
+          ...REGISTRY[2],
+          author: { userId: 'u1', username: 'owner' },
+          createdAt,
+        },
+      ],
+    })
+
+    const container = await renderTab()
+    const details = container.querySelector(
+      '[data-testid="project-mcp-prj-details"]',
+    ) as HTMLDetailsElement
+    expect(details).toBeTruthy()
+    await act(async () => {
+      details.querySelector('summary')!.click()
+    })
+    const text = details.textContent ?? ''
+    expect(text).toContain(enDict['mcp.field.author'])
+    expect(text).toContain('owner')
+    expect(text).toContain(enDict['mcp.field.createdAt'])
+    expect(text).toContain(formatDateTime(createdAt, 'en'))
+    // Прежняя подсказка остаётся в «Подробностях».
+    expect(text).toContain(enDict['projectTab.mcp.projectHint'])
+  })
+
+  it('запись без автора/времени и сервер из config — «Подробности» как раньше', async () => {
+    mocks.getProjectMcp.mockResolvedValue({
+      enabled: [],
+      defaultOn: [],
+      knownServers: ['sys', 'cfg'],
+    })
+    mocks.getMcpRegistry.mockResolvedValue({ entries: [REGISTRY[0]] })
+
+    const container = await renderTab()
+    const sysDetails = container.querySelector(
+      '[data-testid="project-mcp-sys-details"]',
+    ) as HTMLDetailsElement
+    expect(sysDetails).toBeTruthy()
+    expect(sysDetails.textContent).toContain(enDict['projectTab.mcp.systemHint'])
+    expect(sysDetails.textContent).not.toContain(enDict['mcp.field.author'])
+    expect(sysDetails.textContent).not.toContain(enDict['mcp.field.createdAt'])
+    // Сервер из config (нет записи реестра) — блока «Подробности» нет.
+    expect(container.querySelector('[data-testid="project-mcp-cfg-details"]')).toBeNull()
   })
 
   it('owner задаёт defaultOn → PUT /projects/:id/mcp', async () => {

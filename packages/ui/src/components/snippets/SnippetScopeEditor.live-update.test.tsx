@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/lib/api/snippets', () => ({ snippetsApi: mocks }))
 
 import { I18nProvider, useI18nStore } from '@/lib/i18n'
+import { formatDateTime } from '@/lib/formatDate'
 import { dict as enDict } from '@/lib/i18n/messages/en'
 import { SnippetScopeEditor } from './SnippetScopeEditor'
 import { useSnippetsStore } from '@/stores/snippetsStore'
@@ -59,7 +60,7 @@ async function typeInto(el: HTMLInputElement | HTMLTextAreaElement, value: strin
   await flush()
 }
 
-async function renderEditor(): Promise<HTMLElement> {
+async function renderEditor(variant: 'default' | 'panel' = 'default'): Promise<HTMLElement> {
   useI18nStore.setState({ locale: 'en', dictionary: enDict, loadingLocale: null })
   const container = document.createElement('div')
   document.body.appendChild(container)
@@ -68,7 +69,7 @@ async function renderEditor(): Promise<HTMLElement> {
   await act(async () => {
     root.render(
       <I18nProvider>
-        <SnippetScopeEditor scope="user" canEdit />
+        <SnippetScopeEditor scope="user" canEdit variant={variant} />
       </I18nProvider>,
     )
   })
@@ -163,5 +164,52 @@ describe('SnippetScopeEditor — живое обновление реестра'
     await act(async () => {})
 
     expect(mocks.listSnippets).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('SnippetScopeEditor — метаданные сниппета в «Подробностях»', () => {
+  const createdAt = '2026-11-03T12:00:00.000Z'
+
+  it('показывает создателя и время создания, сохраняя описание и тело', async () => {
+    mocks.listSnippets.mockResolvedValue({
+      snippets: [{ ...snippet('signoff'), createdBy: 'u1', createdAt }],
+    })
+    const container = await renderEditor()
+    const details = byTestId(container, 'snippet-signoff-details') as HTMLDetailsElement
+    expect(details).toBeTruthy()
+    await act(async () => {
+      details.querySelector('summary')!.click()
+    })
+    const text = details.textContent ?? ''
+    expect(text).toContain(enDict['snippets.field.createdBy'])
+    expect(text).toContain('u1')
+    expect(text).toContain(enDict['snippets.field.createdAt'])
+    expect(text).toContain(formatDateTime(createdAt, 'en'))
+    expect(text).toContain('signoff description')
+    expect(text).toContain('signoff text')
+  })
+
+  it('без createdBy/createdAt строки меты не показываются', async () => {
+    const container = await renderEditor()
+    const details = byTestId(container, 'snippet-signoff-details')!
+    const text = details.textContent ?? ''
+    expect(text).toContain('signoff description')
+    expect(text).not.toContain(enDict['snippets.field.createdBy'])
+    expect(text).not.toContain(enDict['snippets.field.createdAt'])
+  })
+
+  it('вариант panel: мета показывается в «Подробностях» карточки', async () => {
+    mocks.listSnippets.mockResolvedValue({
+      snippets: [{ ...snippet('signoff'), createdBy: 'u1', createdAt }],
+    })
+    const container = await renderEditor('panel')
+    const details = byTestId(container, 'snippet-signoff-details') as HTMLDetailsElement
+    expect(details).toBeTruthy()
+    const text = details.textContent ?? ''
+    expect(text).toContain(enDict['snippets.field.createdBy'])
+    expect(text).toContain('u1')
+    expect(text).toContain(enDict['snippets.field.createdAt'])
+    expect(text).toContain(formatDateTime(createdAt, 'en'))
+    expect(text).toContain('signoff text')
   })
 })

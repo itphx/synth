@@ -261,6 +261,17 @@ export interface TodoItem {
   priority?: TodoPriority;
   /** Связь с пунктом плана проекта (ADR-039). */
   planItemId?: string;
+  /**
+   * Кто создал пункт (userId принципала хода/запроса либо `local`). Ставит
+   * сервер при создании; у старых (legacy) пунктов поле отсутствует.
+   * Аддитивное поле — правка пункта (`update`) его не меняет.
+   */
+  createdBy?: string;
+  /**
+   * Когда создан пункт (ISO). Ставит сервер при создании; у старых пунктов
+   * отсутствует. Аддитивное поле — `update`/`reorder` его не меняют.
+   */
+  createdAt?: string;
 }
 
 export type ReasoningLevel = 'default' | 'none' | 'low' | 'medium' | 'high';

@@ -393,6 +393,10 @@ describe('project_log / project_invariants', () => {
 
     const project = (await projectStore.load(projectId))!;
     expect(project.invariants).toBe('Правило 1');
+    // Авторство инвариантов штампуется актором тула (владелец сессии — u1).
+    expect(project.invariantsMeta?.createdBy).toBe('u1');
+    expect(project.invariantsMeta?.updatedBy).toBe('u1');
+    expect(project.invariantsMeta?.createdAt).toBeTruthy();
   });
 });
 

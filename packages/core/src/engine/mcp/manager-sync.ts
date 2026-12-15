@@ -36,6 +36,7 @@ export async function syncMcpManagerFromRegistry(
   manager.setServerScopeIds(maps.scopes);
   manager.setServerTrusts(maps.trusts);
   manager.setServerAuthors(maps.authors);
+  manager.setServerCreatedAts(maps.createdAt ?? {});
   manager.setDefaultServers(maps.defaults);
   manager.setServerSystemEnabled(maps.systemEnabled);
 }

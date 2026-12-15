@@ -884,6 +884,59 @@ describe('Project API Routes (visibility, ADR-089)', () => {
   });
 });
 
+describe('Project API Routes — invariantsMeta (авторство инвариантов)', () => {
+  it('PUT /:id с invariants штампует invariantsMeta и отдаёт invariants_meta', async () => {
+    const tmpDir = await mkdtemp(join(tmpdir(), 'synth-projects-invmeta-'));
+    const store = new ProjectStore({ dataDir: tmpDir });
+    try {
+      const project = store.create('P', 'alice');
+      await store.save(project);
+      const app = new Hono();
+      app.route(
+        '/api/v2/projects',
+        createProjectRoutes(createMockAuth(), store, undefined, {
+          getCurrentUserId: () => 'alice',
+        }),
+      );
+
+      // PATCH/PUT без invariants — меты нет (не создаём её попутной правкой).
+      await app.request(`/api/v2/projects/${project.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'P2' }),
+      });
+      expect((await store.load(project.id))!.invariantsMeta).toBeUndefined();
+
+      const res = await app.request(`/api/v2/projects/${project.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ invariants: '# Правила' }),
+      });
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as {
+        invariants: string;
+        invariants_meta: { createdBy?: string; createdAt?: string; updatedBy?: string; updatedAt?: string } | null;
+      };
+      expect(body.invariants).toBe('# Правила');
+      expect(body.invariants_meta?.createdBy).toBe('alice');
+      expect(body.invariants_meta?.createdAt).toBeTruthy();
+      expect(body.invariants_meta?.updatedBy).toBe('alice');
+
+      // Повторная запись тем же текстом — запись: мета обновляется, автор сохранён.
+      const again = await app.request(`/api/v2/projects/${project.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ invariants: '# Правила' }),
+      });
+      const b2 = (await again.json()) as typeof body;
+      expect(b2.invariants_meta?.createdBy).toBe('alice');
+      expect(b2.invariants_meta?.updatedBy).toBe('alice');
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('Project API Routes — события изменения проекта (ADR-118 §4)', () => {
   let tmpDir: string;
   let store: ProjectStore;

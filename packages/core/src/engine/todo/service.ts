@@ -16,7 +16,7 @@
  *   и HTTP, и инструменты берут одну и ту же проверку.
  */
 import { randomUUID } from 'node:crypto';
-import { MARKDOWN_LIMITS } from '@itphx/synth-shared';
+import { MARKDOWN_LIMITS, nowISO } from '@itphx/synth-shared';
 import type { SessionMeta, TodoItem, TodoStatus, TodoPriority } from '@itphx/synth-shared';
 import type {
   MutateMetaOptions,
@@ -119,6 +119,8 @@ export function toTodoItem(input: {
   status: TodoStatus;
   priority?: TodoPriority;
   planItemId?: string;
+  createdBy?: string;
+  createdAt?: string;
 }): TodoItem {
   return {
     id: input.id || randomUUID(),
@@ -126,6 +128,10 @@ export function toTodoItem(input: {
     status: input.status,
     ...(input.priority !== undefined ? { priority: input.priority } : {}),
     ...(input.planItemId !== undefined ? { planItemId: input.planItemId } : {}),
+    // Аддитивные поля авторства/времени создания (legacy-пункты без них
+    // остаются без них — `normalizeTodos` ничего не дорисовывает).
+    ...(input.createdBy !== undefined ? { createdBy: input.createdBy } : {}),
+    ...(input.createdAt !== undefined ? { createdAt: input.createdAt } : {}),
   };
 }
 
@@ -218,21 +224,44 @@ export class TodoService {
   }
 
   /** Полная замена списка (legacy-инструмент `todo_write`). */
-  async replaceAll(sessionId: string, items: TodoItem[]): Promise<TodoItem[]> {
+  async replaceAll(
+    sessionId: string,
+    items: TodoItem[],
+    opts?: { actor?: string },
+  ): Promise<TodoItem[]> {
     for (const item of items) assertTodoContentLimit(item.content);
+    // Пунктам без `createdAt` проставляем время/автора; уже имеющиеся поля
+    // не затираются (повторная запись/перетасовка создателя не меняет).
+    const now = nowISO();
+    const stamped = items.map((item) =>
+      item.createdAt !== undefined
+        ? item
+        : {
+            ...item,
+            createdAt: now,
+            ...(item.createdBy === undefined && opts?.actor !== undefined
+              ? { createdBy: opts.actor }
+              : {}),
+          },
+    );
     return this._mutateTodos(sessionId, (meta) => {
-      meta.todos = items;
-      return items;
+      meta.todos = stamped;
+      return stamped;
     });
   }
 
   /** Добавить пункт(ы) в конец списка. */
-  async add(sessionId: string, input: TodoCreateInput | TodoCreateInput[]): Promise<TodoItem[]> {
+  async add(
+    sessionId: string,
+    input: TodoCreateInput | TodoCreateInput[],
+    opts?: { actor?: string },
+  ): Promise<TodoItem[]> {
     const inputs = Array.isArray(input) ? input : [input];
     for (const one of inputs) {
       if (!one.content?.trim()) throw new TodoValidationError('Todo content is required');
       assertTodoContentLimit(one.content);
     }
+    const now = nowISO();
     const items = inputs.map((one) =>
       toTodoItem({
         ...(one.id !== undefined ? { id: one.id } : {}),
@@ -240,6 +269,8 @@ export class TodoService {
         status: one.status ?? 'pending',
         priority: one.priority ?? DEFAULT_TODO_PRIORITY,
         ...(one.planItemId !== undefined ? { planItemId: one.planItemId } : {}),
+        createdAt: now,
+        ...(opts?.actor !== undefined ? { createdBy: opts.actor } : {}),
       }),
     );
     return this._mutateTodos(sessionId, (meta) => {

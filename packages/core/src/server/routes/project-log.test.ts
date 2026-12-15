@@ -115,6 +115,43 @@ describe('HTTP журнала и инвариантов проекта (PROP-054
     expect(res.status).toBe(400);
   });
 
+  it('инварианты: PUT фиксирует invariants_meta (createdBy/createdAt и updatedBy/updatedAt)', async () => {
+    let actor = 'alice';
+    const app = makeApp({ getCurrentUserId: () => actor });
+
+    const put1 = await app.request(`/api/v2/projects/${projectId}/invariants`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ invariants: '# v1' }),
+    });
+    expect(put1.status).toBe(200);
+    const b1 = (await put1.json()) as {
+      invariants: string;
+      updated_at: string;
+      invariants_meta: { createdBy?: string; createdAt?: string; updatedBy?: string; updatedAt?: string };
+    };
+    expect(b1.invariants).toBe('# v1');
+    expect(b1.invariants_meta.createdBy).toBe('alice');
+    expect(b1.invariants_meta.createdAt).toBeTruthy();
+    expect(b1.invariants_meta.updatedBy).toBe('alice');
+
+    actor = 'bob';
+    const put2 = await app.request(`/api/v2/projects/${projectId}/invariants`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ invariants: '# v2' }),
+    });
+    const b2 = (await put2.json()) as typeof b1;
+    expect(b2.invariants_meta.createdBy).toBe('alice');
+    expect(b2.invariants_meta.createdAt).toBe(b1.invariants_meta.createdAt);
+    expect(b2.invariants_meta.updatedBy).toBe('bob');
+
+    const get = await app.request(`/api/v2/projects/${projectId}/invariants`);
+    const read = (await get.json()) as typeof b1;
+    expect(read.invariants_meta.createdBy).toBe('alice');
+    expect(read.invariants_meta.updatedBy).toBe('bob');
+  });
+
   it('текст длиннее лимита Markdown — 400 VALIDATION_ERROR', async () => {
     const app = makeApp();
     const res = await app.request(`/api/v2/projects/${projectId}/log`, {

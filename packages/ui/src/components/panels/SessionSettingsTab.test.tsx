@@ -57,6 +57,7 @@ vi.mock('@/components/ui/popover', async () => {
 })
 
 import { I18nProvider, useI18nStore } from '@/lib/i18n'
+import { formatDateTime } from '@/lib/formatDate'
 import { dict as enDict } from '@/lib/i18n/messages/en'
 import { dict as ruDict } from '@/lib/i18n/messages/ru'
 import { SessionSettingsTab } from './SessionSettingsTab'
@@ -323,7 +324,63 @@ describe('SessionSettingsTab — MCP-скоуп сессии (ADR-071 §2.4)', (
     expect(projRow.querySelector('[data-testid="session-mcp-proj-details"]')).toBeNull()
   })
 
-  it('в «Подробностях» — только описание сервера; без описания блока нет', async () => {
+  it('«Подробности» показывают создателя, время подключения и добавления', async () => {
+    const connectedAt = '2026-11-02T10:30:00.000Z'
+    const createdAt = '2026-11-01T08:00:00.000Z'
+    mocks.getSessionMcpEffective.mockResolvedValue(effective({
+      servers: [
+        {
+          name: 'proj',
+          level: 'project',
+          enabled: true,
+          status: 'connected',
+          origin: 'user',
+          trust: 'community',
+          author: { userId: 'u9', username: 'alice' },
+          connectedAt,
+          createdAt,
+          tools: [],
+        },
+        {
+          name: 'legacy',
+          level: 'project',
+          enabled: true,
+          status: 'connected',
+          origin: 'user',
+          trust: 'community',
+          author: { userId: 'u7' },
+          tools: [],
+        },
+      ],
+      enabled: ['proj', 'legacy'],
+      disabled: [],
+    }))
+    const container = await renderTab()
+
+    const details = container.querySelector(
+      '[data-testid="session-mcp-proj-details"]',
+    ) as HTMLDetailsElement
+    expect(details).toBeTruthy()
+    await act(async () => {
+      details.querySelector('summary')!.click()
+    })
+    const text = details.textContent ?? ''
+    expect(text).toContain(enDict['mcp.field.author'])
+    expect(text).toContain('alice')
+    expect(text).toContain(enDict['mcp.field.connectedAt'])
+    expect(text).toContain(formatDateTime(connectedAt, 'en'))
+    expect(text).toContain(enDict['mcp.field.createdAt'])
+    expect(text).toContain(formatDateTime(createdAt, 'en'))
+
+    // Автор без username — показывается userId.
+    const legacyDetails = container.querySelector(
+      '[data-testid="session-mcp-legacy-details"]',
+    ) as HTMLDetailsElement
+    expect(legacyDetails).toBeTruthy()
+    expect(legacyDetails.textContent).toContain('u7')
+  })
+
+  it('в «Подробностях» — только описание сервера; без описания и меты блока нет', async () => {
     mocks.getSessionMcpEffective.mockResolvedValue(effective({
       servers: [
         {

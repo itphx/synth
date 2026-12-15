@@ -173,4 +173,28 @@ describe('parseSnippetFile — frontmatter (ADR-126 §4 «Формат»)', () =
     expect(parsed.snippet?.aliases).toEqual(['ok']);
     expect(parsed.diagnostics.some((d) => d.code === 'invalid-frontmatter')).toBe(true);
   });
+
+  it('createdBy/createdAt читаются из frontmatter', () => {
+    const parsed = parseSnippetFile(
+      ['---', 'name: withmeta', 'createdBy: alice', 'createdAt: 2026-01-01T00:00:00.000Z', '---', 'body'].join('\n'),
+      'withmeta.md',
+      source,
+      '/tmp/x/withmeta.md',
+    );
+    expect(parsed.snippet?.createdBy).toBe('alice');
+    expect(parsed.snippet?.createdAt).toBe('2026-01-01T00:00:00.000Z');
+  });
+
+  it('legacy-сниппет без createdAt: фоллбек по mtime файла (createdBy не заполняется)', async () => {
+    const dir = instanceSnippetsDir(dataDir);
+    const file = await writeSnippet(dir, 'legacy.md', ['name: legacy']);
+    const res = await scanSnippetSource({ scope: 'instance', dir, trusted: true });
+    const snippet = res.snippets.find((s) => s.name === 'legacy')!;
+    expect(snippet.createdAt).toBeTruthy();
+    expect(Number.isNaN(Date.parse(snippet.createdAt!))).toBe(false);
+    expect(snippet.createdBy).toBeUndefined();
+    // mtime файла — тот же фоллбек, что подставил бы discovery.
+    const { stat } = await import('node:fs/promises');
+    expect(snippet.createdAt).toBe((await stat(file)).mtime.toISOString());
+  });
 });

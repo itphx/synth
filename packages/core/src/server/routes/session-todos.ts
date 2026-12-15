@@ -54,6 +54,11 @@ export interface SessionTodoRoutesDeps extends ProjectWorkRoutesAuth {
   sessionManager: SessionManager;
   eventBus?: EventBus;
   /**
+   * userId текущего запроса для штамповки авторства новых ToDo-пунктов
+   * (`createdBy`). Не задан — `local` (standalone: один пользователь).
+   */
+  resolveUserId?: (c: Context) => string | Promise<string>;
+  /**
    * Гибрид (ADR-042/ADR-130): клиент удалённого backend — для форварда
    * запросов к удалённой сессии (`remote:<uuid>`). Не задан (managed backend)
    * — форварда нет.
@@ -67,6 +72,7 @@ export interface SessionTodoRoutesDeps extends ProjectWorkRoutesAuth {
  */
 export function createSessionTodoRoutes(deps: SessionTodoRoutesDeps): Hono {
   const app = new Hono();
+  const resolveUserId = deps.resolveUserId ?? (() => 'local');
   const service = new TodoService(deps.sessionManager, {
     // PROP-154 (Ф3): авто-снятие отметки «завершена» публикует `session.updated`
     // **сводкой** (инвариант 27: `SUMMARY_SERIALIZE_OPTS`, без истории) —
@@ -148,7 +154,9 @@ export function createSessionTodoRoutes(deps: SessionTodoRoutesDeps): Hono {
       return c.json({ error: { code: 'VALIDATION_ERROR', message: parsed.error.message } }, 400);
     }
     try {
-      return await respond(c, sessionId, await service.add(sessionId, parsed.data));
+      return await respond(c, sessionId, await service.add(sessionId, parsed.data, {
+        actor: (await resolveUserId(c)) || 'local',
+      }));
     } catch (err) {
       const mapped = serviceError(c, err);
       if (mapped) return mapped;

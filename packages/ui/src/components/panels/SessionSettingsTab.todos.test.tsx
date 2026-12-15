@@ -79,6 +79,7 @@ vi.mock('./work/WorkModal', () => ({
 }))
 
 import { I18nProvider, useI18nStore } from '@/lib/i18n'
+import { formatDateTime } from '@/lib/formatDate'
 import { dict as enDict } from '@/lib/i18n/messages/en'
 import { SessionSettingsTab } from './SessionSettingsTab'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -275,6 +276,44 @@ describe('SessionSettingsTab — ToDo (PROP-054)', () => {
     const link = container.querySelector('[data-testid="session-todos-item-t4-plan"]')!
     expect(link).toBeTruthy()
     expect(link.textContent).toContain('Пункт плана')
+  })
+
+  it('«Подробности» пункта ToDo показывают создателя и время создания', async () => {
+    const createdAt = '2026-11-01T00:00:00.000Z'
+    useSessionsStore.setState({
+      sessions: [
+        {
+          id: 's1',
+          name: 'S',
+          project_id: 'p1',
+          owner_id: 'u1',
+          settings: { model: 'm' },
+          todos: [{ ...TODOS[0], createdBy: 'u1', createdAt }, TODOS[1]],
+        },
+      ],
+    } as never)
+
+    const container = await renderTab()
+    const details = container.querySelector(
+      '[data-testid="session-todos-item-t1-details"]',
+    ) as HTMLDetailsElement
+    expect(details).toBeTruthy()
+    await act(async () => {
+      details.querySelector('summary')!.click()
+    })
+    const text = details.textContent ?? ''
+    expect(text).toContain(enDict['work.todo.field.createdBy'])
+    expect(text).toContain('u1')
+    expect(text).toContain(enDict['work.todo.field.createdAt'])
+    expect(text).toContain(formatDateTime(createdAt, 'en'))
+
+    // Без createdBy/createdAt строки не показываются.
+    const withoutMeta = container.querySelector(
+      '[data-testid="session-todos-item-t2-details"]',
+    ) as HTMLDetailsElement
+    expect(withoutMeta).toBeTruthy()
+    expect(withoutMeta.textContent).not.toContain(enDict['work.todo.field.createdBy'])
+    expect(withoutMeta.textContent).not.toContain(enDict['work.todo.field.createdAt'])
   })
 
   it('кнопка в заголовке открывает модальное окно на вкладке ToDo', async () => {

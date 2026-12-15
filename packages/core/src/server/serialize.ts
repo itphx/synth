@@ -778,6 +778,11 @@ export function serializeProjectSummary(project: Project) {
     description: project.description,
     current_task: project.currentTask,
     invariants: project.invariants,
+    /**
+     * Авторство/время записи инвариантов (camelCase — как `mcp`/`llm`);
+     * `null` — метаданных нет (legacy-проект или инварианты не писали).
+     */
+    invariants_meta: project.invariantsMeta ?? null,
     icon: project.icon || null,
     color: project.color || null,
     workspace: project.workspace || null,
@@ -807,6 +812,25 @@ export function serializeProjectSummary(project: Project) {
     /** PROP-154 (Ф1): момент архивации проекта (NULL — не в архиве; «Архив проектов» через `includeArchived`). */
     archived_at: project.archivedAt ?? null,
   };
+}
+
+/**
+ * DTO метаданных инвариантов → доменная мета (`ProjectInvariantsMeta`).
+ *
+ * Нужна десериализации импорта архива проекта (портативный импорт, fork
+ * удалённого проекта): в DTO поля — camelCase внутри `invariants_meta`.
+ * Неизвестные/нестроковые поля отбрасываются; нет объекта — `undefined`.
+ */
+export function deserializeInvariantsMeta(dto: unknown) {
+  if (!dto || typeof dto !== 'object' || Array.isArray(dto)) return undefined;
+  const src = dto as Record<string, unknown>;
+  const meta = {
+    ...(typeof src.createdBy === 'string' ? { createdBy: src.createdBy } : {}),
+    ...(typeof src.createdAt === 'string' ? { createdAt: src.createdAt } : {}),
+    ...(typeof src.updatedBy === 'string' ? { updatedBy: src.updatedBy } : {}),
+    ...(typeof src.updatedAt === 'string' ? { updatedAt: src.updatedAt } : {}),
+  };
+  return Object.keys(meta).length > 0 ? meta : undefined;
 }
 
 /**

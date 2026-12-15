@@ -7,6 +7,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtemp, rm, mkdir, writeFile, readFile, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { parseFrontmatter } from '@itphx/synth-shared';
 import { SnippetError, SnippetService } from './service.js';
 import {
   instanceSnippetsDir,
@@ -233,5 +234,65 @@ describe('SnippetService — create/update/delete', () => {
     await service.create({ scope: 'instance', name: 'greet', body: 'Привет!' });
     const entries = await readdir(instanceSnippetsDir(dataDir));
     expect(entries).toEqual(['greet.md']);
+  });
+});
+
+describe('SnippetService — createdBy/createdAt', () => {
+  it('create с createdBy пишет в frontmatter и отдаёт в Snippet', async () => {
+    const service = makeService();
+    const created = await service.create({
+      scope: 'instance',
+      name: 'greet',
+      body: 'Привет!',
+      createdBy: 'alice',
+    });
+    expect(created.createdBy).toBe('alice');
+    expect(created.createdAt).toBeTruthy();
+
+    const file = join(instanceSnippetsDir(dataDir), 'greet.md');
+    const raw = await readFile(file, 'utf-8');
+    const fm = parseFrontmatter(raw);
+    expect(fm.data.createdBy).toBe('alice');
+    expect(fm.data.createdAt).toBe(created.createdAt);
+
+    // Повторное чтение discovery видит те же поля.
+    const listed = await service.list();
+    expect(listed.snippets[0]!.createdBy).toBe('alice');
+    expect(listed.snippets[0]!.createdAt).toBe(created.createdAt);
+  });
+
+  it('update сохраняет исходные createdBy/createdAt (не затирает при правке)', async () => {
+    const service = makeService();
+    const created = await service.create({
+      scope: 'instance',
+      name: 'greet',
+      body: 'Привет!',
+      createdBy: 'alice',
+    });
+    const updated = await service.update({
+      scope: 'instance',
+      name: 'greet',
+      body: 'Здравствуйте',
+    });
+    expect(updated.createdBy).toBe('alice');
+    expect(updated.createdAt).toBe(created.createdAt);
+
+    const raw = await readFile(join(instanceSnippetsDir(dataDir), 'greet.md'), 'utf-8');
+    const fm = parseFrontmatter(raw);
+    expect(fm.data.createdBy).toBe('alice');
+    expect(fm.data.createdAt).toBe(created.createdAt);
+  });
+
+  it('create с createdAt (переименование/перенос) сохраняет время оригинала', async () => {
+    const service = makeService();
+    const created = await service.create({
+      scope: 'instance',
+      name: 'renamed',
+      body: 'текст',
+      createdBy: 'alice',
+      createdAt: '2025-05-05T05:05:05.000Z',
+    });
+    expect(created.createdBy).toBe('alice');
+    expect(created.createdAt).toBe('2025-05-05T05:05:05.000Z');
   });
 });

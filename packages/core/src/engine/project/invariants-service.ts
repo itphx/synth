@@ -13,6 +13,7 @@
  *   вводим); ответ отдаёт `updatedAt`, чтобы UI показал актуальное время.
  */
 import { nowISO, MARKDOWN_LIMITS } from '@itphx/synth-shared';
+import type { Project, ProjectInvariantsMeta } from '@itphx/synth-shared';
 import type { ProjectWorkStore } from './log-service.js';
 
 /** Проект не найден (HTTP 404). */
@@ -34,10 +35,44 @@ export class ProjectInvariantsLimitExceededError extends Error {
   }
 }
 
-/** Текущие инварианты проекта и время последней записи. */
+/** Текущие инварианты проекта, время последней записи и метаданные авторства. */
 export interface ProjectInvariantsState {
   invariants: string;
+  /**
+   * Время последней записи (`project.updatedAt`) — сохранено для обратной
+   * совместимости (раньше ответ состоял только из `invariants` и `updatedAt`).
+   */
   updatedAt: string;
+  /** Метаданные авторства/времени записи инвариантов (пустой объект — нет меты). */
+  meta: ProjectInvariantsMeta;
+}
+
+/**
+ * Штамповка метаданных авторства инвариантов (`project.invariantsMeta`).
+ *
+ * Единый шов для доменного сервиса (`PUT /:id/invariants`, `project_invariants_write`)
+ * и `PATCH /projects/:id` (там `invariants` — часть общего тела правки):
+ * - первая запись (`createdAt` ещё не было) фиксирует `createdBy`/`createdAt`;
+ * - каждая запись обновляет `updatedBy`/`updatedAt`;
+ * - `createdAt`/`createdBy` последующими записями не затираются.
+ *
+ * Мутирует `project.invariantsMeta` и возвращает новое значение.
+ */
+export function stampInvariantsMeta(
+  project: Project,
+  actor: string | undefined,
+  now: string = nowISO(),
+): ProjectInvariantsMeta {
+  const prev: ProjectInvariantsMeta = project.invariantsMeta ?? {};
+  const next: ProjectInvariantsMeta = { ...prev };
+  if (!next.createdAt) {
+    next.createdAt = now;
+    if (next.createdBy === undefined && actor !== undefined) next.createdBy = actor;
+  }
+  if (actor !== undefined) next.updatedBy = actor;
+  next.updatedAt = now;
+  project.invariantsMeta = next;
+  return next;
 }
 
 /** Проверка лимита Markdown-текста инвариантов. */
@@ -54,21 +89,35 @@ export function assertInvariantsLimit(text: string): void {
 export class ProjectInvariantsService {
   constructor(private readonly store: ProjectWorkStore) {}
 
-  /** Текст инвариантов и время последней записи проекта. */
+  /** Текст инвариантов, время последней записи и метаданные авторства. */
   async get(projectId: string): Promise<ProjectInvariantsState> {
     const project = await this.store.load(projectId);
     if (!project) throw new ProjectInvariantsNotFoundError(projectId);
-    return { invariants: project.invariants ?? '', updatedAt: project.updatedAt };
+    return {
+      invariants: project.invariants ?? '',
+      updatedAt: project.updatedAt,
+      meta: project.invariantsMeta ?? {},
+    };
   }
 
   /** Заменить текст инвариантов целиком (last-write-wins). */
-  async set(projectId: string, text: string): Promise<ProjectInvariantsState> {
+  async set(
+    projectId: string,
+    text: string,
+    opts?: { actor?: string },
+  ): Promise<ProjectInvariantsState> {
     assertInvariantsLimit(text);
+    const now = nowISO();
     const project = await this.store.mutate(projectId, (target) => {
       target.invariants = text;
-      target.updatedAt = nowISO();
+      stampInvariantsMeta(target, opts?.actor, now);
+      target.updatedAt = now;
     });
     if (!project) throw new ProjectInvariantsNotFoundError(projectId);
-    return { invariants: project.invariants ?? '', updatedAt: project.updatedAt };
+    return {
+      invariants: project.invariants ?? '',
+      updatedAt: project.updatedAt,
+      meta: project.invariantsMeta ?? {},
+    };
   }
 }

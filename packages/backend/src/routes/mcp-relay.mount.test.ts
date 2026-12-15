@@ -172,6 +172,7 @@ function createMockMcpManager() {
     setServerOrigins: vi.fn(),
     setServerTrusts: vi.fn(),
     setServerAuthors: vi.fn(),
+    setServerCreatedAts: vi.fn(),
     setDefaultServers: vi.fn(),
     setServerSystemEnabled: vi.fn(),
     disconnectServer: vi.fn(async () => {}),

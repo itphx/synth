@@ -58,7 +58,7 @@ import { provisionManagedWorkspace } from '../engine/workspace-provision.js';
 import { isAttachmentPath } from '../engine/attachments/service.js';
 import { stripSessionSecrets } from '../engine/gateway/obfuscation-map-store.js';
 import { isInsideReal, resolveRealPath } from '../engine/tools/path-utils.js';
-import { serializeProjectArchive, deserializeLogEntry } from '../server/serialize.js';
+import { serializeProjectArchive, deserializeLogEntry, deserializeInvariantsMeta } from '../server/serialize.js';
 import { LOCAL_USER_ID } from '../server/local-owner.js';
 import { buildSessionExport, resolveLocalWorkspace, walkDir } from '../remote/transfer.js';
 import {
@@ -819,6 +819,8 @@ async function _importProject(opts: ImportProjectOptions): Promise<ImportProject
     });
     target.currentTask = typeof projectDto.current_task === 'string' ? projectDto.current_task : '';
     target.invariants = typeof projectDto.invariants === 'string' ? projectDto.invariants : '';
+    const invariantsMeta = deserializeInvariantsMeta(projectDto.invariants_meta);
+    if (invariantsMeta) target.invariantsMeta = invariantsMeta;
     target.statusMessages = Array.isArray(projectDto.status_messages)
       ? (projectDto.status_messages as Project['statusMessages'])
       : [];

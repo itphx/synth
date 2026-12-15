@@ -123,6 +123,7 @@ function createMockMcpManager(connected: boolean = false) {
     setServerScopeIds: vi.fn(),
     setServerTrusts: vi.fn(),
     setServerAuthors: vi.fn(),
+    setServerCreatedAts: vi.fn(),
     setDefaultServers: vi.fn(),
     setServerSystemEnabled: vi.fn(),
     getConfig: vi.fn(() => ({ 'test-server': makeStdioConfig() })),

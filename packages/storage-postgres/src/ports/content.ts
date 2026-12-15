@@ -1681,6 +1681,7 @@ class PostgresMcpRegistryRepository implements McpRegistryRepository {
     const scopes: Record<string, string | null> = {};
     const trusts: Record<string, McpRegistryTrust> = {};
     const authors: Record<string, McpRegistryAuthor> = {};
+    const createdAt: Record<string, string> = {};
     const systemEnabled: Record<string, boolean> = {};
     const defaults: string[] = [];
     for (const entry of await this.list()) {
@@ -1688,11 +1689,12 @@ class PostgresMcpRegistryRepository implements McpRegistryRepository {
       origins[entry.name] = entry.origin;
       scopes[entry.name] = entry.scopeId;
       trusts[entry.name] = entry.trust;
+      createdAt[entry.name] = entry.createdAt;
       systemEnabled[entry.name] = entry.enabled !== false;
       if (entry.author) authors[entry.name] = entry.author;
       if (entry.origin === 'instance' && entry.enabledByDefault) defaults.push(entry.name);
     }
-    return { servers, origins, scopes, trusts, authors, systemEnabled, defaults };
+    return { servers, origins, scopes, trusts, authors, createdAt, systemEnabled, defaults };
   }
 }
 

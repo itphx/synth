@@ -11,6 +11,7 @@ import {
   TodoLimitExceededError,
   TodoNotFoundError,
   TodoValidationError,
+  toTodoItem,
 } from './service.js';
 
 /** Доменный сервис списка задач сессии (PROP-054). */
@@ -243,5 +244,97 @@ describe('TodoService — точечные мутации (этап 2b-1)', () =
   it('отсутствие сессии — ошибка (паритет с прежним withLock)', async () => {
     await expect(service.add('missing-session', { content: 'A' }))
       .rejects.toThrow(/not found/);
+  });
+});
+
+/**
+ * Авторство и время создания пунктов: `createdBy`/`createdAt` проставляются
+ * сервером на создании, правка/перестановка их не трогает, legacy-пункты без
+ * полей продолжают работать.
+ */
+describe('TodoService — createdBy/createdAt', () => {
+  let tmpDir: string;
+  let sessionManager: SessionManager;
+  let service: TodoService;
+  let sessionId: string;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-todo-author-'));
+    sessionManager = new SessionManager(new FileStore({ dataDir: tmpDir }));
+    service = new TodoService(sessionManager);
+    const session = await sessionManager.createSession({ title: 'Авторство' });
+    sessionId = session.id;
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it('add с actor ставит createdBy и createdAt', async () => {
+    const todos = await service.add(sessionId, { content: 'Шаг' }, { actor: 'alice' });
+    expect(todos[0]!.createdBy).toBe('alice');
+    expect(typeof todos[0]!.createdAt).toBe('string');
+    expect(todos[0]!.createdAt).toBeTruthy();
+  });
+
+  it('add без actor ставит createdAt, но не createdBy', async () => {
+    const todos = await service.add(sessionId, { content: 'Шаг' });
+    expect(todos[0]!.createdAt).toBeTruthy();
+    expect(todos[0]!.createdBy).toBeUndefined();
+  });
+
+  it('update/перестановка не меняют создателя и время создания', async () => {
+    const todos = await service.add(sessionId, { content: 'Шаг' }, { actor: 'alice' });
+    const before = todos[0]!;
+    const updated = await service.update(sessionId, before.id, { content: 'Шаг 2', status: 'completed' });
+    expect(updated[0]!.createdBy).toBe('alice');
+    expect(updated[0]!.createdAt).toBe(before.createdAt);
+
+    await service.add(sessionId, { content: 'Второй' }, { actor: 'bob' });
+    const reordered = await service.reorder(sessionId, [updated[0]!.id]);
+    const same = reordered.find((t) => t.id === before.id)!;
+    expect(same.createdBy).toBe('alice');
+    expect(same.createdAt).toBe(before.createdAt);
+  });
+
+  it('replaceAll штампует только пункты без createdAt и не затирает существующие', async () => {
+    const legacy = toTodoItem({ id: 'old', content: 'Старый', status: 'pending' });
+    const first = await service.replaceAll(
+      sessionId,
+      [legacy, toTodoItem({ id: 'new', content: 'Новый', status: 'pending' })],
+      { actor: 'alice' },
+    );
+    expect(first[0]!.createdAt).toBeTruthy();
+    expect(first[0]!.createdBy).toBe('alice');
+    expect(first[1]!.createdBy).toBe('alice');
+
+    // Повторная запись: уже проставленные createdAt/createdBy не перезаписываются.
+    const stamped = { ...first[0]!, createdAt: '2020-01-01T00:00:00.000Z', createdBy: 'bob' };
+    const second = await service.replaceAll(
+      sessionId,
+      [stamped, toTodoItem({ id: 'new2', content: 'Ещё', status: 'pending' })],
+      { actor: 'carol' },
+    );
+    expect(second[0]!.createdAt).toBe('2020-01-01T00:00:00.000Z');
+    expect(second[0]!.createdBy).toBe('bob');
+    expect(second[1]!.createdBy).toBe('carol');
+    expect(second[1]!.createdAt).toBeTruthy();
+  });
+
+  it('legacy-пункты без createdAt/createdBy не ломаются и не получают их при нормализации', async () => {
+    await sessionManager.mutateMeta(sessionId, (meta) => {
+      meta.todos = [
+        { id: 'legacy-1', content: 'Старый', status: 'pending', priority: 'medium' } as TodoItem,
+      ];
+    }, { touchUpdatedAt: false });
+
+    const listed = await service.list(sessionId);
+    expect(listed[0]!.id).toBe('legacy-1');
+    expect(listed[0]!.createdAt).toBeUndefined();
+    expect(listed[0]!.createdBy).toBeUndefined();
+
+    const updated = await service.update(sessionId, 'legacy-1', { status: 'completed' });
+    expect(updated[0]!.createdAt).toBeUndefined();
+    expect(updated[0]!.createdBy).toBeUndefined();
   });
 });

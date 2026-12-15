@@ -14,7 +14,7 @@ import type { SessionManager } from '../sessions/manager.js';
 import type { RemoteBackendClient } from './client.js';
 import { RemoteError } from './types.js';
 import type { EventBus } from '../events/bus.js';
-import { serializeSession, deserializeLogEntry, SUMMARY_SERIALIZE_OPTS } from '../server/serialize.js';
+import { serializeSession, deserializeLogEntry, deserializeInvariantsMeta, SUMMARY_SERIALIZE_OPTS } from '../server/serialize.js';
 import { computeTransferPercent, emptyTransferProgress } from './transfer-progress.js';
 import type { TransferProgress } from './transfer-progress.js';
 
@@ -768,6 +768,8 @@ export async function forkProjectToLocal(opts: ForkProjectToLocalOptions): Promi
   if (remoteLog && remoteLog.length > 0) localProject.log = remoteLog;
   if (typeof remote.current_task === 'string') localProject.currentTask = remote.current_task;
   if (typeof remote.invariants === 'string') localProject.invariants = remote.invariants;
+  const remoteInvariantsMeta = deserializeInvariantsMeta(remote.invariants_meta);
+  if (remoteInvariantsMeta) localProject.invariantsMeta = remoteInvariantsMeta;
   await localProjectStore.save(localProject);
 
   await mkdir(workspaceAbs, { recursive: true });

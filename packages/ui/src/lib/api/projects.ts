@@ -180,6 +180,16 @@ export interface ProjectData {
   description: string
   current_task: string
   invariants: string
+  /**
+   * Авторство и время записи инвариантов (camelCase внутри, как `mcp`/`llm`).
+   * `null`/отсутствие — метаданных нет (legacy-проект или инварианты не писали).
+   */
+  invariants_meta?: {
+    createdBy?: string
+    createdAt?: string
+    updatedBy?: string
+    updatedAt?: string
+  } | null
   icon: string | null
   color: string | null
   workspace: string | null
@@ -536,6 +546,16 @@ export interface ProjectInvariantsResponse {
   invariants: string
   /** Когда обновляли (для показа актуального времени). */
   updated_at: string
+  /**
+   * Авторство/время записи инвариантов (camelCase внутри; аддитивное поле —
+   * старый сервер его не отдаёт).
+   */
+  invariants_meta?: {
+    createdBy?: string
+    createdAt?: string
+    updatedBy?: string
+    updatedAt?: string
+  }
 }
 
 

@@ -18,6 +18,8 @@ export interface McpRegistryManagerMaps {
   scopes: Record<string, string | null>;
   trusts: Record<string, McpRegistryTrust>;
   authors: Record<string, McpRegistryAuthor>;
+  /** Имя → ISO-время создания записи реестра (для `McpManager.setServerCreatedAts`). */
+  createdAt: Record<string, string>;
   systemEnabled: Record<string, boolean>;
   defaults: string[];
 }

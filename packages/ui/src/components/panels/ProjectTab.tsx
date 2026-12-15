@@ -24,7 +24,7 @@ import {
   PanelSectionEmpty,
   PanelSectionHeader,
 } from './PanelSection'
-import { PanelCard, type PanelCardBadge } from '@/components/ui/PanelCard'
+import { PanelCard, type PanelCardBadge, type PanelCardField } from '@/components/ui/PanelCard'
 import { DirectoryPickerDialog } from '@/components/ui/DirectoryPickerDialog'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { CreateProjectPopover } from '@/components/panels/CreateProjectPopover'
@@ -627,6 +627,7 @@ export function ProjectTab() {
       <InvariantsSection
         projectId={project?.id ?? null}
         invariants={project?.invariants ?? ''}
+        meta={project?.invariants_meta ?? null}
         canEdit={canEditProject}
         onOpenBoard={() => setWorkTab('invariants')}
         onSaved={(updated) => {
@@ -1581,7 +1582,7 @@ function ProjectMcpBlock({
   /** PROP-146: перечитать скоуп и реестр после правки проектных записей. */
   onRegistryChanged: () => void
 }) {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const { notify } = useNotification()
   const addRegistryEntry = useMcpStore((s) => s.addRegistryEntry)
   const updateRegistryEntry = useMcpStore((s) => s.updateRegistryEntry)
@@ -1759,6 +1760,20 @@ function ProjectMcpBlock({
                 : entry
                   ? t('projectTab.mcp.systemHint')
                   : undefined
+              // Автор и время добавления записи реестра — в «Подробностях» карточки.
+              const detailFields: PanelCardField[] = []
+              if (entry?.author) {
+                detailFields.push({
+                  label: t('mcp.field.author'),
+                  value: entry.author.username ?? entry.author.userId,
+                })
+              }
+              if (entry?.createdAt) {
+                detailFields.push({
+                  label: t('mcp.field.createdAt'),
+                  value: formatDateTime(entry.createdAt, locale),
+                })
+              }
               return (
                 <PanelCard
                   key={name}
@@ -1790,8 +1805,14 @@ function ProjectMcpBlock({
                     )
                   }
                   details={
-                    detailsText
-                      ? { testId: `${mcpTestId}-details`, content: <span className="text-xs">{detailsText}</span> }
+                    detailsText || detailFields.length > 0
+                      ? {
+                          testId: `${mcpTestId}-details`,
+                          ...(detailFields.length > 0 ? { fields: detailFields } : {}),
+                          ...(detailsText
+                            ? { content: <span className="text-xs">{detailsText}</span> }
+                            : {}),
+                        }
                       : undefined
                   }
                   actions={
@@ -2566,22 +2587,46 @@ function ProjectOwnershipBlock({
 function InvariantsSection({
   projectId,
   invariants,
+  meta,
   canEdit,
   onOpenBoard,
   onSaved,
 }: {
   projectId: string | null
   invariants: string
+  /** Авторство и время записи инвариантов (аддитивная мета проекта). */
+  meta?: ProjectData['invariants_meta']
   canEdit: boolean
   onOpenBoard: () => void
   onSaved: (updated: ProjectData) => void
 }) {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState('')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const hasText = invariants.trim().length > 0
+
+  // «Подробности» карточки инвариантов: строки только для присутствующих полей.
+  const detailFields: PanelCardField[] = []
+  if (meta?.createdBy) {
+    detailFields.push({ label: t('projectTab.invariants.field.createdBy'), value: meta.createdBy })
+  }
+  if (meta?.createdAt) {
+    detailFields.push({
+      label: t('projectTab.invariants.field.createdAt'),
+      value: formatDateTime(meta.createdAt, locale),
+    })
+  }
+  if (meta?.updatedBy) {
+    detailFields.push({ label: t('projectTab.invariants.field.updatedBy'), value: meta.updatedBy })
+  }
+  if (meta?.updatedAt) {
+    detailFields.push({
+      label: t('projectTab.invariants.field.updatedAt'),
+      value: formatDateTime(meta.updatedAt, locale),
+    })
+  }
 
   const openEditor = () => {
     setDraft(invariants)
@@ -2661,6 +2706,11 @@ function InvariantsSection({
             testId="project-invariants"
             text={markdownToPlain(invariants)}
             textTestId="project-invariants-preview"
+            details={
+              detailFields.length > 0
+                ? { fields: detailFields, testId: 'project-invariants-details' }
+                : undefined
+            }
             actions={
               canEdit
                 ? [

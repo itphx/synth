@@ -225,6 +225,11 @@ export interface Project {
   llm?: ProjectLlmSettings;
   statusMessages: StatusMessage[];
   /**
+   * Авторство и время записи инвариантов (`invariants`). Отсутствует у
+   * проектов, инварианты которых ещё не писали после появления меты (legacy).
+   */
+  invariantsMeta?: ProjectInvariantsMeta;
+  /**
    * PROP-154 (Ф1): момент архивации проекта (server-managed, как
    * `Session.archivedAt` ADR-089). Заданный — проект в архиве: read-only
    * (guard на фабрике, whitelist — перенос проекта), в списках по умолчанию
@@ -350,8 +355,30 @@ export interface PlanItem {
   order: number;
   dependsOn: PlanDependency[];
   tags?: string[];
+  /**
+   * Кто создал пункт (userId принципала хода/запроса либо `local`). Ставит
+   * сервер при создании; у старых (legacy) пунктов отсутствует. Аддитивное
+   * поле — правка/перемещение его не меняют.
+   */
+  createdBy?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+/**
+ * Метаданные авторства инвариантов проекта: кто и когда создал и в последний
+ * раз изменил текст инвариантов. Все поля аддитивные: у проектов, записанных
+ * до появления меты, она отсутствует (а внутри неё — `createdAt`/`createdBy`).
+ */
+export interface ProjectInvariantsMeta {
+  /** Кто впервые записал инварианты (`userId` либо `local`). */
+  createdBy?: string;
+  /** Когда инварианты записаны впервые (ISO). */
+  createdAt?: string;
+  /** Кто последним изменил текст инвариантов. */
+  updatedBy?: string;
+  /** Когда текст инвариантов изменён в последний раз (ISO). */
+  updatedAt?: string;
 }
 
 export interface ProjectPlan {

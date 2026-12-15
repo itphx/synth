@@ -340,6 +340,15 @@ export function PlanSummary({
                   if (columnName) {
                     fields.push({ label: t('work.plan.field.column'), value: columnName })
                   }
+                  if (item.createdBy) {
+                    fields.push({ label: t('work.plan.field.createdBy'), value: item.createdBy })
+                  }
+                  if (item.createdAt) {
+                    fields.push({
+                      label: t('work.plan.field.createdAt'),
+                      value: formatDateTime(item.createdAt, locale),
+                    })
+                  }
                   fields.push({
                     label: t('work.plan.field.updated'),
                     value: formatDateTime(item.updatedAt, locale),

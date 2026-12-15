@@ -1255,7 +1255,10 @@ export const projectInvariantsWriteTool: ToolDefinition = {
     }
 
     try {
-      await new ProjectInvariantsService(extra.projectStore).set(project.id, params.invariants);
+      const viewer = await resolveViewer(ctx, extra);
+      await new ProjectInvariantsService(extra.projectStore).set(project.id, params.invariants, {
+        actor: viewer.userId,
+      });
     } catch (err) {
       if (err instanceof ProjectInvariantsLimitExceededError) {
         return { content: err.message, isError: true };

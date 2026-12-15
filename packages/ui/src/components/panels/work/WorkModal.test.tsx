@@ -47,6 +47,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/lib/api/synthApi', () => ({ synthApi: mocks }))
 
 import { I18nProvider, useI18nStore } from '@/lib/i18n'
+import { formatDateTime } from '@/lib/formatDate'
 import { dict as enDict } from '@/lib/i18n/messages/en'
 import { WorkModal } from './WorkModal'
 
@@ -214,6 +215,28 @@ describe('WorkModal: вкладка ToDo (PROP-054)', () => {
     )
     expect(document.querySelector('[data-testid="work-modal-body-todos"]')).not.toBeNull()
     expect(document.querySelector('[data-testid="work-modal-todos-item-t1"]')).not.toBeNull()
+  })
+
+  it('«Подробности» ToDo в модалке показывают создателя и время создания', async () => {
+    const createdAt = '2026-11-01T00:00:00.000Z'
+    mocks.getSessionTodos.mockResolvedValue({
+      todos: [{ ...TODOS[0], createdBy: 'u1', createdAt }],
+    })
+    await render(
+      <WorkModal open onOpenChange={() => {}} projectId="p1" sessionId="s1" initialTab="todos" testId="wm" />,
+    )
+    const expand = document.querySelector(
+      '[data-testid="work-modal-todos-item-t1-expand"]',
+    ) as HTMLButtonElement
+    expect(expand).toBeTruthy()
+    await act(async () => {
+      expand.click()
+    })
+    const details = document.querySelector('[data-testid="work-modal-todos-item-t1-details"]')!
+    expect(details.textContent).toContain(enDict['work.todo.field.createdBy'])
+    expect(details.textContent).toContain('u1')
+    expect(details.textContent).toContain(enDict['work.todo.field.createdAt'])
+    expect(details.textContent).toContain(formatDateTime(createdAt, 'en'))
   })
 
   it('canEditTodos=false: кнопок правки ToDo нет', async () => {

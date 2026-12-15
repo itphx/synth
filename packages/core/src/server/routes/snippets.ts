@@ -441,6 +441,7 @@ export function createSnippetRoutes(
       userId: input.userId,
     });
     if (target instanceof Response) return target;
+    const actor = await resolveUserId(c);
     const created = await runSnippetOp(c, () =>
       deps.snippetService.create({
         name,
@@ -448,6 +449,7 @@ export function createSnippetRoutes(
         description: input.description?.trim() || undefined,
         aliases: input.aliases,
         scope: target.scope,
+        createdBy: actor,
         ...slotContext(target),
       }),
     );
@@ -519,6 +521,7 @@ export function createSnippetRoutes(
     }
 
     // Перенос/переименование: создать в новом слоте, затем убрать старый.
+    // Авторство/время создания сохраняем от исходного сниппета.
     const created = await runSnippetOp(c, () =>
       deps.snippetService.create({
         name: newName,
@@ -526,6 +529,8 @@ export function createSnippetRoutes(
         description: newDescription,
         aliases: newAliases,
         scope: finalScope,
+        ...(found.snippet.createdBy ? { createdBy: found.snippet.createdBy } : {}),
+        ...(found.snippet.createdAt ? { createdAt: found.snippet.createdAt } : {}),
         ...slotContext(target),
       }),
     );

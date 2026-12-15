@@ -9,8 +9,11 @@
  * - `POST   /:id/log` → `{ entry }`;
  * - `PATCH  /:id/log/:entryId` → `{ entry }`;
  * - `DELETE /:id/log/:entryId` → `204`;
- * - `GET    /:id/invariants` → `{ invariants, updated_at }`;
- * - `PUT    /:id/invariants` → `{ invariants, updated_at }`.
+ * - `GET    /:id/invariants` → `{ invariants, updated_at, invariants_meta }`;
+ * - `PUT    /:id/invariants` → `{ invariants, updated_at, invariants_meta }`.
+ *
+ * `invariants_meta` (camelCase внутри) — аддитивное поле авторства инвариантов
+ * (`createdBy`/`createdAt`/`updatedBy`/`updatedAt`); старые клиенты его игнорируют.
  *
  * Журнал **вынесен из детали проекта** (`GET /:id` больше не отдаёт `log`) —
  * единственный источник записей журнала — эта страница.
@@ -250,7 +253,11 @@ export function createProjectLogRoutes(
     if (guard instanceof Response) return guard;
     try {
       const state = await invariants.get(projectId);
-      return c.json({ invariants: state.invariants, updated_at: state.updatedAt });
+      return c.json({
+        invariants: state.invariants,
+        updated_at: state.updatedAt,
+        invariants_meta: state.meta,
+      });
     } catch (err) {
       const mapped = serviceError(c, err);
       if (mapped) return mapped;
@@ -269,13 +276,19 @@ export function createProjectLogRoutes(
     const guard = await access.authorize(c, projectId, 'write');
     if (guard instanceof Response) return guard;
     try {
-      const state = await invariants.set(projectId, parsed.data.invariants);
+      const state = await invariants.set(projectId, parsed.data.invariants, {
+        actor: guard.userId,
+      });
       await publishProjectUpdated(
         { eventBus: opts.eventBus, sessionManager: opts.sessionManager },
         projectId,
         'invariants',
       );
-      return c.json({ invariants: state.invariants, updated_at: state.updatedAt });
+      return c.json({
+        invariants: state.invariants,
+        updated_at: state.updatedAt,
+        invariants_meta: state.meta,
+      });
     } catch (err) {
       const mapped = serviceError(c, err);
       if (mapped) return mapped;

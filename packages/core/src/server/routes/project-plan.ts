@@ -127,13 +127,13 @@ export function createProjectPlanRoutes(
   const mutate = async (
     c: Context,
     projectId: string,
-    run: (service: PlanService) => Promise<ProjectPlan>,
+    run: (service: PlanService, userId: string) => Promise<ProjectPlan>,
   ): Promise<Response> => {
     const guard = await access.authorize(c, projectId, 'write');
     if (guard instanceof Response) return guard;
     let result: ProjectPlan;
     try {
-      result = await run(plan);
+      result = await run(plan, guard.userId);
     } catch (err) {
       const mapped = serviceError(c, err);
       if (mapped) return mapped;
@@ -174,7 +174,8 @@ export function createProjectPlanRoutes(
     if (forwarded) return forwarded;
     const parsed = planItemCreateSchema.safeParse(body);
     if (!parsed.success) return access.jsonInvalid(c, parsed.error.message);
-    return mutate(c, projectId, (service) => service.createItem(projectId, parsed.data));
+    return mutate(c, projectId, (service, userId) =>
+      service.createItem(projectId, parsed.data, { actor: userId }));
   });
 
   // PATCH /api/v2/projects/:id/plan/items/:itemId — правка полей пункта.

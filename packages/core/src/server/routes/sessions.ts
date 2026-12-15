@@ -1243,6 +1243,7 @@ export function createSessionRoutes(
       requireAuth: auth.requireAuth,
       sessionManager,
       eventBus: deps.eventBus,
+      resolveUserId,
       getRemoteClient: () => resolveClient() ?? null,
     }),
   );

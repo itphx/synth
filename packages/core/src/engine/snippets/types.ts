@@ -50,6 +50,16 @@ export interface Snippet {
   /** Файл-источник (absolute path). */
   file: string;
   /**
+   * Кто создал сниппет (userId автора из frontmatter `createdBy`). У legacy-файлов
+   * поле отсутствует (не заполняется по mtime).
+   */
+  createdBy?: string;
+  /**
+   * Когда создан сниппет (ISO из frontmatter `createdAt`). Для legacy-файлов без
+   * `createdAt` в frontmatter discovery подставляет `mtime` файла.
+   */
+  createdAt?: string;
+  /**
    * `false` — сниппет виден в списке, но не раскрывается (недоверенный проект,
    * ADR-126 §9 / ADR-126 §4 «Безопасность»).
    */

@@ -1,4 +1,4 @@
-import { readdir, readFile } from 'node:fs/promises';
+import { readdir, readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { parseFrontmatter } from '@itphx/synth-shared';
@@ -104,6 +104,7 @@ export function parseSnippetFile(
   fileName: string,
   source: SnippetSource,
   file: string,
+  opts?: { fallbackCreatedAt?: string },
 ): ParsedSnippet {
   const fallbackName = fileName.replace(/\.md$/i, '');
   const fm = parseFrontmatter(raw);
@@ -154,6 +155,11 @@ export function parseSnippetFile(
     aliases.push(alias);
   }
 
+  // Авторство/время создания — аддитивные поля из frontmatter (`createdBy`,
+  // `createdAt`). У legacy-сниппетов без `createdAt` discovery подставляет
+  // mtime файла (createdBy тогда не заполняется — автора у старой записи нет).
+  const createdBy = asString(data.createdBy);
+  const createdAt = asIsoTimestamp(data.createdAt) ?? opts?.fallbackCreatedAt;
   const snippet: Snippet = {
     name,
     description: asString(data.description),
@@ -161,6 +167,8 @@ export function parseSnippetFile(
     body: fm.body.trim(),
     scope: source.scope,
     file,
+    ...(createdBy !== undefined ? { createdBy } : {}),
+    ...(createdAt !== undefined ? { createdAt } : {}),
     trusted: source.trusted,
   };
   return { snippet, diagnostics };
@@ -185,8 +193,10 @@ export async function scanSnippetSource(source: SnippetSource): Promise<SnippetS
     if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.md')) continue;
     const file = join(source.dir, entry.name);
     let raw: string;
+    let mtimeISO: string | undefined;
     try {
       raw = await readFile(file, 'utf-8');
+      mtimeISO = (await stat(file)).mtime.toISOString();
     } catch {
       diagnostics.push({
         level: 'warning',
@@ -196,7 +206,13 @@ export async function scanSnippetSource(source: SnippetSource): Promise<SnippetS
       });
       continue;
     }
-    const parsed = parseSnippetFile(raw, entry.name, source, file);
+    const parsed = parseSnippetFile(
+      raw,
+      entry.name,
+      source,
+      file,
+      mtimeISO !== undefined ? { fallbackCreatedAt: mtimeISO } : undefined,
+    );
     diagnostics.push(...parsed.diagnostics);
     if (parsed.snippet) snippets.push(parsed.snippet);
   }
@@ -206,6 +222,16 @@ export async function scanSnippetSource(source: SnippetSource): Promise<SnippetS
 
 function asString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined;
+}
+
+/**
+ * ISO-время из frontmatter: строка либо `Date` (YAML-парсер разбирает
+ * неэкранированный timestamp в `Date`) — нормализуем к строке ISO.
+ */
+export function asIsoTimestamp(value: unknown): string | undefined {
+  if (typeof value === 'string') return value.trim().length > 0 ? value.trim() : undefined;
+  if (value instanceof Date && !Number.isNaN(value.getTime())) return value.toISOString();
+  return undefined;
 }
 
 function asStringArray(value: unknown): string[] {

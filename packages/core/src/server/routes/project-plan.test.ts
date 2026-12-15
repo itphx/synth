@@ -101,6 +101,33 @@ describe('HTTP плана проекта (PROP-054)', () => {
     expect(body.plan.version).toBe(2);
   });
 
+  it('POST /plan/items ставит createdBy из getCurrentUserId; PATCH его не меняет', async () => {
+    const app = makeApp({ getCurrentUserId: () => 'alice' });
+    const created = await app.request(`/api/v2/projects/${projectId}/plan/items`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ title: 'Шаг 1' }),
+    });
+    expect(created.status).toBe(200);
+    const body = (await created.json()) as {
+      plan: { items: Array<{ id: string; createdBy?: string }> };
+    };
+    expect(body.plan.items[0]!.createdBy).toBe('alice');
+    const itemId = body.plan.items[0]!.id;
+
+    const patched = await app.request(`/api/v2/projects/${projectId}/plan/items/${itemId}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ title: 'Шаг 1 (испр.)' }),
+    });
+    expect(patched.status).toBe(200);
+    const after = (await patched.json()) as {
+      plan: { items: Array<{ id: string; title: string; createdBy?: string }> };
+    };
+    expect(after.plan.items[0]!.title).toBe('Шаг 1 (испр.)');
+    expect(after.plan.items[0]!.createdBy).toBe('alice');
+  });
+
   it('описание длиннее лимита Markdown — 400 VALIDATION_ERROR', async () => {
     const app = makeApp();
     const res = await app.request(`/api/v2/projects/${projectId}/plan/items`, {

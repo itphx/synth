@@ -45,6 +45,17 @@ export interface ProjectViewer {
 }
 
 /**
+ * Актор действия для штамповки авторства (`createdBy`/`updatedBy`):
+ * `extra.principal.userId`, а без принципала — `local` (standalone-дефолт).
+ *
+ * Один хелпер для тулов ToDo/плана/инвариантов: разные фоллбеки дали бы
+ * разного автора у сущностей, созданных одним и тем же ходом.
+ */
+export function actorFromExtra(extra: PrincipalExtra | undefined): string {
+  return extra?.principal?.userId || 'local';
+}
+
+/**
  * Группы принципала хода из `ctx.extra` (ADR-140 Ф2).
  *
  * Источник — снимок в `extra.principal.groups` (оркестратор кладёт его из

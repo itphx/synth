@@ -99,6 +99,7 @@ export async function createMcpServices(input: CreateMcpServicesInput) {
   mcpManager.setServerOrigins(mcpMaps.origins);
   mcpManager.setServerTrusts(mcpMaps.trusts);
   mcpManager.setServerAuthors(mcpMaps.authors);
+  mcpManager.setServerCreatedAts(mcpMaps.createdAt ?? {});
   mcpManager.setDefaultServers(mcpMaps.defaults);
   // ADR-071 §2.4: системный мастер-флаг серверов (реестр `enabled`).
   mcpManager.setServerSystemEnabled(mcpMaps.systemEnabled);

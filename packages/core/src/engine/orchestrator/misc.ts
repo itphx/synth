@@ -707,6 +707,10 @@ export async function resolveMcpServers(
     // Описание сервера (из конфига/менеджера) — UI показывает его в «Подробностях»
     // карточки MCP-сервера; пустое описание не отдаётся.
     const description = manager.getServerDescription?.(d.name);
+    // Авторство/время: запись в реестре (`createdAt`) и текущее соединение
+    // (`connectedAt`, только для реально подключённого сервера).
+    const createdAt = manager.getServerCreatedAt?.(d.name);
+    const connectedAt = manager.getServerConnectedAt?.(d.name);
     return {
       name: d.name,
       level: d.level,
@@ -719,6 +723,8 @@ export async function resolveMcpServers(
       author: manager.getServerAuthor(d.name),
       // PROP-125: источник сервера — локальный инстанс или сервер гибрида.
       source: manager.isRemoteServer?.(d.name) === true ? 'server' : 'local',
+      ...(createdAt ? { createdAt } : {}),
+      ...(connectedAt ? { connectedAt } : {}),
       ...(error ? { error } : {}),
       ...(description ? { description } : {}),
       tools: rawTools.map((tool) => tool.name),

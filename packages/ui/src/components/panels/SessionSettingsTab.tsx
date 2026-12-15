@@ -22,7 +22,7 @@ import { DEFAULT_SESSION_ICON_COLOR, resolveIconName, resolveIconColor } from '@
 import { useEntityEditStore } from '@/stores/entityEditStore'
 import { ModelSelector } from '../chat/ModelSelector'
 import { ProjectInstructions } from './ProjectInstructions'
-import { PanelCard, type PanelCardBadge, type PanelCardTone } from '../ui/PanelCard'
+import { PanelCard, type PanelCardBadge, type PanelCardField, type PanelCardTone } from '../ui/PanelCard'
 import { InfoField as Field, FieldTooltip, ModelPairSelect, SliderField } from '../ui/settings'
 import { PanelField, PanelInput, PanelSelect, PanelAddButton, PanelIconButton } from '../ui/PanelControls'
 import { PanelBlock, PanelSection, PanelSectionEmpty } from './PanelSection'
@@ -1016,6 +1016,27 @@ export function SessionSettingsTab() {
                         ? t(`rightPanel.stats.mcpReason.${srv.reason}`)
                         : undefined,
                     })
+                    // Автор/время записи и подключения — в «Подробностях» карточки.
+                    const detailFields: PanelCardField[] = []
+                    if (srv.author) {
+                      detailFields.push({
+                        label: t('mcp.field.author'),
+                        value: srv.author.username ?? srv.author.userId,
+                      })
+                    }
+                    if (srv.connectedAt) {
+                      detailFields.push({
+                        label: t('mcp.field.connectedAt'),
+                        value: formatDateTime(srv.connectedAt, locale),
+                      })
+                    }
+                    if (srv.createdAt) {
+                      detailFields.push({
+                        label: t('mcp.field.createdAt'),
+                        value: formatDateTime(srv.createdAt, locale),
+                      })
+                    }
+                    const hasDetails = Boolean(srv.description) || detailFields.length > 0
                     return (
                       <PanelCard
                         key={srv.name}
@@ -1034,9 +1055,12 @@ export function SessionSettingsTab() {
                           </label>
                         }
                         error={srv.error}
-                        details={srv.description ? {
+                        details={hasDetails ? {
                           testId: `${mcpTestId}-details`,
-                          content: <span className="text-xs">{srv.description}</span>,
+                          ...(detailFields.length > 0 ? { fields: detailFields } : {}),
+                          ...(srv.description
+                            ? { content: <span className="text-xs">{srv.description}</span> }
+                            : {}),
                         } : undefined}
                       />
                     )

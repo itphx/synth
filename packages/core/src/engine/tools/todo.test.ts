@@ -25,9 +25,15 @@ interface TodoInput {
   planItemId?: string;
 }
 
-function stripId<T extends { id?: string }>(t: T): Omit<T, 'id'> {
-  const { id, ...rest } = t;
+// Сервер штампует id/createdAt/createdBy — в сравнении формы пункта они не
+// участвуют (их проверяют отдельные тесты сервиса и тулов).
+function stripId<T extends { id?: string; createdAt?: string; createdBy?: string }>(
+  t: T,
+): Omit<T, 'id' | 'createdAt' | 'createdBy'> {
+  const { id, createdAt, createdBy, ...rest } = t;
   void id;
+  void createdAt;
+  void createdBy;
   return rest;
 }
 

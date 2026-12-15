@@ -1608,6 +1608,8 @@ export const planItemSchema = z
     order: z.number().int(),
     dependsOn: z.array(planDependencySchema).default([]),
     tags: z.array(z.string()).optional(),
+    // Авторство пункта — аддитивные опциональные поля (ставятся сервером).
+    createdBy: z.string().optional(),
     createdAt: z.string(),
     updatedAt: z.string(),
   })
@@ -1631,6 +1633,9 @@ export const todoItemSchema = z
     status: z.enum(TODO_STATUSES),
     priority: z.enum(TODO_PRIORITIES).optional(),
     planItemId: z.string().optional(),
+    // Авторство и время создания пункта — аддитивные опциональные поля (сервер).
+    createdBy: z.string().optional(),
+    createdAt: z.string().optional(),
   })
   .passthrough();
 
