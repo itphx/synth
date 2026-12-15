@@ -13,7 +13,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { MemoryProviderLite } from '../provider.js';
 import { createTestFacade, createTestStorage, toolCtx } from '../test-support.js';
-import { createMemorySearchTool } from './search.js';
+import { createMemorySearchTool, memorySearchJsonSchema } from './search.js';
 
 const tempDirs: string[] = [];
 
@@ -39,6 +39,48 @@ function makeMemory() {
   const provider = new MemoryProviderLite(facade);
   return { storage, provider, search: createMemorySearchTool(provider) };
 }
+
+describe('тул search: контракт JSON-схемы тегов', () => {
+  it('tags: pattern, maxLength 32, maxItems 8 и описание с примерами', () => {
+    const properties = memorySearchJsonSchema.properties as Record<
+      string,
+      Record<string, unknown>
+    >;
+    const tags = properties.tags;
+    if (!tags) throw new Error('в JSON-схеме search нет свойства tags');
+    expect(tags).toMatchObject({
+      type: 'array',
+      maxItems: 8,
+      items: {
+        type: 'string',
+        minLength: 1,
+        maxLength: 32,
+        pattern: '^[a-z0-9][a-z0-9._-]*$',
+      },
+    });
+    expect(String(tags.description)).toContain('кириллица');
+    expect(String(tags.description)).toContain('deploy');
+    expect(String(tags.description)).toContain('fleet');
+  });
+
+  it('тег длиннее 32 символов или 9 тегов → isError', async () => {
+    const { search } = makeMemory();
+    const tooLong = await search.execute(
+      { query: 'деплой', tags: ['a'.repeat(33)] },
+      toolCtx('s1', 'p1'),
+    );
+    expect(tooLong.isError).toBe(true);
+
+    const tooMany = await search.execute(
+      {
+        query: 'деплой',
+        tags: ['t1', 't2', 't3', 't4', 't5', 't6', 't7', 't8', 't9'],
+      },
+      toolCtx('s1', 'p1'),
+    );
+    expect(tooMany.isError).toBe(true);
+  });
+});
 
 describe('тул search: инстансные индексы', () => {
   it('одинаковый chunkId из разных индексов: оба фрагмента в выдаче, ключи не сталкиваются', async () => {

@@ -10,7 +10,11 @@ import type { PluginFacade } from '@itphx/synth-core';
 
 import { MemoryProviderLite } from '../provider.js';
 import { createTestFacade, createTestStorage, toolCtx } from '../test-support.js';
-import { createMemoryWriteTool, MEMORY_WRITE_TOOL_NAME } from './write.js';
+import {
+  createMemoryWriteTool,
+  MEMORY_WRITE_TOOL_NAME,
+  memoryWriteJsonSchema,
+} from './write.js';
 
 /** Фейковый сервис секретов фасада для тестов защиты памяти (ADR-160 Ф7). */
 function fakeSecrets(over: Partial<NonNullable<PluginFacade['secrets']>> = {}) {
@@ -60,6 +64,72 @@ describe('тул write', () => {
     );
     expect(result.isError).toBeUndefined();
     expect(result.content).toContain('Факт сохранён в память');
+  });
+});
+
+describe('тул write — теги: ужесточённый контракт (ADR-160, S5/S12)', () => {
+  it('тег длиннее 32 символов → isError', async () => {
+    const storage = createTestStorage();
+    const { facade } = createTestFacade({ storage });
+    const tool = createMemoryWriteTool(new MemoryProviderLite(facade));
+
+    const result = await tool.execute(
+      { text: 'Факт', audience: 'shared', tags: ['a'.repeat(33)] },
+      toolCtx('s1', 'pA'),
+    );
+    expect(result.isError).toBe(true);
+    expect(await storage.memoryFacts.list()).toHaveLength(0);
+  });
+
+  it('9 тегов при дефолтных настройках (tags.max = 8) → isError', async () => {
+    const storage = createTestStorage();
+    const { facade } = createTestFacade({ storage });
+    const tool = createMemoryWriteTool(new MemoryProviderLite(facade));
+
+    const result = await tool.execute(
+      {
+        text: 'Факт',
+        audience: 'shared',
+        tags: ['t1', 't2', 't3', 't4', 't5', 't6', 't7', 't8', 't9'],
+      },
+      toolCtx('s1', 'pA'),
+    );
+    expect(result.isError).toBe(true);
+    expect(await storage.memoryFacts.list()).toHaveLength(0);
+  });
+
+  it('Fleet / ITPHX нормализуются в lowercase и факт записывается (регресс)', async () => {
+    const storage = createTestStorage();
+    const { facade } = createTestFacade({ storage });
+    const tool = createMemoryWriteTool(new MemoryProviderLite(facade));
+
+    const result = await tool.execute(
+      { text: 'Факт', audience: 'shared', tags: ['Fleet', 'ITPHX'] },
+      toolCtx('s1', 'pA'),
+    );
+    expect(result.isError).toBeUndefined();
+    const facts = await storage.memoryFacts.list();
+    expect(facts).toHaveLength(1);
+    expect(facts[0]?.tags).toEqual(['fleet', 'itphx']);
+  });
+
+  it('контракт JSON-схемы: pattern, maxLength 32, maxItems 8 у tags', () => {
+    const properties = memoryWriteJsonSchema.properties as Record<string, Record<string, unknown>>;
+    const tags = properties.tags;
+    if (!tags) throw new Error('в JSON-схеме write нет свойства tags');
+    expect(tags).toMatchObject({
+      type: 'array',
+      maxItems: 8,
+      items: {
+        type: 'string',
+        minLength: 1,
+        maxLength: 32,
+        pattern: '^[a-z0-9][a-z0-9._-]*$',
+      },
+    });
+    expect(String(tags.description)).toContain('кириллица');
+    expect(String(tags.description)).toContain('deploy');
+    expect(String(tags.description)).toContain('fleet');
   });
 });
 

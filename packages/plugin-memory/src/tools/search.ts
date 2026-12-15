@@ -32,7 +32,7 @@ import {
 } from '../provider.js';
 import { array, enumOf, number, object, optional, string } from '../schema.js';
 import { keywordScore } from '../scoring.js';
-import { normalizeTags } from '../tags.js';
+import { normalizeTags, DEFAULT_TAG_MAX, MAX_TAG_LENGTH, TAG_PATTERN } from '../tags.js';
 import { elapsedMs, startTimer } from '../telemetry.js';
 
 /** Локальное имя тула (в реестре — с namespace'ом, его составляет хост). */
@@ -51,7 +51,7 @@ export const memorySearchParameters = object({
   status: optional(enumOf(['active', 'candidate', 'all'])),
   audience: optional(enumOf(['agent', 'shared'])),
   scope: optional(enumOf(['project', 'projects', 'instance'])),
-  tags: optional(array(string({ min: 1, max: 64 }))),
+  tags: optional(array(string({ min: 1, max: MAX_TAG_LENGTH }), { max: DEFAULT_TAG_MAX })),
   agentRole: optional(string({ min: 1, max: 200 })),
 });
 
@@ -92,8 +92,15 @@ export const memorySearchJsonSchema: Record<string, unknown> = {
     },
     tags: {
       type: 'array',
-      items: { type: 'string', minLength: 1 },
-      description: 'Фильтр по тегам: факт должен содержать все перечисленные теги',
+      maxItems: DEFAULT_TAG_MAX,
+      items: {
+        type: 'string',
+        minLength: 1,
+        maxLength: MAX_TAG_LENGTH,
+        pattern: TAG_PATTERN.source,
+      },
+      description:
+        'Фильтр по тегам (латиница в нижнем регистре, ASCII, не кириллица; формат [a-z0-9][a-z0-9._-]*, до 32 символов, не больше 8; примеры: deploy, fleet): факт должен содержать все перечисленные теги',
     },
     agentRole: {
       type: 'string',

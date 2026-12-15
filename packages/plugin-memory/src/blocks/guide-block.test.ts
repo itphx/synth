@@ -74,6 +74,19 @@ describe('блок guide: инструкция по работе с память
     expect(first).toBe(second);
   });
 
+  it('строка о тегах: латиница (ASCII, не кириллица), формат и примеры в обоих языках', async () => {
+    const block = createGuideBlock();
+    const ru = String(await block.load(blockCtx({ language: 'ru' })));
+    const en = String(await block.load(blockCtx({ language: 'en' })));
+
+    expect(ru).toContain('ASCII, не кириллица');
+    expect(ru).toContain('[a-z0-9][a-z0-9._-]*');
+    expect(ru).toContain('`deploy`, `fleet`');
+    expect(en).toContain('ASCII, not Cyrillic');
+    expect(en).toContain('[a-z0-9][a-z0-9._-]*');
+    expect(en).toContain('`deploy`, `fleet`');
+  });
+
   it('правила о секретах и AGENTS.md есть в обоих языках', async () => {
     const block = createGuideBlock();
     const ru = String(await block.load(blockCtx({ language: 'ru' })));

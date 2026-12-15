@@ -4,6 +4,7 @@ import type { MessageStatus, Part, PartMetadata, PartType } from '@itphx/synth-s
 import type { StickyNoteData } from '@/lib/api/synthApi'
 import type { ContextUsage } from '@/lib/api/sessions'
 import { costCurrencyKey } from '@/lib/currency'
+import { partToToolCall } from '@/lib/messageParts'
 
 /**
  * ADR-118 §5: статус сообщения-хода (`streaming` → терминальный) — контракт
@@ -1009,32 +1010,13 @@ export function toolCallToPart(tc: LiveToolCall): LivePart {
   }
 }
 
-/** Часть `tool_use` → инструментальный вызов (для рендера `ToolCallPart`). */
-export function partToToolCall(part: LivePart): LiveToolCall | null {
-  if (part.type !== 'tool_use') return null
-  const d = (part.data ?? {}) as Record<string, unknown>
-  const name = typeof d.name === 'string' ? d.name : 'unknown'
-  const args = (d.args as Record<string, unknown>) || {}
-  const rawResult = d.result as { content: string; isError?: boolean; metadata?: Record<string, unknown> } | undefined
-  const status: LiveToolCall['status'] = d.status === 'done' || rawResult
-    ? 'done'
-    : d.status === 'queued'
-      ? 'queued'
-      : 'running'
-  return {
-    callId: part.id,
-    name,
-    args,
-    status,
-    result: rawResult,
-    startedAt: typeof d.startedAt === 'string' ? d.startedAt : '',
-    completedAt: typeof d.completedAt === 'string' ? d.completedAt : undefined,
-    iteration: typeof d.iteration === 'number' ? d.iteration : 0,
-    parentCallId: typeof d.parentCallId === 'string' ? d.parentCallId : undefined,
-    subagentReasoningBlocks: d.subagentReasoningBlocks as ReasoningBlockData[] | undefined,
-    subagentIntermediateTextBlocks: d.subagentIntermediateTextBlocks as IntermediateTextBlockData[] | undefined,
-  }
-}
+/**
+ * Часть `tool_use` → инструментальный вызов (для рендера `ToolCallPart`).
+ *
+ * Единый источник — `@/lib/messageParts` (реэкспорт: два разбора аргументов
+ * вызова расходились — JSON-строка или объект в `function.arguments`).
+ */
+export { partToToolCall }
 
 export const useChatStore = create<ChatStore>((set) => ({
   messagesBySession: {},

@@ -1,6 +1,6 @@
 {
   "name": "synth-memory",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "kind": "plugin",
   "description": "Память агентов: факты с provenance, recall по вопросу хода, поиск/запись/отзыв фактов, консолидация дубликатов, граф сущностей",
   "host": ">=0.14.3",
@@ -208,7 +208,10 @@
               "type": "string",
               "title": "Аудитория по умолчанию",
               "description": "Кому адресован факт, записанный агентом без явного указания (agent — только пишущему агенту, shared — всем)",
-              "enum": ["agent", "shared"],
+              "enum": [
+                "agent",
+                "shared"
+              ],
               "default": "agent"
             },
             "agentFactsLimit": {

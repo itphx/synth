@@ -28,6 +28,22 @@ corresponding tag range.
 
 ### Fixed
 
+- **The live tool card no longer shows empty arguments (`{}`) for providers that deliver
+  `functionarguments` as an object.** Ollama and Anthropic pass tool-call arguments as an object
+  rather than a JSON string; the server accepts both forms, but the UI normalisation
+  (`normalizeLiveToolPart`, `ui/src/lib/messageParts.ts`) parsed strings only — the live card showed
+  “Arguments: {}” (after a reload the arguments were visible from `metadata.tool_results`). The
+  parsing is now a shared `resolveToolCallArgs` helper (JSON string or `functionarguments` object,
+  `args` as a fallback), used by `normalizeLiveToolPart`, `partToToolCall` (single source, the
+  `chatStore` duplicate removed), `restoreToolCalls` and the `tool_call.started` handler (empty
+  arguments of an existing part are filled from the event).
+- **Memory plugin 0.2.1: fact tags are Latin (ASCII), the schema and validation now agree.** The
+  `tags` JSON schema in `write` and `search` now declares `pattern: ^[a-z0-9][a-z0-9._-]*$`,
+  `maxLength: 32`, `maxItems: 8` and a description with examples (`deploy`, `fleet`, “not Cyrillic”);
+  the parameter validator is tightened — 32 characters instead of 64 and at most 8 tags; the guide
+  block (RU/EN) and the error text gained examples. On test the model sent Cyrillic tags (`инстанс`,
+  `профиль`) and was rejected only after the call.
+
 - **Mobile UI: the same tab-switcher height on both panels.** The switcher is now a single component (`PanelTabs`) with a shared `data-panel-tab` attribute: the right panel used to carry `data-tab-id` (the central-tabs attribute) and therefore got a 36px touch target on phone/tablet while the left one stayed at 28px. The height is now the same (36px on touch, 28px on desktop), the active tab is highlighted identically, and a test guards the parity.
 
 - **The plugin scanner no longer flags `package.json` metadata.** The text and composite rules

@@ -8,6 +8,7 @@ import { MESSAGES_PAGE_LIMIT } from '@/lib/api/messages'
 import { reportStorageStateEvent } from '@/lib/api/storageSignal'
 import { synthApi } from '@/lib/api/synthApi'
 import { i18nText } from '@/lib/i18n/text'
+import { resolveToolCallArgs } from '@/lib/messageParts'
 import type { IntermediateTextBlockData, ReasoningBlockData } from '../../chatStore'
 import type { SessionEventScope } from './context'
 
@@ -55,6 +56,18 @@ export function handleToolEvents(scope: SessionEventScope): boolean {
           const patch: Record<string, unknown> = {}
           if (!finished) patch.status = 'running'
           if (!hasStartedAt) patch.startedAt = startedAt
+          // Аргументы могли не дойти в части (создана из `part.updated`/
+          // восстановления) — пустые аргументы дополняются из события.
+          // Непустые не перетираем: авторитет — то, что уже в карточке.
+          const payloadArgs = payload.arguments
+          const hasPayloadArgs =
+            !!payloadArgs &&
+            typeof payloadArgs === 'object' &&
+            !Array.isArray(payloadArgs) &&
+            Object.keys(payloadArgs as Record<string, unknown>).length > 0
+          if (hasPayloadArgs && Object.keys(resolveToolCallArgs(data)).length === 0) {
+            patch.args = payloadArgs
+          }
           if (Object.keys(patch).length > 0) patchPartData(sid, messageId, callId, patch)
           markTurnContentStarted(sid)
           return true

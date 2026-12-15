@@ -195,12 +195,50 @@ export function sortLiveParts(parts: LivePart[]): LivePart[] {
   })
 }
 
+/** Объект-словарь (не null и не массив) — форма аргументов вызова инструмента. */
+function isArgsRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value)
+}
+
+/**
+ * Аргументы вызова инструмента из данных части (или сырого `tool_call`).
+ *
+ * Провайдеры отдают аргументы по-разному: JSON-строкой
+ * (`function.arguments`, OpenAI-совместимые) или **объектом** (ollama —
+ * `_normalizeToolArguments`, anthropic — `block.input || {}`). Сервер принимает
+ * обе формы и исполняет вызов с настоящими аргументами, поэтому UI обязан
+ * читать обе — иначе живая карточка показывает «Аргументы: {}», хотя вызов
+ * исполнен с аргументами (после перезагрузки они видны: идут из
+ * `metadata.tool_results`).
+ *
+ * Приоритет: `function.arguments` (объект, затем JSON-строка, если разобралась
+ * в объект) → `args`. Битый JSON / не-объект — не падаем, берём `args`.
+ */
+export function resolveToolCallArgs(
+  data: Record<string, unknown> | null | undefined,
+): Record<string, unknown> {
+  const d = isArgsRecord(data) ? data : {}
+  const fn = isArgsRecord(d.function) ? d.function : undefined
+  const raw: unknown = fn?.arguments
+  if (isArgsRecord(raw)) return raw
+  if (typeof raw === 'string' && raw.trim().length > 0) {
+    try {
+      const parsed: unknown = JSON.parse(raw)
+      if (isArgsRecord(parsed)) return parsed
+    } catch {
+      // Аргументы не JSON — фоллбэк на `data.args`.
+    }
+  }
+  return isArgsRecord(d.args) ? d.args : {}
+}
+
 /**
  * Сырой вызов провайдера (`{type:'function', function:{name, arguments}}`) →
  * форма частей UI (`{name, args}`).
  *
  * Иначе live-карточка тула остаётся без имени («unknown»): имя тула лежит в
- * `function.name`, а аргументы — в `function.arguments` (JSON-строка).
+ * `function.name`, а аргументы — в `function.arguments` (JSON-строка либо
+ * объект — см. `resolveToolCallArgs`).
  *
  * Нормализация выполняется **внутри** `buildPartsView` — любой вызов сборки
  * даёт карточку с именем тула (вызывать её вручную не нужно).
@@ -210,24 +248,17 @@ export function normalizeLiveToolPart(part: LivePart): LivePart {
   const d = (part.data ?? {}) as Record<string, unknown>
   const fn = d.function as { name?: unknown; arguments?: unknown } | undefined
   if (!fn || typeof fn.name !== 'string' || fn.name.length === 0) return part
-  let args = (d.args as Record<string, unknown>) ?? {}
-  if (typeof fn.arguments === 'string' && fn.arguments.trim().length > 0) {
-    try {
-      const parsed: unknown = JSON.parse(fn.arguments)
-      if (parsed && typeof parsed === 'object') args = parsed as Record<string, unknown>
-    } catch {
-      // Аргументы не JSON — оставляем как есть.
-    }
-  }
-  return { ...part, data: { ...d, name: fn.name, args } }
+  return { ...part, data: { ...d, name: fn.name, args: resolveToolCallArgs(d) } }
 }
 
 /** Часть `tool_use` → инструментальный вызов (для рендера `ToolCallPart`). */
 export function partToToolCall(part: LivePart): LiveToolCall | null {
   if (part.type !== 'tool_use') return null
-  const d = (part.data ?? {}) as Record<string, unknown>
+  // Нормализация идемпотентна: сырой вызов провайдера (`data.function`) тоже
+  // даёт карточку с именем и аргументами, а не `unknown`/`{}`.
+  const d = (normalizeLiveToolPart(part).data ?? {}) as Record<string, unknown>
   const name = typeof d.name === 'string' ? d.name : 'unknown'
-  const args = (d.args as Record<string, unknown>) || {}
+  const args = resolveToolCallArgs(d)
   const rawResult = d.result as
     | { content: string; isError?: boolean; metadata?: Record<string, unknown> }
     | undefined

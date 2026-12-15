@@ -623,6 +623,79 @@ describe('transportStore: статус вызова шага после reload (
     expect(typeof data.startedAt).toBe('string')
   })
 
+  it('tool_call.started дописывает args части, у которой аргументы пустые', () => {
+    // Часть могла быть создана из `part.updated`/восстановления без аргументов
+    // (провайдер отдал `function.arguments` объектом — нормализация раньше
+    // теряла его, а событие старта несёт `arguments` отдельным полем).
+    useChatStore.getState().setMessages(SESSION, [
+      message({ id: 'm-user', role: 'user', content: 'запиши', ord: 1, status: 'completed' }),
+      message({
+        id: STEP,
+        ord: 2,
+        turn_id: TURN,
+        step_index: 0,
+        status: 'completed',
+        parts: [
+          {
+            id: Q_CALL,
+            type: 'tool_use',
+            data: { name: 'plugin_synth_memory_write', args: {} },
+          },
+        ],
+      }),
+    ])
+    restore()
+
+    dispatch(makeEvent('tool_call.started', {
+      call_id: Q_CALL,
+      name: 'plugin_synth_memory_write',
+      arguments: { text: 'решение', tags: ['инстанс'] },
+      iteration: 0,
+    }))
+
+    const data = parts()[Q_CALL]?.data ?? {}
+    expect(data.status).toBe('running')
+    expect(data.args).toEqual({ text: 'решение', tags: ['инстанс'] })
+  })
+
+  it('tool_call.started не перетирает непустые args части и не воскрешает finished', () => {
+    useChatStore.getState().setMessages(SESSION, mixedHistory())
+    restore()
+
+    dispatch(makeEvent('tool_call.started', {
+      call_id: Q_CALL,
+      name: 'read_file',
+      arguments: { path: 'чужой.ts' },
+      iteration: 0,
+    }))
+    // Аргументы из посева (истории) авторитетнее события.
+    expect(parts()[Q_CALL]?.data?.args).toEqual({ path: 'a.ts' })
+
+    // Завершённый вызов: аргументы дополняются, статус остаётся `done`.
+    const DONE_CALL_ID = 'call-finished'
+    useChatStore.getState().upsertPart(SESSION, STEP, DONE_CALL_ID, {
+      id: DONE_CALL_ID,
+      type: 'tool_use',
+      text: '',
+      data: {
+        name: 'read_file',
+        args: {},
+        status: 'done',
+        result: { content: 'ok' },
+      },
+    })
+    dispatch(makeEvent('tool_call.started', {
+      call_id: DONE_CALL_ID,
+      name: 'read_file',
+      arguments: { path: 'c.ts' },
+      iteration: 0,
+    }))
+    const doneData = parts()[DONE_CALL_ID]?.data as Record<string, unknown> | undefined
+    expect(doneData?.status).toBe('done')
+    expect(doneData?.result).toMatchObject({ content: 'ok' })
+    expect(doneData?.args).toEqual({ path: 'c.ts' })
+  })
+
   it('subagent.progress доходит до посеянной части и в queued, и после старта', () => {
     useChatStore.getState().setMessages(SESSION, mixedHistory())
     restore()

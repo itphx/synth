@@ -21,7 +21,7 @@ import {
   type MemoryProviderLite,
 } from '../provider.js';
 import { array, enumOf, number, object, optional, string } from '../schema.js';
-import { normalizeTags } from '../tags.js';
+import { DEFAULT_TAG_MAX, MAX_TAG_LENGTH, normalizeTags, TAG_PATTERN } from '../tags.js';
 
 /** Локальное имя тула (в реестре — с namespace'ом, его составляет хост). */
 export const MEMORY_WRITE_TOOL_NAME = 'write';
@@ -41,7 +41,7 @@ export const memoryWriteParameters = object({
   audience: optional(enumOf(['agent', 'shared'])),
   scope: optional(enumOf(['project', 'projects', 'instance'])),
   projectIds: optional(array(string({ min: 1, max: 200 }))),
-  tags: optional(array(string({ min: 1, max: 64 }))),
+  tags: optional(array(string({ min: 1, max: MAX_TAG_LENGTH }), { max: DEFAULT_TAG_MAX })),
 });
 
 /**
@@ -97,9 +97,15 @@ export const memoryWriteJsonSchema: Record<string, unknown> = {
     },
     tags: {
       type: 'array',
-      items: { type: 'string', minLength: 1 },
+      maxItems: DEFAULT_TAG_MAX,
+      items: {
+        type: 'string',
+        minLength: 1,
+        maxLength: MAX_TAG_LENGTH,
+        pattern: TAG_PATTERN.source,
+      },
       description:
-        'Теги факта (ASCII [a-z0-9][a-z0-9._-]*, до 32 символов, не больше лимита настроек) — для фильтра в поиске и boost в recall.',
+        'Теги факта: латиница в нижнем регистре (ASCII, не кириллица), формат [a-z0-9][a-z0-9._-]*, до 32 символов, не больше 8 (лимит настроек); примеры: deploy, fleet. Используются для фильтра в поиске и boost в recall.',
     },
   },
   required: ['text'],
@@ -215,7 +221,8 @@ export function createMemoryWriteTool(provider: MemoryProviderLite): PluginToolD
           return {
             content:
               `Некорректные теги: ${normalized.invalid.join(', ')} — допустимы ` +
-              `[a-z0-9][a-z0-9._-]*, не длиннее 32 символов, не больше ${settings.tags.max} тегов`,
+              `[a-z0-9][a-z0-9._-]*, не длиннее ${MAX_TAG_LENGTH} символов, не больше ${settings.tags.max} тегов; ` +
+              `пример: deploy, fleet`,
             isError: true,
           };
         }

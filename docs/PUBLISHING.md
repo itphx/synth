@@ -23,7 +23,7 @@ shared → core → executor → storage-postgres → ui → backend → sdk →
 - **Версия.** Источник истины — `packages/plugin-memory/package.json` и `synth.pack` (обязаны
   совпадать; гейт `scripts/plugin-host-check.mjs`, код `version_mismatch`). Поднять версию —
   `scripts/version-bump-plugin.sh <X.Y.Z>` (строго больше текущей; коммит не создаёт). Текущая
-  версия — **0.2.0**, `synth.pack.host` — `">=0.14.3"`.
+  версия — **0.2.1**, `synth.pack.host` — `">=0.14.3"`.
 - **Сборка.** `pnpm --filter @itphx/synth-plugin-memory build` (или `prepack`, он же вызывается при
   `pnpm publish`); добавлена в `build:release` и в релизные джобы `.gitverse/workflows/release.yaml`
   (перед сборкой зависимых пакетов).

@@ -42,7 +42,7 @@
  */
 
 import { useChatStore, type ActiveTurn, type MessageData } from '../chatStore'
-import { normalizeLiveToolPart, toLivePart, turnHasContent } from '@/lib/messageParts'
+import { normalizeLiveToolPart, resolveToolCallArgs, toLivePart, turnHasContent } from '@/lib/messageParts'
 import type { Part } from '@itphx/synth-shared/types'
 import { synthApi } from '@/lib/api/synthApi'
 import { isLiveStreamingMessage, maxServerOrd, restoreLiveTurnFromHistory } from './history'
@@ -273,7 +273,7 @@ function restoreToolCalls(message: MessageData): RestoredToolCall[] {
     calls.set(part.id, {
       id: part.id,
       name: name || 'tool',
-      args: (data.args as Record<string, unknown>) ?? {},
+      args: resolveToolCallArgs(data),
       iteration: typeof data.iteration === 'number' ? data.iteration : 0,
       ...(typeof data.startedAt === 'string' && data.startedAt ? { startedAt: data.startedAt } : {}),
     })
@@ -283,21 +283,12 @@ function restoreToolCalls(message: MessageData): RestoredToolCall[] {
     const fn = call.function
     const name = (typeof call.name === 'string' && call.name) || (typeof fn?.name === 'string' ? fn.name : '')
     if (!name) continue
-    let args: Record<string, unknown> = (call.args as Record<string, unknown>) ?? {}
-    if (typeof fn?.arguments === 'string' && fn.arguments.trim()) {
-      try {
-        const parsed: unknown = JSON.parse(fn.arguments)
-        if (parsed && typeof parsed === 'object') args = parsed as Record<string, unknown>
-      } catch {
-        // аргументы не JSON — оставляем как есть
-      }
-    } else if (fn?.arguments && typeof fn.arguments === 'object') {
-      args = fn.arguments as Record<string, unknown>
-    }
     calls.set(call.id, {
       id: call.id,
       name,
-      args,
+      // Разбор `function.arguments` (JSON-строка или объект) — общий шов
+      // (`resolveToolCallArgs`), а не своя копия.
+      args: resolveToolCallArgs(call as unknown as Record<string, unknown>),
       iteration: typeof call.iteration === 'number' ? call.iteration : 0,
       ...(typeof call.started_at === 'string' && call.started_at ? { startedAt: call.started_at } : {}),
     })

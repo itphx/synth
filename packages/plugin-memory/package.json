@@ -1,6 +1,6 @@
 {
   "name": "@itphx/synth-plugin-memory",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Плагин памяти Synth: факты с provenance, recall по вопросу хода, поиск/запись/отзыв фактов (ADR-107, docs/MEMORY.md)",
   "license": "MIT",
   "type": "module",

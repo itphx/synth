@@ -45,7 +45,7 @@ in-tree плагином, но:
   (код `version_mismatch`, exit 1) вместе с прежней проверкой `host` против версии Synth;
   `--packages-only` по-прежнему сужает набор до `packages/*`, легаси-раскладки `docker/plugins/**`
   и `docker/deploy-plugins/**` проверяются, только если существуют.
-- Текущее состояние: `0.2.0` (поднята `0.1.0 → 0.2.0`), `synth.pack.host: ">=0.14.3"`; из
+- Текущее состояние: `0.2.1` (поднята `0.1.0 → 0.2.0` в рамках ADR-161; `0.2.1` — ужесточение JSON-схемы и валидации `tags`: `pattern`/`maxLength: 32`/`maxItems: 8`), `synth.pack.host: ">=0.14.3"`; из
   `package.json` убраны `private` и `peerDependencies`, добавлены `clean` и `prepack: pnpm run build`.
 - Сборка плагина входит в `build:release` и в релизные джобы `.gitverse/workflows/release.yaml`.
 

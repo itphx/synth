@@ -1899,7 +1899,7 @@ it).
 | publish | `scripts/publish-plugin.sh [registry] [--tag <t>] [--dry-run] [--force] [--no-verify]` — idempotent (`pnpm view` → skip), build, publish, visibility check; the default registry is `https://git.itphx.ru/api/packages/itphx/npm/`, the token is `GITEA_NPM_TOKEN`/`GITEA_TOKEN`/`GV_GITEA_TOKEN` or the existing npm config |
 | where | the plugin is published to the same 4 registries as the other packages: `scripts/publish-packages.sh` (Gitea/GitVerse/GitHub in the release job), `scripts/publish-beta.sh` (a beta — its own suffix `<plugin-version>-beta.<ts>.<sha>`), `scripts/publish.sh` (npmjs/GitVerse manually), `scripts/beta-prune.sh` (beta retention of the plugin — by its own numbering) |
 
-The current plugin version is **0.2.0** (`synth.pack`: `host: ">=0.14.3"`; `private` and
+The current plugin version is **0.2.1** (`synth.pack`: `host: ">=0.14.3"`; `private` and
 `peerDependencies` are removed from `package.json`, `clean` and `prepack: pnpm run build` are added —
 the package is published as an ordinary npm package with the built `dist/`). The plugin build is part
 of `build:release` and of the release jobs in `.gitverse/workflows/release.yaml`.

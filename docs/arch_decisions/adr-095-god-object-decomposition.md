@@ -168,9 +168,9 @@
 <!-- code-metrics: packages/ui/src/stores/transport/dispatcher/stream.ts = 373 -->
 <!-- code-metrics: packages/ui/src/stores/transport/dispatcher/approvals.ts = 181 -->
 <!-- code-metrics: packages/ui/src/stores/transport/dispatcher/session.ts = 445 -->
-<!-- code-metrics: packages/ui/src/stores/transport/dispatcher/tools.ts = 359 -->
+<!-- code-metrics: packages/ui/src/stores/transport/dispatcher/tools.ts = 372 -->
 <!-- code-metrics: packages/ui/src/stores/transport/history.ts = 728 -->
-<!-- code-metrics: packages/ui/src/stores/transport/live-turn.ts = 761 -->
+<!-- code-metrics: packages/ui/src/stores/transport/live-turn.ts = 752 -->
 <!-- code-metrics: packages/ui/src/stores/transport/queue.ts = 432 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/run-cycle.ts = 1998 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/phases/execute-tools.ts = 99 -->

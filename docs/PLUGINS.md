@@ -1859,7 +1859,7 @@ trust-floor → скан → install-policy), затем активирует у
 | опубликовать | `scripts/publish-plugin.sh [registry] [--tag <t>] [--dry-run] [--force] [--no-verify]` — идемпотентно (`pnpm view` → пропуск), сборка, публикация, проверка видимости; по умолчанию реестр `https://git.itphx.ru/api/packages/itphx/npm/`, токен `GITEA_NPM_TOKEN`/`GITEA_TOKEN`/`GV_GITEA_TOKEN` или существующий npm config |
 | куда | плагин публикуется в те же 4 реестра, что остальные пакеты: `scripts/publish-packages.sh` (Gitea/GitVerse/GitHub в релизной джобе), `scripts/publish-beta.sh` (бета — собственный суффикс `<plugin-version>-beta.<ts>.<sha>`), `scripts/publish.sh` (npmjs/GitVerse вручную), `scripts/beta-prune.sh` (ретеншн бета-версий плагина — по его собственной нумерации) |
 
-Текущая версия плагина — **0.2.0** (`synth.pack`: `host: ">=0.14.3"`; из `package.json` убраны
+Текущая версия плагина — **0.2.1** (`synth.pack`: `host: ">=0.14.3"`; из `package.json` убраны
 `private` и `peerDependencies`, добавлены `clean` и `prepack: pnpm run build` — пакет публикуется
 как обычный npm-пакет с собранным `dist/`). Сборка плагина входит в `build:release` и в релизные
 джобы `.gitverse/workflows/release.yaml`.

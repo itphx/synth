@@ -58,7 +58,7 @@ const GUIDE_TEXT_RU = [
   'Скоупы и теги записи (`{{tool:write}}`):',
   '- `audience`: `agent` (по умолчанию) — личная память агента, видна только тебе во всех проектах; `shared` — общий факт (указывай явно и только для устойчивого общего знания);',
   '- `scope`: `project` (по умолчанию в проекте), `projects` (непустой список `projectIds`), `instance` (весь инстанс); `agent`-факты всегда `instance`;',
-  '- `tags`: короткие метки `[a-z0-9][a-z0-9._-]*` (до 8) — фильтр в `{{tool:search}}` и boost в recall; на видимость и приоритет не влияют.',
+  '- `tags`: короткие метки — латиница в нижнем регистре (ASCII, не кириллица), формат `[a-z0-9][a-z0-9._-]*`, до 32 символов, до 8; примеры: `deploy`, `fleet` — фильтр в `{{tool:search}}` и boost в recall; на видимость и приоритет не влияют.',
 ].join('\n');
 
 /**
@@ -95,7 +95,7 @@ const GUIDE_TEXT_EN = [
   'Scopes and tags on write (`{{tool:write}}`):',
   '- `audience`: `agent` (default) — the agent’s personal memory, visible only to you across all projects; `shared` — a common fact (pass explicitly, only for durable shared knowledge);',
   '- `scope`: `project` (default inside a project), `projects` (a non-empty `projectIds` list), `instance` (the whole instance); `agent` facts are always `instance`;',
-  '- `tags`: short labels `[a-z0-9][a-z0-9._-]*` (up to 8) — a filter in `{{tool:search}}` and a recall boost; they do not affect visibility or priority.',
+  '- `tags`: short labels — lowercase Latin (ASCII, not Cyrillic), format `[a-z0-9][a-z0-9._-]*`, up to 32 chars, up to 8; examples: `deploy`, `fleet` — a filter in `{{tool:search}}` and a recall boost; they do not affect visibility or priority.',
 ].join('\n');
 
 /** Текст инструкции для языка сессии (`ru` → русский, иначе — английский). */

@@ -23,7 +23,7 @@ One more published package is the memory plugin `@itphx/synth-plugin-memory` (`s
 - **Version.** The source of truth is `packages/plugin-memory/package.json` and `synth.pack` (they
   must match; the gate is `scripts/plugin-host-check.mjs`, the `version_mismatch` code). Bump with
   `scripts/version-bump-plugin.sh <X.Y.Z>` (strictly greater than the current one; creates no
-  commit). The current version is **0.2.0**, `synth.pack.host` is `">=0.14.3"`.
+  commit). The current version is **0.2.1**, `synth.pack.host` is `">=0.14.3"`.
 - **Build.** `pnpm --filter @itphx/synth-plugin-memory build` (or `prepack`, invoked by `pnpm publish`
   too); it is part of `build:release` and of the release jobs in `.gitverse/workflows/release.yaml`
   (before the dependent packages are built).
