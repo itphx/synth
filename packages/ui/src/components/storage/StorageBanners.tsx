@@ -1,18 +1,27 @@
 // Неблокирующие индикаторы состояния хранилища (A3).
 //
-// Три роли, все — в потоке под шапкой (как `HybridOfflineBanner`), без
-// фиксированного позиционирования: они не должны перекрывать друг друга и
-// полосу «нет связи» (`ConnectionStatus`, fixed):
+// Три роли, две формы показа:
 //
 // 1. `disconnected` — живой обрыв БД (A2). Мутации в UI превентивно отключены,
 //    работа с уже загруженными данными продолжается; видно, с какого времени.
+//    Показывается тем же плавающим жёлтым баннером по центру поверх размытого
+//    UI, что и «нет связи» (`FloatingStatusBanner`). Поскольку оба баннера
+//    центрированные, одновременно их быть не должно: пока виден баннер связи
+//    (`useConnectionBannerVisible`), этот не рендерится — приоритет у потери
+//    связи с сервером.
 // 2. `connecting` — `/health` не отвечает, но канал связи живой: «сервер
 //    запускается или БД недоступна». Если канал тоже лёг, индикацию берёт
 //    `ConnectionStatus`/`UnreachableScreen` — второй баннер не показываем.
 // 3. `recovery` + свёрнутый оверлей — постоянная плашка «только чтение»:
 //    человек свернул блокирующий экран, чтобы смотреть диагностику, но забыть
 //    про режим восстановления интерфейс не даёт.
+//
+// Полосы `connecting`/`recovery` — в потоке под шапкой (как
+// `HybridOfflineBanner`), без фиксированного позиционирования: они не должны
+// перекрывать друг друга и плавающие баннеры.
 import { Icon } from '@/components/icon/Icon'
+import { FloatingStatusBanner } from '@/components/layout/FloatingStatusBanner'
+import { useConnectionBannerVisible } from '@/hooks/useConnectionBannerVisible'
 import { useI18n } from '@/lib/i18n'
 import { formatDateTime } from '@/lib/formatDate'
 import { useAuthStore } from '@/stores/authStore'
@@ -27,32 +36,33 @@ export function StorageBanners() {
   const since = useStorageHealthStore((s) => s.since)
   const lastOkAt = useStorageHealthStore((s) => s.lastOkAt)
   const recoveryOverlayDismissed = useStorageHealthStore((s) => s.recoveryOverlayDismissed)
+  // Пока виден баннер «нет связи», центрированный баннер обрыва БД не место:
+  // приоритет у потери связи (правило видимости — общее, см. хук).
+  const connectionBannerVisible = useConnectionBannerVisible()
 
   if (authPhase !== 'authenticated') return null
 
   const sinceText = since ? formatDateTime(since, locale) : null
 
-  if (state === 'disconnected') {
+  if (state === 'disconnected' && !connectionBannerVisible) {
     return (
-      <div
-        role="status"
-        data-testid="storage-banner-disconnected"
-        className="flex flex-wrap items-center gap-2 border-b border-status-warning/30 bg-status-warning/10 px-3 py-1.5 text-xs text-status-warning"
-      >
-        <Icon name="database-2" className="size-3.5 shrink-0" aria-hidden="true" />
-        <span className="font-semibold">{t('storage.disconnected.title')}</span>
-        <span className="min-w-0 opacity-90">{t('storage.disconnected.message')}</span>
-        {sinceText && (
-          <span className="shrink-0 opacity-80" data-testid="storage-banner-since">
-            {t('storage.field.since')}: {sinceText}
-          </span>
-        )}
-        {!sinceText && lastOkAt && (
-          <span className="shrink-0 opacity-80" data-testid="storage-banner-last-ok">
-            {t('storage.field.lastOkAt')}: {formatDateTime(lastOkAt, locale)}
-          </span>
-        )}
-      </div>
+      <FloatingStatusBanner
+        testId="storage-banner-disconnected"
+        icon="database-2"
+        title={t('storage.disconnected.title')}
+        message={t('storage.disconnected.message')}
+        meta={
+          sinceText ? (
+            <span data-testid="storage-banner-since">
+              {t('storage.field.since')}: {sinceText}
+            </span>
+          ) : lastOkAt ? (
+            <span data-testid="storage-banner-last-ok">
+              {t('storage.field.lastOkAt')}: {formatDateTime(lastOkAt, locale)}
+            </span>
+          ) : undefined
+        }
+      />
     )
   }
 

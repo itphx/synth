@@ -79,6 +79,19 @@ describe('StorageBanners: обрыв связи с БД (disconnected)', () => {
     expect(byTestId(host, 'storage-banner-last-ok')!.textContent).toContain('01.01.2026')
   })
 
+  it('общий вид: та же жёлтая карточка со скруглением и слой размытия', async () => {
+    useStorageHealthStore.setState({ state: 'disconnected', since: SINCE })
+    const host = await render()
+
+    const banner = byTestId(host, 'storage-banner-disconnected')!
+    expect(banner.className).toContain('border-status-warning/20')
+    expect(banner.className).toContain('text-status-warning')
+    expect(banner.className).toContain('rounded-2xl')
+    // Жёлтый тинт — отдельным слоем поверх непрозрачной основы `bg-card`.
+    expect(banner.querySelector('[class*="bg-status-warning/"]')).toBeTruthy()
+    expect(host.querySelector('[class*="backdrop-blur"]')).toBeTruthy()
+  })
+
   it('восстановление связи убирает баннер', async () => {
     useStorageHealthStore.setState({ state: 'disconnected', since: SINCE })
     const host = await render()
@@ -138,6 +151,22 @@ describe('StorageBanners: режим восстановления (recovery)', (
 })
 
 describe('StorageBanners: приоритеты', () => {
+  it('баннер связи виден (не-online ≥ 15 с) — disconnected не рендерится', async () => {
+    // Оба баннера — центрированные плавающие карточки, накладываться не должны:
+    // приоритет у потери связи с сервером.
+    useTransportStore.setState({ phase: 'reconnecting', phaseSince: Date.now() - 20_000 })
+    useStorageHealthStore.setState({ state: 'disconnected', since: SINCE })
+    const host = await render()
+    expect(byTestId(host, 'storage-banner-disconnected')).toBeNull()
+  })
+
+  it('обрыв короче 15 с — disconnected ещё рендерится (баннер связи молчит)', async () => {
+    useTransportStore.setState({ phase: 'reconnecting', phaseSince: Date.now() })
+    useStorageHealthStore.setState({ state: 'disconnected', since: SINCE })
+    const host = await render()
+    expect(byTestId(host, 'storage-banner-disconnected')).toBeTruthy()
+  })
+
   it('до входа баннеров нет', async () => {
     useAuthStore.setState({ authPhase: 'guest', isAuthenticated: false })
     useStorageHealthStore.setState({ state: 'disconnected', since: SINCE })

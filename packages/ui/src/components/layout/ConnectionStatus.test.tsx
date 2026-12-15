@@ -158,6 +158,22 @@ describe('ConnectionStatus: баннер после 15 с разрыва', () =>
     expect(banner(host)).toBeNull()
   })
 
+  it('общий вид: жёлтая карточка предупреждения со скруглением и слой размытия', async () => {
+    const host = await renderStatus()
+    await advance(CONNECTION_BANNER_DELAY_MS)
+
+    const card = banner(host)!
+    // Палитра предупреждения (те же токены, что у баннера зависшей очереди) и
+    // скруглённая карточка вместо полосы во всю ширину.
+    expect(card.className).toContain('border-status-warning/20')
+    expect(card.className).toContain('text-status-warning')
+    expect(card.className).toContain('rounded-2xl')
+    // Жёлтый тинт — отдельным слоем поверх непрозрачной основы `bg-card`.
+    expect(card.querySelector('[class*="bg-status-warning/"]')).toBeTruthy()
+    // Подложка размытия фонового содержимого — вне карточки, но в том же дереве.
+    expect(host.querySelector('[class*="backdrop-blur"]')).toBeTruthy()
+  })
+
   it('не активно для гостя/непроверенной сессии', async () => {
     await act(async () => {
       useAuthStore.setState({ authPhase: 'guest', isAuthenticated: false })
