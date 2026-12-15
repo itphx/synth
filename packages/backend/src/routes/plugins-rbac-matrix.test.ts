@@ -126,6 +126,7 @@ describe('backend: RBAC-матрица контура плагинов (ADR-090 
     const mounted = new Set(backend.app.routes.map((r) => `${r.method.toUpperCase()} ${r.path}`));
     for (const route of [
       'GET /api/v2/plugins',
+      'GET /api/v2/plugins/outdated',
       'GET /api/v2/plugins/audit',
       'GET /api/v2/plugins/:name',
       'GET /api/v2/plugins/:name/settings',
@@ -152,6 +153,8 @@ describe('backend: RBAC-матрица контура плагинов (ADR-090 
   it('негативная матрица: не-ADMIN → 403 на каждом действии контура плагинов', async () => {
     const cases: Array<{ method: string; path: string; body?: unknown }> = [
       { method: 'GET', path: '/api/v2/plugins' },
+      // Доступные обновления — чтение реестра, тот же readGuard (ADMIN).
+      { method: 'GET', path: '/api/v2/plugins/outdated' },
       { method: 'GET', path: '/api/v2/plugins/audit' },
       { method: 'GET', path: '/api/v2/plugins/demo-plugin' },
       // ADR-160 Ф5: настройки плагина — только ADMIN (и чтение, и запись).
@@ -183,6 +186,7 @@ describe('backend: RBAC-матрица контура плагинов (ADR-090 
 
   it('без креды → 401 (защита не «публичная»)', async () => {
     expect((await req('/api/v2/plugins')).status).toBe(401);
+    expect((await req('/api/v2/plugins/outdated')).status).toBe(401);
     expect((await req('/api/v2/settings/plugins')).status).toBe(401);
   });
 
@@ -198,6 +202,11 @@ describe('backend: RBAC-матрица контура плагинов (ADR-090 
     const audit = await req('/api/v2/plugins/audit', {}, ADMIN);
     expect(audit.status).toBe(200);
     expect(await audit.json()).toEqual({ entries: [] });
+
+    // Доступные обновления — чтение (ADMIN): lock пуст → `{items: []}` (без сети).
+    const outdated = await req('/api/v2/plugins/outdated', {}, ADMIN);
+    expect(outdated.status).toBe(200);
+    expect(await outdated.json()).toEqual({ items: [] });
 
     const settings = await req('/api/v2/settings/plugins', {}, ADMIN);
     expect(settings.status).toBe(200);
@@ -284,6 +293,7 @@ describe('backend: RBAC-матрица контура плагинов (ADR-090 
 
     // Чтение реестра и настроек — только ADMIN (scope не заменяет роль).
     expect((await req('/api/v2/plugins', {}, key)).status).toBe(403);
+    expect((await req('/api/v2/plugins/outdated', {}, key)).status).toBe(403);
     expect((await req('/api/v2/settings/plugins', {}, key)).status).toBe(403);
 
     // Подтверждение карантина и снятие — только ADMIN (scope не помогает).

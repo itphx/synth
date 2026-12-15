@@ -5,8 +5,10 @@
 > опубликовать расширение.
 > **Аудитория:** автор плагина (внешний разработчик или разработчик Synth, пишущий расширение).
 > **Канон:** [ADR-090](./arch_decisions/adr-090-extension-api.md) (Extension API v1) — модель
-> доверия, манифест, wire-протокол, установка/обновление, RBAC. Здесь — то же самое, но со стороны
-> автора: без внутренних обоснований, с проверяемыми примерами.
+> доверия, манифест, wire-протокол, установка/обновление, RBAC; дистрибуция и обновление плагинов
+> (реестр, доверие по реестру, `outdated`/`update --all`, образ из реестра) —
+> [ADR-161](./arch_decisions/adr-161-plugin-distribution-updates.md). Здесь — то же самое, но со
+> стороны автора: без внутренних обоснований, с проверяемыми примерами.
 > **Статус:** слой плагинов принят как решение (ADR-090, фазы Ф0–Ф7 и долги Д1–Д3). Исполнение кода
 > плагинов **выключено по умолчанию** (`plugins.executionEnabled: false`) — это осознанный дефолт,
 > а не «плагины не работают».
@@ -111,20 +113,24 @@
 - ESM-бандл (CommonJS и TypeScript-исходники не загружаются: точка входа — `.js`/`.mjs`).
 
 **Диапазон `host` обязан покрывать версию Synth, на которой плагин разворачивается.**
-Проверка идёт на активации (`checkExtensionCompatibility`): не покрывает — активация
-отклоняется с `plugin.host_mismatch`, и плагин исчезает с инстанса **молча** (в логе
-бэкенда только `[plugins] активировано: 0, отклонено: 1`, в журнале — `action=activate,
-outcome=rejected`; тулы и блоки промпта плагина просто перестают существовать). Поэтому
-in-tree плагины (те, что лежат в этом репозитории) проверяются гейтом `pnpm plugins:check`
-(`scripts/plugin-host-check.mjs`, он же в CI и в `scripts/stage-deploy-plugins.sh`): гейт
-сверяет `host` каждого `synth.pack` — включая раскладку `docker/plugins/*` — с версией
-Synth и падает, если диапазон её не покрывает. Практическое следствие: **нижняя граница
-поднимается вместе с отказом от старых версий**, а верхняя у in-tree плагинов **не ставится**
-(в `synth-memory` — `">=0.12.0"`): совместимость держит семвер-гейт контрактов
-(`contracts`), а закрытый минор-диапазон требует ручного подъёма на каждом релизе и один
-пропущенный PR снова гасит плагин — именно так и случилось на 0.14. Для **сторонних**
-плагинов закрытый диапазон (`>=0.14.0 <0.15.0`) остаётся правилом: у них нет гейта в CI
-автора, и лучше упасть на активации, чем тихо работать на несовместимом хосте.
+Проверка идёт уже на установке/обновлении (fail-closed, до записи в lock; ADR-161) и повторяется
+на активации (`checkExtensionCompatibility`): не покрывает — установка/активация
+отклоняется с `plugin.host_mismatch`, и плагин не попадает в lock (или исчезает с инстанса
+**молча**, если запись уже была: в логе бэкенда только `[plugins] активировано: 0, отклонено: 1`,
+в журнале — `action=activate, outcome=rejected`; тулы и блоки промпта плагина просто перестают
+существовать). Та же проверка контрактов (`contracts`) — на установке/обновлении, а не только при
+активации. Поэтому in-tree плагины (те, что лежат в этом репозитории) проверяются гейтом
+`pnpm plugins:check` (`scripts/plugin-host-check.mjs`, он же в CI): гейт сверяет `host` каждого
+`synth.pack` — включая легаси-раскладки `docker/plugins/*`, если они существуют, — с версией
+Synth, а также сверяет `synth.pack.version === package.json.version` (код `version_mismatch`
+— независимая версия плагина, ADR-161), и падает, если диапазон не покрывает версию или версии
+разъехались. Практическое следствие: **нижняя граница поднимается вместе с отказом от старых
+версий**, а верхняя у in-tree плагинов **не ставится** (в `synth-memory` — `">=0.14.3"`):
+совместимость держит семвер-гейт контрактов (`contracts`) и проверка при установке, а закрытый
+минор-диапазон требует ручного подъёма на каждом релизе и один пропущенный PR снова гасит
+плагин — именно так и случилось на 0.14. Для **сторонних** плагинов закрытый диапазон
+(`>=0.14.0 <0.15.0`) остаётся правилом: у них нет гейта в CI автора, и лучше получить отказ на
+установке, чем тихо работать на несовместимом хосте.
 
 ### 2.2. Каталог бандла
 
@@ -1674,13 +1680,27 @@ describe('контракт плагина my-plugin', () => {
 |---|---|---|---|
 | каталог | `synth plugin install ./my-plugin` | нет (файлы читает установщик) | `source: local`, абсолютный путь |
 | локальный архив | `synth plugin install ./dist/my-plugin-0.1.0.tgz` | `ref = sha256:<hash архива>` считается по факту | `source: local`, путь, `ref` |
-| npm | `synth plugin install my-plugin --version 0.1.0` | **обязателен** SRI `sha512` (`dist.integrity`), `shasum` — дополнительно; нет SRI → отказ | `source: npm`, точная версия |
+| npm | `synth plugin install my-plugin --version 0.1.0` | **обязателен** SRI `sha512` (`dist.integrity`), `shasum` — дополнительно; нет SRI → отказ | `source: npm`, точная версия, `registry` |
 | https-URL | `synth plugin install https://…/my-plugin-0.1.0.tgz --sha256 <64-hex>` | **обязателен** pin `sha256` | `source: url`, URL, `ref` |
 
 Вид источника выводится из `<ref>`; можно задать явно `--source dir|archive|npm|url`. Для URL pin
 обязателен: произвольный адрес без хеша не ставится. Сеть идёт через общий egress-слой (прокси,
 TLS/CA, [ADR-099](./arch_decisions/adr-099-egress-tls-trust.md)), редиректы проверяются (переход на
 `http:` отклоняется), лимит скачивания — 32 МиБ.
+
+**Реестр npm-источника (ADR-161).** Источник `npm` берёт метаданные и бандл из реестра
+`plugins.registry` (дефолт — `https://registry.npmjs.org`; env `SYNTH_PLUGINS_REGISTRY`,
+runtime-override в «Настройки → Плагины»). Нормализованный адрес реестра (trim, без завершающего
+слэша, хост в нижнем регистре) пишется в запись `plugins.lock.json` (`registry`) и в ступень отката
+`previous`: `update`/`rollback` возвращаются в тот же реестр, а не в текущий дефолт инстанса.
+
+**Доверие по реестру.** `plugins.trustedRegistries` (дефолт `[]`; env
+`SYNTH_PLUGINS_TRUSTED_REGISTRIES` — JSON-массив или csv) перечисляет реестры, плагины из которых
+получают trust-уровень `trusted` **независимо от запрошенного** (эффективное доверие
+поднимается до `trusted`, а не понижается; у `builtin`/`verified` остаётся своё). Это штатный путь
+для внутреннего реестра компании: плагин из доверенного реестра ставится без явного
+`--trust trusted` при `trustFloor: trusted`. Реестр вне списка — обычная политика доверия
+(запрошенный уровень, дефолт `community`), то есть `--trust trusted` остаётся обязательным.
 
 Архив разбирается своим кодом: поддерживаются ustar/pax/GNU long name, распаковываются только
 обычные файлы и каталоги; симлинки, hardlink, устройства, FIFO, абсолютные пути, `..`, windows-диски
@@ -1691,7 +1711,9 @@ TLS/CA, [ADR-099](./arch_decisions/adr-099-egress-tls-trust.md)), редирек
 ```bash
 synth plugin list [--json]
 synth plugin install <ref> [--source …] [--version …] [--sha256 …] [--trust …] [--activate] [--yes]
+synth plugin outdated [--json]                       # что можно обновить (источник lock, реестр)
 synth plugin update <name> [--version …] [--sha256 …] [--activate] [--yes]
+synth plugin update --all [--yes]                    # обновить все плагины с доступным обновлением
 synth plugin rollback <name>
 synth plugin approve <name> [--version …] [--activate] [--yes]
 synth plugin enable <name> | disable <name>
@@ -1699,13 +1721,22 @@ synth plugin remove <name> [--keep-files] [--yes]
 synth plugin scan <path> [--json]
 ```
 
+`install <name>` (npm-имя `name`/`@scope/name`) — установка **по имени из реестра** `plugins.registry`
+(версия — `--version` или `latest`/dist-tag). `outdated` сверяет установленное с доступным в
+источнике записи lock (для npm — тот же `registry` записи); `--json` отдаёт машинно-читаемый список
+(имя, текущая и доступная версии, реестр, ошибка доступа к реестру, если она есть). `update --all`
+обновляет все, у которых доступна версия; плагины без обновления и `managedReadonly` пропускаются,
+ошибка одного не мешает остальным.
+
 Коды выхода: `0` — операция выполнена (включая «бандл в карантине» и «не был установлен» для
 `remove`), `1` — отказ (код причины — в stderr). Общие флаги путей: `--data-dir`, `--config`,
 `--home`.
 
 Помните: `install`/`update`/`remove` из CLI — **офлайн-операции**; они передают
 `installKind: "deploy"`, поэтому политика `plugins.runtimeInstall` к ним не применяется, а изменения
-вступают в силу после перезапуска. Управление живым инстансом — API/UI.
+вступают в силу после перезапуска. Управление живым инстансом — API/UI: `POST /api/v2/plugins/update`
+в standalone применяет обновление **на лету**, если включён `plugins.runtimeInstall: allow`
+(в CLI — всегда через рестарт).
 
 ### 9.3. HTTP API
 
@@ -1717,9 +1748,15 @@ synth plugin scan <path> [--json]
 | подтверждение | `POST /api/v2/plugins/:name/approve` | `200` (или `409` — истёкло/подтверждение недействительно) |
 | включить/выключить | `POST /api/v2/plugins/:name/enable` \| `.../disable` | `200 { activation }` / `200 { deactivation }` |
 | снять | `DELETE /api/v2/plugins/:name` | `204` (идемпотентно) |
+| доступные обновления | `GET /api/v2/plugins/outdated` | `200 { items: [{ name, current, available, registry?, error? }] }` |
 | обновить | `POST /api/v2/plugins/update` `{name, version?, sha256?, activate?}` | `200 { outcome: "unchanged" \| "updated" }` |
 | откатить | `POST /api/v2/plugins/:name/rollback` | `200 { outcome: "rolled_back", version, previousVersion }` |
 | политика | `GET/PUT/DELETE /api/v2/settings/plugins` | `200` (применяется после рестарта) |
+
+`GET /api/v2/plugins/outdated` опрашивает источник записи lock (для npm — `registry` записи или
+`plugins.registry`), `error` в элементе — отказ реестра по конкретному плагину (остальные элементы
+при этом отдаются). Установка/обновление из npm идут в `plugins.registry`, если в запросе не указан
+свой реестр.
 
 RBAC: managed — `ADMIN`; установка/активация — также service-key со scope `addons:install`;
 `approve` и `DELETE` — только `ADMIN` (подтверждение установки — решение администратора, §7.3).
@@ -1728,19 +1765,34 @@ Core (standalone) — единый `requireAuth`. Локальные
 (`npm`/`url`) разрешены.
 
 Runtime-установка через API требует `plugins.runtimeInstall: allow` (дефолт `deny`).
+**Горячее применение обновления** (`POST /api/v2/plugins/update`) доступно в standalone (core) при
+`plugins.runtimeInstall: allow`: плагин переустанавливается и переактивируется без перезапуска
+инстанса; CLI-операции (`synth plugin update`) по-прежнему требуют рестарта. UI «Плагины» показывает
+бейдж «доступно обновление» по `GET /api/v2/plugins/outdated` и кнопку «Обновить» до доступной
+версии.
 
 ### 9.4. Обновление и откат
 
 - Источник обновления берётся **из записи lock**, а не из тела запроса: `npm` → имя + версия
-  (по умолчанию `latest`, в lock пишется точная); `local` → каталог/архив; `url` → адрес +
-  **обязательный новый** `sha256`.
+  (по умолчанию `latest`, в lock пишется точная) + реестр `registry` записи; `local` → каталог/архив;
+  `url` → адрес + **обязательный новый** `sha256`.
 - Совпал `content_hash` → `unchanged` (ничего не пишется).
 - Иначе — обычная установка с теми же гейтами (доверие берётся из lock), каталог прежней версии
   сохраняется, в lock пишется `previous` — **одна** ступень отката.
+- `previous` хранит **провенанс версии** — `ref`, `scan_verdict` и `registry` (плюс версия,
+  content-hash, точка входа, время установки): `rollback` восстанавливает их из снимка, а не
+  оставляет от текущей версии (иначе откат на версию из другого реестра терял бы её реестр).
+- **Совместимость проверяется на установке и обновлении** (fail-closed, до записи в lock): диапазон
+  `host` относительно версии инстанса и `contracts` против контракта хоста проверяются уже
+  установщиком, а не только при активации; несовместимый бандл отклоняется (`plugin.host_mismatch` /
+  `plugin.contract_mismatch`) и в lock не попадает.
 - `rollback` меняет текущую и предыдущую версии местами (поэтому откат обратим; «на две версии
   назад» — два `rollback`). Нет ступени или каталога → `plugin.rollback_unavailable`.
 - Активный плагин деактивируется и активируется заново; `activate: false` — не активировать, не
   задано — сохранить состояние.
+- **Флаг `enabled`/`disabled` переживает рестарты:** состояние включения плагина хранится в
+  `plugins.json` (а не только в памяти процесса); активация при старте (`activateInstalled`) уважает
+  флаг — выключенный плагин не активируется сам и остаётся выключенным до явного `enable`.
 
 ### 9.5. Карантин
 
@@ -1757,14 +1809,44 @@ Runtime-установка через API требует `plugins.runtimeInstall
 
 ```text
 plugins.deployDir/
-├── analytics/  synth.pack + dist/index.js
-└── notes/      synth.pack + dist/index.js
+├── synth-memory/  synth.pack + dist/index.js
+└── notes/         synth.pack + dist/index.js
 ```
 
 При старте инстанс сначала **ставит** бандлы из каталога (те же гейты: манифест → fail-closed →
 trust-floor → скан → install-policy), затем активирует установленное из lock. Совпадение версии и
 `content_hash` → `skipped`; ошибка одного бандла не ломает остальные и не роняет старт. Симлинки не
 читаются. Управляемый плагин меняется только новым образом/переразвёртыванием (§7.4).
+
+**Доставка плагина в образ (ADR-161).** Бандл не собирается локально в `docker/plugins/`: образ
+`docker/Dockerfile.backend` (стадия `build`, до `COPY . .`) тянет пакет из npm-реестра через
+`npm pack` и кладёт `synth.pack` + `dist/` в `/out/deploy-plugins/synth-memory` → `/opt/synth/plugins`.
+Версия берётся из `packages/plugin-memory/package.json` (единственный источник истины), переопределяется
+`ARG PLUGIN_MEMORY_VERSION` (значение `none`/`off`/`skip` — плагин не тянется, `/opt/synth/plugins`
+пуст, deploy-установка — no-op); реестр — `ARG PLUGIN_REGISTRY` (дефолт —
+`https://git.itphx.ru/api/packages/itphx/npm/`). Сети при сборке образа обязательна; секрет
+реестра, если он понадобится, подкладывается в `$HOME/.npmrc` (BuildKit-секрет) и в слои не
+попадает. Прежний локальный стейджинг deploy-плагинов (раскладка `docker/plugins/` и скрипт
+стейджинга) удалён; деплой-скрипт
+(`synth-deploy/scripts/build-and-publish.sh`) перед сборкой образов публикует версию плагина в Gitea
+(`scripts/publish-plugin.sh`, идемпотентно).
+
+### 9.7. Публикация плагина и его версия (ADR-161)
+
+Плагин памяти `@itphx/synth-plugin-memory` (`synth-memory`) живёт на **независимой** semver-версии —
+она не синхронизируется с версией продукта (`scripts/version-bump.sh` её не трогает).
+
+| Шаг | Как |
+|---|---|
+| поднять версию | `scripts/version-bump-plugin.sh <X.Y.Z>` — правит `packages/plugin-memory/package.json` и `synth.pack` (строго больше текущей, semver `X.Y.Z`; коммит не создаёт) |
+| гейт синхронности | `scripts/plugin-host-check.mjs` сверяет `synth.pack.version === package.json.version` (код `version_mismatch`, exit 1) и `host` против версии Synth — `pnpm plugins:check` и CI |
+| опубликовать | `scripts/publish-plugin.sh [registry] [--tag <t>] [--dry-run] [--force] [--no-verify]` — идемпотентно (`pnpm view` → пропуск), сборка, публикация, проверка видимости; по умолчанию реестр `https://git.itphx.ru/api/packages/itphx/npm/`, токен `GITEA_NPM_TOKEN`/`GITEA_TOKEN`/`GV_GITEA_TOKEN` или существующий npm config |
+| куда | плагин публикуется в те же 4 реестра, что остальные пакеты: `scripts/publish-packages.sh` (Gitea/GitVerse/GitHub в релизной джобе), `scripts/publish-beta.sh` (бета — собственный суффикс `<plugin-version>-beta.<ts>.<sha>`), `scripts/publish.sh` (npmjs/GitVerse вручную), `scripts/beta-prune.sh` (ретеншн бета-версий плагина — по его собственной нумерации) |
+
+Текущая версия плагина — **0.2.0** (`synth.pack`: `host: ">=0.14.3"`; из `package.json` убраны
+`private` и `peerDependencies`, добавлены `clean` и `prepack: pnpm run build` — пакет публикуется
+как обычный npm-пакет с собранным `dist/`). Сборка плагина входит в `build:release` и в релизные
+джобы `.gitverse/workflows/release.yaml`.
 
 ---
 

@@ -2478,6 +2478,8 @@ scheduler:
 
 | Поле | Назначение | По умолчанию |
 |------|-----------|--------------|
+| `plugins.registry` | ADR-161: URL npm-реестра, из которого ставятся и обновляются плагины (установка по имени, `update`, проверка обновлений); нормализуется (trim, без завершающего слэша, хост в нижнем регистре). Env `SYNTH_PLUGINS_REGISTRY`; runtime-override в «Настройки → Плагины» | `https://registry.npmjs.org` |
+| `plugins.trustedRegistries` | ADR-161: список URL реестров, плагинам из которых назначается trust-уровень `trusted` (даже если запрошен `community`); пусто — доверие по реестру не повышается. Env `SYNTH_PLUGINS_TRUSTED_REGISTRIES` (JSON-массив или csv); runtime-override в «Настройки → Плагины» | `[]` |
 | `plugins.enabled` | Мастер-выключатель слоя плагинов | `true` |
 | `plugins.executionEnabled` | **Исполнение кода плагинов.** `false` — активация останавливается на шаге `import` (`plugin.execution_disabled`); установка/снятие и скан работают | `false` |
 | `plugins.runtimeInstall` | Установка во время работы (`allow`/`deny`); `deny` — только deploy-time | `deny` |
@@ -2499,6 +2501,8 @@ scheduler:
 
 ```yaml
 plugins:
+  registry: https://registry.npmjs.org
+  trustedRegistries: []
   executionEnabled: false   # включить после установки и проверки плагинов
   runtimeInstall: deny
   trustFloor: trusted
@@ -2518,6 +2522,15 @@ plugins:
   (первый — со следующего хода, второй — к последующим регистрациям фильтров); остальные ключи секции
   (`executionEnabled`, `trustFloor`, `scan`, `runtimeInstall`, allow/deny) вступают в силу **после
   перезапуска** инстанса (инвариант 24).
+- **Реестр и доверенные реестры (ADR-161).** `plugins.registry` — npm-реестр, из которого
+  ставятся/обновляются плагины по имени (дефолт — `https://registry.npmjs.org`; для внутренних
+  установок обычно `https://git.itphx.ru/api/packages/itphx/npm/`). `plugins.trustedRegistries` —
+  реестры, плагины которых получают trust-уровень `trusted` (можно ставить без `--trust` при
+  `trustFloor: trusted`). Нормализованный адрес реестра пишется в запись
+  `plugins.lock.json` (`registry`) и в ступень отката `previous`, поэтому
+  `update`/`rollback` возвращаются в тот же реестр. Env-эквиваленты — `SYNTH_PLUGINS_REGISTRY`,
+  `SYNTH_PLUGINS_TRUSTED_REGISTRIES` (JSON-массив строк или csv); runtime-override обоих ключей —
+  «Настройки → Плагины» (`PUT /api/v2/settings/plugins`), применяется после перезапуска.
 - **Где живут плагины**: `<home>/plugin/` (ADR-079) или `{dataDir}/plugin/` — `installed/<name>@<version>/`,
   `quarantine/` (ожидают подтверждения), `plugins.lock.json` (провенанс — источник истины для
   update/uninstall). Журнал — `{dataDir}/audit/plugins.jsonl`.

@@ -90,6 +90,7 @@
 | ADR-157 | Бюджеты стоимости и токенов — лимиты на пользователя и проект, мягкий на границе шага и жёсткий на общем шве доставки | ✅ Реализовано | [adr-157-cost-token-budgets.md](./adr-157-cost-token-budgets.md) |
 | ADR-158 | Пиннинг проверенного адреса исходящих (TOCTOU/DNS-rebinding): `undici` `connect.lookup`, единая точка `fetchWithEgressGuard`, MCP через `fetch`-опцию; прокси без пиннинга | ✅ Реализовано | [adr-158-egress-pinned-address.md](./adr-158-egress-pinned-address.md) |
 | ADR-159 | Документация проверяется гейтами, а не отдельным docs-lint | ✅ Реализовано | [adr-159-docs-gates.md](./adr-159-docs-gates.md) |
+| ADR-161 | Дистрибуция и обновление плагинов — независимая версия, публикация в реестры, образ из реестра, реестр и trust по реестру, `outdated`/`update --all` | ✅ Реализовано | [adr-161-plugin-distribution-updates.md](./adr-161-plugin-distribution-updates.md) |
 
 ## Частично
 

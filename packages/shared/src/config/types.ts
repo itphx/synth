@@ -33,6 +33,11 @@ import {
 } from '../types/mcp.js';
 import { VAULT_SECRET_SCOPES } from '../types/vault-secrets.js';
 import { PLUGIN_HYBRID_MODES } from '../types/plugin-hybrid.js';
+import {
+  DEFAULT_PLUGIN_REGISTRY,
+  isValidPluginRegistryUrl,
+  normalizePluginRegistry,
+} from '../types/plugin-registry.js';
 import { GlobalRole } from '../types/user.js';
 // ADR-135: канонические перечисления секции `execution` — browser-safe
 // (`types/execution.ts`), здесь импортируются для схемы конфигурации.
@@ -1836,9 +1841,29 @@ export const pluginsHybridConfigSchema = z.object({
  *   сервиса фасада `facade.embed` (ADR-090, WP-F). Пусто — сервис не
  *   сконфигурирован (`facade.embed` бросает `plugin.embedding_not_configured`).
  *   Переопределяется config.yaml или env `SYNTH_PLUGINS_EMBEDDING_PROVIDER` /
- *   `SYNTH_PLUGINS_EMBEDDING_MODEL` (ADR-023: env выше конфига).
+ *   `SYNTH_PLUGINS_EMBEDDING_MODEL` (ADR-023: env выше конфига);
+ * - `registry` — URL npm-реестра, из которого ставятся/обновляются плагины
+ *   (дефолт — `https://registry.npmjs.org`); нормализуется (trim, без
+ *   завершающего слэша, хост в нижнем регистре). Env `SYNTH_PLUGINS_REGISTRY`;
+ * - `trustedRegistries` — список URL реестров, плагины из которых получают
+ *   trust-уровень `trusted` (даже если запрошен `community`); дефолт `[]`.
+ *   Env `SYNTH_PLUGINS_TRUSTED_REGISTRIES` (JSON-массив или csv).
  */
+
+/** URL npm-реестра плагинов: проверка + нормализация (trim/слэш/хост). */
+const pluginRegistryUrlSchema = z
+  .string()
+  .trim()
+  .refine((value) => isValidPluginRegistryUrl(value), {
+    message: 'Ожидается абсолютный http(s)-URL реестра npm',
+  })
+  .transform((value) => normalizePluginRegistry(value));
+
 export const pluginsConfigSchema = z.object({
+  /** ADR-090: URL npm-реестра плагинов (нормализуется). */
+  registry: pluginRegistryUrlSchema.default(DEFAULT_PLUGIN_REGISTRY),
+  /** ADR-090: реестры, плагины из которых получают доверие `trusted`. */
+  trustedRegistries: z.array(pluginRegistryUrlSchema).default([]),
   enabled: z.boolean().default(true),
   runtimeInstall: z.enum(['allow', 'deny']).default('deny'),
   trustFloor: catalogTrustLevelSchema.default('trusted'),

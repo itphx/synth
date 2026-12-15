@@ -95,6 +95,7 @@ changelog-partial.md
 /packages/*/LICENSE
 /packages/*/LICENSE.ru.md
 
-# Deploy-плагины (артефакты scripts/stage-deploy-plugins.sh): собираются в
-# образ, в git не попадают — источник истины packages/plugin-memory.
+# Deploy-плагины: локальный стейджинг ушёл (образ тянет `@itphx/synth-plugin-memory`
+# из npm-реестра на этапе сборки, см. docker/Dockerfile.backend). Каталог оставлен
+# в игноре, чтобы случайные копии бандла не попали в git.
 docker/plugins/

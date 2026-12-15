@@ -449,6 +449,8 @@ describe('RuntimeSettingsStore.plugins (ADR-090)', () => {
   it('set/getPlugins сохраняет патч и переживает рестарт', async () => {
     const store = new RuntimeSettingsStore({ dataDir: tmpDir });
     await store.setPlugins({
+      registry: 'https://git.example.com/api/packages/itphx/npm',
+      trustedRegistries: ['https://git.example.com/api/packages/itphx/npm'],
       enabled: false,
       runtimeInstall: 'allow',
       trustFloor: 'verified',
@@ -460,9 +462,14 @@ describe('RuntimeSettingsStore.plugins (ADR-090)', () => {
     expect(plugins.runtimeInstall).toBe('allow');
     expect(plugins.trustFloor).toBe('verified');
     expect(plugins.promptBlockMaxChars).toBe(8000);
+    expect(plugins.registry).toBe('https://git.example.com/api/packages/itphx/npm');
+    expect(plugins.trustedRegistries).toEqual(['https://git.example.com/api/packages/itphx/npm']);
 
     const restarted = new RuntimeSettingsStore({ dataDir: tmpDir });
     expect((await restarted.getPlugins()).promptBlockMaxChars).toBe(8000);
+    expect((await restarted.getPlugins()).registry).toBe(
+      'https://git.example.com/api/packages/itphx/npm',
+    );
   });
 
   it('clearPlugins удаляет только plugins', async () => {
@@ -479,6 +486,8 @@ describe('RuntimeSettingsStore.plugins (ADR-090)', () => {
 
 describe('mergePluginsConfig (ADR-090)', () => {
   const base = {
+    registry: 'https://registry.npmjs.org',
+    trustedRegistries: [] as string[],
     enabled: false,
     runtimeInstall: 'allow' as const,
     trustFloor: 'community' as const,
@@ -507,6 +516,8 @@ describe('mergePluginsConfig (ADR-090)', () => {
   it('runtime поверх base: каждое заданное поле перекрывает base', () => {
     expect(
       mergePluginsConfig(base, {
+        registry: 'https://Git.Example.COM/api/packages/itphx/npm/',
+        trustedRegistries: ['https://Git.Example.COM/api/packages/itphx/npm/'],
         enabled: true,
         runtimeInstall: 'deny',
         trustFloor: 'builtin',
@@ -521,6 +532,8 @@ describe('mergePluginsConfig (ADR-090)', () => {
         embeddingModel: 'text-embedding-3-small',
       }),
     ).toEqual({
+      registry: 'https://git.example.com/api/packages/itphx/npm',
+      trustedRegistries: ['https://git.example.com/api/packages/itphx/npm'],
       enabled: true,
       runtimeInstall: 'deny',
       trustFloor: 'builtin',
@@ -560,6 +573,8 @@ describe('mergePluginsConfig (ADR-090)', () => {
 
   it('при отсутствии обоих — дефолты схемы', () => {
     expect(mergePluginsConfig(undefined, {})).toEqual({
+      registry: 'https://registry.npmjs.org',
+      trustedRegistries: [],
       enabled: true,
       runtimeInstall: 'deny',
       trustFloor: 'trusted',

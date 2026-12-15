@@ -12,29 +12,30 @@
  * in-tree плагина памяти, и на test плагин отвалился целиком — тулы `memory_*` и
  * блоки памяти исчезли во всех сессиях, при этом ни один гейт не покраснел.
  *
- * Второй класс дефекта, который закрывает этот же гейт: раскладка deploy-плагинов
- * (`scripts/stage-deploy-plugins.sh` → `docker/plugins/<name>/`, образ копирует её
- * в `/opt/synth/plugins`) могла разъехаться с версией дерева — в образ уезжал
- * манифест со старым диапазоном. Поэтому гейт смотрит и на результат стейджинга.
+ * Второй класс дефекта, который закрывает этот же гейт: легаси-раскладка
+ * deploy-плагинов (`docker/plugins/<name>/`, `docker/deploy-plugins/<name>/` —
+ * прежний способ доставки плагина в образ) могла разъехаться с версией дерева —
+ * в образ уезжал манифест со старым диапазоном. Поэтому гейт смотрит и на такие
+ * раскладки, если они существуют (легаси-гвард; основной путь раздачи — npm-реестр).
+ *
+ * Третий класс дефекта (ADR-160): версия плагина независима от версии Synth, и
+ * `synth.pack.version` обязан совпадать с `package.json.version` соседнего пакета
+ * (`packages/<pkg>/package.json`). Расхождение — код `version_mismatch` (fail).
  *
  * Кто вызывает:
  *   * CI — `.gitverse/workflows/ci.yaml`, джоба «Линтинг + Typecheck» (версия из
  *     `packages/synth/package.json`, то есть проверка внутренней согласованности
  *     дерева без сборки образа);
- *   * `scripts/stage-deploy-plugins.sh` — дважды: до сборки бандла (fail-fast:
- *     диапазон не покрывает версию репозитория — бандл не собирается) и после
- *     раскладки в `docker/plugins/<name>/` (раскладка не должна разъезжаться с
- *     версией);
- *   * деплой — `synth-deploy/scripts/build-and-publish.sh`: он сам зовёт стейджинг
- *     перед сборкой образа backend, а стейджинг зовёт этот гейт;
  *   * локально — `pnpm plugins:check`.
  *
  * Что проверяется: каждый in-tree манифест (`packages/<pkg>/synth.pack`, а также
  * `docker/plugins/<name>/synth.pack` и `docker/deploy-plugins/<name>/synth.pack`, если эти
- * каталоги существуют) читается как JSON; поле `host` сверяется с версией Synth.
- * Нет `host` — манифест пропускается: диапазон не обязателен (легальное состояние,
- * не повод для красного гейта). Пустой in-tree набор — тоже не ошибка: гейт
- * существует ради плагинов, а не наоборот.
+ * каталоги существуют) читается как JSON; поле `host` сверяется с версией Synth,
+ * а версия манифеста — с `package.json` рядом (если он есть).
+ * Нет `host` — манифест пропускается по host-проверке: диапазон не обязателен
+ * (легальное состояние, не повод для красного гейта); version_mismatch проверяется
+ * всегда, независимо от наличия `host`. Пустой in-tree набор — тоже не ошибка:
+ * гейт существует ради плагинов, а не наоборот.
  *
  * Версия Synth: `--version` (приоритет, ведущий `v` допускается) → `--ref`
  * (только `refs/tags/vX.Y.Z`; `refs/heads/*` игнорируется) →
@@ -62,14 +63,15 @@
  *   node scripts/plugin-host-check.mjs --version 0.14.1
  *   node scripts/plugin-host-check.mjs --ref refs/tags/v0.14.1
  *   node scripts/plugin-host-check.mjs --json                 # результат машинно (CI/отладка)
- *   node scripts/plugin-host-check.mjs --packages-only        # только packages/* (стейджинг, до сборки)
+ *   node scripts/plugin-host-check.mjs --packages-only        # только packages/* (без легаси-раскладок)
  *   node scripts/plugin-host-check.mjs --root <dir>           # другое дерево (фикстуры тестов)
  *   pnpm plugins:check
  *
  * Коды возврата: 0 — все манифесты с `host` покрывают версию Synth (либо таких
- * манифестов нет), 1 — диапазон не покрывает версию / битый манифест /
- * неподдерживаемый синтаксис диапазона, 2 — версия Synth не определена или
- * ошибка запуска. Подробности — docs/PLUGINS.md, §«Требования».
+ * манифестов нет) и версии манифестов совпадают с package.json, 1 — диапазон не
+ * покрывает версию / version_mismatch / битый манифест / неподдерживаемый синтаксис
+ * диапазона, 2 — версия Synth не определена или ошибка запуска.
+ * Подробности — docs/PLUGINS.md, §«Требования».
  *
  * Зависимостей нет: только `node:*`.
  */
@@ -129,20 +131,21 @@ if (cli.flags.has('--help') || cli.flags.has('-h')) {
   node scripts/plugin-host-check.mjs --version <x.y.z>
   node scripts/plugin-host-check.mjs --ref refs/tags/vX.Y.Z
   node scripts/plugin-host-check.mjs --json          # результат машинно (JSON в stdout)
-  node scripts/plugin-host-check.mjs --packages-only # только packages/*: без результата стейджинга
+  node scripts/plugin-host-check.mjs --packages-only # только packages/*: без легаси-раскладок
   node scripts/plugin-host-check.mjs --root <dir>    # другое дерево (фикстуры тестов)
 
 Проверяет поле host у манифестов packages/<pkg>/synth.pack, docker/plugins/<name>/synth.pack
-и docker/deploy-plugins/<name>/synth.pack (последние — результат scripts/stage-deploy-plugins.sh).
-Манифест без поля host пропускается: диапазон не обязателен.
---packages-only сужает набор до packages/* — режим стейджинга «до сборки бандла»
-(прошлая раскладка в docker/plugins/ заведомо устаревшая, её и пересобирают).
+и docker/deploy-plugins/<name>/synth.pack (последние — легаси-раскладки, если существуют).
+Манифест без поля host пропускается по host-проверке: диапазон не обязателен.
+Версия манифеста сверяется с version соседнего packages/<pkg>/package.json (если он
+есть): расхождение — version_mismatch, exit 1.
+--packages-only сужает набор до packages/* (без легаси-раскладок docker/plugins/**).
 Диапазон не покрывает версию Synth → exit 1: инстанс отклонит активацию с
 plugin.host_mismatch, и плагин молча «исчезнет» (тулы memory_*, блоки памяти).
 
-Коды возврата: 0 — все диапазоны покрывают версию; 1 — не покрывают/битый манифест/
-неподдерживаемый диапазон; 2 — версия не определена или ошибка запуска.
-Подробности — docs/PLUGINS.md, §«Требования».`);
+Коды возврата: 0 — все диапазоны покрывают версию и версии синхронны; 1 — не покрывают/
+version_mismatch/битый манифест/неподдерживаемый диапазон; 2 — версия не определена
+или ошибка запуска. Подробности — docs/PLUGINS.md, §«Требования».`);
   process.exit(0);
 }
 
@@ -154,11 +157,9 @@ if (cli.unknown.length) {
 }
 
 const JSON_MODE = cli.flags.has('--json');
-// `--packages-only` — не смотреть на результат стейджинга (`docker/plugins/**`,
-// `docker/deploy-plugins/**`). Нужен `scripts/stage-deploy-plugins.sh` перед
-// сборкой бандла: в `docker/plugins/` в этот момент лежит ПРОШЛАЯ раскладка
-// (заведомо устаревшая — её и пересобирают), и проверка «всего набора» запретила
-// бы собственное обновление. Источник истины на этом шаге — `packages/*/synth.pack`.
+// `--packages-only` — не смотреть на легаси-раскладки (`docker/plugins/**`,
+// `docker/deploy-plugins/**`): это артефакты прошлых сборок, источник истины —
+// `packages/*/synth.pack`.
 const PACKAGES_ONLY = cli.flags.has('--packages-only');
 
 // ── Semver: свой минимальный матчер ────────────────────────────────────────
@@ -399,7 +400,7 @@ function relPosix(root, path) {
   return relative(root, path).split(sep).join('/');
 }
 
-/** Каталоги, где лежат манифесты: in-tree пакеты + результат стейджинга. */
+/** Каталоги, где лежат манифесты: in-tree пакеты + легаси-раскладки (если есть). */
 const MANIFEST_DIRS = [
   { dir: 'packages', nested: true },
   { dir: join('docker', 'plugins'), nested: true },
@@ -410,7 +411,7 @@ const MANIFEST_DIRS = [
 function discoverManifests(root) {
   const found = [];
   for (const entry of MANIFEST_DIRS) {
-    // `--packages-only`: только источники (`packages/*`), без результата стейджинга.
+    // `--packages-only`: только источники (`packages/*`), без легаси-раскладок.
     if (PACKAGES_ONLY && entry.dir !== 'packages') continue;
     const base = join(root, entry.dir);
     if (!existsSync(base)) continue;
@@ -430,9 +431,40 @@ function discoverManifests(root) {
 }
 
 /**
- * Проверка одного манифеста. Итог: `{ status: 'ok'|'skip'|'fail', host?, error? }`.
+ * Версия соседнего пакета (`package.json` рядом с манифестом).
+ * `{ status: 'absent' }` — package.json нет (легаси-раскладка `docker/plugins/**`
+ * и фикстуры): сверять не с чем. Битый package.json — fail-closed (ошибка).
+ */
+function readPackageVersion(manifestPath) {
+  const pkgPath = join(dirname(manifestPath), 'package.json');
+  if (!existsSync(pkgPath)) return { status: 'absent' };
+  try {
+    const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
+    if (!pkg || typeof pkg !== 'object' || Array.isArray(pkg)) {
+      return { status: 'invalid', error: 'package.json рядом с манифестом не JSON-объект' };
+    }
+    if (typeof pkg.version !== 'string' || pkg.version.trim() === '') {
+      return {
+        status: 'invalid',
+        error: 'package.json рядом с манифестом: поле version отсутствует или не строка',
+      };
+    }
+    return { status: 'ok', version: pkg.version.trim() };
+  } catch (err) {
+    return {
+      status: 'invalid',
+      error: `package.json рядом с манифестом не читается как JSON: ${err.message}`,
+    };
+  }
+}
+
+/**
+ * Проверка одного манифеста.
+ * Итог: `{ status: 'ok'|'skip'|'fail', host?, error?, code? }`.
  * Битый JSON и нестроковый `host` — `fail` (fail-closed: непрочитанный манифест
- * нельзя считать совместимым).
+ * нельзя считать совместимым). Расхождение версии манифеста с соседним
+ * `package.json` — `fail` с кодом `version_mismatch` (проверяется независимо от
+ * наличия `host`).
  */
 function checkManifest(path, version) {
   let manifest;
@@ -444,6 +476,26 @@ function checkManifest(path, version) {
   if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
     return { status: 'fail', error: 'манифест не JSON-объект' };
   }
+
+  // Синхронность версий: манифест пакета и его package.json (ADR-160).
+  const pkgVersion = readPackageVersion(path);
+  if (pkgVersion.status === 'invalid') {
+    return { status: 'fail', code: 'version_mismatch', error: `version_mismatch: ${pkgVersion.error}` };
+  }
+  if (pkgVersion.status === 'ok') {
+    const manifestVersion =
+      typeof manifest.version === 'string' ? manifest.version.trim() : String(manifest.version ?? '');
+    if (manifestVersion !== pkgVersion.version) {
+      return {
+        status: 'fail',
+        code: 'version_mismatch',
+        error:
+          `version_mismatch: версия synth.pack «${manifestVersion || '<нет>'}» не совпадает с package.json «${pkgVersion.version}» — ` +
+          'синхронизируйте версии (scripts/version-bump-plugin.sh <X.Y.Z>)',
+      };
+    }
+  }
+
   const host = manifest.host;
   // Нет `host` — легально: диапазон совместимости не обязателен.
   if (host === undefined || host === null) return { status: 'skip' };
@@ -493,6 +545,7 @@ if (JSON_MODE) {
           path: item.path,
           status: item.status,
           ...(item.host === undefined ? {} : { host: item.host }),
+          ...(item.code === undefined ? {} : { code: item.code }),
           ...(item.error === undefined ? {} : { error: item.error }),
         })),
       },
@@ -531,6 +584,12 @@ if (JSON_MODE) {
         'checkExtensionCompatibility отклоняет активацию (plugin.host_mismatch) и плагин ' +
         'молча исчезает с инстанса. Подсказка: docs/PLUGINS.md, §«Требования».',
     );
+    if (failures.some((item) => item.code === 'version_mismatch')) {
+      console.error(
+        'plugin-host: version_mismatch — версия synth.pack обязана совпадать с package.json ' +
+          'пакета (scripts/version-bump-plugin.sh <X.Y.Z>).',
+      );
+    }
   }
 }
 

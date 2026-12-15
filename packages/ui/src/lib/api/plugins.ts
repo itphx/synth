@@ -9,6 +9,7 @@
 //   POST   /plugins/:name/enable   — активация;
 //   POST   /plugins/:name/disable  — деактивация;
 //   POST   /plugins/update         — обновление из источника записи lock;
+//   GET    /plugins/outdated       — доступные обновления (ADR-090/ADR-161);
 //   POST   /plugins/:name/rollback — откат на ступень `previous`;
 //   DELETE /plugins/:name          — снятие (управляемый плагин → 403);
 //   GET/PUT/DELETE /settings/plugins — runtime-настройки слоя.
@@ -232,6 +233,32 @@ export type PluginUpdateResult =
       activated?: PluginActivationSummary
     }
 
+/**
+ * Строка результата проверки обновлений (`GET /plugins/outdated`, ADR-090/ADR-161).
+ *
+ * Локальная копия `PluginOutdatedItem` из `@itphx/synth-shared` (по правилам
+ * домена типы держим в браузерном модуле): `available` — только если версия в
+ * реестре **строго больше** установленной, иначе `null`; причину сбоя реестра
+ * по одному плагину сервер кладёт в `error` (остальные строки остаются валидными).
+ */
+export interface PluginOutdatedItem {
+  /** Имя плагина (из записи lock). */
+  name: string
+  /** Установленная версия (из записи lock). */
+  current: string
+  /** Доступная версия в реестре; `null` — обновления нет либо реестр недоступен. */
+  available: string | null
+  /** Нормализованный npm-реестр, по которому спрашивали версию. */
+  registry?: string
+  /** Причина, по которой версия не получена (сеть/реестр/неполная запись lock). */
+  error?: string
+}
+
+/** Ответ `GET /plugins/outdated`. */
+export interface PluginsOutdatedResponse {
+  items: PluginOutdatedItem[]
+}
+
 /** Итог отката на ступень `previous` (swap — откат обратим). */
 export interface PluginRollbackResult {
   outcome: 'rolled_back'
@@ -252,6 +279,19 @@ export interface PluginsPolicyValues {
   promptBlockMaxChars: number
   /** Бюджет времени на вызов фильтра LLM-вызовов, мс. */
   llmFilterTimeoutMs: number
+  /**
+   * ADR-090/ADR-161: URL npm-реестра плагинов (дефолт — registry.npmjs.org).
+   *
+   * Может отсутствовать в ответе (частичный снимок/старый core): пустое поле
+   * формы тогда просто не отправляется в `PUT /settings/plugins` — схема роута
+   * требует абсолютный http(s)-URL и отклоняет пустую строку.
+   */
+  registry?: string
+  /**
+   * ADR-090/ADR-161: реестры, плагины из которых получают доверие `trusted`.
+   * Пустой список — доверенных реестров нет.
+   */
+  trustedRegistries?: string[]
 }
 
 /** Ответ `GET/PUT/DELETE /settings/plugins`. */
@@ -370,6 +410,18 @@ export const pluginsApi = {
       method: 'POST',
       body: JSON.stringify(input),
     })
+  },
+
+  /**
+   * GET /plugins/outdated — доступные обновления установленных плагинов.
+   *
+   * Проверка читает реестр версий (сеть): сбой по одному плагину приходит в его
+   * `error` с `available: null` и не роняет весь ответ. Вызывающий UI трактует
+   * вызов как **best-effort**: ошибка запроса не ломает раздел «Плагины».
+   */
+  async getOutdatedPlugins(): Promise<PluginOutdatedItem[]> {
+    const response = await fetchJSON<PluginsOutdatedResponse>(`${BASE_URL}/plugins/outdated`)
+    return response.items ?? []
   },
 
   /** POST /plugins/:name/rollback — откат на предыдущую версию (`409`, если ступени нет). */

@@ -57,6 +57,7 @@ standalone + managed. Всё, что не войдёт, переносится �
 | 3.8 | **Память из коробки** | [ADR-122](./arch_decisions/adr-122-memory-product.md), [MEMORY.md](./MEMORY.md) | плагин включён по умолчанию, индексы и recall без ручной настройки; Gbrain/Obsidian — по спросу | ядро в коде |
 | 3.9 | **Air-gapped: «один артефакт»** | [ADR-121](./arch_decisions/adr-121-offline-portable-distribution.md) | один архив на платформу без сети (Node и ripgrep внутри), `SHA256SUMS`, selftest; нативные пакеты — позже | portable-архивы собираются (`scripts/offline*`) |
 | 3.10 | **Пайплайны: остаток** | [ADR-101](./arch_decisions/adr-101-pipeline-engine.md), [PIPELINES.md](./PIPELINES.md) | rollback/exit-стратегия, дашборд прогонов, legacy-контур `/api/v2/pipelines` убран из UI | движок готов; UI всё ещё ходит в legacy-контур |
+| 3.11 | **Дистрибуция и обновление плагинов** — независимая версия плагина памяти, публикация в 4 реестра, образ из реестра, `plugins.registry`/`trustedRegistries`, host-check на установке/обновлении, `outdated`/`update --all`/UI-бейдж | [ADR-161](./arch_decisions/adr-161-plugin-distribution-updates.md), [PLUGINS.md](./PLUGINS.md) §9, [PUBLISHING.md](./PUBLISHING.md) | плагин из реестра ставится/обновляется без локального стейджинга; образ и релизные джобы содержат плагин | в коде (параллельная волна) |
 
 Полный HA (несколько реплик с общим состоянием: очередь, шина, лимиты, владение фоновыми прогонами) —
 отдельный эпик после первого HA-клиента; предложения — [PROP-104](./arch_decisions/prop-104-external-event-transport.md),

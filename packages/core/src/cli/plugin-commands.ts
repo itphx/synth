@@ -1,7 +1,8 @@
 /**
  * ADR-090, фаза Ф5б (часть 3): группа команд
  * управления плагинами — установка, подтверждение из карантина, список,
- * включение/выключение, снятие и dry-run скан.
+ * проверка доступных обновлений (`outdated`), обновление (`update`/`update --all`),
+ * откат, включение/выключение, снятие и dry-run скан.
  *
  * Модуль **общий для двух CLI**: `packages/core/src/main.ts` (dev/standalone) и
  * `packages/synth/src/cli.ts` (публичная обёртка — импорт из
@@ -31,8 +32,11 @@
  *
  * **Коды выхода.** `0` — операция выполнена (в т.ч. `approval_required` —
  * бандл в карантине, и «не установлен» для `remove`); `1` — отказ по гейту,
- * ошибка ввода или отсутствующий артефакт. Ошибки печатаются в `stderr`
- * (`message` без стектрейса), результат — в `stdout`.
+ * ошибка ввода или отсутствующий артефакт. `outdated` — информационная команда:
+ * `0` всегда (даже если есть обновления; сбой реестра по плагину печатается
+ * в его строке). `update --all`: `0` — все обновления применены или их не было,
+ * `1` — есть ошибки (сбой проверки или отказ обновления).
+ * Ошибки печатаются в `stderr` (`message` без стектрейса), результат — в `stdout`.
  */
 import { resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
@@ -47,7 +51,7 @@ import {
   resolveStorageBackend,
   SYNTH_VERSION,
 } from '@itphx/synth-shared';
-import type { CatalogTrustLevel, PluginAuditReason } from '@itphx/synth-shared';
+import type { CatalogTrustLevel, PluginAuditReason, PluginOutdatedItem } from '@itphx/synth-shared';
 
 import type {
   PluginActivationResult,
@@ -57,7 +61,7 @@ import { computePluginContentHash } from '../engine/plugins/integrity.js';
 import type { PluginInstallOutcome } from '../engine/plugins/installer.js';
 import type { PluginRollbackOutcome, PluginUpdateOutcome } from '../engine/plugins/installer.js';
 import { collectBundleFiles, readPluginManifest } from '../engine/plugins/installer.js';
-import type { PluginInstallSourceKind } from '../engine/plugins/sources.js';
+import type { PluginInstallSourceKind, PluginSourceContext } from '../engine/plugins/sources.js';
 import {
   PLUGIN_INSTALL_SOURCE_KINDS,
   inferPluginSourceKind,
@@ -107,6 +111,11 @@ export interface PluginCliContext {
 /** Зависимости группы команд (фабрика контекста — для тестов подменяется). */
 export interface PluginCommandDeps {
   createContext: (opts: PluginCliOptions) => Promise<PluginCliContext>;
+  /**
+   * Инъекция контекста источников (сеть/лимиты) для `outdated`/`update` — тесты и
+   * встраивание; не задано — источники используют `egressFetch` (ADR-099).
+   */
+  sourceContext?: PluginSourceContext;
 }
 
 /**
@@ -428,6 +437,11 @@ function addCommonOptions(cmd: Command): Command {
     .option('--home <path>', 'локальный home-каталог (config/data/profiles/credentials)');
 }
 
+/** Инъекция контекста источников (если задана в deps) — для `outdated`/`update`. */
+function sourceContextOf(deps: PluginCommandDeps): { sourceContext?: PluginSourceContext } {
+  return deps.sourceContext ? { sourceContext: deps.sourceContext } : {};
+}
+
 /** Опции команды → опции контекста. */
 function contextOptions(options: Record<string, unknown>): PluginCliOptions {
   return {
@@ -593,39 +607,154 @@ function createInstallCommand(deps: PluginCommandDeps): Command {
   });
 }
 
-/** `synth plugin update <name>` — обновление из источника записи lock (Д2). */
+/** Строка вывода `outdated` (`--json` печатает массив без форматирования). */
+function formatOutdatedRow(item: PluginOutdatedItem): string {
+  const head = `${item.name.padEnd(30)} ${item.current.padEnd(10)}`;
+  if (item.error) return `${head} ошибка: ${item.error}`;
+  if (item.available) return `${head} → ${item.available}`;
+  return `${head} (актуален)`;
+}
+
+/**
+ * `synth plugin outdated [--json]` — доступные обновления npm-плагинов (ADR-090).
+ *
+ * Только чтение: lock/раскладка/аудит не меняются (шов `update-check.ts`).
+ * Код выхода `0` всегда (даже если обновления есть): это информационная команда;
+ * сбой реестра по отдельному плагину печатается в его строке (`ошибка: …`).
+ */
+function createOutdatedCommand(deps: PluginCommandDeps): Command {
+  const cmd = new Command('outdated').description(
+    'Показать доступные обновления npm-плагинов (только чтение: lock/раскладка/аудит не меняются)',
+  );
+  addCommonOptions(cmd.option('--json', 'машиночитаемый вывод (JSON)'));
+  return cmd.action(async (options: Record<string, unknown>) => {
+    await withContext(deps, options, async ({ runtime }) => {
+      const items = await runtime.installer.outdated(sourceContextOf(deps));
+      if (options.json === true) {
+        console.log(JSON.stringify(items, null, 2));
+        return 0;
+      }
+      if (items.length === 0) {
+        console.log('Проверять нечего: плагинов из npm не установлено.');
+        return 0;
+      }
+      for (const item of items) console.log(formatOutdatedRow(item));
+      return 0;
+    });
+  });
+}
+
+/**
+ * `synth plugin update <name> | --all` — обновление из источника записи lock (Д2).
+ *
+ * `--all`: сначала `outdated()` (обходит только npm-записи), затем для каждого
+ * `available != null` — штатный путь `installer.update(name, {version: available})`.
+ * В конце — сводка (`обновлено N, актуальны M, ошибок K`); код выхода `1`, если
+ * есть ошибки (сбой проверки обновлений или отказ обновления, включая карантин).
+ */
 function createUpdateCommand(deps: PluginCommandDeps): Command {
   const cmd = new Command('update').description(
-    'Обновить плагин из источника записи lock (npm/local/url; гейты те же, что у установки)',
+    'Обновить плагин из источника записи lock (npm/local/url) либо все доступные (--all)',
   );
-  cmd.argument('<name>', 'имя плагина');
+  cmd.argument('[name]', 'имя плагина (не нужен при --all)');
   addCommonOptions(
     cmd
+      .option('--all', 'обновить все плагины, у которых в реестре есть новая версия')
       .option('--version <version>', 'npm: точная версия или latest (по умолчанию latest)')
       .option('--sha256 <hex>', 'url: обязательный новый pin — sha256 архива (64 hex-символа)')
       .option('--activate', 'активировать после обновления (исполняет код — спросит подтверждение)')
       .option('--yes', 'не спрашивать подтверждение активации'),
   );
-  return cmd.action(async (name: string, options: Record<string, unknown>) => {
+  return cmd.action(async (name: string | undefined, options: Record<string, unknown>) => {
+    const all = options.all === true;
+    const pluginName = typeof name === 'string' ? name.trim() : '';
+    if (all && pluginName) {
+      console.error('Ошибка: --all не сочетается с именем плагина — укажите либо <name>, либо --all.');
+      process.exitCode = 1;
+      return;
+    }
+    if (!all && !pluginName) {
+      console.error('Ошибка: укажите имя плагина или --all (synth plugin update <name> | --all).');
+      process.exitCode = 1;
+      return;
+    }
+    const version = typeof options.version === 'string' ? options.version.trim() : '';
+    const sha256 = typeof options.sha256 === 'string' ? options.sha256.trim().toLowerCase() : '';
+    if (all && (version || sha256)) {
+      console.error(
+        'Ошибка: --all не сочетается с --version/--sha256 — целевая версия берётся из реестра ' +
+          '(synth plugin outdated).',
+      );
+      process.exitCode = 1;
+      return;
+    }
     const activate = options.activate === true;
-    if (activate && !(await confirmActivation(name, options.yes === true))) {
+
+    if (all) {
+      await withContext(deps, options, async ({ runtime }) => {
+        const items = await runtime.installer.outdated(sourceContextOf(deps));
+        const updatable = items.filter((item) => item.error === undefined && item.available !== null);
+        const broken = items.filter((item) => item.error !== undefined);
+        if (updatable.length === 0 && broken.length === 0) {
+          console.log('Обновлять нечего: все установленные npm-плагины актуальны.');
+          return 0;
+        }
+        if (
+          updatable.length > 0 &&
+          activate &&
+          !(await confirmActivation('все обновляемые плагины', options.yes === true))
+        ) {
+          console.error('Отменено: активация не подтверждена.');
+          return 1;
+        }
+        let updated = 0;
+        let current = 0;
+        let errors = 0;
+        for (const item of items) {
+          if (item.error !== undefined) {
+            errors += 1;
+            console.error(`Проверка обновлений (${item.name}): ${item.error}`);
+            continue;
+          }
+          if (item.available === null) {
+            current += 1;
+            continue;
+          }
+          const outcome = await runtime.installer.update(item.name, {
+            version: item.available,
+            ...(activate ? { activate: true } : {}),
+            // CLI — офлайн-операция оператора (как `install`): политика
+            // `plugins.runtimeInstall` к ней не применяется (инвариант 24).
+            installKind: 'deploy',
+            actor: ACTOR,
+            ...sourceContextOf(deps),
+          });
+          if (outcome.outcome === 'updated') updated += 1;
+          else if (outcome.outcome === 'unchanged') current += 1;
+          else errors += 1;
+          printUpdateOutcome(outcome);
+        }
+        console.log(`Итого: обновлено ${updated}, актуальны ${current}, ошибок ${errors}`);
+        return errors > 0 ? 1 : 0;
+      });
+      return;
+    }
+
+    if (activate && !(await confirmActivation(pluginName, options.yes === true))) {
       console.error('Отменено: активация не подтверждена.');
       process.exitCode = 1;
       return;
     }
     await withContext(deps, options, async ({ runtime }) => {
-      const outcome = await runtime.installer.update(name, {
-        ...(typeof options.version === 'string' && options.version.trim()
-          ? { version: options.version.trim() }
-          : {}),
-        ...(typeof options.sha256 === 'string' && options.sha256.trim()
-          ? { sha256: options.sha256.trim().toLowerCase() }
-          : {}),
+      const outcome = await runtime.installer.update(pluginName, {
+        ...(version ? { version } : {}),
+        ...(sha256 ? { sha256 } : {}),
         ...(activate ? { activate: true } : {}),
         // CLI — офлайн-операция оператора (как `install`): политика
         // `plugins.runtimeInstall` к ней не применяется (инвариант 24).
         installKind: 'deploy',
         actor: ACTOR,
+        ...sourceContextOf(deps),
       });
       return printUpdateOutcome(outcome);
     });
@@ -862,8 +991,11 @@ async function runScan(dir: string, json: boolean): Promise<number> {
  */
 export function createPluginCommand(deps: PluginCommandDeps): Command {
   return new Command('plugin')
-    .description('Плагины (ADR-090): установка, проверка, обновление, откат, снятие')
+    .description(
+      'Плагины (ADR-090): установка, проверка обновлений (outdated), обновление/откат, снятие',
+    )
     .addCommand(createListCommand(deps))
+    .addCommand(createOutdatedCommand(deps))
     .addCommand(createInstallCommand(deps))
     .addCommand(createUpdateCommand(deps))
     .addCommand(createRollbackCommand(deps))

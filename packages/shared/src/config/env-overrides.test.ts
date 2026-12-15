@@ -433,6 +433,54 @@ describe('applyEnvOverrides (ADR-023)', () => {
     });
   });
 
+  it('plugins.registry: URL нормализуется (trim, слэш, регистр хоста)', () => {
+    const cfg = applyEnvOverrides(makeConfig(), {
+      SYNTH_PLUGINS_REGISTRY: ' HTTPS://Git.Example.COM/api/packages/itphx/npm/ ',
+    });
+    expect(cfg.plugins).toEqual({
+      registry: 'https://git.example.com/api/packages/itphx/npm',
+    });
+  });
+
+  it('plugins.registry: невалидный URL → warn + игнор', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const cfg = applyEnvOverrides(makeConfig(), { SYNTH_PLUGINS_REGISTRY: 'not a url' });
+    expect(cfg.plugins).toBeUndefined();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0]?.[0]).toContain('SYNTH_PLUGINS_REGISTRY');
+  });
+
+  it('plugins.trustedRegistries: csv и JSON-массив нормализуются (applyObjectEnvOverrides)', () => {
+    const csv = applyObjectEnvOverrides(makeConfig(), {
+      SYNTH_PLUGINS_TRUSTED_REGISTRIES:
+        'https://Git.Example.COM/npm/, https://registry.npmjs.org',
+    });
+    expect(csv.plugins).toEqual({
+      trustedRegistries: [
+        'https://git.example.com/npm',
+        'https://registry.npmjs.org',
+      ],
+    });
+
+    const json = applyObjectEnvOverrides(makeConfig(), {
+      SYNTH_PLUGINS_TRUSTED_REGISTRIES: JSON.stringify([
+        'https://GIT.example.com/api/packages/itphx/npm/',
+      ]),
+    });
+    expect(json.plugins).toEqual({
+      trustedRegistries: ['https://git.example.com/api/packages/itphx/npm'],
+    });
+  });
+
+  it('plugins.trustedRegistries: невалидные элементы пропускаются с warn', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const cfg = applyObjectEnvOverrides(makeConfig(), {
+      SYNTH_PLUGINS_TRUSTED_REGISTRIES: 'not-a-url, https://git.example.com/npm',
+    });
+    expect(cfg.plugins).toEqual({ trustedRegistries: ['https://git.example.com/npm'] });
+    expect(warn).toHaveBeenCalled();
+  });
+
   // ADR-076: таймауты сетевых git-операций (`SYNTH_GIT_*_TIMEOUT_MS`).
   it('применяет env-оверрайды git.cloneTimeoutMs/fetchTimeoutMs (секция создаётся)', () => {
     const cfg = applyEnvOverrides(makeConfig(), {

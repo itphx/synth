@@ -13,14 +13,16 @@
  * раннера (иначе `SYNTH_STORAGE_BACKEND`/`SYNTH_DATA_DIR` подменили бы стенд).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
 
 import { Command } from 'commander';
-import type { PackManifest } from '@itphx/synth-shared';
+import type { PackManifest, PluginLockEntry, PluginOutdatedItem } from '@itphx/synth-shared';
 
+import type { PluginSourceContext } from '../engine/plugins/sources.js';
 import { buildTarGz } from '../test-helpers/tar-fixture.js';
 import { createPluginCliContext, createPluginCommand } from './plugin-commands.js';
 
@@ -146,12 +148,14 @@ function captureOutput(): { out: string[]; err: string[]; restore(): void } {
 async function runPlugin(
   harness: Harness,
   args: string[],
+  deps: { sourceContext?: PluginSourceContext } = {},
 ): Promise<{ code: number; out: string; err: string }> {
   const program = new Command().name('synth');
   program.exitOverride();
   program.addCommand(
     createPluginCommand({
       createContext: (opts) => createPluginCliContext({ ...opts, env: {} }),
+      ...(deps.sourceContext ? { sourceContext: deps.sourceContext } : {}),
     }),
   );
 
@@ -655,5 +659,241 @@ describe('synth plugin update / rollback (долги Д2)', () => {
 
     expect(result.code).toBe(1);
     expect(result.err).toContain('plugin.not_found');
+  });
+});
+
+// ── Доступные обновления (outdated) и update --all (ADR-090) ────────────────
+
+/** Записать lock-файл инстанса с записями (lock — единственный вход `outdated`). */
+async function writeNpmLock(harness: Harness, entries: PluginLockEntry[]): Promise<void> {
+  const dir = join(harness.dataDir, 'plugin');
+  await mkdir(dir, { recursive: true });
+  await writeFile(
+    join(dir, 'plugins.lock.json'),
+    `${JSON.stringify({ schemaVersion: 1, plugins: entries }, null, 2)}\n`,
+    'utf-8',
+  );
+}
+
+/** Запись lock npm-плагина. */
+function npmLockEntry(
+  name: string,
+  version: string,
+  over: Partial<PluginLockEntry> = {},
+): PluginLockEntry {
+  return {
+    name,
+    version,
+    source: 'npm',
+    identifier: name,
+    ref: version,
+    trust_level: 'trusted',
+    scan_verdict: 'safe',
+    content_hash: 'a'.repeat(64),
+    installed_at: '2026-10-01T00:00:00.000Z',
+    updated_at: '2026-10-01T00:00:00.000Z',
+    registry: 'https://registry.npmjs.org',
+    ...over,
+  };
+}
+
+/** Манифест плагина с именем и версией (блок промпта — в namespace плагина). */
+function npmManifest(name: string, version: string): PackManifest {
+  return manifest({
+    name,
+    version,
+    provides: {
+      mcp: [],
+      skills: [],
+      agents: [],
+      pipelines: [],
+      tools: [],
+      promptBlocks: [{ key: `plugin.${name}.tip`, tier: 'context', order: 10 }],
+      llmFilters: [],
+      authority: { roles: [], actions: [], targets: [], agents: [] },
+    },
+  });
+}
+
+/** npm-тарбол бандла (`package/…` — префикс снимает резолвер npm-источника). */
+function npmTarball(m: PackManifest): Buffer {
+  return buildTarGz([
+    { name: 'package/synth.pack', content: `${JSON.stringify(m)}\n` },
+    { name: 'package/dist/index.js', content: 'export function apply() { return undefined; }\n' },
+  ]);
+}
+
+/**
+ * Фейковый fetch реестра npm: packument с `dist-tags.latest` (последняя
+ * версия из `tarballs`) + сами тарболы с корректным SRI/shasum.
+ */
+function npmRegistryFetch(
+  packages: Record<string, Record<string, Buffer>>,
+  registry = 'https://registry.npmjs.org',
+): (url: string) => Promise<Response> {
+  const packuments = new Map<string, string>();
+  const tarballs = new Map<string, Buffer>();
+  for (const [name, versions] of Object.entries(packages)) {
+    const meta: Record<string, unknown> = {};
+    let latest = '';
+    for (const [version, bytes] of Object.entries(versions)) {
+      const tarball = `${registry}/${name}/-/${name}-${version}.tgz`;
+      meta[version] = {
+        dist: {
+          tarball,
+          integrity: `sha512-${createHash('sha512').update(bytes).digest('base64')}`,
+          shasum: createHash('sha1').update(bytes).digest('hex'),
+        },
+      };
+      tarballs.set(tarball, bytes);
+      latest = version;
+    }
+    packuments.set(
+      `${registry}/${name}`,
+      JSON.stringify({ 'dist-tags': { latest }, versions: meta }),
+    );
+  }
+  return async (url: string): Promise<Response> => {
+    const packument = packuments.get(url);
+    if (packument) return new Response(packument, { status: 200 });
+    const bytes = tarballs.get(url);
+    if (bytes) return new Response(bytes, { status: 200 });
+    return new Response('not found', { status: 404 });
+  };
+}
+
+describe('synth plugin outdated (ADR-090)', () => {
+  it('обновление доступно / актуален / ошибка реестра → 0 и строки по плагинам', async () => {
+    const harness = await makeHarness();
+    await writeNpmLock(harness, [
+      npmLockEntry('alpha-plugin', '1.0.0'),
+      npmLockEntry('beta-plugin', '2.0.0'),
+      npmLockEntry('gamma-plugin', '3.0.0'),
+    ]);
+    const fetch = npmRegistryFetch({
+      'alpha-plugin': { '1.0.0': Buffer.from('a'), '1.2.0': Buffer.from('b') },
+      'beta-plugin': { '2.0.0': Buffer.from('c') },
+    });
+
+    const result = await runPlugin(harness, ['outdated'], { sourceContext: { fetch } });
+
+    expect(result.code).toBe(0);
+    expect(result.out).toMatch(/alpha-plugin\s+1\.0\.0\s+→ 1\.2\.0/);
+    expect(result.out).toMatch(/beta-plugin\s+2\.0\.0\s+\(актуален\)/);
+    expect(result.out).toMatch(/gamma-plugin\s+3\.0\.0\s+ошибка: /);
+  });
+
+  it('--json → массив PluginOutdatedItem (включая error у недоступного плагина)', async () => {
+    const harness = await makeHarness();
+    await writeNpmLock(harness, [
+      npmLockEntry('alpha-plugin', '1.0.0'),
+      npmLockEntry('beta-plugin', '2.0.0'),
+      npmLockEntry('gamma-plugin', '3.0.0'),
+    ]);
+    const fetch = npmRegistryFetch({
+      'alpha-plugin': { '1.0.0': Buffer.from('a'), '1.2.0': Buffer.from('b') },
+      'beta-plugin': { '2.0.0': Buffer.from('c') },
+    });
+
+    const result = await runPlugin(harness, ['outdated', '--json'], { sourceContext: { fetch } });
+
+    expect(result.code).toBe(0);
+    const items = JSON.parse(result.out) as PluginOutdatedItem[];
+    expect(items.map((item) => [item.name, item.current, item.available])).toEqual([
+      ['alpha-plugin', '1.0.0', '1.2.0'],
+      ['beta-plugin', '2.0.0', null],
+      ['gamma-plugin', '3.0.0', null],
+    ]);
+    expect(items[0]?.error).toBeUndefined();
+    expect(items[1]?.error).toBeUndefined();
+    expect(items[2]?.error).toContain('404');
+    expect(items[0]?.registry).toBe('https://registry.npmjs.org');
+  });
+
+  it('пустой lock → 0 и понятное сообщение; --json → []', async () => {
+    const harness = await makeHarness();
+
+    const human = await runPlugin(harness, ['outdated']);
+    expect(human.code).toBe(0);
+    expect(human.out).toContain('Проверять нечего');
+
+    const json = await runPlugin(harness, ['outdated', '--json']);
+    expect(json.code).toBe(0);
+    expect(JSON.parse(json.out)).toEqual([]);
+  });
+});
+
+describe('synth plugin update --all (ADR-090)', () => {
+  it('обновляет доступные, считает актуальные; --all + name и --all + --version → 1', async () => {
+    const harness = await makeHarness();
+    await writeNpmLock(harness, [
+      npmLockEntry('alpha-plugin', '1.0.0'),
+      npmLockEntry('beta-plugin', '2.0.0'),
+    ]);
+    const fetch = npmRegistryFetch({
+      'alpha-plugin': {
+        '1.0.0': npmTarball(npmManifest('alpha-plugin', '1.0.0')),
+        '1.2.0': npmTarball(npmManifest('alpha-plugin', '1.2.0')),
+      },
+      'beta-plugin': { '2.0.0': npmTarball(npmManifest('beta-plugin', '2.0.0')) },
+    });
+
+    const updated = await runPlugin(harness, ['update', '--all'], { sourceContext: { fetch } });
+
+    expect(updated.code).toBe(0);
+    expect(updated.out).toContain('Обновлён: alpha-plugin v1.0.0 → v1.2.0');
+    expect(updated.out).toContain('Итого: обновлено 1, актуальны 1, ошибок 0');
+    expect((await readLock(harness))['alpha-plugin']?.version).toBe('1.2.0');
+
+    const mixed = await runPlugin(harness, ['update', 'alpha-plugin', '--all'], {
+      sourceContext: { fetch },
+    });
+    expect(mixed.code).toBe(1);
+    expect(mixed.err).toContain('--all не сочетается');
+
+    const versioned = await runPlugin(harness, ['update', '--all', '--version', '1.0.0'], {
+      sourceContext: { fetch },
+    });
+    expect(versioned.code).toBe(1);
+    expect(versioned.err).toContain('--all не сочетается');
+
+    const noTarget = await runPlugin(harness, ['update'], { sourceContext: { fetch } });
+    expect(noTarget.code).toBe(1);
+    expect(noTarget.err).toContain('укажите имя плагина или --all');
+  });
+
+  it('частичный отказ: сбой реестра по одному плагину не мешает остальным → 1 и сводка', async () => {
+    const harness = await makeHarness();
+    await writeNpmLock(harness, [
+      npmLockEntry('alpha-plugin', '1.0.0'),
+      npmLockEntry('broken-plugin', '1.0.0'),
+    ]);
+    // broken-plugin в реестре не известен → 404 в его `item.error`.
+    const fetch = npmRegistryFetch({
+      'alpha-plugin': {
+        '1.0.0': npmTarball(npmManifest('alpha-plugin', '1.0.0')),
+        '1.2.0': npmTarball(npmManifest('alpha-plugin', '1.2.0')),
+      },
+    });
+
+    const result = await runPlugin(harness, ['update', '--all'], { sourceContext: { fetch } });
+
+    expect(result.code).toBe(1);
+    expect(result.out).toContain('Обновлён: alpha-plugin v1.0.0 → v1.2.0');
+    expect(result.out).toContain('Итого: обновлено 1, актуальны 0, ошибок 1');
+    expect(result.err).toContain('Проверка обновлений (broken-plugin)');
+    expect((await readLock(harness))['alpha-plugin']?.version).toBe('1.2.0');
+    expect((await readLock(harness))['broken-plugin']?.version).toBe('1.0.0');
+  });
+
+  it('обновлять нечего → 0 и сообщение', async () => {
+    const harness = await makeHarness();
+    await writeNpmLock(harness, [npmLockEntry('beta-plugin', '2.0.0')]);
+    const fetch = npmRegistryFetch({ 'beta-plugin': { '2.0.0': Buffer.from('x') } });
+
+    const result = await runPlugin(harness, ['update', '--all'], { sourceContext: { fetch } });
+
+    expect(result.code).toBe(0);
+    expect(result.out).toContain('Обновлять нечего');
   });
 });

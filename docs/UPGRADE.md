@@ -257,6 +257,35 @@
 - После обновления: `synth doctor` (в т.ч. проверка `memory-secrets` — скан существующих фактов на
   секреты), `GET /health`, `GET /ready`, `synth memory providers`.
 
+### Плагин памяти 0.2.0 — доставка из реестра (ADR-161)
+
+- `[!]` **Плагин памяти теперь публикуется как обычный npm-пакет на независимой версии (0.2.0).**
+  Сборка образа `docker/Dockerfile.backend` тянет `@itphx/synth-plugin-memory@<версия из
+  packages/plugin-memory/package.json>` из npm-реестра Gitea (`ARG PLUGIN_REGISTRY`, по умолчанию
+  `https://git.itphx.ru/api/packages/itphx/npm/`; переопределение — `ARG PLUGIN_MEMORY_VERSION`,
+  `none|off|skip` — не тянуть). **От эксплуатации требуется доступ к Gitea npm на этапе сборки
+  образа** (чтение; если реестр начнёт требовать токен — смонтировать `$HOME/.npmrc` BuildKit-секретом,
+  в слои он не попадёт). Прежний локальный стейджинг deploy-плагинов (раскладка `docker/plugins/` и
+  скрипт стейджинга) удалён — старые раскладки в контексте сборки больше не копируются в образ.
+- `[!]` **Доверие к реестру:** если плагин ставится/обновляется из внутреннего реестра и должен
+  ставиться без `--trust trusted`, добавьте адрес реестра в `plugins.trustedRegistries` (env
+  `SYNTH_PLUGINS_TRUSTED_REGISTRIES`, JSON-массив или csv; runtime-override в «Настройки →
+  Плагины»). Реестр самих плагинов — `plugins.registry` (env `SYNTH_PLUGINS_REGISTRY`; дефолт
+  остаётся `https://registry.npmjs.org` — для внутренней установки задайте реестр Gitea явно).
+  Оба ключа применяются после перезапуска инстанса.
+- `[!]` **Пересборка/перезапуск:** новый образ с плагином 0.2.0 подхватывается при переразвёртывании
+  (deploy-плагин `managedReadonly` меняется только новым образом); после обновления конфигурации
+  реестров — перезапуск инстанса. Для ручной установки/обновления из реестра:
+  `synth plugin outdated` → `synth plugin update synth-memory` (CLI — с рестартом) либо
+  `POST /api/v2/plugins/update` на живом standalone при `plugins.runtimeInstall: allow` (на лету).
+- `[!]` **Версия плагина независима от версии Synth:** `scripts/version-bump.sh` её не трогает
+  (подъём — `scripts/version-bump-plugin.sh <X.Y.Z>`), публикация — `scripts/publish-plugin.sh`
+  (идемпотентно) или общий `scripts/publish-packages.sh`. `synth.pack.host` у 0.2.0 — `">=0.14.3"`:
+  на более старом инстансе установка/обновление отклоняются fail-closed уже на установке
+  (`plugin.host_mismatch`), а не только при активации.
+- Флаг `enabled`/`disabled` плагина сохраняется между рестартами (`plugins.json`); `rollback`
+  восстанавливает провенанс версии (`ref`/`scan_verdict`/`registry`) из ступени `previous`.
+
 ### Автоматически / миграции
 
 - **PostgreSQL:** миграции `059`–`063` применяются при старте (или `synth migrate --dry-run` →

@@ -121,6 +121,21 @@ export function describePluginLockRepository(
       expect(stored?.scan_verdict).toBe('caution');
     });
 
+    it('npm-реестр источника (`registry`) сохраняется без потерь', async () => {
+      const { repo } = await make();
+      await repo.save(
+        entry('registry-plugin', {
+          source: 'npm',
+          identifier: 'demo-plugin',
+          registry: 'https://git.example.com/api/packages/itphx/npm',
+        }),
+      );
+      const stored = await repo.get('registry-plugin');
+      expect(stored?.registry).toBe('https://git.example.com/api/packages/itphx/npm');
+      const listed = (await repo.list()).find((item) => item.name === 'registry-plugin');
+      expect(listed?.registry).toBe('https://git.example.com/api/packages/itphx/npm');
+    });
+
     it('необязательные поля (identifier/ref/entry) могут отсутствовать', async () => {
       const { repo } = await make();
       await repo.save({
@@ -161,6 +176,35 @@ export function describePluginLockRepository(
         version: '1.0.0',
         content_hash: 'a'.repeat(64),
         entry: 'dist/old.js',
+        installed_at: '2026-01-01T00:00:00.000Z',
+      });
+    });
+
+    it('ступень отката сохраняет провенанс (ref/scan_verdict/registry)', async () => {
+      const { repo } = await make();
+      await repo.save(
+        entry('provenance-plugin', {
+          version: '2.0.0',
+          content_hash: 'b'.repeat(64),
+          registry: 'https://registry.example.com/npm',
+          previous: {
+            version: '1.0.0',
+            content_hash: 'a'.repeat(64),
+            ref: '1.0.0',
+            scan_verdict: 'caution',
+            registry: 'https://registry.example.com/npm',
+            installed_at: '2026-01-01T00:00:00.000Z',
+          },
+        }),
+      );
+
+      const stored = await repo.get('provenance-plugin');
+      expect(stored?.previous).toEqual({
+        version: '1.0.0',
+        content_hash: 'a'.repeat(64),
+        ref: '1.0.0',
+        scan_verdict: 'caution',
+        registry: 'https://registry.example.com/npm',
         installed_at: '2026-01-01T00:00:00.000Z',
       });
     });

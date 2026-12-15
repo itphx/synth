@@ -15,6 +15,17 @@
 #   slim  — control plane без toolchain'а. ПОСЛЕДНЯЯ стадия: сборка без
 #           `--target` даёт ровно этот образ (регрессия slim недопустима).
 #
+# Deploy-плагины (Ф5в, PROP-090): образ тянет плагин памяти
+# `@itphx/synth-plugin-memory` из npm-реестра Gitea на этапе сборки (стадия
+# `build`, `npm pack` + `tar -xzf`) и раскладывает его в
+# `/out/deploy-plugins/synth-memory/`, откуда flavor-стадии копируют каталог в
+# `/opt/synth/plugins`. Локальный стейджинг `docker/plugins/`
+# (`scripts/stage-deploy-plugins.sh`) больше НЕ используется — единственный
+# источник бандла — npm-реестр (`PLUGIN_REGISTRY`, дефолт — npm-реестр Gitea).
+# Версия — `packages/plugin-memory/package.json` (единственный источник истины;
+# подменяется `--build-arg PLUGIN_MEMORY_VERSION=<ver>`). Сеть на этапе сборки
+# обязательна. Runtime-стадии остаются без RUN.
+#
 # pnpm в образе (flavor'ы `dev`/`devops`/`full`): версия зафиксирована
 # (pnpm@12.14.0 — как `packageManager` в package.json репозитория) и
 # разворачивается через corepack в HOME пользователя uid 1000. Это позволяет
@@ -82,6 +93,52 @@ RUN corepack enable && corepack prepare pnpm@12.14.0 --activate && pnpm --versio
 
 WORKDIR /repo
 
+# Ф5в (PROP-090): deploy-плагин из npm-реестра ДО `COPY . .`.
+#
+# Порядок важен для кэша: слой зависит только от `packages/plugin-memory/package.json`
+# (источник версии) и build-arg'ов, поэтому изменение исходников плагина не
+# инвалидирует `pnpm install`/сборку монорепо ниже. `docker/plugins/` больше не
+# используется (локальный стейджинг удалён).
+#
+#   PLUGIN_MEMORY_VERSION — версия плагина; пусто → берётся из скопированного
+#     package.json; `none` (off/skip) — плагин не тянется (в образ уедет пустой
+#     `/opt/synth/plugins`, deploy-установка — no-op).
+#   PLUGIN_REGISTRY       — npm-реестр (дефолт — npm-реестр Gitea; чтение
+#     анонимное). Если реестр начнёт требовать токен, npm подхватит его из
+#     `$HOME/.npmrc` — достаточно смонтировать npmrc (например, BuildKit-секретом)
+#     в `$HOME/.npmrc`; в слои образа токен не попадает.
+ARG PLUGIN_MEMORY_VERSION=""
+ARG PLUGIN_REGISTRY="https://git.itphx.ru/api/packages/itphx/npm/"
+COPY packages/plugin-memory/package.json /tmp/plugin-memory-package.json
+RUN set -eux; \
+    mkdir -p /out/deploy-plugins; \
+    case "$PLUGIN_MEMORY_VERSION" in \
+      none|off|skip) \
+        echo "deploy-plugin: пропущен (PLUGIN_MEMORY_VERSION=$PLUGIN_MEMORY_VERSION) — /opt/synth/plugins будет пуст"; \
+        rm -f /tmp/plugin-memory-package.json; \
+        chmod -R a+rX /out/deploy-plugins; \
+        exit 0 ;; \
+    esac; \
+    ver="$PLUGIN_MEMORY_VERSION"; \
+    if [ -z "$ver" ]; then \
+      ver="$(node -p "require('/tmp/plugin-memory-package.json').version")"; \
+    fi; \
+    test -n "$ver"; \
+    echo "deploy-plugin: @itphx/synth-plugin-memory@$ver <- $PLUGIN_REGISTRY"; \
+    mkdir -p /tmp/plugin-memory-pack; \
+    npm pack "@itphx/synth-plugin-memory@$ver" \
+      --registry "$PLUGIN_REGISTRY" \
+      --pack-destination /tmp/plugin-memory-pack; \
+    tgz="$(ls /tmp/plugin-memory-pack/*.tgz | head -n 1)"; \
+    test -f "$tgz"; \
+    mkdir -p /tmp/plugin-memory-unpack /out/deploy-plugins/synth-memory; \
+    tar -xzf "$tgz" -C /tmp/plugin-memory-unpack; \
+    cp /tmp/plugin-memory-unpack/package/synth.pack /out/deploy-plugins/synth-memory/synth.pack; \
+    cp -a /tmp/plugin-memory-unpack/package/dist /out/deploy-plugins/synth-memory/dist; \
+    rm -rf /tmp/plugin-memory-pack /tmp/plugin-memory-unpack /tmp/plugin-memory-package.json; \
+    chmod -R a+rX /out/deploy-plugins; \
+    ls -la /out/deploy-plugins/synth-memory
+
 # Копируем весь монорепо целиком (для workspace-зависимостей и сборки shared→core→backend).
 COPY . .
 
@@ -122,20 +179,6 @@ RUN mkdir -p /out && pnpm --filter @itphx/synth-backend deploy --prod --legacy /
 # есть) — при umask/ACL контекста он может стать 0711, и uid 1000 не прочитает
 # его (`sh: can't open …: Permission denied`). Поэтому чиним и его.
 RUN chmod -R a+rX /out/app /repo/packages/backend/dist /repo/docker/init.sh
-
-# Ф5в (PROP-090 §«Managed deploy-time»): deploy-плагины из образа.
-# Каталог `docker/plugins/` (или `docker/deploy-plugins/`) в контексте сборки
-# копируется в `/opt/synth/plugins`; каждый подкаталог — бандл (`synth.pack` +
-# `dist/`). Каталог готовится здесь (в build-стадии есть RUN), чтобы
-# runtime-стадии оставались без RUN (важно для кросс-сборки arm64 без QEMU).
-# Нет каталога → остаётся пустой `/opt/synth/plugins`: образ собирается как
-# раньше, deploy-установка — no-op.
-# Права a+rX: backend работает под uid 1000 и должен читать бандлы.
-RUN set -eux; \
-    mkdir -p /out/deploy-plugins; \
-    if [ -d docker/plugins ]; then cp -a docker/plugins/. /out/deploy-plugins/; \
-    elif [ -d docker/deploy-plugins ]; then cp -a docker/deploy-plugins/. /out/deploy-plugins/; fi; \
-    chmod -R a+rX /out/deploy-plugins
 
 # Каталоги runtime-пользователя uid 1000 для стадии `slim` (PROP-137): HOME и
 # каталог данных (вместе с `workspaces` — точкой монтирования общего тома:
@@ -209,14 +252,15 @@ ENV HOME=/home/synth
 ENV PYTHONUSERBASE=/home/synth/.local
 ENV PIP_CACHE_DIR=/home/synth/.cache/pip
 
-# Ф5в: каталог deploy-плагинов (образ). Пустой каталог → установка — no-op.
+# Ф5в: каталог deploy-плагинов (образ) — бандл из npm-реестра; пустой каталог → установка — no-op.
 
 COPY --from=build /out/app /app
 
 # Скомпилированный код backend поверх pnpm deploy.
 COPY --from=build /repo/packages/backend/dist /app/dist
 
-# Ф5в: бандлы, поставленные образом (нет каталога в контексте — пусто).
+# Ф5в: бандлы deploy-плагинов из npm-реестра (готовятся в build-стадии:
+# `npm pack` `@itphx/synth-plugin-memory`, версия — package.json/ARG).
 # Каталог deploy-плагинов НЕ задаётся ENV: env перебивает config.yaml
 # (ADR-023 — приоритет env выше конфига), и путь из конфига стал бы
 # неприменим. Путь задаётся `plugins.deployDir` (конфиг/чарт), дефолт схемы —
@@ -456,7 +500,8 @@ COPY --from=build /out/app /app
 # Скомпилированный код backend поверх pnpm deploy.
 COPY --from=build /repo/packages/backend/dist /app/dist
 
-# Ф5в: deploy-плагины из образа (см. стадию build).
+# Ф5в: deploy-плагины из npm-реестра (готовятся в build-стадии: `npm pack`
+# `@itphx/synth-plugin-memory`, версия — package.json/ARG).
 # Каталог deploy-плагинов НЕ задаётся ENV: env перебивает config.yaml
 # (ADR-023 — приоритет env выше конфига), и путь из конфига стал бы
 # неприменим. Путь задаётся `plugins.deployDir` (конфиг/чарт), дефолт схемы —
@@ -573,7 +618,7 @@ ENV SYNTH_PORT=5000
 # HOME пользователя uid 1000 (PROP-137): каталоги приходят из build-стадии
 # готовыми (`COPY --chown`), в slim нет ни одного RUN.
 ENV HOME=/home/synth
-# Ф5в: каталог deploy-плагинов (образ). Пустой каталог → установка — no-op.
+# Ф5в: каталог deploy-плагинов (образ) — бандл из npm-реестра; пустой каталог → установка — no-op.
 
 # HOME и каталог данных принадлежат 1000:1000: под USER 1000 backend пишет в
 # {dataDir} (сессии, secrets/api-key, workspace'ы) без правки прав. Для named
@@ -588,7 +633,8 @@ COPY --from=build /out/app /app
 # Скомпилированный код backend поверх pnpm deploy.
 COPY --from=build /repo/packages/backend/dist /app/dist
 
-# Ф5в: бандлы, поставленные образом (нет каталога в контексте — пусто).
+# Ф5в: бандлы deploy-плагинов из npm-реестра (готовятся в build-стадии:
+# `npm pack` `@itphx/synth-plugin-memory`, версия — package.json/ARG).
 # Каталог deploy-плагинов НЕ задаётся ENV: env перебивает config.yaml
 # (ADR-023 — приоритет env выше конфига), и путь из конфига стал бы
 # неприменим. Путь задаётся `plugins.deployDir` (конфиг/чарт), дефолт схемы —

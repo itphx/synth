@@ -33,6 +33,8 @@ import { createHash, type Hash } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
+import { DEFAULT_PLUGIN_REGISTRY, normalizePluginRegistry } from '@itphx/synth-shared';
+
 import type { PluginLogger } from './activation.js';
 import { extractPluginArchive, PluginArchiveError } from './archive.js';
 import { egressFetch } from '../../security/tls.js';
@@ -86,6 +88,8 @@ export interface PluginSourceContext {
   /** Предел размера скачиваемого файла (по умолчанию 32 МиБ). */
   maxDownloadBytes?: number;
   logger?: PluginLogger;
+  /** ADR-090: npm-реестр по умолчанию для источника `npm` (URL нормализуется). */
+  registry?: string;
 }
 
 /** Запрос источника: что и откуда взять. */
@@ -97,6 +101,8 @@ export interface PluginSourceRequest {
   version?: string;
   /** `url`: обязательный ожидаемый sha256 (hex) — pin. */
   sha256?: string;
+  /** ADR-090: npm-реестр (URL; по умолчанию `ctx.registry` или registry.npmjs.org). */
+  registry?: string;
 }
 
 /** Разрешённый источник: каталог бандла + провенанс для lock-записи. */
@@ -111,6 +117,8 @@ export interface ResolvedPluginSource {
   identifier?: string;
   /** `ref` lock-записи (точная версия / `sha256:<hex>`). */
   ref?: string;
+  /** `registry` lock-записи — нормализованный npm-реестр источника (только `npm`). */
+  registry?: string;
 }
 
 /** Проверка npm-имени (fail-closed: URL/путь не проходят). */
@@ -397,24 +405,64 @@ function encodeNpmRegistryName(name: string): string {
   return name.startsWith('@') ? name.replace('/', '%2F') : encodeURIComponent(name);
 }
 
-/** Источник `npm`: metadata реестра + tarball с проверкой SRI/shasum. */
-async function resolveNpm(
-  request: PluginSourceRequest,
-  ctx: PluginSourceContext,
-): Promise<ResolvedPluginSource> {
-  const name = request.ref.trim();
-  if (!isValidNpmPackageName(name)) {
+/**
+ * Packument npm, прочитанный из реестра (ADR-090).
+ *
+ * Нужен двум потребителям: резолвингу источника `npm`
+ * (`resolveNpm` — выбор конкретной версии и тарбола) и обнаружению
+ * обновлений (`PluginInstaller.outdated` — только dist-tags/versions, без
+ * тарбола).
+ */
+export interface NpmPackument {
+  /** Нормализованный реестр (URL), из которого прочитан документ. */
+  registry: string;
+  /** Теги (`latest`, `beta`, …) → версия (только строковые значения). */
+  distTags: Record<string, string>;
+  /** Карта версий пакета (`versions` ответа реестра). */
+  versions: Record<string, unknown>;
+}
+
+/** Параметры чтения packument npm (реестр/сеть). */
+export interface FetchNpmPackumentOptions {
+  /** npm-реестр (URL); не задан — `ctx.registry` или registry.npmjs.org. */
+  registry?: string;
+  /** Инъекция сети/лимитов/логгера (тесты, CLI). */
+  ctx?: PluginSourceContext;
+}
+
+/**
+ * Получить packument пакета из npm-реестра (ADR-090).
+ *
+ * Fail-closed: некорректное npm-имя — `invalid_request`; сеть/не-2xx/не-JSON
+ * или неожиданный формат ответа — `network`. Тарбол не скачивается: только
+ * метаданные (abbreviated packument — `dist-tags` + `versions`).
+ *
+ * Реестр: `options.registry` → `options.ctx.registry` → дефолтный
+ * (`DEFAULT_PLUGIN_REGISTRY`); адрес нормализуется (`normalizePluginRegistry`).
+ *
+ * Экспортируется, чтобы `resolveNpm` и `PluginInstaller.outdated` ходили в
+ * реестр **одним** кодом (тот же адрес, заголовок, лимит и разбор ошибок).
+ */
+export async function fetchNpmPackument(
+  name: string,
+  options: FetchNpmPackumentOptions = {},
+): Promise<NpmPackument> {
+  const packageName = name.trim();
+  if (!isValidNpmPackageName(packageName)) {
     throw new PluginSourceError(
-      `«${name}» не является npm-именем пакета (ожидается «name» или «@scope/name») — ` +
+      `«${packageName}» не является npm-именем пакета (ожидается «name» или «@scope/name») — ` +
         'для пути используйте kind=dir/archive, для ссылки — kind=url.',
       'invalid_request',
     );
   }
-
-  const metadataUrl = `https://registry.npmjs.org/${encodeNpmRegistryName(name)}`;
+  const ctx = options.ctx ?? {};
+  const configuredRegistry =
+    options.registry?.trim() || ctx.registry?.trim() || DEFAULT_PLUGIN_REGISTRY;
+  const registry = normalizePluginRegistry(configuredRegistry) || DEFAULT_PLUGIN_REGISTRY;
+  const metadataUrl = `${registry}/${encodeNpmRegistryName(packageName)}`;
   // Abbreviated packument: реестр отдаёт только нужное (dist-tags + versions[].dist),
   // полный документ популярных пакетов — десятки мегабайт и упирался бы в лимит.
-  const metadataBytes = await fetchBuffer(metadataUrl, ctx, `метаданных npm «${name}»`, {
+  const metadataBytes = await fetchBuffer(metadataUrl, ctx, `метаданных npm «${packageName}»`, {
     accept: 'application/vnd.npm.install-v1+json',
   });
   let metadata: unknown;
@@ -422,22 +470,44 @@ async function resolveNpm(
     metadata = JSON.parse(metadataBytes.toString('utf-8'));
   } catch {
     throw new PluginSourceError(
-      `Реестр npm вернул не JSON для «${name}» — источник недоступен.`,
+      `Реестр npm вернул не JSON для «${packageName}» — источник недоступен.`,
       'network',
     );
   }
   if (typeof metadata !== 'object' || metadata === null || Array.isArray(metadata)) {
-    throw new PluginSourceError(`Метаданные npm «${name}» имеют неожиданный формат.`, 'network');
+    throw new PluginSourceError(
+      `Метаданные npm «${packageName}» имеют неожиданный формат.`,
+      'network',
+    );
   }
   const meta = metadata as Record<string, unknown>;
   const versions =
     typeof meta['versions'] === 'object' && meta['versions'] !== null
       ? (meta['versions'] as Record<string, unknown>)
       : {};
-  const distTags =
+  const rawDistTags =
     typeof meta['dist-tags'] === 'object' && meta['dist-tags'] !== null
       ? (meta['dist-tags'] as Record<string, unknown>)
       : {};
+  const distTags: Record<string, string> = {};
+  for (const [tag, value] of Object.entries(rawDistTags)) {
+    if (typeof value === 'string') distTags[tag] = value;
+  }
+  return { registry, distTags, versions };
+}
+
+/** Источник `npm`: metadata реестра + tarball с проверкой SRI/shasum. */
+async function resolveNpm(
+  request: PluginSourceRequest,
+  ctx: PluginSourceContext,
+): Promise<ResolvedPluginSource> {
+  const name = request.ref.trim();
+  // Валидация имени, адрес реестра и разбор ответа — в `fetchNpmPackument`
+  // (тот же код, что читает только версии для `outdated`).
+  const { registry, distTags, versions } = await fetchNpmPackument(name, {
+    ...(request.registry ? { registry: request.registry } : {}),
+    ctx,
+  });
 
   const wanted = request.version?.trim() || 'latest';
   const tagged = distTags[wanted];
@@ -503,6 +573,7 @@ async function resolveNpm(
     source: 'npm',
     identifier: name,
     ref: version,
+    registry,
   };
 }
 

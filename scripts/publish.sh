@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 #
-# publish.sh — публикация всех 8 npm-пакетов Synth в реестры
+# publish.sh — публикация всех 8 npm-пакетов Synth и плагина памяти в реестры
 #
 # 1. Выполняет сборку (build.sh) если не собрано
 # 2. Проверяет авторизацию в npm
 # 3. Публикует пакеты в строгом порядке зависимостей:
 #    shared → core → executor → storage-postgres → ui → backend → sdk → synth
+#    затем — плагин памяти @itphx/synth-plugin-memory по его собственной
+#    независимой semver-версии (ADR-160)
 #
 # Использование:
 #   ./publish.sh                          — сборка + публикация (оба реестра)
@@ -61,6 +63,8 @@ done
 # shared ← core ← backend, ui ← shared, sdk ← shared, storage-postgres ← core (peer),
 # executor ← core (peer) + shared, synth ← core+ui+shared
 PACKAGES=(shared core executor storage-postgres ui backend sdk synth)
+# Плагин памяти — независимая semver-версия (ADR-160), не входит в PACKAGES.
+PLUGIN_DIR="plugin-memory"
 
 # Имя npm-пакета по каталогу
 pkg_name() {
@@ -68,6 +72,7 @@ pkg_name() {
 }
 
 PKG_VERSION=$(node -e "console.log(require('$SYNTH/packages/synth/package.json').version)")
+PLUGIN_VERSION=$(node -e "console.log(require('$SYNTH/packages/$PLUGIN_DIR/package.json').version)")
 
 echo "━━━ Synth: публикация ━━━"
 echo ""
@@ -77,6 +82,7 @@ echo "  Пакеты (порядок публикации):"
 for p in "${PACKAGES[@]}"; do
     echo "    $(pkg_name "$p")"
 done
+echo "  Плагин памяти (независимая версия): $(pkg_name "$PLUGIN_DIR")@$PLUGIN_VERSION"
 echo ""
 
 # Шаг 1: Сборка
@@ -151,35 +157,37 @@ echo ""
 # Шаг 3: Публикация пакетов
 publish_to_npmjs() {
     local dir="packages/$1"
-    local name
+    local name ver
     name=$(pkg_name "$1")
+    ver=$(node -e "console.log(require('$SYNTH/$dir/package.json').version)")
 
     if $DRY_RUN; then
-        echo "  --dry-run: $name"
+        echo "  --dry-run: $name@$ver"
         (cd "$SYNTH/$dir" && pnpm publish --dry-run --access public --registry "$NPM_REGISTRY" --no-git-checks) \
             || die "dry-run $name не удался"
     else
-        echo "  Публикация $name..."
+        echo "  Публикация $name@$ver..."
         (cd "$SYNTH/$dir" && pnpm publish --access public --registry "$NPM_REGISTRY" --no-git-checks) \
             || die "Публикация $name в npmjs.org не удалась"
-        echo "  Опубликовано: $name@$PKG_VERSION → npmjs.org"
+        echo "  Опубликовано: $name@$ver → npmjs.org"
     fi
 }
 
 publish_to_gitverse() {
     local dir="packages/$1"
-    local name
+    local name ver
     name=$(pkg_name "$1")
+    ver=$(node -e "console.log(require('$SYNTH/$dir/package.json').version)")
 
     if $DRY_RUN; then
-        echo "  --dry-run: $name"
+        echo "  --dry-run: $name@$ver"
         (cd "$SYNTH/$dir" && pnpm publish --dry-run --access public --registry "$GITVERSE_NPM_REGISTRY" --no-git-checks) \
             || die "dry-run $name не удался"
     else
-        echo "  Публикация $name..."
+        echo "  Публикация $name@$ver..."
         (cd "$SYNTH/$dir" && pnpm publish --access public --registry "$GITVERSE_NPM_REGISTRY" --no-git-checks) \
             || die "Публикация $name в GitVerse не удалась"
-        echo "  Опубликовано: $name@$PKG_VERSION → GitVerse"
+        echo "  Опубликовано: $name@$ver → GitVerse"
     fi
 }
 
@@ -192,7 +200,7 @@ LICENSE_FILES=(LICENSE LICENSE.ru.md)
 
 materialize_licenses() {
     local p f
-    for p in "${PACKAGES[@]}"; do
+    for p in "${PACKAGES[@]}" "$PLUGIN_DIR"; do
         for f in "${LICENSE_FILES[@]}"; do
             cp "$SYNTH/$f" "$SYNTH/packages/$p/$f"
         done
@@ -201,7 +209,7 @@ materialize_licenses() {
 
 cleanup_licenses() {
     local p f
-    for p in "${PACKAGES[@]}"; do
+    for p in "${PACKAGES[@]}" "$PLUGIN_DIR"; do
         for f in "${LICENSE_FILES[@]}"; do
             rm -f "$SYNTH/packages/$p/$f"
         done
@@ -219,6 +227,18 @@ for pkg in "${PACKAGES[@]}"; do
         publish_to_gitverse "$pkg"
     fi
 done
+
+# Плагин памяти — по собственной независимой semver-версии (ADR-160).
+if $NPMJS_OK || $GITVERSE_OK; then
+    echo ""
+    echo "  Плагин памяти: $(pkg_name "$PLUGIN_DIR")@$PLUGIN_VERSION"
+fi
+if $NPMJS_OK; then
+    publish_to_npmjs "$PLUGIN_DIR"
+fi
+if $GITVERSE_OK; then
+    publish_to_gitverse "$PLUGIN_DIR"
+fi
 
 echo ""
 

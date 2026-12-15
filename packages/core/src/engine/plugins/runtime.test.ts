@@ -11,7 +11,7 @@
  * каталоге, как в реальном инстансе.
  */
 import { afterEach, describe, expect, it } from 'vitest';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -28,6 +28,7 @@ import type { PluginLockRepository } from '../../storage/ports/plugin-lock-repos
 import { resolvePluginLayout } from './layout.js';
 import type { PluginLayout } from './layout.js';
 import { PluginRuntime } from './runtime.js';
+import { readPluginEnabled } from './settings.js';
 import type { PluginMemoryTelemetryFn } from './activation.js';
 
 /** Временные каталоги теста (убираются в `afterEach`). */
@@ -396,5 +397,101 @@ describe('PluginRuntime: список и деактивация', () => {
     expect(stand.promptBlocks.list()).toEqual([]);
     expect(stand.llmFilters.list()).toEqual([]);
     expect(stand.tools.listPlugin()).toEqual([]);
+  });
+});
+
+// ── Персистентность `enabled` (ADR-090) ──────────────────────────────────
+
+describe('PluginRuntime: enabled сохраняется в plugins.json (ADR-090)', () => {
+  /** Стенд с файловым lock и общим каталогом (переживает «рестарт» процесса). */
+  async function makePersistentStand(): Promise<{
+    layout: PluginLayout;
+    lock: PluginLockRepository;
+  }> {
+    const dataDir = await makeTempDir('synth-plugin-enabled-');
+    const layout = resolvePluginLayout({ dataDir, env: {} });
+    const lock = new FilePluginLockStore({ path: layout.lockPath });
+    return { layout, lock };
+  }
+
+  it('disable → enabled:false; рестарт (новый рантайм) плагин не активирует', async () => {
+    const { layout, lock } = await makePersistentStand();
+    const first = await makeRuntime({ layout, lock });
+    await installBundle(first, await makeBundle());
+    await first.runtime.activateInstalled();
+    expect(first.runtime.host.isActive('demo-plugin')).toBe(true);
+
+    const deactivated = await first.runtime.deactivate('demo-plugin', { actor: 'tester' });
+    expect(deactivated.outcome).toBe('ok');
+    expect(readPluginEnabled({ path: layout.settingsPath, plugin: 'demo-plugin' })).toBe(false);
+
+    // «Рестарт»: тот же каталог и lock, новый процесс.
+    const second = await makeRuntime({ layout, lock });
+    const results = await second.runtime.activateInstalled();
+
+    expect(results).toEqual([]);
+    expect(second.runtime.host.isActive('demo-plugin')).toBe(false);
+    expect(second.promptBlocks.list()).toEqual([]);
+    expect((await second.runtime.list())[0]).toMatchObject({ name: 'demo-plugin', active: false });
+  });
+
+  it('enable (activate) → enabled:true; рестарт плагин снова активирует', async () => {
+    const { layout, lock } = await makePersistentStand();
+    const first = await makeRuntime({ layout, lock });
+    await installBundle(first, await makeBundle());
+    await first.runtime.activateInstalled();
+    await first.runtime.deactivate('demo-plugin', { actor: 'tester' });
+
+    const second = await makeRuntime({ layout, lock });
+    expect(await second.runtime.activateInstalled()).toEqual([]);
+
+    // Явное включение (как POST /plugins/:name/enable).
+    const enabled = await second.runtime.activate('demo-plugin', { actor: 'tester' });
+    expect(enabled.outcome).toBe('activated');
+    expect(readPluginEnabled({ path: layout.settingsPath, plugin: 'demo-plugin' })).toBe(true);
+
+    // Ещё один «рестарт»: флаг сохранён → старт-активация снова поднимает плагин.
+    const third = await makeRuntime({ layout, lock });
+    const results = await third.runtime.activateInstalled();
+    expect(results[0]).toMatchObject({ outcome: 'activated', plugin: 'demo-plugin' });
+    expect(third.promptBlocks.list()).toHaveLength(1);
+  });
+
+  it('настройки плагина (provides.settings) сохраняются при disable/enable', async () => {
+    const { layout, lock } = await makePersistentStand();
+    const stand = await makeRuntime({ layout, lock });
+    await installBundle(stand, await makeBundle());
+    await stand.runtime.activateInstalled();
+
+    // Владелец задал настройки плагина (как PUT /plugins/:name/settings).
+    await stand.runtime.writeSettings('demo-plugin', { limit: 7, mode: 'fast' });
+    await stand.runtime.deactivate('demo-plugin', { actor: 'tester' });
+
+    expect(readPluginEnabled({ path: layout.settingsPath, plugin: 'demo-plugin' })).toBe(false);
+    expect(stand.runtime.readSettings('demo-plugin')).toEqual({ limit: 7, mode: 'fast' });
+
+    const enabled = await stand.runtime.activate('demo-plugin', { actor: 'tester' });
+    expect(enabled.outcome).toBe('activated');
+
+    expect(readPluginEnabled({ path: layout.settingsPath, plugin: 'demo-plugin' })).toBe(true);
+    expect(stand.runtime.readSettings('demo-plugin')).toEqual({ limit: 7, mode: 'fast' });
+    // Флаг `enabled` живёт рядом с `settings`, а не внутри них (схема плагина их не видит).
+    const file = JSON.parse(await readFile(layout.settingsPath, 'utf-8')) as {
+      plugins: Record<string, { enabled?: boolean; settings?: Record<string, unknown> }>;
+    };
+    expect(file.plugins['demo-plugin']).toEqual({
+      enabled: true,
+      settings: { limit: 7, mode: 'fast' },
+    });
+  });
+
+  it('install нового плагина — включён по умолчанию (activateInstalled активирует)', async () => {
+    const { layout, lock } = await makePersistentStand();
+    const first = await makeRuntime({ layout, lock });
+    await installBundle(first, await makeBundle());
+
+    expect(readPluginEnabled({ path: layout.settingsPath, plugin: 'demo-plugin' })).toBe(true);
+    const results = await first.runtime.activateInstalled();
+    expect(results[0]).toMatchObject({ outcome: 'activated', plugin: 'demo-plugin' });
   });
 });

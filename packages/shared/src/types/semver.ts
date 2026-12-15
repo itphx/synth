@@ -14,7 +14,9 @@
  *   компонент может быть `x`/`X`/`*` (wildcard); версия целиком — `*`/`x`
  *   (любая версия);
  * - необязательные пре-релиз/сборка (`-alpha`, `+build`) — **не участвуют** в
- *   сравнении (сравниваются только major/minor/patch).
+ *   проверке диапазона (сравниваются только major/minor/patch); для
+ *   упорядочивания версий (что новее) — отдельная функция {@link compareVersions},
+ *   она учитывает пре-релиз по правилам semver 2.0.0.
  *
  * Конъюнкция: пробел — «все условия должны выполняться» (`>=1.0.0 <2.0.0`).
  * Дизъюнкция (`||`) **не поддерживается** — её нет и в `PACK_HOST_RANGE_REGEX`,
@@ -38,6 +40,14 @@ export const SEMVER_RANGE_REGEX =
 /** Полный semver (`major.minor.patch` + необязательные пре-релиз/сборка). */
 const SEMVER_VERSION_REGEX =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+
+/**
+ * Полный semver с **захватом** пре-релиз-идентификаторов (для сравнения
+ * версий: `compareVersions`). Сборка (`+build`) не захватывается — она не
+ * участвует в приоритете (semver §10).
+ */
+const COMPARABLE_VERSION_REGEX =
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z.-]+)?$/;
 
 /** Компонент диапазона: число либо wildcard (`x`/`X`/`*`). */
 type RangeComponent = number | 'x';
@@ -67,6 +77,86 @@ export function parseSemver(version: string): SemverParts | null {
     minor: Number(match[2]),
     patch: Number(match[3]),
   };
+}
+
+/** Разобранная версия для сравнения: major/minor/patch + пре-релиз-идентификаторы. */
+interface ComparableVersion extends SemverParts {
+  /** Идентификаторы пре-релиза (`1.0.0-rc.1` → `['rc', '1']`); пусто — релиз. */
+  prerelease: string[];
+}
+
+/** Разбор версии для сравнения (`null` — не semver). */
+function parseComparable(version: string): ComparableVersion | null {
+  const match = COMPARABLE_VERSION_REGEX.exec(version.trim());
+  if (!match) return null;
+  const prerelease = match[4];
+  return {
+    major: Number(match[1]),
+    minor: Number(match[2]),
+    patch: Number(match[3]),
+    prerelease: prerelease ? prerelease.split('.') : [],
+  };
+}
+
+/** Числовой идентификатор пре-релиза (semver §9: только цифры). */
+const NUMERIC_IDENTIFIER_REGEX = /^\d+$/;
+
+/**
+ * Приоритет пре-релизов (semver §11):
+ * - отсутствие пре-релиза выше любого пре-релиза (`1.0.0 > 1.0.0-rc.1`);
+ * - идентификаторы сравниваются слева направо;
+ * - числовые — как числа, нечисловые — лексикографически (ASCII);
+ * - числовой идентификатор младше нечислового (`1.0.0-1 < 1.0.0-alpha`);
+ * - при равенстве общих — более длинный список старше (`1.0.0-alpha < 1.0.0-alpha.1`).
+ */
+function comparePrerelease(a: readonly string[], b: readonly string[]): -1 | 0 | 1 {
+  if (a.length === 0 && b.length === 0) return 0;
+  if (a.length === 0) return 1;
+  if (b.length === 0) return -1;
+  const max = Math.max(a.length, b.length);
+  for (let i = 0; i < max; i += 1) {
+    const left = a[i];
+    const right = b[i];
+    if (left === undefined) return -1;
+    if (right === undefined) return 1;
+    if (left === right) continue;
+    const leftNumeric = NUMERIC_IDENTIFIER_REGEX.test(left);
+    const rightNumeric = NUMERIC_IDENTIFIER_REGEX.test(right);
+    if (leftNumeric && rightNumeric) {
+      const diff = Number(left) - Number(right);
+      if (diff !== 0) return diff < 0 ? -1 : 1;
+      continue;
+    }
+    if (leftNumeric) return -1;
+    if (rightNumeric) return 1;
+    return left < right ? -1 : 1;
+  }
+  return 0;
+}
+
+/**
+ * Сравнить две semver-версии по полным правилам semver 2.0.0 (ADR-090).
+ *
+ * Учитываются major/minor/patch и приоритет пре-релиза; сборка (`+build`)
+ * игнорируется (semver §10). Возвращает `-1` (`a < b`), `0` (`a == b`) или
+ * `1` (`a > b`).
+ *
+ * Невалидная версия (не полный semver) считается **младше** любой валидной;
+ * две невалидные версии равны — так сравнение никогда не бросает, а сортировка
+ * остаётся детерминированной (fail-closed: «непонятная» версия не может
+ * оказаться «новее» настоящей).
+ */
+export function compareVersions(a: string, b: string): -1 | 0 | 1 {
+  const left = parseComparable(a);
+  const right = parseComparable(b);
+  if (!left || !right) {
+    if (left) return 1;
+    if (right) return -1;
+    return 0;
+  }
+  const core = compare(left, right);
+  if (core !== 0) return core < 0 ? -1 : 1;
+  return comparePrerelease(left.prerelease, right.prerelease);
 }
 
 function parseRangeVersion(raw: string): RangeVersion | null {

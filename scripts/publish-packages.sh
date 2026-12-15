@@ -1,15 +1,19 @@
 #!/usr/bin/env bash
 #
-# publish-packages.sh — идемпотентная публикация всех 8 пакетов в npm-реестр.
+# publish-packages.sh — идемпотентная публикация 8 пакетов и плагина памяти
+# (`@itphx/synth-plugin-memory`) в npm-реестр.
 #
 # Пропускает версии, которые уже опубликованы (повторные прогоны release
 # не падают на "already exists"). Порядок публикации строгий:
 #   shared → core → executor → storage-postgres → ui → backend → sdk → synth
+# Затем публикуется плагин памяти по его СОБСТВЕННОЙ semver-версии (ADR-160) —
+# через scripts/publish-plugin.sh (независимая версия из
+# packages/plugin-memory/package.json, а не $VERSION).
 #
-# В конце проверяет, что все 8 версий реально видны в реестре. Если хотя бы
-# одной нет — выходит с кодом 1: pnpm печатает "Published" и для staged-
-# публикации, которую npm увёл в automated review («Validating»), в реестре
-# такой версии ещё нет.
+# В конце проверяет, что все 8 версий и версия плагина памяти реально видны в
+# реестре. Если хотя бы одной нет — выходит с кодом 1: pnpm печатает "Published"
+# и для staged-публикации, которую npm увёл в automated review («Validating»),
+# в реестре такой версии ещё нет.
 #
 # npm отдаёт опубликованную версию с задержкой: публикация проходит
 # автоматический review/репликацию, и версия становится видна в реестре через
@@ -28,6 +32,8 @@
 # Переменные окружения:
 #   VERSION_OVERRIDE — проверить/опубликовать другую версию (по умолчанию из
 #                      packages/synth/package.json); нужен в основном для диагностики.
+#                      При заданном VERSION_OVERRIDE шаг публикации и проверки
+#                      плагина памяти пропускается (у плагина своя версия).
 #   NPM_AUTH_TOKEN   — токен для чтения из реестра; если не задан, берётся из
 #                      npmrc (project/.npmrc → userconfig → globalconfig).
 #
@@ -118,9 +124,13 @@ else
     fi
 fi
 
+PLUGIN_NAME="@itphx/synth-plugin-memory"
+PLUGIN_VERSION="$(node -e "console.log(require('./packages/plugin-memory/package.json').version)")"
+
 echo "━━━ publish-packages ━━━"
 echo "  Реестр:   $REGISTRY"
 echo "  Версия:   $VERSION"
+echo "  Плагин:   $PLUGIN_NAME@$PLUGIN_VERSION (независимая версия)"
 [ -n "$TAG" ] && echo "  Тег:      $TAG (dist-tag)"
 [ "$VERIFY_ONLY" = "1" ] && echo "  Режим:    только проверка (--verify-only)"
 [ "$NO_VERIFY" = "1" ] && echo "  Режим:    без проверки видимости (--no-verify)"
@@ -152,9 +162,29 @@ for pkg in shared core executor storage-postgres ui backend sdk synth; do
     fi
 done
 
+# --- Плагин памяти: собственная независимая semver-версия (ADR-160) ---
+#
+# publish-plugin.sh сам проверяет идемпотентность, собирает и публикует плагин;
+# видимость здесь проверяется общей фазой ниже (поэтому --no-verify внутри).
+if [ "$VERIFY_ONLY" != "1" ]; then
+    if [ -n "${VERSION_OVERRIDE:-}" ]; then
+        echo ""
+        echo "  ⏭  VERSION_OVERRIDE задан — публикация плагина памяти пропущена (независимая версия: $PLUGIN_VERSION)"
+    else
+        echo ""
+        echo "  📦 Плагин памяти $PLUGIN_NAME@$PLUGIN_VERSION → $REGISTRY${TAG:+ (tag: $TAG)}"
+        PLUGIN_ARGS=("$REGISTRY" --no-verify)
+        if [ -n "$TAG" ]; then PLUGIN_ARGS+=(--tag "$TAG"); fi
+        bash "$ROOT/scripts/publish-plugin.sh" "${PLUGIN_ARGS[@]}" || {
+            echo "ОШИБКА: публикация плагина памяти не удалась" >&2
+            exit 1
+        }
+    fi
+fi
+
 if [ "$VERIFY_ONLY" != "1" ]; then
     echo ""
-    echo "━━━ Готово: опубликовано $PUBLISHED, пропущено $SKIPPED ━━━"
+    echo "━━━ Готово: 8 пакетов — опубликовано $PUBLISHED, пропущено $SKIPPED ━━━"
 fi
 
 # --- Проверка, что версии реально доступны в реестре ---
@@ -181,12 +211,12 @@ http_code() {
 }
 
 version_available() {
-    local name="$1" path url
+    local name="$1" version="$2" path url
     path="${name/@/}"
     path="${path//\//%2F}"
 
     # Основной путь: GET <registry>/@<scope>%2F<name>/<version>
-    if [ "$(http_code "${REGISTRY_BASE}/@${path}/${VERSION}")" = "200" ]; then
+    if [ "$(http_code "${REGISTRY_BASE}/@${path}/${version}")" = "200" ]; then
         return 0
     fi
 
@@ -194,15 +224,22 @@ version_available() {
     # endpoint (всегда 404), но отдают packument со списком versions.
     url="${REGISTRY_BASE}/@${path}"
     curl -s --compressed --max-time 25 "${CURL_AUTH[@]}" "$url" 2>/dev/null \
-        | PKG_VERSION="$VERSION" node -e 'let b="";process.stdin.on("data",c=>b+=c);process.stdin.on("end",()=>{try{const j=JSON.parse(b);if(j&&j.versions&&j.versions[process.env.PKG_VERSION]){process.exit(0)}}catch{}process.exit(1)})'
+        | PKG_VERSION="$version" node -e 'let b="";process.stdin.on("data",c=>b+=c);process.stdin.on("end",()=>{try{const j=JSON.parse(b);if(j&&j.versions&&j.versions[process.env.PKG_VERSION]){process.exit(0)}}catch{}process.exit(1)})'
 }
 
 VERIFY_PACKAGES=(shared core executor storage-postgres ui backend sdk synth)
 VERIFY_TIMEOUT=900   # общий бюджет ожидания, с (npm отдаёт версию с задержкой 4–6 мин)
 VERIFY_DELAY=15      # шаг опроса, с
+PLUGIN_VERIFY=1
+[ -n "${VERSION_OVERRIDE:-}" ] && PLUGIN_VERIFY=0
 
 echo ""
 echo "Проверка версии $VERSION в $REGISTRY (до ~${VERIFY_TIMEOUT} с, шаг ${VERIFY_DELAY} с)..."
+if [ "$PLUGIN_VERIFY" = "1" ]; then
+    echo "  Плагин памяти: $PLUGIN_NAME@$PLUGIN_VERSION (независимая версия)"
+else
+    echo "  Плагин памяти: проверка пропущена (задан VERSION_OVERRIDE)"
+fi
 
 DEADLINE=$(( $(date +%s) + VERIFY_TIMEOUT ))
 attempt=0
@@ -215,11 +252,18 @@ while :; do
         else
             NAME="@itphx/synth-$pkg"
         fi
-        version_available "$NAME" || MISSING+=("$NAME")
+        version_available "$NAME" "$VERSION" || MISSING+=("$NAME@$VERSION")
     done
+    if [ "$PLUGIN_VERIFY" = "1" ]; then
+        version_available "$PLUGIN_NAME" "$PLUGIN_VERSION" || MISSING+=("$PLUGIN_NAME@$PLUGIN_VERSION")
+    fi
 
     if [ ${#MISSING[@]} -eq 0 ]; then
-        echo "  ✓ Все ${#VERIFY_PACKAGES[@]} пакетов версии $VERSION подтверждены в реестре"
+        if [ "$PLUGIN_VERIFY" = "1" ]; then
+            echo "  ✓ Все ${#VERIFY_PACKAGES[@]} пакетов версии $VERSION и плагин памяти $PLUGIN_NAME@$PLUGIN_VERSION подтверждены в реестре"
+        else
+            echo "  ✓ Все ${#VERIFY_PACKAGES[@]} пакетов версии $VERSION подтверждены в реестре"
+        fi
         exit 0
     fi
 
@@ -235,9 +279,9 @@ while :; do
 done
 
 echo ""
-echo "✗ ОШИБКА: версия $VERSION не подтверждена в $REGISTRY для пакетов:"
-for name in "${MISSING[@]}"; do
-    echo "   - $name@$VERSION"
+echo "✗ ОШИБКА: версии не подтверждены в $REGISTRY:"
+for item in "${MISSING[@]}"; do
+    echo "   - $item"
 done
 echo ""
 echo "  Возможные причины:"

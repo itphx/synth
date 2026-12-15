@@ -8,6 +8,11 @@ import { formatDateTime } from '@/lib/formatDate'
 import { useAuthStore } from '@/stores/authStore'
 import { usePluginsStore } from '@/stores/pluginsStore'
 import { PluginSettingsSection } from './PluginSettingsSection'
+import {
+  buildPolicyPatch,
+  formatRegistryList,
+  parseRegistryList,
+} from './plugins-policy-draft'
 import { Button } from '../ui/button'
 import { Icon } from '../icon/Icon'
 import { SelectContent, SelectItem } from '../ui/select'
@@ -18,6 +23,7 @@ import {
   SettingsActions,
   SettingsPanel,
   SettingsSection,
+  TextArea,
   TextField,
   ToggleField,
   useSettingsDraft,
@@ -27,6 +33,7 @@ import {
   type PluginAuditEntry,
   type PluginInstallInput,
   type PluginInstallSourceKind,
+  type PluginOutdatedItem,
   type PluginRuntimeEntry,
   type PluginScanVerdict,
   type PluginServerPolicyStatus,
@@ -168,6 +175,17 @@ export function PluginsSettings() {
   const [loadError, setLoadError] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
 
+  /**
+   * Доступные обновления (`GET /plugins/outdated`, ADR-090/ADR-161): имя → строка
+   * ответа. `null` — проверка ещё не ответила (или ответ не получен).
+   *
+   * Проверка читает реестр версий по сети — это **best-effort**: её ошибка не
+   * ломает список плагинов (показывается отдельной подсказкой, не `role=alert`).
+   */
+  const [outdated, setOutdated] = useState<Record<string, PluginOutdatedItem> | null>(null)
+  const [outdatedLoading, setOutdatedLoading] = useState(false)
+  const [outdatedError, setOutdatedError] = useState<string | null>(null)
+
   /** Установки, ожидающие подтверждения карантина (локальное состояние: `202`). */
   const [pending, setPending] = useState<PendingInstall[]>([])
   /** Известные ступени отката (из ответов `update`): имя → прежняя версия. */
@@ -202,17 +220,42 @@ export function PluginsSettings() {
     [t],
   )
 
+  /**
+   * Проверка доступных обновлений (`GET /plugins/outdated`) — best-effort:
+   * сбой сети/реестра запоминается в `outdatedError`, но список плагинов и
+   * остальные блоки раздела продолжают работать; прежние статусы не теряются.
+   */
+  const loadOutdated = useCallback(async () => {
+    setOutdatedLoading(true)
+    setOutdatedError(null)
+    try {
+      const items = await synthApi.getOutdatedPlugins()
+      const map: Record<string, PluginOutdatedItem> = {}
+      for (const item of items ?? []) map[item.name] = item
+      setOutdated(map)
+    } catch (err) {
+      setOutdatedError(
+        describeError(err, t('plugins.outdated.loadError', { error: t('common.error') })),
+      )
+    } finally {
+      setOutdatedLoading(false)
+    }
+  }, [describeError, t])
+
   const loadPlugins = useCallback(async () => {
     setLoading(true)
     setLoadError(null)
     try {
       setPlugins(await synthApi.listPlugins())
+      // Список перечитан (действие/событие `plugins.updated`) — за ним тихо
+      // обновляем и статусы доступных обновлений.
+      void loadOutdated()
     } catch (err) {
       setLoadError(describeError(err, t('plugins.loadError', { error: t('common.error') })))
     } finally {
       setLoading(false)
     }
-  }, [describeError, t])
+  }, [describeError, loadOutdated, t])
 
   const loadSettings = useCallback(async () => {
     setSettingsLoading(true)
@@ -290,6 +333,22 @@ export function PluginsSettings() {
     value: effectivePolicy,
     defaultValue: settings?.defaults ?? null,
   })
+
+  /**
+   * Текст редактора «Доверенные реестры» (по одному URL в строке).
+   *
+   * Держим отдельно от черновика: массив `string[]` не хранит пустые строки и
+   * переводы строк, из-за чего контролируемая textarea «съедала» бы Enter.
+   * Синхронизируем с сохранённым/дефолтным значением, только пока правок нет
+   * (как `useSettingsDraft`), чтобы чужое событие не затирало набор текста.
+   */
+  const [trustedText, setTrustedText] = useState('')
+  const savedTrustedText = formatRegistryList(
+    effectivePolicy?.trustedRegistries ?? settings?.defaults?.trustedRegistries,
+  )
+  useEffect(() => {
+    if (!draft.dirty) setTrustedText(savedTrustedText)
+  }, [savedTrustedText, draft.dirty])
 
   /** Включить/выключить плагин: активация или обратная прокрутка. */
   const handleToggleActive = useCallback(
@@ -398,13 +457,23 @@ export function PluginsSettings() {
     [busy, describeError, loadPlugins, notify, t],
   )
 
-  /** Обновление из источника записи lock (источник клиентом не выбирается). */
+  /**
+   * Обновление из источника записи lock (источник клиентом не выбирается).
+   *
+   * Если известна доступная версия (`GET /plugins/outdated`), она передаётся
+   * явно (`version: available`): обновление идёт **до неё**, а не до `latest`
+   * без подтверждения. Без известного обновления — как раньше (`{name}`).
+   * После успеха и после ошибки список и статусы обновлений перечитываются.
+   */
   const handleUpdate = useCallback(
     async (plugin: PluginRuntimeEntry) => {
       if (busy) return
+      const available = outdated?.[plugin.name]?.available ?? null
       setBusy(plugin.name)
       try {
-        const result = await synthApi.updatePlugin({ name: plugin.name })
+        const result = await synthApi.updatePlugin(
+          available ? { name: plugin.name, version: available } : { name: plugin.name },
+        )
         if (result.outcome === 'updated') {
           setPreviousVersions((prev) => ({ ...prev, [plugin.name]: result.previousVersion }))
           notify({
@@ -423,7 +492,6 @@ export function PluginsSettings() {
             category: 'system',
           })
         }
-        await loadPlugins()
       } catch (err) {
         notify({
           text: t('plugins.updateError', {
@@ -435,9 +503,10 @@ export function PluginsSettings() {
         })
       } finally {
         setBusy(null)
+        await loadPlugins()
       }
     },
-    [busy, describeError, loadPlugins, notify, t],
+    [busy, describeError, loadPlugins, notify, outdated, t],
   )
 
   /** Откат на предыдущую версию; нет ступени — сервер отвечает `409`. */
@@ -532,7 +601,7 @@ export function PluginsSettings() {
     if (!draft.draft || saving) return
     setSaving(true)
     try {
-      const info = await synthApi.updatePluginsSettings(draft.draft)
+      const info = await synthApi.updatePluginsSettings(buildPolicyPatch(draft.draft))
       setSettings(info)
       notify({ text: t('plugins.settings.saved'), type: 'success', category: 'system' })
     } catch (err) {
@@ -692,6 +761,9 @@ export function PluginsSettings() {
               const managed = plugin.source === 'deploy'
               const busyNow = busy === plugin.name
               const rollbackVersion = previousVersions[plugin.name]
+              // Доступное обновление из `GET /plugins/outdated` (только если версия в реестре строго больше).
+              const outdatedItem = outdated?.[plugin.name]
+              const available = outdatedItem?.available ?? null
               return (
                 <li
                   key={plugin.name}
@@ -750,7 +822,24 @@ export function PluginsSettings() {
                         {t('plugins.managedBadge')}
                       </span>
                     )}
+                    {available && (
+                      <span
+                        data-testid={`plugins-outdated-badge-${plugin.name}`}
+                        className={cn(BADGE, 'bg-status-warning/15 text-status-warning')}
+                      >
+                        {t('plugins.outdated.availableBadge', { version: available })}
+                      </span>
+                    )}
                   </div>
+
+                  {outdatedItem?.error && (
+                    <p
+                      data-testid={`plugins-outdated-item-error-${plugin.name}`}
+                      className="text-xs text-muted-foreground break-words"
+                    >
+                      {t('plugins.outdated.itemError', { error: outdatedItem.error })}
+                    </p>
+                  )}
 
                   <div className="space-y-1 min-w-0">
                     <InfoField label={t('plugins.source')} value={plugin.source} mono />
@@ -874,6 +963,28 @@ export function PluginsSettings() {
             })}
           </ul>
         )}
+
+        {/* Проверка доступных обновлений — явная кнопка (тихий запрос идёт и сам при открытии). */}
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => void loadOutdated()}
+            disabled={outdatedLoading}
+            data-testid="plugins-outdated-refresh"
+          >
+            <Icon name="refresh" className={cn('size-3.5', outdatedLoading && 'animate-spin')} />
+            {t('plugins.outdated.refresh')}
+          </Button>
+          {outdatedError && (
+            <p
+              data-testid="plugins-outdated-error"
+              className="text-xs text-muted-foreground break-words min-w-0"
+            >
+              {outdatedError}
+            </p>
+          )}
+        </div>
       </SettingsSection>
 
       {/* 2. Журнал действий плагинов: что установлено/отклонено и почему (ADR-090). */}
@@ -1192,6 +1303,34 @@ export function PluginsSettings() {
               }
               id="plugins-policy-llm-filter-timeout"
               data-testid="plugins-policy-llm-filter-timeout"
+            />
+
+            <TextField
+              label={t('plugins.settings.registry')}
+              description={t('plugins.settings.registryHint')}
+              placeholder="https://registry.npmjs.org"
+              value={policy.registry ?? ''}
+              onChange={(e) => draft.update({ registry: e.target.value })}
+              disabled={!canManage}
+              mono
+              id="plugins-policy-registry"
+              data-testid="plugins-policy-registry"
+            />
+
+            <TextArea
+              label={t('plugins.settings.trustedRegistries')}
+              description={t('plugins.settings.trustedRegistriesHint')}
+              placeholder="https://npm.example.com"
+              rows={3}
+              value={trustedText}
+              onChange={(e) => {
+                setTrustedText(e.target.value)
+                draft.update({ trustedRegistries: parseRegistryList(e.target.value) })
+              }}
+              disabled={!canManage}
+              mono
+              id="plugins-policy-trusted-registries"
+              data-testid="plugins-policy-trusted-registries"
             />
 
             {canManage && (

@@ -9,7 +9,12 @@ import { join } from 'node:path';
 
 import { PLUGIN_SETTINGS_FILE_VERSION } from '@itphx/synth-shared';
 
-import { createPluginSettingsReader, writePluginSettings } from './settings.js';
+import {
+  createPluginSettingsReader,
+  readPluginEnabled,
+  writePluginEnabled,
+  writePluginSettings,
+} from './settings.js';
 
 const tempDirs: string[] = [];
 
@@ -146,5 +151,111 @@ describe('writePluginSettings — запись настроек плагина (
     expect(reader('p1')).toEqual({ v: 1 });
     expect(reader('p2')).toEqual({ v: 2 });
     expect(reader('p3')).toEqual({ v: 3 });
+  });
+});
+
+describe('enabled — персистентность включения плагина (ADR-090)', () => {
+  it('readPluginEnabled: файла нет → включён (по умолчанию)', async () => {
+    const dir = await makeDir();
+    const path = join(dir, 'plugins.json');
+    expect(readPluginEnabled({ path, plugin: 'demo-plugin' })).toBe(true);
+  });
+
+  it('readPluginEnabled: явный false → выключен; true/отсутствие поля → включён', async () => {
+    const dir = await makeDir();
+    const path = join(dir, 'plugins.json');
+    await writeFile(
+      path,
+      JSON.stringify({
+        version: 1,
+        plugins: {
+          disabled: { enabled: false, settings: { a: 1 } },
+          enabled: { enabled: true },
+          legacy: { settings: { b: 2 } },
+        },
+      }),
+      'utf-8',
+    );
+
+    expect(readPluginEnabled({ path, plugin: 'disabled' })).toBe(false);
+    expect(readPluginEnabled({ path, plugin: 'enabled' })).toBe(true);
+    expect(readPluginEnabled({ path, plugin: 'legacy' })).toBe(true);
+    expect(readPluginEnabled({ path, plugin: 'unknown' })).toBe(true);
+  });
+
+  it('readPluginEnabled: битый файл → включён (fail-safe, старт не ломается)', async () => {
+    const dir = await makeDir();
+    const path = join(dir, 'plugins.json');
+    await writeFile(path, '{ не json', 'utf-8');
+    expect(readPluginEnabled({ path, plugin: 'demo-plugin' })).toBe(true);
+  });
+
+  it('writePluginEnabled: создаёт файл и запись, читается обратно', async () => {
+    const dir = await makeDir();
+    const path = join(dir, 'plugins.json');
+
+    expect(await writePluginEnabled({ path, plugin: 'demo-plugin', enabled: false })).toBe(false);
+
+    const file = JSON.parse(await readFile(path, 'utf-8')) as {
+      version: number;
+      plugins: Record<string, unknown>;
+    };
+    expect(file.version).toBe(PLUGIN_SETTINGS_FILE_VERSION);
+    expect(file.plugins['demo-plugin']).toEqual({ enabled: false });
+    expect(readPluginEnabled({ path, plugin: 'demo-plugin' })).toBe(false);
+
+    await writePluginEnabled({ path, plugin: 'demo-plugin', enabled: true });
+    expect(readPluginEnabled({ path, plugin: 'demo-plugin' })).toBe(true);
+  });
+
+  it('writePluginEnabled: сохраняет settings плагина и записи других плагинов', async () => {
+    const dir = await makeDir();
+    const path = join(dir, 'plugins.json');
+    await writeFile(
+      path,
+      JSON.stringify({
+        version: 1,
+        plugins: {
+          'demo-plugin': { settings: { limit: 5 } },
+          'other-plugin': { enabled: false, settings: { x: 1 } },
+        },
+      }),
+      'utf-8',
+    );
+
+    await writePluginEnabled({ path, plugin: 'demo-plugin', enabled: false });
+
+    const file = JSON.parse(await readFile(path, 'utf-8')) as {
+      version: number;
+      plugins: Record<string, { enabled?: boolean; settings?: Record<string, unknown> }>;
+    };
+    expect(file.plugins['demo-plugin']).toEqual({ enabled: false, settings: { limit: 5 } });
+    expect(file.plugins['other-plugin']).toEqual({ enabled: false, settings: { x: 1 } });
+  });
+
+  it('writePluginSettings сохраняет enabled, а writePluginEnabled — settings (взаимно)', async () => {
+    const dir = await makeDir();
+    const path = join(dir, 'plugins.json');
+
+    await writePluginEnabled({ path, plugin: 'demo-plugin', enabled: false });
+    await writePluginSettings({ path, plugin: 'demo-plugin', settings: { mode: 'fast' } });
+    // Настройки записались, флаг выключения не потерян.
+    expect(readPluginEnabled({ path, plugin: 'demo-plugin' })).toBe(false);
+    expect(createPluginSettingsReader({ path })('demo-plugin')).toEqual({ mode: 'fast' });
+
+    await writePluginEnabled({ path, plugin: 'demo-plugin', enabled: true });
+    // Включение не стёрло настройки.
+    expect(createPluginSettingsReader({ path })('demo-plugin')).toEqual({ mode: 'fast' });
+    expect(readPluginEnabled({ path, plugin: 'demo-plugin' })).toBe(true);
+  });
+
+  it('после записи флага не остаётся tmp-файлов', async () => {
+    const dir = await makeDir();
+    const path = join(dir, 'plugins.json');
+
+    await writePluginEnabled({ path, plugin: 'demo-plugin', enabled: false });
+
+    const entries = await readdir(dir);
+    expect(entries).toEqual(['plugins.json']);
   });
 });

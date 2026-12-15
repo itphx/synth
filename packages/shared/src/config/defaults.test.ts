@@ -374,6 +374,9 @@ describe('defaultConfig', () => {
 
   it('plugins по умолчанию: включены, runtime-install deny, trust-floor trusted, исполнение кода выключено (ADR-090 Ф0/Ф1)', () => {
     expect(defaultConfig.plugins).toEqual({
+      // ADR-090: npm-реестр плагинов и список доверенных реестров.
+      registry: 'https://registry.npmjs.org',
+      trustedRegistries: [],
       enabled: true,
       runtimeInstall: 'deny',
       trustFloor: 'trusted',

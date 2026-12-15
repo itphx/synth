@@ -2,6 +2,11 @@
 
 > 🌐 **English** · [Russian](../CONFIGURATION.md)
 
+> ⚠️ RU-версия обновлена 2026-12-15 (**секция «Плагины (`plugins.*`)»** — ADR-161: `plugins.registry`
+> (URL npm-реестра плагинов, дефолт `https://registry.npmjs.org`) и `plugins.trustedRegistries`
+> (реестры, плагины которых получают `trusted`; дефолт `[]`), env `SYNTH_PLUGINS_REGISTRY` /
+> `SYNTH_PLUGINS_TRUSTED_REGISTRIES` — **переведено**).
+
 > ⚠️ RU-версия обновлена 2026-12-12 (**секция «Клиенты OIDC» (`auth.oidc.allowedAzp`,
 > `SYNTH_OIDC_ALLOWED_AZP`)** — allowlist клиентов IdP (`azp`): пусто — проверки нет
 > (прежнее поведение), непусто — `azp` обязан входить в список, отсутствие `azp` — отказ
@@ -2492,6 +2497,8 @@ config) is assembled at the start.
 
 | Field | Purpose | Default |
 |------|-----------|--------------|
+| `plugins.registry` | ADR-161: the URL of the npm registry that plugins are installed from and updated from (install by name, `update`, the update check); it is normalized (trim, no trailing slash, a lowercase host). Env `SYNTH_PLUGINS_REGISTRY`; a runtime override in “Settings → Plugins” | `https://registry.npmjs.org` |
+| `plugins.trustedRegistries` | ADR-161: the list of registry URLs whose plugins get the `trusted` trust level (even when `community` was requested); empty — no trust boost by registry. Env `SYNTH_PLUGINS_TRUSTED_REGISTRIES` (a JSON array or csv); a runtime override in “Settings → Plugins” | `[]` |
 | `plugins.enabled` | Master switch of the plugin layer | `true` |
 | `plugins.executionEnabled` | **Execution of plugin code.** `false` — activation stops at the `import` step (`plugin.execution_disabled`); installation/removal and the scan work | `false` |
 | `plugins.runtimeInstall` | Installation at runtime (`allow`/`deny`); `deny` — deploy-time only | `deny` |
@@ -2513,6 +2520,8 @@ config) is assembled at the start.
 
 ```yaml
 plugins:
+  registry: https://registry.npmjs.org
+  trustedRegistries: []
   executionEnabled: false   # enable after the plugins are installed and checked
   runtimeInstall: deny
   trustFloor: trusted
@@ -2532,6 +2541,15 @@ plugins:
   (the first — from the next turn, the second — to the subsequent filter registrations); the other
   keys of the section (`executionEnabled`, `trustFloor`, `scan`, `runtimeInstall`, allow/deny) take
   effect **after an instance restart** (invariant 24).
+- **The registry and trusted registries (ADR-161).** `plugins.registry` is the npm registry that
+  plugins are installed/updated from by name (the default is `https://registry.npmjs.org`; internal
+  installations usually use `https://git.itphx.ru/api/packages/itphx/npm/`).
+  `plugins.trustedRegistries` lists the registries whose plugins get the `trusted` trust level (they
+  can be installed without `--trust` at `trustFloor: trusted`). The normalized registry address is
+  written into the `plugins.lock.json` record (`registry`) and into the rollback step `previous`, so
+  `update`/`rollback` return to the same registry. The env equivalents are `SYNTH_PLUGINS_REGISTRY`,
+  `SYNTH_PLUGINS_TRUSTED_REGISTRIES` (a JSON array of strings or csv); a runtime override of both
+  keys is “Settings → Plugins” (`PUT /api/v2/settings/plugins`), applied after a restart.
 - **Where the plugins live**: `<home>/plugin/` (ADR-079) or `{dataDir}/plugin/` —
   `installed/<name>@<version>/`, `quarantine/` (awaiting approval), `plugins.lock.json` (the
   provenance is the source of truth for update/uninstall). The journal —

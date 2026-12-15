@@ -652,6 +652,13 @@ recall деградирует до keyword. **Egress:** локальная мо�
 
 ## История
 
+- 2026-12-15 — **ADR-161: дистрибуция и обновление плагинов** — независимая версия плагина памяти
+  (`0.2.0`, `scripts/version-bump-plugin.sh`, гейт `version_mismatch`), публикация
+  `scripts/publish-plugin.sh` (4 реестра, бета плагина — своим суффиксом), образ
+  `docker/Dockerfile.backend` тянет `@itphx/synth-plugin-memory@<версия>` из npm-реестра Gitea
+  (локальный стейджинг `docker/plugins/` удалён), `plugins.registry`/`plugins.trustedRegistries`,
+  host-check при установке/обновлении, `synth plugin outdated`/`update --all`,
+  `GET /api/v2/plugins/outdated` и бейдж в UI, персистентность `enabled`, провенанс `previous`.
 - 2026-12-15 — **ADR-160 (Ф12): спецификация переписана под мультипровайдерную модель** — один
   провайдер на проект (`project.memory.provider`) + инстансный дефолт `plugins.memory.defaultProvider`,
   реестр провайдеров (`provides.memory`, approve для `community`, inline-only), блок-инструкция
@@ -664,8 +671,9 @@ recall деградирует до keyword. **Egress:** локальная мо�
   0.14.x, и с релиза 0.14 плагин на test отклонялся с `plugin.host_mismatch` (факты и индексы в портах
   остались). Диапазон сделан **открытым** (`>=0.12.0`: совместимость держат `contracts`, а не минор хоста,
   иначе каждый релиз требует ручного подъёма границы); добавлен гейт `scripts/plugin-host-check.mjs`
-  (`pnpm plugins:check`, CI + `scripts/stage-deploy-plugins.sh`), а `synth-deploy/scripts/build-and-publish.sh`
-  теперь сам стейджит `docker/plugins/` перед сборкой backend-образа — деплой test не может уехать без плагина.
+  (`pnpm plugins:check`, CI; сверяет ещё и `synth.pack.version === package.json.version`), а
+  деплой test не может уехать без плагина (с 2026-12-15 доставка — из npm-реестра Gitea,
+  ADR-161, см. запись выше).
 - 2026-10-25 — **модели эмбеддингов**: §2.4 — проверенные модели Ollama (`nomic-embed-text` 768 dim —
   рекомендация по умолчанию; `nomic-embed-text-v2-moe` 768 dim — качество при той же размерности;
   `qwen3-embedding` 4096 dim — объём векторов ×~5.3), настройка (`plugins.embeddingProvider`/

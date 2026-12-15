@@ -10,6 +10,7 @@
  *
  * ```text
  * GET    /plugins                — установленные + статус активации (runtime.list)
+ * GET    /plugins/outdated       — доступные обновления npm-плагинов (только чтение)
  * GET    /plugins/audit          — журнал действий плагинов (хвост, ADR-090)
  * GET    /plugins/:name          — запись + манифест + PLUGIN_INTEGRITY.json
  * POST   /plugins/install        — установка из источника (dir/archive/npm/url)
@@ -564,6 +565,32 @@ export function createPluginsRoutes(
       ...(plugin ? { plugin } : {}),
     });
     return c.json({ entries });
+  });
+
+  // GET /api/v2/plugins/outdated — доступные обновления npm-плагинов (ADR-090).
+  // Объявлен до `/:name`: `/outdated` — статический сегмент, иначе его сьел бы
+  // маршрут детали плагина (как `/audit`). Права — как у чтения реестра
+  // (`readGuard`): managed — ADMIN, core — `requireAuth`. Только чтение: ни
+  // lock/раскладку, ни аудит не меняет, события не публикует; сбой реестра по
+  // отдельному плагину — в `item.error` (остальные элементы остаются),
+  // неожиданный общий сбой (lock недоступен) — 500 в общем конверте ошибок.
+  app.get('/outdated', readGuard, async (c) => {
+    try {
+      const items = await deps.runtime.installer.outdated({
+        ...(deps.sourceContext ? { sourceContext: deps.sourceContext } : {}),
+      });
+      return c.json({ items });
+    } catch (err) {
+      return c.json(
+        {
+          error: {
+            code: 'INTERNAL_ERROR',
+            message: `Не удалось проверить обновления плагинов: ${err instanceof Error ? err.message : String(err)}`,
+          },
+        },
+        500,
+      );
+    }
   });
 
   // POST /api/v2/plugins/install — установка из источника (dir/archive/npm/url).

@@ -7,7 +7,10 @@
 > publish an extension.
 > **Audience:** plugin authors (external developers, or Synth developers writing an extension).
 > **Canonical:** ADR-090 (Extension API v1) — the trust model, manifest, wire protocol, install/update
-> flow and RBAC. The decision record itself stays in Russian; see the documentation repository.
+> flow and RBAC; plugin distribution and updates (the registry, trust by registry,
+> `outdated`/`update --all`, the image built from the registry) — ADR-161
+> (`docs/arch_decisions/adr-161-plugin-distribution-updates.md`). The decision record itself stays in
+> Russian; see the documentation repository.
 > This guide covers the same ground from the author's side: no internal rationale, only verifiable
 > examples.
 > **Status:** the plugin layer has been accepted as a decision (ADR-090, phases F0–F7 and deferred items
@@ -114,21 +117,27 @@ serializable DTOs cross the boundary.
 - Node.js 20+ to build the bundle;
 - an ESM bundle (CommonJS and TypeScript sources are not loaded: the entry point is `.js`/`.mjs`).
 
-**The `host` range must cover the Synth version the plugin is deployed on.** The check runs on
-activation (`checkExtensionCompatibility`): if the range does not cover it, activation is rejected
-with `plugin.host_mismatch` and the plugin disappears from the instance **silently** (the backend log
+**The `host` range must cover the Synth version the plugin is deployed on.** The check runs
+already on installation/update (fail-closed, before the lock write; ADR-161) and is repeated on
+activation (`checkExtensionCompatibility`): if the range does not cover it, the
+installation/activation is rejected with `plugin.host_mismatch` and the plugin does not reach the
+lock (or disappears from the instance **silently** if the record was already there: the backend log
 only shows `[plugins] активировано: 0, отклонено: 1`, the journal shows `action=activate,
-outcome=rejected`; the plugin's tools and prompt blocks simply stop existing). That is why in-tree
+outcome=rejected`; the plugin's tools and prompt blocks simply stop existing). The same check of
+the contracts (`contracts`) runs on installation/update, not only on activation. That is why in-tree
 plugins (the ones living in this repository) are checked by the `pnpm plugins:check` gate
-(`scripts/plugin-host-check.mjs`, also wired into CI and `scripts/stage-deploy-plugins.sh`): the gate
-compares the `host` of every `synth.pack` — including the `docker/plugins/*` staging output — with the
-Synth version and fails if the range does not cover it. Practical consequence: **the lower bound is
+(`scripts/plugin-host-check.mjs`, also wired into CI): the gate
+compares the `host` of every `synth.pack` — including legacy `docker/plugins/*` layouts if they
+exist — with the Synth version, and also checks `synth.pack.version === package.json.version`
+(the `version_mismatch` code — the plugin version is independent, ADR-161), and fails if the range
+does not cover the version or the versions diverge. Practical consequence: **the lower bound is
 raised together with dropping support for older versions**, while in-tree plugins keep **no upper
-bound** (`"\>=0.12.0"` in `synth-memory`): compatibility is held by the semver gate of the
-contracts (`contracts`), and a closed minor range requires a manual bump on every release where a
-single missed PR silently kills the plugin again — exactly what happened on 0.14. For **third-party**
-plugins a closed range (`>=0.14.0 <0.15.0`) remains the rule: the author has no gate in CI, and
-failing on activation is better than silently running on an incompatible host.
+bound** (`"\>=0.14.3"` in `synth-memory`): compatibility is held by the semver gate of the contracts
+(`contracts`) and by the installation check, and a closed minor range requires a manual bump on
+every release where a single missed PR silently kills the plugin again — exactly what happened on
+0.14. For **third-party** plugins a closed range (`>=0.14.0 <0.15.0`) remains the rule: the author
+has no gate in CI, and a refusal on installation is better than silently running on an incompatible
+host.
 
 ### 2.2. Bundle layout
 
@@ -1704,13 +1713,28 @@ Check on your plugin the same things the passport checks:
 |---|---|---|---|
 | a directory | `synth plugin install ./my-plugin` | none (the installer reads the files) | `source: local`, the absolute path |
 | a local archive | `synth plugin install ./dist/my-plugin-0.1.0.tgz` | `ref = sha256:<hash of the archive>` is computed on the fly | `source: local`, the path, `ref` |
-| npm | `synth plugin install my-plugin --version 0.1.0` | the SRI `sha512` (`dist.integrity`) is **mandatory**, `shasum` — additionally; no SRI → a refusal | `source: npm`, the exact version |
+| npm | `synth plugin install my-plugin --version 0.1.0` | the SRI `sha512` (`dist.integrity`) is **mandatory**, `shasum` — additionally; no SRI → a refusal | `source: npm`, the exact version, `registry` |
 | an https URL | `synth plugin install https://…/my-plugin-0.1.0.tgz --sha256 <64-hex>` | the `sha256` pin is **mandatory** | `source: url`, the URL, `ref` |
 
 The kind of the source is derived from the `<ref>`; it can be set explicitly with
 `--source dir|archive|npm|url`. For a URL the pin is mandatory: an arbitrary address without a hash
 is not installed. The network goes through the shared egress layer (proxy, TLS/CA, ADR-099), the
 redirects are checked (a transition to `http:` is rejected), the download limit is 32 MiB.
+
+**The npm source registry (ADR-161).** The `npm` source takes the metadata and the bundle from the
+`plugins.registry` registry (the default is `https://registry.npmjs.org`; env
+`SYNTH_PLUGINS_REGISTRY`, a runtime override in “Settings → Plugins”). The normalized registry address
+(trim, no trailing slash, a lowercase host) is written into the `plugins.lock.json` record
+(`registry`) and into the rollback step `previous`: `update`/`rollback` return to the same registry,
+not to the instance's current default.
+
+**Trust by registry.** `plugins.trustedRegistries` (default `[]`; env
+`SYNTH_PLUGINS_TRUSTED_REGISTRIES` — a JSON array or csv) lists the registries whose plugins get the
+`trusted` trust level **regardless of what was requested** (the effective trust is raised to
+`trusted`, never lowered; `builtin`/`verified` keep their own). This is the regular path for a
+company-internal registry: a plugin from a trusted registry is installed without an explicit
+`--trust trusted` at `trustFloor: trusted`. A registry outside the list follows the ordinary trust
+policy (the requested level, the default being `community`), so `--trust trusted` stays mandatory.
 
 The archive is unpacked by its own code: ustar/pax/GNU long name are supported, only ordinary files
 and directories are extracted; symlinks, hardlinks, devices, FIFOs, absolute paths, `..`, Windows
@@ -1721,7 +1745,9 @@ drives and exceeding the limits (500 entries / 16 MiB per file / 64 MiB in total
 ```bash
 synth plugin list [--json]
 synth plugin install <ref> [--source …] [--version …] [--sha256 …] [--trust …] [--activate] [--yes]
+synth plugin outdated [--json]                       # what can be updated (lock source, registry)
 synth plugin update <name> [--version …] [--sha256 …] [--activate] [--yes]
+synth plugin update --all [--yes]                    # update every plugin with an available update
 synth plugin rollback <name>
 synth plugin approve <name> [--version …] [--activate] [--yes]
 synth plugin enable <name> | disable <name>
@@ -1729,13 +1755,23 @@ synth plugin remove <name> [--keep-files] [--yes]
 synth plugin scan <path> [--json]
 ```
 
+`install <name>` (an npm name `name`/`@scope/name`) is the installation **by name from the
+`plugins.registry` registry** (the version is `--version` or `latest`/a dist-tag). `outdated` compares
+what is installed with what is available in the source of the lock record (for npm — the `registry`
+of the record); `--json` returns a machine-readable list (the name, the current and the available
+version, the registry, an error of the registry access if any). `update --all` updates every plugin
+with an available version; plugins without an update and `managedReadonly` ones are skipped, a
+failure of one does not block the others.
+
 The exit codes: `0` — the operation was performed (including "the bundle is in quarantine" and "it
 was not installed" for `remove`), `1` — a refusal (the reason code goes to stderr). The common path
 flags: `--data-dir`, `--config`, `--home`.
 
 Remember: `install`/`update`/`remove` from the CLI are **offline operations**; they pass
 `installKind: "deploy"`, so the `plugins.runtimeInstall` policy does not apply to them, and the
-changes take effect after a restart. Managing a live instance — the API/UI.
+changes take effect after a restart. Managing a live instance — the API/UI: in standalone
+`POST /api/v2/plugins/update` applies an update **on the fly** when `plugins.runtimeInstall: allow`
+is set (in the CLI — always with a restart).
 
 ### 9.3. HTTP API
 
@@ -1747,9 +1783,15 @@ changes take effect after a restart. Managing a live instance — the API/UI.
 | confirmation | `POST /api/v2/plugins/:name/approve` | `200` (or `409` — expired/invalid approval) |
 | enable/disable | `POST /api/v2/plugins/:name/enable` \| `.../disable` | `200 { activation }` / `200 { deactivation }` |
 | removal | `DELETE /api/v2/plugins/:name` | `204` (idempotent) |
+| available updates | `GET /api/v2/plugins/outdated` | `200 { items: [{ name, current, available, registry?, error? }] }` |
 | an update | `POST /api/v2/plugins/update` `{name, version?, sha256?, activate?}` | `200 { outcome: "unchanged" \| "updated" }` |
 | a rollback | `POST /api/v2/plugins/:name/rollback` | `200 { outcome: "rolled_back", version, previousVersion }` |
 | the policy | `GET/PUT/DELETE /api/v2/settings/plugins` | `200` (applied after a restart) |
+
+`GET /api/v2/plugins/outdated` polls the source of the lock record (for npm — the `registry` of the
+record or `plugins.registry`), the `error` field of an item is a registry refusal for that plugin
+(the other items are still returned). An npm installation/update goes to `plugins.registry` unless
+the request specifies its own registry.
 
 RBAC: managed — `ADMIN`; the installation/activation — also a service key with the scope
 `addons:install`; `approve` and `DELETE` — only `ADMIN` (the installation approval is an
@@ -1758,20 +1800,36 @@ The local sources (`dir`/`archive`) are forbidden in managed (`403 LOCAL_INSTALL
 network ones (`npm`/`url`) are allowed.
 
 A runtime installation through the API requires `plugins.runtimeInstall: allow` (default `deny`).
+**A hot update** (`POST /api/v2/plugins/update`) is available in standalone (core) with
+`plugins.runtimeInstall: allow`: the plugin is reinstalled and reactivated without an instance
+restart; the CLI operations (`synth plugin update`) still require a restart. The “Plugins” UI shows
+an “update available” badge from `GET /api/v2/plugins/outdated` and an “Update” button up to the
+available version.
 
 ### 9.4. Update and rollback
 
 - The update source is taken **from the lock record**, not from the request body: `npm` → the name +
-  the version (`latest` by default, the exact one is written to the lock); `local` → the
-  directory/archive; `url` → the address + a **new mandatory** `sha256`.
+  the version (`latest` by default, the exact one is written to the lock) + the `registry` of the
+  record; `local` → the directory/archive; `url` → the address + a **new mandatory** `sha256`.
 - The `content_hash` matched → `unchanged` (nothing is written).
 - Otherwise — an ordinary installation with the same gates (the trust is taken from the lock), the
   directory of the previous version is kept, `previous` is written to the lock — **one** step of
   rollback.
+- `previous` keeps the **provenance of the version** — `ref`, `scan_verdict` and `registry` (plus the
+  version, the content hash, the entry point and the installation time): `rollback` restores them
+  from the snapshot instead of leaving the current version's ones (otherwise a rollback to a version
+  from another registry would lose its registry).
+- **Compatibility is checked on installation and update** (fail-closed, before the lock write): the
+  `host` range against the instance version and `contracts` against the host contract are checked by
+  the installer, not only on activation; an incompatible bundle is rejected (`plugin.host_mismatch` /
+  `plugin.contract_mismatch`) and never reaches the lock.
 - `rollback` swaps the current and the previous versions (therefore the rollback is reversible; "two
   versions back" is two `rollback`s). No step or no directory → `plugin.rollback_unavailable`.
 - An active plugin is deactivated and activated again; `activate: false` — do not activate, not
   specified — keep the state.
+- **The `enabled`/`disabled` flag survives restarts:** the enable state is stored in `plugins.json`
+  (not only in the process memory); the startup activation (`activateInstalled`) respects the flag —
+  a disabled plugin does not activate by itself and stays disabled until an explicit `enable`.
 
 ### 9.5. Quarantine
 
@@ -1788,8 +1846,8 @@ approval was issued → `409 plugin.approval_stale`.
 
 ```text
 plugins.deployDir/
-├── analytics/  synth.pack + dist/index.js
-└── notes/      synth.pack + dist/index.js
+├── synth-memory/  synth.pack + dist/index.js
+└── notes/         synth.pack + dist/index.js
 ```
 
 At startup the instance first **installs** the bundles from the directory (the same gates: manifest →
@@ -1797,6 +1855,37 @@ fail-closed → trust-floor → scan → install-policy), then activates what is
 the lock. A matching version and `content_hash` → `skipped`; a failure of one bundle does not break
 the others and does not bring down the startup. Symlinks are not read. A managed plugin is changed
 only by a new image/redeployment (§7.4).
+
+**Delivering the plugin into the image (ADR-161).** The bundle is not assembled locally in
+`docker/plugins/`: the `docker/Dockerfile.backend` image (the `build` stage, before `COPY . .`) pulls
+the package from an npm registry via `npm pack` and puts `synth.pack` + `dist/` into
+`/out/deploy-plugins/synth-memory` → `/opt/synth/plugins`. The version comes from
+`packages/plugin-memory/package.json` (the single source of truth) and can be overridden with
+`ARG PLUGIN_MEMORY_VERSION` (`none`/`off`/`skip` — the plugin is not pulled, `/opt/synth/plugins` is
+empty, the deploy installation is a no-op); the registry is `ARG PLUGIN_REGISTRY` (the default is
+`https://git.itphx.ru/api/packages/itphx/npm/`). The image build needs the network; a registry secret,
+if needed, is mounted into `$HOME/.npmrc` (a BuildKit secret) and never reaches the layers. The former
+local staging of deploy plugins (the `docker/plugins/` layout and the staging script) is removed; the deploy script
+(`synth-deploy/scripts/build-and-publish.sh`) publishes the plugin version to Gitea before building
+the images (`scripts/publish-plugin.sh`, idempotent).
+
+### 9.7. Publishing the plugin and its version (ADR-161)
+
+The `@itphx/synth-plugin-memory` (`synth-memory`) memory plugin lives on an **independent** semver
+version — it is not synchronized with the product version (`scripts/version-bump.sh` does not touch
+it).
+
+| Step | How |
+|---|---|
+| bump the version | `scripts/version-bump-plugin.sh <X.Y.Z>` — edits `packages/plugin-memory/package.json` and `synth.pack` (strictly greater than the current one, semver `X.Y.Z`; creates no commit) |
+| the sync gate | `scripts/plugin-host-check.mjs` checks `synth.pack.version === package.json.version` (the `version_mismatch` code, exit 1) and `host` against the Synth version — `pnpm plugins:check` and CI |
+| publish | `scripts/publish-plugin.sh [registry] [--tag <t>] [--dry-run] [--force] [--no-verify]` — idempotent (`pnpm view` → skip), build, publish, visibility check; the default registry is `https://git.itphx.ru/api/packages/itphx/npm/`, the token is `GITEA_NPM_TOKEN`/`GITEA_TOKEN`/`GV_GITEA_TOKEN` or the existing npm config |
+| where | the plugin is published to the same 4 registries as the other packages: `scripts/publish-packages.sh` (Gitea/GitVerse/GitHub in the release job), `scripts/publish-beta.sh` (a beta — its own suffix `<plugin-version>-beta.<ts>.<sha>`), `scripts/publish.sh` (npmjs/GitVerse manually), `scripts/beta-prune.sh` (beta retention of the plugin — by its own numbering) |
+
+The current plugin version is **0.2.0** (`synth.pack`: `host: ">=0.14.3"`; `private` and
+`peerDependencies` are removed from `package.json`, `clean` and `prepack: pnpm run build` are added —
+the package is published as an ordinary npm package with the built `dist/`). The plugin build is part
+of `build:release` and of the release jobs in `.gitverse/workflows/release.yaml`.
 
 ---
 

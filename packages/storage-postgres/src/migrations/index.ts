@@ -99,6 +99,10 @@ import {
 } from './061-drop-builtin-memory-pipelines.js';
 import { MIGRATION_062_MEMORY_SCOPES, MIGRATION_062_NAME } from './062-memory-scopes.js';
 import { MIGRATION_063_MEMORY_SECRET_SCAN, MIGRATION_063_NAME } from './063-memory-secret-scan.js';
+import {
+  MIGRATION_064_PLUGIN_LOCK_REGISTRY,
+  MIGRATION_064_NAME,
+} from './064-plugin-lock-registry.js';
 
 /** Одна версионированная SQL-миграция. */
 export interface PostgresMigration {
@@ -221,6 +225,8 @@ export const MIGRATIONS: readonly PostgresMigration[] = [
   // ADR-160 (S13 п.5): отчёт по фактам с признаками секретов (RAISE NOTICE,
   // без изменений данных).
   { version: 63, id: MIGRATION_063_NAME, sql: MIGRATION_063_MEMORY_SECRET_SCAN },
+  // ADR-090: нормализованный npm-реестр источника в lock-записи плагина.
+  { version: 64, id: MIGRATION_064_NAME, sql: MIGRATION_064_PLUGIN_LOCK_REGISTRY },
 ];
 
 /** Последняя (ожидаемая) версия схемы. */

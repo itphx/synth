@@ -14,6 +14,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { Hono } from 'hono';
 import type { Context, Next } from 'hono';
+import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -22,6 +23,8 @@ import type {
   PackManifest,
   PackSettingsSchema,
   PluginsConfig,
+  PluginLockEntry,
+  PluginOutdatedItem,
   PluginServerPolicy,
 } from '@itphx/synth-shared';
 import { pluginsConfigSchema } from '@itphx/synth-shared';
@@ -140,6 +143,10 @@ interface Stand {
   dataDir: string;
   /** Вызовы `onPluginsChange` (живые бюджеты, долги Д3). */
   changes: Array<Record<string, unknown>>;
+  /** Порт lock-файла плагинов (наполняется записями в тестах `outdated`/`update`). */
+  lock: MemoryPluginLockRepository;
+  /** Порт журнала аудита (проверка «чтение не пишет аудит»). */
+  audit: MemoryPluginAuditRepository;
 }
 
 async function makeStand(
@@ -158,12 +165,14 @@ async function makeStand(
   const settings = new MemorySettingsRepository();
   // Ф7: реестр service-key — выдача server-scoped токена плагину.
   const serviceApiKeyStore = new ServiceApiKeyStore({ dataDir });
+  const lock = new MemoryPluginLockRepository();
+  const audit = new MemoryPluginAuditRepository();
   const runtime = new PluginRuntime({
     layout: resolvePluginLayout({ dataDir, home: null, env: {} }),
     config: cfg,
     hostVersion: '0.0.0-test',
-    audit: new MemoryPluginAuditRepository(),
-    lock: new MemoryPluginLockRepository(),
+    audit,
+    lock,
     promptBlocks: new PromptBlockRegistry(),
     llmFilters: new LlmFilterRegistry(),
     tools: createToolRegistry(),
@@ -198,7 +207,7 @@ async function makeStand(
       });
     },
   }));
-  return { app, runtime, settings, serviceKeys: serviceApiKeyStore, dataDir, changes };
+  return { app, runtime, settings, serviceKeys: serviceApiKeyStore, dataDir, changes, lock, audit };
 }
 
 /** Вызов с JSON-телом. */
@@ -769,6 +778,30 @@ describe('Plugin settings API — /api/v2/settings/plugins (ADR-090)', () => {
     });
   });
 
+  it('PUT: registry/trustedRegistries валидируются, нормализуются и сохраняются', async () => {
+    const { app, settings } = await makeStand();
+    const res = await jsonReq(app, 'PUT', '/api/v2/settings/plugins', {
+      registry: ' HTTPS://Git.Example.COM/api/packages/itphx/npm/ ',
+      trustedRegistries: ['https://Git.Example.COM/api/packages/itphx/npm/'],
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { plugins: Record<string, unknown> };
+    expect(body.plugins).toEqual({
+      registry: 'https://git.example.com/api/packages/itphx/npm',
+      trustedRegistries: ['https://git.example.com/api/packages/itphx/npm'],
+    });
+    expect(await settings.getPlugins()).toEqual({
+      registry: 'https://git.example.com/api/packages/itphx/npm',
+      trustedRegistries: ['https://git.example.com/api/packages/itphx/npm'],
+    });
+
+    const bad = await jsonReq(app, 'PUT', '/api/v2/settings/plugins', {
+      registry: 'not-a-url',
+    });
+    expect(bad.status).toBe(400);
+    expect((await errorOf(bad)).code).toBe('VALIDATION_ERROR');
+  });
+
   it('PUT: невалидные значения и неизвестный ключ → 400 VALIDATION_ERROR', async () => {
     const { app } = await makeStand();
 
@@ -1314,5 +1347,246 @@ describe('Plugins API — настройки плагина (ADR-160 Ф5)', () =
     expect(write.status).toBe(403);
     expect(runtime.readSettings('demo-plugin')).toEqual({});
     expect(dataDir).toBeTruthy();
+  });
+});
+
+// ── Доступные обновления (GET /plugins/outdated, ADR-090) ──────────────────
+
+/** Реестр npm по умолчанию (совпадает с `DEFAULT_PLUGIN_REGISTRY`). */
+const NPM_REGISTRY = 'https://registry.npmjs.org';
+
+/** Запись lock npm-плагина (вход `PluginInstaller.outdated`). */
+function npmLockEntry(name: string, version: string): PluginLockEntry {
+  return {
+    name,
+    version,
+    source: 'npm',
+    identifier: name,
+    ref: version,
+    trust_level: 'trusted',
+    scan_verdict: 'safe',
+    content_hash: 'a'.repeat(64),
+    installed_at: '2026-10-01T00:00:00.000Z',
+    updated_at: '2026-10-01T00:00:00.000Z',
+    registry: NPM_REGISTRY,
+  };
+}
+
+/** npm-тарбол бандла (`package/…` — префикс снимает резолвер npm-источника). */
+function npmTarball(m: PackManifest): Buffer {
+  return buildTarGz([
+    { name: 'package/synth.pack', content: `${JSON.stringify(m)}\n` },
+    { name: 'package/dist/index.js', content: 'export function apply() { return undefined; }\n' },
+  ]);
+}
+
+/**
+ * Фейковый fetch реестра npm: packument с `dist-tags.latest` (последняя
+ * версия из `tarballs`) + тарболы с корректным SRI/shasum.
+ */
+function npmRegistryFetch(
+  packages: Record<string, Record<string, Buffer>>,
+  registry = NPM_REGISTRY,
+): (url: string) => Promise<Response> {
+  const packuments = new Map<string, string>();
+  const tarballs = new Map<string, Buffer>();
+  for (const [name, versions] of Object.entries(packages)) {
+    const meta: Record<string, unknown> = {};
+    let latest = '';
+    for (const [version, bytes] of Object.entries(versions)) {
+      const tarball = `${registry}/${name}/-/${name}-${version}.tgz`;
+      meta[version] = {
+        dist: {
+          tarball,
+          integrity: `sha512-${createHash('sha512').update(bytes).digest('base64')}`,
+          shasum: createHash('sha1').update(bytes).digest('hex'),
+        },
+      };
+      tarballs.set(tarball, bytes);
+      latest = version;
+    }
+    packuments.set(
+      `${registry}/${name}`,
+      JSON.stringify({ 'dist-tags': { latest }, versions: meta }),
+    );
+  }
+  return async (url: string): Promise<Response> => {
+    const packument = packuments.get(url);
+    if (packument) return new Response(packument, { status: 200 });
+    const bytes = tarballs.get(url);
+    if (bytes) return new Response(bytes, { status: 200 });
+    return new Response('not found', { status: 404 });
+  };
+}
+
+describe('Plugins API — доступные обновления (GET /plugins/outdated, ADR-090)', () => {
+  it('пустой lock → 200 {items: []}; сеть не спрашивается', async () => {
+    let calls = 0;
+    const { app } = await makeStand({
+      sourceContext: {
+        fetch: async () => {
+          calls += 1;
+          return new Response('not found', { status: 404 });
+        },
+      },
+    });
+
+    const res = await app.request('/api/v2/plugins/outdated');
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ items: [] });
+    expect(calls).toBe(0);
+  });
+
+  it('npm-плагины: доступное обновление / актуален / сбой реестра в item.error', async () => {
+    const { app, lock } = await makeStand({
+      sourceContext: {
+        fetch: npmRegistryFetch({
+          'alpha-plugin': { '1.0.0': Buffer.from('a'), '1.2.0': Buffer.from('b') },
+          'beta-plugin': { '2.0.0': Buffer.from('c') },
+        }),
+      },
+    });
+    await lock.save(npmLockEntry('alpha-plugin', '1.0.0'));
+    await lock.save(npmLockEntry('beta-plugin', '2.0.0'));
+    // В реестре нет — сбой по одному плагину не роняет весь ответ.
+    await lock.save(npmLockEntry('gamma-plugin', '3.0.0'));
+
+    const res = await app.request('/api/v2/plugins/outdated');
+
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { items: PluginOutdatedItem[] };
+    expect(body.items.map((item) => [item.name, item.current, item.available])).toEqual([
+      ['alpha-plugin', '1.0.0', '1.2.0'],
+      ['beta-plugin', '2.0.0', null],
+      ['gamma-plugin', '3.0.0', null],
+    ]);
+    expect(body.items[0]?.registry).toBe(NPM_REGISTRY);
+    expect(body.items[0]?.error).toBeUndefined();
+    expect(body.items[1]?.error).toBeUndefined();
+    expect(body.items[2]?.error).toContain('404');
+  });
+
+  it('GET /plugins/outdated не перехватывается параметрическим GET /:name', async () => {
+    // Плагин с именем `outdated` — статический сегмент всё равно выигрывает:
+    // ответ — список обновлений `{items}`, а не деталь плагина `{plugin}`.
+    const { app, lock } = await makeStand({
+      sourceContext: {
+        fetch: npmRegistryFetch({ outdated: { '1.2.0': Buffer.from('x') } }),
+      },
+    });
+    await lock.save(npmLockEntry('outdated', '1.0.0'));
+
+    const res = await app.request('/api/v2/plugins/outdated');
+
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { items?: PluginOutdatedItem[]; plugin?: unknown };
+    expect(body.plugin).toBeUndefined();
+    expect(body.items).toEqual([
+      { name: 'outdated', current: '1.0.0', available: '1.2.0', registry: NPM_REGISTRY },
+    ]);
+  });
+
+  it('общая ошибка (lock недоступен) → 500 в конверте {error:{code,message}}', async () => {
+    const { app, runtime } = await makeStand();
+    runtime.installer.outdated = async () => {
+      throw new Error('lock недоступен');
+    };
+
+    const res = await app.request('/api/v2/plugins/outdated');
+
+    expect(res.status).toBe(500);
+    const error = await errorOf(res);
+    expect(error.code).toBe('INTERNAL_ERROR');
+    expect(error.message).toContain('lock недоступен');
+  });
+
+  it('readGuard: без прав на чтение реестра → 403 (как у GET /)', async () => {
+    const { runtime, settings } = await makeStand();
+    const guarded = new Hono();
+    guarded.route(
+      '/api/v2/plugins',
+      createPluginsRoutes(
+        createMockAuth(),
+        { runtime, config: config(), settings, localInstall: true },
+        {
+          readGuard: async (c: Context) =>
+            c.json({ error: { code: 'FORBIDDEN', message: 'нет прав' } }, 403),
+        },
+      ),
+    );
+
+    expect((await guarded.request('/api/v2/plugins')).status).toBe(403);
+    expect((await guarded.request('/api/v2/plugins/outdated')).status).toBe(403);
+  });
+
+  it('только чтение: не публикует plugins.updated и не пишет журнал аудита', async () => {
+    const stand = await makeStand({
+      sourceContext: {
+        fetch: npmRegistryFetch({
+          'alpha-plugin': { '1.0.0': Buffer.from('a'), '1.2.0': Buffer.from('b') },
+        }),
+      },
+    });
+    await stand.lock.save(npmLockEntry('alpha-plugin', '1.0.0'));
+    const events: unknown[] = [];
+    const app = new Hono();
+    app.route(
+      '/api/v2/plugins',
+      createPluginsRoutes(
+        createMockAuth(),
+        {
+          runtime: stand.runtime,
+          config: config(),
+          settings: stand.settings,
+          localInstall: true,
+          sourceContext: {
+            fetch: npmRegistryFetch({
+              'alpha-plugin': { '1.0.0': Buffer.from('a'), '1.2.0': Buffer.from('b') },
+            }),
+          },
+        },
+        { onPluginsChanged: (info) => events.push(info) },
+      ),
+    );
+
+    const res = await app.request('/api/v2/plugins/outdated');
+
+    expect(res.status).toBe(200);
+    expect(events).toEqual([]);
+    expect(await stand.runtime.listAudit({ limit: 10 })).toEqual([]);
+    // Состояние реестра не изменилось (та же версия в lock).
+    expect((await stand.lock.get('alpha-plugin'))?.version).toBe('1.0.0');
+  });
+
+  it('POST /update принимает version (обновление до available) и activate', async () => {
+    const { app, lock } = await makeStand({
+      sourceContext: {
+        fetch: npmRegistryFetch({
+          'npm-plugin': {
+            '1.0.0': npmTarball(manifest({ name: 'npm-plugin', version: '1.0.0' })),
+            '2.0.0': npmTarball(manifest({ name: 'npm-plugin', version: '2.0.0' })),
+          },
+        }),
+      },
+    });
+    await lock.save(npmLockEntry('npm-plugin', '1.0.0'));
+
+    const res = await jsonReq(app, 'POST', '/api/v2/plugins/update', {
+      name: 'npm-plugin',
+      version: '2.0.0',
+      activate: false,
+    });
+
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      outcome: string;
+      version: string;
+      previousVersion?: string;
+    };
+    expect(body.outcome).toBe('updated');
+    expect(body.version).toBe('2.0.0');
+    expect(body.previousVersion).toBe('1.0.0');
+    expect((await lock.get('npm-plugin'))?.version).toBe('2.0.0');
   });
 });

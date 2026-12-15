@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 #
-# publish-beta.sh — быстрая бета-публикация всех 8 пакетов в Gitea.
+# publish-beta.sh — быстрая бета-публикация 8 пакетов Synth и плагина памяти в Gitea.
 #
 # Собирает ТЕКУЩЕЕ рабочее дерево (без релизного коммита и тега), подставляет
 # бету-версию во все 8 package.json + packages/shared/src/version.ts,
 # собирает пакеты и публикует их в npm-реестр Gitea под заданным dist-tag.
-# Исходные версии восстанавливаются trap'ом при любом завершении (успех,
-# ошибка, Ctrl-C, TERM) — байт-в-байт из бэкапа.
+# Плагин памяти (`@itphx/synth-plugin-memory`) получает независимую бета-версию
+# (ADR-160): `${PLUGIN_BASE}-beta.<UTC timestamp>.<git sha8>[.dirty]` — та же
+# метка времени/rev, своя база из packages/plugin-memory/package.json; версия
+# подставляется в packages/plugin-memory/package.json и synth.pack, публикация —
+# отдельным шагом. Исходные версии восстанавливаются trap'ом при любом
+# завершении (успех, ошибка, Ctrl-C, TERM) — байт-в-байт из бэкапа.
 #
 # Версия: ${BASE}-beta.<UTC timestamp>.<git sha8>[.dirty]
 #   BASE — --base или следующий patch от текущей версии (prerelease отброшен).
@@ -34,7 +38,7 @@ DEFAULT_REGISTRY="https://git.itphx.ru/api/packages/itphx/npm/"
 
 usage() {
     cat <<'EOF'
-publish-beta.sh — бета-публикация 8 npm-пакетов Synth в Gitea
+publish-beta.sh — бета-публикация 8 npm-пакетов Synth и плагина памяти в Gitea
 
 Использование:
   ./scripts/publish-beta.sh [--base X.Y.Z] [--tag beta|next] [--registry URL]
@@ -155,6 +159,9 @@ REGISTRY_NOPROTO="${REGISTRY_NOPROTO#https://}"
 
 # ─── Версия ───────────────────────────────────────────────────────────────────
 CURRENT="$(node -e "process.stdout.write(require('./packages/synth/package.json').version)")"
+# База версии плагина памяти — ДО подмены версий (независимая semver-версия, ADR-160).
+PLUGIN_BASE="$(node -e "process.stdout.write(require('./packages/plugin-memory/package.json').version)")"
+[ -n "$PLUGIN_BASE" ] || die "не удалось прочитать версию packages/plugin-memory/package.json"
 
 if [ "$BASE_SET" = "1" ]; then
     if ! printf '%s' "$BASE" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
@@ -180,10 +187,13 @@ else
     DIRTY=0
 fi
 
-VERSION="${BASE}-beta.$(date -u +%Y%m%d%H%M%S).${REV}"
+TS="$(date -u +%Y%m%d%H%M%S)"
+DIRTY_SUFFIX=""
 if [ "$DIRTY" = "1" ]; then
-    VERSION="${VERSION}.dirty"
+    DIRTY_SUFFIX=".dirty"
 fi
+VERSION="${BASE}-beta.${TS}.${REV}${DIRTY_SUFFIX}"
+PLUGIN_VERSION="${PLUGIN_BASE}-beta.${TS}.${REV}${DIRTY_SUFFIX}"
 
 # Токен нужен только для реальной публикации — проверяем его до install/build,
 # чтобы без токена не тратить время на сборку. В dry-run не требуется.
@@ -202,6 +212,9 @@ for d in "${PKG_DIRS[@]}"; do
     FILES+=("packages/$d/package.json")
 done
 FILES+=("packages/shared/src/version.ts")
+# Плагин памяти: независимая версия — package.json и манифест synth.pack (оба
+# бэкапятся/восстанавливаются и временно получают PLUGIN_VERSION).
+FILES+=("packages/plugin-memory/package.json" "packages/plugin-memory/synth.pack")
 
 for f in "${FILES[@]}"; do
     [ -f "$ROOT/$f" ] || die "не найден обязательный файл: $f"
@@ -243,7 +256,7 @@ trap 'exit 143' TERM
 
 # ─── Подмена версий ───────────────────────────────────────────────────────────
 swap_versions() {
-    local d f
+    local d f pf
     for d in "${PKG_DIRS[@]}"; do
         f="$ROOT/packages/$d/package.json"
         node -e '
@@ -276,6 +289,22 @@ swap_versions() {
         }
         fs.writeFileSync(file, out);
     ' "$f" "$VERSION"
+
+    # Плагин памяти — независимая бета-версия в package.json и synth.pack.
+    for pf in "packages/plugin-memory/package.json" "packages/plugin-memory/synth.pack"; do
+        node -e '
+            const fs = require("fs");
+            const file = process.argv[1];
+            const version = process.argv[2];
+            const pkg = JSON.parse(fs.readFileSync(file, "utf8"));
+            if (typeof pkg.version !== "string") {
+                console.error("нет поля version: " + file);
+                process.exit(1);
+            }
+            pkg.version = version;
+            fs.writeFileSync(file, JSON.stringify(pkg, null, 2) + "\n");
+        ' "$ROOT/$pf" "$PLUGIN_VERSION"
+    done
 }
 
 verify_versions() {
@@ -286,6 +315,10 @@ verify_versions() {
     done
     grep -q "SYNTH_VERSION = '$VERSION'" "$ROOT/packages/shared/src/version.ts" \
         || die "версия в packages/shared/src/version.ts не совпадает с $VERSION"
+    v="$(node -p "require('$ROOT/packages/plugin-memory/package.json').version")"
+    [ "$v" = "$PLUGIN_VERSION" ] || die "версия packages/plugin-memory/package.json = '$v', ожидалась '$PLUGIN_VERSION'"
+    v="$(node -e "const fs=require('fs');process.stdout.write(String(JSON.parse(fs.readFileSync(process.argv[1],'utf8')).version||''))" "$ROOT/packages/plugin-memory/synth.pack")"
+    [ "$v" = "$PLUGIN_VERSION" ] || die "версия packages/plugin-memory/synth.pack = '$v', ожидалась '$PLUGIN_VERSION'"
 }
 
 pkg_name() {
@@ -299,6 +332,7 @@ echo "━━━ publish-beta ━━━"
 echo "  Текущая версия: $CURRENT"
 echo "  Бета-версия:    $VERSION"
 echo "  База:           $BASE"
+echo "  Плагин:         @itphx/synth-plugin-memory@$PLUGIN_VERSION"
 echo "  Тег:            $TAG"
 echo "  Реестр:         $REGISTRY"
 [ "$DRY_RUN" = "1" ] && echo "  Режим:          dry-run"
@@ -314,10 +348,10 @@ if [ "$DRY_RUN" = "0" ] && [ "$INSTALL" = "1" ] && [ "$BUILD" = "1" ]; then
 fi
 
 # ─── Подмена и проверка ───────────────────────────────────────────────────────
-echo "🔧 Подстановка версии $VERSION в 8 package.json + version.ts ..."
+echo "🔧 Подстановка версии $VERSION в 8 package.json + version.ts и плагина $PLUGIN_VERSION ..."
 swap_versions
 verify_versions
-echo "  ✓ все 8 пакетов и version.ts → $VERSION"
+echo "  ✓ все 8 пакетов и version.ts → $VERSION; плагин памяти → $PLUGIN_VERSION"
 echo ""
 
 # ─── Сборка ───────────────────────────────────────────────────────────────────
@@ -344,13 +378,18 @@ if [ "$DRY_RUN" = "1" ]; then
         echo "  - $(pkg_name "$d")@$VERSION"
     done
     echo ""
+    echo "Плагин памяти (независимая версия):"
+    echo "  - @itphx/synth-plugin-memory@$PLUGIN_VERSION"
+    echo ""
     echo "Команды, которые были бы выполнены:"
     echo "  pnpm publish --access public --registry \"$REGISTRY\" --no-git-checks --tag \"$TAG\""
     echo "      (в каждом packages/<pkg>)"
     echo "  bash scripts/publish-packages.sh \"$REGISTRY\" --tag \"$TAG\""
+    echo "  (cd packages/plugin-memory && pnpm publish --access public --no-git-checks --registry \"$REGISTRY\" --tag \"$TAG\")"
     for d in "${PKG_DIRS[@]}"; do
         echo "  npm dist-tag add \"$(pkg_name "$d")@$VERSION\" \"$TAG\" --registry \"$REGISTRY\""
     done
+    echo "  npm dist-tag add \"@itphx/synth-plugin-memory@$PLUGIN_VERSION\" \"$TAG\" --registry \"$REGISTRY\""
     [ "$SMOKE" = "1" ] && echo "  npm i -g --prefix tmp/beta-publish/smoke \"@itphx/synth@$TAG\" --no-audit --no-fund"
     echo ""
     echo "━━━ dry-run завершён: публикации не было, версии восстанавливаются ━━━"
@@ -381,7 +420,18 @@ echo "🚀 Публикация 8 пакетов @ $VERSION (tag: $TAG) → $REG
 bash "$ROOT/scripts/publish-packages.sh" "$REGISTRY" --tag "$TAG"
 echo ""
 
-# ─── dist-tag для всех 8 + проверка ───────────────────────────────────────────
+# ─── Плагин памяти: независимая бета-версия (ADR-160) ─────────────────────────
+# publish-packages.sh уже публикует плагин через scripts/publish-plugin.sh;
+# идемпотентная проверка ниже — страховка (и точка явной публикации командой).
+echo "🚀 Плагин памяти @ $PLUGIN_VERSION (tag: $TAG) → $REGISTRY"
+if pnpm view "@itphx/synth-plugin-memory@$PLUGIN_VERSION" version --registry "$REGISTRY" >/dev/null 2>&1; then
+    echo "  ✓ @itphx/synth-plugin-memory@$PLUGIN_VERSION уже опубликован — пропускаем"
+else
+    (cd "$ROOT/packages/plugin-memory" && pnpm publish --access public --no-git-checks --registry "$REGISTRY" --tag "$TAG")
+fi
+echo ""
+
+# ─── dist-tag для всех 8 + плагина + проверка ────────────────────────────────
 echo "🏷  Проверка dist-tag '$TAG' для всех пакетов ..."
 for d in "${PKG_DIRS[@]}"; do
     name="$(pkg_name "$d")"
@@ -391,12 +441,22 @@ for d in "${PKG_DIRS[@]}"; do
         echo "  ⚠ не удалось выставить dist-tag $TAG для $name (проверьте вручную)"
     fi
 done
+if npm dist-tag add "@itphx/synth-plugin-memory@$PLUGIN_VERSION" "$TAG" --registry "$REGISTRY" >/dev/null 2>&1; then
+    echo "  ✓ @itphx/synth-plugin-memory → $TAG"
+else
+    echo "  ⚠ не удалось выставить dist-tag $TAG для @itphx/synth-plugin-memory (проверьте вручную)"
+fi
 
 GOT="$(npm view "@itphx/synth@$TAG" version --registry "$REGISTRY" 2>/dev/null || true)"
 if [ "$GOT" != "$VERSION" ]; then
     die "dist-tag '$TAG' указывает на '${GOT:-<нет>}', ожидалось '$VERSION'"
 fi
 echo "  ✓ @itphx/synth@$TAG → $GOT"
+GOT_PLUGIN="$(npm view "@itphx/synth-plugin-memory@$TAG" version --registry "$REGISTRY" 2>/dev/null || true)"
+if [ "$GOT_PLUGIN" != "$PLUGIN_VERSION" ]; then
+    die "dist-tag '$TAG' плагина указывает на '${GOT_PLUGIN:-<нет>}', ожидалось '$PLUGIN_VERSION'"
+fi
+echo "  ✓ @itphx/synth-plugin-memory@$TAG → $GOT_PLUGIN"
 echo ""
 
 printf '%s\n' "$VERSION" > "$TMP_DIR/version.txt"

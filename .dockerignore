@@ -31,8 +31,12 @@ secrets/
 # передаётся файлом-секретом в рантайме, в контексте сборки не нужен.
 .executor-token
 
-# Deploy-плагины: бандлы из `docker/plugins/` обязаны попасть в контекст сборки —
-# `docker/Dockerfile.backend` (стадия build) копирует каталог в `/opt/synth/plugins`.
-# Правило `**/dist/` выше иначе вырезало бы собранный бандл плагина (`docker/plugins/<name>/dist/index.js`).
-!docker/plugins
-!docker/plugins/**
+# Deploy-плагины: образ тянет плагин памяти (`@itphx/synth-plugin-memory`) из
+# npm-реестра на этапе сборки (`docker/Dockerfile.backend`, стадия build:
+# `npm pack`), поэтому локальный стейджинг `docker/plugins/` больше не нужен и
+# в контекст не попадает (каталог gitignored; если остался от прошлых сборок —
+# исключаем явно). Из дерева плагина образу нужен только
+# `packages/plugin-memory/package.json` (источник версии) — правило `**/dist/`
+# выше его не трогает (`dist/` там не нужен: бандл приходит из тарбола реестра).
+docker/plugins/
+docker/deploy-plugins/

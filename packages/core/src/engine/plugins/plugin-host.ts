@@ -25,9 +25,7 @@ import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import {
-  DEFAULT_EXTENSION_CONTRACT,
   ToolCapability,
-  checkExtensionCompatibility,
   diffPackProvides,
   generateId,
   installPolicyDecision,
@@ -77,6 +75,7 @@ import type { PluginApprovalRecord, PluginApprovalStore } from './approval.js';
 import { createPluginEmbedService } from './embed.js';
 import { isSecretDirectoryName, isSecretFileName } from '../security/secret-files.js';
 import { readExactHostExceptions } from './exact-host-exceptions.js';
+import { checkManifestCompatibility } from './host-compat.js';
 import { evaluatePluginServerPolicy } from './hybrid-policy.js';
 import { computePluginContentHash, verifyPluginIntegrity } from './integrity.js';
 import { DEFAULT_PLUGIN_ENTRY } from './inline-loader.js';
@@ -925,32 +924,15 @@ export class PluginHost {
     descriptor: PluginActivationDescriptor,
   ): Promise<{ ok: true } | { ok: false; reason: PluginAuditReason; message: string }> {
     const manifest = descriptor.manifest;
-    const verdict = checkExtensionCompatibility({
-      contracts: manifest.contracts,
-      host: manifest.host,
+    // Один шов с установщиком (`engine/plugins/host-compat.ts`): тот же
+    // вердикт и тот же текст отказа, что при установке/подтверждении.
+    return checkManifestCompatibility({
+      ...(manifest.contracts ? { contracts: manifest.contracts } : {}),
+      ...(manifest.host !== undefined ? { host: manifest.host } : {}),
       hostVersion: this._hostVersion,
       contractVersion: this._contractVersion,
-      contractName: DEFAULT_EXTENSION_CONTRACT,
       exactHostExceptions: await this._resolveExactHostExceptions(),
     });
-    if (verdict.ok) return { ok: true };
-
-    if (verdict.reason === 'contract_mismatch') {
-      return {
-        ok: false,
-        reason: 'plugin.contract_mismatch',
-        message:
-          `Контракт расширения несовместим: требуется «${verdict.expected ?? '?'}», ` +
-          `хост предоставляет «${verdict.actual ?? '?'}».`,
-      };
-    }
-    return {
-      ok: false,
-      reason: 'plugin.host_mismatch',
-      message:
-        `Версия Synth несовместима с плагином: требуется «${verdict.expected ?? '?'}», ` +
-        `установлено «${verdict.actual ?? this._hostVersion}».`,
-    };
   }
 
   /**

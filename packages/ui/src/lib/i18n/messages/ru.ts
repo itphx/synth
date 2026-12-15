@@ -7421,6 +7421,10 @@ export const dict = {
   'plugins.updated': 'Плагин {name} обновлён: {from} → {to}',
   'plugins.upToDate': 'Плагин {name} уже актуален ({version})',
   'plugins.updateError': 'Не удалось обновить плагин {name}: {error}',
+  'plugins.outdated.availableBadge': 'Доступно обновление: {version}',
+  'plugins.outdated.refresh': 'Проверить обновления',
+  'plugins.outdated.loadError': 'Не удалось проверить обновления: {error}',
+  'plugins.outdated.itemError': 'Проверка обновлений: {error}',
   'plugins.rollback': 'Откатить',
   'plugins.rollbackHint':
     'Откат на предыдущую версию (одна ступень, откат обратим). Если ступени нет, сервер ответит plugin.rollback_unavailable.',
@@ -7525,6 +7529,12 @@ export const dict = {
   'plugins.settings.llmFilterTimeoutMs': 'Таймаут фильтра LLM-вызовов',
   'plugins.settings.llmFilterTimeoutMsHint':
     'Бюджет времени на один вызов фильтра плагина; по истечении применяется failMode фильтра.',
+  'plugins.settings.registry': 'Реестр плагинов',
+  'plugins.settings.registryHint':
+    'URL npm-реестра, из которого ставятся и обновляются плагины (по умолчанию https://registry.npmjs.org). Пустое поле — реестр не меняется. Применяется после перезапуска инстанса.',
+  'plugins.settings.trustedRegistries': 'Доверенные реестры',
+  'plugins.settings.trustedRegistriesHint':
+    'По одному URL в строке: плагины из этих реестров получают уровень доверия trusted. Пустой список — доверенных реестров нет. Применяется после перезапуска инстанса.',
   'plugins.restart.confirmTitle': 'Перезапуск инстанса',
   'plugins.restart.confirm':
     'Перезапустить инстанс, чтобы применить политику слоя плагинов? Активные запросы будут прерваны.',

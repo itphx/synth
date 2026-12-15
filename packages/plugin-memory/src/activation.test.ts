@@ -44,7 +44,7 @@ async function makeHost(applyModule: (facade: never) => void) {
   const host = new PluginHost({
     audit: new MemoryPluginAuditRepository(),
     config: config(),
-    hostVersion: '0.12.1',
+    hostVersion: '0.14.3',
     logger: { warn: (message: string) => warnings.push(message) },
     tools,
     promptBlocks,
@@ -172,7 +172,7 @@ describe('активация плагина памяти хостом', () => {
     const host = new PluginHost({
       audit: new MemoryPluginAuditRepository(),
       config: config(),
-      hostVersion: '0.12.1',
+      hostVersion: '0.14.3',
       logger: { warn: () => undefined },
       tools,
       promptBlocks,

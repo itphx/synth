@@ -34,6 +34,11 @@ function manifest({ name = 'synth-plugin-memory', version = '0.1.0', host } = {}
   return `${JSON.stringify(pack, null, 2)}\n`;
 }
 
+/** package.json пакета рядом с манифестом (сверяется version). */
+function packageJson(version) {
+  return `${JSON.stringify({ name: '@itphx/synth-plugin-x', version }, null, 2)}\n`;
+}
+
 /**
  * Дерево-фикстура: `files` — { относительный путь: содержимое }. Версию Synth
  * можно задать файлом `packages/synth/package.json` (`version`), иначе тесты
@@ -345,9 +350,8 @@ test('неизвестный аргумент — exit 2 (опечатка не 
 
 test('реальное дерево: манифест плагина памяти покрывает версию packages/synth/package.json', () => {
   // Защита от «починили гейт, но забыли поднять диапазон у настоящего плагина».
-  // Смотрим только in-tree манифесты пакетов: `docker/plugins/**` — артефакт
-  // прогона стейджинга (вне git) и в чужом рабочем дереве может отставать;
-  // его согласованность держит сам `scripts/stage-deploy-plugins.sh`.
+  // Смотрим только in-tree манифесты пакетов: `docker/plugins/**` — легаси-раскладка
+  // (вне git) и в чужом рабочем дереве может отставать.
   const { out } = runGate([]);
   const packageFailures = out.split('\n').filter((line) => line.startsWith('FAIL packages/'));
   assert.deepEqual(packageFailures, [], `in-tree манифесты обязаны покрывать версию Synth:\n${out}`);
@@ -386,5 +390,98 @@ test('открытый диапазон всё равно отсекает ве�
 
 test('манифест плагина памяти держит открытый диапазон (политика зафиксирована)', () => {
   const { out } = runGate([]);
-  assert.match(out, /ok packages\/plugin-memory\/synth\.pack: host ">=0\.12\.0" ⊇ версия/);
+  assert.match(out, /ok packages\/plugin-memory\/synth\.pack: host ">=0\.14\.3" ⊇ версия/);
+});
+
+// ── Синхронность версий synth.pack ↔ package.json (ADR-160) ─────────────────
+
+test('версия synth.pack совпадает с соседним package.json — ok', () => {
+  withTree(
+    {
+      files: {
+        'packages/plugin-v/synth.pack': manifest({ name: 'plugin-v', version: '0.2.0', host: WIDE }),
+        'packages/plugin-v/package.json': packageJson('0.2.0'),
+      },
+    },
+    (dir) => {
+      const { status, out } = runGate(['--root', dir, '--version', '0.14.1', '--json']);
+      assert.equal(status, 0, out);
+      const parsed = JSON.parse(out);
+      assert.equal(parsed.ok, true);
+      assert.deepEqual(
+        parsed.manifests.map((item) => [item.path, item.status, item.code]),
+        [['packages/plugin-v/synth.pack', 'ok', undefined]],
+      );
+    },
+  );
+});
+
+test('расхождение версий synth.pack и package.json — version_mismatch (exit 1)', () => {
+  withTree(
+    {
+      files: {
+        'packages/plugin-v/synth.pack': manifest({ name: 'plugin-v', version: '0.2.0', host: WIDE }),
+        'packages/plugin-v/package.json': packageJson('0.1.0'),
+      },
+    },
+    (dir) => {
+      const { status, out } = runGate(['--root', dir, '--version', '0.14.1', '--json']);
+      assert.equal(status, 1, out);
+      const parsed = JSON.parse(out);
+      assert.equal(parsed.ok, false);
+      assert.equal(parsed.manifests[0].status, 'fail');
+      assert.equal(parsed.manifests[0].code, 'version_mismatch');
+      assert.match(parsed.manifests[0].error, /0\.2\.0/);
+      assert.match(parsed.manifests[0].error, /0\.1\.0/);
+    },
+  );
+});
+
+test('version_mismatch ловится и без поля host в манифесте', () => {
+  withTree(
+    {
+      files: {
+        'packages/plugin-v/synth.pack': manifest({ name: 'plugin-v', version: '0.2.0' }),
+        'packages/plugin-v/package.json': packageJson('0.1.0'),
+      },
+    },
+    (dir) => {
+      const { status, out } = runGate(['--root', dir, '--version', '0.14.1']);
+      assert.equal(status, 1, out);
+      assert.match(out, /FAIL packages\/plugin-v\/synth\.pack: version_mismatch/);
+      assert.match(out, /version_mismatch — версия synth\.pack обязана совпадать с package\.json/);
+    },
+  );
+});
+
+test('синхронный package.json при отсутствии host — skip по host-проверке', () => {
+  withTree(
+    {
+      files: {
+        'packages/plugin-v/synth.pack': manifest({ name: 'plugin-v', version: '0.2.0' }),
+        'packages/plugin-v/package.json': packageJson('0.2.0'),
+      },
+    },
+    (dir) => {
+      const { status, out } = runGate(['--root', dir, '--version', '0.14.1']);
+      assert.equal(status, 0, out);
+      assert.match(out, /skip packages\/plugin-v\/synth\.pack: поле host не задано/);
+    },
+  );
+});
+
+test('битый package.json рядом с манифестом — version_mismatch (fail-closed)', () => {
+  withTree(
+    {
+      files: {
+        'packages/plugin-v/synth.pack': manifest({ name: 'plugin-v', version: '0.2.0', host: WIDE }),
+        'packages/plugin-v/package.json': '{ "version": ',
+      },
+    },
+    (dir) => {
+      const { status, out } = runGate(['--root', dir, '--version', '0.14.1']);
+      assert.equal(status, 1, out);
+      assert.match(out, /FAIL packages\/plugin-v\/synth\.pack: version_mismatch: package\.json рядом с манифестом не читается как JSON/);
+    },
+  );
 });

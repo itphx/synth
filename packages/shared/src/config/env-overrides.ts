@@ -11,6 +11,10 @@
  * Приоритет (ADR-023): CLI-флаги (`overrides`) > env (`SYNTH_*`) > config.yaml > defaults.
  */
 import { bootstrapServiceKeysSchema, oauthProvidersSchema, OBFUSCATION_AUTO_CAPTURE_MODES } from './types.js';
+import {
+  isValidPluginRegistryUrl,
+  normalizePluginRegistry,
+} from '../types/plugin-registry.js';
 import { GlobalRole } from '../types/user.js';
 
 export type EnvOverrideType = 'boolean' | 'number' | 'string';
@@ -199,7 +203,10 @@ export const ENV_OVERRIDES: readonly EnvOverrideDefinition[] = [
   { section: 'authority', key: 'enabled', type: 'boolean' },
   { section: 'authority', key: 'shadow', type: 'boolean' },
   // plugins (ADR-090): политики слоя плагинов. Списки (allowlist/denylist/
-  // remoteAllowlist) — объектные, остаются в config.yaml.
+  // remoteAllowlist) и trustedRegistries — объектные, остаются в config.yaml
+  // (trustedRegistries читается отдельно ниже — json-массив или csv).
+  // registry — URL npm-реестра плагинов (значение нормализуется).
+  { section: 'plugins', key: 'registry', type: 'string' },
   { section: 'plugins', key: 'enabled', type: 'boolean' },
   { section: 'plugins', key: 'runtimeInstall', type: 'string' },
   { section: 'plugins', key: 'trustFloor', type: 'string' },
@@ -359,6 +366,17 @@ export function applyEnvOverrides<T extends Record<string, unknown>>(
       continue;
     }
 
+    // ADR-090: URL npm-реестра плагинов проверяется и нормализуется здесь же
+    // (trim, без завершающего слэша, хост в нижнем регистре).
+    let value: boolean | number | string = parsed.value;
+    if (def.section === 'plugins' && def.key === 'registry' && typeof value === 'string') {
+      if (!isValidPluginRegistryUrl(value)) {
+        console.warn(`[config] невалидный URL ${name}="${raw}" — игнорируется`);
+        continue;
+      }
+      value = normalizePluginRegistry(value);
+    }
+
     const current = config[def.section];
     const section =
       current !== null && typeof current === 'object' && !Array.isArray(current)
@@ -378,7 +396,7 @@ export function applyEnvOverrides<T extends Record<string, unknown>>(
       target[part] = copy;
       target = copy;
     }
-    target[path[path.length - 1]!] = parsed.value;
+    target[path[path.length - 1]!] = value;
     (config as Record<string, unknown>)[def.section] = section;
   }
 
@@ -720,6 +738,75 @@ function applyObfuscationEnvOverrides<T extends Record<string, unknown>>(
 export const OAUTH_PROVIDERS_ENV = 'SYNTH_OAUTH_PROVIDERS';
 
 /**
+ * ADR-090: env-имя списка доверенных npm-реестров плагинов
+ * (`plugins.trustedRegistries`). Значение — JSON-массив строк или csv
+ * (разделитель — запятая); URL нормализуются, невалидные — warn + пропуск
+ * (fail-soft, как у остальных объектных env-оверрайдов).
+ */
+export const PLUGINS_TRUSTED_REGISTRIES_ENV = 'SYNTH_PLUGINS_TRUSTED_REGISTRIES';
+
+/**
+ * Разобрать значение `SYNTH_PLUGINS_TRUSTED_REGISTRIES` (json-массив или csv).
+ *
+ * `undefined` — значение не задано или не распознано (игнорируется).
+ * Невалидные URL пропускаются с warn; пустой результат → `undefined`.
+ */
+export function parsePluginsTrustedRegistriesEnv(raw: string): string[] | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  let tokens: string[];
+  if (trimmed.startsWith('[')) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      return undefined;
+    }
+    if (!Array.isArray(parsed)) return undefined;
+    tokens = parsed.filter((item): item is string => typeof item === 'string');
+  } else {
+    tokens = trimmed.split(',');
+  }
+  const result: string[] = [];
+  for (const token of tokens) {
+    const value = token.trim();
+    if (!value) continue;
+    if (!isValidPluginRegistryUrl(value)) {
+      console.warn(
+        `[config] невалидный URL реестра "${value}" в ${PLUGINS_TRUSTED_REGISTRIES_ENV} — пропущен`,
+      );
+      continue;
+    }
+    const normalized = normalizePluginRegistry(value);
+    if (!result.includes(normalized)) result.push(normalized);
+  }
+  return result.length > 0 ? result : undefined;
+}
+
+function applyPluginsTrustedRegistriesEnvOverride<T extends Record<string, unknown>>(
+  config: T,
+  env: NodeJS.ProcessEnv,
+): void {
+  const raw = env[PLUGINS_TRUSTED_REGISTRIES_ENV];
+  if (raw === undefined || raw.trim() === '') return;
+
+  const parsed = parsePluginsTrustedRegistriesEnv(raw);
+  if (!parsed) {
+    console.warn(
+      `[config] невалидное значение ${PLUGINS_TRUSTED_REGISTRIES_ENV}="${raw}" — игнорируется`,
+    );
+    return;
+  }
+  const current = config.plugins;
+  const plugins =
+    current !== null && typeof current === 'object' && !Array.isArray(current)
+      ? { ...(current as Record<string, unknown>) }
+      : {};
+  plugins.trustedRegistries = parsed;
+  (config as Record<string, unknown>).plugins = plugins;
+}
+
+/**
  * Применяет объектные env-оверрайды, у которых нет плоского строкового
  * представления (`auth.apiKeyRoles`, `attachments.modalities`, `oauth.providers`,
  * `security.bootstrapServiceKeys`). Нескалярные значения парсятся здесь;
@@ -738,6 +825,7 @@ export function applyObjectEnvOverrides<T extends Record<string, unknown>>(
 ): T {
   applyApiKeyRolesEnvOverride(config, env);
   applyAttachmentsModalitiesEnvOverride(config, env);
+  applyPluginsTrustedRegistriesEnvOverride(config, env);
   applyOAuthProvidersEnvOverride(config, env);
   applyCommandPolicyEnvOverrides(config, env);
   // PROP-145 (фаза 4b): авто-захват задетектированных значений в vault.

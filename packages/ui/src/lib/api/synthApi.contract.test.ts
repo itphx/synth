@@ -43,7 +43,7 @@ const EXPECTED_API_METHODS = [
   'getLlmGatewaySettingsInfo', 'getLlmPayloads', 'getLogs', 'getMcpNetworkPolicyInfo', 'getMcpPolicyInfo',
   'getMcpRegistry', 'getMcpToolSettings', 'getMemoryFact', 'getMemoryFacts', 'getMemoryGraph', 'getMemoryProviders', 'getMemoryStatus', 'getMessageDebug',
   'getMigrations', 'getModelGroup', 'getModelGroups', 'getModels', 'getModelsPage', 'getMyIdentities', 'getOAuthCredential',
-  'getOAuthCredentials', 'getOptimization', 'getPack', 'getPacks', 'getPendingRestore', 'getPermissionSettings', 'getPipelineInstances',
+  'getOAuthCredentials', 'getOptimization', 'getOutdatedPlugins', 'getPack', 'getPacks', 'getPendingRestore', 'getPermissionSettings', 'getPipelineInstances',
   'getPipelineRun', 'getPipelineTemplates', 'getPipelines', 'getPlugin', 'getPluginSettings', 'getPluginsSettings', 'getProcess',
   'getProcessLogs', 'getProject', 'getProjectInvariants', 'getProjectLogPage', 'getProjectMcp',
   'getProjectPipeline', 'getProjectPipelines', 'getProjectPipelinesPage', 'getProjectPlan', 'getProjectSkills',

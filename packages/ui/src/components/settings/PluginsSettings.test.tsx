@@ -34,6 +34,7 @@ const mocks = vi.hoisted(() => ({
   disablePlugin: vi.fn(),
   removePlugin: vi.fn(),
   updatePlugin: vi.fn(),
+  getOutdatedPlugins: vi.fn(),
   rollbackPlugin: vi.fn(),
   getPluginsSettings: vi.fn(),
   updatePluginsSettings: vi.fn(),
@@ -187,6 +188,8 @@ beforeEach(() => {
   mocks.listPlugins.mockResolvedValue([])
   mocks.listPluginAudit.mockResolvedValue([])
   mocks.getPluginsSettings.mockResolvedValue(SETTINGS)
+  mocks.getOutdatedPlugins.mockResolvedValue([])
+  mocks.updatePluginsSettings.mockResolvedValue(SETTINGS)
   mocks.enablePlugin.mockResolvedValue({ activation: { outcome: 'activated' } })
   mocks.disablePlugin.mockResolvedValue({ deactivation: { outcome: 'deactivated' } })
   mocks.removePlugin.mockResolvedValue(undefined)

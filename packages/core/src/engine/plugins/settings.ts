@@ -10,6 +10,14 @@
  * Запись — атомарная (tmp → rename, ADR-005) и read-modify-write: сохраняются
  * записи **других** плагинов и поле `enabled` этого плагина. Файл меньше
  * читается на каждый вызов `getSettings`, поэтому изменения видны без рестарта.
+ *
+ * **Персистентность `enabled` владельца** (ADR-090): та же запись
+ * `plugins[<имя плагина>].enabled` — запрет активации на старте
+ * (`PluginRuntime.activateInstalled` пропускает плагин с `enabled === false`).
+ * `enabled` живёт **рядом** с `settings`, а не внутри них: схема настроек
+ * плагина (`provides.settings`, `validateSettingsValue`) его не видит и не может
+ * отвергнуть/перезаписать. Писатели (`writePluginSettings`/`writePluginEnabled`)
+ * оба читаются-изменяют-пишут и сохраняют чужое поле.
  */
 import { readFileSync } from 'node:fs';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
@@ -24,6 +32,22 @@ import type { PluginSettingsReader } from './activation.js';
 export interface PluginSettingsReaderOptions {
   /** Путь к файлу `plugins.json` (`PluginLayout.settingsPath`). */
   path: string;
+}
+
+/** Параметры чтения флага `enabled` плагина (`plugins.json`). */
+export interface PluginEnabledReaderOptions {
+  /** Путь к файлу `plugins.json` (`PluginLayout.settingsPath`). */
+  path: string;
+}
+
+/** Параметры записи флага `enabled` плагина (`plugins.json`). */
+export interface WritePluginEnabledOptions {
+  /** Путь к файлу `plugins.json` (`PluginLayout.settingsPath`). */
+  path: string;
+  /** Имя плагина (запись `plugins[<имя>]`). */
+  plugin: string;
+  /** Новое значение флага (`false` — плагин выключен владельцем). */
+  enabled: boolean;
 }
 
 /** Параметры записи настроек плагина. */
@@ -66,6 +90,37 @@ export function createPluginSettingsReader(
     // Копия + заморозка: плагин не может изменить снимок чужого вызова.
     return Object.freeze({ ...settings });
   };
+}
+
+/**
+ * Прочитать флаг `enabled` плагина из `plugins.json` (ADR-090).
+ *
+ * **Включён по умолчанию:** отсутствие файла/записи/поля, битый JSON или
+ * неожиданная структура — `true` (как у нового установленного плагина).
+ * Выключен только явный `enabled: false` (решение владельца).
+ *
+ * Функция синхронная (как `createPluginSettingsReader`): файл маленький,
+ * читается на каждую проверку при старт-активации.
+ */
+export function readPluginEnabled(
+  options: PluginEnabledReaderOptions & { plugin: string },
+): boolean {
+  let raw: string;
+  try {
+    raw = readFileSync(options.path, 'utf-8');
+  } catch {
+    return true;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return true;
+  }
+  if (!isRecord(parsed) || !isRecord(parsed.plugins)) return true;
+  const entry = parsed.plugins[options.plugin];
+  if (!isRecord(entry)) return true;
+  return entry.enabled !== false;
 }
 
 /** Блокировки записи по пути файла (сериализация read-modify-write в процессе). */
@@ -142,15 +197,45 @@ export async function writePluginSettings(
     // Копия значения: вызывающий не может изменить записанный снимок.
     const settings: Record<string, unknown> = { ...options.settings };
     file.plugins[options.plugin] = { ...current, settings };
-    await mkdir(dirname(options.path), { recursive: true });
-    await atomicWrite(
-      (p, d) => writeFile(p, d, 'utf-8'),
-      (o, n) => rename(o, n),
-      options.path,
-      JSON.stringify(file, null, 2),
-    );
+    await persistSettingsFile(options.path, file);
     return settings;
   } finally {
     lock.release();
   }
+}
+
+/**
+ * Записать флаг `enabled` плагина в `plugins.json` (ADR-090, персистентность
+ * включения/выключения).
+ *
+ * - read-modify-write: настройки плагина (`settings`) и записи других
+ *   плагинов сохраняются; запись плагина создаётся при отсутствии;
+ * - атомарная запись tmp → rename (ADR-005), файл не существует — создаётся;
+ * - возвращает записанное значение флага.
+ */
+export async function writePluginEnabled(
+  options: WritePluginEnabledOptions,
+): Promise<boolean> {
+  const lock = lockFor(options.path);
+  await lock.acquire();
+  try {
+    const file = await readSettingsFile(options.path);
+    const current = file.plugins[options.plugin] ?? {};
+    file.plugins[options.plugin] = { ...current, enabled: options.enabled };
+    await persistSettingsFile(options.path, file);
+    return options.enabled;
+  } finally {
+    lock.release();
+  }
+}
+
+/** Атомарно записать файл `plugins.json` (каталог создаётся при отсутствии). */
+async function persistSettingsFile(path: string, file: PluginSettingsFile): Promise<void> {
+  await mkdir(dirname(path), { recursive: true });
+  await atomicWrite(
+    (p, d) => writeFile(p, d, 'utf-8'),
+    (o, n) => rename(o, n),
+    path,
+    JSON.stringify(file, null, 2),
+  );
 }

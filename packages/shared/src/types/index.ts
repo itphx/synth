@@ -115,6 +115,10 @@ export * from './plugin-runtime.js';
 // ADR-090 Ф7: контракт гибридной политики плагинов (сигнал дискавери,
 // allow-list, статусы проверки сервером, заголовок `plugin_id`).
 export * from './plugin-hybrid.js';
+// ADR-090: адрес npm-реестра плагинов — нормализация и проверка (конфиг/установщик).
+export * from './plugin-registry.js';
+// ADR-090: обнаружение доступных обновлений плагина (`PluginInstaller.outdated`).
+export * from './plugin-update.js';
 // PROP-068 §3/§12: контракт индекса каталога расширений (format: 1) — типы, zod-схемы, tolerant-парсер
 export * from './catalog.js';
 // ADR-106 Ф0: модель Authority-слоя — полномочия пользователей и агентов

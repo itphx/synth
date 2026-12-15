@@ -14,6 +14,38 @@ shared → core → executor → storage-postgres → ui → backend → sdk →
 
 The order is set by the dependency hierarchy: `@itphx/synth-shared` is the foundation, `@itphx/synth-core` imports shared, `@itphx/synth-executor` is the agent-command executor (`dependencies`: `@itphx/synth-shared`, `peerDependencies`: `@itphx/synth-core`, ADR-077), `@itphx/synth-storage-postgres` is the optional storage-layer driver (`peerDependencies: @itphx/synth-core`, `pg` — `optionalDependencies`, ADR-097), `@itphx/synth-backend`/`@itphx/synth-ui` import core, `@itphx/synth-sdk` is a thin client of the public API over shared (ADR-052), `@itphx/synth` is a thin wrapper over core/ui/shared (ADR-038).
 
+## The memory plugin (`@itphx/synth-plugin-memory`, ADR-161)
+
+One more published package is the memory plugin `@itphx/synth-plugin-memory` (`synth-memory`,
+`packages/plugin-memory/`). It is **outside** the eight and lives on an **independent** semver version:
+`scripts/version-bump.sh` does not touch it, and the dependency order of the eight does not apply to it.
+
+- **Version.** The source of truth is `packages/plugin-memory/package.json` and `synth.pack` (they
+  must match; the gate is `scripts/plugin-host-check.mjs`, the `version_mismatch` code). Bump with
+  `scripts/version-bump-plugin.sh <X.Y.Z>` (strictly greater than the current one; creates no
+  commit). The current version is **0.2.0**, `synth.pack.host` is `">=0.14.3"`.
+- **Build.** `pnpm --filter @itphx/synth-plugin-memory build` (or `prepack`, invoked by `pnpm publish`
+  too); it is part of `build:release` and of the release jobs in `.gitverse/workflows/release.yaml`
+  (before the dependent packages are built).
+- **Publishing.** A separate idempotent script
+  `scripts/publish-plugin.sh [registry] [--tag <t>] [--dry-run] [--force] [--no-verify]`: the default
+  registry is `https://git.itphx.ru/api/packages/itphx/npm/`, the token is
+  `GITEA_NPM_TOKEN`/`GITEA_TOKEN`/`GV_GITEA_TOKEN` (or the already configured npm config); the version
+  is already in the registry → skip (`--force` — do not skip).
+- **Four registries — alongside the other packages:**
+  - `scripts/publish-packages.sh` (Gitea/GitVerse/GitHub; in a release — `publish-gitea-npm` and the
+    other jobs of `release.yaml`): publishes the plugin via `publish-plugin.sh` using its own version;
+    with `VERSION_OVERRIDE` the plugin publication is skipped (its version does not depend on the
+    product version);
+  - `scripts/publish-beta.sh`: a plugin beta — its own suffix `<plugin-version>-beta.<ts>.<sha>`;
+    `synth.pack` and `package.json` temporarily receive the beta version;
+  - `scripts/publish.sh` (npmjs/GitVerse manually): the plugin is published last, using its own version;
+  - `scripts/beta-prune.sh`: beta retention of the plugin — separately, by its own numbering (the same
+    `KEEP`).
+- **Image.** `docker/Dockerfile.backend` pulls `@itphx/synth-plugin-memory@<version from package.json>`
+  from the npm registry (`ARG PLUGIN_REGISTRY`, `ARG PLUGIN_MEMORY_VERSION`); the local staging
+  (`docker/plugins/` and the staging script) is no longer used.
+
 ## `pnpm publish` instead of `npm publish`
 
 `npm publish` does **not rewrite** `workspace:*` in dependencies — the published packages break for npm consumers (`workspace:*` is not resolved). `pnpm publish` automatically replaces `workspace:*` with the actual versions of the workspace packages, so it is the one used.
@@ -321,6 +353,30 @@ Environment variables: `NPM_TOKEN`, `GV_TOKEN`, `GITEA_TOKEN`, `NPM_REGISTRY`, `
 
 Note: the GitVerse npm registry does not support `/-/whoami` (404) — authorization is verified by an actual publish.
 
+### `publish-plugin.sh` — publishing the memory plugin
+
+```bash
+./scripts/publish-plugin.sh [registry] [--tag <t>] [--dry-run] [--force] [--no-verify]
+# the default: https://git.itphx.ru/api/packages/itphx/npm/
+```
+
+Idempotent: if the version from `packages/plugin-memory/package.json` is already visible in the
+registry (`pnpm view`) → the publication is skipped (`--force` — do not skip). Steps: the idempotency
+check → the build (`pnpm --filter @itphx/synth-plugin-memory build`) → `pnpm publish --access public
+--no-git-checks` → a visibility check of the version (up to ~2 min; disabled by `--no-verify`). The
+token is `GITEA_NPM_TOKEN`/`GITEA_TOKEN`/`GV_GITEA_TOKEN` (a temporary npmrc is assembled) or the
+already configured npm config; `--dry-run` needs no token.
+
+### `version-bump-plugin.sh` — plugin version bump
+
+```bash
+./scripts/version-bump-plugin.sh 0.3.0
+```
+
+Edits `packages/plugin-memory/package.json` and `packages/plugin-memory/synth.pack` (both versions must
+match — the gate `plugin-host-check.mjs`, the `version_mismatch` code). The new version is a strict
+semver `X.Y.Z` and strictly greater than the current one; creates no commit.
+
 ### `release-github.sh` — GitHub mirror backfill
 
 ```bash
@@ -429,9 +485,10 @@ publish.
 
 1. **Tag → CI.** `git push origin v<version>` starts `release.yaml`: gates (`release-notes`,
    `lint-and-test`, `security-gate`), build, CHANGELOG.
-2. **npm to Gitea (automatic).** `publish-gitea-npm` publishes the 8 packages to
+2. **npm to Gitea (automatic).** `publish-gitea-npm` publishes the 8 packages and the memory plugin
+   `@itphx/synth-plugin-memory` (by its own version, via `scripts/publish-plugin.sh`) to
    `https://git.itphx.ru/api/packages/itphx/npm/` (token `GT_TOKEN`). This is the instance's **main**
-   registry: `synth` is installed from it, and the images take their packages from it.
+   registry: `synth` is installed from it, and the images take their packages and the plugin from it.
 3. **Images and chart (automatic).** `build-docker` builds `synth`, `synth-backend`, `synth-ui` from
    the packages published to Gitea (`--build-arg NPM_REGISTRY=…`), `publish-images-gitea` — flavor
    images and the provisioner, `publish-helm` — the `synth-<version>` chart.
@@ -468,8 +525,10 @@ The split is done via `paths`/`paths-ignore`: `ci.yaml` has `docs/**` and `**/*.
 
 `pnpm install --frozen-lockfile` → `pnpm --filter @itphx/synth-shared build` (required before
 typecheck) → `pnpm --filter @itphx/synth-core build` (needed by the backend and by typecheck of the
-storage driver) → `pnpm --filter @itphx/synth-executor build` (types reference the core dist) →
-`pnpm --filter @itphx/synth-storage-postgres build` → `pnpm typecheck` → `pnpm lint` → `pnpm test`.
+storage driver) → `pnpm --filter @itphx/synth-plugin-memory build` (the memory plugin, ADR-161; in
+the release jobs — alongside the others) → `pnpm --filter @itphx/synth-executor build` (types
+reference the core dist) → `pnpm --filter @itphx/synth-storage-postgres build` → `pnpm typecheck` →
+`pnpm lint` → `pnpm test`.
 
 Without the shared/core builds, typecheck cannot find the types. Recursive tasks
 (`pnpm typecheck`/`lint`/`test` = `pnpm --recursive run …`) follow the **intentional** cycles

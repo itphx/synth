@@ -63,7 +63,9 @@ import { isAbsolute, join, relative, resolve } from 'node:path';
 import {
   generateId,
   installPolicyDecision,
+  normalizePluginRegistry,
   packManifestSchema,
+  SYNTH_VERSION,
   trustLevelRank,
   validatePackManifest,
 } from '@itphx/synth-shared';
@@ -76,6 +78,7 @@ import type {
   PluginAuditReason,
   PluginLockEntry,
   PluginLockPrevious,
+  PluginOutdatedItem,
   PluginScanVerdict,
   PluginsConfig,
 } from '@itphx/synth-shared';
@@ -104,11 +107,20 @@ import {
   releaseFromQuarantine,
   stagePluginBundle,
 } from './layout.js';
-import type { PluginHost } from './plugin-host.js';
+import { DEFAULT_EXTENSION_CONTRACT_VERSION, type PluginHost } from './plugin-host.js';
+import { readExactHostExceptions } from './exact-host-exceptions.js';
+import { checkManifestCompatibility } from './host-compat.js';
 import { createPluginScanHook } from './scan/hook.js';
 import { isBinaryContent } from './scan/scanner.js';
-import type { PluginSourceContext, PluginSourceRequest, ResolvedPluginSource } from './sources.js';
+import { writePluginEnabled } from './settings.js';
+import type {
+  PluginSourceContext,
+  PluginSourceRequest,
+  ResolvedPluginSource,
+} from './sources.js';
 import { resolvePluginSource } from './sources.js';
+import type { PluginOutdatedOptions } from './update-check.js';
+import { findOutdatedPlugins } from './update-check.js';
 
 /** Имя файла манифеста (`synth.pack`, ADR-086 §5). */
 const MANIFEST_FILE = 'synth.pack';
@@ -151,6 +163,19 @@ export interface PluginInstallerDeps {
    * применяются (сравнивать не с чем) — остальные гейты работают как прежде.
    */
   approvals: PluginApprovalStore;
+  /**
+   * Версия host-приложения (Synth) — сверяется с `host` манифеста при установке
+   * и обновлении (тот же семвер-гейт, что на активации в `PluginHost`).
+   *
+   * По умолчанию — `SYNTH_VERSION` (как `PluginRuntime`/`PluginHost` в сборке
+   * приложения); параметр нужен тестам и переиспользованию.
+   */
+  hostVersion?: string;
+  /**
+   * Версия контракта Extension API, который предоставляет хост
+   * (по умолчанию — `DEFAULT_EXTENSION_CONTRACT_VERSION`, как у `PluginHost`).
+   */
+  contractVersion?: string;
   /** Логгер (по умолчанию — `console.warn`). */
   logger?: PluginLogger;
   /** Инъекция часов — для детерминированных тестов (ISO-8601). */
@@ -169,6 +194,8 @@ export interface PluginInstallRequest {
   identifier?: string;
   /** Pin источника (sha/тег) — обязателен для воспроизводимого update. */
   ref?: string;
+  /** ADR-090: нормализованный npm-реестр источника (только `source === 'npm'`). */
+  registry?: string;
   /** `deploy` (бандл в образе) | `runtime` (по умолчанию). */
   installKind?: 'deploy' | 'runtime';
   /** Активировать после установки (по умолчанию `false`). */
@@ -406,15 +433,20 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 /**
  * Снимок записи lock как ступени отката (`PluginLockPrevious`).
  *
- * Хранится ровно то, что нужно для возврата: версия, content-hash, точка входа
- * и время установки. Источник/pin/доверие — свойства плагина, а не версии,
- * поэтому остаются в основной записи.
+ * Хранится ровно то, что нужно для возврата: версия, content-hash, точка входа,
+ * время установки и провенанс версии (`ref`/`scan_verdict`/`registry`) —
+ * `rollback` восстанавливает их из снимка. Источник/идентификатор/доверие —
+ * свойства плагина, а не версии, поэтому остаются в основной записи.
  */
 function previousOf(entry: PluginLockEntry): PluginLockPrevious {
   return {
     version: entry.version,
     content_hash: entry.content_hash,
     ...(entry.entry ? { entry: entry.entry } : {}),
+    // ADR-090: провенанс версии для rollback (не терять ref/вердикт/реестр).
+    ...(entry.ref ? { ref: entry.ref } : {}),
+    scan_verdict: entry.scan_verdict,
+    ...(entry.registry ? { registry: entry.registry } : {}),
     installed_at: entry.installed_at,
   };
 }
@@ -601,6 +633,10 @@ export class PluginInstaller {
   private readonly _approvals: PluginApprovalStore;
   /** Встроенный сканер (Ф2) — используется, когда явный хук не задан. */
   private readonly _builtinScan: PluginScanHook;
+  /** Версия Synth для семвер-гейта при установке/обновлении. */
+  private readonly _hostVersion: string;
+  /** Версия контракта Extension API (как у `PluginHost`). */
+  private readonly _contractVersion: string;
   private readonly _logger: PluginLogger;
   private readonly _now: () => string;
 
@@ -612,6 +648,8 @@ export class PluginInstaller {
     this._host = deps.host;
     this._scan = deps.scan;
     this._approvals = deps.approvals;
+    this._hostVersion = deps.hostVersion ?? SYNTH_VERSION;
+    this._contractVersion = deps.contractVersion ?? DEFAULT_EXTENSION_CONTRACT_VERSION;
     this._builtinScan = createPluginScanHook();
     this._logger = deps.logger ?? {
       warn: (message: string) => {
@@ -628,6 +666,8 @@ export class PluginInstaller {
    *
    * Порядок проверок (важен, каждый шаг fail-closed):
    * 1. манифест (`synth.pack`: JSON, `validatePackManifest`, `kind: 'plugin'`);
+   * 1б. совместимость с хостом (семвер-гейт `checkExtensionCompatibility` →
+   *    `plugin.contract_mismatch`/`plugin.host_mismatch` — до записи куда-либо);
    * 2. состав бандла + content-hash (детерминированный обход);
    * 3. скан выключен, а исполнение включено → отказ
    *    (`plugin.scan_disabled_with_execution`);
@@ -639,6 +679,13 @@ export class PluginInstaller {
   async installFromDirectory(request: PluginInstallRequest): Promise<PluginInstallOutcome> {
     const actor = request.actor ?? 'system';
     const installKind = request.installKind ?? 'runtime';
+    // ADR-090: нормализованный реестр npm-источника + эффективный trust
+    // (доверенный реестр поднимает запрошенный уровень до `trusted`).
+    const registry =
+      request.source === 'npm' && request.registry
+        ? normalizePluginRegistry(request.registry) || undefined
+        : undefined;
+    const trustLevel = this._effectiveTrustLevel(request.trustLevel, request.source, registry);
 
     // ── Шаг 1: манифест ───────────────────────────────────────────────
     const manifestRead = await readPluginManifest(request.dir);
@@ -650,7 +697,7 @@ export class PluginInstaller {
         outcome: 'rejected',
         reason: 'plugin.manifest_invalid',
         actor,
-        trustLevel: request.trustLevel,
+        trustLevel: trustLevel,
         source: request.source,
       });
       return {
@@ -663,6 +710,23 @@ export class PluginInstaller {
     }
     const manifest = manifestRead.manifest;
     const { name, version } = manifest;
+
+    // ── Шаг 1б: совместимость с хостом (семвер-гейт, ADR-090) ──────────
+    // Тот же гейт, что на активации (`PluginHost._checkSemver`), но **до**
+    // записи в lock/раскладку: несовместимый бандл не должен попадать в lock,
+    // чтобы отказывать потом только на активации (и молча на старте).
+    const compatibility = await this._checkHostCompatibility(manifest);
+    if (!compatibility.ok) {
+      return this._rejectInstall({
+        name,
+        version,
+        actor,
+        reason: compatibility.reason,
+        message: compatibility.message,
+        request,
+        mode: manifest.mode,
+      });
+    }
 
     // ── Шаг 2: состав бандла и content-hash ───────────────────────────
     // Бинарные файлы в хеш не входят (хеш = код/текстовые ассеты, как у
@@ -707,14 +771,14 @@ export class PluginInstaller {
     }
 
     // ── Шаг 4: trust-floor (до install-policy, как в PluginHost) ──────
-    if (trustLevelRank(request.trustLevel) > trustLevelRank(this._config.trustFloor)) {
+    if (trustLevelRank(trustLevel) > trustLevelRank(this._config.trustFloor)) {
       return this._rejectInstall({
         name,
         version,
         actor,
         reason: 'plugin.trust_below_floor',
         message:
-          `Уровень доверия плагина «${request.trustLevel}» ниже trust-floor инстанса ` +
+          `Уровень доверия плагина «${trustLevel}» ниже trust-floor инстанса ` +
           `«${this._config.trustFloor}» — установка запрещена.`,
         request,
         contentHash,
@@ -729,7 +793,7 @@ export class PluginInstaller {
       manifest,
       files,
       rootDir: request.dir,
-      trustLevel: request.trustLevel,
+      trustLevel: trustLevel,
       installKind,
       source: request.source,
       identifier: request.identifier,
@@ -773,7 +837,7 @@ export class PluginInstaller {
 
     // ── Шаг 7: install-policy ─────────────────────────────────────────
     const action = installPolicyDecision({
-      trust: request.trustLevel,
+      trust: trustLevel,
       verdict: scan.verdict,
       kind: 'plugin',
     });
@@ -807,10 +871,11 @@ export class PluginInstaller {
       source: request.source,
       contentHash,
       fetchedAt: this._now(),
-      trustLevel: request.trustLevel,
+      trustLevel: trustLevel,
       installKind,
       ...(request.identifier ? { identifier: request.identifier } : {}),
       ...(request.ref ? { ref: request.ref } : {}),
+      ...(registry ? { registry } : {}),
     });
 
     if (action === 'ask') {
@@ -826,7 +891,7 @@ export class PluginInstaller {
         outcome: 'rejected',
         reason: 'plugin.approval_required',
         actor,
-        trustLevel: request.trustLevel,
+        trustLevel: trustLevel,
         scanVerdict: scan.verdict,
         scanPerformed: scan.performed,
         scanFindings: scan.findings,
@@ -858,7 +923,7 @@ export class PluginInstaller {
         name,
         version,
         source: request.source,
-        trustLevel: request.trustLevel,
+        trustLevel: trustLevel,
         verdict: scan.verdict,
         contentHash,
         entry,
@@ -866,6 +931,7 @@ export class PluginInstaller {
         ...(execution.remoteEntry ? { remoteEntry: execution.remoteEntry } : {}),
         ...(request.identifier ? { identifier: request.identifier } : {}),
         ...(request.ref ? { ref: request.ref } : {}),
+        ...(registry ? { registry } : {}),
         ...(keepPrevious && previous ? { previous: previousOf(previous) } : {}),
       }),
     );
@@ -875,7 +941,7 @@ export class PluginInstaller {
       version,
       outcome: 'ok',
       actor,
-      trustLevel: request.trustLevel,
+      trustLevel: trustLevel,
       scanVerdict: scan.verdict,
       scanPerformed: scan.performed,
       scanFindings: scan.findings,
@@ -885,6 +951,11 @@ export class PluginInstaller {
     });
 
     await this._cleanupPreviousVersion(name, previous?.version, version, keepPrevious);
+
+    // ADR-090: новый установленный плагин — **включён по умолчанию**
+    // (`plugins.json`, поле `enabled`). Повторная установка/обновление
+    // (запись lock уже была) состояние владельца сохраняют.
+    if (!previous) await this._saveEnabled(name, true);
 
     const activated = request.activate
       ? await this._activate({
@@ -896,7 +967,7 @@ export class PluginInstaller {
           entry,
           ...(execution.remoteEntry ? { remoteEntry: execution.remoteEntry } : {}),
           contentHash,
-          trustLevel: request.trustLevel,
+          trustLevel: trustLevel,
           installKind,
           source: request.source,
           actor,
@@ -932,10 +1003,23 @@ export class PluginInstaller {
    */
   async installFromSource(request: PluginInstallFromSourceRequest): Promise<PluginInstallOutcome> {
     const actor = request.actor ?? 'system';
+    // ADR-090: реестр источника — явный из запроса, из контекста или
+    // сконфигурированный (`plugins.registry`); источники кроме npm его не используют.
+    const registry =
+      request.registry?.trim() ||
+      request.sourceContext?.registry?.trim() ||
+      this._config.registry?.trim() ||
+      undefined;
+    const sourceRequest = registry ? { ...request, registry } : request;
+    const effectiveTrust = this._effectiveTrustLevel(
+      request.trustLevel,
+      request.kind,
+      registry,
+    );
 
     let resolved: ResolvedPluginSource;
     try {
-      resolved = await resolvePluginSource(request, request.sourceContext ?? {});
+      resolved = await resolvePluginSource(sourceRequest, request.sourceContext ?? {});
     } catch (err) {
       return this._rejectInstall({
         actor,
@@ -943,7 +1027,7 @@ export class PluginInstaller {
         message:
           `Не удалось получить бандл плагина из источника «${request.kind}» ` +
           `(${request.ref}): ${err instanceof Error ? err.message : String(err)}`,
-        trustLevel: request.trustLevel,
+        trustLevel: effectiveTrust,
         source: request.kind,
       });
     }
@@ -955,6 +1039,7 @@ export class PluginInstaller {
         source: resolved.source,
         ...(resolved.identifier ? { identifier: resolved.identifier } : {}),
         ...(resolved.ref ? { ref: resolved.ref } : {}),
+        ...(resolved.registry ? { registry: resolved.registry } : {}),
         ...(request.installKind ? { installKind: request.installKind } : {}),
         ...(request.activate ? { activate: true } : {}),
         actor,
@@ -1071,6 +1156,7 @@ export class PluginInstaller {
         source: resolved.source,
         ...(resolved.identifier ? { identifier: resolved.identifier } : {}),
         ...(resolved.ref ? { ref: resolved.ref } : {}),
+        ...(resolved.registry ? { registry: resolved.registry } : {}),
         installKind: opts.installKind ?? 'runtime',
         // Ступень отката: каталог прежней версии остаётся, в lock — `previous`.
         keepPrevious: true,
@@ -1109,12 +1195,17 @@ export class PluginInstaller {
             ...(updated?.entry ? { entry: updated.entry } : {}),
             ...(updated?.remote_entry ? { remoteEntry: updated.remote_entry } : {}),
             contentHash: installed.contentHash,
-            trustLevel: entry.trust_level,
+            // Эффективное доверие (с учётом доверенного реестра) — как в lock.
+            trustLevel: updated?.trust_level ?? entry.trust_level,
             installKind: opts.installKind ?? 'runtime',
             source: resolved.source,
             actor,
           })
         : undefined;
+      // Успешная активация после обновления = плагин включён владельцем:
+      // флаг сохраняется, иначе после рестарта он бы не поднялся (а при
+      // `activate: true` — расходился бы с фактическим состоянием).
+      if (activated?.outcome === 'activated') await this._saveEnabled(name, true);
 
       return {
         outcome: 'updated',
@@ -1195,16 +1286,22 @@ export class PluginInstaller {
     }
 
     // Swap: текущая версия становится ступенью отката. `installed_at` записи —
-    // исходный (иммутабелен), меняется только `updated_at`.
+    // исходный (имутабелен), меняется только `updated_at`.
+    // Провенанс возвращаемой версии — из `previous` (ref/скан/реестр),
+    // а не от текущей версии; у legacy-записей без него — текущий.
+    const restoredRef = previous.ref ?? entry.ref;
+    const restoredVerdict = previous.scan_verdict ?? entry.scan_verdict;
+    const restoredRegistry = previous.registry ?? entry.registry;
     await this._lock.save({
       name: entry.name,
       version: previous.version,
       source: entry.source,
       ...(entry.identifier ? { identifier: entry.identifier } : {}),
       trust_level: entry.trust_level,
-      scan_verdict: entry.scan_verdict,
+      scan_verdict: restoredVerdict,
       content_hash: previous.content_hash,
-      ...(entry.ref ? { ref: entry.ref } : {}),
+      ...(restoredRef ? { ref: restoredRef } : {}),
+      ...(restoredRegistry ? { registry: restoredRegistry } : {}),
       ...(previous.entry ? { entry: previous.entry } : {}),
       // Режим исполнения и серверная точка входа — свойства плагина, не версии.
       ...(entry.mode ? { mode: entry.mode } : {}),
@@ -1221,7 +1318,7 @@ export class PluginInstaller {
       outcome: 'ok',
       actor,
       trustLevel: entry.trust_level,
-      scanVerdict: entry.scan_verdict,
+      scanVerdict: restoredVerdict,
       contentHash: previous.content_hash,
       source: entry.source,
     });
@@ -1365,6 +1462,19 @@ export class PluginInstaller {
     }
     const manifest = manifestRead.manifest;
     const version = manifest.version;
+    // Семвер-гейт — тот же, что при установке: подтверждение бандла,
+    // ставшего несовместимым (обновился хост), установкой не считается.
+    const compatibility = await this._checkHostCompatibility(manifest, 'Подтверждение отклонено.');
+    if (!compatibility.ok) {
+      return this._rejectInstall({
+        name,
+        version,
+        actor,
+        reason: compatibility.reason,
+        message: compatibility.message,
+        mode: manifest.mode,
+      });
+    }
     const { files } = await collectBundleFiles(qdir);
     const contentHash = computePluginContentHash(files);
     const entry = resolvePluginEntry(files);
@@ -1372,8 +1482,18 @@ export class PluginInstaller {
     // Провенанс карантина (доверие/источник/вид установки) — из
     // `PLUGIN_INTEGRITY.json`; нужен и для аудита, и для повторных гейтов.
     const integrity = await readIntegrityFile(qdir);
-    const trustLevel: CatalogTrustLevel = integrity?.trust_level ?? 'community';
+    const registry =
+      integrity?.registry && integrity.registry.trim()
+        ? normalizePluginRegistry(integrity.registry) || undefined
+        : undefined;
     const source = integrity?.source ?? 'unknown';
+    // ADR-090: доверие по адресу реестра действует и на подтверждении
+    // карантинного бандла (интегральный `trust_level` мог быть `community`).
+    const trustLevel = this._effectiveTrustLevel(
+      integrity?.trust_level ?? 'community',
+      source,
+      registry,
+    );
 
     // ── Подтверждение (ADR-090 п. 9): привязка к content-hash, срок 24 ч ──
     // Подтверждение выдано при постановке бандла в карантин и лежит **вне**
@@ -1577,6 +1697,7 @@ export class PluginInstaller {
         ...(remoteEntry ? { remoteEntry } : {}),
         ...(integrity.identifier ? { identifier: integrity.identifier } : {}),
         ...(integrity.ref ? { ref: integrity.ref } : {}),
+        ...(registry ? { registry } : {}),
       }),
     );
     await this._writeAudit({
@@ -1597,6 +1718,9 @@ export class PluginInstaller {
     // Подтверждение — тоже установка: каталог предыдущей версии убирается
     // (если плагин не активен), как и в `installFromDirectory`.
     await this._cleanupPreviousVersion(name, existing?.version, version);
+
+    // Новый плагин (записи lock не было) — включён по умолчанию.
+    if (!existing) await this._saveEnabled(name, true);
 
     const activated = opts.activate
       ? await this._activate({
@@ -1698,6 +1822,27 @@ export class PluginInstaller {
     return this._lock.list();
   }
 
+  // ── Обнаружение обновлений ─────────────────────────────────────────
+
+  /**
+   * Доступные обновления плагинов из npm (ADR-090) — только чтение (ни lock,
+   * ни раскладка, ни аудит не меняются).
+   *
+   * Правила отбора и разбор ответа реестра — шов `engine/plugins/update-check.ts`:
+   * обходятся только записи `source: 'npm'` (у `local`/`url`/`deploy` нет
+   * реестра версий); реестр — `entry.registry` → `plugins.registry` → дефолтный;
+   * `available` — только если кандидат (`dist-tags.latest`, иначе старшая
+   * версия) **строго больше** установленной; сбой реестра — `available: null` +
+   * `error`, остальные плагины обрабатываются.
+   */
+  async outdated(opts: PluginOutdatedOptions = {}): Promise<PluginOutdatedItem[]> {
+    return findOutdatedPlugins({
+      entries: await this._lock.list(),
+      ...(this._config.registry ? { defaultRegistry: this._config.registry } : {}),
+      ...(opts.sourceContext ? { sourceContext: opts.sourceContext } : {}),
+    });
+  }
+
   // ── Управляемость (Ф5в) ─────────────────────────────────────────────
 
   /**
@@ -1765,6 +1910,48 @@ export class PluginInstaller {
   // ── Вспомогательное ────────────────────────────────────────────────
 
   /**
+   * Семвер-гейт установки/подтверждения (ADR-090): `contracts` и `host`
+   * манифеста против версий хоста.
+   *
+   * Тот же шов, что у `PluginHost._checkSemver` (`engine/plugins/host-compat.ts`):
+   * сначала контракт, потом host, `plugins.exactHostExceptions` — точные
+   * исключения. В отличие от активации, проверка идёт **до** записи в lock и
+   * раскладки: несовместимый бандл не становится установленным.
+   */
+  private async _checkHostCompatibility(
+    manifest: PackManifest,
+    refusal = 'Установка отклонена.',
+  ): Promise<{ ok: true } | { ok: false; reason: PluginAuditReason; message: string }> {
+    const result = checkManifestCompatibility({
+      ...(manifest.contracts ? { contracts: manifest.contracts } : {}),
+      ...(manifest.host !== undefined ? { host: manifest.host } : {}),
+      hostVersion: this._hostVersion,
+      contractVersion: this._contractVersion,
+      exactHostExceptions: await readExactHostExceptions(this._config.exactHostExceptions),
+    });
+    // Текст отказа дополнен действием (у хоста та же причина звучит как отказ
+    // активации): в ответе и аудите видно, что именно произошло.
+    return result.ok ? result : { ...result, message: `${result.message} ${refusal}` };
+  }
+
+  /**
+   * Сохранить флаг `enabled` плагина в `plugins.json` (ADR-090).
+   *
+   * Best-effort: сбой записи — предупреждение в лог, а не отказ операции
+   * (установка/обновление уже состоялись; отсутствие флага — тоже «включён»).
+   */
+  private async _saveEnabled(name: string, enabled: boolean): Promise<void> {
+    try {
+      await writePluginEnabled({ path: this._layout.settingsPath, plugin: name, enabled });
+    } catch (err) {
+      this._logger.warn(
+        `не удалось сохранить флаг enabled плагина «${name}» в plugins.json: ` +
+          `${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  /**
    * Источник обновления по записи lock → запрос резолвера (или причина отказа).
    *
    * Клиент не выбирает источник при `update` (иначе «обновление» могло бы
@@ -1775,7 +1962,13 @@ export class PluginInstaller {
     entry: PluginLockEntry,
     opts: PluginUpdateOptions,
   ): Promise<
-    | { kind: 'dir' | 'archive' | 'npm' | 'url'; ref: string; version?: string; sha256?: string }
+    | {
+        kind: 'dir' | 'archive' | 'npm' | 'url';
+        ref: string;
+        version?: string;
+        sha256?: string;
+        registry?: string;
+      }
     | { message: string }
   > {
     const identifier = entry.identifier?.trim();
@@ -1788,7 +1981,15 @@ export class PluginInstaller {
               'источник обновления не восстановить, поставьте нужную версию установкой.',
           };
         }
-        return { kind: 'npm', ref: identifier, version: opts.version?.trim() || 'latest' };
+        // ADR-090: реестр из записи lock, у legacy-записей — сконфигурированный.
+        const registry =
+          normalizePluginRegistry(entry.registry ?? this._config.registry ?? '') || undefined;
+        return {
+          kind: 'npm',
+          ref: identifier,
+          version: opts.version?.trim() || 'latest',
+          ...(registry ? { registry } : {}),
+        };
       }
       case 'local': {
         if (!identifier) {
@@ -1838,6 +2039,29 @@ export class PluginInstaller {
     } catch {
       return false;
     }
+  }
+
+  /**
+   * ADR-090: эффективный уровень доверия при установке/обновлении.
+   *
+   * Если источник — `npm` и нормализованный реестр входит в
+   * `plugins.trustedRegistries`, плагин получает `trusted` (если запрошенный
+   * уровень ниже по доверию, т.е. `community`); более высокий явно запрошенный
+   * уровень (`verified`/`builtin`) не понижается. Иначе — запрошенный уровень.
+   */
+  private _effectiveTrustLevel(
+    requested: CatalogTrustLevel,
+    source: string,
+    registry?: string,
+  ): CatalogTrustLevel {
+    if (source !== 'npm' || !registry) return requested;
+    const normalized = normalizePluginRegistry(registry);
+    if (!normalized) return requested;
+    const trusted = (this._config.trustedRegistries ?? []).some(
+      (value) => normalizePluginRegistry(value) === normalized,
+    );
+    if (!trusted) return requested;
+    return trustLevelRank(requested) > trustLevelRank('trusted') ? 'trusted' : requested;
   }
 
   /**
@@ -2234,6 +2458,8 @@ export class PluginInstaller {
     remoteEntry?: string;
     identifier?: string;
     ref?: string;
+    /** ADR-090: нормализованный npm-реестр источника. */
+    registry?: string;
     /** Ступень отката (update): снимок прежней записи. */
     previous?: PluginLockPrevious;
   }): PluginLockEntry {
@@ -2247,6 +2473,7 @@ export class PluginInstaller {
       scan_verdict: input.verdict,
       content_hash: input.contentHash,
       ...(input.ref ? { ref: input.ref } : {}),
+      ...(input.registry ? { registry: input.registry } : {}),
       entry: input.entry,
       ...(input.mode ? { mode: input.mode } : {}),
       ...(input.remoteEntry ? { remote_entry: input.remoteEntry } : {}),
@@ -2271,8 +2498,13 @@ export class PluginInstaller {
     scan?: ScanSummary;
   }): Promise<PluginInstallOutcome> {
     const name = input.name ?? '';
-    const trustLevel = input.trustLevel ?? input.request?.trustLevel;
-    const source = input.source ?? input.request?.source;
+    const request = input.request;
+    const trustLevel =
+      input.trustLevel ??
+      (request
+        ? this._effectiveTrustLevel(request.trustLevel, request.source, request.registry)
+        : undefined);
+    const source = input.source ?? request?.source;
     await this._writeAudit({
       action: 'install',
       plugin: name,

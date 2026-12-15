@@ -76,6 +76,10 @@ import {
 } from './061-drop-builtin-memory-pipelines.js';
 import { MIGRATION_062_MEMORY_SCOPES, MIGRATION_062_NAME } from './062-memory-scopes.js';
 import { MIGRATION_063_MEMORY_SECRET_SCAN, MIGRATION_063_NAME } from './063-memory-secret-scan.js';
+import {
+  MIGRATION_064_PLUGIN_LOCK_REGISTRY,
+  MIGRATION_064_NAME,
+} from './064-plugin-lock-registry.js';
 import { MIGRATIONS, latestSchemaVersion } from './index.js';
 
 describe('миграция 023_session_worktree (ADR-114)', () => {
@@ -1313,14 +1317,12 @@ describe('миграция 062_memory_scopes (ADR-160, Ф6/Ф11)', () => {
 });
 
 describe('миграция 063_memory_secret_scan (ADR-160, S13 п.5)', () => {
-  it('зарегистрирована в реестре под версией 63 и последняя', () => {
+  it('зарегистрирована в реестре под версией 63', () => {
     const migration = MIGRATIONS.find((m) => m.version === 63);
     expect(migration).toBeDefined();
     expect(migration!.id).toBe(MIGRATION_063_NAME);
     expect(migration!.id).toBe('063_memory_secret_scan');
     expect(migration!.sql).toBe(MIGRATION_063_MEMORY_SECRET_SCAN);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(63);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(migration!.version);
   });
 
   it('только отчёт (DO + RAISE NOTICE) по явным паттернам sk-/Bearer/DSN', () => {
@@ -1336,6 +1338,24 @@ describe('миграция 063_memory_secret_scan (ADR-160, S13 п.5)', () => {
   it('ничего не изменяет (нет UPDATE/DELETE/INSERT/ALTER/DROP)', () => {
     expect(MIGRATION_063_MEMORY_SECRET_SCAN).not.toMatch(
       /\b(UPDATE|DELETE|INSERT|ALTER|DROP)\s/i,
+    );
+  });
+});
+
+describe('миграция 064_plugin_lock_registry (ADR-090)', () => {
+  it('зарегистрирована в реестре под версией 64 и последняя', () => {
+    const migration = MIGRATIONS.find((m) => m.version === 64);
+    expect(migration).toBeDefined();
+    expect(migration!.id).toBe(MIGRATION_064_NAME);
+    expect(migration!.id).toBe('064_plugin_lock_registry');
+    expect(migration!.sql).toBe(MIGRATION_064_PLUGIN_LOCK_REGISTRY);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(64);
+    expect(latestSchemaVersion(MIGRATIONS)).toBe(migration!.version);
+  });
+
+  it('добавляет колонку registry идемпотентно', () => {
+    expect(MIGRATION_064_PLUGIN_LOCK_REGISTRY).toContain(
+      'ALTER TABLE plugin_lock ADD COLUMN IF NOT EXISTS registry text;',
     );
   });
 });

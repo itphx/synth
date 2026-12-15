@@ -3,7 +3,7 @@ import { join, dirname } from 'node:path';
 import { atomicWrite, AsyncLock } from '@itphx/synth-shared';
 import type { EgressPolicy, EgressPolicyScope, WebhooksEgressPolicy, McpServerToolSettings, LLMGatewayConfig, McpNetworkPolicy, PermissionConfig, PermissionRule, SecurityConfig, ToolsPolicy, ToolsDisabledConfig, SkillsDisabledRequest, WorkspaceOutsideRootPolicy, SynthConfig, DecisionConfig, ProxyConfig, PluginsConfig, AttachmentsConfig, AttachmentFamily, ModalityModelAssignments, ModalityModelRef, ContextWindowPolicy, ContextDefaults, StickyNotesLimits, SshMode, ExecutionRuntimeSettings, BudgetsConfig } from '@itphx/synth-shared';
 import type { BackgroundConfig, RecoveryConfig } from '@itphx/synth-shared/config';
-import { ATTACHMENT_FAMILIES, CONTEXT_WINDOW_POLICIES, DEFAULT_LLM_GATEWAY_RATE_LIMIT, DEFAULT_LLM_FILTER_TIMEOUT_MS, SSH_MODES } from '@itphx/synth-shared';
+import { ATTACHMENT_FAMILIES, CONTEXT_WINDOW_POLICIES, DEFAULT_LLM_GATEWAY_RATE_LIMIT, DEFAULT_LLM_FILTER_TIMEOUT_MS, DEFAULT_PLUGIN_REGISTRY, normalizePluginRegistry, SSH_MODES } from '@itphx/synth-shared';
 import { defaultConfig, parseAttachmentsModalities, parseExecutionRuntimeSettings, DEFAULT_SUBAGENT_MAX_INPUT_TOKENS, DEFAULT_SESSION_OPS_PER_MINUTE, DEFAULT_SESSION_MAX_AGE_MINUTES, SESSION_MAX_AGE_MINUTES_RANGE, DEFAULT_PROMPT_INJECTION_CONFIG, ENV_OVERRIDES, envOverrideName, parseEnvValue } from '@itphx/synth-shared/config';
 import type { PromptInjectionRuntimePatch } from '@itphx/synth-shared/config';
 import { DEFAULT_ASK_TIMEOUT_MS } from '../engine/permission/derive.js';
@@ -231,6 +231,10 @@ export function resolveUpdatesCheck(
  * (приоритет runtime > config > defaults).
  */
 export interface PluginsRuntimeSettings {
+  /** ADR-090: URL npm-реестра плагинов (нормализуется; дефолт — registry.npmjs.org). */
+  registry?: string;
+  /** ADR-090: реестры, плагины из которых получают trust-уровень `trusted`. */
+  trustedRegistries?: string[];
   enabled?: boolean;
   runtimeInstall?: 'allow' | 'deny';
   trustFloor?: PluginsConfig['trustFloor'];
@@ -2277,7 +2281,17 @@ export function mergePluginsConfig(
   runtime: Partial<PluginsRuntimeSettings>,
 ): PluginsConfig {
   const r = runtime ?? {};
+  const registry =
+    normalizePluginRegistry(r.registry ?? base?.registry ?? DEFAULT_PLUGIN_REGISTRY) ||
+    DEFAULT_PLUGIN_REGISTRY;
+  const trustedRegistries: string[] = [];
+  for (const value of r.trustedRegistries ?? base?.trustedRegistries ?? []) {
+    const normalized = normalizePluginRegistry(value);
+    if (normalized && !trustedRegistries.includes(normalized)) trustedRegistries.push(normalized);
+  }
   return {
+    registry,
+    trustedRegistries,
     enabled: r.enabled ?? base?.enabled ?? true,
     runtimeInstall: r.runtimeInstall ?? base?.runtimeInstall ?? 'deny',
     trustFloor: r.trustFloor ?? base?.trustFloor ?? 'trusted',

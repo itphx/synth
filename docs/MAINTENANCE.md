@@ -1897,10 +1897,25 @@ synth plugin disable synth-memory
 synth plugin remove synth-memory --yes          # --keep-files — оставить каталог бандла
 
 # 6. Обновить из источника записи lock и откатить на предыдущую версию
-synth plugin update synth-memory                # npm: latest; --version — точная
+synth plugin outdated [--json]                  # есть ли обновления (источник lock, реестр)
+synth plugin update synth-memory                # npm: latest; --version — точная; тот же реестр
+synth plugin update --all [--yes]               # обновить всё, для чего есть версия (ADR-161)
 synth plugin update synth-memory --sha256 <64-hex>   # url: обязателен новый pin
 synth plugin rollback synth-memory              # обратно — ещё раз rollback
 ```
+
+**Реестр и обновления (ADR-161).** Источник `npm` берёт метаданные/бандл из `plugins.registry`
+(дефолт `https://registry.npmjs.org`; env `SYNTH_PLUGINS_REGISTRY`, runtime-override «Настройки →
+Плагины»); нормализованный адрес пишется в `plugins.lock.json` (`registry`) и в `previous`. Реестры
+из `plugins.trustedRegistries` (env `SYNTH_PLUGINS_TRUSTED_REGISTRIES`, JSON-массив или csv) дают
+своим плагинам trust-уровень `trusted`. `synth plugin outdated [--json]` и `update --all` —
+новые команды; в UI «Плагины» — бейдж «доступно обновление» и кнопка «Обновить» до доступной
+версии (`GET /api/v2/plugins/outdated`). Совместимость (`host`/`contracts`) проверяется на
+установке/обновлении (fail-closed до записи в lock); `previous` хранит `ref`/`scan_verdict`/
+`registry` — `rollback` восстанавливает и их. Флаг `enabled`/`disabled` переживает рестарты
+(`plugins.json`, активация при старте его уважает). **Горячее применение:** в standalone
+`POST /api/v2/plugins/update` применяет обновление без перезапуска, если включён
+`plugins.runtimeInstall: allow`; CLI-операции (`synth plugin update`) по-прежнему требуют рестарта.
 
 **Источники `install <ref>`:** путь (каталог), `.tgz`/`.tar.gz`, npm-имя (`name`/`@scope/name`) или
 `https:`-URL. Вид источника определяется по `<ref>` или задаётся `--source dir|archive|npm|url`.
@@ -1929,15 +1944,20 @@ synth plugin rollback synth-memory              # обратно — ещё ра
 | Подтверждение карантина (`202`) | `POST /api/v2/plugins/:name/approve` |
 | Включить / выключить | `POST /api/v2/plugins/:name/enable` / `.../disable` |
 | Снять | `DELETE /api/v2/plugins/:name` (идемпотентно) |
-| Обновить из источника lock | `POST /api/v2/plugins/update` `{name, version?, sha256?, activate?}` → `{outcome:'unchanged'\|'updated'}` |
+| Доступные обновления | `GET /api/v2/plugins/outdated` → `{items:[{name, current, available, registry?, error?}]}` |
+| Обновить из источника lock | `POST /api/v2/plugins/update` `{name, version?, sha256?, activate?}` → `{outcome:'unchanged'\|'updated'}` (в standalone при `runtimeInstall: allow` — на лету) |
 | Откатить на предыдущую версию | `POST /api/v2/plugins/:name/rollback` → `{outcome:'rolled_back', version, previousVersion}` |
 | Политика слоя | `GET/PUT/DELETE /api/v2/settings/plugins` (`restartRequired: true`) |
 
 **Обновление** — только явная операция (`«всегда latest» нет`): источник берётся из записи lock
-(`local`/`npm`/`url`), для `url` обязателен новый `sha256`. Если бандл источника совпал по
-content-hash — `unchanged` (ничего не пишется). Иначе версия ставится теми же гейтами, что
-установка (доверие — из lock), каталог прежней версии **сохраняется**, а в lock пишется `previous` —
-одна ступень отката. `rollback` меняет текущую и предыдущую версии местами (обратим).
+(`local`/`npm`/`url`; для `npm` — ещё и `registry` записи), для `url` обязателен новый `sha256`.
+Если бандл источника совпал по content-hash — `unchanged` (ничего не пишется). Иначе версия
+ставится теми же гейтами, что установка (доверие — из lock; совместимость `host`/`contracts`
+проверяется до записи в lock), каталог прежней версии **сохраняется**, а в lock пишется
+`previous` (с провенансом `ref`/`scan_verdict`/`registry`) — одна ступень отката. `rollback`
+меняет текущую и предыдущую версии местами (обратим). `GET /api/v2/plugins/outdated` и
+`synth plugin outdated` показывают доступные версии по источнику lock (ошибка доступа к реестру —
+поле `error` элемента, остальные элементы всё равно отдаются).
 
 RBAC managed: чтение и настройки — `ADMIN`; установка/активация — `ADMIN` или service-key со scope
 `addons:install`; подтверждение карантина и снятие — **только `ADMIN`**. Локальные источники
@@ -2007,13 +2027,20 @@ admin-отключению), `mcp`/`runtime` зарезервированы. `is
 └── notes/synth.pack + dist/index.js
 ```
 
-**Как положить бандл в образ.** Соберите каталоги бандлов в `docker/plugins/` репозитория (или
-`docker/deploy-plugins/`) — Dockerfile backend скопирует их в `/opt/synth/plugins` и выставит
-`SYNTH_PLUGINS_DEPLOY_DIR`; если каталога в контексте сборки нет, образ собирается как раньше
-(каталог пуст, deploy-установка — no-op). В Helm-чарте: `backend.plugins.deployDir` (путь внутри
-контейнера), `backend.plugins.deployTrust` (доверие бандлов, по умолчанию `verified`) и
-`backend.plugins.deployVolume.*` — монтирование каталога из **существующего PVC** (плагины
-обновляются без пересборки образа).
+**Как положить бандл в образ (ADR-161).** Бандл больше не стейджится локально: `docker/Dockerfile.backend`
+(стадия `build`, до `COPY . .`) тянет пакет из npm-реестра через `npm pack` и раскладывает
+`synth.pack` + `dist/` в `/out/deploy-plugins/synth-memory` → `/opt/synth/plugins`. Параметры
+сборки: `ARG PLUGIN_REGISTRY` (дефолт — `https://git.itphx.ru/api/packages/itphx/npm/`) и
+`ARG PLUGIN_MEMORY_VERSION` (пусто → версия из `packages/plugin-memory/package.json`;
+`none`/`off`/`skip` → плагин не тянется, `/opt/synth/plugins` пуст, deploy-установка — no-op).
+Сеть на этапе сборки обязательна; если реестр потребует токен, он монтируется в `$HOME/.npmrc`
+(BuildKit-секрет) и в слои образа не попадает. Прежний локальный стейджинг deploy-плагинов
+(раскладка `docker/plugins/` и скрипт стейджинга) удалён; `synth-deploy/scripts/build-and-publish.sh` перед
+сборкой образов публикует версию плагина в Gitea (`scripts/publish-plugin.sh`, идемпотентно;
+`GITEA_NPM_REGISTRY`, `PLUGIN_MEMORY_VERSION` — env скрипта). В Helm-чарте:
+`backend.plugins.deployDir` (путь внутри контейнера), `backend.plugins.deployTrust` (доверие
+бандлов, по умолчанию `verified`) и `backend.plugins.deployVolume.*` — монтирование каталога из
+**существующего PVC** (плагины обновляются без пересборки образа).
 
 **Что происходит при старте.** Backend сначала **ставит** бандлы из каталога и только потом
 активирует установленное из `plugins.lock.json`. Установка идёт тем же конвейером, что ручная:

@@ -423,6 +423,32 @@ describe('pluginsHybridConfigSchema (ADR-090 Ф7)', () => {
       allow: ['a'],
     });
   });
+
+  it('plugins.registry/trustedRegistries: дефолты и нормализация URL', () => {
+    const defaults = pluginsConfigSchema.parse({});
+    expect(defaults.registry).toBe('https://registry.npmjs.org');
+    expect(defaults.trustedRegistries).toEqual([]);
+
+    const parsed = pluginsConfigSchema.parse({
+      registry: ' HTTPS://Git.Example.COM/api/packages/itphx/npm/ ',
+      trustedRegistries: [
+        'https://Git.Example.COM/api/packages/itphx/npm/',
+        'https://registry.npmjs.org/',
+      ],
+    });
+    expect(parsed.registry).toBe('https://git.example.com/api/packages/itphx/npm');
+    expect(parsed.trustedRegistries).toEqual([
+      'https://git.example.com/api/packages/itphx/npm',
+      'https://registry.npmjs.org',
+    ]);
+  });
+
+  it('plugins.registry/trustedRegistries: невалидный URL отклоняется', () => {
+    expect(pluginsConfigSchema.safeParse({ registry: 'not a url' }).success).toBe(false);
+    expect(
+      pluginsConfigSchema.safeParse({ trustedRegistries: ['ftp://example.com/npm'] }).success,
+    ).toBe(false);
+  });
 });
 
 /**

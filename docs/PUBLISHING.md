@@ -14,6 +14,37 @@ shared → core → executor → storage-postgres → ui → backend → sdk →
 
 Порядок задан иерархией зависимостей: `@itphx/synth-shared` — фундамент, `@itphx/synth-core` импортирует shared, `@itphx/synth-executor` — исполнитель агентских команд (`dependencies`: `@itphx/synth-shared`, `peerDependencies`: `@itphx/synth-core`, ADR-077), `@itphx/synth-storage-postgres` — опциональный драйвер слоя хранения (`peerDependencies: @itphx/synth-core`, `pg` — `optionalDependencies`, ADR-097), `@itphx/synth-backend`/`@itphx/synth-ui` импортируют core, `@itphx/synth-sdk` — тонкий клиент публичного API над shared (ADR-052), `@itphx/synth` — тонкая обёртка над core/ui/shared (ADR-038).
 
+## Плагин памяти (`@itphx/synth-plugin-memory`, ADR-161)
+
+Ещё один публикуемый пакет — плагин памяти `@itphx/synth-plugin-memory` (`synth-memory`,
+`packages/plugin-memory/`). Он **вне** восьмёрки и живёт на **независимой** semver-версии:
+`scripts/version-bump.sh` её не трогает, порядок зависимостей восьмёрки к нему не относится.
+
+- **Версия.** Источник истины — `packages/plugin-memory/package.json` и `synth.pack` (обязаны
+  совпадать; гейт `scripts/plugin-host-check.mjs`, код `version_mismatch`). Поднять версию —
+  `scripts/version-bump-plugin.sh <X.Y.Z>` (строго больше текущей; коммит не создаёт). Текущая
+  версия — **0.2.0**, `synth.pack.host` — `">=0.14.3"`.
+- **Сборка.** `pnpm --filter @itphx/synth-plugin-memory build` (или `prepack`, он же вызывается при
+  `pnpm publish`); добавлена в `build:release` и в релизные джобы `.gitverse/workflows/release.yaml`
+  (перед сборкой зависимых пакетов).
+- **Публикация.** Отдельный идемпотентный скрипт
+  `scripts/publish-plugin.sh [registry] [--tag <t>] [--dry-run] [--force] [--no-verify]`: по
+  умолчанию реестр `https://git.itphx.ru/api/packages/itphx/npm/`, токен
+  `GITEA_NPM_TOKEN`/`GITEA_TOKEN`/`GV_GITEA_TOKEN` (или уже настроенный npm config); версия уже в
+  реестре → пропуск (`--force` — не пропускать).
+- **Четыре реестра — вместе с остальными пакетами:**
+  - `scripts/publish-packages.sh` (Gitea/GitVerse/GitHub; в релизе — `publish-gitea-npm` и др.
+    джобы `release.yaml`): публикует плагин через `publish-plugin.sh` по его версии; при
+    `VERSION_OVERRIDE` публикация плагина пропускается (его версия не зависит от версии продукта);
+  - `scripts/publish-beta.sh`: бета плагина — собственный суффикс
+    `<plugin-version>-beta.<ts>.<sha>`; `synth.pack` и `package.json` временно получают бета-версию;
+  - `scripts/publish.sh` (npmjs/GitVerse вручную): плагин публикуется последним, по своей версии;
+  - `scripts/beta-prune.sh`: ретеншн бета-версий плагина — отдельно, по его собственной нумерации
+    (те же `KEEP`).
+- **Образ.** `docker/Dockerfile.backend` тянет `@itphx/synth-plugin-memory@<версия из package.json>`
+  из npm-реестра (`ARG PLUGIN_REGISTRY`, `ARG PLUGIN_MEMORY_VERSION`); локальный стейджинг
+  (`docker/plugins/` и скрипт стейджинга) больше не используется.
+
 ## `pnpm publish` вместо `npm publish`
 
 `npm publish` **не переписывает** `workspace:*` в зависимостях — опубликованные пакеты падают у npm-потребителей (не резолвится `workspace:*`). `pnpm publish` автоматически заменяет `workspace:*` на фактические версии workspace-пакетов, поэтому используется именно он.
@@ -322,6 +353,30 @@ helm install synth synth/synth --version <version> -f my-values.yaml
 
 Особенность: GitVerse npm-реестр не поддерживает `/-/whoami` (404) — авторизация проверяется реальной публикацией.
 
+### `publish-plugin.sh` — публикация плагина памяти
+
+```bash
+./scripts/publish-plugin.sh [registry] [--tag <t>] [--dry-run] [--force] [--no-verify]
+# по умолчанию: https://git.itphx.ru/api/packages/itphx/npm/
+```
+
+Идемпотентно: версия из `packages/plugin-memory/package.json` уже видна в реестре (`pnpm view`) →
+публикация пропускается (`--force` — не пропускать). Шаги: проверка идемпотентности → сборка
+(`pnpm --filter @itphx/synth-plugin-memory build`) → `pnpm publish --access public --no-git-checks`
+→ проверка видимости версии (до ~2 мин; отключается `--no-verify`). Токен —
+`GITEA_NPM_TOKEN`/`GITEA_TOKEN`/`GV_GITEA_TOKEN` (собирается временный npmrc) либо уже настроенный
+npm config; в `--dry-run` токен не нужен.
+
+### `version-bump-plugin.sh` — bump версии плагина
+
+```bash
+./scripts/version-bump-plugin.sh 0.3.0
+```
+
+Правит `packages/plugin-memory/package.json` и `packages/plugin-memory/synth.pack` (обе версии
+обязаны совпадать — гейт `plugin-host-check.mjs`, код `version_mismatch`). Новая версия — строго
+semver `X.Y.Z` и строго больше текущей; коммит не создаёт.
+
 ### `release-github.sh` — backfill GitHub-зеркала
 
 ```bash
@@ -457,9 +512,10 @@ node scripts/readme-version-check.mjs --require-version --ref refs/tags/v0.13.11
 
 1. **Тег → CI.** `git push origin v<version>` запускает `release.yaml`: гейты (`release-notes`,
    `lint-and-test`, `security-gate`), сборка, CHANGELOG.
-2. **npm в Gitea (авто).** `publish-gitea-npm` публикует 8 пакетов в
+2. **npm в Gitea (авто).** `publish-gitea-npm` публикует 8 пакетов и плагин памяти
+   `@itphx/synth-plugin-memory` (по его собственной версии, через `scripts/publish-plugin.sh`) в
    `https://git.itphx.ru/api/packages/itphx/npm/` (токен `GT_TOKEN`). Это **основной** реестр
-   инстанса: отсюда ставится `synth`, и отсюда же берут пакеты образы.
+   инстанса: отсюда ставится `synth`, и отсюда же берут пакеты и плагин образы.
 3. **Образы и чарт (авто).** `build-docker` собирает `synth`, `synth-backend`, `synth-ui` из
    пакетов, опубликованных в Gitea (`--build-arg NPM_REGISTRY=…`), `publish-images-gitea` —
    flavor-образы и provisioner, `publish-helm` — чарт `synth-<version>`.
@@ -500,8 +556,10 @@ host-режим): доступен docker-демон, облачный лими�
 
 `pnpm install --frozen-lockfile` → `pnpm --filter @itphx/synth-shared build` (обязательно перед
 typecheck) → `pnpm --filter @itphx/synth-core build` (нужен backend'у и typecheck драйвера
-хранилища) → `pnpm --filter @itphx/synth-executor build` (типы ссылаются на dist core) →
-`pnpm --filter @itphx/synth-storage-postgres build` → `pnpm typecheck` → `pnpm lint` → `pnpm test`.
+хранилища) → `pnpm --filter @itphx/synth-plugin-memory build` (плагин памяти, ADR-161; в релизных
+джобах — рядом с остальными) → `pnpm --filter @itphx/synth-executor build` (типы ссылаются на dist
+core) → `pnpm --filter @itphx/synth-storage-postgres build` → `pnpm typecheck` → `pnpm lint` →
+`pnpm test`.
 
 Без сборки shared/core typecheck не найдёт типы. Рекурсивные задачи (`pnpm typecheck`/`lint`/`test`
 = `pnpm --recursive run …`) идут по **намеренным** циклам `core ↔ @itphx/synth-storage-postgres` и

@@ -1,9 +1,8 @@
 {
   "name": "@itphx/synth-plugin-memory",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Плагин памяти Synth: факты с provenance, recall по вопросу хода, поиск/запись/отзыв фактов (ADR-107, docs/MEMORY.md)",
   "license": "MIT",
-  "private": true,
   "type": "module",
   "main": "./dist/index.js",
   "files": [
@@ -17,14 +16,12 @@
   },
   "scripts": {
     "build": "esbuild src/index.ts --bundle --format=esm --platform=node --target=node20 --external:@itphx/* --outfile=dist/index.js",
+    "clean": "rm -rf dist",
+    "prepack": "pnpm run build",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src/ --max-warnings 0",
     "test": "vitest run",
     "test:watch": "vitest"
-  },
-  "peerDependencies": {
-    "@itphx/synth-core": "workspace:*",
-    "@itphx/synth-shared": "workspace:*"
   },
   "devDependencies": {
     "@itphx/synth-core": "workspace:*",

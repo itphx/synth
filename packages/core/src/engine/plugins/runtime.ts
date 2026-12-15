@@ -85,7 +85,7 @@ import { PluginHost } from './plugin-host.js';
 import type { InstanceEventPublisherLike } from '../../events/memory-events.js';
 import type { MemorySecretPolicy } from './scoped-memory.js';
 import type { PluginSecretsConfig } from './secrets-service.js';
-import { createPluginSettingsReader, writePluginSettings } from './settings.js';
+import { createPluginSettingsReader, readPluginEnabled, writePluginEnabled, writePluginSettings } from './settings.js';
 
 /** Имя файла манифеста (`synth.pack`, ADR-086 §5). */
 const MANIFEST_FILE = 'synth.pack';
@@ -360,6 +360,9 @@ export class PluginRuntime {
       lock: deps.lock,
       audit: deps.audit,
       config: deps.config,
+      // Та же версия Synth, что у хоста: семвер-гейт установки и активации
+      // должен судить одинаково (иначе «установилось, но не активируется»).
+      hostVersion: deps.hostVersion,
       // Тот же хост: `uninstall` деактивирует, `installFromDirectory({activate})`
       // активирует — иначе установщик и рантайм разошлись бы по реестру активаций.
       host: this.host,
@@ -406,6 +409,9 @@ export class PluginRuntime {
     for (const entry of entries) {
       // Уже активен (повторный вызов/активация из API до старта) — не трогаем.
       if (this.host.isActive(entry.name)) continue;
+      // ADR-090: выключен владельцем (`plugins.json`, `enabled: false`) —
+      // на старте не активируется. Флага нет/файл отсутствует — включён.
+      if (!this._isEnabled(entry.name)) continue;
       results.push(await this._activateEntrySafe(entry, actor));
     }
     return results;
@@ -602,12 +608,25 @@ export class PluginRuntime {
         message: `Плагин «${name}» не установлен (нет записи в plugins.lock.json) — активировать нечего.`,
       };
     }
-    return this._activateEntrySafe(entry, opts.actor ?? DEFAULT_ACTOR);
+    const result = await this._activateEntrySafe(entry, opts.actor ?? DEFAULT_ACTOR);
+    // Явное включение = решение владельца: флаг `enabled` в `plugins.json`
+    // сохраняется, иначе после рестарта плагин остался бы выключенным.
+    if (result.outcome === 'activated') await this._saveEnabled(name, true);
+    return result;
   }
 
-  /** Деактивировать плагин (обратная прокрутка disposers, аудит). */
+  /**
+   * Деактивировать плагин (обратная прокрутка disposers, аудит).
+   *
+   * Успешная деактивация — решение владельца «выключен»: флаг `enabled: false`
+   * сохраняется в `plugins.json`, и старт-активация плагин пропускает.
+   * Внутренние деактивации (обновление/откат/снятие/`dispose`) идут мимо этого
+   * метода (`host.deactivate`) и флаг не меняют.
+   */
   async deactivate(name: string, opts: { actor?: string } = {}): Promise<PluginDeactivationResult> {
-    return this.host.deactivate(name, { actor: opts.actor ?? DEFAULT_ACTOR });
+    const result = await this.host.deactivate(name, { actor: opts.actor ?? DEFAULT_ACTOR });
+    if (result.outcome === 'ok') await this._saveEnabled(name, false);
+    return result;
   }
 
   /**
@@ -691,6 +710,30 @@ export class PluginRuntime {
   private async _installedEntries(): Promise<PluginLockEntry[]> {
     const entries = await this._lock.list();
     return [...entries].sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  /**
+   * Включён ли плагин владельцем (`plugins.json`, поле `enabled`).
+   *
+   * Отсутствие файла/записи/поля — включён (новый установленный плагин).
+   */
+  private _isEnabled(name: string): boolean {
+    return readPluginEnabled({ path: this.layout.settingsPath, plugin: name });
+  }
+
+  /**
+   * Сохранить флаг `enabled` плагина в `plugins.json` (ADR-090).
+   * Best-effort: сбой записи — предупреждение в лог, состояние хоста уже изменено.
+   */
+  private async _saveEnabled(name: string, enabled: boolean): Promise<void> {
+    try {
+      await writePluginEnabled({ path: this.layout.settingsPath, plugin: name, enabled });
+    } catch (err) {
+      this._logger.warn(
+        `не удалось сохранить флаг enabled плагина «${name}» в plugins.json: ` +
+          `${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   }
 
   /**

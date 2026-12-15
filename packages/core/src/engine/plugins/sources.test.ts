@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { buildTarGz } from '../../test-helpers/tar-fixture.js';
-import { resolvePluginSource, PluginSourceError } from './sources.js';
+import { fetchNpmPackument, resolvePluginSource, PluginSourceError } from './sources.js';
 
 /** Временные каталоги теста (убираются в `afterEach`). */
 const tempDirs: string[] = [];
@@ -251,6 +251,86 @@ describe('resolvePluginSource — npm (инъекция fetch, без сети)'
     await resolved.cleanup();
   });
 
+  it('кастомный реестр: metadata URL от request.registry, нормализованный registry в результате', async () => {
+    const tarball = npmTarball();
+    const tarballUrl = 'https://cdn.example.com/demo-plugin-1.2.3.tgz';
+    const calls: string[] = [];
+    const metadata = {
+      'dist-tags': { latest: '1.2.3' },
+      versions: {
+        '1.2.3': {
+          dist: {
+            tarball: tarballUrl,
+            integrity: `sha512-${createHash('sha512').update(tarball).digest('base64')}`,
+          },
+        },
+      },
+    };
+
+    const resolved = await resolvePluginSource(
+      { kind: 'npm', ref: 'demo-plugin', registry: ' HTTPS://Git.Example.COM/npm/ ' },
+      {
+        fetch: async (url: string) => {
+          calls.push(url);
+          if (url === 'https://git.example.com/npm/demo-plugin') return jsonResponse(metadata);
+          if (url === tarballUrl) return bytesResponse(tarball);
+          return new Response('not found', { status: 404 });
+        },
+      },
+    );
+
+    expect(resolved.source).toBe('npm');
+    expect(resolved.registry).toBe('https://git.example.com/npm');
+    expect(calls[0]).toBe('https://git.example.com/npm/demo-plugin');
+    await resolved.cleanup();
+  });
+
+  it('кастомный реестр через ctx.registry (fallback) нормализуется; дефолт — npmjs', async () => {
+    const tarball = npmTarball();
+    const tarballUrl = 'https://cdn.example.com/demo-plugin-1.2.3.tgz';
+    const calls: string[] = [];
+    const metadata = {
+      'dist-tags': { latest: '1.2.3' },
+      versions: {
+        '1.2.3': {
+          dist: {
+            tarball: tarballUrl,
+            integrity: `sha512-${createHash('sha512').update(tarball).digest('base64')}`,
+          },
+        },
+      },
+    };
+
+    const resolved = await resolvePluginSource(
+      { kind: 'npm', ref: '@scope/demo' },
+      {
+        registry: 'https://Registry.Example.COM/api/npm/',
+        fetch: async (url: string) => {
+          calls.push(url);
+          if (url === 'https://registry.example.com/api/npm/@scope%2Fdemo') {
+            return jsonResponse(metadata);
+          }
+          if (url === tarballUrl) return bytesResponse(tarball);
+          return new Response('not found', { status: 404 });
+        },
+      },
+    );
+
+    expect(resolved.registry).toBe('https://registry.example.com/api/npm');
+    expect(calls[0]).toBe('https://registry.example.com/api/npm/@scope%2Fdemo');
+    await resolved.cleanup();
+
+    // Без явного реестра — прежний дефолт npmjs.
+    const defaultFake = makeNpmFetch({ tarball });
+    const defaultResolved = await resolvePluginSource(
+      { kind: 'npm', ref: 'demo-plugin' },
+      { fetch: defaultFake.fetch },
+    );
+    expect(defaultResolved.registry).toBe('https://registry.npmjs.org');
+    expect(defaultFake.calls[0]).toBe('https://registry.npmjs.org/demo-plugin');
+    await defaultResolved.cleanup();
+  });
+
   it('несовпадение integrity (SRI) → отказ integrity', async () => {
     const tarball = npmTarball();
     const fake = makeNpmFetch({
@@ -413,6 +493,72 @@ describe('resolvePluginSource — url (обязательный pin)', () => {
       ),
       'должен быть https',
       'invalid_request',
+    );
+  });
+});
+
+describe('fetchNpmPackument — packument реестра (ADR-090)', () => {
+  it('отдаёт registry (нормализованный), dist-tags (только строки) и versions', async () => {
+    const calls: string[] = [];
+    const packument = await fetchNpmPackument('demo-plugin', {
+      registry: 'HTTPS://Registry.NpmJS.org/',
+      ctx: {
+        fetch: async (url: string) => {
+          calls.push(url);
+          return jsonResponse({
+            'dist-tags': { latest: '1.2.3', bad: 42 },
+            versions: { '1.2.3': { dist: {} }, '1.0.0': {} },
+          });
+        },
+      },
+    });
+
+    expect(calls).toEqual(['https://registry.npmjs.org/demo-plugin']);
+    expect(packument.registry).toBe('https://registry.npmjs.org');
+    expect(packument.distTags).toEqual({ latest: '1.2.3' });
+    expect(Object.keys(packument.versions)).toEqual(['1.2.3', '1.0.0']);
+  });
+
+  it('scoped-имя кодируется в путь реестра, реестр — из ctx.registry', async () => {
+    const calls: string[] = [];
+    const packument = await fetchNpmPackument('@itphx/plugin-memory', {
+      ctx: {
+        registry: 'https://git.example.test/api/packages/itphx/npm/',
+        fetch: async (url: string) => {
+          calls.push(url);
+          return jsonResponse({ 'dist-tags': { latest: '0.1.0' }, versions: {} });
+        },
+      },
+    });
+
+    expect(calls).toEqual(['https://git.example.test/api/packages/itphx/npm/@itphx%2Fplugin-memory']);
+    expect(packument.registry).toBe('https://git.example.test/api/packages/itphx/npm');
+  });
+
+  it('некорректное npm-имя → invalid_request (сеть не вызывается)', async () => {
+    let called = false;
+    await expectSourceError(
+      fetchNpmPackument('https://example.com/x', {
+        ctx: {
+          fetch: async () => {
+            called = true;
+            return jsonResponse({});
+          },
+        },
+      }),
+      'не является npm-именем',
+      'invalid_request',
+    );
+    expect(called).toBe(false);
+  });
+
+  it('ответ не JSON → отказ network', async () => {
+    await expectSourceError(
+      fetchNpmPackument('demo-plugin', {
+        ctx: { fetch: async () => new Response('<html>oops</html>', { status: 200 }) },
+      }),
+      'не JSON',
+      'network',
     );
   });
 });

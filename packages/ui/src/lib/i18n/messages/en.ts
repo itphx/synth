@@ -6493,6 +6493,10 @@ export const dict = {
   'plugins.updated': 'Plugin {name} updated: {from} → {to}',
   'plugins.upToDate': 'Plugin {name} is already up to date ({version})',
   'plugins.updateError': 'Failed to update the plugin {name}: {error}',
+  'plugins.outdated.availableBadge': 'Update available: {version}',
+  'plugins.outdated.refresh': 'Check for updates',
+  'plugins.outdated.loadError': 'Failed to check for updates: {error}',
+  'plugins.outdated.itemError': 'Update check: {error}',
   'plugins.rollback': 'Roll back',
   'plugins.rollbackHint':
     'Roll back to the previous version (one step, reversible). If there is no previous step the server replies plugin.rollback_unavailable.',
@@ -6597,6 +6601,12 @@ export const dict = {
   'plugins.settings.llmFilterTimeoutMs': 'LLM filter timeout',
   'plugins.settings.llmFilterTimeoutMsHint':
     'Time budget for a single plugin filter call; after it expires the filter failMode applies.',
+  'plugins.settings.registry': 'Plugin registry',
+  'plugins.settings.registryHint':
+    'npm registry URL that plugins are installed from and updated from (default https://registry.npmjs.org). An empty field leaves the registry unchanged. Applies after the instance restarts.',
+  'plugins.settings.trustedRegistries': 'Trusted registries',
+  'plugins.settings.trustedRegistriesHint':
+    'One URL per line: plugins from these registries receive the trusted trust level. An empty list means no trusted registries. Applies after the instance restarts.',
   'plugins.restart.confirmTitle': 'Restart instance',
   'plugins.restart.confirm':
     'Restart the instance to apply the plugin layer policy? Active requests will be interrupted.',

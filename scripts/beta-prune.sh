@@ -4,8 +4,10 @@
 #
 # Бета-пакеты публикуются часто (см. scripts/publish-beta.sh, workflow
 # `.gitverse/workflows/beta.yaml`), а квота «Пакеты» в Gitea считает каждую
-# версию отдельно. Скрипт оставляет N последних бета-версий (по semver, для
-# каждого из 8 пакетов @itphx/*) и удаляет более старые.
+# версию отдельно. Скрипт оставляет N последних бета-версий (по semver) для
+# каждого из 8 пакетов @itphx/* и удаляет более старые. Плагин памяти
+# `@itphx/synth-plugin-memory` имеет независимую semver-нумерацию (ADR-160),
+# поэтому чистится ОТДЕЛЬНО: по списку собственных бета-версий (те же KEEP).
 #
 # Осторожность по умолчанию:
 #   * без `--yes` (и при `--dry-run`) скрипт только ПОКАЗЫВАЕТ план — ничего не
@@ -47,6 +49,10 @@ PACKAGES=(
     "@itphx/synth"
 )
 
+# Плагин памяти — независимая semver-версия (ADR-160): ретеншн по его
+# собственной нумерации версий, отдельно от 8 пакетов Synth.
+PLUGIN_PACKAGE="@itphx/synth-plugin-memory"
+
 KEEP=20
 REGISTRY="$DEFAULT_REGISTRY"
 PACKAGE="$DEFAULT_PACKAGE"
@@ -73,6 +79,8 @@ beta-prune.sh — ретеншн бета-версий @itphx/* в npm-реес�
   * удаляются только версии с `-beta.`; релизные версии и dist-tag `latest`
     не затрагиваются;
   * удаление выполняется для всех 8 пакетов @itphx/* одной версии;
+  * плагин памяти @itphx/synth-plugin-memory имеет независимую semver-нумерацию
+    (ADR-160) и чистится отдельно — по своему списку бета-версий (те же KEEP);
   * 404/«уже нет» — предупреждение, прогон продолжается.
 
 Токен (право удалять пакеты) берётся из GITEA_NPM_TOKEN, затем GITEA_TOKEN,
@@ -181,15 +189,6 @@ else
 fi
 echo ""
 
-# --- Список версий пакета ---
-VERSIONS_FILE="$TMP_DIR/versions.json"
-if ! npm view "$PACKAGE" versions --json --registry "$REGISTRY_BASE" \
-        --userconfig "$NPMRC" > "$VERSIONS_FILE" 2> "$TMP_DIR/view.err"; then
-    echo "✗ ОШИБКА: не удалось получить список версий $PACKAGE из $REGISTRY_BASE" >&2
-    cat "$TMP_DIR/view.err" >&2
-    exit 1
-fi
-
 # --- Сортировка semver (по убыванию) и выбор кандидатов ---
 SORT_JS="$TMP_DIR/sort.mjs"
 cat > "$SORT_JS" <<'NODE'
@@ -263,26 +262,59 @@ if (betas.length > 0 && candidates.length > 0) {
 process.stdout.write(candidates.length > 0 ? `${candidates.join('\n')}\n` : '');
 NODE
 
+# compute_candidates <package> <out-file> <versions-file> <err-file>
+# Список бета-версий пакета к удалению (последние $KEEP остаются).
+compute_candidates() {
+    local package="$1" out_file="$2" versions_file="$3" err_file="$4"
+    if ! npm view "$package" versions --json --registry "$REGISTRY_BASE" \
+            --userconfig "$NPMRC" > "$versions_file" 2> "$err_file"; then
+        return 1
+    fi
+    node "$SORT_JS" "$versions_file" "$KEEP" > "$out_file"
+}
+
 CANDIDATES=()
 CANDIDATES_FILE="$TMP_DIR/candidates.txt"
-if ! node "$SORT_JS" "$VERSIONS_FILE" "$KEEP" > "$CANDIDATES_FILE"; then
-    echo "✗ ОШИБКА: не удалось разобрать список версий $PACKAGE" >&2
+if ! compute_candidates "$PACKAGE" "$CANDIDATES_FILE" "$TMP_DIR/versions.json" "$TMP_DIR/view.err"; then
+    echo "✗ ОШИБКА: не удалось получить список версий $PACKAGE из $REGISTRY_BASE" >&2
+    cat "$TMP_DIR/view.err" >&2
     exit 1
 fi
 while IFS= read -r line; do
     [ -n "$line" ] && CANDIDATES+=("$line")
 done < "$CANDIDATES_FILE"
 
-if [ ${#CANDIDATES[@]} -eq 0 ]; then
+# Плагин памяти — по собственной нумерации версий (ADR-160). Если пакета в
+# реестре ещё нет (или реестр не отдал список) — предупреждение и пропуск.
+PLUGIN_CANDIDATES=()
+if compute_candidates "$PLUGIN_PACKAGE" "$TMP_DIR/plugin-candidates.txt" \
+        "$TMP_DIR/versions-plugin.json" "$TMP_DIR/view-plugin.err"; then
+    while IFS= read -r line; do
+        [ -n "$line" ] && PLUGIN_CANDIDATES+=("$line")
+    done < "$TMP_DIR/plugin-candidates.txt"
+else
+    echo "⚠ не удалось получить список версий $PLUGIN_PACKAGE — плагин памяти пропущен в этом прогоне" >&2
+fi
+
+if [ ${#CANDIDATES[@]} -eq 0 ] && [ ${#PLUGIN_CANDIDATES[@]} -eq 0 ]; then
     echo "Нечего удалять: бета-версий не больше $KEEP."
     exit 0
 fi
 
-echo ""
-echo "Кандидаты на удаление (${#CANDIDATES[@]} версий × ${#PACKAGES[@]} пакетов):"
-for v in "${CANDIDATES[@]}"; do
-    echo "  - $v"
-done
+if [ ${#CANDIDATES[@]} -gt 0 ]; then
+    echo ""
+    echo "Кандидаты на удаление основных пакетов (${#CANDIDATES[@]} версий × ${#PACKAGES[@]} пакетов):"
+    for v in "${CANDIDATES[@]}"; do
+        echo "  - $v"
+    done
+fi
+if [ ${#PLUGIN_CANDIDATES[@]} -gt 0 ]; then
+    echo ""
+    echo "Кандидаты на удаление плагина памяти $PLUGIN_PACKAGE (своя нумерация, ${#PLUGIN_CANDIDATES[@]} версий):"
+    for v in "${PLUGIN_CANDIDATES[@]}"; do
+        echo "  - $v"
+    done
+fi
 echo ""
 
 if [ "$DO_DELETE" != "1" ] || [ "$DRY_RUN" = "1" ]; then
@@ -294,26 +326,33 @@ fi
 # --- Удаление ---
 # 404/«уже нет» — предупреждение (идемпотентный повторный прогон); прочие
 # ошибки считаем и возвращаем код 1 после прохода по всем пакетам.
+unpublish_version() {
+    local target="$1" output
+    if output="$(npm unpublish "$target" --registry "$REGISTRY_BASE" \
+            --userconfig "$NPMRC" --force 2>&1)"; then
+        echo "  ✓ удалён $target"
+    else
+        case "$output" in
+            *404*|*E404*|*"not found"*|*"Not Found"*|*"already unpublished"*)
+                echo "  ! $target уже отсутствует в реестре — пропускаем"
+                ;;
+            *)
+                echo "  ✗ $target — ошибка удаления:" >&2
+                printf '%s\n' "$output" >&2
+                FAILED=$((FAILED + 1))
+                ;;
+        esac
+    fi
+}
+
 FAILED=0
 for v in "${CANDIDATES[@]}"; do
     for pkg in "${PACKAGES[@]}"; do
-        target="$pkg@$v"
-        if output="$(npm unpublish "$target" --registry "$REGISTRY_BASE" \
-                --userconfig "$NPMRC" --force 2>&1)"; then
-            echo "  ✓ удалён $target"
-        else
-            case "$output" in
-                *404*|*E404*|*"not found"*|*"Not Found"*|*"already unpublished"*)
-                    echo "  ! $target уже отсутствует в реестре — пропускаем"
-                    ;;
-                *)
-                    echo "  ✗ $target — ошибка удаления:" >&2
-                    printf '%s\n' "$output" >&2
-                    FAILED=$((FAILED + 1))
-                    ;;
-            esac
-        fi
+        unpublish_version "$pkg@$v"
     done
+done
+for v in "${PLUGIN_CANDIDATES[@]}"; do
+    unpublish_version "$PLUGIN_PACKAGE@$v"
 done
 
 echo ""
@@ -322,4 +361,4 @@ if [ "$FAILED" -gt 0 ]; then
     exit 1
 fi
 
-echo "━━━ Готово: удалено ${#CANDIDATES[@]} версий × ${#PACKAGES[@]} пакетов ━━━"
+echo "━━━ Готово: удалено ${#CANDIDATES[@]} версий × ${#PACKAGES[@]} пакетов и ${#PLUGIN_CANDIDATES[@]} версий плагина памяти ━━━"

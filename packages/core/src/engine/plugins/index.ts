@@ -52,9 +52,20 @@ export {
 export type { PluginEmbedServiceOptions } from './embed.js';
 
 // ADR-090 (WP-F) / ADR-160 (Ф5): настройки плагина — чтение
-// (`facade.getSettings`) и запись (`writePluginSettings`) в `plugins.json`.
-export { createPluginSettingsReader, writePluginSettings } from './settings.js';
-export type { PluginSettingsReaderOptions, WritePluginSettingsOptions } from './settings.js';
+// (`facade.getSettings`) и запись (`writePluginSettings`) в `plugins.json`;
+// флаг владельца `enabled` — персистентность вкл/выкл (ADR-090).
+export {
+  createPluginSettingsReader,
+  readPluginEnabled,
+  writePluginEnabled,
+  writePluginSettings,
+} from './settings.js';
+export type {
+  PluginEnabledReaderOptions,
+  PluginSettingsReaderOptions,
+  WritePluginEnabledOptions,
+  WritePluginSettingsOptions,
+} from './settings.js';
 
 // Ф4а — `inline`-загрузчик кода плагина (bundle-only, containment, cache-busting).
 export {
@@ -125,6 +136,13 @@ export type {
   PluginUpdateOutcome,
 } from './installer.js';
 
+// ADR-090: семвер-гейт совместимости манифеста с хостом (общий шов хоста и
+// установщика) и обнаружение доступных обновлений (`outdated`).
+export { checkManifestCompatibility } from './host-compat.js';
+export type { HostCompatibilityInput, HostCompatibilityResult } from './host-compat.js';
+export { findOutdatedPlugins, latestAvailableVersion } from './update-check.js';
+export type { FindOutdatedPluginsInput, PluginOutdatedOptions } from './update-check.js';
+
 // Д1 — источники установки: архив (свой tar-ридер) и резолвинг dir/archive/npm/url.
 export { extractPluginArchive, PluginArchiveError } from './archive.js';
 export type { ExtractedArchive, TarExtractLimits } from './archive.js';
@@ -132,12 +150,15 @@ export {
   DEFAULT_PLUGIN_DOWNLOAD_MAX_BYTES,
   PLUGIN_INSTALL_SOURCE_KINDS,
   PluginSourceError,
+  fetchNpmPackument,
   inferPluginSourceKind,
   isPluginInstallSourceKind,
   isValidNpmPackageName,
   resolvePluginSource,
 } from './sources.js';
 export type {
+  FetchNpmPackumentOptions,
+  NpmPackument,
   PluginInstallSourceKind,
   PluginSourceContext,
   PluginSourceErrorCode,

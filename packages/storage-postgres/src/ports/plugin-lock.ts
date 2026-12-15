@@ -55,6 +55,11 @@ function normalizePrevious(value: unknown): PluginLockPrevious | undefined {
     installed_at: typeof record.installed_at === 'string' ? record.installed_at : '',
   };
   if (typeof record.entry === 'string') previous.entry = record.entry;
+  if (typeof record.ref === 'string') previous.ref = record.ref;
+  if (typeof record.scan_verdict === 'string') {
+    previous.scan_verdict = record.scan_verdict as PluginScanVerdict;
+  }
+  if (typeof record.registry === 'string') previous.registry = record.registry;
   return previous;
 }
 
@@ -67,6 +72,7 @@ interface PluginLockRow extends Row {
   scan_verdict: string;
   content_hash: string;
   ref: string | null;
+  registry?: string | null;
   entry: string | null;
   installed_at: Date | string;
   updated_at: Date | string;
@@ -90,6 +96,7 @@ function pluginLockRowToEntry(row: PluginLockRow): PluginLockEntry {
   };
   if (row.identifier !== null) entry.identifier = row.identifier;
   if (row.ref !== null) entry.ref = row.ref;
+  if (row.registry !== null && row.registry !== undefined) entry.registry = row.registry;
   if (row.entry !== null) entry.entry = row.entry;
   const previous = normalizePrevious(row.previous);
   if (previous) entry.previous = previous;
@@ -114,8 +121,8 @@ class PostgresPluginLockRepository implements PluginLockRepository {
     await this._db().query(
       `INSERT INTO plugin_lock
          (name, version, source, identifier, trust_level, scan_verdict, content_hash,
-          ref, entry, installed_at, updated_at, previous, mode, remote_entry)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+          ref, registry, entry, installed_at, updated_at, previous, mode, remote_entry)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
        ON CONFLICT (name) DO UPDATE SET
          version      = EXCLUDED.version,
          source       = EXCLUDED.source,
@@ -124,6 +131,7 @@ class PostgresPluginLockRepository implements PluginLockRepository {
          scan_verdict = EXCLUDED.scan_verdict,
          content_hash = EXCLUDED.content_hash,
          ref          = EXCLUDED.ref,
+         registry     = EXCLUDED.registry,
          entry        = EXCLUDED.entry,
          installed_at = plugin_lock.installed_at,
          updated_at   = EXCLUDED.updated_at,
@@ -139,6 +147,7 @@ class PostgresPluginLockRepository implements PluginLockRepository {
         entry.scan_verdict,
         entry.content_hash,
         entry.ref ?? null,
+        entry.registry ?? null,
         entry.entry ?? null,
         entry.installed_at,
         entry.updated_at,

@@ -26,6 +26,26 @@
 
 ### Добавлено
 
+- **Дистрибуция и обновление плагинов (ADR-161).** Плагин памяти `@itphx/synth-plugin-memory`
+  получил **независимую** версию (поднята `0.1.0` → `0.2.0`, `synth.pack.host: ">=0.14.3"`) и
+  публикуется как обычный npm-пакет: `scripts/version-bump-plugin.sh <X.Y.Z>`, гейт
+  `scripts/plugin-host-check.mjs` сверяет `synth.pack.version === package.json.version` (код
+  `version_mismatch`), отдельный идемпотентный `scripts/publish-plugin.sh`; публикация — в те же
+  4 реестра, что остальные пакеты (`publish-packages.sh`, `publish-beta.sh` со своим суффиксом
+  `<plugin-version>-beta.<ts>.<sha>`, `publish.sh`, `beta-prune.sh`). Образ
+  `docker/Dockerfile.backend` (стадия `build`) тянет пакет из npm-реестра Gitea через `npm pack`
+  (`ARG PLUGIN_REGISTRY`, `ARG PLUGIN_MEMORY_VERSION`) и кладёт `synth.pack` + `dist/` в
+  `/opt/synth/plugins`; релизные образы теперь тоже содержат плагин.
+- **Настройка реестра плагинов:** `plugins.registry` (URL npm-реестра, дефолт
+  `https://registry.npmjs.org`, env `SYNTH_PLUGINS_REGISTRY`) и `plugins.trustedRegistries`
+  (реестры, плагины которых получают trust `trusted`, дефолт `[]`, env
+  `SYNTH_PLUGINS_TRUSTED_REGISTRIES` — JSON-массив или csv); runtime-override и поля в UI
+  «Настройки → Плагины».
+- **Обнаружение обновлений плагинов:** метод ядра + `synth plugin outdated [--json]`,
+  `synth plugin update --all`, HTTP `GET /api/v2/plugins/outdated` (`{items:[{name,current,available,registry?,error?}]}`),
+  бейдж «доступно обновление» и кнопка «Обновить» в UI «Плагины»; в standalone
+  `POST /api/v2/plugins/update` применяет обновление **на лету**, если включён
+  `plugins.runtimeInstall: allow` (CLI-операции по-прежнему требуют рестарта).
 - **Мультипровайдерная память (ADR-160, Ф1–Ф12).** Провайдер памяти — активный `inline`-плагин с
   декларацией `provides.memory` (реестр `engine/memory/providers.ts`); на проект выбирается **один**
   провайдер: `project.memory.provider` → инстансный дефолт `plugins.memory.defaultProvider`
@@ -57,6 +77,11 @@
 
 ### Изменено
 
+- **Плагины (ADR-161):** `plugins.lock.json` для npm-источника хранит `registry`; ступень отката
+  `previous` хранит `ref`/`scan_verdict`/`registry`, и `rollback` их восстанавливает; проверка
+  совместимости `host`/`contracts` выполняется на установке/обновлении (fail-closed до записи в
+  lock), а не только при активации; флаг `enabled`/`disabled` сохраняется между рестартами
+  (`plugins.json`), `activateInstalled` его уважает.
 - `GET /api/v2/sessions/:id/memory`: `provider` — `{name, active, readiness, missing?}`,
   `projectMemory` — `{provider}`.
 - `project.memory` — `{provider?: string}` вместо `{enabled?: boolean}`.
@@ -66,6 +91,9 @@
 
 ### Удалено
 
+- Локальный стейджинг deploy-плагинов: `scripts/stage-deploy-plugins.sh` и раскладка
+  `docker/plugins/` (замена — `npm pack` из npm-реестра в `docker/Dockerfile.backend`, ADR-161);
+  флаг `--skip-plugins` у деплой-скрипта.
 - `project.memory.enabled` (400 на старое поле), ядровые `prompts/system/MEMORY.{ru,en}.md` и
   резолвер `context/memory-availability.ts` (инструкция переехала в плагин), встроенные шаблоны
   пайплайнов `builtin:memory-*` и `engine/pipelines/builtin.ts`, константы

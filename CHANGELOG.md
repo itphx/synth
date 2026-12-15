@@ -24,6 +24,26 @@ corresponding tag range.
 
 ### Added
 
+- **Plugin distribution and updates (ADR-161).** The memory plugin `@itphx/synth-plugin-memory`
+  got an **independent** version (bumped `0.1.0` → `0.2.0`, `synth.pack.host: ">=0.14.3"`) and is
+  published as an ordinary npm package: `scripts/version-bump-plugin.sh <X.Y.Z>`, the
+  `scripts/plugin-host-check.mjs` gate checks `synth.pack.version === package.json.version` (the
+  `version_mismatch` code), a separate idempotent `scripts/publish-plugin.sh`; publishing goes to the
+  same 4 registries as the other packages (`publish-packages.sh`, `publish-beta.sh` with its own
+  suffix `<plugin-version>-beta.<ts>.<sha>`, `publish.sh`, `beta-prune.sh`). The
+  `docker/Dockerfile.backend` image (the `build` stage) pulls the package from the Gitea npm
+  registry via `npm pack` (`ARG PLUGIN_REGISTRY`, `ARG PLUGIN_MEMORY_VERSION`) and puts `synth.pack` +
+  `dist/` into `/opt/synth/plugins`; release images now contain the plugin too.
+- **Plugin registry configuration:** `plugins.registry` (the npm registry URL, default
+  `https://registry.npmjs.org`, env `SYNTH_PLUGINS_REGISTRY`) and `plugins.trustedRegistries`
+  (registries whose plugins get the `trusted` trust level, default `[]`, env
+  `SYNTH_PLUGINS_TRUSTED_REGISTRIES` — a JSON array or csv); a runtime override and fields in the
+  “Settings → Plugins” UI.
+- **Plugin update discovery:** a core method + `synth plugin outdated [--json]`,
+  `synth plugin update --all`, HTTP `GET /api/v2/plugins/outdated` (`{items:[{name,current,available,registry?,error?}]}`),
+  an “update available” badge and an “Update” button in the “Plugins” UI; in standalone
+  `POST /api/v2/plugins/update` applies an update **on the fly** when `plugins.runtimeInstall: allow`
+  is set (the CLI operations still require a restart).
 - **Multi-provider memory (ADR-160, phases F1–F12).** A memory provider is an active `inline` plugin
   declaring `provides.memory` (registry `engine/memory/providers.ts`); a project selects **one**
   provider: `project.memory.provider` → the instance default `plugins.memory.defaultProvider`
@@ -55,6 +75,11 @@ corresponding tag range.
 
 ### Changed
 
+- **Plugins (ADR-161):** `plugins.lock.json` stores `registry` for the npm source; the rollback step
+  `previous` stores `ref`/`scan_verdict`/`registry` and `rollback` restores them; the
+  `host`/`contracts` compatibility check runs on installation/update (fail-closed before the lock
+  write), not only on activation; the `enabled`/`disabled` flag survives restarts (`plugins.json`)
+  and `activateInstalled` respects it.
 - `GET /api/v2/sessions/:id/memory`: `provider` — `{name, active, readiness, missing?}`,
   `projectMemory` — `{provider}`.
 - `project.memory` — `{provider?: string}` instead of `{enabled?: boolean}`.
@@ -64,6 +89,9 @@ corresponding tag range.
 
 ### Removed
 
+- Local deploy-plugin staging: `scripts/stage-deploy-plugins.sh` and the `docker/plugins/` layout
+  (replaced by `npm pack` from the npm registry in `docker/Dockerfile.backend`, ADR-161); the
+  `--skip-plugins` flag of the deploy script.
 - `project.memory.enabled` (400 on the old field), the core `prompts/system/MEMORY.{ru,en}.md` and the
   `context/memory-availability.ts` resolver (the instruction moved into the plugin), the built-in
   pipeline templates `builtin:memory-*` and `engine/pipelines/builtin.ts`, the

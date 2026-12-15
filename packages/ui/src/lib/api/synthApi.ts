@@ -525,6 +525,8 @@ export type {
   PluginInstallResult,
   PluginUpdateInput,
   PluginUpdateResult,
+  PluginOutdatedItem,
+  PluginsOutdatedResponse,
   PluginRollbackResult,
   PluginsPolicyValues,
   PluginsSettingsInfo,

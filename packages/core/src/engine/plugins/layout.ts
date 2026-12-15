@@ -126,6 +126,8 @@ export interface PluginIntegrityFile {
   identifier?: string;
   /** Ф5а: pin источника (sha/тег) — для lock после `approve`. */
   ref?: string;
+  /** ADR-090: нормализованный npm-реестр источника — для lock/доверия после `approve`. */
+  registry?: string;
 }
 
 /** Вход раскладки бандла. */
@@ -160,6 +162,8 @@ export interface PluginBundleStageInput {
   identifier?: string;
   /** Ф5а: pin источника (пишется в `PLUGIN_INTEGRITY.json`). */
   ref?: string;
+  /** ADR-090: нормализованный npm-реестр источника (пишется в `PLUGIN_INTEGRITY.json`). */
+  registry?: string;
   /** Content-hash (по умолчанию — считается из файлов). */
   contentHash?: string;
   /** Момент получения бандла (ISO-8601; по умолчанию — сейчас). */
@@ -274,6 +278,7 @@ export async function stagePluginBundle(
     ...(input.installKind ? { install_kind: input.installKind } : {}),
     ...(input.identifier ? { identifier: input.identifier } : {}),
     ...(input.ref ? { ref: input.ref } : {}),
+    ...(input.registry ? { registry: input.registry } : {}),
   };
   await writeFile(join(dir, 'PLUGIN_INTEGRITY.json'), `${JSON.stringify(integrity, null, 2)}\n`, 'utf-8');
 
