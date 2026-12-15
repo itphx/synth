@@ -20,7 +20,7 @@ What follows is a compressed, human-readable journal of the released versions wi
 notes. Every entry below is traceable either to a prepared release note or to the commits of the
 corresponding tag range.
 
-## [Unreleased]
+## [0.14.4] — 2026-12-15
 
 ### Added
 
