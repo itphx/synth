@@ -2479,7 +2479,7 @@ scheduler:
 | Поле | Назначение | По умолчанию |
 |------|-----------|--------------|
 | `plugins.registry` | ADR-161: URL npm-реестра, из которого ставятся и обновляются плагины (установка по имени, `update`, проверка обновлений); нормализуется (trim, без завершающего слэша, хост в нижнем регистре). Env `SYNTH_PLUGINS_REGISTRY`; runtime-override в «Настройки → Плагины» | `https://registry.npmjs.org` |
-| `plugins.trustedRegistries` | ADR-161: список URL реестров, плагинам из которых назначается trust-уровень `trusted` (даже если запрошен `community`); пусто — доверие по реестру не повышается. Env `SYNTH_PLUGINS_TRUSTED_REGISTRIES` (JSON-массив или csv); runtime-override в «Настройки → Плагины» | `[]` |
+| `plugins.trustedRegistries` | ADR-161: список URL реестров, плагинам из которых назначается trust-уровень `trusted` (даже если запрошен `community`); по умолчанию — наш реестр Gitea (`https://git.itphx.ru/api/packages/itphx/npm`), чтобы внутренние плагины ставились без `--trust trusted`. Пусто — доверие по реестру не повышается. Env `SYNTH_PLUGINS_TRUSTED_REGISTRIES` (JSON-массив или csv) заменяет список целиком; runtime-override в «Настройки → Плагины» | `["https://git.itphx.ru/api/packages/itphx/npm"]` |
 | `plugins.enabled` | Мастер-выключатель слоя плагинов | `true` |
 | `plugins.executionEnabled` | **Исполнение кода плагинов.** `false` — активация останавливается на шаге `import` (`plugin.execution_disabled`); установка/снятие и скан работают | `false` |
 | `plugins.runtimeInstall` | Установка во время работы (`allow`/`deny`); `deny` — только deploy-time | `deny` |
@@ -2502,7 +2502,7 @@ scheduler:
 ```yaml
 plugins:
   registry: https://registry.npmjs.org
-  trustedRegistries: []
+  trustedRegistries: ["https://git.itphx.ru/api/packages/itphx/npm"]
   executionEnabled: false   # включить после установки и проверки плагинов
   runtimeInstall: deny
   trustFloor: trusted
@@ -2526,7 +2526,9 @@ plugins:
   ставятся/обновляются плагины по имени (дефолт — `https://registry.npmjs.org`; для внутренних
   установок обычно `https://git.itphx.ru/api/packages/itphx/npm/`). `plugins.trustedRegistries` —
   реестры, плагины которых получают trust-уровень `trusted` (можно ставить без `--trust` при
-  `trustFloor: trusted`). Нормализованный адрес реестра пишется в запись
+  `trustFloor: trusted`); по умолчанию это наш реестр Gitea
+  `https://git.itphx.ru/api/packages/itphx/npm` (env и runtime-override заменяют список целиком).
+  Нормализованный адрес реестра пишется в запись
   `plugins.lock.json` (`registry`) и в ступень отката `previous`, поэтому
   `update`/`rollback` возвращаются в тот же реестр. Env-эквиваленты — `SYNTH_PLUGINS_REGISTRY`,
   `SYNTH_PLUGINS_TRUSTED_REGISTRIES` (JSON-массив строк или csv); runtime-override обоих ключей —

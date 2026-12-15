@@ -159,6 +159,22 @@ function quotaFinding(
 }
 
 /**
+ * `package.json` — метаданные npm-пакета, а не код бандла.
+ *
+ * npm всегда кладёт `package.json` в тарбол, а Synth распаковывает тарбол
+ * сам и lifecycle-скрипты npm (`preinstall`/`postinstall`/`prepare`) **не
+ * исполняет** — секция `scripts` не является кодом плагина (обычный
+ * `"clean": "rm -rf dist"` давал ложное `caution`). Поэтому текстовые и
+ * составные правила `PLUGIN_SCAN_RULES` по `package.json` не применяются.
+ * Невидимый unicode и словарь prompt-injection проверяются как у всех
+ * текстовых файлов: скрытые символы/инъекция в описании — реальный риск для
+ * модели.
+ */
+function isPackageJsonPath(path: string): boolean {
+  return path === 'package.json' || path.endsWith('/package.json');
+}
+
+/**
  * Скан одного текстового файла: правила + невидимый unicode + словарь
  * prompt-injection.
  */
@@ -171,39 +187,43 @@ function scanTextFile(
   const hits = new Set<string>();
   const lineByRule = new Map<string, number>();
 
-  // Проход 1 — правила с текстовым шаблоном.
-  for (const rule of PLUGIN_SCAN_RULES) {
-    if (!rule.pattern) continue;
-    const flags = rule.pattern.flags.includes('g') ? rule.pattern.flags : `${rule.pattern.flags}g`;
-    const re = new RegExp(rule.pattern.source, flags);
-    const match = re.exec(text);
-    if (!match) continue;
-    hits.add(rule.id);
-    lineByRule.set(rule.id, lineOfIndex(text, match.index));
-    findings.push({
-      category: rule.category,
-      severity: rule.severity,
-      file: path,
-      line: lineOfIndex(text, match.index),
-      description: rule.description,
-    });
-  }
+  // `package.json` — npm-метаданные (см. `isPackageJsonPath`): правила по
+  // тексту/составные правила к нему не применяются, unicode и словарь ниже — да.
+  if (!isPackageJsonPath(path)) {
+    // Проход 1 — правила с текстовым шаблоном.
+    for (const rule of PLUGIN_SCAN_RULES) {
+      if (!rule.pattern) continue;
+      const flags = rule.pattern.flags.includes('g') ? rule.pattern.flags : `${rule.pattern.flags}g`;
+      const re = new RegExp(rule.pattern.source, flags);
+      const match = re.exec(text);
+      if (!match) continue;
+      hits.add(rule.id);
+      lineByRule.set(rule.id, lineOfIndex(text, match.index));
+      findings.push({
+        category: rule.category,
+        severity: rule.severity,
+        file: path,
+        line: lineOfIndex(text, match.index),
+        description: rule.description,
+      });
+    }
 
-  // Проход 2 — составные правила (по находкам прохода 1).
-  for (const rule of PLUGIN_SCAN_RULES) {
-    if (!rule.when) continue;
-    if (!rule.when({ path, text, hits })) continue;
-    hits.add(rule.id);
-    const lines = (rule.lineFrom ?? [])
-      .map((id) => lineByRule.get(id))
-      .filter((value): value is number => value !== undefined);
-    findings.push({
-      category: rule.category,
-      severity: rule.severity,
-      file: path,
-      line: lines.length > 0 ? Math.min(...lines) : 0,
-      description: rule.description,
-    });
+    // Проход 2 — составные правила (по находкам прохода 1).
+    for (const rule of PLUGIN_SCAN_RULES) {
+      if (!rule.when) continue;
+      if (!rule.when({ path, text, hits })) continue;
+      hits.add(rule.id);
+      const lines = (rule.lineFrom ?? [])
+        .map((id) => lineByRule.get(id))
+        .filter((value): value is number => value !== undefined);
+      findings.push({
+        category: rule.category,
+        severity: rule.severity,
+        file: path,
+        line: lines.length > 0 ? Math.min(...lines) : 0,
+        description: rule.description,
+      });
+    }
   }
 
   // Невидимый unicode — отдельная категория (вердикт не ниже `caution`).

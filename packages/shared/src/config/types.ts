@@ -35,6 +35,7 @@ import { VAULT_SECRET_SCOPES } from '../types/vault-secrets.js';
 import { PLUGIN_HYBRID_MODES } from '../types/plugin-hybrid.js';
 import {
   DEFAULT_PLUGIN_REGISTRY,
+  DEFAULT_PLUGIN_TRUSTED_REGISTRIES,
   isValidPluginRegistryUrl,
   normalizePluginRegistry,
 } from '../types/plugin-registry.js';
@@ -1846,8 +1847,10 @@ export const pluginsHybridConfigSchema = z.object({
  *   (дефолт — `https://registry.npmjs.org`); нормализуется (trim, без
  *   завершающего слэша, хост в нижнем регистре). Env `SYNTH_PLUGINS_REGISTRY`;
  * - `trustedRegistries` — список URL реестров, плагины из которых получают
- *   trust-уровень `trusted` (даже если запрошен `community`); дефолт `[]`.
- *   Env `SYNTH_PLUGINS_TRUSTED_REGISTRIES` (JSON-массив или csv).
+ *   trust-уровень `trusted` (даже если запрошен `community`); дефолт — наш
+ *   npm-реестр Gitea `https://git.itphx.ru/api/packages/itphx/npm`.
+ *   Env `SYNTH_PLUGINS_TRUSTED_REGISTRIES` (JSON-массив или csv) заменяет
+ *   список целиком.
  */
 
 /** URL npm-реестра плагинов: проверка + нормализация (trim/слэш/хост). */
@@ -1863,7 +1866,9 @@ export const pluginsConfigSchema = z.object({
   /** ADR-090: URL npm-реестра плагинов (нормализуется). */
   registry: pluginRegistryUrlSchema.default(DEFAULT_PLUGIN_REGISTRY),
   /** ADR-090: реестры, плагины из которых получают доверие `trusted`. */
-  trustedRegistries: z.array(pluginRegistryUrlSchema).default([]),
+  trustedRegistries: z
+    .array(pluginRegistryUrlSchema)
+    .default([...DEFAULT_PLUGIN_TRUSTED_REGISTRIES]),
   enabled: z.boolean().default(true),
   runtimeInstall: z.enum(['allow', 'deny']).default('deny'),
   trustFloor: catalogTrustLevelSchema.default('trusted'),

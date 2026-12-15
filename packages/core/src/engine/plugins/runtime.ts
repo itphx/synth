@@ -181,12 +181,18 @@ export interface PluginRuntimeDeps {
   /**
    * Ф7 (ADR-090): резолвер серверной политики плагинов в гибридном режиме.
    *
-   * `undefined` — сервера нет/недоступен/политика неизвестна: плагины
+   * `undefined` — сервер недоступен/политика неизвестна: плагины
    * работают в режиме cooperative и помечаются «не проверен сервером».
+   * `null` (или резолвер не задан) — политика не применима (standalone/
+   * managed): поле `serverPolicy` в `list()` не отдаётся.
    * Политика `allowlist` без плагина в списке → активация отклоняется
    * (`plugin.hybrid_not_allowed`).
    */
-  serverPolicy?: () => PluginServerPolicy | undefined | Promise<PluginServerPolicy | undefined>;
+  serverPolicy?: () =>
+    | PluginServerPolicy
+    | undefined
+    | null
+    | Promise<PluginServerPolicy | undefined | null>;
   /**
    * ADR-107: телеметрия recall/search-запросов памяти.
    *
@@ -246,13 +252,15 @@ export interface PluginRuntimeEntry {
   /** Режим из активации (`inline`/`remote`/`both`), если активен. */
   mode?: PackPluginMode;
   /**
-   * Ф7 (ADR-090): статус проверки сервером.
+   * Ф7 (ADR-090): статус проверки сервером (только гибрид).
    *
    * `allowed` — сервер подтвердил (политика `off` или плагин в allow-list);
    * `denied` — сервер запретил; `unverified` — сервер недоступен или политика
    * неизвестна (cooperative: плагин работает, но сервер его не подтвердил).
+   * Поле **отсутствует**, когда серверная политика не применима (standalone
+   * без гибрид-подключения, managed).
    */
-  serverPolicy: PluginServerPolicyStatus;
+  serverPolicy?: PluginServerPolicyStatus;
 }
 
 /**
@@ -571,6 +579,9 @@ export class PluginRuntime {
     const result: PluginRuntimeEntry[] = [];
     for (const entry of entries) {
       const activation = this.host.getActivation(entry.name);
+      // Ф7: статус проверки сервером (только гибрид; `null` — политика не
+      // применима, поле в запись не включаем).
+      const serverPolicy = await this.host.serverPolicyStatus(entry.name);
       result.push({
         name: entry.name,
         version: entry.version,
@@ -583,8 +594,7 @@ export class PluginRuntime {
         updatedAt: entry.updated_at,
         active: activation !== undefined,
         ...(activation?.mode ? { mode: activation.mode } : {}),
-        // Ф7: статус проверки сервером (cooperative-маркер для UI/CLI).
-        serverPolicy: await this.host.serverPolicyStatus(entry.name),
+        ...(serverPolicy !== null ? { serverPolicy } : {}),
       });
     }
     return result;

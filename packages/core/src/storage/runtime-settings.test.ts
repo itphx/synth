@@ -571,10 +571,18 @@ describe('mergePluginsConfig (ADR-090)', () => {
     expect(mergePluginsConfig(base, {})).toEqual(base);
   });
 
+  it('trustedRegistries: runtime-список заменяет дефолтный целиком', () => {
+    const merged = mergePluginsConfig(undefined, {
+      trustedRegistries: ['https://example.com/npm'],
+    });
+    expect(merged.trustedRegistries).toEqual(['https://example.com/npm']);
+  });
+
   it('при отсутствии обоих — дефолты схемы', () => {
     expect(mergePluginsConfig(undefined, {})).toEqual({
       registry: 'https://registry.npmjs.org',
-      trustedRegistries: [],
+      // ADR-161: дефолт доверенных реестров — наш Gitea npm.
+      trustedRegistries: ['https://git.itphx.ru/api/packages/itphx/npm'],
       enabled: true,
       runtimeInstall: 'deny',
       trustFloor: 'trusted',

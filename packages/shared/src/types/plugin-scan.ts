@@ -23,7 +23,7 @@ import type { PluginScanVerdict } from './plugin-audit.js';
  * вердикт по новым. Правило: **любое изменение правил сканера поднимает
  * версию**.
  */
-export const PLUGIN_SCAN_RULES_VERSION = '1';
+export const PLUGIN_SCAN_RULES_VERSION = '2';
 
 /**
  * Категории находок сканера (PROP-068 §4.3).

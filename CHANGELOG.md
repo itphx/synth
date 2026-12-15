@@ -24,6 +24,21 @@ corresponding tag range.
 
 ### Fixed
 
+- **The plugin scanner no longer flags `package.json` metadata.** The text and composite rules
+  (`PLUGIN_SCAN_RULES`) are not applied to `package.json` (npm always puts it into the tarball,
+  while Synth unpacks the tarball itself and never runs npm lifecycle scripts), so
+  `synth-memory@0.2.0` with `"clean": "rm -rf dist"` no longer gets `caution`/quarantine; invisible
+  unicode and the prompt-injection dictionary are still checked. `PLUGIN_SCAN_RULES_VERSION` is
+  bumped (a stale verdict from the scan cache is not reused).
+- **The default trusted plugin registries include our Gitea npm.** `plugins.trustedRegistries` now
+  defaults to `["https://git.itphx.ru/api/packages/itphx/npm"]` — internal plugins (for example,
+  `@itphx/synth-plugin-memory`) install without an explicit `--trust trusted` at `trustFloor: trusted`;
+  env `SYNTH_PLUGINS_TRUSTED_REGISTRIES` and the runtime override still replace the whole list.
+- **The `serverPolicy` status in `GET /api/v2/plugins` is returned in hybrid mode only.** In
+  standalone without a remote server connection and in managed the server plugin policy is not
+  applicable — the `serverPolicy` field (`allowed`/`denied`/`unverified`) is absent from the answer,
+  and the “not verified by the server” badge is no longer shown outside hybrid mode.
+- **UI:** localized labels in selectors, no colored badge for the tool source.
 - **Installing a plugin by the npm spec `name@version` / `@scope/name@version`.** The “Settings →
   Plugins → Install” form, `synth plugin install <ref>` and `POST /api/v2/plugins/install` understand
   a string like `@itphx/synth-plugin-memory@0.2.0`: the name and the version are parsed and sent to

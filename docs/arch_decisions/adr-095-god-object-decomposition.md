@@ -189,7 +189,7 @@
 <!-- code-metrics: packages/core/src/engine/tools/task/phases/tool-plan.ts = 93 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/retry-policy.ts = 110 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/queue-drain.ts = 66 -->
-<!-- code-metrics: packages/core/src/server/app/deps.ts = 1863 -->
+<!-- code-metrics: packages/core/src/server/app/deps.ts = 1868 -->
 <!-- code-metrics: packages/backend/src/app/deps.ts = 1913 -->
 <!-- code-metrics: packages/backend/src/app/orchestrator-services.ts = 937 -->
 

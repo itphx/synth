@@ -3741,7 +3741,7 @@ blob-порте (`{dataDir}/blobs/artifacts/<runId>/<name>`, учёт ссыло
 
 | Метод | Путь | Сборка | RBAC (backend / core) | Назначение / req-resp |
 |---|---|---|---|---|
-| GET | `/api/v2/plugins` | оба | ADMIN / auth | `{plugins: PluginRuntimeEntry[]}` — установленные записи lock + `active`/`mode`; карантин в список не входит |
+| GET | `/api/v2/plugins` | оба | ADMIN / auth | `{plugins: PluginRuntimeEntry[]}` — установленные записи lock + `active`/`mode`; карантин в список не входит. Поле `serverPolicy` (статус проверки серверной политикой гибрида: `allowed`/`denied`/`unverified`) **опционально** и отдаётся только в гибриде (локальный инстанс, подключённый к удалённому серверу): в standalone без гибрид-подключения и в managed поля нет |
 | GET | `/api/v2/plugins/audit` | оба | ADMIN / auth | `{entries: PluginAuditEntry[]}` — **журнал действий плагинов** (ADR-090), хвост: `limit` (по умолчанию 50, максимум 500) и необязательный фильтр по имени плагина (`plugin`). Записи «свежие первыми» (новые → старые); в записи — время (`ts`), плагин, действие (`action`), итог (`outcome`: `ok`/`rejected`), код причины (`reason`) и прочие поля записи. Чтение **не** создаёт записей в журнале |
 | GET | `/api/v2/plugins/outdated` | оба | ADMIN / auth | **Доступные обновления** установленных npm-плагинов (ADR-161): `200 {items: PluginOutdatedItem[]}` — `{name, current, available: string\|null, registry?, error?}`; кандидат — `dist-tags.latest` (иначе максимум по semver), `available` только если строго больше `current`; реестр — из `plugins.lock.json`, иначе `plugins.registry`; ошибка реестра по одному плагину не роняет ответ (`item.error`). Только чтение: сеть к реестру, событий и записей аудита нет |
 | GET | `/api/v2/plugins/:name` | оба | ADMIN / auth | `{plugin, manifest?, integrity?}`: манифест из установленного бандла и `PLUGIN_INTEGRITY.json` (best-effort — порча файла не даёт 500); нет в lock → 404 `plugin.not_found` |
@@ -3858,7 +3858,7 @@ false` — не активировать, не задано — сохранит
 `execution_disabled`/`trust_below_floor`/`scan_rejected`/`approval_required` → `409`, `not_found` →
 `404`, прочие отказы → `200 {activation: {outcome: 'rejected', reason}}`.
 
-**Настройки — `/api/v2/settings/plugins`.** ADR-161: ключи `pluginsregistry` (URL npm-реестра плагинов, дефолт `https://registry.npmjs.org`) и `pluginstrustedRegistries` (список URL реестров, плагины из которых получают trust-уровень `trusted`; дефолт `[]`) редактируются здесь же; пустой `registry` отклоняется (`400 VALIDATION_ERROR`). Runtime-override поверх `config.yaml` (`settings.json` /
+**Настройки — `/api/v2/settings/plugins`.** ADR-161: ключи `pluginsregistry` (URL npm-реестра плагинов, дефолт `https://registry.npmjs.org`) и `pluginstrustedRegistries` (список URL реестров, плагины из которых получают trust-уровень `trusted`; дефолт `["https://git.itphx.ru/api/packages/itphx/npm"]`) редактируются здесь же; пустой `registry` отклоняется (`400 VALIDATION_ERROR`). Runtime-override поверх `config.yaml` (`settings.json` /
 PG, порт настроек): `enabled`, `executionEnabled`, `runtimeInstall` (`allow|deny`), `trustFloor`,
 `scan` (`enabled|disabled`), `allowlist`/`denylist`/`remoteAllowlist`, `exactHostExceptions`,
 `promptBlockMaxChars` (бюджет символов блока, дефолт 4 000), `llmFilterTimeoutMs` (бюджет фильтра,

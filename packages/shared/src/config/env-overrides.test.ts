@@ -12,6 +12,7 @@ import {
   parseEnvValue,
   toSnakeCase,
 } from './env-overrides.js';
+import { defaultConfig } from './defaults.js';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -479,6 +480,16 @@ describe('applyEnvOverrides (ADR-023)', () => {
     });
     expect(cfg.plugins).toEqual({ trustedRegistries: ['https://git.example.com/npm'] });
     expect(warn).toHaveBeenCalled();
+  });
+
+  it('plugins.trustedRegistries: env заменяет список целиком (дефолтный Gitea-реестр не дополняется)', () => {
+    const cfg = applyObjectEnvOverrides(
+      { ...defaultConfig, plugins: { ...defaultConfig.plugins } },
+      { SYNTH_PLUGINS_TRUSTED_REGISTRIES: 'https://registry.example.com/npm' },
+    );
+    const plugins = (cfg as { plugins?: { trustedRegistries?: string[] } }).plugins;
+    expect(plugins?.trustedRegistries).toEqual(['https://registry.example.com/npm']);
+    expect(plugins?.trustedRegistries).not.toContain('https://git.itphx.ru/api/packages/itphx/npm');
   });
 
   // ADR-076: таймауты сетевых git-операций (`SYNTH_GIT_*_TIMEOUT_MS`).

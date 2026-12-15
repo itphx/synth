@@ -258,13 +258,19 @@ export interface PluginHostOptions {
    * `allowlist`, а плагина нет в списке → активация отклоняется с
    * `plugin.hybrid_not_allowed` (HTTP 403).
    *
-   * Политика **неизвестна** (сервера нет, он недоступен или старый — без
-   * сигнала) → плагин работает (cooperative), а в API/UI помечается
-   * «не проверен сервером» (`serverPolicy: 'unverified'`).
+   * Политика **неизвестна** (сервер недоступен или старый — без сигнала) →
+   * плагин работает (cooperative), а в API/UI помечается «не проверен
+   * сервером» (`serverPolicy: 'unverified'`).
    *
-   * Не задан — политика сервера не проверяется (standalone, тесты).
+   * Не задан или вернул `null` — серверная политика **не применима** (standalone,
+   * managed, тесты): `serverPolicyStatus()` возвращает `null`, поле в API не
+   * отдаётся.
    */
-  serverPolicy?: () => PluginServerPolicy | undefined | Promise<PluginServerPolicy | undefined>;
+  serverPolicy?: () =>
+    | PluginServerPolicy
+    | undefined
+    | null
+    | Promise<PluginServerPolicy | undefined | null>;
   /**
    * ADR-107: телеметрия recall/search-запросов памяти.
    *
@@ -1237,8 +1243,9 @@ export class PluginHost {
     // Ф7 (Уровень 1 — cooperative): серверная allow-list в гибриде. Проверка
     // идёт **после** локальной политики имён и **до** runtime-install: сервер —
     // внешний источник запрета, его решение приоритетнее локального.
-    // Политика неизвестна (сервера нет/недоступен/старый) — проверка не
-    // применяется: плагин работает, но помечается «не проверен сервером».
+    // Политика неизвестна или не применима (`null`/`undefined`: сервер
+    // недоступен/старый/вне гибрида) — проверка не применяется: плагин
+    // работает, но при `undefined` помечается «не проверен сервером».
     const serverPolicy = await this._resolveServerPolicy();
     if (serverPolicy && evaluatePluginServerPolicy(serverPolicy, descriptor.name) === 'denied') {
       return {
@@ -1262,14 +1269,17 @@ export class PluginHost {
   }
 
   /**
-   * Текущая серверная политика плагинов (Ф7): `undefined` — сервера нет,
-   * он недоступен или политика неизвестна (cooperative).
+   * Текущая серверная политика плагинов (Ф7).
+   *
+   * `null` — политика не применима (резолвера нет или он вернул `null`:
+   * standalone/managed без гибрид-подключения); `undefined` — политика
+   * неизвестна (сервер недоступен/старый или сбой опроса — cooperative).
    *
    * Резолвер не бросает: сбой опроса сервера — «политика неизвестна», а не
    * отказ активации (Уровень 1 — политика соответствия, не запрет).
    */
-  private async _resolveServerPolicy(): Promise<PluginServerPolicy | undefined> {
-    if (!this._serverPolicy) return undefined;
+  private async _resolveServerPolicy(): Promise<PluginServerPolicy | undefined | null> {
+    if (!this._serverPolicy) return null;
     try {
       return await this._serverPolicy();
     } catch (err) {
@@ -1285,9 +1295,16 @@ export class PluginHost {
   /**
    * Статус проверки плагина сервером (Ф7) — для API/UI: маркер
    * «не проверен сервером» (cooperative) либо «запрещён сервером».
+   *
+   * `null` — серверная политика не применима (резолвера нет или он вернул
+   * `null`): поле `serverPolicy` в API не отдаётся (standalone/managed).
+   * `undefined` от резолвера — политика неизвестна → `'unverified'` (гибрид
+   * с недоступным/старым сервером).
    */
-  async serverPolicyStatus(plugin: string): Promise<PluginServerPolicyStatus> {
+  async serverPolicyStatus(plugin: string): Promise<PluginServerPolicyStatus | null> {
+    if (!this._serverPolicy) return null;
     const policy = await this._resolveServerPolicy();
+    if (policy === null) return null;
     return evaluatePluginServerPolicy(policy, plugin);
   }
 

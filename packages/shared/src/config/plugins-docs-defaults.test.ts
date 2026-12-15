@@ -129,6 +129,18 @@ function canonicalizeDocValue(cell: string): string | undefined {
   if (value === '[]') {
     return '[]';
   }
+  // Непустой JSON-массив (`["url", ...]`) — сравниваем канонично, как в коде.
+  if (value.startsWith('[')) {
+    try {
+      const parsed: unknown = JSON.parse(value);
+      if (Array.isArray(parsed)) {
+        return JSON.stringify(parsed);
+      }
+    } catch {
+      return undefined;
+    }
+    return undefined;
+  }
   if (/^-?\d+$/.test(value)) {
     return String(Number(value));
   }

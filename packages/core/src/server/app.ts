@@ -4,7 +4,7 @@ import type { Context } from 'hono';
 import { cors } from 'hono/cors';
 import { logger } from 'hono/logger';
 import { createMiddleware } from 'hono/factory';
-import type { PermissionConfig, PlanMode, McpServerConfig, SecurityConfig, LLMGatewayConfig, ToolsPolicy, ToolsDisabledConfig, McpNetworkPolicy, SkillsConfig, CommandsConfig, ScriptsConfig, InstructionsConfig, WorkspaceOutsideRootPolicy, WebhooksConfig, SynthConfig, PostgresStorageConfig, ResolvedExecutionConfig } from '@itphx/synth-shared';
+import type { PermissionConfig, PlanMode, McpServerConfig, SecurityConfig, LLMGatewayConfig, ToolsPolicy, ToolsDisabledConfig, McpNetworkPolicy, SkillsConfig, CommandsConfig, ScriptsConfig, InstructionsConfig, WorkspaceOutsideRootPolicy, WebhooksConfig, SynthConfig, PostgresStorageConfig, ResolvedExecutionConfig, PluginServerPolicy } from '@itphx/synth-shared';
 import type { SessionConfig } from '@itphx/synth-shared/config';
 import {
   applyBootstrapServiceKeys,
@@ -55,6 +55,24 @@ import { isPublicApiV2Path } from './app/public-routes.js';
 function hasAdminRole(c: Context): boolean {
   const user = c.get('user') as { roles?: string[] } | undefined;
   return Array.isArray(user?.roles) && user.roles.includes('ADMIN');
+}
+
+/**
+ * ADR-090 Ф7: резолвер серверной политики плагинов для standalone.
+ *
+ * Без подключения к удалённому серверу серверная политика **не применима**
+ * (`null` — поле `serverPolicy` в API не отдаётся: проверять не у кого).
+ * При подключённом сервере — политика сервера; если он недоступен или старый,
+ * `refreshPluginPolicy()` даёт `undefined` → `'unverified'` (осмысленный warn
+ * гибрида).
+ */
+export function createServerPluginPolicyResolver(
+  connection: Pick<RemoteConnection, 'client' | 'refreshPluginPolicy'>,
+): () => Promise<PluginServerPolicy | undefined | null> {
+  return async () => {
+    if (!connection.client) return null;
+    return await connection.refreshPluginPolicy();
+  };
 }
 
 export interface StandaloneConfig {
@@ -698,12 +716,10 @@ export async function createStandaloneApp(config: StandaloneConfig) {
     // тот же клиент, что у HTTP-роутов (локальный + удалённый миры).
     getRemoteClient: () => connection.client,
     // ADR-090 Ф7: серверная политика плагинов удалённого сервера. Нет
-    // подключения/сервер недоступен → политика неизвестна → локальный плагин
-    // работает в режиме cooperative (помечен «не проверен сервером»).
-    getServerPluginPolicy: async () => {
-      if (!connection.connected) return undefined;
-      return await connection.refreshPluginPolicy();
-    },
+    // подключения → политика не применима (`null`, поле в API не отдаётся);
+    // сервер недоступен/старый → `undefined` → локальный плагин работает в
+    // режиме cooperative (помечен «не проверен сервером»).
+    getServerPluginPolicy: createServerPluginPolicyResolver(connection),
     onSessionMaterialized: (owner, sessionId) => {
       wsSubscriptions.subscribeToSession(owner, sessionId);
     },

@@ -836,12 +836,14 @@ export function PluginsSettings() {
                     >
                       {plugin.active ? t('plugins.state.active') : t('plugins.state.inactive')}
                     </span>
-                    <span
-                      data-testid={`plugins-server-policy-${plugin.name}`}
-                      className={cn(BADGE, SERVER_POLICY_BADGE_CLASS[plugin.serverPolicy])}
-                    >
-                      {t(`plugins.serverPolicy.${plugin.serverPolicy}`)}
-                    </span>
+                    {plugin.serverPolicy && (
+                      <span
+                        data-testid={`plugins-server-policy-${plugin.name}`}
+                        className={cn(BADGE, SERVER_POLICY_BADGE_CLASS[plugin.serverPolicy])}
+                      >
+                        {t(`plugins.serverPolicy.${plugin.serverPolicy}`)}
+                      </span>
+                    )}
                     {managed && (
                       <span
                         data-testid={`plugins-managed-${plugin.name}`}
@@ -1146,6 +1148,10 @@ export function PluginsSettings() {
           ariaLabel={t('plugins.install.trust')}
           disabled={!canManage || installing}
           triggerTestId="plugins-install-trust"
+          items={INSTALL_TRUST_LEVELS.map((level) => ({
+            value: level,
+            label: t(`plugins.trust.${level}`),
+          }))}
         >
           <SelectContent>
             {INSTALL_TRUST_LEVELS.map((level) => (
@@ -1262,6 +1268,10 @@ export function PluginsSettings() {
               ariaLabel={t('plugins.settings.runtimeInstall')}
               disabled={!canManage}
               triggerTestId="plugins-policy-runtime-install"
+              items={(['allow', 'deny'] as const).map((mode) => ({
+                value: mode,
+                label: t(`plugins.settings.runtimeInstall.${mode}`),
+              }))}
             >
               <SelectContent>
                 <SelectItem value="allow">{t('plugins.settings.runtimeInstall.allow')}</SelectItem>
@@ -1279,6 +1289,10 @@ export function PluginsSettings() {
               ariaLabel={t('plugins.settings.trustFloor')}
               disabled={!canManage}
               triggerTestId="plugins-policy-trust-floor"
+              items={TRUST_FLOOR_LEVELS.map((level) => ({
+                value: level,
+                label: t(`plugins.trust.${level}`),
+              }))}
             >
               <SelectContent>
                 {TRUST_FLOOR_LEVELS.map((level) => (
@@ -1299,6 +1313,10 @@ export function PluginsSettings() {
               ariaLabel={t('plugins.settings.scan')}
               disabled={!canManage}
               triggerTestId="plugins-policy-scan"
+              items={(['enabled', 'disabled'] as const).map((mode) => ({
+                value: mode,
+                label: t(`plugins.settings.scan.${mode}`),
+              }))}
             >
               <SelectContent>
                 <SelectItem value="enabled">{t('plugins.settings.scan.enabled')}</SelectItem>

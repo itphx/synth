@@ -826,12 +826,7 @@ export const StatsTab: React.FC = () => {
                             {tokenEstimate(tool.estTokens, tool.ratio, fmt)}
                           </td>
                           <td className="px-2 py-0.5 text-center last:pr-0">
-                            <span
-                              data-testid={`stats-tool-source-${tool.source}`}
-                              className={cn(
-                                tool.source === 'plugin' && 'rounded bg-primary/15 px-1 py-0.5 text-[0.625rem] font-medium text-primary',
-                              )}
-                            >
+                            <span data-testid={`stats-tool-source-${tool.source}`}>
                               {t(`rightPanel.stats.toolSource.${tool.source}`)}
                             </span>
                           </td>

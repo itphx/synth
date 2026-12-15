@@ -26,6 +26,22 @@
 
 ### Исправлено
 
+- **Сканер плагинов больше не флагует метаданные `package.json`.** Текстовые и составные правила
+  (`PLUGIN_SCAN_RULES`) не применяются к `package.json` (npm всегда кладёт его в тарбол, а Synth
+  распаковывает тарбол сам и lifecycle-скрипты npm не исполняет), поэтому `synth-memory@0.2.0` с
+  `"clean": "rm -rf dist"` больше не получает `caution`/карантин; невидимый unicode и словарь
+  prompt-injection по-прежнему проверяются. `PLUGIN_SCAN_RULES_VERSION` поднята (старый вердикт
+  из кэша сканов не переиспользуется).
+- **Доверенные реестры плагинов по умолчанию включают наш Gitea npm.**
+  `plugins.trustedRegistries` теперь по умолчанию `["https://git.itphx.ru/api/packages/itphx/npm"]`
+  — внутренние плагины (например, `@itphx/synth-plugin-memory`) ставятся без явного `--trust trusted`
+  при `trustFloor: trusted`; env `SYNTH_PLUGINS_TRUSTED_REGISTRIES` и runtime-override по-прежнему
+  заменяют список целиком.
+- **Статус `serverPolicy` в `GET /api/v2/plugins` отдаётся только в гибриде.** В standalone без
+  подключения к удалённому серверу и в managed серверная политика плагинов не применима — поле
+  `serverPolicy` (`allowed`/`denied`/`unverified`) в ответе отсутствует, бейдж «не проверен
+  сервером» больше не показывается вне гибрида.
+- **UI:** локализованные подписи в селекторах, без цветового бейджа источника тула.
 - **Установка плагина по npm-спеке `name@version` / `@scope/name@version`.** Форма «Настройки →
   Плагины → Установка», `synth plugin install <ref>` и `POST /api/v2/plugins/install` понимают
   строку вида `@itphx/synth-plugin-memory@0.2.0`: имя и версия разбираются и уходят в npm-источник

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { authConfigSchema, mcpServerConfigSchema, toolsConfigSchema, mcpNetworkPolicySchema, mcpConfigSchema, skillsConfigSchema, instructionsConfigSchema, instructionSourceConfigSchema, executionConfigSchema, pluginsConfigSchema, pluginsHybridConfigSchema, questionsConfigSchema, backgroundConfigSchema, recoveryConfigSchema, attachmentsConfigSchema, gitConfigSchema, agentsConfigSchema, limitsConfigSchema, llmConfigSchema, contextConfigSchema, storageConfigSchema, postgresStorageConfigSchema, commandPolicyConfigSchema, securityConfigSchema, synthConfigSchema } from './types.js';
 import { defaultConfig } from './defaults.js';
-import { DEFAULT_MCP_PRIVATE_CIDRS } from '../types/index.js';
+import { DEFAULT_MCP_PRIVATE_CIDRS, normalizePluginRegistry } from '../types/index.js';
 
 describe('postgresStorageConfigSchema — startupWaitMs (A1 «Старт без БД»)', () => {
   it('ключ необязателен; `0` (не ждать) — валидное значение', () => {
@@ -427,7 +427,11 @@ describe('pluginsHybridConfigSchema (ADR-090 Ф7)', () => {
   it('plugins.registry/trustedRegistries: дефолты и нормализация URL', () => {
     const defaults = pluginsConfigSchema.parse({});
     expect(defaults.registry).toBe('https://registry.npmjs.org');
-    expect(defaults.trustedRegistries).toEqual([]);
+    // ADR-161: дефолт доверенных реестров — наш Gitea npm (нормализованный URL).
+    expect(defaults.trustedRegistries).toEqual(['https://git.itphx.ru/api/packages/itphx/npm']);
+    expect(defaults.trustedRegistries).toEqual(
+      defaults.trustedRegistries.map((url) => normalizePluginRegistry(url)),
+    );
 
     const parsed = pluginsConfigSchema.parse({
       registry: ' HTTPS://Git.Example.COM/api/packages/itphx/npm/ ',

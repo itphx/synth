@@ -3353,7 +3353,9 @@ O4a): в `_processMessage` один `const st = ...`, обращения — `st
   `plugins:invoke`). **Уровень 1 (cooperative):** `PluginHostOptions.serverPolicy` — резолвер
   серверной политики; в шаге `policy` активации режим `allowlist` без плагина в списке → отказ
   `plugin.hybrid_not_allowed` (HTTP 403), политика неизвестна → активация проходит, а
-  `PluginRuntimeEntry.serverPolicy` = `unverified` (маркер «не проверен сервером»). **Уровень 2
+  `PluginRuntimeEntry.serverPolicy` = `unverified` (маркер «не проверен сервером»). Поле
+  `serverPolicy` опциональное: при отсутствии резолвера/его `null` (standalone без гибрид-подключения,
+  managed) серверная политика не применима — поле в `list()` не отдаётся. **Уровень 2
   (server-scoped токены):** `POST /api/v2/plugins/token` (выдача service-key с привязкой
   `plugin_id`; секрет единожды, at-rest sha256; `opts.tokenGuard` — ADMIN в managed) и
   enforcement на границе — `checkPluginTokenBinding`/`requirePluginTokenBinding`

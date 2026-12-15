@@ -1447,6 +1447,12 @@ The practical conclusion: do not write `child_process`, `eval`, a read of `proce
 network, or "hidden" unicode characters in the bundle — that is either `caution` (a manual
 confirmation) or `dangerous` (a block).
 
+**`package.json` is npm metadata, not code.** The text and composite rules (`PLUGIN_SCAN_RULES`)
+are not applied to `package.json` (at the root or nested): npm always puts it into the tarball,
+while Synth unpacks the tarball itself and never runs npm lifecycle scripts — the `scripts` section
+(for example, `"clean": "rm -rf dist"`) produces no finding. Invisible unicode and the
+prompt-injection dictionary are still checked like for any other text file.
+
 ---
 
 ## 7. Trust and install policy
@@ -1737,8 +1743,9 @@ automatically and go to the `npm` source (in the CLI the version from the spec i
 (`registry`) and into the rollback step `previous`: `update`/`rollback` return to the same registry,
 not to the instance's current default.
 
-**Trust by registry.** `plugins.trustedRegistries` (default `[]`; env
-`SYNTH_PLUGINS_TRUSTED_REGISTRIES` — a JSON array or csv) lists the registries whose plugins get the
+**Trust by registry.** `plugins.trustedRegistries` (the default is our Gitea npm registry
+`https://git.itphx.ru/api/packages/itphx/npm`; env `SYNTH_PLUGINS_TRUSTED_REGISTRIES` — a JSON
+array or csv, replaces the whole list) lists the registries whose plugins get the
 `trusted` trust level **regardless of what was requested** (the effective trust is raised to
 `trusted`, never lowered; `builtin`/`verified` keep their own). This is the regular path for a
 company-internal registry: a plugin from a trusted registry is installed without an explicit
@@ -1944,7 +1951,7 @@ The local core **before the activation** checks itself against the server policy
 - the server is reachable, the mode is `allowlist`, the plugin is not in `allow` → the activation
   is rejected with `plugin.hybrid_not_allowed` (HTTP 403, an entry in the plugin audit journal);
 - the server is unreachable or the policy is unknown → **the plugin runs**, but it is marked as "not
-  verified by the server" (`serverPolicy: 'unverified'` in the API, a badge in the UI).
+  verified by the server" (`serverPolicy: 'unverified'` in the API, a badge in the UI; hybrid only).
 
 The gate concerns the **activation**, not the installation: a plugin can be installed, but it can
 only run if the server permits it. The key of the check is the plugin name.
@@ -1956,7 +1963,10 @@ really compared itself with the policy. Level 2 provides the guarantee.
 
 ### 10.4. The cooperative marker
 
-The `serverPolicy` status in the answer of `GET /api/v2/plugins` (and in the plugin card in the UI):
+The `serverPolicy` status in the answer of `GET /api/v2/plugins` (and in the plugin card in the UI)
+is returned **in hybrid mode only** (a local instance connected to a remote server): in standalone
+without a hybrid connection and in managed the server policy is not applicable (there is nobody to
+verify with), so the `serverPolicy` field is absent. In hybrid mode the values are:
 
 | Status | Meaning |
 |---|---|

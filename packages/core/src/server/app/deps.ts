@@ -202,11 +202,16 @@ export interface StandaloneDepsAccessors extends HybridMirrorAccessors {
   /**
    * ADR-090 Ф7: серверная политика плагинов удалённого сервера (гибрид).
    *
-   * Возвращает `undefined`, когда сервера нет/он недоступен или политика
+   * `null` — политика не применима (нет гибрид-подключения: standalone);
+   * `undefined` — сервер подключён, но недоступен/старый или политика
    * неизвестна: тогда локальные плагины работают в режиме cooperative и
    * помечаются «не проверен сервером».
    */
-  getServerPluginPolicy?: () => PluginServerPolicy | undefined | Promise<PluginServerPolicy | undefined>;
+  getServerPluginPolicy?: () =>
+    | PluginServerPolicy
+    | undefined
+    | null
+    | Promise<PluginServerPolicy | undefined | null>;
 }
 
 /**

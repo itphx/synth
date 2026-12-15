@@ -531,6 +531,22 @@ describe('PluginHost: шаг политики режима', () => {
 });
 
 describe('PluginHost: Ф7 — серверная политика гибрида (Уровень 1, cooperative)', () => {
+  it('без резолвера политика не применима → serverPolicyStatus = null', async () => {
+    const { host } = makeHost();
+    expect(await host.serverPolicyStatus('demo-plugin')).toBeNull();
+    // Активация при этом проходит (политика не проверяется).
+    const result = await host.activate(descriptor());
+    expect(result.step).toBe('import');
+    expect(result.reason).toBe('plugin.execution_disabled');
+  });
+
+  it('резолвер вернул null → serverPolicyStatus = null (политика не применима)', async () => {
+    const { host } = makeHost({ serverPolicy: () => null });
+    expect(await host.serverPolicyStatus('demo-plugin')).toBeNull();
+    const result = await host.activate(descriptor());
+    expect(result.step).toBe('import');
+  });
+
   it('плагина нет в серверном allow-list → plugin.hybrid_not_allowed', async () => {
     const { host, audit } = makeHost({
       serverPolicy: () => ({ mode: 'allowlist', allow: ['other-plugin'] }),
@@ -539,6 +555,7 @@ describe('PluginHost: Ф7 — серверная политика гибрида
     expect(result.outcome).toBe('rejected');
     expect(result.reason).toBe('plugin.hybrid_not_allowed');
     expect(result.step).toBe('policy');
+    expect(await host.serverPolicyStatus('demo-plugin')).toBe('denied');
 
     // Отказ записан в журнал аудита плагинов.
     const entries = await audit.list();
@@ -553,6 +570,7 @@ describe('PluginHost: Ф7 — серверная политика гибрида
     // Дальше гейта активации идёт шаг import (исполнение кода выключено).
     expect(result.step).toBe('import');
     expect(result.reason).toBe('plugin.execution_disabled');
+    expect(await host.serverPolicyStatus('demo-plugin')).toBe('allowed');
   });
 
   it('политика неизвестна (сервера нет/недоступен) → активация проходит (cooperative)', async () => {

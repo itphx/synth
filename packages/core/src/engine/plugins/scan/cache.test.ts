@@ -35,7 +35,8 @@ describe('PluginScanCache.key', () => {
 
   it('версия правил входит в ключ: другая версия → другой ключ', () => {
     const current = PluginScanCache.key('npm', 'url', 'hash');
-    const next = PluginScanCache.key('npm', 'url', 'hash', '2');
+    // Версия заведомо иная, чем текущая `PLUGIN_SCAN_RULES_VERSION`.
+    const next = PluginScanCache.key('npm', 'url', 'hash', `${PLUGIN_SCAN_RULES_VERSION}-other`);
     expect(next).not.toBe(current);
     // Дефолтная версия правил — текущая (канон `PLUGIN_SCAN_RULES_VERSION`).
     expect(PluginScanCache.key('npm', 'url', 'hash')).toBe(

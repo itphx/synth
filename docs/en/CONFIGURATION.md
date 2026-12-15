@@ -4,7 +4,8 @@
 
 > ⚠️ RU-версия обновлена 2026-12-15 (**секция «Плагины (`plugins.*`)»** — ADR-161: `plugins.registry`
 > (URL npm-реестра плагинов, дефолт `https://registry.npmjs.org`) и `plugins.trustedRegistries`
-> (реестры, плагины которых получают `trusted`; дефолт `[]`), env `SYNTH_PLUGINS_REGISTRY` /
+> (реестры, плагины которых получают `trusted`; дефолт — наш Gitea npm
+> `["https://git.itphx.ru/api/packages/itphx/npm"]`), env `SYNTH_PLUGINS_REGISTRY` /
 > `SYNTH_PLUGINS_TRUSTED_REGISTRIES` — **переведено**).
 
 > ⚠️ RU-версия обновлена 2026-12-12 (**секция «Клиенты OIDC» (`auth.oidc.allowedAzp`,
@@ -2498,7 +2499,7 @@ config) is assembled at the start.
 | Field | Purpose | Default |
 |------|-----------|--------------|
 | `plugins.registry` | ADR-161: the URL of the npm registry that plugins are installed from and updated from (install by name, `update`, the update check); it is normalized (trim, no trailing slash, a lowercase host). Env `SYNTH_PLUGINS_REGISTRY`; a runtime override in “Settings → Plugins” | `https://registry.npmjs.org` |
-| `plugins.trustedRegistries` | ADR-161: the list of registry URLs whose plugins get the `trusted` trust level (even when `community` was requested); empty — no trust boost by registry. Env `SYNTH_PLUGINS_TRUSTED_REGISTRIES` (a JSON array or csv); a runtime override in “Settings → Plugins” | `[]` |
+| `plugins.trustedRegistries` | ADR-161: the list of registry URLs whose plugins get the `trusted` trust level (even when `community` was requested); by default — our Gitea npm registry (`https://git.itphx.ru/api/packages/itphx/npm`), so internal plugins install without `--trust trusted`. Empty — no trust boost by registry. Env `SYNTH_PLUGINS_TRUSTED_REGISTRIES` (a JSON array or csv) replaces the whole list; a runtime override in “Settings → Plugins” | `["https://git.itphx.ru/api/packages/itphx/npm"]` |
 | `plugins.enabled` | Master switch of the plugin layer | `true` |
 | `plugins.executionEnabled` | **Execution of plugin code.** `false` — activation stops at the `import` step (`plugin.execution_disabled`); installation/removal and the scan work | `false` |
 | `plugins.runtimeInstall` | Installation at runtime (`allow`/`deny`); `deny` — deploy-time only | `deny` |
@@ -2521,7 +2522,7 @@ config) is assembled at the start.
 ```yaml
 plugins:
   registry: https://registry.npmjs.org
-  trustedRegistries: []
+  trustedRegistries: ["https://git.itphx.ru/api/packages/itphx/npm"]
   executionEnabled: false   # enable after the plugins are installed and checked
   runtimeInstall: deny
   trustFloor: trusted
@@ -2545,7 +2546,9 @@ plugins:
   plugins are installed/updated from by name (the default is `https://registry.npmjs.org`; internal
   installations usually use `https://git.itphx.ru/api/packages/itphx/npm/`).
   `plugins.trustedRegistries` lists the registries whose plugins get the `trusted` trust level (they
-  can be installed without `--trust` at `trustFloor: trusted`). The normalized registry address is
+  can be installed without `--trust` at `trustFloor: trusted`); by default it is our Gitea npm
+  registry `https://git.itphx.ru/api/packages/itphx/npm` (env and the runtime override replace the
+  whole list). The normalized registry address is
   written into the `plugins.lock.json` record (`registry`) and into the rollback step `previous`, so
   `update`/`rollback` return to the same registry. The env equivalents are `SYNTH_PLUGINS_REGISTRY`,
   `SYNTH_PLUGINS_TRUSTED_REGISTRIES` (a JSON array of strings or csv); a runtime override of both

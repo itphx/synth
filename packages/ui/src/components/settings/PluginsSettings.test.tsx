@@ -55,6 +55,7 @@ import { useUIStore } from '@/stores/useUIStore'
 import { useAuthStore } from '@/stores/authStore'
 import { usePluginsStore } from '@/stores/pluginsStore'
 import { dict as enDict } from '@/lib/i18n/messages/en'
+import { dict as ruDict } from '@/lib/i18n/messages/ru'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { PluginsSettings, buildInstallInput, inferInstallSource, shortHash } from './PluginsSettings'
 
@@ -152,8 +153,12 @@ async function typeInto(container: HTMLElement, testId: string, value: string): 
   await flush()
 }
 
-async function renderSettings(roles: string[] = ['ADMIN']): Promise<HTMLElement> {
-  useI18nStore.setState({ locale: 'en', dictionary: enDict, loadingLocale: null })
+async function renderSettings(roles: string[] = ['ADMIN'], locale: 'en' | 'ru' = 'en'): Promise<HTMLElement> {
+  useI18nStore.setState({
+    locale,
+    dictionary: locale === 'ru' ? ruDict : enDict,
+    loadingLocale: null,
+  })
   useUIStore.setState({ settingsShowAdvanced: true, settingsFocus: null })
   useAuthStore.setState({
     user: {
@@ -326,6 +331,17 @@ describe('PluginsSettings — список плагинов', () => {
     )
     // Пояснение про cooperative-режим — только там, где сервер не подтвердил.
     expect(byTestId(container, 'plugins-server-policy-hint-unverified-plugin')).toBeTruthy()
+    expect(byTestId(container, 'plugins-server-policy-hint-demo-plugin')).toBeNull()
+  })
+
+  it('без serverPolicy (standalone/managed) бейджа и подсказки нет', async () => {
+    const pluginWithoutPolicy: Record<string, unknown> = { ...PLUGIN }
+    delete pluginWithoutPolicy.serverPolicy
+    mocks.listPlugins.mockResolvedValue([pluginWithoutPolicy])
+    const container = await renderSettings()
+
+    expect(byTestId(container, 'plugins-item-demo-plugin')).toBeTruthy()
+    expect(byTestId(container, 'plugins-server-policy-demo-plugin')).toBeNull()
     expect(byTestId(container, 'plugins-server-policy-hint-demo-plugin')).toBeNull()
   })
 
@@ -559,6 +575,24 @@ describe('PluginsSettings — политика слоя', () => {
     expect(byTestId(container, 'plugins-settings-error')?.textContent).toBe(
       'Administrator rights are required to view this section.',
     )
+  })
+
+  it('триггеры SelectField показывают перевод выбранного значения, а не сырое значение', async () => {
+    mocks.getPluginsSettings.mockResolvedValue({
+      ...SETTINGS,
+      defaults: { ...POLICY_DEFAULTS, trustFloor: 'builtin' as const },
+      running: { ...POLICY_DEFAULTS, trustFloor: 'builtin' as const },
+    })
+    const container = await renderSettings(['ADMIN'], 'ru')
+
+    expect(byTestId(container, 'plugins-install-trust')?.textContent).toContain('сообщества')
+    expect(byTestId(container, 'plugins-install-trust')?.textContent).not.toContain('community')
+    expect(byTestId(container, 'plugins-policy-runtime-install')?.textContent).toContain(
+      'запрещена',
+    )
+    expect(byTestId(container, 'plugins-policy-trust-floor')?.textContent).toContain('встроенный')
+    expect(byTestId(container, 'plugins-policy-trust-floor')?.textContent).not.toContain('builtin')
+    expect(byTestId(container, 'plugins-policy-scan')?.textContent).toContain('включено')
   })
 
   it('сброс политики идёт через confirm() и DELETE', async () => {

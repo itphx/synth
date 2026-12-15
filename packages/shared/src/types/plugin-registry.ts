@@ -10,6 +10,15 @@
 export const DEFAULT_PLUGIN_REGISTRY = 'https://registry.npmjs.org';
 
 /**
+ * Доверенные реестры плагинов по умолчанию: наш npm-реестр Gitea
+ * (нормализованный адрес — без завершающего слэша). Плагины из этих реестров
+ * получают trust-уровень `trusted` (ADR-161).
+ */
+export const DEFAULT_PLUGIN_TRUSTED_REGISTRIES: readonly string[] = [
+  'https://git.itphx.ru/api/packages/itphx/npm',
+];
+
+/**
  * Проверить, что строка — абсолютный `http(s)`-URL реестра.
  *
  * Пустая строка и относительные ссылки отклоняются; схему `https:` дополнительно

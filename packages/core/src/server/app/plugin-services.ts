@@ -148,10 +148,16 @@ export interface CreatePluginServicesInput {
   memoryTelemetry: MemoryTelemetryRecorder | undefined;
   /**
    * ADR-090 Ф7: серверная политика плагинов удалённого сервера (гибрид).
-   * Не задана — сервера нет/недоступен: плагины работают в режиме cooperative и
-   * помечаются «не проверен сервером».
+   * Не задана или вернула `null` — политика не применима (standalone/managed):
+   * поле `serverPolicy` в API не отдаётся. `undefined` — сервер недоступен или
+   * политика неизвестна: плагины работают в режиме cooperative и помечаются
+   * «не проверен сервером».
    */
-  getServerPluginPolicy?: () => PluginServerPolicy | undefined | Promise<PluginServerPolicy | undefined>;
+  getServerPluginPolicy?: () =>
+    | PluginServerPolicy
+    | undefined
+    | null
+    | Promise<PluginServerPolicy | undefined | null>;
   /**
    * Менеджер сессий — источник карты обфускации для `facade.secrets`
    * (ADR-160 Ф7, S13 п1).
@@ -307,8 +313,8 @@ export function createPluginServices(input: CreatePluginServicesInput) {
     secrets: pluginSecrets,
     ...(memorySecretPolicy ? { memorySecretPolicy } : {}),
     // Ф7 (ADR-090): серверная политика плагинов в гибриде (Уровень 1 —
-    // cooperative). Не задана — сервера нет: плагины работают, но помечаются
-    // «не проверен сервером».
+    // cooperative). Не задана или возвращает `null` — серверная политика не
+    // применима: поле `serverPolicy` в API не отдаётся (standalone/managed).
     ...(getServerPluginPolicy
       ? { serverPolicy: getServerPluginPolicy }
       : {}),

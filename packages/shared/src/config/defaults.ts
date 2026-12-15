@@ -8,7 +8,10 @@ import {
 } from '../types/index.js';
 import { DEFAULT_MAX_UPLOAD_BYTES, DEFAULT_MAX_READ_BYTES, DEFAULT_MAX_PREVIEW_BYTES } from '../types/index.js';
 import { DEFAULT_PROMPT_BLOCK_MAX_CHARS, DEFAULT_LLM_FILTER_TIMEOUT_MS } from '../types/index.js';
-import { DEFAULT_PLUGIN_REGISTRY } from '../types/plugin-registry.js';
+import {
+  DEFAULT_PLUGIN_REGISTRY,
+  DEFAULT_PLUGIN_TRUSTED_REGISTRIES,
+} from '../types/plugin-registry.js';
 import {
   DEFAULT_SESSION_MAX_AGE_MINUTES,
   DEFAULT_AUTH_LOGIN_RATE_LIMIT_MAX,
@@ -458,9 +461,11 @@ export const defaultConfig: SynthConfig = {
   },
   plugins: {
     // ADR-090: npm-реестр плагинов (URL нормализованный) и список реестров,
-    // плагины из которых получают trust-уровень `trusted`.
+    // плагины из которых получают trust-уровень `trusted`. По умолчанию — наш
+    // npm-реестр Gitea (плагин `@itphx/synth-plugin-memory` из него ставится
+    // без явного `--trust trusted`).
     registry: DEFAULT_PLUGIN_REGISTRY,
-    trustedRegistries: [],
+    trustedRegistries: [...DEFAULT_PLUGIN_TRUSTED_REGISTRIES],
     // ADR-090: слой плагинов. Мастер-выключатель Extension API включён;
     // исполнение кода плагинов появляется в Ф1+ (сейчас — только политики).
     enabled: true,

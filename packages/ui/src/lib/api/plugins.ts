@@ -76,10 +76,14 @@ export interface PluginRuntimeEntry {
   /**
    * Статус проверки сервером в гибридном режиме (ADR-090 Ф7).
    *
+   * Поле приходит только в гибриде, где серверная политика осмысленна
+   * (`allowed`/`denied`/`unverified`); в standalone без удалённого сервера и в
+   * managed сервер поле `serverPolicy` не возвращает.
+   *
    * `unverified` — сервер недоступен или политика неизвестна: плагин работает
    * в режиме cooperative (сервер его не подтвердил).
    */
-  serverPolicy: PluginServerPolicyStatus
+  serverPolicy?: PluginServerPolicyStatus
 }
 
 /** Ответ `GET /plugins`. */

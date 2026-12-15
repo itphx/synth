@@ -15,7 +15,12 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import type { PackManifest, PackProvides, PluginsConfig } from '@itphx/synth-shared';
+import type {
+  PackManifest,
+  PackProvides,
+  PluginsConfig,
+  PluginServerPolicy,
+} from '@itphx/synth-shared';
 import { pluginsConfigSchema } from '@itphx/synth-shared';
 
 import { PromptBlockRegistry } from '../context/prompt-block-registry.js';
@@ -129,6 +134,11 @@ async function makeRuntime(
     llmFilters?: LlmFilterRegistry;
     tools?: ReturnType<typeof createToolRegistry>;
     memoryTelemetry?: PluginMemoryTelemetryFn;
+    serverPolicy?: () =>
+      | PluginServerPolicy
+      | undefined
+      | null
+      | Promise<PluginServerPolicy | undefined | null>;
   } = {},
 ): Promise<RuntimeStand> {
   const dataDir = await makeTempDir('synth-plugin-runtime-root-');
@@ -148,6 +158,7 @@ async function makeRuntime(
     llmFilters,
     tools,
     ...(opts.memoryTelemetry ? { memoryTelemetry: opts.memoryTelemetry } : {}),
+    ...(opts.serverPolicy ? { serverPolicy: opts.serverPolicy } : {}),
     logger: { warn: () => undefined },
   });
   return { runtime, layout, lock, audit, promptBlocks, llmFilters, tools };
@@ -329,6 +340,35 @@ describe('PluginRuntime: список и деактивация', () => {
     expect(entries.find((entry) => entry.name === 'late-plugin')?.active).toBe(false);
     // Карантинный бандл установленным не считается (lock не пишется).
     expect(entries.some((entry) => entry.name === 'quarantine-plugin')).toBe(false);
+  });
+
+  it('list(): без резолвера serverPolicy поле отсутствует (standalone/managed)', async () => {
+    const stand = await makeRuntime();
+    await installBundle(stand, await makeBundle());
+    const [entry] = await stand.runtime.list();
+    expect(entry).toBeDefined();
+    expect('serverPolicy' in entry!).toBe(false);
+  });
+
+  it('list(): резолвер null → serverPolicy поле отсутствует', async () => {
+    const stand = await makeRuntime({ serverPolicy: () => null });
+    await installBundle(stand, await makeBundle());
+    const [entry] = await stand.runtime.list();
+    expect('serverPolicy' in entry!).toBe(false);
+  });
+
+  it('list(): резолвер undefined → serverPolicy:unverified (гибрид, сервер недоступен)', async () => {
+    const stand = await makeRuntime({ serverPolicy: () => undefined });
+    await installBundle(stand, await makeBundle());
+    const [entry] = await stand.runtime.list();
+    expect(entry?.serverPolicy).toBe('unverified');
+  });
+
+  it('list(): политика off → serverPolicy:allowed', async () => {
+    const stand = await makeRuntime({ serverPolicy: () => ({ mode: 'off', allow: [] }) });
+    await installBundle(stand, await makeBundle());
+    const [entry] = await stand.runtime.list();
+    expect(entry?.serverPolicy).toBe('allowed');
   });
 
   it('deactivate(name) → блок исчез, list() показывает active:false', async () => {

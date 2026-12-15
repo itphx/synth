@@ -376,7 +376,8 @@ describe('defaultConfig', () => {
     expect(defaultConfig.plugins).toEqual({
       // ADR-090: npm-реестр плагинов и список доверенных реестров.
       registry: 'https://registry.npmjs.org',
-      trustedRegistries: [],
+      // ADR-161: по умолчанию доверенный реестр — наш Gitea npm.
+      trustedRegistries: ['https://git.itphx.ru/api/packages/itphx/npm'],
       enabled: true,
       runtimeInstall: 'deny',
       trustFloor: 'trusted',
