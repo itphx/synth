@@ -1589,11 +1589,12 @@ describe('MemoryTab — факты: скоупы, теги и фильтры (AD
     expect(button).not.toBeNull()
     expect(button.getAttribute('aria-expanded')).toBe('false')
 
-    // Свёрнутый вид: не больше 3 строк + переносы строк из оригинала сохранены.
+    // Свёрнутый вид: не больше 3 строк + переносы строк из оригинала сохранены
+    // (бейджи плавают в верхней строке — их подписи в textContent тоже входят).
     const collapsed = button.querySelector('span')!
     expect(collapsed.className).toContain('line-clamp-3')
     expect(collapsed.className).toContain('whitespace-pre-line')
-    expect(collapsed.textContent).toBe('Строка 1\nСтрока 2\nСтрока 3\nСтрока 4')
+    expect(collapsed.textContent).toContain('Строка 1\nСтрока 2\nСтрока 3\nСтрока 4')
 
     // Клик — полный текст без ограничения строк.
     await act(async () => {

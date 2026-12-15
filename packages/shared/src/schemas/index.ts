@@ -1629,7 +1629,7 @@ export const todoItemSchema = z
     id: z.string().min(1),
     content: z.string().min(1).max(MARKDOWN_LIMITS.todoContent),
     status: z.enum(TODO_STATUSES),
-    priority: z.enum(TODO_PRIORITIES),
+    priority: z.enum(TODO_PRIORITIES).optional(),
     planItemId: z.string().optional(),
   })
   .passthrough();
@@ -1752,7 +1752,7 @@ export const todoUpdateSchema = z
   .object({
     content: z.string().min(1).max(MARKDOWN_LIMITS.todoContent).optional(),
     status: z.enum(TODO_STATUSES).optional(),
-    priority: z.enum(TODO_PRIORITIES).optional(),
+    priority: z.enum(TODO_PRIORITIES).nullable().optional(),
     planItemId: z.string().min(1).nullable().optional(),
   })
   .strict();

@@ -62,6 +62,7 @@ function createMockOrchestrator() {
         enabled: !(session.settings.mcpDisabledServers ?? []).includes(name),
         origin: 'local',
         trust: 'trusted',
+        ...(name === 'alpha' ? { description: 'Alpha MCP server' } : {}),
       }))),
   };
 }
@@ -380,13 +381,16 @@ describe('панель сессии: core-маршруты (оптимизаци
       const res = await makeApp().request(`/api/v2/sessions/${sessionId}/mcp`, { headers: AUTH });
       expect(res.status).toBe(200);
       const body = (await res.json()) as {
-        servers: Array<{ name: string; enabled: boolean }>;
+        servers: Array<{ name: string; enabled: boolean; description?: string }>;
         enabled: string[];
         disabled: string[];
         mcpServers: string[];
         mcpDisabledServers: string[];
       };
       expect(body.servers.map((s) => s.name)).toEqual(KNOWN_MCP_SERVERS);
+      // Описание сервера проходит в ответ (UI показывает его в «Подробностях»).
+      expect(body.servers.find((s) => s.name === 'alpha')!.description).toBe('Alpha MCP server');
+      expect(body.servers.find((s) => s.name === 'beta')!.description).toBeUndefined();
       expect(body.enabled).toEqual(KNOWN_MCP_SERVERS);
       expect(body.disabled).toEqual([]);
       expect(body.mcpServers).toEqual([]);

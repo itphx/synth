@@ -68,12 +68,6 @@ async function render(sessionId = 's1'): Promise<HTMLElement> {
   return container
 }
 
-async function toggle(container: HTMLElement): Promise<void> {
-  await act(async () => {
-    ;(container.querySelector('[data-testid="instructions-toggle"]') as HTMLElement).click()
-  })
-}
-
 beforeEach(() => {
   mocks.getSessionInstructions.mockReset()
   useInstructionsStore.setState({ infoBySession: {}, loadingBySession: {}, errorBySession: {} })
@@ -91,7 +85,7 @@ afterEach(async () => {
 })
 
 describe('ProjectInstructions (ADR-069 §9.3)', () => {
-  it('показывает сводку и по клику — список файлов со статусом/размером/scan, свёрнут по умолчанию', async () => {
+  it('показывает список файлов со статусом/размером/scan (без свёртки)', async () => {
     mocks.getSessionInstructions.mockResolvedValue(info({
       files: [
         {
@@ -115,12 +109,7 @@ describe('ProjectInstructions (ADR-069 §9.3)', () => {
 
     const container = await render()
 
-    expect(container.querySelector('[data-testid="instructions-toggle"]')).not.toBeNull()
-    expect(container.textContent).toContain('2 files · 1.2k chars')
-    expect(container.querySelector('[data-testid="instructions-files"]')).toBeNull()
-
-    await toggle(container)
-
+    expect(container.querySelector('[data-testid="instructions-toggle"]')).toBeNull()
     const files = container.querySelectorAll('[data-testid="instructions-file"]')
     expect(files).toHaveLength(2)
     expect(container.textContent).toContain('./AGENTS.md')
@@ -144,7 +133,6 @@ describe('ProjectInstructions (ADR-069 §9.3)', () => {
       ],
     }))
     const container = await render()
-    await toggle(container)
 
     const file = container.querySelector('[data-testid="instructions-file"]')!
     // Имя файла и бейдж статуса — в одной строке-шапке карточки.
@@ -236,11 +224,8 @@ describe('ProjectInstructions (ADR-069 §9.3)', () => {
       ],
     }))
     const container = await render()
-    await toggle(container)
 
-    expect(container.textContent).toContain(enDict['sessionTab.instructions.status.blocked'])
+    expect(container.querySelector('[data-testid="instructions-status"]')?.textContent).toContain(enDict['sessionTab.instructions.status.blocked'])
     expect(container.textContent).toContain(enDict['sessionTab.instructions.truncated'])
-    // Сводка показывает счётчик заблокированных файлов (plural en → "1 file blocked").
-    expect(container.textContent).toContain('1 file blocked')
   })
 })

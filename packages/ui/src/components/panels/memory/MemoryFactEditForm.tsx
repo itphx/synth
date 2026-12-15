@@ -7,8 +7,8 @@ import {
   type MemoryFactScope,
 } from '@/lib/api/synthApi'
 import { useI18n } from '@/lib/i18n'
-import { Button } from '@/components/ui/button'
 import { PanelField, PanelInput, PanelSelect } from '@/components/ui/PanelControls'
+import { PanelEditor } from '@/components/ui/PanelEditor'
 import { codeOf, errorMessageOf, statusOf } from './shared'
 import { factAudienceOf, factScopeOf } from './fact-utils'
 
@@ -39,8 +39,7 @@ export const MemoryFactEditForm: React.FC<{
       .map((part) => part.trim())
       .filter((part) => part.length > 0)
 
-  const handleSubmit = async (event?: React.FormEvent): Promise<void> => {
-    event?.preventDefault()
+  const handleSubmit = async (): Promise<void> => {
     if (saving) return
     const projectIdList = parseList(projectIds)
     if (scope === 'projects' && projectIdList.length === 0) {
@@ -74,22 +73,20 @@ export const MemoryFactEditForm: React.FC<{
   }
 
   return (
-    <form
-      data-testid="memory-fact-edit-form"
-      role="dialog"
-      aria-label={t('rightPanel.memory.factEdit.title')}
-      className="space-y-2 rounded-md border border-border bg-surface-inset p-2 min-w-0"
-      onSubmit={(event) => void handleSubmit(event)}
+    <PanelEditor
+      testId="memory-fact-edit-form"
+      title={t('rightPanel.memory.factEdit.title')}
+      entityId={fact.id}
+      onSubmit={() => void handleSubmit()}
+      onCancel={onClose}
+      saving={saving}
+      submitLabel={t('rightPanel.memory.factEdit.save')}
+      cancelLabel={t('rightPanel.memory.factEdit.cancel')}
+      saveTestId="memory-fact-edit-save"
+      cancelTestId="memory-fact-edit-cancel"
+      error={error}
+      errorTestId="memory-fact-edit-error"
     >
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-medium text-foreground">
-          {t('rightPanel.memory.factEdit.title')}
-        </span>
-        <span className="min-w-0 truncate text-[0.6875rem] text-muted-foreground font-mono">
-          {fact.id}
-        </span>
-      </div>
-
       <div className="grid grid-cols-2 gap-2 min-w-0">
         <PanelField label={t('rightPanel.memory.factEdit.audience')}>
           <PanelSelect
@@ -145,40 +142,6 @@ export const MemoryFactEditForm: React.FC<{
           data-testid="memory-fact-edit-tags"
         />
       </PanelField>
-
-      {error && (
-        <div
-          role="alert"
-          aria-live="polite"
-          data-testid="memory-fact-edit-error"
-          className="rounded-lg bg-destructive/10 p-3 text-sm text-destructive break-words"
-        >
-          {error}
-        </div>
-      )}
-
-      <div className="flex flex-wrap items-center gap-2">
-        <Button
-          variant="primary"
-          size="sm"
-          type="submit"
-          data-testid="memory-fact-edit-save"
-          disabled={saving}
-        >
-          {saving
-            ? t('rightPanel.memory.factEdit.saving')
-            : t('rightPanel.memory.factEdit.save')}
-        </Button>
-        <Button
-          variant="outline"
-          size="sm"
-          data-testid="memory-fact-edit-cancel"
-          disabled={saving}
-          onClick={onClose}
-        >
-          {t('rightPanel.memory.factEdit.cancel')}
-        </Button>
-      </div>
-    </form>
+    </PanelEditor>
   )
 }

@@ -9,8 +9,12 @@ import {
   PanelCard,
   type PanelCardAction,
   type PanelCardBadge,
+  type PanelCardField,
   type PanelCardTone,
 } from '@/components/ui/PanelCard'
+import { PanelField, PanelSelect, PanelTextarea } from '@/components/ui/PanelControls'
+import { PanelEditor } from '@/components/ui/PanelEditor'
+import { PanelSectionEmpty } from '../PanelSection'
 import { TaskGroup } from './TaskGroup'
 import { TaskRow } from './TaskRow'
 import { TODO_PRIORITY_LABEL_KEYS, TODO_STATUS_LABEL_KEYS } from './labels'
@@ -21,6 +25,9 @@ const TODO_STATUS_ORDER: TodoStatus[] = ['pending', 'in_progress', 'completed', 
 
 /** Статусы, которые в панели свёрнуты по умолчанию. */
 const TODO_COLLAPSED_BY_DEFAULT: TodoStatus[] = ['completed', 'cancelled']
+
+/** Порядок приоритетов в редакторе пункта. */
+const TODO_PRIORITY_ORDER: TodoPriority[] = ['high', 'medium', 'low']
 
 /** Длина plain-заголовка пункта ToDo. */
 const TODO_TITLE_LENGTH = 80
@@ -51,10 +58,10 @@ export interface TodoSummaryProps {
   onOpenPlanItem?: (planItemId: string) => void
   /** Создать пункт. */
   onAdd?: (content: string, status: TodoStatus) => void
-  /** Изменить пункт (текст/статус/приоритет). */
+  /** Изменить пункт (текст/статус/приоритет; `priority: null` — снять приоритет). */
   onUpdate?: (
     todoId: string,
-    patch: { content?: string; status?: TodoStatus; priority?: TodoPriority },
+    patch: { content?: string; status?: TodoStatus; priority?: TodoPriority | null },
   ) => void
   /** Удалить пункт. */
   onDelete?: (todoId: string) => void
@@ -67,6 +74,15 @@ export interface TodoSummaryProps {
   testId?: string
   /** Пункты — стандартные карточки `PanelCard` (правая панель). */
   cardItems?: boolean
+  /**
+   * Кнопка «+» и строка заголовка вынесены в шапку секции правой панели:
+   * собственную строку заголовка и «+ пункт» не рисуем (остаётся «очистить
+   * выполненные», если есть что чистить).
+   */
+  externalAdd?: boolean
+  /** Управляемое состояние формы добавления (когда «+» — в шапке секции). */
+  adding?: boolean
+  onAddingChange?: (adding: boolean) => void
 }
 
 /**
@@ -90,13 +106,30 @@ export function TodoSummary({
   onMoveDown,
   testId = 'todo-summary',
   cardItems = false,
+  externalAdd = false,
+  adding: addingProp,
+  onAddingChange,
 }: TodoSummaryProps) {
   const { t } = useI18n()
-  const [adding, setAdding] = useState(false)
+  const [addingState, setAddingState] = useState(false)
+  const adding = addingProp ?? addingState
+  const setAdding = (next: boolean) => {
+    if (addingProp === undefined) setAddingState(next)
+    onAddingChange?.(next)
+  }
   const [draft, setDraft] = useState('')
   const [draftStatus, setDraftStatus] = useState<TodoStatus>('pending')
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editDraft, setEditDraft] = useState('')
+  const [editStatus, setEditStatus] = useState<TodoStatus>('pending')
+  const [editPriority, setEditPriority] = useState<TodoPriority | ''>('')
+
+  const startEdit = (todo: TodoItem) => {
+    setEditingId(todo.id)
+    setEditDraft(todo.content)
+    setEditStatus(todo.status)
+    setEditPriority(todo.priority ?? '')
+  }
 
   const items = todos ?? []
   const groups = TODO_STATUS_ORDER.map((status) => ({
@@ -121,7 +154,31 @@ export function TodoSummary({
     const content = editDraft.trim()
     setEditingId(null)
     if (!content) return
-    onUpdate?.(todoId, { content })
+    onUpdate?.(todoId, {
+      content,
+      status: editStatus,
+      priority: editPriority === '' ? null : editPriority,
+    })
+  }
+
+  /** Стандартные поля блока «Подробности» карточки пункта (панель и модалка). */
+  const detailFields = (todo: TodoItem): PanelCardField[] => {
+    const planTitle = todo.planItemId ? planItemTitles?.[todo.planItemId] : undefined
+    const fields: PanelCardField[] = [
+      { label: t('work.todo.status'), value: t(TODO_STATUS_LABEL_KEYS[todo.status]) },
+      {
+        label: t('work.todo.priority'),
+        value: todo.priority ? t(TODO_PRIORITY_LABEL_KEYS[todo.priority]) : t('work.todo.priorityNone'),
+      },
+    ]
+    if (todo.planItemId) {
+      fields.push({
+        label: t('work.todo.field.planItem'),
+        value: planTitle ? `${planTitle} (${todo.planItemId})` : todo.planItemId,
+      })
+    }
+    fields.push({ label: t('work.todo.field.id'), value: todo.id, mono: true })
+    return fields
   }
 
   const hasCompleted = items.some(
@@ -130,10 +187,15 @@ export function TodoSummary({
 
   return (
     <div className="flex min-w-0 flex-col gap-2" data-testid={testId}>
-      <div className="flex min-w-0 items-center justify-between gap-2">
-        <span className="text-[0.625rem] font-medium text-foreground">
-          {t('sessionTab.todos.title')}
-        </span>
+      {(!externalAdd || (canEdit && onClearCompleted && hasCompleted)) && (
+      <div
+        className={`flex min-w-0 items-center ${externalAdd ? 'justify-end' : 'justify-between'} gap-2`}
+      >
+        {!externalAdd && (
+          <span className="text-[0.625rem] font-medium text-foreground">
+            {t('sessionTab.todos.title')}
+          </span>
+        )}
         {canEdit && onClearCompleted && hasCompleted && (
           <button
             type="button"
@@ -145,17 +207,18 @@ export function TodoSummary({
           </button>
         )}
       </div>
-
-      {items.length === 0 && !adding && (
-        <div className="rounded-lg border border-border bg-surface-inset px-3 py-2">
-          <div className="text-xs text-muted-foreground">{t('sessionTab.todos.empty')}</div>
-          <div className="mt-0.5 text-[0.625rem] text-muted-foreground/60">
-            {t('sessionTab.todos.hint')}
-          </div>
-        </div>
       )}
 
-      {canEdit && onAdd && !adding && (
+      {items.length === 0 && !adding && (
+        <PanelSectionEmpty
+          icon="todo"
+          title={t('sessionTab.todos.empty')}
+          hint={t('sessionTab.todos.hint')}
+          testId={`${testId}-empty`}
+        />
+      )}
+
+      {canEdit && onAdd && !externalAdd && !adding && (
         <button
           type="button"
           onClick={() => {
@@ -171,8 +234,19 @@ export function TodoSummary({
       )}
 
       {adding && (
-        <div className="flex flex-col gap-1 rounded-lg border border-border bg-input p-2" data-testid={`${testId}-add-form`}>
-          <textarea
+        <PanelEditor
+          testId={`${testId}-add-form`}
+          title={t('work.todo.addAction')}
+          onSubmit={submitAdd}
+          onCancel={() => {
+            setAdding(false)
+            setDraft('')
+          }}
+          submitLabel={t('common.create')}
+          saveTestId={`${testId}-add-submit`}
+          cancelTestId={`${testId}-add-cancel`}
+        >
+          <PanelTextarea
             autoFocus
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
@@ -180,45 +254,22 @@ export function TodoSummary({
             placeholder={t('work.todo.placeholder')}
             aria-label={t('work.todo.placeholder')}
             data-testid={`${testId}-add-textarea`}
-            className="w-full min-w-0 resize-y rounded border border-border bg-background px-2 py-1 text-base text-foreground sm:text-xs focus:outline-none focus:ring-1 focus:ring-ring"
           />
-          <div className="flex items-center justify-between gap-2">
-            <select
+          <PanelField label={t('work.todo.status')}>
+            <PanelSelect
               value={draftStatus}
               onChange={(e) => setDraftStatus(e.target.value as TodoStatus)}
               aria-label={t('work.todo.status')}
               data-testid={`${testId}-add-status`}
-              className="min-w-0 rounded border border-border bg-input px-1 py-0.5 text-[0.625rem] text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
             >
               {TODO_STATUS_ORDER.map((status) => (
                 <option key={status} value={status}>
                   {t(TODO_STATUS_LABEL_KEYS[status])}
                 </option>
               ))}
-            </select>
-            <div className="flex shrink-0 items-center gap-1">
-              <button
-                type="button"
-                onClick={() => {
-                  setAdding(false)
-                  setDraft('')
-                }}
-                data-testid={`${testId}-add-cancel`}
-                className="rounded-lg border border-border px-2 py-1 text-[0.625rem] font-medium text-foreground transition-colors hover:bg-interactive-hover"
-              >
-                {t('common.cancel')}
-              </button>
-              <button
-                type="button"
-                onClick={submitAdd}
-                data-testid={`${testId}-add-submit`}
-                className="rounded-lg border border-transparent bg-primary px-2 py-1 text-[0.625rem] font-medium text-primary-foreground transition-opacity hover:opacity-90"
-              >
-                {t('common.create')}
-              </button>
-            </div>
-          </div>
-        </div>
+            </PanelSelect>
+          </PanelField>
+        </PanelEditor>
       )}
 
       {groups.map((group) => (
@@ -254,10 +305,7 @@ export function TodoSummary({
                     key: 'edit',
                     icon: 'edit-2',
                     label: t('work.task.action.edit'),
-                    onClick: () => {
-                      setEditingId(todo.id)
-                      setEditDraft(todo.content)
-                    },
+                    onClick: () => startEdit(todo),
                   })
                 }
                 if (canEdit && onDelete) {
@@ -273,12 +321,10 @@ export function TodoSummary({
                   <PanelCard
                     key={todo.id}
                     testId={itemTestId}
-                    title={plainTitle(todo.content)}
+                    text={todo.content}
+                    textTestId={`${itemTestId}-text`}
                     badges={badges}
-                    details={{
-                      testId: `${itemTestId}-details`,
-                      content: <TodoDetails todo={todo} planTitle={planTitle} />,
-                    }}
+                    details={{ fields: detailFields(todo), testId: `${itemTestId}-details` }}
                     actions={actions}
                   >
                     {planTitle && (
@@ -293,38 +339,18 @@ export function TodoSummary({
                       </button>
                     )}
                     {editingId === todo.id && (
-                      <div
-                        className="flex flex-col gap-1 rounded-lg border border-border bg-input p-2"
-                        data-testid={`${itemTestId}-editor`}
-                      >
-                        <textarea
-                          autoFocus
-                          value={editDraft}
-                          onChange={(e) => setEditDraft(e.target.value)}
-                          rows={3}
-                          aria-label={t('work.todo.edit')}
-                          data-testid={`${itemTestId}-textarea`}
-                          className="w-full min-w-0 resize-y rounded border border-border bg-background px-2 py-1 text-base text-foreground sm:text-xs focus:outline-none focus:ring-1 focus:ring-ring"
-                        />
-                        <div className="flex items-center justify-end gap-1">
-                          <button
-                            type="button"
-                            onClick={() => setEditingId(null)}
-                            data-testid={`${itemTestId}-cancel`}
-                            className="rounded-lg border border-border px-2 py-1 text-[0.625rem] text-foreground transition-colors hover:bg-interactive-hover"
-                          >
-                            {t('common.cancel')}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => submitEdit(todo.id)}
-                            data-testid={`${itemTestId}-submit`}
-                            className="rounded-lg border border-transparent bg-primary px-2 py-1 text-[0.625rem] font-medium text-primary-foreground transition-opacity hover:opacity-90"
-                          >
-                            {t('common.save')}
-                          </button>
-                        </div>
-                      </div>
+                      <TodoEditor
+                        testId={itemTestId}
+                        todoId={todo.id}
+                        draft={editDraft}
+                        onDraftChange={setEditDraft}
+                        status={editStatus}
+                        onStatusChange={setEditStatus}
+                        priority={editPriority}
+                        onPriorityChange={setEditPriority}
+                        onCancel={() => setEditingId(null)}
+                        onSave={() => submitEdit(todo.id)}
+                      />
                     )}
                   </PanelCard>
                 )
@@ -381,15 +407,8 @@ export function TodoSummary({
                         )}
                       </>
                     }
-                    details={<TodoDetails todo={todo} planTitle={planTitle} />}
-                    onEdit={
-                      canEdit && onUpdate
-                        ? () => {
-                            setEditingId(todo.id)
-                            setEditDraft(todo.content)
-                          }
-                        : undefined
-                    }
+                    onEdit={canEdit && onUpdate ? () => startEdit(todo) : undefined}
+                    details={<TodoDetails fields={detailFields(todo)} />}
                     onMove={undefined}
                     moveTargets={canEdit && onUpdate ? moveTargets : undefined}
                     onMoveTo={
@@ -401,44 +420,37 @@ export function TodoSummary({
                     testId={`${testId}-item-${todo.id}`}
                   />
                   {editingId === todo.id && (
-                    <div
-                      className="flex flex-col gap-1 rounded-lg border border-border bg-input p-2"
-                      data-testid={`${testId}-item-${todo.id}-editor`}
-                    >
-                      <textarea
-                        autoFocus
-                        value={editDraft}
-                        onChange={(e) => setEditDraft(e.target.value)}
-                        rows={3}
-                        aria-label={t('work.todo.edit')}
-                        data-testid={`${testId}-item-${todo.id}-textarea`}
-                        className="w-full min-w-0 resize-y rounded border border-border bg-background px-2 py-1 text-base text-foreground sm:text-xs focus:outline-none focus:ring-1 focus:ring-ring"
-                      />
-                      <div className="flex items-center justify-end gap-1">
-                        <button
-                          type="button"
-                          onClick={() => setEditingId(null)}
-                          data-testid={`${testId}-item-${todo.id}-cancel`}
-                          className="rounded-lg border border-border px-2 py-1 text-[0.625rem] text-foreground transition-colors hover:bg-interactive-hover"
-                        >
-                          {t('common.cancel')}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => submitEdit(todo.id)}
-                          data-testid={`${testId}-item-${todo.id}-submit`}
-                          className="rounded-lg border border-transparent bg-primary px-2 py-1 text-[0.625rem] font-medium text-primary-foreground transition-opacity hover:opacity-90"
-                        >
-                          {t('common.save')}
-                        </button>
-                      </div>
-                    </div>
+                    <TodoEditor
+                      testId={`${testId}-item-${todo.id}`}
+                      todoId={todo.id}
+                      draft={editDraft}
+                      onDraftChange={setEditDraft}
+                      status={editStatus}
+                      onStatusChange={setEditStatus}
+                      priority={editPriority}
+                      onPriorityChange={setEditPriority}
+                      onCancel={() => setEditingId(null)}
+                      onSave={() => submitEdit(todo.id)}
+                    />
                   )}
                 </Fragment>
               )
             })
           )}
         </TaskGroup>
+      ))}
+    </div>
+  )
+}
+
+/** Поля «Подробностей» пункта ToDo (модальное окно: `TaskRow` принимает ReactNode). */
+function TodoDetails({ fields }: { fields: PanelCardField[] }) {
+  return (
+    <div className="flex flex-col gap-0.5">
+      {fields.map((field, index) => (
+        <span key={`${field.label}-${index}`}>
+          {field.label}: <span className={field.mono ? 'font-mono' : undefined}>{field.value}</span>
+        </span>
       ))}
     </div>
   )
@@ -451,17 +463,83 @@ function plainTitle(content: string): string {
   return `${plain.slice(0, TODO_TITLE_LENGTH - 1)}…`
 }
 
-/** Раскрытые детали пункта ToDo: id и связь с планом. */
-function TodoDetails({ todo, planTitle }: { todo: TodoItem; planTitle?: string }) {
+/**
+ * Редактор пункта ToDo: текст, статус и приоритет (`''` — без приоритета).
+ * Общий для карточки правой панели и модального окна.
+ */
+function TodoEditor({
+  testId,
+  todoId,
+  draft,
+  onDraftChange,
+  status,
+  onStatusChange,
+  priority,
+  onPriorityChange,
+  onCancel,
+  onSave,
+}: {
+  testId: string
+  todoId: string
+  draft: string
+  onDraftChange: (value: string) => void
+  status: TodoStatus
+  onStatusChange: (status: TodoStatus) => void
+  priority: TodoPriority | ''
+  onPriorityChange: (priority: TodoPriority | '') => void
+  onCancel: () => void
+  onSave: () => void
+}) {
   const { t } = useI18n()
   return (
-    <div className="flex flex-col gap-0.5">
-      <span className="font-mono">{todo.id}</span>
-      {todo.planItemId && (
-        <span>
-          {t('work.todo.planItem', { id: todo.planItemId, title: planTitle ?? '' })}
-        </span>
-      )}
-    </div>
+    <PanelEditor
+      testId={`${testId}-editor`}
+      title={t('work.todo.edit')}
+      entityId={todoId}
+      onSubmit={onSave}
+      onCancel={onCancel}
+      saveTestId={`${testId}-submit`}
+      cancelTestId={`${testId}-cancel`}
+    >
+      <PanelTextarea
+        autoFocus
+        value={draft}
+        onChange={(e) => onDraftChange(e.target.value)}
+        rows={3}
+        aria-label={t('work.todo.edit')}
+        data-testid={`${testId}-textarea`}
+      />
+      <div className="grid grid-cols-2 gap-2 min-w-0">
+        <PanelField label={t('work.todo.status')}>
+          <PanelSelect
+            value={status}
+            onChange={(e) => onStatusChange(e.target.value as TodoStatus)}
+            aria-label={t('work.todo.status')}
+            data-testid={`${testId}-status-select`}
+          >
+            {TODO_STATUS_ORDER.map((value) => (
+              <option key={value} value={value}>
+                {t(TODO_STATUS_LABEL_KEYS[value])}
+              </option>
+            ))}
+          </PanelSelect>
+        </PanelField>
+        <PanelField label={t('work.todo.priority')}>
+          <PanelSelect
+            value={priority}
+            onChange={(e) => onPriorityChange(e.target.value as TodoPriority | '')}
+            aria-label={t('work.todo.priority')}
+            data-testid={`${testId}-priority-select`}
+          >
+            <option value="">{t('work.todo.priorityNone')}</option>
+            {TODO_PRIORITY_ORDER.map((value) => (
+              <option key={value} value={value}>
+                {t(TODO_PRIORITY_LABEL_KEYS[value])}
+              </option>
+            ))}
+          </PanelSelect>
+        </PanelField>
+      </div>
+    </PanelEditor>
   )
 }

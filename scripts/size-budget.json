@@ -29,7 +29,7 @@
     "packages/core/src/engine/orchestrator/gateway.ts": 128,
     "packages/core/src/engine/orchestrator/grants.ts": 407,
     "packages/core/src/engine/orchestrator/media.ts": 630,
-    "packages/core/src/engine/orchestrator/misc.ts": 793,
+    "packages/core/src/engine/orchestrator/misc.ts": 797,
     "packages/core/src/engine/orchestrator/persistence-turn.ts": 506,
     "packages/core/src/engine/orchestrator/persistence.ts": 925,
     "packages/core/src/engine/orchestrator/phases/process-finalize.ts": 1103,
@@ -133,10 +133,10 @@
     "packages/shared/src/i18n/index.ts": 1669,
     "packages/shared/src/schemas/index.ts": 1964,
     "packages/shared/src/types/bus-events.ts": 1355,
-    "packages/shared/src/types/mcp.ts": 1018,
+    "packages/shared/src/types/mcp.ts": 1024,
     "packages/shared/src/types/pack.ts": 1408,
     "packages/shared/src/types/provider.ts": 1001,
-    "packages/shared/src/types/session.ts": 807,
+    "packages/shared/src/types/session.ts": 808,
     "packages/storage-postgres/src/ports/content.ts": 2384,
     "packages/storage-postgres/src/ports/sessions-mapping.ts": 937,
     "packages/storage-postgres/src/ports/sessions.ts": 1551,
@@ -155,8 +155,8 @@
     "packages/ui/src/components/chat/MessageList.tsx": 1377,
     "packages/ui/src/components/chat/ModelSelector.tsx": 1276,
     "packages/ui/src/components/panels/ProcessesTab.tsx": 926,
-    "packages/ui/src/components/panels/ProjectTab.tsx": 2628,
-    "packages/ui/src/components/panels/SessionSettingsTab.tsx": 1990,
+    "packages/ui/src/components/panels/ProjectTab.tsx": 2659,
+    "packages/ui/src/components/panels/SessionSettingsTab.tsx": 2145,
     "packages/ui/src/components/panels/StatsTab.tsx": 1398,
     "packages/ui/src/components/panels/automation/AutomationTab.tsx": 896,
     "packages/ui/src/components/panels/left-panel/GitTab.tsx": 1116,
@@ -179,10 +179,10 @@
     "packages/ui/src/components/ui/MobileMenuSheet.tsx": 816,
     "packages/ui/src/contexts/ThemeSystemContext.tsx": 834,
     "packages/ui/src/lib/api/projects.ts": 895,
-    "packages/ui/src/lib/api/sessions.ts": 1196,
+    "packages/ui/src/lib/api/sessions.ts": 1197,
     "packages/ui/src/lib/api/synthApi.ts": 880,
-    "packages/ui/src/lib/i18n/messages/en.ts": 7325,
-    "packages/ui/src/lib/i18n/messages/ru.ts": 8206,
+    "packages/ui/src/lib/i18n/messages/en.ts": 7337,
+    "packages/ui/src/lib/i18n/messages/ru.ts": 8218,
     "packages/ui/src/lib/settings-catalog.ts": 3391,
     "packages/ui/src/lib/theme/cssGenerator.ts": 801,
     "packages/ui/src/stores/chatStore.ts": 1852,
@@ -305,10 +305,10 @@
     "packages/ui/src/components/chat/ChatInput.autocomplete.test.tsx": 1111,
     "packages/ui/src/components/chat/MarkdownContent.test.tsx": 1283,
     "packages/ui/src/components/chat/QuestionDock.test.tsx": 928,
-    "packages/ui/src/components/panels/MemoryTab.test.tsx": 1835,
+    "packages/ui/src/components/panels/MemoryTab.test.tsx": 1836,
     "packages/ui/src/components/panels/ProcessesTab.test.tsx": 1064,
     "packages/ui/src/components/panels/ProjectTab.test.tsx": 1199,
-    "packages/ui/src/components/panels/SessionSettingsTab.test.tsx": 1044,
+    "packages/ui/src/components/panels/SessionSettingsTab.test.tsx": 1174,
     "packages/ui/src/components/panels/StatsTab.test.tsx": 1026,
     "packages/ui/src/components/settings/EventsAdminSettings.test.tsx": 1041,
     "packages/ui/src/components/settings/ExecutionSettings.test.tsx": 940,
@@ -326,11 +326,11 @@
   "exceptions": {
     "packages/ui/src/lib/i18n/messages/ru.ts": {
       "reason": "Декларативный каталог переводов (плоская таблица ключ→строка), не логика. Делить по секциям можно, но тогда ключи перестанут быть видны одним поиском, а рост каталога и так виден в диффе.",
-      "ceiling": 8206
+      "ceiling": 8218
     },
     "packages/ui/src/lib/i18n/messages/en.ts": {
       "reason": "EN-пара каталога переводов: та же плоская таблица, что ru.ts, и должна оставаться с ним структурно симметричной (иначе расхождения переводов не видны при ревью).",
-      "ceiling": 7325
+      "ceiling": 7337
     },
     "packages/core/src/index.ts": {
       "reason": "Barrel публичного API пакета: список реэкспортов без логики. Делить на несколько barrel'ов — менять публичную точку входа @itphx/synth-core (ломающее изменение для потребителей).",

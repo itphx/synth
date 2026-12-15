@@ -160,6 +160,14 @@ const setTextAreaValue = async (el: HTMLTextAreaElement, value: string) => {
   })
 }
 
+const setSelectValue = async (el: HTMLSelectElement, value: string) => {
+  const setter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value')!.set!
+  await act(async () => {
+    setter.call(el, value)
+    el.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+}
+
 beforeEach(() => {
   mocks.getAgents.mockResolvedValue({ agents: [] })
   mocks.getSessionMcpEffective.mockResolvedValue({
@@ -269,6 +277,16 @@ describe('SessionSettingsTab — ToDo (PROP-054)', () => {
     expect(link.textContent).toContain('Пункт плана')
   })
 
+  it('кнопка в заголовке открывает модальное окно на вкладке ToDo', async () => {
+    const container = await renderTab()
+
+    await clickEl(container.querySelector('[data-testid="session-todos-board"]'))
+
+    const last = mocks.workModalProps[mocks.workModalProps.length - 1]
+    expect(last.open).toBe(true)
+    expect(last.initialTab).toBe('todos')
+  })
+
   it('переход по связи открывает модальное окно с доской проекта', async () => {
     const container = await renderTab()
 
@@ -319,7 +337,34 @@ describe('SessionSettingsTab — ToDo (PROP-054)', () => {
     await setTextAreaValue(textarea, 'Изменённая задача')
     await clickEl(container.querySelector('[data-testid="session-todos-item-t1-submit"]'))
 
-    expect(mocks.updateSessionTodo).toHaveBeenCalledWith('s1', 't1', { content: 'Изменённая задача' })
+    expect(mocks.updateSessionTodo).toHaveBeenCalledWith('s1', 't1', {
+      content: 'Изменённая задача',
+      status: 'pending',
+      priority: 'high',
+    })
+  })
+
+  it('редактор пункта: смена статуса и снятие приоритета («Без приоритета»)', async () => {
+    const container = await renderTab()
+
+    await clickEl(container.querySelector('[data-testid="session-todos-item-t1-edit"]'))
+    const statusSelect = container.querySelector(
+      '[data-testid="session-todos-item-t1-status-select"]',
+    ) as HTMLSelectElement
+    const prioritySelect = container.querySelector(
+      '[data-testid="session-todos-item-t1-priority-select"]',
+    ) as HTMLSelectElement
+    expect(statusSelect).toBeTruthy()
+    expect(prioritySelect).toBeTruthy()
+    await setSelectValue(statusSelect, 'completed')
+    await setSelectValue(prioritySelect, '')
+    await clickEl(container.querySelector('[data-testid="session-todos-item-t1-submit"]'))
+
+    expect(mocks.updateSessionTodo).toHaveBeenCalledWith('s1', 't1', {
+      content: 'Первая задача',
+      status: 'completed',
+      priority: null,
+    })
   })
 
   it('чужой пользователь (VIEWER в проекте) не видит кнопок правки', async () => {

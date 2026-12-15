@@ -356,3 +356,47 @@ describe('PanelCard — корень и слоты', () => {
     expect(onAuxClick).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('PanelCard — стандартный текстовый блок (text)', () => {
+  it('3 строки с переносами, бейджи плавают в верхней строке, клик разворачивает', async () => {
+    const host = await renderCard({
+      testId: 'card',
+      text: 'Строка 1\nСтрока 2\nСтрока 3\nСтрока 4',
+      textTestId: 'card-text',
+      status: { label: 'Active', tone: 'success' },
+    })
+
+    const button = query(host, 'card-text') as HTMLButtonElement
+    expect(button.tagName).toBe('BUTTON')
+    expect(button.getAttribute('aria-expanded')).toBe('false')
+
+    const content = query(host, 'card-text-content')!
+    expect(content.className).toContain('line-clamp-3')
+    expect(content.className).toContain('whitespace-pre-line')
+    expect(content.textContent).toContain('Строка 1\nСтрока 2\nСтрока 3\nСтрока 4')
+
+    // Бейдж — внутри плавающего блока в верхней строке текста.
+    const badge = query(host, 'card-status')!
+    expect(badge.parentElement!.className).toContain('float-right')
+
+    await act(async () => {
+      button.click()
+    })
+    expect(button.getAttribute('aria-expanded')).toBe('true')
+    expect(query(host, 'card-text-content')!.className).not.toContain('line-clamp-3')
+
+    await act(async () => {
+      button.click()
+    })
+    expect(button.getAttribute('aria-expanded')).toBe('false')
+    expect(query(host, 'card-text-content')!.className).toContain('line-clamp-3')
+  })
+
+  it('title в режиме text не рисуется; testId по умолчанию `${testId}-text`', async () => {
+    const host = await renderCard({ testId: 'card', text: 'Один', title: 'Заголовок' })
+
+    const button = query(host, 'card-text') as HTMLButtonElement
+    expect(button).not.toBeNull()
+    expect(host.textContent).not.toContain('Заголовок')
+  })
+})

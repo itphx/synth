@@ -17,10 +17,11 @@ import { Button } from '@/components/ui/button'
 import { resolveIconName, resolveIconColor } from '@/lib/entityIcon'
 import { useEntityEditStore } from '@/stores/entityEditStore'
 import { InfoField as Field, MultiSelectField } from '@/components/ui/settings'
-import { PanelField, PanelInput, PanelSelect } from '@/components/ui/PanelControls'
+import { PanelAddButton, PanelField, PanelIconButton, PanelInput, PanelSelect } from '@/components/ui/PanelControls'
 import {
   PanelBlock,
   PanelSection,
+  PanelSectionEmpty,
 } from './PanelSection'
 import { PanelCard, type PanelCardBadge } from '@/components/ui/PanelCard'
 import { DirectoryPickerDialog } from '@/components/ui/DirectoryPickerDialog'
@@ -45,7 +46,8 @@ import { useUsersDirectory } from '@/hooks/useUsersDirectory'
 import { useGroupsCatalog } from '@/hooks/useGroupsCatalog'
 import { selectHasFeature, useInstanceCapabilitiesStore } from '@/stores/instanceCapabilitiesStore'
 import { MarkdownText } from './work/MarkdownText'
-import { PlanSummary } from './work/PlanSummary'
+import { markdownToPlain } from '@/lib/markdown/plain'
+import { PlanSummary, type PlanItemDraft } from './work/PlanSummary'
 import { WorkModal, type WorkTab } from './work/WorkModal'
 import { PanelTab, usePanelTabLoading } from './PanelTab'
 import { useWorktreesStore } from '@/stores/worktreesStore'
@@ -145,6 +147,13 @@ export function ProjectTab() {
   const projectUpdatedAt = storeProject?.updated_at ?? ''
   const projectMcpRevision = useMcpStore((s) => mcpRevisionForProject(s, projectId))
   const projectSkillsRevision = useSkillsStore((s) => skillsRevisionForProject(s, projectId))
+  // Числовые счётчики секций-списков (стандарт кита: заголовок «ЗАГОЛОВОК · N»).
+  const projectWorktreesCount = useWorktreesStore((s) =>
+    projectId ? s.byProject[projectId]?.length : undefined,
+  )
+  const projectLogTotal = useProjectLogStore((s) =>
+    projectId ? s.byProject[projectId]?.total : undefined,
+  )
 
   // Право управления проектными скоупами (MCP и скиллы). Учитывает локальный
   // мир standalone/гибрида (`deployment === 'standalone'`), где личность
@@ -484,10 +493,31 @@ export function ProjectTab() {
   }
 
   /** PROP-054: «+ пункт» — точечное создание пункта плана. */
-  const handleAddPlanItem = async (columnId: string, title: string) => {
+  const handleAddPlanItem = async (input: PlanItemDraft) => {
     if (!projectId) return
     try {
-      const response = await synthApi.createProjectPlanItem(projectId, { title, columnId })
+      const response = await synthApi.createProjectPlanItem(projectId, input)
+      applyPlan(response.plan ?? null)
+    } catch (err) {
+      notifyError(err)
+    }
+  }
+
+  /** PROP-054: правка пункта плана — поля и (если сменилась) колонка. */
+  const handleUpdatePlanItem = async (itemId: string, input: PlanItemDraft) => {
+    if (!projectId) return
+    try {
+      const current = project?.plan?.items.find((item) => item.id === itemId)
+      let response = await synthApi.updateProjectPlanItem(projectId, itemId, {
+        title: input.title,
+        description: input.description ?? '',
+        priority: input.priority,
+      })
+      if (current && current.columnId !== input.columnId) {
+        response = await synthApi.moveProjectPlanItem(projectId, itemId, {
+          columnId: input.columnId,
+        })
+      }
       applyPlan(response.plan ?? null)
     } catch (err) {
       notifyError(err)
@@ -569,25 +599,33 @@ export function ProjectTab() {
       </PanelBlock>
 
       {/* PROP-054: компактный план — группы по колонкам, полный список — в модальном окне. */}
-      <PanelBlock title={t('sessionTab.plan.title')}>
-        <PlanSummary
-          plan={project?.plan ?? null}
-          canEdit={canEditProject}
-          onAddItem={canEditProject ? (columnId, title) => void handleAddPlanItem(columnId, title) : undefined}
-          onDeleteItem={canEditProject ? (itemId) => void handleDeletePlanItem(itemId) : undefined}
-          onCreatePlan={canEditProject ? () => void handleCreatePlan() : undefined}
-          onOpenBoard={() => setWorkTab('board')}
-        />
-      </PanelBlock>
+      <PlanSummary
+        plan={project?.plan ?? null}
+        canEdit={canEditProject}
+        onAddItem={canEditProject ? (input) => void handleAddPlanItem(input) : undefined}
+        onUpdateItem={
+          canEditProject ? (itemId, input) => void handleUpdatePlanItem(itemId, input) : undefined
+        }
+        onDeleteItem={canEditProject ? (itemId) => void handleDeletePlanItem(itemId) : undefined}
+        onCreatePlan={canEditProject ? () => void handleCreatePlan() : undefined}
+        onOpenBoard={() => setWorkTab('board')}
+      />
 
       {/* PROP-054: инварианты — под планом: компактное отрендеренное превью + правка в модалке. */}
-      <PanelBlock title={t('projectTab.invariants.title')}>
-        <InvariantsPreview
-          invariants={project?.invariants ?? ''}
-          canEdit={canEditProject}
-          onEdit={() => setWorkTab('invariants')}
-        />
-      </PanelBlock>
+      <PanelSection
+        title={t('projectTab.invariants.title')}
+        actions={
+          canEditProject ? (
+            <PanelAddButton
+              label={t('work.invariants.edit')}
+              onClick={() => setWorkTab('invariants')}
+              testId="project-invariants-add"
+            />
+          ) : undefined
+        }
+      >
+        <InvariantsPreview invariants={project?.invariants ?? ''} />
+      </PanelSection>
 
       <PanelBlock title={t('projectTab.workspace.title')}>
         <div className="flex gap-2">
@@ -667,7 +705,10 @@ export function ProjectTab() {
 
       {/* ADR-114 §9: инвентарь worktree проекта (per-session рабочий каталог). */}
       {project && session && (
-        <PanelSection title={t('worktrees.title')}>
+        <PanelSection
+          title={t('worktrees.title')}
+          count={projectWorktreesCount === undefined ? undefined : String(projectWorktreesCount)}
+        >
           <WorktreesBlock projectId={project.id} sessionId={session.id} />
         </PanelSection>
       )}
@@ -718,19 +759,17 @@ export function ProjectTab() {
       />
 
       {canManageMcp && (
-        <PanelSection title={t('projectTab.mcp.title')}>
-          <ProjectMcpBlock
-            projectId={projectId}
-            mcp={projectMcp}
-            registry={mcpRegistry}
-            sources={projectMcp?.sources ?? {}}
-            remote={project?.origin === 'remote'}
-            failed={mcpFailed}
-            onToggle={handleToggleProjectMcp}
-            isPending={(name) => isPending(`mcp:${name}`)}
-            onRegistryChanged={() => setMcpRefreshToken((n) => n + 1)}
-          />
-        </PanelSection>
+        <ProjectMcpBlock
+          projectId={projectId}
+          mcp={projectMcp}
+          registry={mcpRegistry}
+          sources={projectMcp?.sources ?? {}}
+          remote={project?.origin === 'remote'}
+          failed={mcpFailed}
+          onToggle={handleToggleProjectMcp}
+          isPending={(name) => isPending(`mcp:${name}`)}
+          onRegistryChanged={() => setMcpRefreshToken((n) => n + 1)}
+        />
       )}
 
       {/* PROP-145: секреты проекта живут в правой панели — вкладка «Секреты».
@@ -757,7 +796,10 @@ export function ProjectTab() {
       )}
 
       {canManageMcp && (
-        <PanelSection title={t('projectTab.skills.title')}>
+        <PanelSection
+          title={t('projectTab.skills.title')}
+          count={projectSkills ? String(projectSkills.skills.length) : undefined}
+        >
           <ProjectSkillsBlock
             skills={projectSkills}
             failed={skillsFailed}
@@ -769,18 +811,30 @@ export function ProjectTab() {
 
       {/* ADR-126 §4: проектные сниппеты — `#name` в workspace проекта. */}
       {project && (
-        <PanelSection title={t('projectTab.snippets.title')}>
-          <SnippetScopeEditor
-            scope="project"
-            projectId={project.id}
-            canEdit={canEditProject}
-          />
-        </PanelSection>
+        <SnippetScopeEditor
+          variant="panel"
+          scope="project"
+          projectId={project.id}
+          canEdit={canEditProject}
+        />
       )}
 
       {/* PROP-054: журнал — последние записи страницы; полный список — в модальном окне. */}
-      <PanelSection title={t('projectTab.log.title')}>
-        <ProjectJournalPreview projectId={projectId} onOpenAll={() => setWorkTab('journal')} />
+      <PanelSection
+        title={t('projectTab.log.title')}
+        count={projectLogTotal === undefined ? undefined : String(projectLogTotal)}
+        testId="project-journal-section"
+        actions={
+          <PanelIconButton
+            compact
+            icon="layout-masonry"
+            label={t('work.modal.tab.journal')}
+            onClick={() => setWorkTab('journal')}
+            testId="project-journal-all"
+          />
+        }
+      >
+        <ProjectJournalPreview projectId={projectId} />
       </PanelSection>
 
       {/* PROP-054: модальное рабочее окно (доска/ToDo/журнал/инварианты/статистика). */}
@@ -1020,10 +1074,12 @@ function WorktreesBlock({ projectId, sessionId }: { projectId: string; sessionId
       )}
 
       {worktrees && worktrees.length === 0 && (
-        <div className="rounded-lg border border-border bg-surface-inset px-3 py-2" data-testid="worktrees-empty">
-          <div className="text-xs text-muted-foreground">{t('worktrees.empty')}</div>
-          <div className="mt-0.5 text-[0.625rem] text-muted-foreground/60">{t('worktrees.emptyHint')}</div>
-        </div>
+        <PanelSectionEmpty
+          icon="git-branch"
+          title={t('worktrees.empty')}
+          hint={t('worktrees.emptyHint')}
+          testId="worktrees-empty"
+        />
       )}
 
       {worktrees && worktrees.length > 0 && (
@@ -1630,19 +1686,6 @@ function ProjectMcpBlock({
     />
   ) : null
 
-  const addButton = !editor.editing ? (
-    <Button
-      variant="outline"
-      size="sm"
-      className="shrink-0"
-      onClick={editor.openAdd}
-      data-testid="project-mcp-add"
-    >
-      <Icon name="add" className="size-3.5" />
-      {t('projectTab.mcp.addServer')}
-    </Button>
-  ) : null
-
   const deleteDialog = (
     <ConfirmDialog
       open={editor.deleteTarget !== null}
@@ -1661,12 +1704,13 @@ function ProjectMcpBlock({
     // «Загрузка…» вечно: повтора запроса у панели нет).
     if (failed) {
       return (
-        <div
-          className="rounded-lg border border-border bg-surface-inset px-3 py-2"
-          data-testid="project-mcp-error"
-        >
-          <div className="text-xs text-destructive">{t('projectTab.mcp.loadError')}</div>
-        </div>
+        <PanelSection title={t('projectTab.mcp.title')}>
+          <PanelSectionEmpty
+            icon="plug"
+            title={t('projectTab.mcp.loadError')}
+            testId="project-mcp-error"
+          />
+        </PanelSection>
       )
     }
     return null
@@ -1675,15 +1719,29 @@ function ProjectMcpBlock({
   const entryByName = new Map(registry.map((entry) => [entry.name, entry]))
 
   return (
-    <div className="flex flex-col gap-1.5" data-testid="project-mcp-block">
+    <PanelSection
+      title={t('projectTab.mcp.title')}
+      count={String(mcp.knownServers.length)}
+      testId="project-mcp-section"
+      actions={
+        !editor.editing ? (
+          <PanelAddButton
+            label={t('projectTab.mcp.addServer')}
+            onClick={editor.openAdd}
+            testId="project-mcp-add"
+          />
+        ) : undefined
+      }
+    >
+    <div className="flex flex-col gap-2" data-testid="project-mcp-block">
       {form}
 
-      {addButton && <div className="flex items-center gap-2">{addButton}</div>}
-
       {mcp.knownServers.length === 0 ? (
-        <div className="rounded-lg border border-border bg-surface-inset px-3 py-2">
-          <div className="text-xs text-muted-foreground">{t('projectTab.mcp.empty')}</div>
-        </div>
+        <PanelSectionEmpty
+          icon="plug"
+          title={t('projectTab.mcp.empty')}
+          testId="project-mcp-empty"
+        />
       ) : (
         <div className="flex min-w-0 flex-col gap-2" data-testid="project-mcp-list">
           <ul className="space-y-2">
@@ -1791,12 +1849,12 @@ function ProjectMcpBlock({
               )
             })}
           </ul>
-          <p className="text-[0.625rem] text-muted-foreground/60">{t('projectTab.mcp.hint')}</p>
         </div>
       )}
 
       {deleteDialog}
     </div>
+    </PanelSection>
   )
 }
 
@@ -1833,9 +1891,11 @@ function ProjectSkillsBlock({
 
   if (skills.skills.length === 0) {
     return (
-      <div className="rounded-lg border border-border bg-surface-inset px-3 py-2">
-        <div className="text-xs text-muted-foreground">{t('projectTab.skills.empty')}</div>
-      </div>
+      <PanelSectionEmpty
+        icon="tools"
+        title={t('projectTab.skills.empty')}
+        testId="project-skills-empty"
+      />
     )
   }
 
@@ -1889,7 +1949,6 @@ function ProjectSkillsBlock({
           )
         })}
       </ul>
-      <p className="text-[0.625rem] text-muted-foreground/60">{t('projectTab.skills.hint')}</p>
     </div>
   )
 }
@@ -2479,12 +2538,8 @@ function ProjectOwnershipBlock({
  */
 function InvariantsPreview({
   invariants,
-  canEdit,
-  onEdit,
 }: {
   invariants: string
-  canEdit: boolean
-  onEdit: () => void
 }) {
   const { t } = useI18n()
   const [expanded, setExpanded] = useState(false)
@@ -2494,10 +2549,10 @@ function InvariantsPreview({
   const isLong = invariants.length > 280 || invariants.split('\n').length > 4
 
   return (
-    <div className="flex min-w-0 flex-col gap-1.5" data-testid="project-invariants">
+    <div className="flex min-w-0 flex-col gap-2" data-testid="project-invariants">
       {hasText ? (
         <div
-          className={`min-w-0 rounded-lg border border-border bg-surface-inset px-3 py-2 ${isLong && !expanded ? 'line-clamp-4' : ''}`}
+          className={`min-w-0 ${isLong && !expanded ? 'line-clamp-4' : ''}`}
         >
           <MarkdownText
             content={invariants}
@@ -2507,36 +2562,25 @@ function InvariantsPreview({
           />
         </div>
       ) : (
-        <div className="rounded-lg border border-border bg-surface-inset px-3 py-2">
-          <div className="text-xs text-muted-foreground">{t('work.invariants.empty')}</div>
-        </div>
+        <PanelSectionEmpty
+          icon="shield"
+          title={t('work.invariants.empty')}
+          testId="project-invariants-empty"
+        />
       )}
 
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2">
-          {isLong && (
-            <button
-              type="button"
-              onClick={() => setExpanded((v) => !v)}
-              data-testid="project-invariants-expand"
-              className="min-h-6 shrink-0 rounded border border-border px-2 py-1 text-[0.625rem] text-muted-foreground transition-colors hover:bg-interactive-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              {expanded ? t('work.invariants.collapse') : t('work.invariants.expand')}
-            </button>
-          )}
-          <div className="min-w-0 text-[0.625rem] text-muted-foreground/60">{t('work.invariants.hint')}</div>
-        </div>
-        {canEdit && (
+      {hasText && isLong && (
+        <div className="flex min-w-0 items-center">
           <button
             type="button"
-            onClick={onEdit}
-            data-testid="project-invariants-edit"
-            className="min-h-6 shrink-0 rounded-md border border-border px-2 py-1 text-[0.625rem] font-medium text-foreground transition-colors hover:bg-interactive-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            onClick={() => setExpanded((v) => !v)}
+            data-testid="project-invariants-expand"
+            className="min-h-6 shrink-0 rounded border border-border px-2 py-1 text-[0.625rem] text-muted-foreground transition-colors hover:bg-interactive-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            {hasText ? t('work.invariants.edit') : t('work.invariants.add')}
+            {expanded ? t('work.invariants.collapse') : t('work.invariants.expand')}
           </button>
-        )}
-      </div>
+        </div>
+      )}
     </div>
   )
 }
@@ -2551,10 +2595,8 @@ function InvariantsPreview({
  */
 function ProjectJournalPreview({
   projectId,
-  onOpenAll,
 }: {
   projectId: string | null
-  onOpenAll: () => void
 }) {
   const { t, locale } = useI18n()
   const page = useProjectLogStore((s) => (projectId ? s.byProject[projectId] : undefined))
@@ -2577,14 +2619,15 @@ function ProjectJournalPreview({
   }
 
   const entries = (page?.entries ?? []).slice(0, JOURNAL_PREVIEW_ENTRIES)
-  const total = page?.total ?? 0
 
   return (
     <div className="flex min-w-0 flex-col gap-2" data-testid="project-journal">
       {!page?.loading && entries.length === 0 && (
-        <div className="rounded-lg border border-border bg-surface-inset px-3 py-2">
-          <div className="text-xs text-muted-foreground">{t('work.journal.empty')}</div>
-        </div>
+        <PanelSectionEmpty
+          icon="newspaper"
+          title={t('work.journal.empty')}
+          testId="project-journal-empty"
+        />
       )}
 
       {entries.length > 0 && (
@@ -2593,36 +2636,24 @@ function ProjectJournalPreview({
             <PanelCard
               key={entry.id}
               testId={`project-journal-entry-${entry.id}`}
-              title={entry.author ?? t('work.journal.unknownAuthor')}
+              text={markdownToPlain(entry.text)}
+              textTestId={`project-journal-entry-${entry.id}-text`}
               badges={[
+                {
+                  label: entry.author ?? t('work.journal.unknownAuthor'),
+                  tone: 'muted',
+                  testId: `project-journal-entry-${entry.id}-author`,
+                },
                 {
                   label: formatDateTime(entry.created_at, locale),
                   tone: 'muted',
                   testId: `project-journal-entry-${entry.id}-date`,
                 },
               ]}
-              body={
-                <MarkdownText
-                  content={entry.text}
-                  mode="plain"
-                  maxLength={200}
-                  className="text-xs"
-                  testId={`project-journal-entry-${entry.id}-text`}
-                />
-              }
             />
           ))}
         </ul>
       )}
-
-      <button
-        type="button"
-        onClick={onOpenAll}
-        data-testid="project-journal-all"
-        className="min-h-6 self-start rounded border border-border px-2 py-1 text-[0.625rem] text-muted-foreground transition-colors hover:bg-interactive-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      >
-        {t('work.journal.all', { count: total })}
-      </button>
     </div>
   )
 }

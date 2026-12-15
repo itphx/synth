@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useEffect } from 'react'
 import { useI18n } from '@/lib/i18n'
 import { useInstructionsStore } from '@/stores/instructionsStore'
 import { formatTokens } from '@/lib/formatStats'
 import { Icon } from '@/components/icon/Icon'
 import { PanelCard, type PanelCardBadge, type PanelCardTone } from '@/components/ui/PanelCard'
+import { PanelSectionEmpty } from './PanelSection'
 import type { InstructionFileInfo, InstructionFileStatus } from '@/lib/api/synthApi'
 
 /** Коды диагностик пустого снимка, для которых есть локализованный текст. */
@@ -36,7 +37,6 @@ export function ProjectInstructions({ sessionId }: { sessionId: string }) {
   const loading = useInstructionsStore((s) => s.loadingBySession[sessionId] ?? false)
   const error = useInstructionsStore((s) => s.errorBySession[sessionId] ?? null)
   const load = useInstructionsStore((s) => s.load)
-  const [expanded, setExpanded] = useState(false)
 
   useEffect(() => {
     void load(sessionId)
@@ -77,11 +77,11 @@ export function ProjectInstructions({ sessionId }: { sessionId: string }) {
     // Сессия без проекта — прежнее пустое состояние с причиной.
     if (info.diagnostics.some((d) => d.code === 'no-project')) {
       return (
-        <div className="rounded-lg border border-border bg-surface-inset px-3 py-2" data-testid="instructions-empty">
-          <div className="text-xs text-muted-foreground">
-            {t('sessionTab.instructions.noProject')}
-          </div>
-        </div>
+        <PanelSectionEmpty
+          icon="file-list"
+          title={t('sessionTab.instructions.noProject')}
+          testId="instructions-empty"
+        />
       )
     }
 
@@ -131,9 +131,11 @@ export function ProjectInstructions({ sessionId }: { sessionId: string }) {
     )
     if (!diagnostic) {
       return (
-        <div className="rounded-lg border border-border bg-surface-inset px-3 py-2" data-testid="instructions-empty">
-          <div className="text-xs text-muted-foreground">{t('sessionTab.instructions.empty')}</div>
-        </div>
+        <PanelSectionEmpty
+          icon="file-list"
+          title={t('sessionTab.instructions.empty')}
+          testId="instructions-empty"
+        />
       )
     }
     return (
@@ -155,45 +157,12 @@ export function ProjectInstructions({ sessionId }: { sessionId: string }) {
     )
   }
 
-  const totalChars = info.files.reduce((sum, file) => sum + file.chars, 0)
-  const truncatedCount = info.files.filter((file) => file.truncated || file.status === 'truncated').length
-  const blockedCount = info.files.filter((file) => file.status === 'blocked' || file.scan?.blocked).length
-
   return (
-    <div className="min-w-0 space-y-2" data-testid="instructions-block">
-      <button
-        type="button"
-        data-testid="instructions-toggle"
-        aria-expanded={expanded}
-        onClick={() => setExpanded((v) => !v)}
-        className="flex w-full min-w-0 items-start gap-1.5 text-left"
-      >
-        <Icon
-          name={expanded ? 'arrow-down-s' : 'arrow-right-s'}
-          className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
-        />
-        <span className="min-w-0 flex-1 text-xs text-muted-foreground">
-          {t('sessionTab.instructions.summary', {
-            count: info.files.length,
-            chars: formatTokens(totalChars),
-          })}
-          {truncatedCount > 0 && (
-            <> · <span className="text-foreground">{t('sessionTab.instructions.truncatedCount', { count: truncatedCount })}</span></>
-          )}
-          {blockedCount > 0 && (
-            <> · <span className="text-destructive">{t('sessionTab.instructions.blockedCount', { count: blockedCount })}</span></>
-          )}
-        </span>
-      </button>
-
-      {expanded && (
-        <ul className="space-y-2" data-testid="instructions-files">
-          {info.files.map((file, index) => (
-            <InstructionFileRow key={`${file.kind}:${file.path}:${index}`} file={file} />
-          ))}
-        </ul>
-      )}
-    </div>
+    <ul className="space-y-2" data-testid="instructions-files">
+      {info.files.map((file, index) => (
+        <InstructionFileRow key={`${file.kind}:${file.path}:${index}`} file={file} />
+      ))}
+    </ul>
   )
 }
 

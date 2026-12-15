@@ -2,8 +2,15 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useI18n } from '@/lib/i18n'
 import { snippetsApi, type Snippet, type SnippetScope } from '@/lib/api/snippets'
 import { useSnippetsStore } from '@/stores/snippetsStore'
-import { Icon } from '../icon/Icon'
 import { PanelCard, type PanelCardBadge } from '../ui/PanelCard'
+import {
+  PanelAddButton,
+  PanelField,
+  PanelInput,
+  PanelTextarea,
+} from '../ui/PanelControls'
+import { PanelEditor } from '../ui/PanelEditor'
+import { PanelSection, PanelSectionEmpty } from '../panels/PanelSection'
 import { Button } from '../ui/button'
 import { TextArea, TextField } from '../ui/settings'
 
@@ -28,16 +35,20 @@ export function SnippetScopeEditor({
   scope,
   projectId,
   canEdit,
+  variant = 'default',
 }: {
   scope: SnippetScope
   projectId?: string
   canEdit: boolean
+  /** `panel` — стандартный список правой панели (своя `PanelSection`, «+» в шапке, `PanelEditor` в карточке). */
+  variant?: 'default' | 'panel'
 }) {
   const { t } = useI18n()
   const [items, setItems] = useState<Snippet[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [selected, setSelected] = useState<string | null>(null)
+  const [creating, setCreating] = useState(false)
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
   const [body, setBody] = useState('')
@@ -83,6 +94,7 @@ export function SnippetScopeEditor({
 
   const resetForm = () => {
     setSelected(null)
+    setCreating(false)
     setName('')
     setDescription('')
     setBody('')
@@ -90,6 +102,7 @@ export function SnippetScopeEditor({
 
   const select = (snippet: Snippet) => {
     if (!canEdit) return
+    setCreating(false)
     setSelected(snippet.name)
     setName(snippet.name)
     setDescription(snippet.description ?? '')
@@ -152,6 +165,166 @@ export function SnippetScopeEditor({
     }
   }
 
+  const panelFields = (
+    <>
+      <PanelField label={t('snippets.name')}>
+        <PanelInput
+          type="text"
+          value={name}
+          onChange={(event) => setName(event.target.value)}
+          placeholder="signoff"
+          disabled={saving}
+          aria-label={t('snippets.name')}
+          data-testid="snippet-name-input"
+        />
+      </PanelField>
+      <PanelField label={t('snippets.descriptionField')}>
+        <PanelInput
+          type="text"
+          value={description}
+          onChange={(event) => setDescription(event.target.value)}
+          disabled={saving}
+          aria-label={t('snippets.descriptionField')}
+          data-testid="snippet-description-input"
+        />
+      </PanelField>
+      <PanelField label={t('snippets.body')}>
+        <PanelTextarea
+          value={body}
+          onChange={(event) => setBody(event.target.value)}
+          rows={5}
+          disabled={saving}
+          aria-label={t('snippets.body')}
+          data-testid="snippet-body-input"
+        />
+      </PanelField>
+    </>
+  )
+
+  if (variant === 'panel') {
+    return (
+      <PanelSection
+        title={t('projectTab.snippets.title')}
+        count={String(items.length)}
+        testId="project-snippets-section"
+        actions={
+          canEdit ? (
+            <PanelAddButton
+              label={t('snippets.create')}
+              onClick={() => {
+                if (creating) resetForm()
+                else {
+                  resetForm()
+                  setCreating(true)
+                }
+              }}
+              testId="project-snippets-add"
+            />
+          ) : undefined
+        }
+      >
+        {error && (
+          <div role="alert" className="p-3 rounded-lg bg-destructive/10 text-destructive text-sm">
+            {error}
+          </div>
+        )}
+
+        {!canEdit && <p className="text-xs text-muted-foreground">{t('snippets.readOnly')}</p>}
+
+        {creating && (
+          <PanelEditor
+            testId="snippet-create-form"
+            title={t('snippets.create')}
+            onSubmit={() => void save()}
+            onCancel={resetForm}
+            submitLabel={t('snippets.create')}
+            saving={saving}
+          >
+            {panelFields}
+          </PanelEditor>
+        )}
+
+        {loading && <div className="text-sm text-muted-foreground">{t('common.loading')}</div>}
+        {!loading && items.length === 0 && (
+          <PanelSectionEmpty icon="code-box" title={t('snippets.empty')} testId="snippet-empty" />
+        )}
+        {!loading && items.length > 0 && (
+          <ul className="space-y-2" data-testid="snippet-list">
+            {items.map((item) => {
+              const snippetTestId = `snippet-${item.name}`
+              const badges: PanelCardBadge[] = [
+                { label: t(SCOPE_LABEL_KEYS[item.scope]), tone: 'muted' },
+              ]
+              if (!item.trusted) {
+                badges.push({ label: t('snippets.untrusted'), tone: 'warning' })
+              }
+              return (
+                <PanelCard
+                  key={`${item.scope}:${item.name}`}
+                  testId={snippetTestId}
+                  text={`#${item.name}`}
+                  textTestId={`${snippetTestId}-text`}
+                  badges={badges}
+                  details={{
+                    testId: `${snippetTestId}-details`,
+                    content: (
+                      <div className="flex flex-col gap-0.5">
+                        {item.description && <span>{item.description}</span>}
+                        <span className="whitespace-pre-wrap break-words font-mono text-[0.625rem]">
+                          {item.body}
+                        </span>
+                      </div>
+                    ),
+                  }}
+                  actions={
+                    canEdit
+                      ? [
+                          {
+                            key: 'edit',
+                            icon: 'edit-2',
+                            label: t('snippets.edit'),
+                            onClick: () => select(item),
+                            testId: `${snippetTestId}-edit`,
+                          },
+                          {
+                            key: 'delete',
+                            icon: 'trash-2',
+                            label: t('snippets.delete'),
+                            onClick: () => void remove(item.name),
+                            destructive: true,
+                            testId: `${snippetTestId}-delete`,
+                          },
+                        ]
+                      : undefined
+                  }
+                >
+                  {selected === item.name && (
+                    <PanelEditor
+                      testId={`${snippetTestId}-editor`}
+                      title={t('snippets.edit')}
+                      entityId={`#${item.name}`}
+                      onSubmit={() => void save()}
+                      onCancel={resetForm}
+                      submitLabel={t('snippets.save')}
+                      cancelLabel={t('snippets.cancel')}
+                      saving={saving}
+                    >
+                      {panelFields}
+                    </PanelEditor>
+                  )}
+                </PanelCard>
+              )
+            })}
+          </ul>
+        )}
+
+        {!loading && items.some((item) => !item.trusted) && (
+          <p className="text-[0.625rem] text-status-warning/80">{t('snippets.untrustedHint')}</p>
+        )}
+      </PanelSection>
+    )
+  }
+
   return (
     <div className="space-y-3 min-w-0">
       {error && (
@@ -206,10 +379,11 @@ export function SnippetScopeEditor({
 
       {loading && <div className="text-sm text-muted-foreground">{t('common.loading')}</div>}
       {!loading && items.length === 0 && (
-        <div className="flex items-center gap-2 rounded-lg border border-border bg-surface-inset px-3 py-2 text-xs text-muted-foreground">
-          <Icon name="file-text" className="size-4 opacity-50" />
-          {t('snippets.empty')}
-        </div>
+        <PanelSectionEmpty
+          icon="code-box"
+          title={t('snippets.empty')}
+          testId="snippet-empty"
+        />
       )}
       {!loading && items.length > 0 && (
         <ul className="space-y-2" data-testid="snippet-list">

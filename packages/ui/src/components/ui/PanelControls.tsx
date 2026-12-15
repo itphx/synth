@@ -10,7 +10,12 @@
 // а не Base UI `Select`: в панели важна предсказуемая высота и нативный выбор
 // на тач-устройствах.
 
-import type { InputHTMLAttributes, ReactNode, SelectHTMLAttributes } from 'react'
+import type {
+  InputHTMLAttributes,
+  ReactNode,
+  SelectHTMLAttributes,
+  TextareaHTMLAttributes,
+} from 'react'
 
 import { Icon, type IconName } from '@/components/icon/Icon'
 import { cn } from '@/lib/utils'
@@ -57,6 +62,27 @@ export function PanelSelect({ className, children, ...props }: PanelSelectProps)
         className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 size-4 text-muted-foreground"
       />
     </div>
+  )
+}
+
+export type PanelTextareaProps = TextareaHTMLAttributes<HTMLTextAreaElement>
+
+/**
+ * Многострочное поле панели (редакторы текста в карточках): та же рамка,
+ * радиус и кольцо фокуса, что у `PanelInput`, но без фиксированной высоты —
+ * размер задаёт `rows`, по вертикали — `resize-y`.
+ */
+export function PanelTextarea({ className, ...props }: PanelTextareaProps) {
+  return (
+    <textarea
+      {...props}
+      className={cn(
+        'w-full min-w-0 resize-y rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground',
+        'placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+        'disabled:cursor-not-allowed disabled:opacity-50',
+        className,
+      )}
+    />
   )
 }
 

@@ -596,7 +596,8 @@ export interface SessionTodoCreateBody {
 export interface SessionTodoPatchBody {
   content?: string
   status?: TodoStatus
-  priority?: TodoPriority
+  /** `null` — снять приоритет («без приоритета»). */
+  priority?: TodoPriority | null
   /** `null` — снять связь с пунктом плана. */
   planItemId?: string | null
 }

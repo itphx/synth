@@ -63,8 +63,6 @@ const PANEL_FILES = [
 const RAW_CONTROL_ALLOWLIST: Readonly<Record<string, string>> = {
   'src/components/panels/ProjectTab.tsx':
     'чекбоксы allowlist профилей исполнения/браузера (type="checkbox") — список флагов, не поле панели',
-  'src/components/panels/work/TodoSummary.tsx':
-    'форма добавления/правки пункта ToDo (textarea + select статуса) — общий work-компонент с модальным окном, нативные контролы сохраняют поведение',
 }
 
 /** Снять комментарии, сохранив номера строк. */

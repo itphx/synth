@@ -108,14 +108,16 @@ export interface PanelSectionEmptyProps {
   icon: IconName
   /** Заголовок пустого состояния. */
   title: string
-  /** Подсказка под заголовком. */
-  hint: string
+  /** Подсказка под заголовком (необязательна). */
+  hint?: string
   /** Идентификатор блока — основа `data-testid`. */
   testId: string
+  /** Действие под подсказкой (напр. кнопка «Создать план»). */
+  action?: ReactNode
 }
 
 /** Пустое состояние секции: иконка, заголовок, подсказка. */
-export function PanelSectionEmpty({ icon, title, hint, testId }: PanelSectionEmptyProps) {
+export function PanelSectionEmpty({ icon, title, hint, testId, action }: PanelSectionEmptyProps) {
   return (
     <div
       className="rounded-lg border border-border bg-surface-inset px-3 py-8 text-center text-muted-foreground"
@@ -123,7 +125,8 @@ export function PanelSectionEmpty({ icon, title, hint, testId }: PanelSectionEmp
     >
       <Icon name={icon} className="mx-auto mb-2 size-8 opacity-40" />
       <p className="text-sm">{title}</p>
-      <p className="mt-1 text-xs opacity-80">{hint}</p>
+      {hint && <p className="mt-1 text-xs opacity-80">{hint}</p>}
+      {action && <div className="pt-3">{action}</div>}
     </div>
   )
 }

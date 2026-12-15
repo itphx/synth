@@ -243,6 +243,19 @@ function findSection(container: HTMLElement, title: string): HTMLElement | undef
   ) as HTMLElement | undefined
 }
 
+/** Подраздел единого блока «Настройки» по ключу (`debug`, `micro`, `ask-timeout`, …). */
+function findGroup(container: HTMLElement, group: string): HTMLElement {
+  const el = container.querySelector(
+    `[data-testid="session-settings-group-${group}"]`,
+  ) as HTMLElement | null
+  expect(el, `подраздел настроек ${group}`).toBeTruthy()
+  return el!
+}
+
+/** Поле секунд таймаута подтверждения (в своём подразделе). */
+const askTimeoutInput = (container: HTMLElement): HTMLInputElement =>
+  findGroup(container, 'ask-timeout').querySelector('input[type="number"]') as HTMLInputElement
+
 describe('SessionSettingsTab — имя сессии в блоке «Сессия»', () => {
   it('показывает имя над ID', async () => {
     const container = await renderTab()
@@ -275,7 +288,7 @@ describe('SessionSettingsTab — имя сессии в блоке «Сесси�
 })
 
 describe('SessionSettingsTab — MCP-скоуп сессии (ADR-071 §2.4)', () => {
-  it('показывает уровень, статус и причину отключения', async () => {
+  it('показывает уровень, статус-бейдж и причину отключения в тултипе бейджа', async () => {
     mocks.getSessionMcpEffective.mockResolvedValue(effective({
       servers: [
         { name: 'sys', level: 'system', enabled: true, status: 'connected', origin: 'instance', trust: 'builtin', tools: [] },
@@ -297,24 +310,51 @@ describe('SessionSettingsTab — MCP-скоуп сессии (ADR-071 §2.4)', (
 
     const sysRow = container.querySelector('[data-testid="session-mcp-sys"]')!
     expect(sysRow.textContent).toContain('system')
-    // Статус скрыт под катом по умолчанию (блок подробностей свёрнут).
+    // Статус — бейдж в шапке карточки; «Подробностей» без описания нет.
+    expect(sysRow.querySelector('[data-testid="session-mcp-sys-status"]')!.textContent).toBe('connected')
+    expect(sysRow.querySelector('[data-testid="session-mcp-sys-details"]')).toBeNull()
+
+    const projRow = container.querySelector('[data-testid="session-mcp-proj"]')!
+    expect(projRow.textContent).toContain('project')
+    const projStatus = projRow.querySelector('[data-testid="session-mcp-proj-status"]')!
+    expect(projStatus.textContent).toBe('disabled')
+    // Причина отключения — в title бейджа статуса.
+    expect(projStatus.getAttribute('title')).toBe('session opt-out')
+    expect(projRow.querySelector('[data-testid="session-mcp-proj-details"]')).toBeNull()
+  })
+
+  it('в «Подробностях» — только описание сервера; без описания блока нет', async () => {
+    mocks.getSessionMcpEffective.mockResolvedValue(effective({
+      servers: [
+        {
+          name: 'sys', level: 'system', enabled: true, status: 'connected', origin: 'instance',
+          trust: 'builtin', description: 'Ищет по базе знаний', error: 'backend offline', tools: [],
+        },
+        { name: 'proj', level: 'project', enabled: true, status: 'connected', origin: 'user', trust: 'community', tools: [] },
+      ],
+      enabled: ['sys', 'proj'],
+      disabled: [],
+    }))
+    const container = await renderTab()
+
+    const sysRow = container.querySelector('[data-testid="session-mcp-sys"]')!
     const sysDetails = sysRow.querySelector('[data-testid="session-mcp-sys-details"]') as HTMLDetailsElement
     expect(sysDetails).toBeTruthy()
     expect(sysDetails.open).toBe(false)
     await act(async () => {
       sysDetails.querySelector('summary')!.click()
     })
-    expect(sysDetails.open).toBe(true)
-    expect(sysDetails.textContent).toContain('connected')
+    expect(sysDetails.textContent).toContain('Ищет по базе знаний')
+    expect(sysDetails.textContent?.replace('Details', '').trim()).toBe('Ищет по базе знаний')
+    // Статус и ошибка в описание не подмешиваются: они в шапке/красной строке.
+    expect(sysDetails.textContent).not.toContain('connected')
+    expect(sysDetails.textContent).not.toContain('backend offline')
+    expect(sysRow.querySelector('[data-testid="session-mcp-sys-error"]')!.textContent).toBe('backend offline')
 
     const projRow = container.querySelector('[data-testid="session-mcp-proj"]')!
-    expect(projRow.textContent).toContain('project')
-    const projDetails = projRow.querySelector('[data-testid="session-mcp-proj-details"]') as HTMLDetailsElement
-    await act(async () => {
-      projDetails.querySelector('summary')!.click()
-    })
-    expect(projDetails.textContent).toContain('disabled')
-    expect(projDetails.textContent).toContain('session opt-out')
+    expect(projRow.querySelector('[data-testid="session-mcp-proj-details"]')).toBeNull()
+    // Подписи под списком больше нет.
+    expect(container.querySelector('[data-testid="session-mcp-list"] > p')).toBeNull()
   })
 
   it('opt-out системного сервера вызывает PUT с { name, enabled: false }', async () => {
@@ -339,13 +379,10 @@ describe('SessionSettingsTab — MCP-скоуп сессии (ADR-071 §2.4)', (
     })
 
     expect(mocks.updateSessionMcp).toHaveBeenCalledWith('s1', { name: 'sys', enabled: false })
-    // Эффективный список перечитан с сервера; причина — в раскрываемом контенте.
-    const updatedRow = container.querySelector('[data-testid="session-mcp-sys"]')!
-    const updatedDetails = updatedRow.querySelector('[data-testid="session-mcp-sys-details"]') as HTMLDetailsElement
-    await act(async () => {
-      updatedDetails.querySelector('summary')!.click()
-    })
-    expect(updatedDetails.textContent).toContain('session opt-out')
+    // Эффективный список перечитан с сервера; причина — в title бейджа статуса.
+    const updatedStatus = container.querySelector('[data-testid="session-mcp-sys-status"]')!
+    expect(updatedStatus.textContent).toBe('disabled')
+    expect(updatedStatus.getAttribute('title')).toBe('session opt-out')
   })
 
   it('включение отключённого сервера вызывает PUT с { name, enabled: true }', async () => {
@@ -390,7 +427,7 @@ describe('SessionSettingsTab — источник и причина сбоя MCP
     expect(projRow.textContent).not.toContain(enDict['sessionSettings.mcp.source.server'])
   })
 
-  it('причина сбоя (error) дописывается к статусу в раскрываемых деталях', async () => {
+  it('ошибка сервера — красной строкой карточки, статус — error-бейдж', async () => {
     mocks.getSessionMcpEffective.mockResolvedValue(effective({
       servers: [
         {
@@ -405,15 +442,15 @@ describe('SessionSettingsTab — источник и причина сбоя MCP
     const container = await renderTab()
 
     const row = container.querySelector('[data-testid="session-mcp-sys"]')!
-    const details = row.querySelector('[data-testid="session-mcp-sys-details"]') as HTMLDetailsElement
-    await act(async () => {
-      details.querySelector('summary')!.click()
-    })
-    expect(details.textContent).toContain('error')
-    expect(details.textContent).toContain('backend offline')
+    expect(row.querySelector('[data-testid="session-mcp-sys-status"]')!.textContent).toBe('error')
+    const errorLine = row.querySelector('[data-testid="session-mcp-sys-error"]')!
+    expect(errorLine).toBeTruthy()
+    expect(errorLine.textContent).toBe('backend offline')
+    expect(errorLine.className).toContain('text-destructive')
+    expect(row.querySelector('[data-testid="session-mcp-sys-details"]')).toBeNull()
   })
 
-  it('причина сбоя дописывается и к отключённому серверу', async () => {
+  it('у отключённого сервера причина — в title бейджа, ошибка — красной строкой', async () => {
     mocks.getSessionMcpEffective.mockResolvedValue(effective({
       servers: [
         {
@@ -428,12 +465,10 @@ describe('SessionSettingsTab — источник и причина сбоя MCP
     const container = await renderTab()
 
     const row = container.querySelector('[data-testid="session-mcp-sys"]')!
-    const details = row.querySelector('[data-testid="session-mcp-sys-details"]') as HTMLDetailsElement
-    await act(async () => {
-      details.querySelector('summary')!.click()
-    })
-    expect(details.textContent).toContain('disabled')
-    expect(details.textContent).toContain('backend offline')
+    const status = row.querySelector('[data-testid="session-mcp-sys-status"]')!
+    expect(status.textContent).toBe('disabled')
+    expect(status.getAttribute('title')).toBe('disabled by administrator')
+    expect(row.querySelector('[data-testid="session-mcp-sys-error"]')!.textContent).toBe('backend offline')
   })
 })
 
@@ -578,7 +613,7 @@ describe('SessionSettingsTab — автосохранение настроек',
     // Кнопки Save в футере больше нет.
     expect([...container.querySelectorAll('button')].find((b) => b.textContent === 'Save')).toBeUndefined()
 
-    const section = findSection(container, 'Debug')!
+    const section = findGroup(container, 'debug')!
     const toggle = section.querySelector('button[role="switch"]') as HTMLButtonElement
     expect(toggle.getAttribute('aria-checked')).toBe('false')
 
@@ -595,7 +630,7 @@ describe('SessionSettingsTab — автосохранение настроек',
 
   it('инпут таймаута сохраняется с debounce (~500 мс)', async () => {
     const container = await renderTab()
-    const input = container.querySelector('input[type="number"]') as HTMLInputElement
+    const input = askTimeoutInput(container)
     expect(input).toBeTruthy()
 
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
@@ -627,7 +662,7 @@ describe('SessionSettingsTab — автосохранение настроек',
       ],
     } as never)
     const container = await renderTab()
-    const toggle = findSection(container, 'Debug')!
+    const toggle = findGroup(container, 'debug')!
       .querySelector('button[role="switch"]') as HTMLButtonElement
 
     await act(async () => {
@@ -654,7 +689,7 @@ describe('SessionSettingsTab — автосохранение настроек',
       ],
     } as never)
     const container = await renderTab()
-    const input = container.querySelector('input[type="number"]') as HTMLInputElement
+    const input = askTimeoutInput(container)
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
 
     await act(async () => {
@@ -672,7 +707,7 @@ describe('SessionSettingsTab — автосохранение настроек',
 
   it('при смене сессии дофлашивает отложенное сохранение (best-effort)', async () => {
     const container = await renderTab()
-    const input = container.querySelector('input[type="number"]') as HTMLInputElement
+    const input = askTimeoutInput(container)
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
     await act(async () => {
       setter.call(input, '45')
@@ -708,7 +743,7 @@ describe('SessionSettingsTab — автосохранение настроек',
 
   it('выключение таймаута не порождает повторных запросов', async () => {
     const container = await renderTab()
-    const toggle = findSection(container, 'Approval timeout')!
+    const toggle = findGroup(container, 'ask-timeout')!
       .querySelector('button[role="switch"]') as HTMLButtonElement
     await act(async () => {
       toggle.click()
@@ -735,7 +770,7 @@ describe('SessionSettingsTab — автосохранение настроек',
       ],
     } as never)
     const container = await renderTab()
-    const toggle = findSection(container, 'Approval timeout')!
+    const toggle = findGroup(container, 'ask-timeout')!
       .querySelector('button[role="switch"]') as HTMLButtonElement
     expect(toggle.getAttribute('aria-checked')).toBe('false')
 
@@ -759,20 +794,20 @@ describe('SessionSettingsTab — автосохранение настроек',
     )
 
     const container = await renderTab()
-    const debugToggle = findSection(container, 'Debug')!
+    const debugToggle = findGroup(container, 'debug')!
       .querySelector('button[role="switch"]') as HTMLButtonElement
     await act(async () => {
       debugToggle.click()
     })
 
-    const pendingToggle = findSection(container, 'Debug')!
+    const pendingToggle = findGroup(container, 'debug')!
       .querySelector('button[role="switch"]') as HTMLButtonElement
     expect(pendingToggle.disabled).toBe(false)
     expect(pendingToggle.getAttribute('aria-busy')).toBe('true')
     expect(pendingToggle.classList.contains('cursor-progress')).toBe(true)
 
     // Соседний тумблер (таймаут подтверждения) не подсвечивается как pending.
-    const otherToggle = findSection(container, 'Approval timeout')!
+    const otherToggle = findGroup(container, 'ask-timeout')!
       .querySelector('button[role="switch"]') as HTMLButtonElement
     expect(otherToggle.getAttribute('aria-busy')).toBeNull()
 
@@ -780,15 +815,15 @@ describe('SessionSettingsTab — автосохранение настроек',
       resolveUpdate({ id: 's1', name: 'S', project_id: null, settings: { model: 'm', debugEnabled: true } })
     })
     expect(
-      findSection(container, 'Debug')!.querySelector('button[role="switch"]')!.getAttribute('aria-busy'),
+      findGroup(container, 'debug')!.querySelector('button[role="switch"]')!.getAttribute('aria-busy'),
     ).toBeNull()
   })
 
   it('успешный автосейв даёт единый success-тост, повторный в окне — троттлится', async () => {
     const container = await renderTab()
-    const debugToggle = findSection(container, 'Debug')!
+    const debugToggle = findGroup(container, 'debug')!
       .querySelector('button[role="switch"]') as HTMLButtonElement
-    const microToggle = findSection(container, 'Quick answers')!
+    const microToggle = findGroup(container, 'micro')!
       .querySelector('button[role="switch"]') as HTMLButtonElement
 
     await act(async () => {
@@ -810,7 +845,7 @@ describe('SessionSettingsTab — автосохранение настроек',
   it('при ошибке автосейва форма откатывается к серверному состоянию', async () => {
     mocks.updateSession.mockRejectedValueOnce(new Error('boom'))
     const container = await renderTab()
-    const debugToggle = findSection(container, 'Debug')!
+    const debugToggle = findGroup(container, 'debug')!
       .querySelector('button[role="switch"]') as HTMLButtonElement
     expect(debugToggle.getAttribute('aria-checked')).toBe('false')
 
@@ -819,7 +854,7 @@ describe('SessionSettingsTab — автосохранение настроек',
     })
     await act(async () => {})
 
-    const after = findSection(container, 'Debug')!
+    const after = findGroup(container, 'debug')!
       .querySelector('button[role="switch"]') as HTMLButtonElement
     expect(after.getAttribute('aria-checked')).toBe('false')
     expect(mocks.notify).toHaveBeenCalledWith(
@@ -877,7 +912,7 @@ describe('SessionSettingsTab — decision-уровень сессии (ADR-084)'
     const container = await renderTab()
 
     // Меняем другой тумблер (не decisionFirst) — decisionFirst остаётся активным.
-    const microToggle = findSection(container, 'Quick answers')!
+    const microToggle = findGroup(container, 'micro')!
       .querySelector('button[role="switch"]') as HTMLButtonElement
     await act(async () => {
       microToggle.click()
@@ -971,7 +1006,7 @@ describe('SessionSettingsTab — StrictMode: монтирование не за�
 
   it('реальное изменение пользователем по-прежнему автосохраняется', async () => {
     const container = await renderTabStrict()
-    const toggle = findSection(container, 'Debug')!
+    const toggle = findGroup(container, 'debug')!
       .querySelector('button[role="switch"]') as HTMLButtonElement
     // Гидратация подтянула session.settings (debugEnabled: true).
     expect(toggle.getAttribute('aria-checked')).toBe('true')
@@ -1007,7 +1042,13 @@ describe('SessionSettingsTab — сессионные shell-одобрения (
 
     const section = findSection(container, 'Сессионные одобрения')
     expect(section).toBeTruthy()
-    expect(section!.textContent).toContain('Shell — все команды сессии')
+    // Правило — карточкой списка (PanelCard), текст правила — в mono.
+    const list = section!.querySelector('[data-testid="session-allow-list"]')!
+    expect(list.tagName).toBe('UL')
+    const card = list.querySelector('[data-testid="session-allow-execute_shell"]')!
+    expect(card.tagName).toBe('LI')
+    expect(card.textContent).toContain('Shell — все команды сессии')
+    expect(card.querySelector('.font-mono')).toBeTruthy()
   })
 
   it('паттерн-правило читается как «Shell — команда «git status *»»', async () => {
@@ -1018,6 +1059,18 @@ describe('SessionSettingsTab — сессионные shell-одобрения (
     expect(section).toBeTruthy()
     expect(section!.textContent).toContain('Shell — команда «git status *»')
     expect(section!.textContent).not.toContain('Shell — все команды сессии')
+    expect(
+      section!.querySelector('[data-testid="session-allow-execute_shell-git status *"]'),
+    ).not.toBeNull()
+  })
+
+  it('пустой список одобрений — PanelSectionEmpty', async () => {
+    const container = await renderTab('ru')
+    const section = findSection(container, 'Сессионные одобрения')!
+    const empty = section.querySelector('[data-testid="session-allow-empty"]')!
+    expect(empty).toBeTruthy()
+    expect(empty.textContent).toContain('Нет одобренных инструментов')
+    expect(empty.textContent).toContain('Allow-правила появляются после')
   })
 
   it('удаление паттерн-правила чистит ключ execute_shell в settings.permission.rules', async () => {
@@ -1025,9 +1078,8 @@ describe('SessionSettingsTab — сессионные shell-одобрения (
     const container = await renderTab('ru')
 
     const section = findSection(container, 'Сессионные одобрения')!
-    const removeButton = [...section.querySelectorAll('button')].find(
-      (b) => b.textContent?.trim() === 'Удалить',
-    )
+    // Действие карточки — иконочная кнопка с подписью «Удалить» (aria-label).
+    const removeButton = section.querySelector('button[aria-label="Удалить"]') as HTMLButtonElement | null
     expect(removeButton, 'кнопка «Удалить»').toBeTruthy()
 
     await act(async () => {
@@ -1040,5 +1092,83 @@ describe('SessionSettingsTab — сессионные shell-одобрения (
       settings: { permission: { rules: Record<string, unknown> } }
     }
     expect(body.settings.permission.rules).toEqual({})
+  })
+})
+
+describe('SessionSettingsTab — структура вкладки: порядок разделов и единый блок настроек', () => {
+  it('разделы идут в заданном порядке; блок «Доступные агенты» убран', async () => {
+    const container = await renderTab()
+    const titles = [...container.querySelectorAll('section')].map(
+      (s) => s.firstElementChild?.textContent?.trim(),
+    )
+    expect(titles).toEqual([
+      'Session',
+      'ToDo',
+      'Working directory',
+      'Project instructions',
+      'Session approvals',
+      'MCP servers',
+      'Settings',
+    ])
+    expect(container.textContent).not.toContain('Available agents')
+    // Загрузки списка агентов больше нет.
+    expect(mocks.getAgents).not.toHaveBeenCalled()
+  })
+
+  it('настройки — один PanelBlock «Настройки» с подразделами в заданном порядке', async () => {
+    const container = await renderTab()
+    const settings = container.querySelector('[data-testid="session-settings"]')!
+    expect(settings).toBeTruthy()
+    // Это один блок (секция-карточка), а не отдельные секции.
+    expect(container.querySelectorAll('[data-testid="session-settings"]')).toHaveLength(1)
+    const groups = [...settings.querySelectorAll('[data-testid^="session-settings-group-"]')]
+      .map((g) => g.getAttribute('data-testid'))
+    expect(groups).toEqual([
+      'session-settings-group-provider-model',
+      'session-settings-group-execution',
+      'session-settings-group-ask-timeout',
+      'session-settings-group-max-tokens',
+      'session-settings-group-micro',
+      'session-settings-group-routing',
+      'session-settings-group-debug',
+      'session-settings-group-tools-policy',
+      'session-settings-group-mcp-policy',
+    ])
+    // Поля и их data-testid сохранены.
+    expect(settings.querySelector('[data-testid="session-max-tokens"]')).not.toBeNull()
+    expect(settings.querySelector('[data-testid="model-selector"]')).not.toBeNull()
+    expect(settings.querySelector('select[aria-label="Global built-in tools policy"]')).not.toBeNull()
+    expect(settings.querySelector('select[aria-label="Global MCP policy"]')).not.toBeNull()
+  })
+
+  it('пояснения-комментарии перенесены в тултипы (строк в потоке нет)', async () => {
+    // Включаем «Быстрые ответы», чтобы отрисовались и вложенные Embedding/Decision.
+    useSessionsStore.setState({
+      sessions: [
+        { id: 's1', name: 'S', project_id: null, settings: { model: 'm', microFirst: true } },
+      ],
+    } as never)
+    const container = await renderTab()
+    const settings = container.querySelector('[data-testid="session-settings"]')!
+    const tooltipLabels = [...settings.querySelectorAll('[role="img"]')].map(
+      (el) => el.getAttribute('aria-label'),
+    )
+    for (const key of [
+      'sessionSettings.maxTokensHint',
+      'sessionSettings.micro.tooltip',
+      'sessionSettings.micro.embeddingHint',
+      'sessionSettings.micro.decisionHint',
+      'sessionSettings.routing.tooltip',
+      'toolsPolicy.sessionHelp',
+      'mcpPolicy.sessionHelp',
+      'sessionSettings.executor.inheritHint',
+      'sessionSettings.browserProfile.inheritHint',
+    ]) {
+      expect(tooltipLabels, key).toContain(enDict[key as keyof typeof enDict])
+    }
+    // Самих подсказок текстом в блоке нет.
+    expect(settings.textContent).not.toContain(enDict['sessionSettings.maxTokensHint'])
+    expect(settings.textContent).not.toContain(enDict['toolsPolicy.sessionHelp'])
+    expect(settings.textContent).not.toContain(enDict['mcpPolicy.sessionHelp'])
   })
 })

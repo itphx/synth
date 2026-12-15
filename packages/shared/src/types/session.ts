@@ -257,7 +257,8 @@ export interface TodoItem {
   id: string;
   content: string;
   status: TodoStatus;
-  priority: TodoPriority;
+  /** Приоритет пункта; отсутствует — «без приоритета» (снят пользователем). */
+  priority?: TodoPriority;
   /** Связь с пунктом плана проекта (ADR-039). */
   planItemId?: string;
 }

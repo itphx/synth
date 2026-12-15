@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
+import { useState, useEffect, useCallback, useMemo, useRef, type ReactNode } from 'react'
 import type { TodoItem, TodoPriority, TodoStatus, McpServerEffective } from '@itphx/synth-shared'
 import { useI18n } from '@/lib/i18n'
 import { useUIStore } from '@/stores/useUIStore'
@@ -14,7 +14,7 @@ import { useNotification } from '@/hooks/useNotification'
 import { confirm } from '@/lib/confirm'
 import { getToolDisplayName } from '@/lib/toolIcons'
 import { formatDateTime } from '@/lib/formatDate'
-import { synthApi, type AgentInfo, type EffectiveSkillEntry, type ExecutionProfilesDto, type ToolsPolicy } from '@/lib/api/synthApi'
+import { synthApi, type EffectiveSkillEntry, type ExecutionProfilesDto, type ToolsPolicy } from '@/lib/api/synthApi'
 import type { ProjectData, SessionData } from '@/lib/api/synthApi'
 import { Icon } from '@/components/icon/Icon'
 import { Toggle } from '../ui/Toggle'
@@ -22,13 +22,13 @@ import { DEFAULT_SESSION_ICON_COLOR, resolveIconName, resolveIconColor } from '@
 import { useEntityEditStore } from '@/stores/entityEditStore'
 import { ModelSelector } from '../chat/ModelSelector'
 import { ProjectInstructions } from './ProjectInstructions'
-import { PanelCard, type PanelCardBadge } from '../ui/PanelCard'
-import { Tooltip, TooltipTrigger, TooltipContent } from '../ui/tooltip'
-import { InfoField as Field, ModelPairSelect, SliderField } from '../ui/settings'
-import { PanelField, PanelInput, PanelSelect } from '../ui/PanelControls'
-import { PanelBlock, PanelSection } from './PanelSection'
+import { PanelCard, type PanelCardBadge, type PanelCardTone } from '../ui/PanelCard'
+import { InfoField as Field, FieldTooltip, ModelPairSelect, SliderField } from '../ui/settings'
+import { PanelField, PanelInput, PanelSelect, PanelAddButton, PanelIconButton } from '../ui/PanelControls'
+import { PanelBlock, PanelSection, PanelSectionEmpty } from './PanelSection'
 import { PanelTab, usePanelTabLoading } from './PanelTab'
 import { useWorktreesStore } from '@/stores/worktreesStore'
+import { useInstructionsStore } from '@/stores/instructionsStore'
 import { mcpRevisionForSession, useMcpStore } from '@/stores/mcpStore'
 import { skillsRevisionForSession, useSkillsStore } from '@/stores/skillsStore'
 import { useExecutionProfilesStore } from '@/stores/executionProfilesStore'
@@ -321,7 +321,6 @@ export function SessionSettingsTab() {
   const providers = useProvidersStore((s) => s.providers)
   const models = useCatalogModels()
 
-  const [agents, setAgents] = useState<AgentInfo[]>([])
   const [debugEnabled, setDebugEnabled] = useState(false)
   // Отложенное (debounce) сохранение и его таймер — для best-effort дофлаша.
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -414,6 +413,12 @@ export function SessionSettingsTab() {
   const sessionId = activeTab?.data?.sessionId
 
   const session = sessions.find((s) => s.id === sessionId)
+  const sessionWorktreesCount = useWorktreesStore((state) =>
+    session?.project_id ? state.byProject[session.project_id]?.length : undefined,
+  )
+  const sessionInstructionsCount = useInstructionsStore((state) =>
+    sessionId ? state.infoBySession[sessionId]?.files.length : undefined,
+  )
   const projects = useProjectsStore(s => s.projects)
   const projectName = projects.find(p => p.id === session?.project_id)?.name
   const project = projects.find((p) => p.id === session?.project_id) ?? null
@@ -502,7 +507,6 @@ export function SessionSettingsTab() {
 
   useEffect(() => {
     if (sessionId) {
-      synthApi.getAgents(sessionId).then((r) => setAgents(r.agents)).catch(() => {})
       void loadMcpEffective(sessionId)
       void loadSkillsEffective(sessionId)
     } else {
@@ -514,9 +518,7 @@ export function SessionSettingsTab() {
     loadMcpEffective,
     loadSkillsEffective,
     // Живое обновление скоупа (см. комментарий к полям выше): событие своего
-    // проекта/сессии — перечитываем эффективные списки без перезагрузки
-    // страницы. Список агентов читается вместе с ними: тот же ход, лишний GET
-    // не в счёт.
+    // проекта/сессии — перечитываем эффективные списки без перезагрузки страницы.
     sessionUpdatedAt,
     sessionMcpRevision,
     sessionSkillsRevision,
@@ -910,442 +912,84 @@ export function SessionSettingsTab() {
         </PanelBlock>
 
         {/* PROP-054: ToDo сессии — общий визуальный язык с планом (TaskGroup/TaskRow). */}
-        <PanelSection title={t('sessionTab.todos.title')}>
-          <SessionTodosSection session={session} project={project} />
-        </PanelSection>
+        <SessionTodosSection session={session} project={project} />
 
         {/* ADR-114 §9: рабочий каталог сессии — каталог проекта или worktree. */}
-        <PanelSection title={t('worktrees.session.title')}>
+        <PanelSection
+          title={
+            <span className="inline-flex items-center gap-1">
+              {t('worktrees.session.title')}
+              <FieldTooltip text={t('worktrees.session.hint')} />
+            </span>
+          }
+          count={sessionWorktreesCount === undefined ? undefined : String(sessionWorktreesCount)}
+        >
           <WorktreeSelector sessionId={session.id} projectId={session.project_id} />
         </PanelSection>
 
         {/* ADR-069 §9.3: прозрачность проектных инструкций (AGENTS.md chain/sources) */}
-        <PanelSection title={t('sessionTab.instructions.title')}>
+        <PanelSection
+          title={t('sessionTab.instructions.title')}
+          count={sessionInstructionsCount === undefined ? undefined : String(sessionInstructionsCount)}
+        >
           <ProjectInstructions sessionId={session.id} />
         </PanelSection>
 
-        <PanelBlock title={t('sessionSettings.providerModel')}>
-          <ModelSelector sessionId={sessionId} alwaysShowLabel />
-        </PanelBlock>
-
-        {/* PROP-135 Ф6b: профиль исполнения сессии (пусто — наследовать). */}
-        <PanelBlock title={t('sessionSettings.executor.title')}>
-          <SessionExecutorProfileField session={session} project={project} />
-          {/* PROP-135 (браузерный контур): второй блок «Браузер». */}
-          <SessionBrowserProfileField session={session} project={project} />
-        </PanelBlock>
-
-        {/* Таймаут подтверждения (ask) */}
-        <PanelBlock title={t('sessionSettings.askTimeout')}>
-          <label className="flex items-center gap-3 cursor-pointer">
-            <Toggle
-              enabled={askTimeoutEnabled}
-              onToggle={() => {
-                if (!askTimeoutEnabled && (Number(askTimeoutSec) || 0) <= 0) {
-                  // 0 = «без таймаута»: при включении подставляем глобальный дефолт,
-                  // иначе «включено с 0 секунд» эквивалентно выключенному состоянию.
-                  setAskTimeoutSec(String(Math.round(defaultAskTimeoutMs / 1000) || 30))
-                }
-                setAskTimeoutEnabled(!askTimeoutEnabled)
-              }}
-              pending={isFieldPending('askTimeoutEnabled')}
-            />
-            <span className="text-xs text-foreground">
-              {askTimeoutEnabled ? t('sessionSettings.askTimeoutEnabled') : t('sessionSettings.askTimeoutDisabled')}
-            </span>
-          </label>
-          {askTimeoutEnabled && (
-            <div className="flex items-center justify-between gap-3">
-              <span className="text-xs text-foreground">{t('sessionSettings.askTimeoutSeconds')}</span>
-              <PanelInput
-                type="number"
-                min={0}
-                value={askTimeoutSec}
-                onChange={(e) => setAskTimeoutSec(e.target.value)}
-                aria-label={t('sessionSettings.askTimeoutSeconds')}
-                className="w-24 shrink-0 text-right"
-              />
-            </div>
-          )}
-        </PanelBlock>
-
-        {/* Лимит ответа (`max_tokens`): 0 = авто (каталог модели → llm.maxTokens) */}
-        <PanelBlock title={t('sessionSettings.maxTokens')}>
-          <div className="flex items-center justify-between gap-3">
-            <PanelInput
-              data-testid="session-max-tokens"
-              type="number"
-              min={0}
-              max={MAX_TOKENS_LIMIT}
-              step={1}
-              placeholder="0"
-              value={maxTokens}
-              onChange={(e) => setMaxTokens(e.target.value)}
-              aria-label={t('sessionSettings.maxTokens')}
-              aria-invalid={maxTokensInvalid || undefined}
-              className={`w-24 shrink-0 text-right ${maxTokensInvalid ? 'border-destructive' : ''}`}
-            />
-          </div>
-          <p className="text-[0.625rem] text-muted-foreground/60">{t('sessionSettings.maxTokensHint')}</p>
-        </PanelBlock>
-
         {/* Сессионные одобрения (ADR-029) */}
-        <PanelBlock title={t('sessionSettings.allow.title')}>
+        <PanelSection
+          title={t('sessionSettings.allow.title')}
+          count={String(sessionAllowRules.length)}
+        >
           {sessionAllowRules.length === 0 ? (
-            <div className="rounded-lg border border-border bg-surface-inset px-3 py-2">
-              <div className="text-xs text-muted-foreground">{t('sessionSettings.allow.empty')}</div>
-              <div className="mt-0.5 text-[0.625rem] text-muted-foreground/60">
-                {t('sessionSettings.allow.hint')}
-              </div>
-            </div>
-          ) : (
-            <div className="flex flex-col gap-1.5">
-              {sessionAllowRules.map((rule) => (
-                <div key={rule.tool + (rule.path ?? '')} className="flex items-center gap-2 rounded-lg border border-border/60 bg-input px-2.5 py-1.5">
-                  <span className="min-w-0 flex-1 truncate text-xs text-foreground font-mono">{rule.label}</span>
-                  <button
-                    onClick={() => handleRemoveAllowRule(rule)}
-                    className="shrink-0 rounded px-2 py-0.5 text-[0.6875rem] text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors"
-                  >
-                    {t('sessionSettings.allow.remove')}
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-        </PanelBlock>
-
-        {/* Быстрые ответы */}
-        <PanelBlock
-          title={
-            <span className="inline-flex items-center gap-1">
-              {t('sessionSettings.micro.title')}
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <span className="cursor-help">
-                    <Icon name="question" className="size-3 text-muted-foreground" />
-                  </span>
-                </TooltipTrigger>
-                <TooltipContent>
-                  {t('sessionSettings.micro.tooltip')}
-                </TooltipContent>
-              </Tooltip>
-            </span>
-          }
-        >
-          <label className="flex items-center gap-3 cursor-pointer">
-            <Toggle enabled={microFirst} onToggle={() => setMicroFirst(!microFirst)} pending={isFieldPending('microFirst')} />
-            <span className="text-xs text-foreground">
-              {microFirst ? t('common.enabled') : t('common.disabled')}
-            </span>
-          </label>
-          {microFirst && (
-            <SliderField
-              label={t('sessionSettings.micro.confidence')}
-              min={0.5}
-              max={1}
-              step={0.05}
-              value={microConfidenceThreshold}
-              onValueChange={setMicroConfidenceThreshold}
-              formatValue={(value) => value.toFixed(2)}
+            <PanelSectionEmpty
+              icon="shield-check"
+              title={t('sessionSettings.allow.empty')}
+              hint={t('sessionSettings.allow.hint')}
+              testId="session-allow-empty"
             />
+          ) : (
+            <ul className="space-y-2" data-testid="session-allow-list">
+              {sessionAllowRules.map((rule, index) => {
+                const ruleTestId = `session-allow-${rule.tool}${rule.path !== undefined ? `-${rule.path}` : ''}`
+                return (
+                  <PanelCard
+                    key={`${rule.tool}:${rule.path ?? ''}:${index}`}
+                    testId={ruleTestId}
+                    title={<span className="font-mono text-xs">{rule.label}</span>}
+                    actions={[
+                      {
+                        key: 'remove',
+                        icon: 'delete-bin',
+                        label: t('sessionSettings.allow.remove'),
+                        destructive: true,
+                        onClick: () => void handleRemoveAllowRule(rule),
+                        disabled: isPending(`permission:${rule.tool}:${rule.path ?? ''}`),
+                      },
+                    ]}
+                  />
+                )
+              })}
+            </ul>
           )}
-        </PanelBlock>
-
-        {/* Embedding */}
-        {microFirst && (
-          <PanelBlock title={t('sessionSettings.micro.embedding')}>
-            <div className="text-[0.625rem] text-muted-foreground/60">
-              {t('sessionSettings.micro.embeddingHint')}
-            </div>
-            <label className="flex items-center gap-3 cursor-pointer">
-              <Toggle enabled={embeddingEnabled} onToggle={() => setEmbeddingEnabled(!embeddingEnabled)} pending={isFieldPending('embeddingEnabled')} />
-              <span className="text-xs text-foreground">
-                {embeddingEnabled ? t('common.enabled') : t('common.disabled')}
-              </span>
-            </label>
-            {embeddingEnabled && (
-              <div>
-                <ModelPairSelect
-                  variant="compact"
-                  filterOptions
-                  label={t('sessionSettings.micro.embeddingModel')}
-                  provider={embedProvider}
-                  model={embedModel}
-                  providers={providers}
-                  models={models}
-                  providerLabel={t('settings.microFirst.provider')}
-                  modelLabel={t('settings.microFirst.model')}
-                  onProviderChange={setEmbedProvider}
-                  onModelChange={setEmbedModel}
-                />
-              </div>
-            )}
-          </PanelBlock>
-        )}
-
-        {/* Decision-уровень (ADR-084) */}
-        {microFirst && (
-          <PanelBlock title={t('sessionSettings.micro.decision')}>
-            <div className="text-[0.625rem] text-muted-foreground/60">
-              {t('sessionSettings.micro.decisionHint')}
-            </div>
-            <label
-              data-testid="session-decision-first"
-              className="flex items-center gap-3 cursor-pointer"
-            >
-              <Toggle
-                enabled={decisionFirst}
-                onToggle={() => setDecisionFirst(!decisionFirst)}
-                pending={isFieldPending('decisionFirst')}
-              />
-              <span className="text-xs text-foreground">
-                {decisionFirst ? t('common.enabled') : t('common.disabled')}
-              </span>
-            </label>
-          </PanelBlock>
-        )}
-
-        {/* Маршрутизация */}
-        <PanelBlock
-          title={
-            <span className="inline-flex items-center gap-1">
-              {t('routing.title')}
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <span className="cursor-help">
-                    <Icon name="question" className="size-3 text-muted-foreground" />
-                  </span>
-                </TooltipTrigger>
-                <TooltipContent>
-                  {t('sessionSettings.routing.tooltip')}
-                </TooltipContent>
-              </Tooltip>
-            </span>
-          }
-        >
-          <div className="space-y-3">
-            {/* Вкл/Выкл */}
-            <label className="flex items-center gap-3 cursor-pointer">
-              <Toggle enabled={routingEnabled} onToggle={() => setRoutingEnabled(!routingEnabled)} pending={isFieldPending('routingEnabled')} />
-              <span className="text-xs text-foreground">
-                {routingEnabled ? t('common.enabled') : t('common.disabled')}
-              </span>
-            </label>
-
-            {routingEnabled && (
-              <>
-                {/* Стратегия */}
-                <PanelField label={t('routing.strategy')}>
-                  <PanelSelect
-                    value={routingStrategy}
-                    onChange={(value) => setRoutingStrategy(value.target.value as typeof routingStrategy)}
-                    aria-label={t('routing.strategy')}
-                  >
-                    <option value="auto">{t('routing.strategy.auto')}</option>
-                    <option value="content">{t('routing.strategy.content')}</option>
-                    <option value="cost">{t('routing.strategy.cost')}</option>
-                    <option value="content+cost">{t('routing.strategy.contentCost')}</option>
-                  </PanelSelect>
-                </PanelField>
-
-                {/* Контентная */}
-                <div className="space-y-2 pl-2 border-l-2 border-border/30">
-                  <span className="text-[0.625rem] text-muted-foreground/60 uppercase tracking-wide">
-                    {t('routing.content')}
-                  </span>
-                  <ModelPairSelect
-                    variant="compact"
-                    filterOptions
-                    label={t('routing.content.coding')}
-                    provider={routingContentCodingProvider}
-                    model={routingContentCodingModel}
-                    providers={providers}
-                    models={models}
-                    providerLabel={t('settings.microFirst.provider')}
-                    modelLabel={t('settings.microFirst.model')}
-                    onProviderChange={setRoutingContentCodingProvider}
-                    onModelChange={setRoutingContentCodingModel}
-                  />
-                  <ModelPairSelect
-                    variant="compact"
-                    filterOptions
-                    label={t('routing.content.chat')}
-                    provider={routingContentChatProvider}
-                    model={routingContentChatModel}
-                    providers={providers}
-                    models={models}
-                    providerLabel={t('settings.microFirst.provider')}
-                    modelLabel={t('settings.microFirst.model')}
-                    onProviderChange={setRoutingContentChatProvider}
-                    onModelChange={setRoutingContentChatModel}
-                  />
-                  <ModelPairSelect
-                    variant="compact"
-                    filterOptions
-                    label={t('routing.content.research')}
-                    provider={routingContentResearchProvider}
-                    model={routingContentResearchModel}
-                    providers={providers}
-                    models={models}
-                    providerLabel={t('settings.microFirst.provider')}
-                    modelLabel={t('settings.microFirst.model')}
-                    onProviderChange={setRoutingContentResearchProvider}
-                    onModelChange={setRoutingContentResearchModel}
-                  />
-                </div>
-
-                {/* Эскалация */}
-                <div className="space-y-2 pl-2 border-l-2 border-border/30">
-                  <div className="flex items-center gap-2">
-                    <span className="text-[0.625rem] text-muted-foreground/60 uppercase tracking-wide">
-                      {t('routing.escalation')}
-                    </span>
-                    <Toggle enabled={routingEscalationEnabled} onToggle={() => setRoutingEscalationEnabled(!routingEscalationEnabled)} pending={isFieldPending('routingEscalationEnabled')} />
-                  </div>
-                  {routingEscalationEnabled && (
-                    <>
-                      <ModelPairSelect
-                        variant="compact"
-                        filterOptions
-                        label={t('routing.escalation.fallback')}
-                        provider={routingEscalationFallbackProvider}
-                        model={routingEscalationFallbackModel}
-                        providers={providers}
-                        models={models}
-                        providerLabel={t('settings.microFirst.provider')}
-                        modelLabel={t('settings.microFirst.model')}
-                        onProviderChange={setRoutingEscalationFallbackProvider}
-                        onModelChange={setRoutingEscalationFallbackModel}
-                      />
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="text-muted-foreground">{t('routing.escalation.minLength')}</span>
-                        <PanelInput
-                          type="number"
-                          min={1}
-                          value={routingEscalationMinLength}
-                          onChange={(e) => setRoutingEscalationMinLength(Number(e.target.value) || 1)}
-                          aria-label={t('routing.escalation.minLength')}
-                          className="w-16 shrink-0 text-right"
-                        />
-                      </div>
-                    </>
-                  )}
-                </div>
-
-                {/* Стоимость */}
-                <div className="space-y-2 pl-2 border-l-2 border-border/30">
-                  <div className="flex items-center gap-2">
-                    <span className="text-[0.625rem] text-muted-foreground/60 uppercase tracking-wide">
-                      {t('routing.cost')}
-                    </span>
-                    <Toggle enabled={routingCostEnabled} onToggle={() => setRoutingCostEnabled(!routingCostEnabled)} pending={isFieldPending('routingCostEnabled')} />
-                  </div>
-                  {routingCostEnabled && (
-                    <>
-                      <ModelPairSelect
-                        variant="compact"
-                        filterOptions
-                        label={t('routing.cost.cheap')}
-                        provider={routingCostCheapProvider}
-                        model={routingCostCheapModel}
-                        providers={providers}
-                        models={models}
-                        providerLabel={t('settings.microFirst.provider')}
-                        modelLabel={t('settings.microFirst.model')}
-                        onProviderChange={setRoutingCostCheapProvider}
-                        onModelChange={setRoutingCostCheapModel}
-                      />
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="text-muted-foreground">{t('routing.cost.threshold')}</span>
-                        <PanelInput
-                          type="number"
-                          min={1}
-                          value={routingCostMaxTokens}
-                          onChange={(e) => setRoutingCostMaxTokens(Number(e.target.value) || 1)}
-                          aria-label={t('routing.cost.threshold')}
-                          className="w-20 shrink-0 text-right"
-                        />
-                      </div>
-                    </>
-                  )}
-                </div>
-
-                {/* Саб-агенты */}
-                <div className="space-y-2 pl-2 border-l-2 border-border/30">
-                  <div className="flex items-center gap-2">
-                    <span className="text-[0.625rem] text-muted-foreground/60 uppercase tracking-wide">
-                      {t('routing.subagent')}
-                    </span>
-                    <Toggle enabled={routingSubagentEnabled} onToggle={() => setRoutingSubagentEnabled(!routingSubagentEnabled)} pending={isFieldPending('routingSubagentEnabled')} />
-                  </div>
-                  {routingSubagentEnabled && (
-                    <PanelField label={t('routing.subagent.model')}>
-                      <PanelSelect
-                        value={routingSubagentProvider ? `${routingSubagentProvider}:${routingSubagentModel}` : 'auto'}
-                        onChange={(event) => {
-                          const value = event.target.value
-                          if (value === 'auto') {
-                            setRoutingSubagentProvider('')
-                            setRoutingSubagentModel('')
-                          } else {
-                            const [provider, ...rest] = value.split(':')
-                            setRoutingSubagentProvider(provider!)
-                            setRoutingSubagentModel(rest.join(':'))
-                          }
-                        }}
-                        aria-label={t('routing.subagent.model')}
-                      >
-                        <option value="auto">{t('routing.subagent.modelAuto')}</option>
-                        {[
-                          ...models.filter((m) => m.enabled),
-                          // Текущее значение видно всегда: каталог постраничный,
-                          // модель может быть не на загруженной странице.
-                          ...(routingSubagentModel &&
-                          !models.some(
-                            (m) =>
-                              m.enabled &&
-                              m.name === routingSubagentModel &&
-                              m.provider === routingSubagentProvider,
-                          )
-                            ? [
-                                {
-                                  id: `${routingSubagentProvider}/${routingSubagentModel}`,
-                                  name: routingSubagentModel,
-                                  provider: routingSubagentProvider,
-                                  enabled: true,
-                                  isDefault: false,
-                                },
-                              ]
-                            : []),
-                        ].map((m) => (
-                          <option key={`${m.provider}:${m.name}`} value={`${m.provider}:${m.name}`}>
-                            {m.provider}/{m.name}
-                          </option>
-                        ))}
-                      </PanelSelect>
-                    </PanelField>
-                  )}
-                </div>
-              </>
-            )}
-          </div>
-        </PanelBlock>
-
-        <PanelBlock title={t('sessionSettings.debug')}>
-          <label className="flex items-center gap-3 cursor-pointer">
-            <Toggle enabled={debugEnabled} onToggle={() => setDebugEnabled(!debugEnabled)} pending={isFieldPending('debugEnabled')} />
-            <span className="text-xs text-foreground">{debugEnabled ? t('sessionSettings.debugOn') : t('sessionSettings.debugOff')}</span>
-          </label>
-        </PanelBlock>
+        </PanelSection>
 
         {(mcpEffective.length > 0 || mcpLoading) && (
-          <PanelSection title={t('sessionSettings.mcp.title')}>
+          <PanelSection
+            title={t('sessionSettings.mcp.title')}
+            count={String(mcpEffective.length)}
+          >
             {mcpLoading && mcpEffective.length === 0 ? null : (
               <div className="flex min-w-0 flex-col gap-2" data-testid="session-mcp-list">
                 <ul className="space-y-2">
                   {mcpEffective.map((srv) => {
                     const mcpTestId = `session-mcp-${srv.name}`
+                    const status = srv.status ?? (srv.enabled ? 'connected' : 'disabled')
+                    const statusTone: PanelCardTone =
+                      status === 'connected'
+                        ? 'success'
+                        : status === 'error' || status === 'circuit-open'
+                          ? 'error'
+                          : 'muted'
                     const badges: PanelCardBadge[] = [
                       {
                         label: t(`rightPanel.stats.mcpLevel.${srv.level}`),
@@ -1360,13 +1004,14 @@ export function SessionSettingsTab() {
                         testId: `${mcpTestId}-source`,
                       })
                     }
-                    // PROP-125: причина недоступности серверного MCP (backend офлайн,
-                    // сервер упал, relay не поднялся) — дописывается к статусу.
-                    const mcpDetails =
-                      (srv.enabled
-                        ? t(`rightPanel.stats.mcpStatus.${srv.status ?? 'connected'}`)
-                        : `${t('rightPanel.stats.mcpStatus.disabled')}${srv.reason ? ` · ${t(`rightPanel.stats.mcpReason.${srv.reason}`)}` : ''}`
-                      ) + (srv.error ? ` · ${srv.error}` : '')
+                    badges.push({
+                      label: t(`rightPanel.stats.mcpStatus.${status}`),
+                      tone: statusTone,
+                      testId: `${mcpTestId}-status`,
+                      title: !srv.enabled && srv.reason
+                        ? t(`rightPanel.stats.mcpReason.${srv.reason}`)
+                        : undefined,
+                    })
                     return (
                       <PanelCard
                         key={srv.name}
@@ -1384,22 +1029,25 @@ export function SessionSettingsTab() {
                             />
                           </label>
                         }
-                        details={{
+                        error={srv.error}
+                        details={srv.description ? {
                           testId: `${mcpTestId}-details`,
-                          content: <span>{mcpDetails}</span>,
-                        }}
+                          content: <span>{srv.description}</span>,
+                        } : undefined}
                       />
                     )
                   })}
                 </ul>
-                <p className="text-[0.625rem] text-muted-foreground/60">{t('sessionSettings.mcp.hint')}</p>
               </div>
             )}
           </PanelSection>
         )}
 
         {(sessionSkills.length > 0 || skillsLoading) && (
-          <PanelSection title={t('sessionSettings.skills.title')}>
+          <PanelSection
+            title={t('sessionSettings.skills.title')}
+            count={String(sessionSkills.length)}
+          >
             {skillsLoading && sessionSkills.length === 0 ? null : (
               <div className="flex min-w-0 flex-col gap-2" data-testid="session-skills-list">
                 <ul className="space-y-2">
@@ -1461,59 +1109,461 @@ export function SessionSettingsTab() {
                     )
                   })}
                 </ul>
-                <p className="text-[0.625rem] text-muted-foreground/60">{t('sessionSettings.skills.hint')}</p>
               </div>
             )}
           </PanelSection>
         )}
 
-        {/* ADR-071 §2.3: политики включения инструментов (per-session override) */}
-        <PanelBlock title={t('toolsPolicy.title')}>
-          <div className="flex flex-col gap-1">
-            <PanelSelect
-              value={toolsPolicy}
-              onChange={(event) => setToolsPolicy(event.target.value as ToolsPolicy | '')}
-              aria-label={t('toolsPolicy.label')}
-            >
-              <option value="">{inheritLabel('toolsPolicy', globalToolsPolicy)}</option>
-              <option value="consistency">{t('policy.short.consistency')}</option>
-              <option value="available">{t('policy.short.available')}</option>
-              <option value="auto">{t('policy.short.auto')}</option>
-            </PanelSelect>
-            <p className="text-[0.625rem] text-muted-foreground/60">{t('toolsPolicy.sessionHelp')}</p>
-          </div>
-        </PanelBlock>
+        {/* Единый блок настроек сессии: подразделы в согласованном порядке, пояснения — в тултипах. */}
+        <PanelBlock title={t('sessionSettings.section.title')} testId="session-settings">
+          <div className="space-y-2">
+            <SettingGroup title={t('sessionSettings.providerModel')} testId="session-settings-group-provider-model">
+              <ModelSelector sessionId={sessionId} alwaysShowLabel />
+            </SettingGroup>
 
-        <PanelBlock title={t('mcpPolicy.title')}>
-          <div className="flex flex-col gap-1">
-            <PanelSelect
-              value={mcpPolicy}
-              onChange={(event) => setMcpPolicy(event.target.value as ToolsPolicy | '')}
-              aria-label={t('mcpPolicy.label')}
-            >
-              <option value="">{inheritLabel('mcpPolicy', globalMcpPolicy)}</option>
-              <option value="consistency">{t('policy.short.consistency')}</option>
-              <option value="available">{t('policy.short.available')}</option>
-              <option value="auto">{t('policy.short.auto')}</option>
-            </PanelSelect>
-            <p className="text-[0.625rem] text-muted-foreground/60">{t('mcpPolicy.sessionHelp')}</p>
-          </div>
-        </PanelBlock>
+            {/* PROP-135 Ф6b: профиль исполнения сессии (пусто — наследовать). */}
+            <SettingGroup title={t('sessionSettings.executor.title')} testId="session-settings-group-execution">
+              <SessionExecutorProfileField session={session} project={project} />
+              {/* PROP-135 (браузерный контур): второй блок «Браузер». */}
+              <SessionBrowserProfileField session={session} project={project} />
+            </SettingGroup>
 
-        {agents.length > 0 && (
-          <PanelBlock title={t('rightPanel.params.agents')}>
-            <div className="flex flex-col gap-1">
-              {agents.map((a) => (
-                <div key={a.id} className="flex items-center gap-2 text-xs text-muted-foreground">
-                  <span className="h-1.5 w-1.5 rounded-full bg-primary shrink-0" />
-                  {a.display_name}
+            {/* Таймаут подтверждения (ask) */}
+            <SettingGroup title={t('sessionSettings.askTimeout')} testId="session-settings-group-ask-timeout">
+              <label className="flex items-center gap-3 cursor-pointer">
+                <Toggle
+                  enabled={askTimeoutEnabled}
+                  onToggle={() => {
+                    if (!askTimeoutEnabled && (Number(askTimeoutSec) || 0) <= 0) {
+                      // 0 = «без таймаута»: при включении подставляем глобальный дефолт,
+                      // иначе «включено с 0 секунд» эквивалентно выключенному состоянию.
+                      setAskTimeoutSec(String(Math.round(defaultAskTimeoutMs / 1000) || 30))
+                    }
+                    setAskTimeoutEnabled(!askTimeoutEnabled)
+                  }}
+                  pending={isFieldPending('askTimeoutEnabled')}
+                />
+                <span className="text-xs text-foreground">
+                  {askTimeoutEnabled ? t('sessionSettings.askTimeoutEnabled') : t('sessionSettings.askTimeoutDisabled')}
+                </span>
+              </label>
+              {askTimeoutEnabled && (
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-xs text-foreground">{t('sessionSettings.askTimeoutSeconds')}</span>
+                  <PanelInput
+                    type="number"
+                    min={0}
+                    value={askTimeoutSec}
+                    onChange={(e) => setAskTimeoutSec(e.target.value)}
+                    aria-label={t('sessionSettings.askTimeoutSeconds')}
+                    className="w-24 shrink-0 text-right"
+                  />
                 </div>
-              ))}
-            </div>
-          </PanelBlock>
-        )}
+              )}
+            </SettingGroup>
 
+            {/* Лимит ответа (`max_tokens`): 0 = авто (каталог модели → llm.maxTokens) */}
+            <SettingGroup
+              title={t('sessionSettings.maxTokens')}
+              tooltip={t('sessionSettings.maxTokensHint')}
+              testId="session-settings-group-max-tokens"
+            >
+              <div className="flex items-center justify-between gap-3">
+                <PanelInput
+                  data-testid="session-max-tokens"
+                  type="number"
+                  min={0}
+                  max={MAX_TOKENS_LIMIT}
+                  step={1}
+                  placeholder="0"
+                  value={maxTokens}
+                  onChange={(e) => setMaxTokens(e.target.value)}
+                  aria-label={t('sessionSettings.maxTokens')}
+                  aria-invalid={maxTokensInvalid || undefined}
+                  className={`w-24 shrink-0 text-right ${maxTokensInvalid ? 'border-destructive' : ''}`}
+                />
+              </div>
+            </SettingGroup>
+
+            {/* Быстрые ответы */}
+            <SettingGroup
+              title={t('sessionSettings.micro.title')}
+              tooltip={t('sessionSettings.micro.tooltip')}
+              testId="session-settings-group-micro"
+            >
+              <label className="flex items-center gap-3 cursor-pointer">
+                <Toggle enabled={microFirst} onToggle={() => setMicroFirst(!microFirst)} pending={isFieldPending('microFirst')} />
+                <span className="text-xs text-foreground">
+                  {microFirst ? t('common.enabled') : t('common.disabled')}
+                </span>
+              </label>
+              {microFirst && (
+                <SliderField
+                  label={t('sessionSettings.micro.confidence')}
+                  min={0.5}
+                  max={1}
+                  step={0.05}
+                  value={microConfidenceThreshold}
+                  onValueChange={setMicroConfidenceThreshold}
+                  formatValue={(value) => value.toFixed(2)}
+                />
+              )}
+
+              {/* Embedding */}
+              {microFirst && (
+                <SettingGroup
+                  title={t('sessionSettings.micro.embedding')}
+                  tooltip={t('sessionSettings.micro.embeddingHint')}
+                  testId="session-settings-group-embedding"
+                  nested
+                >
+                  <label className="flex items-center gap-3 cursor-pointer">
+                    <Toggle enabled={embeddingEnabled} onToggle={() => setEmbeddingEnabled(!embeddingEnabled)} pending={isFieldPending('embeddingEnabled')} />
+                    <span className="text-xs text-foreground">
+                      {embeddingEnabled ? t('common.enabled') : t('common.disabled')}
+                    </span>
+                  </label>
+                  {embeddingEnabled && (
+                    <div>
+                      <ModelPairSelect
+                        variant="compact"
+                        filterOptions
+                        label={t('sessionSettings.micro.embeddingModel')}
+                        provider={embedProvider}
+                        model={embedModel}
+                        providers={providers}
+                        models={models}
+                        providerLabel={t('settings.microFirst.provider')}
+                        modelLabel={t('settings.microFirst.model')}
+                        onProviderChange={setEmbedProvider}
+                        onModelChange={setEmbedModel}
+                      />
+                    </div>
+                  )}
+                </SettingGroup>
+              )}
+
+              {/* Decision-уровень (ADR-084) */}
+              {microFirst && (
+                <SettingGroup
+                  title={t('sessionSettings.micro.decision')}
+                  tooltip={t('sessionSettings.micro.decisionHint')}
+                  testId="session-settings-group-decision"
+                  nested
+                >
+                  <label
+                    data-testid="session-decision-first"
+                    className="flex items-center gap-3 cursor-pointer"
+                  >
+                    <Toggle
+                      enabled={decisionFirst}
+                      onToggle={() => setDecisionFirst(!decisionFirst)}
+                      pending={isFieldPending('decisionFirst')}
+                    />
+                    <span className="text-xs text-foreground">
+                      {decisionFirst ? t('common.enabled') : t('common.disabled')}
+                    </span>
+                  </label>
+                </SettingGroup>
+              )}
+            </SettingGroup>
+
+            {/* Маршрутизация */}
+            <SettingGroup
+              title={t('routing.title')}
+              tooltip={t('sessionSettings.routing.tooltip')}
+              testId="session-settings-group-routing"
+            >
+              <div className="space-y-3">
+                {/* Вкл/Выкл */}
+                <label className="flex items-center gap-3 cursor-pointer">
+                  <Toggle enabled={routingEnabled} onToggle={() => setRoutingEnabled(!routingEnabled)} pending={isFieldPending('routingEnabled')} />
+                  <span className="text-xs text-foreground">
+                    {routingEnabled ? t('common.enabled') : t('common.disabled')}
+                  </span>
+                </label>
+
+                {routingEnabled && (
+                  <>
+                    {/* Стратегия */}
+                    <PanelField label={t('routing.strategy')}>
+                      <PanelSelect
+                        value={routingStrategy}
+                        onChange={(value) => setRoutingStrategy(value.target.value as typeof routingStrategy)}
+                        aria-label={t('routing.strategy')}
+                      >
+                        <option value="auto">{t('routing.strategy.auto')}</option>
+                        <option value="content">{t('routing.strategy.content')}</option>
+                        <option value="cost">{t('routing.strategy.cost')}</option>
+                        <option value="content+cost">{t('routing.strategy.contentCost')}</option>
+                      </PanelSelect>
+                    </PanelField>
+
+                    {/* Контентная */}
+                    <div className="space-y-2 pl-2 border-l-2 border-border/30">
+                      <span className="text-[0.625rem] text-muted-foreground/60 uppercase tracking-wide">
+                        {t('routing.content')}
+                      </span>
+                      <ModelPairSelect
+                        variant="compact"
+                        filterOptions
+                        label={t('routing.content.coding')}
+                        provider={routingContentCodingProvider}
+                        model={routingContentCodingModel}
+                        providers={providers}
+                        models={models}
+                        providerLabel={t('settings.microFirst.provider')}
+                        modelLabel={t('settings.microFirst.model')}
+                        onProviderChange={setRoutingContentCodingProvider}
+                        onModelChange={setRoutingContentCodingModel}
+                      />
+                      <ModelPairSelect
+                        variant="compact"
+                        filterOptions
+                        label={t('routing.content.chat')}
+                        provider={routingContentChatProvider}
+                        model={routingContentChatModel}
+                        providers={providers}
+                        models={models}
+                        providerLabel={t('settings.microFirst.provider')}
+                        modelLabel={t('settings.microFirst.model')}
+                        onProviderChange={setRoutingContentChatProvider}
+                        onModelChange={setRoutingContentChatModel}
+                      />
+                      <ModelPairSelect
+                        variant="compact"
+                        filterOptions
+                        label={t('routing.content.research')}
+                        provider={routingContentResearchProvider}
+                        model={routingContentResearchModel}
+                        providers={providers}
+                        models={models}
+                        providerLabel={t('settings.microFirst.provider')}
+                        modelLabel={t('settings.microFirst.model')}
+                        onProviderChange={setRoutingContentResearchProvider}
+                        onModelChange={setRoutingContentResearchModel}
+                      />
+                    </div>
+
+                    {/* Эскалация */}
+                    <div className="space-y-2 pl-2 border-l-2 border-border/30">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[0.625rem] text-muted-foreground/60 uppercase tracking-wide">
+                          {t('routing.escalation')}
+                        </span>
+                        <Toggle enabled={routingEscalationEnabled} onToggle={() => setRoutingEscalationEnabled(!routingEscalationEnabled)} pending={isFieldPending('routingEscalationEnabled')} />
+                      </div>
+                      {routingEscalationEnabled && (
+                        <>
+                          <ModelPairSelect
+                            variant="compact"
+                            filterOptions
+                            label={t('routing.escalation.fallback')}
+                            provider={routingEscalationFallbackProvider}
+                            model={routingEscalationFallbackModel}
+                            providers={providers}
+                            models={models}
+                            providerLabel={t('settings.microFirst.provider')}
+                            modelLabel={t('settings.microFirst.model')}
+                            onProviderChange={setRoutingEscalationFallbackProvider}
+                            onModelChange={setRoutingEscalationFallbackModel}
+                          />
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="text-muted-foreground">{t('routing.escalation.minLength')}</span>
+                            <PanelInput
+                              type="number"
+                              min={1}
+                              value={routingEscalationMinLength}
+                              onChange={(e) => setRoutingEscalationMinLength(Number(e.target.value) || 1)}
+                              aria-label={t('routing.escalation.minLength')}
+                              className="w-16 shrink-0 text-right"
+                            />
+                          </div>
+                        </>
+                      )}
+                    </div>
+
+                    {/* Стоимость */}
+                    <div className="space-y-2 pl-2 border-l-2 border-border/30">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[0.625rem] text-muted-foreground/60 uppercase tracking-wide">
+                          {t('routing.cost')}
+                        </span>
+                        <Toggle enabled={routingCostEnabled} onToggle={() => setRoutingCostEnabled(!routingCostEnabled)} pending={isFieldPending('routingCostEnabled')} />
+                      </div>
+                      {routingCostEnabled && (
+                        <>
+                          <ModelPairSelect
+                            variant="compact"
+                            filterOptions
+                            label={t('routing.cost.cheap')}
+                            provider={routingCostCheapProvider}
+                            model={routingCostCheapModel}
+                            providers={providers}
+                            models={models}
+                            providerLabel={t('settings.microFirst.provider')}
+                            modelLabel={t('settings.microFirst.model')}
+                            onProviderChange={setRoutingCostCheapProvider}
+                            onModelChange={setRoutingCostCheapModel}
+                          />
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="text-muted-foreground">{t('routing.cost.threshold')}</span>
+                            <PanelInput
+                              type="number"
+                              min={1}
+                              value={routingCostMaxTokens}
+                              onChange={(e) => setRoutingCostMaxTokens(Number(e.target.value) || 1)}
+                              aria-label={t('routing.cost.threshold')}
+                              className="w-20 shrink-0 text-right"
+                            />
+                          </div>
+                        </>
+                      )}
+                    </div>
+
+                    {/* Саб-агенты */}
+                    <div className="space-y-2 pl-2 border-l-2 border-border/30">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[0.625rem] text-muted-foreground/60 uppercase tracking-wide">
+                          {t('routing.subagent')}
+                        </span>
+                        <Toggle enabled={routingSubagentEnabled} onToggle={() => setRoutingSubagentEnabled(!routingSubagentEnabled)} pending={isFieldPending('routingSubagentEnabled')} />
+                      </div>
+                      {routingSubagentEnabled && (
+                        <PanelField label={t('routing.subagent.model')}>
+                          <PanelSelect
+                            value={routingSubagentProvider ? `${routingSubagentProvider}:${routingSubagentModel}` : 'auto'}
+                            onChange={(event) => {
+                              const value = event.target.value
+                              if (value === 'auto') {
+                                setRoutingSubagentProvider('')
+                                setRoutingSubagentModel('')
+                              } else {
+                                const [provider, ...rest] = value.split(':')
+                                setRoutingSubagentProvider(provider!)
+                                setRoutingSubagentModel(rest.join(':'))
+                              }
+                            }}
+                            aria-label={t('routing.subagent.model')}
+                          >
+                            <option value="auto">{t('routing.subagent.modelAuto')}</option>
+                            {[
+                              ...models.filter((m) => m.enabled),
+                              // Текущее значение видно всегда: каталог постраничный,
+                              // модель может быть не на загруженной странице.
+                              ...(routingSubagentModel &&
+                              !models.some(
+                                (m) =>
+                                  m.enabled &&
+                                  m.name === routingSubagentModel &&
+                                  m.provider === routingSubagentProvider,
+                              )
+                                ? [
+                                    {
+                                      id: `${routingSubagentProvider}/${routingSubagentModel}`,
+                                      name: routingSubagentModel,
+                                      provider: routingSubagentProvider,
+                                      enabled: true,
+                                      isDefault: false,
+                                    },
+                                  ]
+                                : []),
+                            ].map((m) => (
+                              <option key={`${m.provider}:${m.name}`} value={`${m.provider}:${m.name}`}>
+                                {m.provider}/{m.name}
+                              </option>
+                            ))}
+                          </PanelSelect>
+                        </PanelField>
+                      )}
+                    </div>
+                  </>
+                )}
+              </div>
+            </SettingGroup>
+
+            <SettingGroup title={t('sessionSettings.debug')} testId="session-settings-group-debug">
+              <label className="flex items-center gap-3 cursor-pointer">
+                <Toggle enabled={debugEnabled} onToggle={() => setDebugEnabled(!debugEnabled)} pending={isFieldPending('debugEnabled')} />
+                <span className="text-xs text-foreground">{debugEnabled ? t('sessionSettings.debugOn') : t('sessionSettings.debugOff')}</span>
+              </label>
+            </SettingGroup>
+
+            {/* ADR-071 §2.3: политики включения инструментов (per-session override) */}
+            <SettingGroup
+              title={t('toolsPolicy.title')}
+              tooltip={t('toolsPolicy.sessionHelp')}
+              testId="session-settings-group-tools-policy"
+            >
+              <PanelSelect
+                value={toolsPolicy}
+                onChange={(event) => setToolsPolicy(event.target.value as ToolsPolicy | '')}
+                aria-label={t('toolsPolicy.label')}
+              >
+                <option value="">{inheritLabel('toolsPolicy', globalToolsPolicy)}</option>
+                <option value="consistency">{t('policy.short.consistency')}</option>
+                <option value="available">{t('policy.short.available')}</option>
+                <option value="auto">{t('policy.short.auto')}</option>
+              </PanelSelect>
+            </SettingGroup>
+
+            <SettingGroup
+              title={t('mcpPolicy.title')}
+              tooltip={t('mcpPolicy.sessionHelp')}
+              testId="session-settings-group-mcp-policy"
+            >
+              <PanelSelect
+                value={mcpPolicy}
+                onChange={(event) => setMcpPolicy(event.target.value as ToolsPolicy | '')}
+                aria-label={t('mcpPolicy.label')}
+              >
+                <option value="">{inheritLabel('mcpPolicy', globalMcpPolicy)}</option>
+                <option value="consistency">{t('policy.short.consistency')}</option>
+                <option value="available">{t('policy.short.available')}</option>
+                <option value="auto">{t('policy.short.auto')}</option>
+              </PanelSelect>
+            </SettingGroup>
+          </div>
+        </PanelBlock>
     </PanelTab>
+  )
+}
+
+/**
+ * Подраздел единого блока «Настройки»: подзаголовок той же типографикой, что
+ * `PanelSectionHeader`, иконка-тултип для пояснения; между подразделами —
+ * разделитель без `margin`-классов (их запрещает census-гейт правой панели).
+ * `nested` — вложенный подраздел (embedding/decision внутри «Быстрых ответов»)
+ * с отступом-линией слева.
+ */
+function SettingGroup({
+  title,
+  tooltip,
+  testId,
+  nested = false,
+  children,
+}: {
+  title: string
+  tooltip?: string
+  testId?: string
+  nested?: boolean
+  children: ReactNode
+}) {
+  return (
+    <div
+      className={
+        nested
+          ? 'min-w-0 space-y-2 border-l-2 border-border/30 pl-2'
+          : 'min-w-0 space-y-2 border-t border-border/40 pt-2 first:border-t-0 first:pt-0'
+      }
+      data-testid={testId}
+    >
+      <span className="flex min-w-0 items-center gap-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+        <span className="truncate">{title}</span>
+        {tooltip && <FieldTooltip text={tooltip} />}
+      </span>
+      {children}
+    </div>
   )
 }
 
@@ -1619,7 +1669,14 @@ function SessionExecutorProfileField({
 
   return (
     <div className="flex min-w-0 flex-col gap-1.5" data-testid="session-executor">
-      <PanelField label={t('sessionSettings.executor.label')}>
+      <PanelField
+        label={
+          <span className="inline-flex items-center gap-1">
+            {t('sessionSettings.executor.label')}
+            <FieldTooltip text={inheritHint} />
+          </span>
+        }
+      >
         <PanelSelect
           value={current}
           onChange={(e) => void handleChange(e.target.value)}
@@ -1635,7 +1692,6 @@ function SessionExecutorProfileField({
           ))}
         </PanelSelect>
       </PanelField>
-      <p className="text-[0.625rem] text-muted-foreground/60">{inheritHint}</p>
       {profilesFailed && (
         <div className="text-[0.625rem] text-status-warning" data-testid="session-executor-profiles-error">
           {t('sessionSettings.executor.loadError')}
@@ -1745,7 +1801,14 @@ function SessionBrowserProfileField({
 
   return (
     <div className="flex min-w-0 flex-col gap-1.5" data-testid="session-browser-profile">
-      <PanelField label={t('sessionSettings.browserProfile.label')}>
+      <PanelField
+        label={
+          <span className="inline-flex items-center gap-1">
+            {t('sessionSettings.browserProfile.label')}
+            <FieldTooltip text={inheritHint} />
+          </span>
+        }
+      >
         <PanelSelect
           value={current}
           onChange={(e) => void handleChange(e.target.value)}
@@ -1761,7 +1824,6 @@ function SessionBrowserProfileField({
           ))}
         </PanelSelect>
       </PanelField>
-      <p className="text-[0.625rem] text-muted-foreground/60">{inheritHint}</p>
       {profilesFailed && (
         <div
           className="text-[0.625rem] text-status-warning"
@@ -1775,8 +1837,9 @@ function SessionBrowserProfileField({
 }
 
 /**
- * ADR-114 §9: селектор рабочего каталога сессии — каталог проекта или один из
- * worktree проекта.
+ * ADR-114 §9: рабочий каталог сессии — каталог проекта или один из worktree
+ * проекта. Карточки: «Каталог проекта» и каждая worktree; привязка — тумблером
+ * в шапке карточки (активна ровно одна).
  *
  * Привязка меняется через `PATCH /api/v2/sessions/:id { worktreeId }` (null —
  * снять привязку). Ответ PATCH — обновлённая сессия, стор обновляет снимок
@@ -1790,9 +1853,11 @@ function WorktreeSelector({ sessionId, projectId }: { sessionId: string; project
   const loading = useWorktreesStore((s) => Boolean(projectId && s.loadingByProject[projectId]))
   const refresh = useWorktreesStore((s) => s.refresh)
   const bind = useWorktreesStore((s) => s.bind)
-  const session = useSessionsStore((s) => s.sessions.find((x) => x.id === sessionId))
+  const sessions = useSessionsStore((s) => s.sessions)
+  const session = sessions.find((x) => x.id === sessionId)
   const boundId = session?.worktree?.worktree_id ?? ''
   const { run, isPending } = usePanelSettingSave({ sessionId })
+  const pending = isPending('worktree')
 
   // Загрузка списка worktree — общей полосой вкладки, без строки в потоке.
   usePanelTabLoading(loading && !worktrees)
@@ -1802,10 +1867,10 @@ function WorktreeSelector({ sessionId, projectId }: { sessionId: string; project
     void refresh(projectId)
   }, [projectId, refresh])
 
-  const handleChange = async (value: string) => {
+  const handleBind = async (value: string | null) => {
     await run({
       key: 'worktree',
-      run: () => bind(sessionId, value || null),
+      run: () => bind(sessionId, value),
       // Ошибку показываем сами: в сообщении нужен текст ответа сервера.
       silentError: true,
       onError: (err) => {
@@ -1821,35 +1886,97 @@ function WorktreeSelector({ sessionId, projectId }: { sessionId: string; project
     })
   }
 
+  const sessionName = (id: string) => {
+    const attached = sessions.find((x) => x.id === id)
+    return attached?.name || id
+  }
+
   if (!projectId) {
     return (
-      <div className="rounded-lg border border-border bg-surface-inset px-3 py-2" data-testid="session-worktrees-empty">
-        <div className="text-xs text-muted-foreground">{t('worktrees.session.empty')}</div>
-      </div>
+      <PanelSectionEmpty
+        icon="git-branch"
+        title={t('worktrees.session.empty')}
+        hint={t('worktrees.session.hint')}
+        testId="session-worktrees-empty"
+      />
     )
   }
 
   return (
     <div className="worktrees-panel space-y-2" data-testid="session-worktrees">
-      <PanelSelect
-        value={boundId}
-        onChange={(e) => void handleChange(e.target.value)}
-        disabled={isPending('worktree')}
-        aria-label={t('worktrees.session.title')}
-        data-testid="session-worktree-select"
-      >
-        <option value="">{t('worktrees.session.projectDir')}</option>
-        {worktrees?.map((worktree) => (
-          <option key={worktree.id} value={worktree.id}>
-            {worktree.name} · {worktree.branch}
-          </option>
-        ))}
-      </PanelSelect>
-      <div className="text-[0.625rem] text-muted-foreground/60">{t('worktrees.session.hint')}</div>
+      <ul className="space-y-2">
+        <PanelCard
+          testId="session-worktree-project"
+          title={t('worktrees.session.projectDir')}
+          aside={
+            <label className="flex items-center gap-1">
+              <Toggle
+                enabled={boundId === ''}
+                onToggle={() => void handleBind(null)}
+                disabled={pending}
+                pending={pending}
+                ariaLabel={t('worktrees.session.projectDir')}
+              />
+            </label>
+          }
+        />
+        {worktrees?.map((worktree) => {
+          const wtTestId = `session-worktree-${worktree.id}`
+          const active = boundId === worktree.id
+          const badges: PanelCardBadge[] = [
+            { label: worktree.branch, tone: 'muted', testId: `${wtTestId}-branch` },
+          ]
+          if (worktree.dirty) {
+            badges.push({ label: t('worktrees.badge.dirty'), tone: 'error' })
+          }
+          if (worktree.exists === false) {
+            badges.push({ label: t('worktrees.badge.missing'), tone: 'muted' })
+          }
+          return (
+            <PanelCard
+              key={worktree.id}
+              testId={wtTestId}
+              title={worktree.name}
+              badges={badges}
+              aside={
+                <label className="flex items-center gap-1">
+                  <Toggle
+                    enabled={active}
+                    onToggle={() => void handleBind(active ? null : worktree.id)}
+                    disabled={pending}
+                    pending={pending}
+                    ariaLabel={worktree.name}
+                  />
+                </label>
+              }
+              details={{
+                testId: `${wtTestId}-details`,
+                content: (
+                  <div className="flex flex-col gap-0.5">
+                    <span className="break-all font-mono" dir="ltr">
+                      {worktree.directory}
+                    </span>
+                    {worktree.attachedSessionId && (
+                      <span>
+                        {t('worktrees.row.session', {
+                          name: sessionName(worktree.attachedSessionId),
+                        })}
+                      </span>
+                    )}
+                  </div>
+                ),
+              }}
+            />
+          )
+        })}
+      </ul>
       {worktrees && worktrees.length === 0 && (
-        <div className="text-[0.625rem] text-muted-foreground/60" data-testid="session-worktrees-empty">
-          {t('worktrees.session.empty')}
-        </div>
+        <PanelSectionEmpty
+          icon="git-branch"
+          title={t('worktrees.session.empty')}
+          hint={t('worktrees.session.hint')}
+          testId="session-worktrees-empty"
+        />
       )}
     </div>
   )
@@ -1874,6 +2001,7 @@ function SessionTodosSection({
   const user = useAuthStore((s) => s.user)
   const deployment = useAuthStore((s) => s.deployment)
   const [workTab, setWorkTab] = useState<WorkTab | null>(null)
+  const [adding, setAdding] = useState(false)
 
   const todos = session.todos ?? []
   const canEdit = canEditSessionContent(session, user, project, {
@@ -1915,7 +2043,7 @@ function SessionTodosSection({
 
   const handleUpdate = async (
     todoId: string,
-    patch: { content?: string; status?: TodoStatus; priority?: TodoPriority },
+    patch: { content?: string; status?: TodoStatus; priority?: TodoPriority | null },
   ) => {
     try {
       const response = await synthApi.updateSessionTodo(session.id, todoId, patch)
@@ -1959,18 +2087,45 @@ function SessionTodosSection({
 
   return (
     <>
-      <TodoSummary
-        todos={todos}
-        canEdit={canEdit}
-        planItemTitles={planItemTitles}
-        onOpenPlanItem={() => setWorkTab('board')}
-        onAdd={canEdit ? (content, status) => void handleAdd(content, status) : undefined}
-        onUpdate={canEdit ? (todoId, patch) => void handleUpdate(todoId, patch) : undefined}
-        onDelete={canEdit ? (todoId) => void handleDelete(todoId) : undefined}
-        onClearCompleted={canEdit ? () => void handleClear() : undefined}
-        testId="session-todos"
-        cardItems
-      />
+      <PanelSection
+        title={t('sessionTab.todos.title')}
+        count={String(todos.length)}
+        testId="session-todos-section"
+        actions={
+          <>
+            <PanelIconButton
+              compact
+              icon="layout-masonry"
+              label={t('work.modal.tab.todos')}
+              onClick={() => setWorkTab('todos')}
+              testId="session-todos-board"
+            />
+            {canEdit && (
+              <PanelAddButton
+                label={t('work.todo.addAction')}
+                onClick={() => setAdding((value) => !value)}
+                testId="session-todos-add"
+              />
+            )}
+          </>
+        }
+      >
+        <TodoSummary
+          todos={todos}
+          canEdit={canEdit}
+          planItemTitles={planItemTitles}
+          onOpenPlanItem={() => setWorkTab('board')}
+          onAdd={canEdit ? (content, status) => void handleAdd(content, status) : undefined}
+          onUpdate={canEdit ? (todoId, patch) => void handleUpdate(todoId, patch) : undefined}
+          onDelete={canEdit ? (todoId) => void handleDelete(todoId) : undefined}
+          onClearCompleted={canEdit ? () => void handleClear() : undefined}
+          testId="session-todos"
+          cardItems
+          externalAdd
+          adding={adding}
+          onAddingChange={setAdding}
+        />
+      </PanelSection>
 
       <WorkModal
         open={workTab !== null}

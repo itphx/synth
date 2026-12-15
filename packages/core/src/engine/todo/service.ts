@@ -100,11 +100,11 @@ export interface TodoCreateInput {
   planItemId?: string;
 }
 
-/** Ввод: точечная правка пункта ToDo (`planItemId: null` — отвязать). */
+/** Ввод: точечная правка пункта ToDo (`planItemId: null` — отвязать, `priority: null` — снять приоритет). */
 export interface TodoUpdateInput {
   content?: string;
   status?: TodoStatus;
-  priority?: TodoPriority;
+  priority?: TodoPriority | null;
   planItemId?: string | null;
 }
 
@@ -117,14 +117,14 @@ export function toTodoItem(input: {
   id?: string;
   content: string;
   status: TodoStatus;
-  priority: TodoPriority;
+  priority?: TodoPriority;
   planItemId?: string;
 }): TodoItem {
   return {
     id: input.id || randomUUID(),
     content: input.content,
     status: input.status,
-    priority: input.priority,
+    ...(input.priority !== undefined ? { priority: input.priority } : {}),
     ...(input.planItemId !== undefined ? { planItemId: input.planItemId } : {}),
   };
 }
@@ -269,7 +269,11 @@ export class TodoService {
         ...item,
         ...(patch.content !== undefined ? { content: patch.content } : {}),
         ...(patch.status !== undefined ? { status: patch.status } : {}),
-        ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
+        ...(patch.priority !== undefined
+          ? patch.priority === null
+            ? { priority: undefined }
+            : { priority: patch.priority }
+          : {}),
         ...(patch.planItemId !== undefined
           ? patch.planItemId === null
             ? { planItemId: undefined }

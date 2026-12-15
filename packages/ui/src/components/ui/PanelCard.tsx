@@ -6,7 +6,7 @@
 // ряд иконочных кнопок действий. До этого оболочка была скопирована трижды
 // (`AutomationCard`, `RunCard`/`BlockingRunCard`, карточка терминала).
 
-import type { MouseEventHandler, ReactNode } from 'react'
+import { useState, type MouseEventHandler, type ReactNode } from 'react'
 
 import { useI18n } from '@/lib/i18n'
 import { cn } from '@/lib/utils'
@@ -88,7 +88,19 @@ export interface PanelCardProps {
   dataAttributes?: Record<string, string>
   icon?: IconName
   /** Заголовок: строка → truncate + title; ReactNode — как есть. */
-  title: ReactNode
+  title?: ReactNode
+  /**
+   * Стандартный текстовый блок карточки (взаимоисключим с `title`):
+   * до 3 строк (`line-clamp-3`) с многоточием в конце третьей, переносы строк
+   * сохраняются (`whitespace-pre-line`), клик по тексту раскрывает полный
+   * текст, повторный клик — сворачивает обратно.
+   *
+   * Бейджи/статус/aside всегда в верхней строке и плавают справа: текст
+   * верхней строки упирается в них, а остальные строки идут на всю ширину.
+   */
+  text?: string
+  /** `data-testid` кнопки-текста (по умолчанию `${testId}-text`). */
+  textTestId?: string
   status?: PanelCardBadge
   /** Дополнительные бейджи рядом со status (напр. бейдж скрипта). */
   badges?: PanelCardBadge[]
@@ -133,6 +145,8 @@ export function PanelCard({
   dataAttributes,
   icon,
   title,
+  text,
+  textTestId,
   status,
   badges,
   aside,
@@ -145,8 +159,11 @@ export function PanelCard({
   onAuxClick,
 }: PanelCardProps) {
   const { t } = useI18n()
+  const [expanded, setExpanded] = useState(false)
   const detailsList = details == null ? [] : Array.isArray(details) ? details : [details]
   const hasBody = body != null && body !== '' && body !== false
+  const hasHeaderBadges =
+    status !== undefined || (badges !== undefined && badges.length > 0) || aside !== undefined
 
   // `data-*` корня: ключи принимаются как с префиксом, так и без него.
   const rootDataProps: Record<string, string> = {}
@@ -162,26 +179,61 @@ export function PanelCard({
       onMouseDown={onMouseDown}
       onAuxClick={onAuxClick}
     >
-      <div className="flex items-center gap-2 min-w-0">
-        {icon && <Icon name={icon} className="size-4 shrink-0 text-muted-foreground" />}
-        {typeof title === 'string' ? (
-          <span className="min-w-0 flex-1 truncate text-sm font-medium" title={title}>
-            {title}
+      {text !== undefined ? (
+        <button
+          type="button"
+          aria-expanded={expanded}
+          data-testid={textTestId ?? (testId ? `${testId}-text` : undefined)}
+          onClick={() => setExpanded((value) => !value)}
+          className="block w-full min-w-0 cursor-pointer text-left"
+        >
+          <span
+            className={cn(
+              'block break-words whitespace-pre-line text-sm font-medium',
+              !expanded && 'line-clamp-3',
+            )}
+            data-testid={textTestId ? `${textTestId}-content` : undefined}
+          >
+            {(hasHeaderBadges || icon) && (
+              <span className="float-right mb-1 ml-2 flex max-w-[70%] flex-wrap items-center justify-end gap-1">
+                {icon && <Icon name={icon} className="size-4 shrink-0 text-muted-foreground" />}
+                {status && (
+                  <PanelBadge
+                    badge={status}
+                    defaultTestId={testId ? `${testId}-status` : undefined}
+                  />
+                )}
+                {badges?.map((badge, index) => (
+                  <PanelBadge key={badge.testId ?? `${badge.label}-${index}`} badge={badge} />
+                ))}
+                {aside && <span className="flex items-center gap-2">{aside}</span>}
+              </span>
+            )}
+            {text}
           </span>
-        ) : (
-          <div className="min-w-0 flex-1 text-sm font-medium">{title}</div>
-        )}
-        {status && (
-          <PanelBadge
-            badge={status}
-            defaultTestId={testId ? `${testId}-status` : undefined}
-          />
-        )}
-        {badges?.map((badge, index) => (
-          <PanelBadge key={badge.testId ?? `${badge.label}-${index}`} badge={badge} />
-        ))}
-        {aside && <span className="shrink-0 flex items-center gap-2">{aside}</span>}
-      </div>
+        </button>
+      ) : (
+        <div className="flex items-center gap-2 min-w-0">
+          {icon && <Icon name={icon} className="size-4 shrink-0 text-muted-foreground" />}
+          {typeof title === 'string' ? (
+            <span className="min-w-0 flex-1 truncate text-sm font-medium" title={title}>
+              {title}
+            </span>
+          ) : (
+            <div className="min-w-0 flex-1 text-sm font-medium">{title}</div>
+          )}
+          {status && (
+            <PanelBadge
+              badge={status}
+              defaultTestId={testId ? `${testId}-status` : undefined}
+            />
+          )}
+          {badges?.map((badge, index) => (
+            <PanelBadge key={badge.testId ?? `${badge.label}-${index}`} badge={badge} />
+          ))}
+          {aside && <span className="shrink-0 flex items-center gap-2">{aside}</span>}
+        </div>
+      )}
 
       {hasBody && (
         <div

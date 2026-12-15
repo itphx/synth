@@ -192,7 +192,7 @@ export function renderTodosMarkdown(todos: TodoItem[]): string | null {
   if (!todos || todos.length === 0) return null;
   return todos
     .map((t) => embedMultiline(
-      `- [${STATUS_LABELS[t.status]}] [${PRIORITY_LABELS[t.priority]}] `,
+      `- [${STATUS_LABELS[t.status]}] ${t.priority ? `[${PRIORITY_LABELS[t.priority]}] ` : ''}`,
       t.content,
       '  ',
     ))

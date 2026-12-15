@@ -82,9 +82,9 @@ class ToolCaptureProvider extends BaseProvider {
 }
 
 /** Мок McpManager: лениво регистрирует MCP-тулы активных серверов. */
-function makeMockMcpManager(opts: { defaultOn?: string[] } = {}): McpManager {
+function makeMockMcpManager(opts: { defaultOn?: string[]; descriptions?: Record<string, string> } = {}): McpManager {
   const tools: Record<string, string[]> = { srvA: ['search'], srvB: ['fetch'], projSrv: ['deploy'] };
-  const descriptions: Record<string, string> = {
+  const descriptions: Record<string, string> = opts.descriptions ?? {
     srvA: 'Сервер A',
     srvB: 'Сервер B',
     projSrv: 'Проектный сервер',
@@ -437,6 +437,19 @@ describe('ChatOrchestrator — per-session MCP scope (ADR-071 §2.1)', () => {
     // Причина есть только у серверного сервера (PROP-125), у локального — нет.
     expect(servers.find((s) => s.name === 'srvB')!.error).toBe('relay недоступен: 502');
     expect(servers.find((s) => s.name === 'srvA')!.error).toBeUndefined();
+  });
+
+  it('resolveMcpServers отдаёт описание сервера (description), пустое — опускает', async () => {
+    orchestrator = makeOrchestrator(makeMockMcpManager({ descriptions: { srvA: 'Сервер A' } }));
+    const session = await createSession([], ['srvA', 'srvB']);
+
+    const servers = await orchestrator.resolveMcpServers(session);
+
+    expect(servers.find((s) => s.name === 'srvA')!.description).toBe('Сервер A');
+    // Сервер без описания — поля description в ответе нет (не пустая строка).
+    expect(servers.find((s) => s.name === 'srvB')).toBeDefined();
+    expect(servers.find((s) => s.name === 'srvB')!.description).toBeUndefined();
+    expect('description' in servers.find((s) => s.name === 'srvB')!).toBe(false);
   });
 
   /** PROP-146: проектная запись реестра видна только сессии своего проекта. */

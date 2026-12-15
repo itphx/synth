@@ -306,7 +306,12 @@ describe('SessionSettingsTab — профиль исполнения сесси�
     const container = await renderTab()
 
     const hint = enDict['sessionSettings.executor.inheritHintProject'].replace('{profile}', 'devops')
-    expect(container.querySelector('[data-testid="session-executor"]')!.textContent).toContain(hint)
+    const field = container.querySelector('[data-testid="session-executor"]')!
+    // Подсказка — в тултипе у подписи поля, а не строкой в потоке.
+    expect(
+      [...field.querySelectorAll('[role="img"]')].some((el) => el.getAttribute('aria-label') === hint),
+    ).toBe(true)
+    expect(field.textContent).not.toContain(hint)
   })
 
   it('ошибка сохранения (403): тост о правах, выбор остаётся серверным', async () => {
@@ -382,7 +387,11 @@ describe('SessionSettingsTab — профиль браузера сессии (P
       '{profile}',
       'browser-full',
     )
-    expect(container.querySelector('[data-testid="session-browser-profile"]')!.textContent).toContain(hint)
+    const field = container.querySelector('[data-testid="session-browser-profile"]')!
+    expect(
+      [...field.querySelectorAll('[role="img"]')].some((el) => el.getAttribute('aria-label') === hint),
+    ).toBe(true)
+    expect(field.textContent).not.toContain(hint)
   })
 
   it('inline: браузерный профиль не применим — пояснение вместо селектора', async () => {

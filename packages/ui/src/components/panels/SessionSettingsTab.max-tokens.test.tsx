@@ -170,7 +170,13 @@ describe('SessionSettingsTab — лимит ответа (maxTokens, 0 = авт�
     expect(input.step).toBe('1')
     expect(input.getAttribute('aria-label')).toBe(enDict['sessionSettings.maxTokens'])
     expect(input.getAttribute('aria-invalid')).toBeNull()
-    expect(container.textContent).toContain(enDict['sessionSettings.maxTokensHint'])
+    // Подсказка — в тултипе у заголовка подраздела, а не строкой в потоке.
+    const group = container.querySelector('[data-testid="session-settings-group-max-tokens"]')!
+    const tooltip = [...group.querySelectorAll('[role="img"]')].find(
+      (el) => el.getAttribute('aria-label') === enDict['sessionSettings.maxTokensHint'],
+    )
+    expect(tooltip, 'тултип «Лимит ответа»').toBeTruthy()
+    expect(group.textContent).not.toContain(enDict['sessionSettings.maxTokensHint'])
   })
 
   it('гидратирует заданный в сессии лимит', async () => {
@@ -238,10 +244,8 @@ describe('SessionSettingsTab — лимит ответа (maxTokens, 0 = авт�
 
     await typeInto(input, '999999')
     // Меняем тумблер Debug — сохраняется тело целиком.
-    const debugSection = [...container.querySelectorAll('section')].find(
-      (s) => s.firstElementChild?.textContent?.trim() === 'Debug',
-    ) as HTMLElement
-    const toggle = debugSection.querySelector('button[role="switch"]') as HTMLButtonElement
+    const debugGroup = container.querySelector('[data-testid="session-settings-group-debug"]')!
+    const toggle = debugGroup.querySelector('button[role="switch"]') as HTMLButtonElement
     await act(async () => {
       toggle.click()
     })

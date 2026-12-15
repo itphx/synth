@@ -113,16 +113,6 @@ async function renderTab(): Promise<HTMLElement> {
   return container
 }
 
-/** Сменить значение нативного select (native setter + change event). */
-const selectValue = async (el: HTMLSelectElement, value: string) => {
-  const setter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value')!.set!
-  await act(async () => {
-    setter.call(el, value)
-    el.dispatchEvent(new Event('change', { bubbles: true }))
-  })
-  await act(async () => {})
-}
-
 beforeEach(() => {
   mocks.getAgents.mockResolvedValue({ agents: [] })
   mocks.getSessionMcpEffective.mockResolvedValue({
@@ -222,7 +212,10 @@ afterEach(async () => {
   vi.clearAllMocks()
 })
 
-describe('SessionSettingsTab — селектор рабочего каталога (ADR-114 §9)', () => {
+describe('SessionSettingsTab — рабочий каталог сессии (ADR-114 §9)', () => {
+  const toggleOf = (container: HTMLElement, testId: string) =>
+    container.querySelector(`[data-testid="${testId}"] button[role="switch"]`) as HTMLButtonElement
+
   it('без проекта селектора нет — показан пустой блок', async () => {
     useSessionsStore.setState({
       sessions: [{ id: 's1', name: 'S', project_id: null, settings: { model: 'm' } }],
@@ -234,39 +227,112 @@ describe('SessionSettingsTab — селектор рабочего катало�
     expect(container.querySelector('[data-testid="session-worktrees-empty"]')).not.toBeNull()
   })
 
-  it('селектор перечисляет worktree' + "'ы проекта и каталог проекта", async () => {
+  it('карточки: «Каталог проекта» и worktree проекта (имя, ветка, путь в подробностях)', async () => {
     const container = await renderTab()
 
-    const select = container.querySelector('[data-testid="session-worktree-select"]') as HTMLSelectElement
-    expect(select).toBeTruthy()
-    const options = [...select.options].map((o) => o.textContent)
-    expect(options[0]).toBe(enDict['worktrees.session.projectDir'])
-    expect(options.some((o) => o?.includes('feature-x'))).toBe(true)
+    const projectCard = container.querySelector('[data-testid="session-worktree-project"]')!
+    expect(projectCard.textContent).toContain(enDict['worktrees.session.projectDir'])
+
+    const worktreeCard = container.querySelector('[data-testid="session-worktree-w1"]')!
+    expect(worktreeCard.textContent).toContain('feature-x')
+    expect(worktreeCard.querySelector('[data-testid="session-worktree-w1-branch"]')!.textContent)
+      .toBe('feature/x')
+    // Старого выпадающего списка и подписи в потоке нет: подсказка — в тултипе.
+    expect(container.querySelector('[data-testid="session-worktree-select"]')).toBeNull()
+    expect(container.textContent).not.toContain(enDict['worktrees.session.hint'])
+    const tooltip = container.querySelector('[role="img"][aria-label]') as HTMLElement | null
+    const tooltips = [...container.querySelectorAll('[role="img"]')]
+    expect(
+      tooltips.some((el) => el.getAttribute('aria-label') === enDict['worktrees.session.hint']),
+    ).toBe(true)
+    expect(tooltip).not.toBeNull()
+
+    const details = worktreeCard.querySelector('[data-testid="session-worktree-w1-details"]') as HTMLDetailsElement
+    expect(details.open).toBe(false)
+    await act(async () => {
+      details.querySelector('summary')!.click()
+    })
+    expect(details.textContent).toContain('/ws/.worktrees/p1/w1')
   })
 
-  it('выбор worktree' + "'а привязывает сессию (bind с id)", async () => {
+  it('привязка worktree тумблером на карточке (bind с id)', async () => {
     const container = await renderTab()
 
-    const select = container.querySelector('[data-testid="session-worktree-select"]') as HTMLSelectElement
-    await selectValue(select, 'w1')
+    const toggle = toggleOf(container, 'session-worktree-w1')
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
+    await act(async () => {
+      toggle.click()
+    })
+    await act(async () => {})
 
     expect(mocks.bindWorktree).toHaveBeenCalledWith('s1', 'w1')
   })
 
-  it('выбор «каталога проекта» снимает привязку (bind с null)', async () => {
+  it('у сессии без привязки включён «Каталог проекта», worktree — выключен', async () => {
     const container = await renderTab()
 
-    const select = container.querySelector('[data-testid="session-worktree-select"]') as HTMLSelectElement
-    await selectValue(select, '')
+    expect(toggleOf(container, 'session-worktree-project').getAttribute('aria-checked')).toBe('true')
+    expect(toggleOf(container, 'session-worktree-w1').getAttribute('aria-checked')).toBe('false')
+  })
+
+  it('активная worktree включена; её тумблер отвязывает сессию (bind с null)', async () => {
+    useSessionsStore.setState({
+      sessions: [
+        {
+          id: 's1',
+          name: 'S',
+          project_id: 'p1',
+          settings: { model: 'm' },
+          worktree: {
+            worktree_id: 'w1',
+            project_id: 'p1',
+            repo_path: null,
+            directory: '/ws/.worktrees/p1/w1',
+            branch: 'feature/x',
+          },
+        },
+      ],
+    } as never)
+    const container = await renderTab()
+
+    expect(toggleOf(container, 'session-worktree-project').getAttribute('aria-checked')).toBe('false')
+    const toggle = toggleOf(container, 'session-worktree-w1')
+    expect(toggle.getAttribute('aria-checked')).toBe('true')
+
+    await act(async () => {
+      toggle.click()
+    })
+    await act(async () => {})
 
     expect(mocks.bindWorktree).toHaveBeenCalledWith('s1', null)
   })
 
-  it('у сессии без привязки выбран «каталог проекта»', async () => {
+  it('тумблер «Каталог проекта» привязывает каталог проекта (bind с null)', async () => {
+    useSessionsStore.setState({
+      sessions: [
+        {
+          id: 's1',
+          name: 'S',
+          project_id: 'p1',
+          settings: { model: 'm' },
+          worktree: {
+            worktree_id: 'w1',
+            project_id: 'p1',
+            repo_path: null,
+            directory: '/ws/.worktrees/p1/w1',
+            branch: 'feature/x',
+          },
+        },
+      ],
+    } as never)
     const container = await renderTab()
 
-    const select = container.querySelector('[data-testid="session-worktree-select"]') as HTMLSelectElement
-    expect(select.value).toBe('')
+    await act(async () => {
+      toggleOf(container, 'session-worktree-project').click()
+    })
+    await act(async () => {})
+
+    expect(mocks.bindWorktree).toHaveBeenCalledWith('s1', null)
   })
 
   it('инвентарь проекта без worktree' + "'ов — сообщение о пустоте", async () => {
@@ -274,6 +340,24 @@ describe('SessionSettingsTab — селектор рабочего катало�
 
     const container = await renderTab()
 
+    expect(container.querySelector('[data-testid="session-worktree-project"]')).not.toBeNull()
     expect(container.querySelector('[data-testid="session-worktrees-empty"]')).not.toBeNull()
+  })
+
+  it('ошибка привязки — уведомление', async () => {
+    mocks.bindWorktree.mockRejectedValue(new Error('boom'))
+    const container = await renderTab()
+
+    await act(async () => {
+      toggleOf(container, 'session-worktree-w1').click()
+    })
+    await act(async () => {})
+
+    expect(mocks.notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'error',
+        text: enDict['worktrees.session.bindError'].replace('{error}', 'boom'),
+      }),
+    )
   })
 })

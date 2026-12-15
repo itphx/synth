@@ -12,7 +12,6 @@ import {
 import { useI18n } from '@/lib/i18n'
 import { useAgentsStore } from '@/stores/agentsStore'
 import { formatDateTime } from '@/lib/formatDate'
-import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Icon } from '@/components/icon/Icon'
 import { PanelCard, type PanelCardField, type PanelCardTone } from '@/components/ui/PanelCard'
@@ -49,29 +48,6 @@ const FACT_STATUS_TONE: Record<MemoryFactStatus, PanelCardTone> = {
 /** Пустая страница фактов (для фильтра «В промпте» без данных последнего хода). */
 function emptyPage(): MemoryFactList {
   return { items: [], total: 0, limit: MEMORY_FACTS_DEFAULT_LIMIT, offset: 0 }
-}
-
-/**
- * Заголовок карточки факта: свёрнуто — не больше 3 строк (`line-clamp-3`),
- * клик разворачивает полный текст, повторный — сворачивает обратно.
- * `whitespace-pre-line` сохраняет переносы строк из `fact.text`, длинные
- * строки по-прежнему переносятся по словам.
- */
-function FactTitle({ text, testId }: { text: string; testId: string }) {
-  const [expanded, setExpanded] = useState(false)
-  return (
-    <button
-      type="button"
-      aria-expanded={expanded}
-      data-testid={testId}
-      onClick={() => setExpanded((value) => !value)}
-      className="block w-full min-w-0 cursor-pointer text-left"
-    >
-      <span className={cn('break-words whitespace-pre-line', !expanded && 'line-clamp-3')}>
-        {text}
-      </span>
-    </button>
-  )
 }
 
 /**
@@ -491,7 +467,8 @@ export const MemoryFactsSection: React.FC<{
                   <PanelCard
                     key={fact.id}
                     testId={testId}
-                    title={<FactTitle text={fact.text} testId={`memory-fact-text-${fact.id}`} />}
+                    text={fact.text}
+                    textTestId={`memory-fact-text-${fact.id}`}
                     status={{
                       label: t(`rightPanel.memory.factStatus.${fact.status}`),
                       tone: FACT_STATUS_TONE[fact.status] ?? 'muted',

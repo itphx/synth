@@ -433,7 +433,7 @@ export function WorkModal({
   const updateTodo = useCallback(
     async (
       todoId: string,
-      patch: { content?: string; status?: TodoStatus; priority?: TodoPriority },
+      patch: { content?: string; status?: TodoStatus; priority?: TodoPriority | null },
     ) => {
       if (!sessionId) return
       setSaving(true)

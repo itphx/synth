@@ -15,9 +15,12 @@ export type {
   PanelCardAction,
   PanelCardDetails,
 } from './PanelCard';
+export { PanelEditor } from './PanelEditor';
+export type { PanelEditorProps } from './PanelEditor';
 export {
   PanelInput,
   PanelSelect,
+  PanelTextarea,
   PanelField,
   PanelChipGroup,
   PanelChip,
@@ -30,6 +33,7 @@ export {
 export type {
   PanelInputProps,
   PanelSelectProps,
+  PanelTextareaProps,
   PanelFieldProps,
   PanelChipGroupProps,
   PanelChipProps,

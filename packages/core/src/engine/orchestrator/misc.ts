@@ -704,6 +704,9 @@ export async function resolveMcpServers(
     // PROP-125: причина недоступности/деградации сервера (без секретов) —
     // чтобы `GET /sessions/:id/mcp` и промпт показывали не «просто error».
     const error = manager.getServerError?.(d.name);
+    // Описание сервера (из конфига/менеджера) — UI показывает его в «Подробностях»
+    // карточки MCP-сервера; пустое описание не отдаётся.
+    const description = manager.getServerDescription?.(d.name);
     return {
       name: d.name,
       level: d.level,
@@ -717,6 +720,7 @@ export async function resolveMcpServers(
       // PROP-125: источник сервера — локальный инстанс или сервер гибрида.
       source: manager.isRemoteServer?.(d.name) === true ? 'server' : 'local',
       ...(error ? { error } : {}),
+      ...(description ? { description } : {}),
       tools: rawTools.map((tool) => tool.name),
       chars,
       estTokens: estimateTokens(chars, tokenRatio),

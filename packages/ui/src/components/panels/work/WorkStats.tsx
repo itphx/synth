@@ -97,9 +97,12 @@ export function WorkStats({
 
   const journalCount = journalTotal ?? entries.length
 
-  const byPriority = (items: { priority: string }[]) => {
+  const byPriority = (items: { priority?: string }[]) => {
     const map = new Map<string, number>()
-    for (const item of items) map.set(item.priority, (map.get(item.priority) ?? 0) + 1)
+    for (const item of items) {
+      if (!item.priority) continue
+      map.set(item.priority, (map.get(item.priority) ?? 0) + 1)
+    }
     return map
   }
 

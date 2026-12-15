@@ -6,6 +6,7 @@ import { MESSAGES_PAGE_LIMIT } from '@/lib/api/messages'
 import { applyHistoryPage } from '@/stores/transportStore'
 import { useUIStore } from '@/stores/useUIStore'
 import { PanelTab } from './PanelTab'
+import { PanelSectionEmpty } from './PanelSection'
 
 interface Reference {
   sessionId: string
@@ -95,10 +96,11 @@ export function ReferencesTab({ sessionId }: ReferencesTabProps) {
   if (refs.length === 0) {
     return (
       <PanelTab>
-        <div className="flex flex-col items-center justify-center h-full gap-2 text-center">
-          <Icon name="link" className="h-6 w-6 text-muted-foreground" />
-          <p className="text-xs text-muted-foreground">{t('reference.empty')}</p>
-        </div>
+        <PanelSectionEmpty
+          icon="link"
+          title={t('reference.empty')}
+          testId="reference-empty"
+        />
       </PanelTab>
     )
   }

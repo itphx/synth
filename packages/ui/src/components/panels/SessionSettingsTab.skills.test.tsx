@@ -145,6 +145,8 @@ describe('SessionSettingsTab — скиллы сессии (ADR-126 §11)', () =
   it('рендерит список с уровнем/scope, unavailable и причиной system-disable', async () => {
     const container = await renderTab()
     expect(container.querySelector('[data-testid="session-skills-list"]')).not.toBeNull()
+    // Подписи под списком больше нет (она удалена из словарей).
+    expect(container.querySelector('[data-testid="session-skills-list"] > p')).toBeNull()
 
     const apiRow = container.querySelector('[data-testid="session-skill-api-review"]')!
     expect(apiRow.textContent).toContain('api-review')

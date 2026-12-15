@@ -90,6 +90,15 @@ describe('TodoService', () => {
     const after = await service.update(sessionId, todos[0]!.id, { planItemId: null });
     expect(after[0]!.planItemId).toBeUndefined();
   });
+
+  it('update снимает приоритет при priority=null («без приоритета»)', async () => {
+    const todos = await service.add(sessionId, { content: 'A', priority: 'high' });
+    const after = await service.update(sessionId, todos[0]!.id, { priority: null });
+    expect(after[0]!.priority).toBeUndefined();
+    // Снятый приоритет переживает повторное чтение (ленивая нормализация не возвращает medium).
+    const listed = await service.list(sessionId);
+    expect(listed[0]!.priority).toBeUndefined();
+  });
 });
 
 /**

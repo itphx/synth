@@ -212,13 +212,13 @@ describe('ProjectTab — инварианты (PROP-054)', () => {
     expect(invariantsIndex).toBeGreaterThan(planIndex)
   })
 
-  it('кнопка «Редактировать» открывает модальное окно на вкладке инвариантов', async () => {
+  it('кнопка «+» в заголовке открывает модальное окно на вкладке инвариантов', async () => {
     const project = { ...PROJECT, invariants: 'правило' }
     mocks.getProject.mockResolvedValue(project)
     useProjectsStore.setState({ projects: [project] as never })
 
     const container = await renderTab()
-    await clickEl(container.querySelector('[data-testid="project-invariants-edit"]'))
+    await clickEl(container.querySelector('[data-testid="project-invariants-add"]'))
 
     const last = mocks.workModalProps[mocks.workModalProps.length - 1]
     expect(last.open).toBe(true)
@@ -226,12 +226,13 @@ describe('ProjectTab — инварианты (PROP-054)', () => {
     expect(last.canEdit).toBe(true)
   })
 
-  it('пустые инварианты: состояние «не заданы» и кнопка «Добавить»', async () => {
+  it('пустые инварианты: «не заданы» и стандартная «+» в заголовке', async () => {
     const container = await renderTab()
 
     expect(container.textContent).toContain(enDict['work.invariants.empty'])
-    const add = container.querySelector('[data-testid="project-invariants-edit"]')!
-    expect(add.textContent).toBe(enDict['work.invariants.add'])
+    const add = container.querySelector('[data-testid="project-invariants-add"]')!
+    expect(add).toBeTruthy()
+    expect(add.getAttribute('aria-label')).toBe(enDict['work.invariants.edit'])
   })
 
   it('VIEWER не видит кнопки правки инвариантов', async () => {
@@ -245,7 +246,7 @@ describe('ProjectTab — инварианты (PROP-054)', () => {
 
     const container = await renderTab()
 
-    expect(container.querySelector('[data-testid="project-invariants-edit"]')).toBeNull()
+    expect(container.querySelector('[data-testid="project-invariants-add"]')).toBeNull()
     // Превью инвариантов VIEWER видит (это чтение).
     expect(container.querySelector('[data-testid="project-invariants-preview"]')).not.toBeNull()
   })

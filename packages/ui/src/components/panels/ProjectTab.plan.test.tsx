@@ -35,6 +35,8 @@ const mocks = vi.hoisted(() => ({
   getWorkspaceRoot: vi.fn(),
   getProjectLogPage: vi.fn(),
   createProjectPlanItem: vi.fn(),
+  updateProjectPlanItem: vi.fn(),
+  moveProjectPlanItem: vi.fn(),
   deleteProjectPlanItem: vi.fn(),
   createProjectPlanColumn: vi.fn(),
   notify: vi.fn(),
@@ -209,6 +211,8 @@ beforeEach(() => {
     next_offset: null,
   })
   mocks.createProjectPlanItem.mockResolvedValue({ plan: PLAN })
+  mocks.updateProjectPlanItem.mockResolvedValue({ plan: PLAN })
+  mocks.moveProjectPlanItem.mockResolvedValue({ plan: PLAN })
   mocks.deleteProjectPlanItem.mockResolvedValue({ plan: PLAN })
   mocks.createProjectPlanColumn.mockResolvedValue({ plan: PLAN })
   mocks.confirm.mockResolvedValue(true)
@@ -251,11 +255,17 @@ describe('ProjectTab — компактный план (PROP-054)', () => {
     expect(doing.querySelector('[data-testid="plan-summary-group-c2-count"]')!.textContent).toBe('(1)')
   })
 
-  it('сводка показывает число пунктов и пунктов «в работе»', async () => {
+  it('сводки нет, колонки без пунктов не показываются', async () => {
+    const planWithEmpty = {
+      ...PLAN,
+      columns: [...PLAN.columns, { id: 'c3', name: 'Done', order: 2 }],
+    }
+    mocks.getProject.mockResolvedValue({ ...PROJECT, plan: planWithEmpty })
+    useProjectsStore.setState({ projects: [{ ...PROJECT, plan: planWithEmpty }] as never })
+
     const container = await renderTab()
-    const summary = container.querySelector('[data-testid="plan-summary-summary"]')!.textContent!
-    expect(summary).toContain('8')
-    expect(summary).toContain('1')
+    expect(container.querySelector('[data-testid="plan-summary-summary"]')).toBeNull()
+    expect(container.querySelector('[data-testid="plan-summary-group-c3"]')).toBeNull()
   })
 
   it('WIP-индикатор колонки показывается как current/limit', async () => {
@@ -285,6 +295,18 @@ describe('ProjectTab — компактный план (PROP-054)', () => {
     expect(container.innerHTML).not.toContain('max-h-48')
   })
 
+  it('пустой план (колонки есть, пунктов нет) — плейсхолдер', async () => {
+    const emptyPlan = { ...PLAN, items: [] }
+    mocks.getProject.mockResolvedValue({ ...PROJECT, plan: emptyPlan })
+    useProjectsStore.setState({ projects: [{ ...PROJECT, plan: emptyPlan }] as never })
+
+    const container = await renderTab()
+
+    expect(container.querySelector('[data-testid="plan-summary-empty-items"]')).not.toBeNull()
+    expect(container.textContent).toContain(enDict['sessionTab.plan.emptyItems'])
+    expect(container.querySelector('[data-testid="plan-summary-groups"]')).toBeNull()
+  })
+
   it('пустой план: состояние «плана нет» и кнопка создания', async () => {
     mocks.getProject.mockResolvedValue({ ...PROJECT, plan: null })
     useProjectsStore.setState({ projects: [{ ...PROJECT, plan: null }] as never })
@@ -301,7 +323,9 @@ describe('ProjectTab — компактный план (PROP-054)', () => {
   it('«+ пункт» создаёт пункт в колонке', async () => {
     const container = await renderTab()
 
-    await clickEl(container.querySelector('[data-testid="plan-summary-group-c1-add"]'))
+    // Кнопки «+» у колонок нет — добавление из «+» в шапке секции.
+    expect(container.querySelector('[data-testid="plan-summary-group-c1-add"]')).toBeNull()
+    await clickEl(container.querySelector('[data-testid="plan-summary-add"]'))
     const input = container.querySelector('[data-testid="plan-summary-add-input"]') as HTMLInputElement
     expect(input).toBeTruthy()
     await setInputValue(input, 'Новый пункт')
@@ -310,7 +334,40 @@ describe('ProjectTab — компактный план (PROP-054)', () => {
     expect(mocks.createProjectPlanItem).toHaveBeenCalledWith('p1', {
       title: 'Новый пункт',
       columnId: 'c1',
+      priority: 'medium',
     })
+  })
+
+  it('«+» в заголовке секции открывает форму добавления в первой колонке', async () => {
+    const container = await renderTab()
+
+    await clickEl(container.querySelector('[data-testid="plan-summary-add"]'))
+    const column = container.querySelector('[data-testid="plan-summary-add-column"]') as HTMLSelectElement
+    expect(column).toBeTruthy()
+    expect(column.value).toBe('c1')
+  })
+
+  it('правка пункта: форма меняет название/приоритет и переносит в другую колонку', async () => {
+    const container = await renderTab()
+
+    await clickEl(container.querySelector('[data-testid="plan-summary-item-i1-edit"]'))
+    const input = container.querySelector('[data-testid="plan-summary-item-i1-title-input"]') as HTMLInputElement
+    expect(input).toBeTruthy()
+    await setInputValue(input, 'Переименован')
+    const column = container.querySelector('[data-testid="plan-summary-item-i1-column"]') as HTMLSelectElement
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value')!.set!
+    await act(async () => {
+      setter.call(column, 'c2')
+      column.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    await clickEl(container.querySelector('[data-testid="plan-summary-item-i1-submit"]'))
+
+    expect(mocks.updateProjectPlanItem).toHaveBeenCalledWith('p1', 'i1', {
+      title: 'Переименован',
+      description: '',
+      priority: 'medium',
+    })
+    expect(mocks.moveProjectPlanItem).toHaveBeenCalledWith('p1', 'i1', { columnId: 'c2' })
   })
 
   it('кнопка «Доска» открывает модальное окно на вкладке доски', async () => {
@@ -334,7 +391,8 @@ describe('ProjectTab — компактный план (PROP-054)', () => {
 
     const container = await renderTab()
 
-    expect(container.querySelector('[data-testid="plan-summary-group-c1-add"]')).toBeNull()
+    expect(container.querySelector('[data-testid="plan-summary-add"]')).toBeNull()
+    expect(container.querySelector('[data-testid="plan-summary-item-i1-edit"]')).toBeNull()
     expect(container.querySelector('[data-testid="plan-summary-item-i1-delete"]')).toBeNull()
     const last = mocks.workModalProps[mocks.workModalProps.length - 1]
     expect(last.canEdit).toBe(false)
