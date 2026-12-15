@@ -29,6 +29,13 @@ import { openTerminalTab } from '@/lib/terminalTabs'
 import { shortenPath } from '@/lib/terminalContext'
 import { Icon } from '@/components/icon/Icon'
 import { Button } from '@/components/ui/button'
+import {
+  PanelCard,
+  type PanelCardAction,
+  type PanelCardBadge,
+  type PanelCardField,
+  type PanelCardTone,
+} from '@/components/ui/PanelCard'
 import { useNotification } from '@/hooks/useNotification'
 import { useSessionsStore } from '@/stores/sessionsStore'
 import { useTerminalsStore } from '@/stores/terminalsStore'
@@ -40,14 +47,11 @@ const LIST_REFRESH_MS = 5000
 /** Тикер «время работы» — раз в секунду. */
 const ELAPSED_TICK_MS = 1000
 
-/** Общий стиль бейджа (как в «Памяти»/«Процессах»). */
-const BADGE = 'shrink-0 rounded px-1.5 py-0.5 text-[0.625rem] font-medium'
-
-/** Цвет бейджа статуса терминала. */
-const STATUS_CLASS: Record<string, string> = {
-  starting: 'bg-primary/15 text-primary',
-  running: 'bg-status-success/15 text-status-success',
-  exited: 'bg-muted text-muted-foreground',
+/** Тон бейджа статуса терминала. */
+const TERMINAL_STATUS_TONE: Record<string, PanelCardTone> = {
+  starting: 'primary',
+  running: 'success',
+  exited: 'muted',
 }
 
 /**
@@ -335,12 +339,71 @@ export const TerminalsSection: React.FC<TerminalsSectionProps> = ({
         <ul className="space-y-2 min-w-0" data-testid="terminals-list">
           {terminals.map((terminal) => {
             const uptimeMs = terminalUptimeMs(terminal, now)
+            const title = terminal.title || terminal.shell || terminal.id
+            const fields: PanelCardField[] = [
+              { label: t('terminals.row.cwd'), value: shortenPath(terminal.cwd), mono: true },
+              { label: t('terminals.row.shell'), value: terminal.shell, mono: true },
+              {
+                label: t('terminals.row.session'),
+                value: terminal.sessionId
+                  ? (sessionNames.get(terminal.sessionId) ?? terminal.sessionId)
+                  : t('terminals.row.noSession'),
+                mono: true,
+              },
+            ]
+            if (uptimeMs !== undefined) {
+              fields.push({ label: t('terminals.row.uptime'), value: formatDuration(uptimeMs) })
+            }
+            if (terminal.lastActivityAt > 0) {
+              fields.push({
+                label: t('terminals.row.activity'),
+                value: formatDateTime(new Date(terminal.lastActivityAt).toISOString(), locale),
+              })
+            }
+
+            const badges: PanelCardBadge[] = []
+            if (terminal.can_write === false) {
+              badges.push({
+                label: t('terminal.readOnly'),
+                tone: 'muted',
+                testId: `terminals-readonly-${terminal.id}`,
+              })
+            }
+
+            const actions: PanelCardAction[] = [
+              {
+                key: 'open',
+                icon: 'external-link',
+                label: t('terminals.action.open'),
+                onClick: () => handleOpen(terminal.id),
+                testId: `terminals-open-${terminal.id}`,
+              },
+              {
+                key: 'stop',
+                icon: 'stop',
+                label: t('terminals.action.stop'),
+                onClick: () => void handleStop(terminal.id),
+                disabled: busy === terminal.id,
+                destructive: true,
+                testId: `terminals-stop-${terminal.id}`,
+              },
+            ]
+
             return (
-              <li
+              <PanelCard
                 key={terminal.id}
-                data-testid={`terminals-item-${terminal.id}`}
-                data-status={terminal.status}
-                className="min-w-0 space-y-2 rounded-lg border border-border bg-surface-inset p-3"
+                testId={`terminals-item-${terminal.id}`}
+                dataAttributes={{ 'data-status': terminal.status }}
+                icon="terminal-box"
+                title={title}
+                status={{
+                  label: t(`terminal.status.${terminal.status}`),
+                  tone: TERMINAL_STATUS_TONE[terminal.status] ?? 'muted',
+                  testId: `terminals-status-${terminal.id}`,
+                }}
+                badges={badges}
+                details={{ fields, testId: `terminals-details-${terminal.id}` }}
+                actions={actions}
                 onMouseDown={(event) => {
                   // Средняя кнопка не должна запускать автоскролл браузера.
                   if (event.button === 1) event.preventDefault()
@@ -350,106 +413,11 @@ export const TerminalsSection: React.FC<TerminalsSectionProps> = ({
                   event.preventDefault()
                   void handleMiddleClick(terminal.id)
                 }}
-              >
-                <div className="flex items-center gap-2 min-w-0">
-                  <Icon name="terminal-box" className="size-4 shrink-0 text-muted-foreground" />
-                  <span
-                    className="min-w-0 flex-1 truncate text-sm font-medium"
-                    title={terminal.title || terminal.shell || terminal.id}
-                  >
-                    {terminal.title || terminal.shell || terminal.id}
-                  </span>
-                  <span
-                    className={cn(
-                      BADGE,
-                      STATUS_CLASS[terminal.status] ?? 'bg-muted text-muted-foreground',
-                    )}
-                    data-testid={`terminals-status-${terminal.id}`}
-                  >
-                    {t(`terminal.status.${terminal.status}`)}
-                  </span>
-                  {terminal.can_write === false && (
-                    <span
-                      className={cn(BADGE, 'bg-surface-muted text-muted-foreground')}
-                      data-testid={`terminals-readonly-${terminal.id}`}
-                    >
-                      {t('terminal.readOnly')}
-                    </span>
-                  )}
-                </div>
-
-                <dl className="grid grid-cols-1 gap-x-4 gap-y-0.5 text-xs text-muted-foreground min-w-0">
-                  <Row label={t('terminals.row.cwd')} value={shortenPath(terminal.cwd)} mono />
-                  <Row label={t('terminals.row.shell')} value={terminal.shell} mono />
-                  <Row
-                    label={t('terminals.row.session')}
-                    value={
-                      terminal.sessionId
-                        ? (sessionNames.get(terminal.sessionId) ?? terminal.sessionId)
-                        : t('terminals.row.noSession')
-                    }
-                    mono
-                  />
-                  {uptimeMs !== undefined && (
-                    <Row
-                      label={t('terminals.row.uptime')}
-                      value={formatDuration(uptimeMs)}
-                    />
-                  )}
-                  {terminal.lastActivityAt > 0 && (
-                    <Row
-                      label={t('terminals.row.activity')}
-                      value={formatDateTime(new Date(terminal.lastActivityAt).toISOString(), locale)}
-                    />
-                  )}
-                </dl>
-
-                <div className="flex flex-wrap items-center justify-end gap-1">
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    onClick={() => handleOpen(terminal.id)}
-                    title={t('terminals.action.open')}
-                    aria-label={t('terminals.action.open')}
-                    data-testid={`terminals-open-${terminal.id}`}
-                  >
-                    <Icon name="external-link" className="size-4" />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="hover:text-destructive"
-                    onClick={() => void handleStop(terminal.id)}
-                    disabled={busy === terminal.id}
-                    title={t('terminals.action.stop')}
-                    aria-label={t('terminals.action.stop')}
-                    data-testid={`terminals-stop-${terminal.id}`}
-                  >
-                    <Icon name="stop" className="size-4" />
-                  </Button>
-                </div>
-              </li>
+              />
             )
           })}
         </ul>
       )}
-    </div>
-  )
-}
-
-/** Строка «лейбл — значение» в карточке терминала. */
-function Row({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
-  return (
-    <div className="flex items-start justify-between gap-2 min-w-0">
-      <dt className="shrink-0 font-medium">{label}:</dt>
-      <dd
-        className={cn(
-          'min-w-0 break-words text-right',
-          mono && 'font-mono text-[0.6875rem]',
-        )}
-      >
-        {value}
-      </dd>
     </div>
   )
 }

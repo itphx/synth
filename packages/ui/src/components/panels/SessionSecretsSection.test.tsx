@@ -196,9 +196,9 @@ describe('SessionSecretsSection — плейсхолдеры и раскрыти
 
     const container = await renderSection()
 
-    expect(container.querySelector('[data-testid="secrets-session-empty"]')!.textContent).toContain(
-      enDict['secrets.session.empty'],
-    )
+    const emptyText = container.querySelector('[data-testid="secrets-session-empty"]')!.textContent
+    expect(emptyText).toContain(enDict['secrets.session.empty'])
+    expect(emptyText).toContain(enDict['secrets.session.emptyHint'])
   })
 
   it('без сессии — «нужна сессия» и ни одного запроса', async () => {

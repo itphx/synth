@@ -57,6 +57,7 @@ import { I18nProvider, useI18nStore } from '@/lib/i18n'
 import { dict as enDict } from '@/lib/i18n/messages/en'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { AutomationTab } from './AutomationTab'
+import { PanelTabActiveProvider } from '../panelTabActive'
 import { useSessionsStore } from '@/stores/sessionsStore'
 import { useProjectsStore } from '@/stores/projectsStore'
 import { useAgentsStore } from '@/stores/agentsStore'
@@ -151,7 +152,7 @@ async function setNativeSelect(el: HTMLSelectElement | null, value: string): Pro
   })
 }
 
-async function renderTab(): Promise<HTMLElement> {
+async function renderTab(active = true): Promise<HTMLElement> {
   useI18nStore.setState({ locale: 'en', dictionary: enDict, loadingLocale: null })
   const container = document.createElement('div')
   document.body.appendChild(container)
@@ -161,7 +162,9 @@ async function renderTab(): Promise<HTMLElement> {
     root.render(
       <I18nProvider>
         <TooltipProvider>
-          <AutomationTab />
+          <PanelTabActiveProvider active={active}>
+            <AutomationTab />
+          </PanelTabActiveProvider>
         </TooltipProvider>
       </I18nProvider>,
     )
@@ -406,6 +409,58 @@ describe('AutomationTab — пустые состояния и ошибка', ()
     const container = await renderTab()
 
     expect(query(container, 'automation-no-context')).not.toBeNull()
+  })
+
+  it('во время загрузки в потоке нет строки «Загрузка…» и старого блока automation-loading', async () => {
+    let release!: (value: { schedules: Schedule[] }) => void
+    mocks.getSchedules.mockReturnValue(
+      new Promise<{ schedules: Schedule[] }>((resolve) => {
+        release = resolve
+      }),
+    )
+
+    const container = await renderTab()
+
+    expect(container.textContent).not.toContain(enDict['common.loading'])
+    expect(query(container, 'automation-loading')).toBeNull()
+    // Каркас вкладки в состоянии загрузки (aria-busy), полоса — отложенная.
+    expect(query(container, 'panel-tab-body')?.getAttribute('aria-busy')).toBe('true')
+
+    release({ schedules: [] })
+    await flush()
+  })
+})
+
+describe('AutomationTab — пауза опроса скрытой вкладки', () => {
+  it('скрытая вкладка не обращается к API, при активации опрос возобновляется', async () => {
+    useI18nStore.setState({ locale: 'en', dictionary: enDict, loadingLocale: null })
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    roots.push({ root, container })
+    const mount = async (active: boolean) => {
+      await act(async () => {
+        root.render(
+          <I18nProvider>
+            <TooltipProvider>
+              <PanelTabActiveProvider active={active}>
+                <AutomationTab />
+              </PanelTabActiveProvider>
+            </TooltipProvider>
+          </I18nProvider>,
+        )
+      })
+      await flush()
+    }
+
+    await mount(false)
+    expect(mocks.getSchedules).not.toHaveBeenCalled()
+    expect(mocks.listTimers).not.toHaveBeenCalled()
+
+    await mount(true)
+    await waitFor(() => {
+      expect(mocks.getSchedules).toHaveBeenCalledWith({ sessionId: 's1' })
+    })
   })
 })
 

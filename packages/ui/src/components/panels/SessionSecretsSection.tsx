@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Icon } from '@/components/icon/Icon'
+import { PanelSectionEmpty } from './PanelSection'
+import { usePanelTabLoading } from './PanelTab'
 import { synthApi } from '@/lib/api/synthApi'
 import type { SessionSecretPlaceholder } from '@/lib/api/security'
 import { useI18n } from '@/lib/i18n'
@@ -9,6 +11,8 @@ import { useSessionsStore } from '@/stores/sessionsStore'
 export interface SessionSecretsSectionProps {
   /** Сессия контекста; `null` — панель открыта на выделенном проекте. */
   sessionId: string | null
+  /** Число плейсхолдеров сессии — счётчик в шапке секции вкладки «Секреты». */
+  onCountChange?: (count: number) => void
 }
 
 /** Причина отказа чтения: `403` — нет права на карту, остальное — сбой чтения. */
@@ -28,13 +32,21 @@ type LoadError = 'forbidden' | 'failed'
  * поэтому показываем только тем, кому сервер значения отдаст: иначе `AUDITOR`
  * нажимал бы её и получал `403`, который раньше молча проглатывался.
  */
-export function SessionSecretsSection({ sessionId }: SessionSecretsSectionProps) {
+export function SessionSecretsSection({ sessionId, onCountChange }: SessionSecretsSectionProps) {
   const { t } = useI18n()
   const [placeholders, setPlaceholders] = useState<SessionSecretPlaceholder[]>([])
   const [secrets, setSecrets] = useState<Record<string, string>>({})
   const [loading, setLoading] = useState(true)
   const [revealed, setRevealed] = useState(false)
   const [error, setError] = useState<LoadError | null>(null)
+
+  // Загрузка секции — общей полосой вкладки (хук безусловно, до early-return).
+  usePanelTabLoading(!!sessionId && loading && placeholders.length === 0)
+
+  // Счётчик секции (шапка вкладки) следует за числом плейсхолдеров.
+  useEffect(() => {
+    onCountChange?.(placeholders.length)
+  }, [placeholders.length, onCountChange])
 
   const user = useAuthStore((s) => s.user)
   // Владелец сессии — из стора: DTO сессии snake_case (`user_id`/`owner_id`).
@@ -95,20 +107,17 @@ export function SessionSecretsSection({ sessionId }: SessionSecretsSectionProps)
   }
 
   if (loading && placeholders.length === 0) {
-    return (
-      <div className="py-3 text-center text-xs text-muted-foreground">{t('common.loading')}</div>
-    )
+    return null
   }
 
   if (placeholders.length === 0) {
     return (
-      <div
-        className="flex flex-col items-center gap-1 py-4 text-center text-muted-foreground"
-        data-testid="secrets-session-empty"
-      >
-        <Icon name="shield-keyhole" className="size-6 opacity-40" />
-        <p className="text-xs">{t('secrets.session.empty')}</p>
-      </div>
+      <PanelSectionEmpty
+        icon="shield-keyhole"
+        title={t('secrets.session.empty')}
+        hint={t('secrets.session.emptyHint')}
+        testId="secrets-session-empty"
+      />
     )
   }
 

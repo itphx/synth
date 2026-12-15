@@ -22,6 +22,15 @@ import { blockCtx, createTestFacade, createTestStorage, fakeEmbed } from '../tes
 
 const tempDirs: string[] = [];
 
+/** Текст блока из результата `load()` (объект `{ content, meta }`). */
+function contentOf(loaded: unknown): string {
+  if (typeof loaded === 'string') return loaded;
+  if (loaded !== null && typeof loaded === 'object' && 'content' in loaded) {
+    return String((loaded as { content: unknown }).content);
+  }
+  return '';
+}
+
 /** Каталог корпуса с одним файлом `deploy.md`. */
 async function makeCorpus(text: string): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), 'synth-recall-'));
@@ -70,11 +79,16 @@ describe('блок recall: инстансный и проектный индек
     await provider.indexManager.whenIdle();
 
     const block = createRecallBlock(provider);
-    const content = String(await block.load(blockCtx({ projectId: 'p1', query: 'деплой' })));
+    const loaded = await block.load(blockCtx({ projectId: 'p1', query: 'деплой' }));
+    const content = contentOf(loaded);
 
     expect(content.split('\n')[0]).toBe(RECALL_BLOCK_HEADER);
     expect(content).toContain('Деплой проекта идёт через Fleet.');
     expect(content).toContain('Деплой инстанса идёт через Fleet.');
+    // itemCount — число строк-фрагментов выдачи.
+    const lines = content.split('\n').filter((line) => line.startsWith('- '));
+    expect(loaded).toMatchObject({ meta: { itemCount: lines.length } });
+    expect(lines.length).toBeGreaterThan(0);
   });
 
   it('одинаковый chunkId из разных индексов не склеивается', async () => {
@@ -111,7 +125,7 @@ describe('блок recall: инстансный и проектный индек
     );
 
     const block = createRecallBlock(provider);
-    const content = String(await block.load(blockCtx({ projectId: 'p1', query: 'деплой' })));
+    const content = contentOf(await block.load(blockCtx({ projectId: 'p1', query: 'деплой' })));
     const lines = content.split('\n').filter((line) => line.startsWith('- '));
     // Дедуп по `indexId:chunkId`: фрагменты обоих индексов остаются.
     expect(lines).toHaveLength(projectChunks.length + instanceChunks.length);
@@ -140,7 +154,7 @@ describe('блок recall: инстансный и проектный индек
     const block = createRecallBlock(provider);
     const first = await block.load(blockCtx({ projectId: 'p1', query: 'деплой' }));
     const second = await block.load(blockCtx({ projectId: 'p1', query: 'деплой' }));
-    expect(first).toBe(second);
+    expect(first).toEqual(second);
   });
 
   it('устаревший индекс → пометка RECALL_STALE_NOTICE', async () => {
@@ -162,7 +176,7 @@ describe('блок recall: инстансный и проектный индек
     dimension = 8;
 
     const block = createRecallBlock(provider);
-    const content = String(await block.load(blockCtx({ projectId: 'p1', query: 'деплой' })));
+    const content = contentOf(await block.load(blockCtx({ projectId: 'p1', query: 'деплой' })));
     expect(content).toContain(RECALL_STALE_NOTICE);
   });
 
@@ -179,7 +193,7 @@ describe('блок recall: инстансный и проектный индек
     await provider.indexManager.whenIdle();
 
     const block = createRecallBlock(provider);
-    const content = String(await block.load(blockCtx({ query: 'деплой' })));
+    const content = contentOf(await block.load(blockCtx({ query: 'деплой' })));
     expect(content).toContain('Деплой инстанса идёт через Fleet.');
   });
 });

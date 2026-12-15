@@ -29,6 +29,11 @@ export interface PromptBlock {
    * — трек ведётся отдельно (по образцу блока `instructions`, ADR-069 §11).
    */
   source?: 'builtin' | 'provider';
+  /**
+   * ADR-160: метаданные провайдера блока (из `PromptBlockContent.meta`).
+   * В system-текст **не** идут — только для учёта (например, `factIds`).
+   */
+  meta?: Record<string, unknown>;
 }
 
 const TIER_ORDER: Record<PromptTier, number> = {

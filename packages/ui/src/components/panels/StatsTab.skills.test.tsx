@@ -30,6 +30,8 @@ const mocks = vi.hoisted(() => ({
   getSessionPrompt: vi.fn(),
   getSessionMcpEffective: vi.fn(),
   getSessionSkills: vi.fn(),
+  getSessionMemory: vi.fn(),
+  getProviderStats: vi.fn(),
 }))
 
 vi.mock('@/lib/api/synthApi', () => ({ synthApi: mocks }))
@@ -133,6 +135,8 @@ beforeEach(() => {
   mocks.getSessionPrompt.mockResolvedValue(promptInfo)
   mocks.getSessionMcpEffective.mockResolvedValue({ servers: [], enabled: [], disabled: [], mcpServers: [], mcpDisabledServers: [] })
   mocks.getSessionSkills.mockResolvedValue(skillsEffective())
+  mocks.getSessionMemory.mockResolvedValue(null)
+  mocks.getProviderStats.mockResolvedValue(null)
 
   useUIStore.setState({
     activeCenterTabId: 'tab-1',

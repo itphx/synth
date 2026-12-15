@@ -47,6 +47,17 @@ export interface PromptMemoryBlock {
   estTokens: number;
   /** Статус блока в манифесте промпта (`loaded`/`truncated`/`empty`/…). */
   status: PromptManifestStatus;
+  /**
+   * ADR-160: id фактов, попавших в этот блок (для блока `facts`; аддитивно —
+   * старые записи без поля валидны; для recall допустимо, если провайдер
+   * передал).
+   */
+  factIds?: string[];
+  /**
+   * Число единиц блока (фактов — для `facts`, фрагментов — для `recall`),
+   * если провайдер его сообщил. Аддитивно: старые записи без поля валидны.
+   */
+  itemCount?: number;
 }
 
 /**

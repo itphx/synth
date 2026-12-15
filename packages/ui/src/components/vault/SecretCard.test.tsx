@@ -231,9 +231,8 @@ describe('SecretCard — описание и ссылки (PROP-145, шаг 2c)'
     expect(remove.disabled).toBe(true)
     expect(remove.getAttribute('title')).toBe(enDict['secrets.refs.deleteBlocked'])
     expect(remove.getAttribute('aria-label')).toBe(enDict['secrets.refs.deleteBlocked'])
-    expect(query('secret-gitverse-delete-blocked')!.textContent).toBe(
-      enDict['secrets.refs.deleteBlocked'],
-    )
+    // Отдельной видимой строки-предупреждения в карточке нет — только тултип кнопки.
+    expect(query('secret-gitverse-delete-blocked')).toBeNull()
   })
 
   it('без права записи ссылки видны, но действий и подсказки об удалении нет', async () => {
@@ -397,9 +396,12 @@ describe('SecretCard — идентификатор записи (ADR-151)', () 
     // Моно-шрифт: идентификатор читается посимвольно (его переписывают в API).
     expect(id!.className).toContain('font-mono')
     // Подпись поля — в той же строке, из словаря (ru/en паритет).
-    const row = id!.parentElement!
+    const row = id!.closest('div')!
     expect(row.textContent).toContain(enDict['secrets.meta.id'])
     expect(row.textContent).toContain('sec_7f3a91')
+    // id и кнопка копирования прижаты вправо (как значения соседних полей).
+    expect(row.className).toContain('justify-between')
+    expect(id!.parentElement!.className).toContain('justify-end')
   })
 
   it('кнопка копирования кладёт id в буфер и показывает тост', async () => {
@@ -515,7 +517,7 @@ describe('SecretCard — состояние записи (ADR-151)', () => {
     ['revoked', 'secrets.state.revoked', 'bg-destructive'],
   ]
 
-  it.each(CASES)('%s — бейдж: подпись, цвет, title и aria-label', async (state, labelKey, color) => {
+  it.each(CASES)('%s — бейдж: подпись, цвет и data-state', async (state, labelKey, color) => {
     await renderCard({ secret: stateMeta(state) })
 
     const badge = query('secret-gitverse-state')
@@ -523,11 +525,8 @@ describe('SecretCard — состояние записи (ADR-151)', () => {
     expect(badge!.textContent).toBe(enDict[labelKey])
     // Цвет — по смыслу состояния; смысл при этом читается из текста.
     expect(badge!.className).toContain(color)
-    expect(badge!.getAttribute('data-state')).toBe(state)
-    expect(badge!.getAttribute('title')).toBe(enDict[labelKey])
-    expect(badge!.getAttribute('aria-label')).toBe(
-      `${enDict['secrets.meta.state']}: ${enDict[labelKey]}`,
-    )
+    // Состояние продублировано data-атрибутом корня карточки.
+    expect(query('secret-gitverse')!.getAttribute('data-state')).toBe(state)
   })
 
   it('pending: «Вписать значение» есть, ротации и отзыва нет', async () => {
@@ -535,7 +534,8 @@ describe('SecretCard — состояние записи (ADR-151)', () => {
 
     const fill = query('secret-gitverse-fill') as HTMLButtonElement
     expect(fill).toBeTruthy()
-    expect(fill.textContent).toContain(enDict['secrets.action.fillValue'])
+    // Действия карточки — иконочные кнопки: подпись в `title`/`aria-label`.
+    expect(fill.getAttribute('title')).toBe(enDict['secrets.action.fillValue'])
     expect(fill.getAttribute('aria-label')).toBe(enDict['secrets.action.fillValue'])
     // Ротация и отзыв бессмысленны: значения нет, отзывать нечего.
     expect(query('secret-gitverse-rotate')).toBeNull()
@@ -602,7 +602,7 @@ describe('SecretCard — состояние записи (ADR-151)', () => {
 
     const restore = query('secret-gitverse-restore') as HTMLButtonElement
     expect(restore).toBeTruthy()
-    expect(restore.textContent).toContain(enDict['secrets.action.restore'])
+    expect(restore.getAttribute('aria-label')).toBe(enDict['secrets.action.restore'])
     expect(query('secret-gitverse-delete')).toBeTruthy()
     expect(query('secret-gitverse-rotate')).toBeNull()
     expect(query('secret-gitverse-revoke')).toBeNull()
@@ -619,7 +619,7 @@ describe('SecretCard — состояние записи (ADR-151)', () => {
 
     const extend = query('secret-gitverse-extend') as HTMLButtonElement
     expect(extend).toBeTruthy()
-    expect(extend.textContent).toContain(enDict['secrets.action.extend'])
+    expect(extend.getAttribute('aria-label')).toBe(enDict['secrets.action.extend'])
     expect(query('secret-gitverse-rotate')).toBeTruthy()
     expect(query('secret-gitverse-delete')).toBeTruthy()
     // Отзыв и восстановление истёкшей записи не предлагаются: сначала срок.
@@ -734,5 +734,67 @@ describe('SecretCard — вид kv (ADR-151)', () => {
     })
     // Значения не остаются в разметке карточки после отправки.
     expect(document.body.innerHTML).not.toContain('token-one')
+  })
+})
+
+/**
+ * Кит правой панели: карточка секрета — `PanelCard` (корень `li`, шапка с
+ * иконкой/бейджами, сворачиваемые подробности). Детали свёрнуты по умолчанию,
+ * но их содержимое остаётся в DOM; предупреждение о блокировке удаления и формы
+ * живут вне `<details>`.
+ */
+describe('SecretCard — кит PanelCard', () => {
+  it('корень — li, шапка с иконкой и бейджами, детали — свёрнутый details', async () => {
+    await renderCard({ secret: meta({ hasRefresh: true }), refs: REFS })
+
+    const root = query('secret-gitverse')!
+    expect(root.tagName).toBe('LI')
+    expect(root.querySelector('svg')).toBeTruthy()
+    // Бейдж вида и refresh — в шапке карточки.
+    expect(root.textContent).toContain(enDict['secrets.kind.token'])
+    expect(root.textContent).toContain('refresh')
+
+    const details = query('secret-gitverse-details') as HTMLDetailsElement
+    expect(details).toBeTruthy()
+    expect(details.tagName).toBe('DETAILS')
+    expect(details.open).toBe(false)
+    // Содержимое подробностей — в DOM (id, маска, метаданные, ссылки).
+    expect(details.textContent).toContain('sec_1')
+    expect(details.textContent).toContain('mask:0123456789abcdef')
+    expect(details.textContent).toContain(enDict['secrets.meta.createdBy'])
+    expect(query('secret-gitverse-id')!.closest('details')).toBe(details)
+    expect(query('secret-gitverse-refs')!.closest('details')).toBe(details)
+  })
+
+  it('описание и подсказка состояния — в теле карточки (вне details)', async () => {
+    await renderCard({ secret: stateMeta('revoked', { description: DESCRIPTION }) })
+
+    const description = query('secret-gitverse-description')!
+    expect(description.closest('details')).toBeNull()
+    const hint = query('secret-gitverse-state-hint')!
+    expect(hint.textContent).toBe(enDict['secrets.hint.revoked'])
+    expect(hint.closest('details')).toBeNull()
+    expect(hint.className).toContain('text-destructive')
+  })
+
+  it('блокировка удаления — только в подписи кнопки, отдельной строки нет', async () => {
+    await renderCard({ refs: REFS })
+    expect(query('secret-gitverse-delete-blocked')).toBeNull()
+    expect(query('secret-gitverse-delete')!.getAttribute('title')).toBe(
+      enDict['secrets.refs.deleteBlocked'],
+    )
+  })
+
+  it('формы значения и продления — в теле карточки (вне details)', async () => {
+    await renderCard({ secret: stateMeta('expired') })
+
+    await clickTestId('secret-gitverse-extend')
+    const form = query('secret-gitverse-extend-form')!
+    expect(form).toBeTruthy()
+    expect(form.closest('details')).toBeNull()
+    // Действия — иконочные кнопки кита (иконка внутри, подпись в aria-label).
+    const extend = query('secret-gitverse-extend') as HTMLButtonElement
+    expect(extend.querySelector('svg')).toBeTruthy()
+    expect(extend.getAttribute('title')).toBe(enDict['secrets.action.extend'])
   })
 })

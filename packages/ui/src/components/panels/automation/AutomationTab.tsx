@@ -16,6 +16,7 @@ import { useSessionsStore } from '@/stores/sessionsStore'
 import { useTimersStore } from '@/stores/timersStore'
 import { useUIStore } from '@/stores/useUIStore'
 import { PanelTab } from '../PanelTab'
+import { usePanelTabActive } from '../panelTabActive'
 import { PanelSectionEmpty, PanelSectionHeader } from '../PanelSection'
 import { AutomationCard, type AutomationCardAction, type AutomationCardField } from './AutomationCard'
 import { AutomationHistory, type AutomationHistoryEntry } from './AutomationHistory'
@@ -86,6 +87,8 @@ function truncate(text: string | undefined, max = COMMENT_MAX): string {
 export const AutomationTab: React.FC = () => {
   const { t, locale } = useI18n()
   const { notify } = useNotification()
+  // Вкладка видима: скрытая (посещённая ранее) не опрашивает сервер.
+  const tabActive = usePanelTabActive()
 
   // Скоуп: сессия активного контекста и её проект.
   const { projectId, sessionId } = useActiveProject()
@@ -179,7 +182,9 @@ export const AutomationTab: React.FC = () => {
   }, [loadTimers, projectId, scope, sessionId])
 
   // Списки: первичная загрузка + перечитывание раз в 5 с, пока вкладка активна.
+  // Скрытая вкладка не опрашивает сервер; при возврате опрос возобновляется.
   useEffect(() => {
+    if (!tabActive) return
     let disposed = false
     const refresh = async () => {
       await Promise.all([loadSchedules(), refreshTimers()])
@@ -193,7 +198,7 @@ export const AutomationTab: React.FC = () => {
       disposed = true
       clearInterval(timer)
     }
-  }, [loadSchedules, refreshTimers])
+  }, [loadSchedules, refreshTimers, tabActive])
 
   // Тикер обратного отсчёта.
   useEffect(() => {
@@ -813,7 +818,7 @@ export const AutomationTab: React.FC = () => {
   )
 
   return (
-    <PanelTab>
+    <PanelTab loading={loading && schedules === null}>
       {/* Фильтры вида + состояния и переключатель скоупа. */}
       <div className="space-y-2" data-testid="automation-filters">
         <div
@@ -884,17 +889,6 @@ export const AutomationTab: React.FC = () => {
           data-testid="automation-error"
         >
           {t('automation.loadError', { error: loadError })}
-        </div>
-      )}
-
-      {loading && schedules === null && (
-        <div
-          role="status"
-          className="flex items-center justify-center gap-2 py-3 text-xs text-muted-foreground"
-          data-testid="automation-loading"
-        >
-          <Icon name="loader-2" className="size-3.5 animate-spin" />
-          {t('common.loading')}
         </div>
       )}
 

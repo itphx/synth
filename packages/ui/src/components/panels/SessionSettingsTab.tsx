@@ -26,7 +26,7 @@ import { ExpandableListRow, RowBadge } from './ExpandableListRow'
 import { Tooltip, TooltipTrigger, TooltipContent } from '../ui/tooltip'
 import { SelectContent, SelectItem } from '../ui/select'
 import { InfoField as Field, InfoSection as Section, ModelPairSelect, SelectField, SliderField } from '../ui/settings'
-import { PanelTab } from './PanelTab'
+import { PanelTab, usePanelTabLoading } from './PanelTab'
 import { useWorktreesStore } from '@/stores/worktreesStore'
 import { mcpRevisionForSession, useMcpStore } from '@/stores/mcpStore'
 import { skillsRevisionForSession, useSkillsStore } from '@/stores/skillsStore'
@@ -356,6 +356,10 @@ export function SessionSettingsTab() {
   // ADR-126 §11: per-session скиллы (вкл/выкл), аналог MCP-скоупа
   const [sessionSkills, setSessionSkills] = useState<EffectiveSkillEntry[]>([])
   const [skillsLoading, setSkillsLoading] = useState(false)
+
+  // Загрузка MCP- и skill-скоупов — общей полосой вкладки, без строк в потоке.
+  usePanelTabLoading(mcpLoading && mcpEffective.length === 0)
+  usePanelTabLoading(skillsLoading && sessionSkills.length === 0)
 
   // ADR-071 §2.3: per-session override политики инструментов ('' = следовать глобальной)
   const [toolsPolicy, setToolsPolicy] = useState<ToolsPolicy | ''>('')
@@ -1360,9 +1364,7 @@ export function SessionSettingsTab() {
 
         {(mcpEffective.length > 0 || mcpLoading) && (
           <Section title={t('sessionSettings.mcp.title')}>
-            {mcpLoading && mcpEffective.length === 0 ? (
-              <div className="text-xs text-muted-foreground">{t('common.loading')}</div>
-            ) : (
+            {mcpLoading && mcpEffective.length === 0 ? null : (
               <div className="flex flex-col gap-1.5" data-testid="session-mcp-list">
                 {mcpEffective.map((srv) => (
                   <ExpandableListRow
@@ -1406,9 +1408,7 @@ export function SessionSettingsTab() {
 
         {(sessionSkills.length > 0 || skillsLoading) && (
           <Section title={t('sessionSettings.skills.title')}>
-            {skillsLoading && sessionSkills.length === 0 ? (
-              <div className="text-xs text-muted-foreground">{t('common.loading')}</div>
-            ) : (
+            {skillsLoading && sessionSkills.length === 0 ? null : (
               <div className="flex flex-col gap-1.5" data-testid="session-skills-list">
                 {sessionSkills.map((skill) => (
                   <ExpandableListRow
@@ -1803,6 +1803,9 @@ function WorktreeSelector({ sessionId, projectId }: { sessionId: string; project
   const boundId = session?.worktree?.worktree_id ?? ''
   const { run, isPending } = usePanelSettingSave({ sessionId })
 
+  // Загрузка списка worktree — общей полосой вкладки, без строки в потоке.
+  usePanelTabLoading(loading && !worktrees)
+
   useEffect(() => {
     if (!projectId) return
     void refresh(projectId)
@@ -1852,9 +1855,6 @@ function WorktreeSelector({ sessionId, projectId }: { sessionId: string; project
         ))}
       </select>
       <div className="text-[0.625rem] text-muted-foreground/60">{t('worktrees.session.hint')}</div>
-      {loading && !worktrees && (
-        <div className="text-[0.625rem] text-muted-foreground/60">{t('worktrees.loading')}</div>
-      )}
       {worktrees && worktrees.length === 0 && (
         <div className="text-[0.625rem] text-muted-foreground/60" data-testid="session-worktrees-empty">
           {t('worktrees.session.empty')}

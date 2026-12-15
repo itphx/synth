@@ -269,7 +269,7 @@ project.memory.provider задан      → он
 ### Метрики и события
 
 - `synth_memory_*` получают лейблы `provider` (число провайдеров) и `audience` (`agent`/`shared`) — кардинальность мала и ограничена;
-- `memory.updated` получает `provider` в payload (иначе UI не знает, что перечитывать); `audience`/`scope` в payload **не** уходят — это данные факта, а не адрес перечитывания.
+- `memory.updated` получает `provider` в payload (иначе UI не знает, что перечитывать); `audience`/`scope` в payload **не** уходят — это данные факта, а не адрес перечитывания. Событие входит в `USER_FACING_INSTANCE_EVENTS` (`packages/backend/src/events/instance-events.ts`) — доставляется **обычному `USER`** (payload без текстов фактов — инвариант 13), иначе правая панель «Память» у него не обновляется живьём.
 
 ### UI
 
@@ -283,7 +283,9 @@ project.memory.provider задан      → он
 Дополнительно:
 
 - действия провайдера («Отключить» в проекте, «Очистить данные» проекта, «Очистить данные инстанса») — только в админ-разделе «Настройки → Память» (секция «Действия с провайдером»: селектор проекта, inline-подтверждение, показ результата/ошибки; `MemorySettings.tsx` + `settings/MemoryProviderActions.tsx`); во вкладке правой панели их нет — там остаётся подключение провайдера к проекту (селектор + «Подключить»);
-- в списке фактов — колонки/бейджи `audience` (`agent`/`shared`), `scope` (`project`/`projects`/`instance`), `tags`; фильтры по ним; правка видимости (владелец проекта/`ADMIN`);
+- в списке фактов — фильтры чипами сверху (в стиле «Процессы»/«Автоматизация»): переключатель области «Проектные | Инстансные» (`projectId` + `scope: ['project','projects']` либо `scope: 'instance'`), чип «В промпте» (по умолчанию включён — `ids` по `lastContext.facts.factIds` последнего хода), статус-чипы (`active`/`candidate`/`superseded`/`retracted`, повторный клик — все), чипы аудитории (`agent`/`shared`), теги и роль агента;
+- карточки фактов и индексов — компактные на китовом `PanelCard` (`components/ui/PanelCard.tsx`: бейджи `PANEL_BADGE`/тона `PANEL_TONE_CLASS`): основное — текст/имя + бейдж, детали (область/аудитория/теги/роль/id/даты) — в сворачиваемых «Подробностях», действия иконочные («Видимость» — форма правки, «Пересобрать» — у индексов); список — «показано X из Y» и «Показать ещё»; секция «Статус» провайдера — в самом низу вкладки; live-обновление — `MemoryTab` подписан на `useMemoryStore.revision` (`memory.updated`); правка видимости — владелец проекта/`ADMIN` (права проверяет сервер);
+- факты в промпте: блок `facts` возвращает `meta.factIds` (id фактов, попавших в блок) → `PromptBlockContent.meta` → `PromptBlock.meta` → `promptMeta.memory.facts.factIds` (по нему работает фильтр «В промпте»);
 - настройки провайдера — секция в админ-разделе «Плагины» (поля из `provides.settings`), включая `agentMemory.enabled` (фича индивидуальной памяти отключаема);
 - плагинные тулы показываются в правой панели «Статистика» (`toolsDetail` = `listBuiltin()` + `listPlugin()`, source `plugin`) — сейчас там только встроенные.
 
@@ -336,11 +338,13 @@ project.memory.provider задан      → он
 | Секреты: `facade.secrets`, обфускация на записи, `MEMORY_SECRET_REJECTED`, политика `scoped-memory` | `packages/core/src/engine/plugins/secrets-service.ts`, `packages/core/src/engine/plugins/scoped-memory.ts`, `packages/core/src/maintenance/doctor.ts` (`memory-secrets`) |
 | Скоупы факта (`audience`/`scope`/`projectIds`/`agentRole`/`tags`), видимость, сортировка, `agentFactsLimit` | `packages/core/src/storage/ports/memory-fact-repository.ts`, `packages/plugin-memory/src/{provider,tags}.ts`, `packages/plugin-memory/src/engine/*` |
 | Портал: провайдеры/статистика/очистка, фильтры фактов, `PATCH /facts/:id`, аудит `memory` | `packages/core/src/server/routes/memory.ts`, `packages/core/src/server/routes/sessions-summary.ts` (`GET /:id/memory`) |
-| Метрики (`provider`/`audience`), события (`memory.updated` с `provider`) | `packages/core/src/metrics/collectors/memory.ts`, `packages/core/src/events/memory-events.ts`, `packages/shared/src/types/{bus-events,egress}.ts` |
+| Видимость в проекте (`projectId` у `/memory/facts` = видимые: `project` + `scope:'projects'` с проектом + `instance`; то же у `/providers/:name/stats` и `facts.active` у `/sessions/:id/memory`); `scope` списком, `ids`, `total` под фильтрами | `packages/core/src/memory/fact-visibility.ts` (`factVisibleInProject`/`factScopeOf`/`factAudienceOf`), `routes/memory.ts`, `routes/sessions-summary.ts` |
+| Факты в промпте: `meta.factIds` блока → `PromptBlockContent.meta` → `PromptBlock.meta` → `promptMeta.memory.facts.factIds` | `packages/shared/src/types/{prompt-blocks,prompt}.ts`, `packages/plugin-memory/src/blocks/facts-block.ts`, `packages/core/src/engine/context/prompt-blocks.ts`, `packages/core/src/engine/orchestrator/phases/process-setup.ts` (`collectMemoryPromptContext`) |
+| Метрики (`provider`/`audience`), события (`memory.updated` с `provider`, доставка `USER` через `USER_FACING_INSTANCE_EVENTS`) | `packages/core/src/metrics/collectors/memory.ts`, `packages/core/src/events/memory-events.ts`, `packages/shared/src/types/{bus-events,egress}.ts`, `packages/backend/src/events/instance-events.ts` |
 | CLI `synth memory providers|stats|clear` | `packages/core/src/cli/memory-commands.ts` |
 | Пайплайны плагина (`plugin:synth-memory:*`), синхронизация шаблонов | `packages/core/src/engine/pipelines/plugin-pipelines.ts`; `engine/pipelines/builtin.ts` удалён |
 | Миграции: PG `059`–`063`, файловые шаги (схема данных v8) | `packages/storage-postgres/src/migrations/059..063-*.ts`, `packages/core/src/storage/memory-migrations.ts`, `packages/core/src/storage/instance-meta.ts` |
-| UI: вкладка «Память» (состояния провайдера, скоупы/теги) + секция действий провайдера в админ-настройках «Память» | `packages/ui/src/components/panels/MemoryTab.tsx`, `packages/ui/src/components/panels/memory/*`, `packages/ui/src/components/settings/{MemorySettings,MemoryProviderActions}.tsx`, `packages/ui/src/lib/api/{memory,plugins}.ts` |
+| UI: вкладка «Память» (состояния провайдера, скоупы/теги; фильтры-чипы, «В промпте», карточки на `PanelCard`, «Статус» внизу, live по `useMemoryStore.revision`) + секция действий провайдера в админ-настройках «Память» | `packages/ui/src/components/panels/MemoryTab.tsx`, `packages/ui/src/components/panels/memory/*`, `packages/ui/src/components/ui/PanelCard.tsx`, `packages/ui/src/components/settings/{MemorySettings,MemoryProviderActions}.tsx`, `packages/ui/src/lib/api/{memory,plugins}.ts` |
 | Спецификации | [docs/MEMORY.md](../MEMORY.md), [docs/PLUGINS.md](../PLUGINS.md) (+EN), [docs/PIPELINES.md](../PIPELINES.md) §2.16, [docs/API_V2.md](../API_V2.md) §5.38, [docs/UPGRADE.md](../UPGRADE.md) |
 
 ## План фаз
@@ -397,6 +401,7 @@ project.memory.provider задан      → он
 
 ## История
 
+- 2026-12-15 — **Актуализация (UI/портал/промпт):** карточки правой панели на `PanelCard`; фильтры «Проектные/Инстансные», «В промпте» (`lastContext.facts.factIds`), статус/аудитория; `projectId` у `GET /memory/facts` — видимые в проекте (общий `fact-visibility.ts`, то же для `facts.active` у `/sessions/:id/memory`), `scope` списком, `ids`; `promptMeta.memory.facts.factIds`; `memory.updated` доставляется обычному `USER`; live по `useMemoryStore.revision`.
 - 2026-12-15 — **Ф12 (документация):** статус уточнён (Ф1–Ф12 сделаны, остаток — Ф13 деплой/приёмка), добавлен раздел «Статус в коде», в плане фаз отмечены Ф1–Ф12; переписаны `docs/MEMORY.md`, `docs/PLUGINS.md` (RU/EN), `docs/PIPELINES.md` §2.16, `docs/API_V2.md` (RU/EN) §5.38, добавлены записи в `docs/UPGRADE.md` (0.15.0) и CHANGELOG (RU/EN).
 - 2026-12-14 — решения по открытым вопросам приняты при старте реализации (Ф1–Ф11: реестр провайдеров, политика проекта, `provides.settings`/`pipelines`, `facade.secrets`, скоупы факта, портал, метрики, CLI, миграции PG `059`–`063` и файловая схема v8).
 - 2026-12-14 — PROP-148 принят как ADR-160 (источник PROP-148 удалён).

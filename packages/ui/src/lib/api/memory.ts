@@ -169,8 +169,10 @@ export interface MemoryFactListParams {
   projectId?: string
   /** ADR-160: фильтр по аудитории факта. */
   audience?: MemoryFactAudience
-  /** ADR-160: фильтр по области видимости факта. */
-  scope?: MemoryFactScope
+  /** ADR-160: фильтр по области видимости факта (значение или список через запятую). */
+  scope?: MemoryFactScope | MemoryFactScope[]
+  /** ADR-160: фильтр по id фактов (уходит как `ids=a,b`). */
+  ids?: string[]
   /** ADR-160: фильтр по роли агента-владельца. */
   agentRole?: string
   /** ADR-160: фильтр по тегам (уходит как `tags=a,b`). */
@@ -474,7 +476,12 @@ export const memoryApi = {
       projectId: params.projectId,
       provider: params.provider,
       audience: params.audience,
-      scope: params.scope,
+      scope: Array.isArray(params.scope)
+        ? params.scope.length > 0
+          ? params.scope.join(',')
+          : undefined
+        : params.scope,
+      ids: params.ids && params.ids.length > 0 ? params.ids.join(',') : undefined,
       agentRole: params.agentRole,
       tags: params.tags && params.tags.length > 0 ? params.tags.join(',') : undefined,
       limit: params.limit ?? MEMORY_FACTS_DEFAULT_LIMIT,

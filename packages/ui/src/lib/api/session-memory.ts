@@ -26,6 +26,10 @@ export interface SessionMemoryBlock {
   estTokens: number
   /** Что произошло с блоком. */
   status: SessionMemoryBlockStatus
+  /** ADR-160: id фактов, попавших в блок фактов последнего хода. */
+  factIds?: string[]
+  /** ADR-160: число фактов (facts) или фрагментов (recall) в блоке. */
+  itemCount?: number
 }
 
 /** Блоки памяти из последнего хода сессии. */

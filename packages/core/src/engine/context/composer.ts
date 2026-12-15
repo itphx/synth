@@ -83,6 +83,19 @@ function memoryPluginBlockOwner(
   return null;
 }
 
+/**
+ * ADR-160: метаданные провайдера блока — переносим в `PromptBlock.meta`,
+ * только если это plain object (не массив/null); ошибка чтения не роняет ход.
+ */
+function extractProviderBlockMeta(meta: unknown): Record<string, unknown> | undefined {
+  try {
+    if (typeof meta !== 'object' || meta === null || Array.isArray(meta)) return undefined;
+    return meta as Record<string, unknown>;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Человекочитаемые подписи блоков манифеста (UI локализует по `key`). */
 const PROMPT_BLOCK_LABELS: Record<string, string> = {
   role: 'Role prompt',
@@ -961,6 +974,7 @@ export class SystemPromptComposer {
       let content = '';
       let status: PromptManifestStatus | undefined;
       let provenance = registration.provenance;
+      let meta: Record<string, unknown> | undefined;
 
       try {
         const loaded = await provider.load(providerCtx);
@@ -972,6 +986,7 @@ export class SystemPromptComposer {
           content = loaded.content ?? '';
           provenance = loaded.provenance ?? provenance;
           status = loaded.status;
+          meta = extractProviderBlockMeta(loaded.meta);
         }
       } catch (err) {
         // Деградация: ошибка провайдера не роняет ход (ADR-090).
@@ -1039,6 +1054,7 @@ export class SystemPromptComposer {
           order: provider.order,
           content: truncated.content,
           ...(provenance ? { provenance } : {}),
+          ...(meta ? { meta } : {}),
           status: 'truncated',
           source: 'provider',
         });
@@ -1052,6 +1068,7 @@ export class SystemPromptComposer {
         content,
         ...(provenance ? { provenance } : {}),
         ...(status ? { status } : {}),
+        ...(meta ? { meta } : {}),
         source: 'provider',
       });
     }

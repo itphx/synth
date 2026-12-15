@@ -9,15 +9,18 @@ interface ToggleProps {
   /** Запрос в полёте: визуально «занят» (лёгкое затемнение, cursor-progress), но остаётся кликабельным
    * (повторы гасит обработчик). */
   pending?: boolean
+  /** `data-testid` кнопки-переключателя (для точечных тестов сценария). */
+  testId?: string
 }
 
-export function Toggle({ enabled, onToggle, ariaLabel, disabled = false, pending = false }: ToggleProps) {
+export function Toggle({ enabled, onToggle, ariaLabel, disabled = false, pending = false, testId }: ToggleProps) {
   return (
     <button
       role="switch"
       aria-checked={enabled}
       aria-label={ariaLabel}
       aria-busy={pending || undefined}
+      data-testid={testId}
       disabled={disabled}
       onClick={onToggle}
       className={cn(

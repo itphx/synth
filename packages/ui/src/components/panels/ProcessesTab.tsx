@@ -12,12 +12,21 @@ import { formatDuration } from '@/lib/formatStats'
 import { openBlockingLogTab, openProcessLogTab } from '@/lib/processTabs'
 import { Icon } from '@/components/icon/Icon'
 import { Button } from '@/components/ui/button'
+import {
+  PanelCard,
+  type PanelCardAction,
+  type PanelCardBadge,
+  type PanelCardDetails,
+  type PanelCardField,
+  type PanelCardTone,
+} from '@/components/ui/PanelCard'
 import { Toggle } from '@/components/ui/Toggle'
 import { useUIStore } from '@/stores/useUIStore'
 import { useSessionsStore } from '@/stores/sessionsStore'
 import { useProcessesStore } from '@/stores/processesStore'
 import { useActiveProject } from '@/hooks/useActiveProject'
 import { PanelTab } from './PanelTab'
+import { usePanelTabActive } from './panelTabActive'
 import { PanelSectionEmpty, PanelSectionHeader } from './PanelSection'
 import { TerminalsSection } from './TerminalsSection'
 import { BlockingRunCard } from './BlockingRunCard'
@@ -65,19 +74,16 @@ const KIND_FILTERS: KindFilter[] = ['all', 'process', 'subagent', 'terminal']
 /** Скоуп показа записей реестра. */
 type RunScope = 'session' | 'project' | 'none'
 
-/** Общий стиль бейджа (как в «Памяти»). */
-const BADGE = 'shrink-0 rounded px-1.5 py-0.5 text-[0.625rem] font-medium'
-
-/** Цвет бейджа статуса фонового прогона. */
-const STATUS_CLASS: Record<string, string> = {
-  running: 'bg-primary/15 text-primary',
-  completed: 'bg-status-success/15 text-status-success',
-  failed: 'bg-destructive/15 text-destructive',
-  cancelled: 'bg-muted text-muted-foreground',
-  // Лимит шагов: прогон закончился, но частично — предупреждающий цвет,
+/** Тон бейджа статуса фонового прогона. */
+const RUN_STATUS_TONE: Record<string, PanelCardTone> = {
+  running: 'primary',
+  completed: 'success',
+  failed: 'error',
+  cancelled: 'muted',
+  // Лимит шагов: прогон закончился, но частично — предупреждающий тон,
   // как у потерянного (`orphaned`).
-  limit: 'bg-status-warning/15 text-status-warning',
-  orphaned: 'bg-status-warning/15 text-status-warning',
+  limit: 'warning',
+  orphaned: 'warning',
 }
 
 /** Иконка вида фоновой работы. */
@@ -136,6 +142,8 @@ function projectSessionIdsOf(projectId: string): string[] {
 export const ProcessesTab: React.FC = () => {
   const { t } = useI18n()
   const { notify } = useNotification()
+  // Вкладка видима: скрытая (посещённая ранее) не опрашивает сервер.
+  const tabActive = usePanelTabActive()
 
   // Фильтр вида фоновой работы и переключатель скоупа («Весь проект»).
   const [kindFilter, setKindFilter] = useState<KindFilter>('all')
@@ -223,6 +231,7 @@ export const ProcessesTab: React.FC = () => {
   // предыдущего — плюс single-flight в сторе), а при повторяющихся «нет
   // ответа» интервал растёт до потолка и сбрасывается успехом.
   useEffect(() => {
+    if (!tabActive) return
     let disposed = false
     let timer: ReturnType<typeof setTimeout> | null = null
     let delay = LIST_REFRESH_MS
@@ -246,7 +255,7 @@ export const ProcessesTab: React.FC = () => {
       disposed = true
       if (timer) clearTimeout(timer)
     }
-  }, [loadScope])
+  }, [loadScope, tabActive])
 
   // Тикер «время работы» для выполняющихся прогонов.
   useEffect(() => {
@@ -510,7 +519,7 @@ export const ProcessesTab: React.FC = () => {
   const sessionOnly = scope === 'session'
 
   return (
-    <PanelTab>
+    <PanelTab loading={loading && runs.length === 0}>
       {/* Фильтры вида + переключатель скоупа. Чипы переносятся внутри своей
           области, тумблер всегда прижат к правому краю строки фильтров. */}
       <div
@@ -565,17 +574,6 @@ export const ProcessesTab: React.FC = () => {
           data-testid="processes-error"
         >
           {stalled ? loadError : t('processes.loadError', { error: loadError })}
-        </div>
-      )}
-
-      {loading && runs.length === 0 && (
-        <div
-          role="status"
-          className="flex items-center justify-center gap-2 py-3 text-xs text-muted-foreground"
-          data-testid="processes-loading"
-        >
-          <Icon name="loader-2" className="size-3.5 animate-spin" />
-          {t('common.loading')}
         </div>
       )}
 
@@ -766,8 +764,9 @@ interface RunCardProps {
 }
 
 /**
- * Карточка фонового прогона — та же форма, что у терминала: шапка (вид,
- * имя, статус, скрипт), строки-подробности и действия внизу справа.
+ * Карточка фонового прогона — `PanelCard`: шапка (вид, имя, статус, бейдж
+ * скрипта), сворачиваемые подробности (строки-поля и итог прогона) и действия
+ * внизу справа.
  */
 function RunCard({
   run,
@@ -791,190 +790,145 @@ function RunCard({
   const isRunning = run.status === 'running'
   const script = scriptName(run)
   const uptimeMs = runUptimeMs(run, now)
+  const testId = `processes-item-${run.id}`
+
+  const fields: PanelCardField[] = []
+  if (run.kind === 'process' && run.cwd) {
+    fields.push({ label: t('processes.row.cwd'), value: run.cwd, mono: true })
+  }
+  if (run.kind === 'subagent' && run.agentRole) {
+    fields.push({ label: t('processes.row.agent'), value: run.agentRole })
+  }
+  fields.push({ label: t('processes.row.session'), value: sessionName, mono: true })
+  if (uptimeMs !== undefined) {
+    fields.push({ label: t('processes.row.uptime'), value: formatDuration(uptimeMs) })
+  }
+  if (!isRunning && run.finishedAt) {
+    fields.push({
+      label: t('processes.row.finished'),
+      value: formatDateTime(run.finishedAt, locale),
+    })
+  }
+  if (!isRunning && run.exitCode !== undefined) {
+    fields.push({ label: t('processes.row.exitCode'), value: String(run.exitCode), mono: true })
+  }
+  if (!isRunning && run.signal) {
+    fields.push({ label: t('processes.row.signal'), value: run.signal, mono: true })
+  }
+
+  // Итог прогона — сворачиваемый блок и у саб-агента, и у процесса: результат
+  // саб-агента — ответ дочерней сессии, у процесса — хвост лога: оба бывают
+  // длинными и растягивали карточку. Высота содержимого ограничена прокруткой.
+  const details: PanelCardDetails[] = [{ fields, testId: `${testId}-details` }]
+  if (run.summary) {
+    details.push({
+      label: t('processes.summary.title'),
+      testId: `processes-summary-${run.id}`,
+      content: (
+        <div className="mt-1 max-h-64 overflow-y-auto whitespace-pre-wrap break-words text-xs text-muted-foreground">
+          {run.summary}
+        </div>
+      ),
+    })
+  }
+
+  const badges: PanelCardBadge[] = []
+  if (script) {
+    badges.push({
+      label: t('scripts.process.badge', { name: script }),
+      tone: 'caution',
+      testId: `processes-script-${run.id}`,
+    })
+  }
+
+  const actions: PanelCardAction[] = []
+  if (isRunning) {
+    actions.push({
+      key: 'stop',
+      icon: 'stop',
+      label: t('processes.action.stop'),
+      onClick: onStop,
+      disabled: busy,
+      testId: `processes-stop-${run.id}`,
+    })
+  }
+  if (run.kind === 'subagent' && run.childSessionId && onOpenSession) {
+    actions.push({
+      key: 'open',
+      icon: 'arrow-right-s',
+      label: t('processes.action.openSession'),
+      onClick: onOpenSession,
+      testId: `processes-open-${run.id}`,
+    })
+  }
+  if (onResume) {
+    actions.push({
+      key: 'resume',
+      icon: 'refresh',
+      label: t('processes.resumeLost'),
+      onClick: onResume,
+      disabled: busy,
+      testId: `processes-resume-${run.id}`,
+    })
+  }
+  if (recoveryExhausted && run.childSessionId) {
+    actions.push({
+      key: 'recovery-retry',
+      icon: 'play',
+      label: t('chat.recovery.retry'),
+      onClick: () => void recovery.retry(),
+      disabled: busy || recovery.retrying,
+      testId: `processes-recovery-retry-${run.id}`,
+    })
+  }
+  if (run.kind === 'process' && onOutput) {
+    actions.push({
+      key: 'output',
+      icon: 'eye',
+      label: t('processes.action.output'),
+      onClick: onOutput,
+      testId: `processes-output-${run.id}`,
+    })
+  }
+  if (script && run.sessionId) {
+    actions.push({
+      key: 'rerun',
+      icon: 'refresh',
+      label: t('scripts.process.rerun'),
+      onClick: () => onRerun(script),
+      disabled: busy,
+      testId: `processes-rerun-${run.id}`,
+    })
+  }
+  if (!isRunning) {
+    actions.push({
+      key: 'remove',
+      icon: 'delete-bin',
+      label: t('processes.action.remove'),
+      onClick: onRemove,
+      disabled: busy,
+      destructive: true,
+      testId: `processes-remove-${run.id}`,
+    })
+  }
 
   return (
-    <li
-      data-testid={`processes-item-${run.id}`}
-      data-kind={run.kind}
-      data-status={run.status}
-      className="min-w-0 space-y-2 rounded-lg border border-border bg-surface-inset p-3"
-    >
-      <div className="flex items-center gap-2 min-w-0">
-        <Icon name={kindIcon(run.kind)} className="size-4 shrink-0 text-muted-foreground" />
-        <span className="min-w-0 flex-1 truncate text-sm font-medium" title={runTitle(run)}>
-          {runTitle(run)}
-        </span>
-        {script && (
-          <span
-            className={cn(BADGE, 'bg-status-caution/15 text-status-caution')}
-            data-testid={`processes-script-${run.id}`}
-          >
-            {t('scripts.process.badge', { name: script })}
-          </span>
-        )}
-        <span
-          className={cn(BADGE, STATUS_CLASS[run.status] ?? 'bg-muted text-muted-foreground')}
-          data-testid={`processes-status-${run.id}`}
-        >
-          {isRunning && <Icon name="loader-2" className="mr-1 inline size-3 animate-spin" />}
-          {t(`processes.status.${run.status}`)}
-        </span>
-      </div>
-
-      <dl className="grid grid-cols-1 gap-x-4 gap-y-0.5 text-xs text-muted-foreground min-w-0">
-        {run.kind === 'process' && run.cwd && (
-          <Row label={t('processes.row.cwd')} value={run.cwd} mono />
-        )}
-        {run.kind === 'subagent' && run.agentRole && (
-          <Row label={t('processes.row.agent')} value={run.agentRole} />
-        )}
-        <Row label={t('processes.row.session')} value={sessionName} mono />
-        {uptimeMs !== undefined && (
-          <Row label={t('processes.row.uptime')} value={formatDuration(uptimeMs)} />
-        )}
-        {!isRunning && run.finishedAt && (
-          <Row label={t('processes.row.finished')} value={formatDateTime(run.finishedAt, locale)} />
-        )}
-        {!isRunning && run.exitCode !== undefined && (
-          <Row label={t('processes.row.exitCode')} value={String(run.exitCode)} mono />
-        )}
-        {!isRunning && run.signal && (
-          <Row label={t('processes.row.signal')} value={run.signal} mono />
-        )}
-      </dl>
-
-      {/* Итог прогона — свёрнут в `details` и у саб-агента, и у процесса.
-          Результат саб-агента — ответ дочерней сессии, у процесса — хвост
-          лога: оба бывают длинными и растягивали карточку. Нативный
-          `summary` даёт клавиатуру и фокус «из коробки», высота содержимого
-          ограничена прокруткой. Стрелка: свёрнуто — вправо, раскрыто — вниз. */}
-      {run.summary && (
-        <details
-          className="group min-w-0"
-          data-testid={`processes-summary-${run.id}`}
-        >
-          <summary className="flex w-fit cursor-pointer list-none items-center gap-1 rounded text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-            <Icon
-              name="arrow-right-s"
-              className="size-3.5 shrink-0 transition-transform group-open:rotate-90"
-            />
-            {t('processes.summary.title')}
-          </summary>
-          <div className="mt-1 max-h-64 overflow-y-auto whitespace-pre-wrap break-words text-xs text-muted-foreground">
-            {run.summary}
-          </div>
-        </details>
-      )}
-
-      <div className="flex flex-wrap items-center justify-end gap-1">
-        {isRunning && (
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={onStop}
-            disabled={busy}
-            title={t('processes.action.stop')}
-            aria-label={t('processes.action.stop')}
-            data-testid={`processes-stop-${run.id}`}
-          >
-            <Icon name="stop" className="size-4" />
-          </Button>
-        )}
-        {run.kind === 'subagent' && run.childSessionId && onOpenSession && (
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={onOpenSession}
-            title={t('processes.action.openSession')}
-            aria-label={t('processes.action.openSession')}
-            data-testid={`processes-open-${run.id}`}
-          >
-            <Icon name="arrow-right-s" className="size-4" />
-          </Button>
-        )}
-        {onResume && (
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={onResume}
-            disabled={busy}
-            title={t('processes.resumeLost')}
-            aria-label={t('processes.resumeLost')}
-            data-testid={`processes-resume-${run.id}`}
-          >
-            <Icon name="refresh" className="size-4" />
-          </Button>
-        )}
-        {recoveryExhausted && run.childSessionId && (
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={() => void recovery.retry()}
-            disabled={busy || recovery.retrying}
-            title={t('chat.recovery.retry')}
-            aria-label={t('chat.recovery.retry')}
-            data-testid={`processes-recovery-retry-${run.id}`}
-          >
-            <Icon name="play" className="size-4" />
-          </Button>
-        )}
-        {run.kind === 'process' && onOutput && (
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={onOutput}
-            title={t('processes.action.output')}
-            aria-label={t('processes.action.output')}
-            data-testid={`processes-output-${run.id}`}
-          >
-            <Icon name="eye" className="size-4" />
-          </Button>
-        )}
-        {script && run.sessionId && (
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={() => onRerun(script)}
-            disabled={busy}
-            title={t('scripts.process.rerun')}
-            aria-label={t('scripts.process.rerun')}
-            data-testid={`processes-rerun-${run.id}`}
-          >
-            <Icon name="refresh" className="size-4" />
-          </Button>
-        )}
-        {!isRunning && (
-          <Button
-            variant="ghost"
-            size="icon"
-            className="hover:text-destructive"
-            onClick={onRemove}
-            disabled={busy}
-            title={t('processes.action.remove')}
-            aria-label={t('processes.action.remove')}
-            data-testid={`processes-remove-${run.id}`}
-          >
-            <Icon name="delete-bin" className="size-4" />
-          </Button>
-        )}
-      </div>
-    </li>
-  )
-}
-
-/** Строка «лейбл — значение» в карточке прогона. */
-function Row({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
-  return (
-    <div className="flex items-start justify-between gap-2 min-w-0">
-      <dt className="shrink-0 font-medium">{label}:</dt>
-      <dd
-        className={cn(
-          'min-w-0 break-words text-right',
-          mono && 'font-mono text-[0.6875rem]',
-        )}
-      >
-        {value}
-      </dd>
-    </div>
+    <PanelCard
+      testId={testId}
+      dataAttributes={{ 'data-kind': run.kind, 'data-status': run.status }}
+      icon={kindIcon(run.kind)}
+      title={runTitle(run)}
+      status={{
+        label: t(`processes.status.${run.status}`),
+        tone: RUN_STATUS_TONE[run.status] ?? 'muted',
+        testId: `processes-status-${run.id}`,
+        icon: isRunning ? (
+          <Icon name="loader-2" className="mr-1 inline size-3 animate-spin" />
+        ) : undefined,
+      }}
+      badges={badges}
+      details={details}
+      actions={actions}
+    />
   )
 }

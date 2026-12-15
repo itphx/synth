@@ -20,6 +20,15 @@ import { createMemorySearchTool } from './tools/search.js';
 
 const tempDirs: string[] = [];
 
+/** Текст блока из результата `load()` (объект `{ content, meta }`). */
+function contentOf(loaded: unknown): string {
+  if (typeof loaded === 'string') return loaded;
+  if (loaded !== null && typeof loaded === 'object' && 'content' in loaded) {
+    return String((loaded as { content: unknown }).content);
+  }
+  return '';
+}
+
 /** Каталог корпуса с одним содержательным файлом. */
 async function makeCorpus(): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), 'synth-rag-'));
@@ -55,7 +64,7 @@ describe('ванильный RAG: корпус → индекс → выдача
     await provider.indexManager.whenIdle();
 
     const block = createRecallBlock(provider);
-    const content = String(
+    const content = contentOf(
       await block.load(blockCtx({ projectId: 'p1', query: 'как идёт деплой в test' })),
     );
     expect(content).toContain('[MEMORY: recall for this turn]');
@@ -127,7 +136,7 @@ describe('ванильный RAG: корпус → индекс → выдача
     // Модель инстанса сменилась — индекс устарел.
     dimension = 8;
     const block = createRecallBlock(provider);
-    const content = String(
+    const content = contentOf(
       await block.load(blockCtx({ projectId: 'p1', query: 'как идёт деплой в test' })),
     );
     expect(content).toContain(RECALL_STALE_NOTICE);
@@ -163,7 +172,7 @@ describe('ванильный RAG: корпус → индекс → выдача
     const provider = new MemoryProviderLite(facade);
 
     const block = createRecallBlock(provider);
-    const content = String(
+    const content = contentOf(
       await block.load(blockCtx({ projectId: 'p1', query: 'деплой test' })),
     );
     expect(content).toContain('Деплой в test идёт через kubectl');

@@ -168,6 +168,8 @@ describe('Пользовательские инстансные события �
       'execution.updated',
       'identities.updated',
       'mcp.updated',
+      // Память инстанса (ADR-107): payload без текстов фактов/эмбеддингов.
+      'memory.updated',
       'models.updated',
       'pipeline.completed',
       'pipeline.run.awaiting_human',

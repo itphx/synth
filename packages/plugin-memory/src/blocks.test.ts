@@ -13,6 +13,15 @@ import { MemoryProviderLite } from './provider.js';
 import { blockCtx, createTestFacade, createTestStorage } from './test-support.js';
 import type { StorageContext } from '@itphx/synth-core';
 
+/** Текст блока из результата `load()` (у блока фактов — объект `{ content, meta }`). */
+function contentOf(loaded: unknown): string {
+  if (typeof loaded === 'string') return loaded;
+  if (loaded !== null && typeof loaded === 'object' && 'content' in loaded) {
+    return String((loaded as { content: unknown }).content);
+  }
+  return '';
+}
+
 /** Засеять факт в памяти плагина (namespace навязывает хост). */
 async function seedFact(
   storage: StorageContext,
@@ -60,8 +69,9 @@ describe('блок фактов памяти', () => {
 
     const first = await block.load(blockCtx({ projectId: 'p1' }));
     const second = await block.load(blockCtx({ projectId: 'p1' }));
-    expect(first).toBe(second);
-    expect(typeof first).toBe('string');
+    expect(first).toEqual(second);
+    expect(first).toMatchObject({ meta: { factIds: ['mem_1', 'mem_2'], itemCount: 2 } });
+    expect(typeof (first as { content: unknown }).content).toBe('string');
   });
 
   it('порядок: уверенность ↓ → свежесть ↓ → id ↑', async () => {
@@ -90,12 +100,16 @@ describe('блок фактов памяти', () => {
     const { facade } = createTestFacade({ storage });
     const block = createFactsBlock(new MemoryProviderLite(facade));
 
-    const content = String(await block.load(blockCtx({ projectId: 'p1' })));
-    const lines = content.split('\n').slice(1);
+    const loaded = await block.load(blockCtx({ projectId: 'p1' }));
+    const lines = contentOf(loaded).split('\n').slice(1);
     expect(lines).toHaveLength(3);
     expect(lines[0]).toContain('Высокая уверенность и свежее');
     expect(lines[1]).toContain('Высокая уверенность, но старее');
     expect(lines[2]).toContain('Низкая уверенность');
+    // ADR-160: meta.factIds — id выбранных фактов в том же порядке.
+    expect(loaded).toMatchObject({
+      meta: { factIds: ['mem_high_new', 'mem_high_old', 'mem_low'], itemCount: 3 },
+    });
   });
 
   it('формат строки: утверждение + провенанс + дата', async () => {
@@ -110,7 +124,7 @@ describe('блок фактов памяти', () => {
     const { facade } = createTestFacade({ storage });
     const block = createFactsBlock(new MemoryProviderLite(facade));
 
-    const content = String(await block.load(blockCtx({ projectId: 'p1' })));
+    const content = contentOf(await block.load(blockCtx({ projectId: 'p1' })));
     expect(content.split('\n')[0]).toBe(FACTS_BLOCK_HEADER);
     expect(content).toContain('- Деплой идёт через Fleet (src: session s42, 2026-10-12)');
   });
@@ -123,12 +137,12 @@ describe('блок фактов памяти', () => {
     const { facade } = createTestFacade({ storage });
     const block = createFactsBlock(new MemoryProviderLite(facade));
 
-    const inP1 = String(await block.load(blockCtx({ projectId: 'p1' })));
+    const inP1 = contentOf(await block.load(blockCtx({ projectId: 'p1' })));
     expect(inP1).toContain('Факт проекта p1');
     expect(inP1).not.toContain('Факт проекта p2');
 
     // Без проекта — только факты без проекта.
-    const global = String(await block.load(blockCtx()));
+    const global = contentOf(await block.load(blockCtx()));
     expect(global).toContain('Общий факт без проекта');
     expect(global).not.toContain('Факт проекта p1');
   });
@@ -143,6 +157,20 @@ describe('блок фактов памяти', () => {
     const { facade } = createTestFacade({ withMemory: false });
     const block = createFactsBlock(new MemoryProviderLite(facade));
     expect(await block.load(blockCtx({ projectId: 'p1' }))).toBeNull();
+  });
+
+  it('ADR-160: meta.factIds — id фактов, попавших в блок', async () => {
+    const storage = createTestStorage();
+    await seedFact(storage, { id: 'mem_a', text: 'Первый факт', projectId: 'p1', confidence: 0.9 });
+    await seedFact(storage, { id: 'mem_b', text: 'Второй факт', projectId: 'p1', confidence: 0.5 });
+    const { facade } = createTestFacade({ storage });
+    const block = createFactsBlock(new MemoryProviderLite(facade));
+
+    const loaded = await block.load(blockCtx({ projectId: 'p1' }));
+    expect(loaded).toEqual({
+      content: expect.stringContaining(FACTS_BLOCK_HEADER),
+      meta: { factIds: ['mem_a', 'mem_b'], itemCount: 2 },
+    });
   });
 
   it('ключ и тир блока совпадают с манифестом', () => {
@@ -188,11 +216,14 @@ describe('блок recall по вопросу хода', () => {
     const { facade } = createTestFacade({ storage, settings: { factsLimit: 1 } });
     const block = createRecallBlock(new MemoryProviderLite(facade));
 
-    const content = String(await block.load(blockCtx({ projectId: 'p1', query: 'как идёт деплой' })));
+    const loaded = await block.load(blockCtx({ projectId: 'p1', query: 'как идёт деплой' }));
+    const content = contentOf(loaded);
     expect(content.split('\n')[0]).toBe(RECALL_BLOCK_HEADER);
     expect(content).toContain('Деплой в test идёт через Fleet');
     expect(content).not.toContain('Провайдер itphx');
     expect(content).not.toContain('Что-то ещё');
+    // itemCount — число найденных строк-фрагментов.
+    expect(loaded).toMatchObject({ meta: { itemCount: 1 } });
   });
 
   it('не дублирует факт, уже попавший в блок фактов', async () => {
@@ -213,13 +244,13 @@ describe('блок recall по вопросу хода', () => {
     const { facade } = createTestFacade({ storage, settings: { factsLimit: 1 } });
     const provider = new MemoryProviderLite(facade);
 
-    const factsContent = String(
+    const factsContent = contentOf(
       await createFactsBlock(provider).load(blockCtx({ projectId: 'p1' })),
     );
     expect(factsContent).toContain('Деплой идёт через Fleet');
     expect(factsContent).not.toContain('kubectl');
 
-    const recallContent = String(
+    const recallContent = contentOf(
       await createRecallBlock(provider).load(blockCtx({ projectId: 'p1', query: 'деплой' })),
     );
     expect(recallContent).toContain('Деплой идёт через kubectl');

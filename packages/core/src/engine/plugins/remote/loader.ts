@@ -326,16 +326,41 @@ function normalizePromptBlockContent(
 
   if (isRecord(raw) && typeof raw.content === 'string') {
     assertBlockLength(raw.content, ctx);
+    const meta = normalizeBlockMeta(raw.meta);
     return {
       content: raw.content,
       ...(typeof raw.provenance === 'string' && raw.provenance.length > 0
         ? { provenance: raw.provenance }
         : {}),
       ...(isPluginPromptBlockStatus(raw.status) ? { status: raw.status } : {}),
+      ...(meta ? { meta } : {}),
     };
   }
 
   throw responseError(ctx, 'ожидается строка или объект { content: string }');
+}
+
+/**
+ * ADR-160: предел размера `meta` блока на проводе (~8 КиБ JSON) — более
+ * крупные метаданные отбрасываются; сам блок при этом остаётся валидным.
+ */
+const PROMPT_BLOCK_META_MAX_BYTES = 8 * 1024;
+
+/**
+ * ADR-160: `meta` ответа точки `promptBlocks` — только plain object (не
+ * массив/null) и не больше `PROMPT_BLOCK_META_MAX_BYTES` после
+ * JSON-сериализации. Иначе поле отбрасывается (не ошибка).
+ */
+function normalizeBlockMeta(raw: unknown): Record<string, unknown> | undefined {
+  if (!isRecord(raw)) return undefined;
+  try {
+    const json = JSON.stringify(raw);
+    if (typeof json !== 'string') return undefined;
+    if (Buffer.byteLength(json, 'utf8') > PROMPT_BLOCK_META_MAX_BYTES) return undefined;
+  } catch {
+    return undefined;
+  }
+  return raw;
 }
 
 /** Длина содержимого блока в пределах провода. */

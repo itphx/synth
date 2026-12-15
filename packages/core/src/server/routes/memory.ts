@@ -13,7 +13,7 @@
  * | Метод | Путь | Ответ |
  * |---|---|---|
  * | GET | `/status` | `{provider:{id,mode,active}, readiness, namespace, facts:{total,active}, indexes:{total,ready,stale,failed,building}}` |
- * | GET | `/facts` | `{items, total, limit, offset}` — записи `MemoryFactRecord` как есть |
+ * | GET | `/facts` | `{items, total, limit, offset}` — записи `MemoryFactRecord` как есть; фильтры: `status` (по умолчанию `active`, `all` — все), `kind`, `projectId` (видимые в проекте, как в `stats`), `scope` (значение или список через запятую), `ids` (список id через запятую), `audience`, `agentRole`, `tags`, `query` |
  * | GET | `/facts/:id` | запись `MemoryFactRecord` либо 404 `MEMORY_FACT_NOT_FOUND` |
  * | GET | `/indexes` | `{items, total}` — записи `MemoryIndexRecord` (без чанков) |
  * | PATCH | `/indexes/:id` | 200 `{index}` — переключатель `enabled` (проектный индекс; инстансный — 409) |
@@ -30,9 +30,13 @@
  *   показывает память плагина памяти, а не чужих поставщиков;
  * - **счётчики — через порты**: `total`/`active` — `count` порта фактов, а не
  *   длина выборки (пагинация не должна ломать счётчик);
- * - **текстовый поиск — в памяти**: порт не умеет искать по тексту, поэтому
- *   `query` фильтрует подстроку по уже выбранной выборке (регистронезависимо).
- *   Полнотекстовый поиск — М2 (ADR/PROP-047), здесь его достаточно для портала;
+ * - **видимость в проекте и поиск — в памяти**: `projectId` — «видимые в
+ *   проекте» (`factVisibleInProject`: project-матч / `scope:'projects'` с
+ *   проектом / `instance`), как в `stats`; `ids` — список id; `scope` —
+ *   список значений; `query` — подстрока (регистронезависимо). При любом из
+ *   этих фильтров выборка строится по всем фактам namespace (`listAllFacts`),
+ *   сортировка `createdAt DESC, id ASC` — как у порта; без них — путь через
+ *   порт (`list`/`count`). Полнотекстовый поиск — М2 (ADR/PROP-047);
  * - **портов нет — 503**: `MEMORY_UNAVAILABLE`, а не падение (деградация вместо
  *   500). `/status` при этом отвечает 200 с `readiness: 'unavailable'` — портал
  *   должен уметь показать «память недоступна».
@@ -195,6 +199,11 @@ import type {
 } from '../../storage/ports/memory-index-repository.js';
 import { pluginMemoryNamespace } from '../../engine/plugins/scoped-memory.js';
 import {
+  factAudienceOf,
+  factScopeOf,
+  factVisibleInProject,
+} from '../../memory/fact-visibility.js';
+import {
   isRemoteRef,
   remoteErrorToHttp,
   toLocalId,
@@ -297,27 +306,6 @@ function normalizeMemoryTags(input: unknown): { tags: string[]; invalid: string[
     tags.push(tag);
   }
   return { tags, invalid };
-}
-
-/** Аудитория факта (старые записи без поля — `shared`). */
-function factAudienceOf(fact: MemoryFactRecord): MemoryFactAudience {
-  return fact.audience === 'agent' ? 'agent' : 'shared';
-}
-
-/** Область видимости факта (старые записи без поля — из `projectId`). */
-function factScopeOf(fact: MemoryFactRecord): MemoryFactScope {
-  if (fact.scope === 'project' || fact.scope === 'projects' || fact.scope === 'instance') {
-    return fact.scope;
-  }
-  return fact.projectId ? 'project' : 'instance';
-}
-
-/** Видим ли факт в проекте (projectId матч / scope projects содержит projectId / instance). */
-function factVisibleInProject(fact: MemoryFactRecord, projectId: string): boolean {
-  const scope = factScopeOf(fact);
-  if (scope === 'instance') return true;
-  if (scope === 'projects') return (fact.projectIds ?? []).includes(projectId);
-  return fact.projectId === projectId;
 }
 
 /** Виден ли индекс в проекте (`projectId` матч либо `scope: 'instance'`). */
@@ -882,12 +870,6 @@ const DEFAULT_FACTS_LIMIT = 50;
 
 /** Максимальный потолок выборки фактов (больше — обрезается). */
 const MAX_FACTS_LIMIT = 200;
-
-/**
- * Потолок выборки для текстового поиска: порт не умеет искать по тексту,
- * поэтому поиск идёт по выборке в памяти (полнотекстовый поиск — М2).
- */
-const SEARCH_SAMPLE_LIMIT = 1000;
 
 /** Нижняя граница порога кластеризации (косинус сходства). */
 const MIN_CONSOLIDATION_THRESHOLD = 0.5;
@@ -1796,14 +1778,22 @@ export function createMemoryRoutes(
       }
       audienceFilter = value as MemoryFactAudience;
     }
+    // `scope` — значение или список через запятую (значения из MEMORY_FACT_SCOPES).
     const rawFactScope = c.req.query('scope');
-    let factScopeFilter: MemoryFactScope | undefined;
+    let factScopeFilter: MemoryFactScope[] | undefined;
     if (rawFactScope !== undefined && rawFactScope.trim() !== '') {
-      const value = rawFactScope.trim();
-      if (!MEMORY_FACT_SCOPES.includes(value as MemoryFactScope)) {
+      const values = rawFactScope.split(',').map((part) => part.trim());
+      if (values.some((value) => !MEMORY_FACT_SCOPES.includes(value as MemoryFactScope))) {
         return apiError(c, 'VALIDATION_ERROR', messages.invalidFactScope(c), 400);
       }
-      factScopeFilter = value as MemoryFactScope;
+      factScopeFilter = [...new Set(values)] as MemoryFactScope[];
+    }
+    // `ids` — список id через запятую (trim, непустые, дедуп).
+    const rawIds = c.req.query('ids');
+    let idsFilter: string[] | undefined;
+    if (rawIds !== undefined) {
+      const ids = new Set(rawIds.split(',').map((part) => part.trim()).filter(Boolean));
+      if (ids.size > 0) idsFilter = [...ids];
     }
     const agentRoleFilter = c.req.query('agentRole')?.trim() || undefined;
     const rawTags = c.req.query('tags');
@@ -1836,29 +1826,37 @@ export function createMemoryRoutes(
       ...(kind ? { kind } : {}),
       ...(projectId ? { projectId } : {}),
       ...(audienceFilter ? { audience: audienceFilter } : {}),
-      ...(factScopeFilter ? { scope: factScopeFilter } : {}),
+      ...(factScopeFilter && factScopeFilter.length === 1 ? { scope: factScopeFilter[0] } : {}),
       ...(agentRoleFilter ? { agentRole: agentRoleFilter } : {}),
       ...(tagsFilter ? { tags: tagsFilter } : {}),
     };
 
+    // Видимость в проекте, ids, список scope и поиск порт не умеет — в памяти.
+    const inMemory = Boolean(projectId) || idsFilter !== undefined
+      || (factScopeFilter?.length ?? 0) > 1 || Boolean(query);
     let page: MemoryFactsPage;
-    if (query) {
-      // Порт не умеет текстовый поиск — фильтруем подстроку по выборке
-      // (регистронезависимо). Полнотекстовый поиск — М2.
-      const sampled = await facts.list({ ...base, limit: SEARCH_SAMPLE_LIMIT });
-      const needle = query.toLowerCase();
-      const matched = sampled.filter((fact) => fact.text.toLowerCase().includes(needle));
-      page = {
-        items: matched.slice(offset, offset + limit),
-        total: matched.length,
-        limit,
-        offset,
-      };
+    if (inMemory) {
+      const needle = query?.toLowerCase() ?? '';
+      const matched = (await listAllFacts(facts, provider.namespace)).filter((fact) => {
+        if (statusFilter !== 'all' && fact.status !== statusFilter) return false;
+        if (kind && fact.kind !== kind) return false;
+        if (audienceFilter && factAudienceOf(fact) !== audienceFilter) return false;
+        if (factScopeFilter && !factScopeFilter.includes(factScopeOf(fact))) return false;
+        if (agentRoleFilter && fact.agentRole !== agentRoleFilter) return false;
+        if (tagsFilter && !tagsFilter.every((tag) => (fact.tags ?? []).includes(tag))) return false;
+        if (idsFilter && !idsFilter.includes(fact.id)) return false;
+        if (projectId && !factVisibleInProject(fact, projectId)) return false;
+        if (needle && !fact.text.toLowerCase().includes(needle)) return false;
+        return true;
+      }).sort((a, b) => {
+        const diff = Date.parse(b.createdAt) - Date.parse(a.createdAt);
+        if (diff !== 0 && !Number.isNaN(diff)) return diff;
+        return a.id.localeCompare(b.id);
+      });
+      const items = matched.slice(offset, offset + limit);
+      page = { items, total: matched.length, limit, offset };
     } else {
-      const [items, total] = await Promise.all([
-        facts.list({ ...base, limit, offset }),
-        facts.count(base),
-      ]);
+      const [items, total] = await Promise.all([facts.list({ ...base, limit, offset }), facts.count(base)]);
       page = { items, total, limit, offset };
     }
     return c.json(page);

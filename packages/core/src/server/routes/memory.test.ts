@@ -263,16 +263,74 @@ describe('createMemoryRoutes — факты', () => {
     expect(body.limit).toBe(1);
   });
 
-  it('GET /facts: фильтр по kind и projectId', async () => {
+  it('GET /facts: фильтр по kind и projectId (видимые в проекте)', async () => {
     const { app, storage } = createApp();
     await seed(storage);
     const byProject = await json(await app.request('/api/v2/memory/facts?status=all&projectId=p-1'));
-    expect(byProject.total).toBe(1);
-    expect(byProject.items[0]!.id).toBe('f-3');
+    // Видимо в p-1: instance-факты f-1 и f-2 + проектный f-3.
+    expect(byProject.total).toBe(3);
+    expect(byProject.items.map((f: MemoryFactRecord) => f.id).sort()).toEqual(['f-1', 'f-2', 'f-3']);
+    const otherProject = await json(await app.request('/api/v2/memory/facts?status=all&projectId=p-10'));
+    // В p-10 видны только instance-факты (f-1 — active, f-2 — candidate).
+    expect(otherProject.total).toBe(2);
     const byKind = await json(await app.request('/api/v2/memory/facts?status=all&kind=decision'));
     expect(byKind.total).toBe(3);
     const byUnknownKind = await json(await app.request('/api/v2/memory/facts?status=all&kind=constraint'));
     expect(byUnknownKind.total).toBe(0);
+  });
+
+  it('GET /facts?projectId= — project-матч, scope:projects с проектом и instance (без чужих)', async () => {
+    const { app, storage } = createApp();
+    await seed(storage);
+    await storage.memoryFacts.save(makeFact({ id: 'f-5', scope: 'projects', projectIds: ['p-1'] }));
+    await storage.memoryFacts.save(makeFact({ id: 'f-6', projectId: 'p-2', scope: 'project' }));
+    await storage.memoryFacts.save(makeFact({ id: 'f-7', scope: 'projects', projectIds: ['p-2'] }));
+    const body = await json(await app.request('/api/v2/memory/facts?status=all&projectId=p-1'));
+    expect(body.total).toBe(4);
+    expect(body.items.map((f: MemoryFactRecord) => f.id).sort()).toEqual(['f-1', 'f-2', 'f-3', 'f-5']);
+    // Факты p-2 (f-6, f-7) в выборку p-1 не попадают.
+    expect(body.items.some((f: MemoryFactRecord) => f.id === 'f-6' || f.id === 'f-7')).toBe(false);
+  });
+
+  it('GET /facts?scope=project,projects — список значений через запятую', async () => {
+    const { app, storage } = createApp();
+    await seed(storage);
+    await storage.memoryFacts.save(makeFact({ id: 'f-5', scope: 'projects', projectIds: ['p-1'] }));
+    await storage.memoryFacts.save(makeFact({ id: 'f-6', projectId: 'p-2', scope: 'project' }));
+    const body = await json(await app.request('/api/v2/memory/facts?status=all&scope=project,projects'));
+    expect(body.total).toBe(3);
+    expect(body.items.map((f: MemoryFactRecord) => f.id).sort()).toEqual(['f-3', 'f-5', 'f-6']);
+    const single = await json(await app.request('/api/v2/memory/facts?status=all&scope=projects'));
+    expect(single.items.map((f: MemoryFactRecord) => f.id)).toEqual(['f-5']);
+    const invalid = await app.request('/api/v2/memory/facts?scope=project,nope');
+    expect(invalid.status).toBe(400);
+    expect((await json(invalid)).error.code).toBe('VALIDATION_ERROR');
+  });
+
+  it('GET /facts?ids=a,b — только указанные id; total по фильтрам', async () => {
+    const { app, storage } = createApp();
+    await seed(storage);
+    const body = await json(await app.request('/api/v2/memory/facts?status=all&ids=f-1,f-3'));
+    expect(body.total).toBe(2);
+    expect(body.items.map((f: MemoryFactRecord) => f.id).sort()).toEqual(['f-1', 'f-3']);
+    const paged = await json(await app.request('/api/v2/memory/facts?status=all&limit=1&ids=f-1,f-3'));
+    expect(paged.items).toHaveLength(1);
+    expect(paged.total).toBe(2);
+    // trim/дедуп + невидимый в проекте id отсекается видимостью
+    const dedup = await json(await app.request('/api/v2/memory/facts?status=all&ids=%20f-1%20,%20f-1%20,,%20f-3'));
+    expect(dedup.total).toBe(2);
+    const scoped = await json(await app.request('/api/v2/memory/facts?status=all&projectId=p-1&ids=f-1,f-5'));
+    expect(scoped.items.map((f: MemoryFactRecord) => f.id)).toEqual(['f-1']);
+  });
+
+  it('GET /facts?ids= — status=all работает на пути в памяти', async () => {
+    const { app, storage } = createApp();
+    await seed(storage);
+    const activeOnly = await json(await app.request('/api/v2/memory/facts?ids=f-2'));
+    expect(activeOnly.total).toBe(0);
+    const all = await json(await app.request('/api/v2/memory/facts?status=all&ids=f-2'));
+    expect(all.total).toBe(1);
+    expect(all.items[0]!.id).toBe('f-2');
   });
 
   it('GET /facts?query= — поиск по подстроке (регистронезависимо)', async () => {

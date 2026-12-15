@@ -30,6 +30,8 @@ const mocks = vi.hoisted(() => ({
   getSessionStats: vi.fn(),
   getSessionPrompt: vi.fn(),
   getSessionMcpEffective: vi.fn(),
+  getSessionMemory: vi.fn(),
+  getProviderStats: vi.fn(),
 }))
 
 vi.mock('@/lib/api/synthApi', () => ({ synthApi: mocks }))
@@ -110,6 +112,9 @@ beforeEach(() => {
     mcpServers: [],
     mcpDisabledServers: [],
   })
+  // Секции памяти (ADR-107/ADR-160): без среза провайдера блоки не рисуются.
+  mocks.getSessionMemory.mockResolvedValue(null)
+  mocks.getProviderStats.mockResolvedValue(null)
 
   useUIStore.setState({
     activeCenterTabId: 'tab-1',

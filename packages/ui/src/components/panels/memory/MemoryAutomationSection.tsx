@@ -12,6 +12,7 @@ import { Icon } from '@/components/icon/Icon'
 import { Button } from '@/components/ui/button'
 import { useUIStore } from '@/stores/useUIStore'
 import { BADGE, Section } from './shared'
+import { usePanelTabLoading } from '../PanelTab'
 
 /** Действие секции «Автоматизация» памяти (ADR-101/ADR-160: шаблоны плагина памяти). */
 interface MemoryAutomationAction {
@@ -235,6 +236,9 @@ export const MemoryAutomationSection: React.FC<{
     setRightPanelTab('automation')
   }
 
+  // Загрузка шаблонов — общей полосой вкладки, без строки в потоке.
+  usePanelTabLoading(loading && !templates && !error)
+
   if (!enabled) return null
 
   return (
@@ -261,18 +265,6 @@ export const MemoryAutomationSection: React.FC<{
             <Icon name="refresh" className="size-3.5" />
             {t('rightPanel.memory.automation.retry')}
           </Button>
-        </div>
-      )}
-
-      {loading && !templates && !error && (
-        <div
-          role="status"
-          aria-live="polite"
-          data-testid="memory-automation-loading"
-          className="flex items-center justify-center gap-2 py-2 text-xs text-muted-foreground"
-        >
-          <Icon name="refresh" className="size-3.5 animate-spin" />
-          {t('common.loading')}
         </div>
       )}
 

@@ -23,7 +23,7 @@ import type { VaultSecretMeta } from '@itphx/synth-shared'
 import { I18nProvider, useI18nStore } from '@/lib/i18n'
 import { dict as enDict } from '@/lib/i18n/messages/en'
 import { useSecretsStore } from '@/stores/secretsStore'
-import { SecretsList, matchesSecretQuery } from './SecretsList'
+import { SecretsList, matchesSecretQuery, type SecretsKindFilter } from './SecretsList'
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -96,6 +96,10 @@ async function renderList(props: {
   loading?: boolean
   error?: string | null
   canWrite?: boolean
+  query?: string
+  kind?: SecretsKindFilter
+  creating?: boolean
+  onCreatingChange?: (open: boolean) => void
 }): Promise<HTMLElement> {
   const container = document.createElement('div')
   document.body.appendChild(container)
@@ -111,6 +115,10 @@ async function renderList(props: {
           error={props.error ?? null}
           canWrite={props.canWrite ?? true}
           testIdPrefix="secrets-list"
+          {...(props.query !== undefined ? { query: props.query } : {})}
+          {...(props.kind !== undefined ? { kind: props.kind } : {})}
+          {...(props.creating !== undefined ? { creating: props.creating } : {})}
+          {...(props.onCreatingChange ? { onCreatingChange: props.onCreatingChange } : {})}
         />
       </I18nProvider>,
     )
@@ -207,7 +215,8 @@ describe('SecretsList — поиск по имени и описанию (PROP-1
 
     const noMatches = query('secrets-list-no-matches')
     expect(noMatches).toBeTruthy()
-    expect(noMatches!.textContent).toBe(enDict['secrets.searchEmpty'])
+    expect(noMatches!.textContent).toContain(enDict['secrets.searchEmpty'])
+    expect(noMatches!.textContent).toContain(enDict['secrets.searchEmptyHint'])
     // Пустое состояние «секретов нет» не показывается: записи есть.
     expect(query('secrets-list-empty')).toBeNull()
     expect(container.textContent).not.toContain(enDict['secrets.empty'])
@@ -219,7 +228,10 @@ describe('SecretsList — поиск по имени и описанию (PROP-1
     await renderList({ items: [] })
 
     expect(query('secrets-search')).toBeNull()
-    expect(query('secrets-list-empty')).toBeTruthy()
+    const empty = query('secrets-list-empty')
+    expect(empty).toBeTruthy()
+    expect(empty!.textContent).toContain(enDict['secrets.empty'])
+    expect(empty!.textContent).toContain(enDict['secrets.emptyHint'])
   })
 
   it('matchesSecretQuery: имя, описание, пустой запрос', () => {
@@ -350,5 +362,98 @@ describe('SecretsList — состояние записи в строке (ADR-1
         ).toBeNull()
       }
     }
+  })
+})
+
+/** Управляемый хост формы создания (как вкладка «Секреты» с кнопкой «+»). */
+function ControlledList({
+  onSetter,
+}: {
+  onSetter: (setOpen: (open: boolean) => void) => void
+}) {
+  const [creating, setCreating] = React.useState(false)
+  onSetter(setCreating)
+  return (
+    <I18nProvider>
+      <SecretsList
+        scope={INSTANCE_SCOPE}
+        items={ITEMS}
+        loading={false}
+        error={null}
+        canWrite
+        testIdPrefix="secrets-list"
+        query=""
+        kind="all"
+        creating={creating}
+        onCreatingChange={setCreating}
+      />
+    </I18nProvider>
+  )
+}
+
+/**
+ * Внешние фильтры и управляемое создание (режим вкладки «Секреты»):
+ * список не рисует собственных полей и кнопки «Создать», а слушает пропсы.
+ */
+describe('SecretsList — внешние фильтры и управляемое создание', () => {
+  it('внешний поиск фильтрует список и отключает локальные поля/сброс', async () => {
+    await renderList({ query: 'db' })
+
+    expect(query('secrets-list-db')).toBeTruthy()
+    expect(query('secrets-list-gitverse')).toBeNull()
+    expect(query('secrets-search')).toBeNull()
+    expect(query('secrets-list-kind-filter')).toBeNull()
+    expect(query('secrets-list-filters-reset')).toBeNull()
+  })
+
+  it('внешний фильтр вида применяется вместе с поиском', async () => {
+    const items = [meta(), meta({ id: 'sec_pem', name: 'proj-pem', kind: 'pem' })]
+    await renderList({ items, kind: 'pem' })
+
+    expect(query('secrets-list-proj-pem')).toBeTruthy()
+    expect(query('secrets-list-gitverse')).toBeNull()
+    expect(query('secrets-list-kind-filter')).toBeNull()
+  })
+
+  it('управляемое создание: своя кнопка «Создать» скрыта, форма слушает проп `creating`', async () => {
+    let setOpen: ((open: boolean) => void) | null = null
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    roots.push({ root, container })
+    await act(async () => {
+      root.render(<ControlledList onSetter={(setter) => (setOpen = setter)} />)
+    })
+    await act(async () => {})
+
+    expect(query('secrets-list-add')).toBeNull()
+    expect(query('secrets-list-create-form')).toBeNull()
+
+    await act(async () => setOpen!(true))
+    await act(async () => {})
+    expect(query('secrets-list-create-form')).toBeTruthy()
+
+    // Отмена формы возвращает управляемое состояние в false.
+    await clickTestId('secrets-list-create-form-cancel')
+    expect(query('secrets-list-create-form')).toBeNull()
+  })
+
+  it('карточки — li внутри ul списка (китовый PanelCard)', async () => {
+    await renderList({})
+
+    const items = query('secrets-list-items')!
+    expect(items.tagName).toBe('UL')
+    const card = query('secrets-list-gitverse')!
+    expect(card.tagName).toBe('LI')
+    expect(card.parentElement).toBe(items)
+  })
+
+  it('пустые состояния — PanelSectionEmpty с иконкой, заголовком и подсказкой', async () => {
+    await renderList({ items: [] })
+    expect(query('secrets-list-empty')!.querySelector('svg')).toBeTruthy()
+
+    await renderList({})
+    await setSearch('zzz-no-such-secret')
+    expect(query('secrets-list-no-matches')!.querySelector('svg')).toBeTruthy()
   })
 })

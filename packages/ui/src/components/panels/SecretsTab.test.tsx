@@ -113,6 +113,7 @@ function meta(overrides: Partial<VaultSecretMeta> = {}): VaultSecretMeta {
 /** Серверное состояние теста: списки скоупов меняются мутациями. */
 const server = {
   projects: {} as Record<string, VaultSecretMeta[]>,
+  instance: [] as VaultSecretMeta[],
   created: 0,
 }
 
@@ -195,6 +196,7 @@ function renderTab(projectId: string | null = 'p1'): Promise<HTMLElement> {
 beforeEach(() => {
   vi.clearAllMocks()
   server.projects = { p1: [meta()], p2: [] }
+  server.instance = []
   server.created = 0
 
   useSecretsStore.setState({
@@ -214,8 +216,10 @@ beforeEach(() => {
   })
   setUser(['USER'])
 
-  mocks.listSecrets.mockImplementation(async (ref: { projectId: string | null }) =>
-    page(server.projects[ref.projectId ?? ''] ?? []),
+  mocks.listSecrets.mockImplementation(async (ref: { scope: string; projectId: string | null }) =>
+    ref.scope === 'instance'
+      ? page(server.instance)
+      : page(server.projects[ref.projectId ?? ''] ?? []),
   )
   mocks.getSessionSecrets.mockResolvedValue({ sessionId: 's1', placeholders: [], secrets: {} })
   mocks.getSecretRefs.mockResolvedValue([])
@@ -225,10 +229,13 @@ beforeEach(() => {
       id: `sec_new_${server.created}`,
       name: input.name,
       kind: input.kind,
+      scope: input.scope,
+      projectId: input.project_id ?? null,
       mask: 'mask:created0000000000',
       revealable: input.kind !== 'hash',
     })
-    ;(server.projects[input.project_id ?? ''] ??= []).push(created)
+    if (input.scope === 'instance') server.instance.push(created)
+    else (server.projects[input.project_id ?? ''] ??= []).push(created)
     return created
   })
 })
@@ -260,13 +267,19 @@ describe('SecretsTab — секреты проекта (PROP-145)', () => {
     const container = await renderTab('p1')
 
     expect(mocks.listSecrets).toHaveBeenCalledWith({ scope: 'project', projectId: 'p1' })
-    expect(container.querySelector('[data-testid="secrets-panel-title"]')!.textContent).toBe(
+    expect(container.querySelector('[data-testid="secrets-section-project-title"]')!.textContent).toBe(
       enDict['secrets.panel.projectTitle'].replace('{name}', PROJECT_OWNER.name),
     )
     // Карточка: имя, вид и маска — значения в метаданных нет по определению.
     const card = container.querySelector('[data-testid="secrets-panel-proj-token"]')
     expect(card).toBeTruthy()
     expect(card!.textContent).toContain('mask:0123456789abcdef')
+
+    // Лишних подписей в блоке проекта нет: строки про write-only и про то,
+    // где лежат секреты инстанса (убраны по решению владельца).
+    const projectSection = container.querySelector('[data-testid="secrets-section-project"]')!
+    expect(projectSection.textContent).not.toContain('entered only on creation')
+    expect(projectSection.textContent).not.toContain('Instance secrets live in')
   })
 
   it('сессия без проекта — пустое состояние и подсказка про секреты инстанса', async () => {
@@ -285,6 +298,20 @@ describe('SecretsTab — секреты проекта (PROP-145)', () => {
 
     const empty = container.querySelector('[data-testid="secrets-panel-empty"]')
     expect(empty!.textContent).toContain(enDict['secrets.panel.projectEmpty'])
+    expect(empty!.textContent).toContain(enDict['secrets.panel.projectEmptyHint'])
+  })
+
+  it('у инстанса нет секретов — своё пустое состояние с нейтральной подсказкой, нижней подписи нет', async () => {
+    setUser(['ADMIN'])
+    server.instance = []
+    const container = await renderTab('p1')
+
+    const empty = container.querySelector('[data-testid="secrets-panel-instance-empty"]')
+    expect(empty).toBeTruthy()
+    expect(empty!.textContent).toContain(enDict['secrets.panel.instanceEmpty'])
+    expect(empty!.textContent).toContain(enDict['secrets.panel.instanceEmptyHint'])
+    const instSection = container.querySelector('[data-testid="secrets-section-instance"]')!
+    expect(instSection.textContent).not.toContain(enDict['secrets.panel.instanceHint'])
   })
 
   it('владелец проекта создаёт секрет: POST со scope:project и project_id', async () => {
@@ -380,12 +407,12 @@ describe('SecretsTab — секреты проекта (PROP-145)', () => {
     expect(container.querySelector('[data-testid="secrets-panel-proj-token"]')).toBeTruthy()
     expect(container.querySelector('[data-testid="secrets-panel-proj-pem"]')).toBeTruthy()
 
-    await setSelectValue('secrets-panel-kind-filter', 'pem')
+    await setSelectValue('secrets-kind-filter', 'pem')
     expect(container.querySelector('[data-testid="secrets-panel-proj-pem"]')).toBeTruthy()
     expect(container.querySelector('[data-testid="secrets-panel-proj-token"]')).toBeNull()
 
     // Сброс возвращает весь список проекта.
-    await clickTestId('secrets-panel-filters-reset', container)
+    await clickTestId('secrets-filters-reset', container)
     expect(container.querySelector('[data-testid="secrets-panel-proj-token"]')).toBeTruthy()
     expect(container.querySelector('[data-testid="secrets-panel-proj-pem"]')).toBeTruthy()
   })
@@ -394,9 +421,9 @@ describe('SecretsTab — секреты проекта (PROP-145)', () => {
     setUser(['ADMIN'])
     const container = await renderTab('p1')
 
-    expect(container.querySelector('[data-testid="secrets-panel-session"]')).toBeTruthy()
-    expect(container.querySelector('[data-testid="secrets-panel-project"]')).toBeTruthy()
-    expect(container.querySelector('[data-testid="secrets-panel-instance"]')).toBeTruthy()
+    expect(container.querySelector('[data-testid="secrets-section-session"]')).toBeTruthy()
+    expect(container.querySelector('[data-testid="secrets-section-project"]')).toBeTruthy()
+    expect(container.querySelector('[data-testid="secrets-section-instance"]')).toBeTruthy()
     // Инстанс-скоуп действительно читается (ADMIN — сквозная роль vault).
     expect(mocks.listSecrets).toHaveBeenCalledWith({ scope: 'instance', projectId: null })
   })
@@ -405,8 +432,8 @@ describe('SecretsTab — секреты проекта (PROP-145)', () => {
     setUser(['USER'])
     const container = await renderTab('p1')
 
-    expect(container.querySelector('[data-testid="secrets-panel-session"]')).toBeTruthy()
-    expect(container.querySelector('[data-testid="secrets-panel-instance"]')).toBeNull()
+    expect(container.querySelector('[data-testid="secrets-section-session"]')).toBeTruthy()
+    expect(container.querySelector('[data-testid="secrets-section-instance"]')).toBeNull()
     const scopes = mocks.listSecrets.mock.calls.map(
       (call) => (call[0] as { scope: string }).scope,
     )
@@ -444,12 +471,267 @@ describe('SecretsTab — секреты проекта (PROP-145)', () => {
     server.projects.p1 = [meta()]
     const container = await renderTab('p1')
 
-    await setSelectValue('secrets-panel-kind-filter', 'hash')
+    await setSelectValue('secrets-kind-filter', 'hash')
 
-    expect(container.querySelector('[data-testid="secrets-panel-no-matches"]')!.textContent).toBe(
+    expect(container.querySelector('[data-testid="secrets-panel-no-matches"]')!.textContent).toContain(
       enDict['secrets.searchEmpty'],
     )
     // «Секретов нет» — другое состояние: список проекта не пуст.
     expect(container.querySelector('[data-testid="secrets-panel-empty"]')).toBeNull()
+  })
+})
+
+/**
+ * Кит вкладки: верхние фильтры (чипы раздела, поиск, вид, сброс-иконка),
+ * шапки секций `PanelSectionHeader` со счётчиками и «+», карточки `PanelCard`.
+ */
+describe('SecretsTab — кит: фильтры, шапки, карточки', () => {
+  const INSTANCE_META = meta({
+    id: 'sec_i1',
+    name: 'inst-token',
+    scope: 'instance',
+    projectId: null,
+  })
+
+  it('верхние фильтры: чипы раздела, поиск, вид и сброс-иконка', async () => {
+    setUser(['ADMIN'])
+    const container = await renderTab('p1')
+
+    const filters = container.querySelector('[data-testid="secrets-filters"]')
+    expect(filters).toBeTruthy()
+    expect(filters!.querySelector('[data-testid="secrets-scope-filter"]')).toBeTruthy()
+    expect(filters!.querySelector('[data-testid="secrets-search"]')).toBeTruthy()
+    expect(filters!.querySelector('[data-testid="secrets-kind-filter"]')).toBeTruthy()
+    const reset = filters!.querySelector(
+      '[data-testid="secrets-filters-reset"]',
+    ) as HTMLButtonElement
+    expect(reset).toBeTruthy()
+    expect(reset.getAttribute('title')).toBe(enDict['secrets.filter.reset'])
+    expect(reset.getAttribute('aria-label')).toBe(enDict['secrets.filter.reset'])
+
+    // Чипы разделов: «Все», «Сессия», «Проект», «Инстанс» (ADMIN читает инстанс).
+    for (const scope of ['all', 'session', 'project', 'instance']) {
+      expect(container.querySelector(`[data-testid="secrets-scope-${scope}"]`)).toBeTruthy()
+    }
+    const all = container.querySelector('[data-testid="secrets-scope-all"]')!
+    expect(all.getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('USER не видит чип «Инстанс» (нет права чтения инстанс-скоупа)', async () => {
+    setUser(['USER'])
+    const container = await renderTab('p1')
+
+    expect(container.querySelector('[data-testid="secrets-scope-all"]')).toBeTruthy()
+    expect(container.querySelector('[data-testid="secrets-scope-session"]')).toBeTruthy()
+    expect(container.querySelector('[data-testid="secrets-scope-project"]')).toBeTruthy()
+    expect(container.querySelector('[data-testid="secrets-scope-instance"]')).toBeNull()
+  })
+
+  it('чипы раздела скрывают невыбранные секции', async () => {
+    setUser(['ADMIN'])
+    const container = await renderTab('p1')
+
+    expect(container.querySelector('[data-testid="secrets-section-session"]')).toBeTruthy()
+    expect(container.querySelector('[data-testid="secrets-section-project"]')).toBeTruthy()
+    expect(container.querySelector('[data-testid="secrets-section-instance"]')).toBeTruthy()
+
+    await clickTestId('secrets-scope-project', container)
+    expect(container.querySelector('[data-testid="secrets-scope-project"]')!.getAttribute('aria-pressed'))
+      .toBe('true')
+    expect(container.querySelector('[data-testid="secrets-section-project"]')).toBeTruthy()
+    expect(container.querySelector('[data-testid="secrets-section-session"]')).toBeNull()
+    expect(container.querySelector('[data-testid="secrets-section-instance"]')).toBeNull()
+
+    await clickTestId('secrets-scope-instance', container)
+    expect(container.querySelector('[data-testid="secrets-section-instance"]')).toBeTruthy()
+    expect(container.querySelector('[data-testid="secrets-section-session"]')).toBeNull()
+    expect(container.querySelector('[data-testid="secrets-section-project"]')).toBeNull()
+
+    await clickTestId('secrets-scope-session', container)
+    expect(container.querySelector('[data-testid="secrets-section-session"]')).toBeTruthy()
+    expect(container.querySelector('[data-testid="secrets-section-project"]')).toBeNull()
+    expect(container.querySelector('[data-testid="secrets-section-instance"]')).toBeNull()
+
+    await clickTestId('secrets-scope-all', container)
+    expect(container.querySelector('[data-testid="secrets-section-session"]')).toBeTruthy()
+    expect(container.querySelector('[data-testid="secrets-section-project"]')).toBeTruthy()
+    expect(container.querySelector('[data-testid="secrets-section-instance"]')).toBeTruthy()
+  })
+
+  it('поиск фильтрует списки всех секций сразу', async () => {
+    setUser(['ADMIN'])
+    server.instance = [INSTANCE_META]
+    const container = await renderTab('p1')
+
+    expect(container.querySelector('[data-testid="secrets-panel-proj-token"]')).toBeTruthy()
+    expect(container.querySelector('[data-testid="secrets-panel-instance-inst-token"]')).toBeTruthy()
+
+    await setInputValue('secrets-search', 'inst')
+    await act(async () => {})
+    expect(container.querySelector('[data-testid="secrets-panel-instance-inst-token"]')).toBeTruthy()
+    expect(container.querySelector('[data-testid="secrets-panel-proj-token"]')).toBeNull()
+
+    await setInputValue('secrets-search', 'proj')
+    await act(async () => {})
+    expect(container.querySelector('[data-testid="secrets-panel-proj-token"]')).toBeTruthy()
+    expect(container.querySelector('[data-testid="secrets-panel-instance-inst-token"]')).toBeNull()
+  })
+
+  it('фильтр вида фильтрует списки всех секций сразу', async () => {
+    setUser(['ADMIN'])
+    server.projects.p1 = [meta(), meta({ id: 'sec_pem', name: 'proj-pem', kind: 'pem' })]
+    server.instance = [
+      meta({ id: 'sec_i_tok', name: 'inst-token', scope: 'instance', projectId: null }),
+      meta({
+        id: 'sec_i_pem',
+        name: 'inst-pem',
+        kind: 'pem',
+        scope: 'instance',
+        projectId: null,
+      }),
+    ]
+    const container = await renderTab('p1')
+
+    await setSelectValue('secrets-kind-filter', 'pem')
+    expect(container.querySelector('[data-testid="secrets-panel-proj-pem"]')).toBeTruthy()
+    expect(container.querySelector('[data-testid="secrets-panel-instance-inst-pem"]')).toBeTruthy()
+    expect(container.querySelector('[data-testid="secrets-panel-proj-token"]')).toBeNull()
+    expect(container.querySelector('[data-testid="secrets-panel-instance-inst-token"]')).toBeNull()
+  })
+
+  it('сброс-иконка возвращает поиск, вид и раздел к дефолтам', async () => {
+    setUser(['ADMIN'])
+    const container = await renderTab('p1')
+
+    await clickTestId('secrets-scope-instance', container)
+    await setInputValue('secrets-search', 'zzz')
+    await setSelectValue('secrets-kind-filter', 'pem')
+    await act(async () => {})
+    expect(container.querySelector('[data-testid="secrets-section-project"]')).toBeNull()
+
+    await clickTestId('secrets-filters-reset', container)
+    expect(container.querySelector('[data-testid="secrets-section-session"]')).toBeTruthy()
+    expect(container.querySelector('[data-testid="secrets-section-project"]')).toBeTruthy()
+    expect(container.querySelector('[data-testid="secrets-section-instance"]')).toBeTruthy()
+    expect(container.querySelector('[data-testid="secrets-scope-all"]')!.getAttribute('aria-pressed'))
+      .toBe('true')
+    expect((container.querySelector('[data-testid="secrets-search"]') as HTMLInputElement).value).toBe('')
+    expect(
+      (container.querySelector('[data-testid="secrets-kind-filter"]') as HTMLSelectElement).value,
+    ).toBe('all')
+  })
+
+  it('шапки секций — PanelSectionHeader со счётчиками по фильтрам', async () => {
+    setUser(['ADMIN'])
+    server.projects.p1 = [meta(), meta({ id: 'sec_2', name: 'second', description: 'second one' })]
+    server.instance = [INSTANCE_META]
+    const container = await renderTab('p1')
+
+    expect(container.querySelector('[data-testid="secrets-section-project-count"]')!.textContent)
+      .toBe('2')
+    expect(container.querySelector('[data-testid="secrets-section-instance-count"]')!.textContent)
+      .toBe('1')
+    expect(container.querySelector('[data-testid="secrets-section-session-count"]')!.textContent)
+      .toBe('0')
+
+    await setInputValue('secrets-search', 'second')
+    await act(async () => {})
+    expect(container.querySelector('[data-testid="secrets-section-project-count"]')!.textContent)
+      .toBe('1')
+    expect(container.querySelector('[data-testid="secrets-section-instance-count"]')!.textContent)
+      .toBe('0')
+  })
+
+  it('счётчик секции «Сессия» — число плейсхолдеров сессии', async () => {
+    mocks.getSessionSecrets.mockResolvedValue({
+      sessionId: 's1',
+      placeholders: [
+        { placeholder: '⟦SYNTH_SECRET_1⟧', source: 'vault' },
+        { placeholder: '⟦SYNTH_SECRET_2⟧', source: 'legacy' },
+      ],
+      secrets: {},
+    })
+    const container = await renderTab('p1')
+    await act(async () => {})
+    await act(async () => {})
+
+    expect(container.querySelector('[data-testid="secrets-section-session-count"]')!.textContent)
+      .toBe('2')
+  })
+
+  it('кнопка «+» в шапке проекта открывает и закрывает форму создания', async () => {
+    const container = await renderTab('p1')
+
+    const add = container.querySelector('[data-testid="secrets-panel-add"]') as HTMLButtonElement
+    expect(add).toBeTruthy()
+    expect(add.getAttribute('title')).toBe(enDict['secrets.create'])
+    expect(add.getAttribute('aria-label')).toBe(enDict['secrets.create'])
+    // Кнопка «+» одна — в шапке секции, а не внутри списка.
+    expect(container.querySelectorAll('[data-testid="secrets-panel-add"]')).toHaveLength(1)
+
+    await clickTestId('secrets-panel-add', container)
+    expect(container.querySelector('[data-testid="secrets-panel-create-form"]')).toBeTruthy()
+
+    // Повторное нажатие «+» закрывает форму.
+    await clickTestId('secrets-panel-add', container)
+    expect(container.querySelector('[data-testid="secrets-panel-create-form"]')).toBeNull()
+
+    // Отмена формы тоже закрывает её.
+    await clickTestId('secrets-panel-add', container)
+    expect(container.querySelector('[data-testid="secrets-panel-create-form"]')).toBeTruthy()
+    await clickTestId('secrets-panel-create-form-cancel', container)
+    expect(container.querySelector('[data-testid="secrets-panel-create-form"]')).toBeNull()
+  })
+
+  it('у секции «Сессия» кнопки «+» нет, у «Инстанса» — своя «+» (ADMIN)', async () => {
+    setUser(['ADMIN'])
+    const container = await renderTab('p1')
+
+    expect(container.querySelector('[data-testid="secrets-section-session"] button')).toBeNull()
+
+    const instanceAdd = container.querySelector(
+      '[data-testid="secrets-panel-instance-add"]',
+    ) as HTMLButtonElement
+    expect(instanceAdd).toBeTruthy()
+    expect(instanceAdd.getAttribute('title')).toBe(enDict['secrets.create'])
+
+    await clickTestId('secrets-panel-instance-add', container)
+    expect(
+      container.querySelector('[data-testid="secrets-panel-instance-create-form"]'),
+    ).toBeTruthy()
+    await clickTestId('secrets-panel-instance-create-form-cancel', container)
+    expect(
+      container.querySelector('[data-testid="secrets-panel-instance-create-form"]'),
+    ).toBeNull()
+  })
+
+  it('«+» инстанса нет у LEAD (чтение есть, мутаций нет)', async () => {
+    setUser(['LEAD'])
+    const container = await renderTab('p1')
+
+    expect(container.querySelector('[data-testid="secrets-section-instance"]')).toBeTruthy()
+    expect(container.querySelector('[data-testid="secrets-panel-instance-add"]')).toBeNull()
+  })
+
+  it('карточки секретов — PanelCard: li, свёрнутый details с содержимым в DOM', async () => {
+    const container = await renderTab('p1')
+
+    const card = container.querySelector('[data-testid="secrets-panel-proj-token"]')!
+    expect(card.tagName).toBe('LI')
+    expect(card.getAttribute('data-state')).toBe('active')
+
+    const details = container.querySelector(
+      '[data-testid="secrets-panel-proj-token-details"]',
+    ) as HTMLDetailsElement | null
+    expect(details).toBeTruthy()
+    expect(details!.tagName).toBe('DETAILS')
+    expect(details!.open).toBe(false)
+    expect(details!.textContent).toContain('mask:0123456789abcdef')
+    expect(details!.textContent).toContain('sec_p1')
+
+    // Список — ul, карточка — его li.
+    const list = container.querySelector('[data-testid="secrets-panel-items"]')!
+    expect(list.tagName).toBe('UL')
+    expect(card.parentElement).toBe(list)
   })
 })

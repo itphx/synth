@@ -42,7 +42,7 @@ import { selectHasFeature, useInstanceCapabilitiesStore } from '@/stores/instanc
 import { MarkdownText } from './work/MarkdownText'
 import { PlanSummary } from './work/PlanSummary'
 import { WorkModal, type WorkTab } from './work/WorkModal'
-import { PanelTab } from './PanelTab'
+import { PanelTab, usePanelTabLoading } from './PanelTab'
 import { useWorktreesStore } from '@/stores/worktreesStore'
 import { mcpRegistryErrorMessage, mcpRevisionForProject, useMcpStore } from '@/stores/mcpStore'
 import { McpRegistryForm } from '@/components/settings/McpRegistryForm'
@@ -398,11 +398,7 @@ export function ProjectTab() {
   }
 
   if (loading && !project) {
-    return (
-      <PanelTab>
-        <div className="text-sm text-muted-foreground">{t('projectTab.loading')}</div>
-      </PanelTab>
-    )
+    return <PanelTab loading />
   }
 
   // ADR-075: managed-проект (ФС у backend) и remote-проект (локальный UI без доступа к ФС)
@@ -849,6 +845,9 @@ function WorktreesBlock({ projectId, sessionId }: { projectId: string; sessionId
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
 
+  // Загрузка инвентаря worktree — общей полосой вкладки, без строки в потоке.
+  usePanelTabLoading(loading && !worktrees)
+
   useEffect(() => {
     if (!projectId) return
     void refresh(projectId)
@@ -1002,12 +1001,6 @@ function WorktreesBlock({ projectId, sessionId }: { projectId: string; sessionId
               {t('worktrees.create')}
             </Button>
           </div>
-        </div>
-      )}
-
-      {loading && !worktrees && (
-        <div className="text-xs text-muted-foreground" data-testid="worktrees-loading">
-          {t('worktrees.loading')}
         </div>
       )}
 
@@ -1603,6 +1596,8 @@ function ProjectMcpBlock({
 
   // PROP-145: подписи ссылок на секреты vault в списке серверов проекта.
   const secretLabel = useMcpSecretLabels(registry.map((entry) => entry.config.auth))
+  // Загрузка MCP-скоупа проекта — общей полосой вкладки, без строки в потоке.
+  usePanelTabLoading(!mcp && !failed)
 
   const form = editor.editing ? (
     <McpRegistryForm
@@ -1662,7 +1657,7 @@ function ProjectMcpBlock({
         </div>
       )
     }
-    return <div className="text-xs text-muted-foreground">{t('common.loading')}</div>
+    return null
   }
 
   const entryByName = new Map(registry.map((entry) => [entry.name, entry]))
@@ -1789,6 +1784,9 @@ function ProjectSkillsBlock({
 }) {
   const { t } = useI18n()
 
+  // Загрузка skill-скоупа проекта — общей полосой вкладки, без строки в потоке.
+  usePanelTabLoading(!skills && !failed)
+
   if (!skills) {
     if (failed) {
       return (
@@ -1800,7 +1798,7 @@ function ProjectSkillsBlock({
         </div>
       )
     }
-    return <div className="text-xs text-muted-foreground">{t('common.loading')}</div>
+    return null
   }
 
   if (skills.skills.length === 0) {
@@ -1892,6 +1890,9 @@ function ProjectAccessBlock({
   }, [])
   const directory = useUsersDirectory(hasUsers)
   const groupsCatalog = useGroupsCatalog(hasUsers)
+
+  // Загрузка каталогов доступа — общей полосой вкладки, без строк в потоке.
+  usePanelTabLoading(directory.loading || groupsCatalog.loading)
 
   const [projection, setProjection] = useState<ProjectAccessProjection>(() =>
     accessProjectionOf(project),
@@ -2068,7 +2069,7 @@ function ProjectAccessBlock({
             }))}
             onChange={handleMembersChange}
             testIdPrefix="project-access-user"
-            emptyText={directory.loading ? t('common.loading') : t('project.access.usersEmpty')}
+            emptyText={directory.loading ? undefined : t('project.access.usersEmpty')}
           />
           {directory.failed && (
             <div
@@ -2118,7 +2119,7 @@ function ProjectAccessBlock({
               onChange={handleGroupMembersChange}
               testIdPrefix="project-access-group"
               emptyText={
-                groupsCatalog.loading ? t('common.loading') : t('project.access.groups.empty')
+                groupsCatalog.loading ? undefined : t('project.access.groups.empty')
               }
             />
             {groupsCatalog.failed && (
@@ -2266,6 +2267,9 @@ function ProjectOwnershipBlock({
   // а два клика подряд успевают пройти до ререндера (защита — на ref).
   const busyRef = useRef(false)
 
+  // Загрузка каталога получателей — общей полосой вкладки, без строки в потоке.
+  usePanelTabLoading(canTransfer && pickerOpen && directory.loading)
+
   const owner = directory.users.find((u) => u.id === project.owner_id)
   const ownerLabel = owner ? owner.display_name || owner.username : project.owner_id
 
@@ -2357,9 +2361,6 @@ function ProjectOwnershipBlock({
             className="w-full min-w-0 rounded-md bg-input border border-border px-2 py-1.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
             data-testid="project-transfer-search"
           />
-          {directory.loading && (
-            <div className="text-[0.625rem] text-muted-foreground/60">{t('common.loading')}</div>
-          )}
           {!directory.loading && candidates.length === 0 && (
             <div
               className="text-[0.625rem] text-muted-foreground/60"
@@ -2502,6 +2503,9 @@ function ProjectJournalPreview({
     void refresh(projectId)
   }, [projectId, refresh])
 
+  // Загрузка журнала — общей полосой вкладки, без строки в потоке.
+  usePanelTabLoading(!!projectId && !!page?.loading && (page?.entries?.length ?? 0) === 0)
+
   if (!projectId) {
     return (
       <div className="text-[0.625rem] text-muted-foreground/60" data-testid="project-journal">
@@ -2515,10 +2519,6 @@ function ProjectJournalPreview({
 
   return (
     <div className="flex min-w-0 flex-col gap-1.5" data-testid="project-journal">
-      {page?.loading && entries.length === 0 && (
-        <div className="text-[0.625rem] text-muted-foreground/60">{t('common.loading')}</div>
-      )}
-
       {!page?.loading && entries.length === 0 && (
         <div className="rounded-lg border border-border bg-surface-inset px-3 py-2">
           <div className="text-xs text-muted-foreground">{t('work.journal.empty')}</div>

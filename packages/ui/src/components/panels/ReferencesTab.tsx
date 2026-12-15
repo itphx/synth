@@ -89,11 +89,7 @@ export function ReferencesTab({ sessionId }: ReferencesTabProps) {
   }
 
   if (loading) {
-    return (
-      <PanelTab>
-        <div className="flex items-center justify-center h-full text-xs text-muted-foreground">...</div>
-      </PanelTab>
-    )
+    return <PanelTab loading />
   }
 
   if (refs.length === 0) {

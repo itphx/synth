@@ -10,6 +10,7 @@ import { useEnsureModelsLoaded } from '@/hooks/useEnsureModelsLoaded'
 import { modelHasDistinctDisplayName, modelTechnicalName, modelVisibleName } from '@/lib/modelLabel'
 import { useUIStore } from '@/stores/useUIStore'
 import { useI18n } from '@/lib/i18n'
+import { useMemoryStore } from '@/stores/memoryStore'
 import { synthApi } from '@/lib/api/synthApi'
 import { Icon } from '@/components/icon/Icon'
 import { cacheHitPct, cacheHitRate, formatCost, formatCostMap, formatDuration, formatTokens, formatTps, DEFAULT_CHARS_PER_TOKEN } from '@/lib/formatStats'
@@ -20,10 +21,11 @@ import {
   CONTEXT_LEVEL_CLASSES,
   useContextWindowUsage,
 } from '@/hooks/useContextWindowUsage'
-import type { ProjectStats, PromptInfoResponse, SessionMcpEffectiveResponse, SessionSkillsResponse, EffectiveSkillEntry } from '@/lib/api/synthApi'
+import type { ProjectStats, PromptInfoResponse, SessionMcpEffectiveResponse, SessionSkillsResponse, EffectiveSkillEntry, SessionMemoryResponse, SessionMemoryBlock } from '@/lib/api/synthApi'
 import type { PromptToolDetail, McpServerEffective } from '@itphx/synth-shared'
 import { PanelSection } from './PanelSection'
 import { PanelTab } from './PanelTab'
+import { MemoryProviderStatsSection } from './memory/MemoryProviderStats'
 
 /**
  * Легенда цветов метрик статистики: фиксированный слот палитры темы
@@ -42,6 +44,8 @@ const METRIC_COLORS = {
   duration: 'var(--palette-10)',
   cost: 'var(--palette-5)',
   subagents: 'var(--palette-8)',
+  memoryFacts: 'var(--palette-4)',
+  memoryRecall: 'var(--palette-12)',
 } as const
 
 function dash(v: number | undefined, format: (v: number) => string): string {
@@ -219,6 +223,7 @@ export const StatsTab: React.FC = () => {
   const [mcpEffective, setMcpEffective] = useState<SessionMcpEffectiveResponse | null>(null)
   const [skillsEffective, setSkillsEffective] = useState<SessionSkillsResponse | null>(null)
   const [sessionStats, setSessionStats] = useState<SessionStats | null>(null)
+  const [memoryInfo, setMemoryInfo] = useState<SessionMemoryResponse | null>(null)
   const [promptExpanded, setPromptExpanded] = useState(false)
   const [historyExpanded, setHistoryExpanded] = useState(false)
   // ADR-071 §2.6: таблицы инструментов и MCP свёрнуты по умолчанию (как промпт/история).
@@ -235,6 +240,8 @@ export const StatsTab: React.FC = () => {
   const lastCommandInvocation = useSkillsStore((s) => s.lastCommandInvocation)
 
   const toolsDisabledTick = useUIStore((s) => s.toolsDisabledTick)
+  // ADR-107: событие шины `memory.updated` (инвариант 27) — перечитать срез памяти.
+  const memoryRevision = useMemoryStore((s) => s.revision)
 
   const activeTabId = useUIStore((s) => s.activeCenterTabId)
   const centerTabs = useUIStore((s) => s.centerTabs)
@@ -457,6 +464,21 @@ export const StatsTab: React.FC = () => {
     return () => { cancelled = true }
   }, [activeSessionId, lastAssistantMsg?.id, streamFinishTick])
 
+  // ADR-107 / ADR-160: срез памяти сессии (последний ход + провайдер) — для
+  // компактной строки «Память в промпте» и «Статистики памяти». Ошибки тихо:
+  // нет среза — блоки памяти просто не рисуются.
+  useEffect(() => {
+    if (!activeSessionId) {
+      setMemoryInfo(null)
+      return
+    }
+    let cancelled = false
+    synthApi.getSessionMemory(activeSessionId)
+      .then((info) => { if (!cancelled) setMemoryInfo(info) })
+      .catch(() => { if (!cancelled) setMemoryInfo(null) })
+    return () => { cancelled = true }
+  }, [activeSessionId, lastAssistantMsg?.id, streamFinishTick, memoryRevision])
+
   // Сброс «последней известной скорости» при смене сессии (иначе из другой
   // сессии протаскивается чужое значение).
   useEffect(() => {
@@ -491,6 +513,41 @@ export const StatsTab: React.FC = () => {
     || lastSkillInvocation !== null
 
   const hasLastMsgUsage = !!displayUsage && Object.keys(displayUsage).length > 0
+  const memoryLastContext = memoryInfo?.lastContext ?? null
+  const hasMemoryPrompt = !!memoryLastContext?.facts || !!memoryLastContext?.recall
+  /**
+   * Значение пункта «Факты памяти»/«Recall памяти» в сетке метрик «Последнего
+   * ответа»: число единиц (если известно) + оценка токенов блока; для блока,
+   * переданного не полностью (truncated/empty/blocked/suppressed) — подпись
+   * статуса в скобках. Блока в промпте не было — «—» (как у прочих метрик).
+   */
+  const memoryStatValue = (
+    block: SessionMemoryBlock | undefined,
+    count: number | undefined,
+  ): string => {
+    if (!block) return '\u2014'
+    const parts: string[] = []
+    if (count !== undefined) parts.push(fmt(count))
+    parts.push(t('rightPanel.memory.promptUsage.value', { tokens: fmt(block.estTokens) }))
+    let value = parts.join(' · ')
+    if (block.status !== 'loaded') {
+      value += ` (${t(`rightPanel.memory.blockStatus.${block.status}`)})`
+    }
+    return value
+  }
+  /** Тултип пункта: символы/токены блока и расшифровка статуса. */
+  const memoryStatTitle = (block: SessionMemoryBlock | undefined): string | undefined => {
+    if (!block) return undefined
+    return [
+      t('rightPanel.memory.promptUsage.tooltip', {
+        chars: fmt(block.chars),
+        tokens: fmt(block.estTokens),
+      }),
+      t(`rightPanel.memory.block.${block.status}`),
+    ].join(' · ')
+  }
+  const memoryProjectId = memoryInfo?.scope?.projectId ?? sessionProjectId ?? undefined
+  const isRemoteMemory = (memoryProjectId ?? '').startsWith('remote:')
   const hasSubagents = !!sessionStats?.agents.some((a) => a.subagent_sessions > 0)
   // ADR-070 §2.6: блок сабагентов в «Последнем ответе» — из статистики самого
   // последнего сообщения (metadata.subagents), а не сессионной сводки: иначе он
@@ -557,9 +614,9 @@ export const StatsTab: React.FC = () => {
 
   return (
     <PanelTab>
-      {hasLastMsgUsage && (
+      {(hasLastMsgUsage || hasMemoryPrompt) && (
         <PanelSection title={t('rightPanel.stats.lastAnswer')}>
-          {(isTurnActive || !!streamingMessage) && (liveSegments.length > 0 || displayModel) && (
+          {hasLastMsgUsage && (isTurnActive || !!streamingMessage) && (liveSegments.length > 0 || displayModel) && (
             <div
               data-testid="stats-live"
               className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[0.6875rem] text-muted-foreground tabular-nums"
@@ -586,6 +643,7 @@ export const StatsTab: React.FC = () => {
               ))}
             </div>
           )}
+          {hasLastMsgUsage && (
           <div className="space-y-1" data-testid="stats-context" data-level={contextUsage.level}>
             <div className="flex items-center justify-between text-xs text-muted-foreground">
               <span>{t('rightPanel.stats.contextWindow')}</span>
@@ -610,7 +668,11 @@ export const StatsTab: React.FC = () => {
               </div>
             )}
           </div>
+          )}
+          {(hasLastMsgUsage || hasMemoryPrompt) && (
           <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
+            {hasLastMsgUsage && (
+              <>
             <StatCell icon="arrow-down" color={METRIC_COLORS.input} label={t('rightPanel.stats.inputTokens')} value={`${displayTokenPrefix}${fmt(displayInputTokens)}`} />
             <StatCell icon="arrow-up" color={METRIC_COLORS.output} label={t('rightPanel.stats.outputTokens')} value={`${displayTokenPrefix}${fmt(displayUsage!.output_tokens)}`} />
             <StatCell icon="database-2" color={METRIC_COLORS.cacheRead} label={t('rightPanel.stats.cacheReadTokens')} value={dash(displayUsage!.cache_read_tokens, fmt)} />
@@ -631,9 +693,35 @@ export const StatsTab: React.FC = () => {
             <div className="col-span-2">
               <StatCell icon="bar-chart-2" color={METRIC_COLORS.cost} label={t('rightPanel.stats.cost')} value={displayCostUsd !== undefined ? formatCost(displayCostUsd, displayCostCurrency) : '—'} />
             </div>
+              </>
+            )}
+            {hasMemoryPrompt && (
+              <>
+                <StatCell
+                  icon="brain"
+                  color={METRIC_COLORS.memoryFacts}
+                  label={t('rightPanel.memory.promptUsage.factsLabel')}
+                  value={memoryStatValue(
+                    memoryLastContext?.facts,
+                    memoryLastContext?.facts?.factIds?.length ?? memoryLastContext?.facts?.itemCount,
+                  )}
+                  testId="stats-memory-facts"
+                  title={memoryStatTitle(memoryLastContext?.facts)}
+                />
+                <StatCell
+                  icon="search"
+                  color={METRIC_COLORS.memoryRecall}
+                  label={t('rightPanel.memory.promptUsage.recallLabel')}
+                  value={memoryStatValue(memoryLastContext?.recall, memoryLastContext?.recall?.itemCount)}
+                  testId="stats-memory-recall"
+                  title={memoryStatTitle(memoryLastContext?.recall)}
+                />
+              </>
+            )}
           </div>
+          )}
 
-          {hasLastSubagents && (
+          {hasLastMsgUsage && hasLastSubagents && (
             <div className="border-t border-border/40 pt-3 space-y-1">
               <div className="flex items-center gap-1.5 text-[0.6875rem] font-medium uppercase tracking-wide text-muted-foreground">
                 <Icon name="user-3" className="size-3 shrink-0" />
@@ -656,7 +744,7 @@ export const StatsTab: React.FC = () => {
         </PanelSection>
       )}
 
-      {!hasLastMsgUsage && (
+      {!hasLastMsgUsage && !hasMemoryPrompt && (
         <div className="text-sm text-muted-foreground text-center py-2">
           {t('rightPanel.stats.noData')}
         </div>
@@ -786,6 +874,16 @@ export const StatsTab: React.FC = () => {
           </div>
         )}
       </PanelSection>
+
+      {/* ADR-160: «Статистика памяти» — после «Состава промпта»; у remote-проекта
+          статистики провайдера нет (нет проектного скоупа на сервере). */}
+      {memoryInfo?.provider?.name && !isRemoteMemory ? (
+        <MemoryProviderStatsSection
+          providerName={memoryInfo.provider.name}
+          projectId={memoryProjectId}
+          reloadKey={streamFinishTick + memoryRevision}
+        />
+      ) : null}
 
       {/* ADR-071 §2.6: встроенные инструменты — имя/capability/доступность/токены/источник.
           Свёрнуты по умолчанию (как «Состав промпта»); admin-disabled не показываем. */}
@@ -1289,9 +1387,9 @@ export const StatsTab: React.FC = () => {
 }
 
 /** `color` — значение CSS-цвета метрики (`var(--palette-N)`), не Tailwind-класс. */
-function StatCell({ icon, color, label, value }: { icon: string; color: string; label: string; value: string }) {
+function StatCell({ icon, color, label, value, testId, title }: { icon: string; color: string; label: string; value: string; testId?: string; title?: string }) {
   return (
-    <div className="flex items-center gap-1.5">
+    <div className="flex items-center gap-1.5" data-testid={testId} title={title}>
       <Icon name={icon} className="size-3 shrink-0" style={{ color }} />
       <span className="whitespace-pre-line text-muted-foreground">{label}</span>
       <span className="ml-auto whitespace-pre-line text-right tabular-nums text-foreground">{value}</span>

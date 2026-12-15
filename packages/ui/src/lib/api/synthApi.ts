@@ -536,6 +536,7 @@ export type {
 } from './plugins'
 // ADR-107 / PROP-047: портал памяти — состояние, факты, индексы + операции с индексами.
 export {
+  MEMORY_FACTS_DEFAULT_LIMIT,
   MEMORY_CONSOLIDATION_THRESHOLD_MIN,
   MEMORY_CONSOLIDATION_THRESHOLD_MAX,
   MEMORY_CONSOLIDATION_THRESHOLD_DEFAULT,

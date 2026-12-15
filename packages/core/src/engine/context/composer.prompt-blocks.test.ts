@@ -440,6 +440,83 @@ describe('SystemPromptComposer: точка promptBlocks', () => {
     expect(block!.status).toBe('empty');
   });
 
+  it('ADR-160: meta из PromptBlockContent переносится в PromptBlock (в текст не уходит)', async () => {
+    registry.register({
+      key: 'plugin.demo.facts',
+      tier: 'context',
+      order: 100,
+      load: () => ({ content: 'ФАКТЫ', meta: { factIds: ['mem_1', 'mem_2'] } }),
+    });
+    const composer = makeComposer();
+
+    const composed = await composer.compose(makeCtx(makeSession()));
+    const block = composed.blocks.find((b) => b.key === 'plugin.demo.facts');
+    expect(block).toBeDefined();
+    expect(block!.content).toBe('ФАКТЫ');
+    expect(block!.meta).toEqual({ factIds: ['mem_1', 'mem_2'] });
+    expect(composed.system).toContain('ФАКТЫ');
+    expect(composed.system).not.toContain('mem_1');
+  });
+
+  it('ADR-160: meta сохраняется при обрезке блока по бюджету (status truncated)', async () => {
+    registry.register({
+      key: 'plugin.demo.longmeta',
+      tier: 'context',
+      order: 100,
+      load: () => ({ content: 'A'.repeat(500), meta: { factIds: ['mem_1'] } }),
+    });
+    const composer = makeComposer();
+
+    const composed = await composer.compose(makeCtx(makeSession(), { promptBlockMaxChars: 100 }));
+    const block = composed.blocks.find((b) => b.key === 'plugin.demo.longmeta');
+    expect(block).toBeDefined();
+    expect(block!.status).toBe('truncated');
+    expect(block!.meta).toEqual({ factIds: ['mem_1'] });
+  });
+
+  it('ADR-160: meta не-plain-object игнорируется — блок не падает', async () => {
+    registry.register({
+      key: 'plugin.demo.badmeta1',
+      tier: 'context',
+      order: 100,
+      load: () => ({
+        content: 'ТЕКСТ1',
+        meta: ['not', 'object'] as unknown as Record<string, unknown>,
+      }),
+    });
+    registry.register({
+      key: 'plugin.demo.badmeta2',
+      tier: 'context',
+      order: 101,
+      load: () => ({ content: 'ТЕКСТ2', meta: 'строка' as unknown as Record<string, unknown> }),
+    });
+    const composer = makeComposer();
+
+    const composed = await composer.compose(makeCtx(makeSession()));
+    const b1 = composed.blocks.find((b) => b.key === 'plugin.demo.badmeta1');
+    const b2 = composed.blocks.find((b) => b.key === 'plugin.demo.badmeta2');
+    expect(b1!.content).toBe('ТЕКСТ1');
+    expect(b1!.meta).toBeUndefined();
+    expect(b2!.content).toBe('ТЕКСТ2');
+    expect(b2!.meta).toBeUndefined();
+  });
+
+  it('ADR-160: пустой блок (content === "") meta не несёт', async () => {
+    registry.register({
+      key: 'plugin.demo.emptymeta',
+      tier: 'context',
+      order: 100,
+      load: () => ({ content: '', meta: { factIds: ['mem_1'] } }),
+    });
+    const composer = makeComposer();
+
+    const composed = await composer.compose(makeCtx(makeSession()));
+    const block = composed.blocks.find((b) => b.key === 'plugin.demo.emptymeta');
+    expect(block).toBeDefined();
+    expect(block!.status).toBe('empty');
+    expect(block!.meta).toBeUndefined();
+  });
+
   it('disposer снимает провайдера — блок исчезает из следующей сборки', async () => {
     const dispose = registry.register({
       key: 'plugin.demo.temp',

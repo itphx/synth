@@ -28,6 +28,15 @@ import {
 
 const NAMESPACE = `plugin:${TEST_PLUGIN_NAME}`;
 
+/** Текст блока из результата `load()` (у блока фактов — объект `{ content, meta }`). */
+function contentOf(loaded: unknown): string {
+  if (typeof loaded === 'string') return loaded;
+  if (loaded !== null && typeof loaded === 'object' && 'content' in loaded) {
+    return String((loaded as { content: unknown }).content);
+  }
+  return '';
+}
+
 /** Параметры факта, который тест кладёт в порт. */
 interface SeedFact {
   id: string;
@@ -266,7 +275,7 @@ describe('блок фактов: специфичность, кэп agent-фак
     });
     const { facade } = createTestFacade({ storage });
     const block = createFactsBlock(new MemoryProviderLite(facade));
-    const content = String(await block.load(blockCtx({ projectId: 'p1' })));
+    const content = contentOf(await block.load(blockCtx({ projectId: 'p1' })));
     const lines = content.split('\n').slice(1);
     expect(lines).toHaveLength(4);
     expect(lines[0]).toContain('agent факт');
@@ -300,7 +309,7 @@ describe('блок фактов: специфичность, кэп agent-фак
     }
     const { facade } = createTestFacade({ storage });
     const block = createFactsBlock(new MemoryProviderLite(facade));
-    const content = String(await block.load(blockCtx({ projectId: 'p1' })));
+    const content = contentOf(await block.load(blockCtx({ projectId: 'p1' })));
     const lines = content.split('\n').slice(1);
     expect(lines).toHaveLength(6);
     expect(lines.filter((line) => line.includes('[agent]'))).toHaveLength(3);
@@ -329,7 +338,7 @@ describe('блок фактов: специфичность, кэп agent-фак
       storage,
       settings: { agentMemory: { agentFactsLimit: 0 } },
     });
-    const content = String(
+    const content = contentOf(
       await createFactsBlock(new MemoryProviderLite(facade)).load(blockCtx({ projectId: 'p1' })),
     );
     expect(content).toContain('shared факт');
@@ -348,7 +357,7 @@ describe('блок фактов: специфичность, кэп agent-фак
     const { facade } = createTestFacade({ storage });
     const block = createFactsBlock(new MemoryProviderLite(facade));
     expect(await block.load(blockCtx({ projectId: 'p1', agentRole: 'assistant' }))).toBeNull();
-    const own = String(await block.load(blockCtx({ projectId: 'p1', agentRole: 'devops' })));
+    const own = contentOf(await block.load(blockCtx({ projectId: 'p1', agentRole: 'devops' })));
     expect(own).toContain('Секрет DevOps');
   });
 
@@ -372,7 +381,7 @@ describe('блок фактов: специфичность, кэп agent-фак
       tags: ['fleet'],
     });
     const { facade } = createTestFacade({ storage });
-    const content = String(
+    const content = contentOf(
       await createFactsBlock(new MemoryProviderLite(facade)).load(
         blockCtx({ projectId: 'p1', query: 'fleet' }),
       ),

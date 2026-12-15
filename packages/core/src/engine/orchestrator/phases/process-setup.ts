@@ -138,6 +138,34 @@ export interface MemoryContextEntry {
 }
 
 /**
+ * ADR-160: id фактов блока (`meta.factIds`) — только непустые строки, без
+ * дублей, порядок сохраняется. Нет/невалидно — `undefined` (поля нет).
+ */
+function sanitizeFactIds(meta: Record<string, unknown> | undefined): string[] | undefined {
+  const raw = meta?.factIds;
+  if (!Array.isArray(raw)) return undefined;
+  const seen = new Set<string>();
+  const ids: string[] = [];
+  for (const value of raw) {
+    if (typeof value !== 'string' || value.trim() === '') continue;
+    if (seen.has(value)) continue;
+    seen.add(value);
+    ids.push(value);
+  }
+  return ids.length > 0 ? ids : undefined;
+}
+
+/**
+ * ADR-160: число единиц блока (`meta.itemCount`) — конечное неотрицательное
+ * число (дробная часть отбрасывается). Нет/невалидно — `undefined`.
+ */
+function sanitizeItemCount(meta: Record<string, unknown> | undefined): number | undefined {
+  const raw = meta?.itemCount;
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) return undefined;
+  return Math.trunc(raw);
+}
+
+/**
  * ADR-107 / ADR-160: собрать блоки памяти выбранного провайдера, ушедшие в
  * промпт хода.
  *
@@ -165,11 +193,17 @@ export function collectMemoryPromptContext(
     if (!found) continue;
     const chars = found.content.length;
     const status = found.status ?? (chars > 0 ? 'loaded' : 'empty');
+    const factIds = sanitizeFactIds(found.meta);
+    // itemCount — из meta блока; для `facts` без него хватает `factIds.length`.
+    const itemCount = sanitizeItemCount(found.meta)
+      ?? (block === 'facts' && factIds ? factIds.length : undefined);
     meta[block] = {
       chars,
       // Эвристика проекта: 4 символа на токен (как в манифесте промпта).
       estTokens: Math.ceil(chars / DEFAULT_CHARS_PER_TOKEN),
       status,
+      ...(itemCount !== undefined ? { itemCount } : {}),
+      ...(factIds ? { factIds } : {}),
     };
     entries.push({ block, status, chars });
   }

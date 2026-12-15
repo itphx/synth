@@ -34,7 +34,12 @@ import type { McpManager } from '../../mcp/manager.js';
 import type { McpScopeDecision } from '../../mcp/scope.js';
 import { DEFAULT_CHARS_PER_TOKEN } from '../../context/token-ratio.js';
 import { t as sm } from '../../system-messages.js';
-import { runProcessSetup, type ProcessSetupArgs, type ProcessSetupDeps } from './process-setup.js';
+import {
+  collectMemoryPromptContext,
+  runProcessSetup,
+  type ProcessSetupArgs,
+  type ProcessSetupDeps,
+} from './process-setup.js';
 import { MemoryProviderRegistry } from '../../memory/providers.js';
 import type { PluginActivationHandle } from '../../plugins/activation.js';
 // Пара агента авторитетна: половина пары достраивается тем же швом, что и в
@@ -1443,5 +1448,127 @@ describe('runProcessSetup', () => {
     expect(outcome.failed).toBe(false);
     expect(routeProvider).toHaveBeenCalledTimes(1);
     expect(events.filter((e) => e.type === 'session.policy.model_substituted')).toHaveLength(0);
+  });
+});
+
+describe('collectMemoryPromptContext (ADR-160)', () => {
+  const factsBlock = (over: Partial<PromptBlock> = {}): PromptBlock => ({
+    key: 'plugin.synth-memory.facts',
+    tier: 'context',
+    order: 100,
+    content: 'FACTS',
+    status: 'loaded',
+    source: 'provider',
+    ...over,
+  });
+
+  it('factIds из meta блока → meta.facts.factIds (дедуп, без невалидных)', () => {
+    const result = collectMemoryPromptContext(
+      [factsBlock({ meta: { factIds: ['mem_1', 42, '', '  ', 'mem_2', 'mem_1', null] } })],
+      'synth-memory',
+    );
+    expect(result.meta?.facts).toEqual({
+      chars: 5,
+      estTokens: 2,
+      status: 'loaded',
+      // itemCount не передан провайдером — для facts выводится из factIds.length.
+      itemCount: 2,
+      factIds: ['mem_1', 'mem_2'],
+    });
+    expect(result.meta?.recall).toBeUndefined();
+  });
+
+  it('itemCount из meta блока переносится в meta.facts/meta.recall', () => {
+    const recallBlock = (over: Partial<PromptBlock> = {}): PromptBlock => ({
+      key: 'plugin.synth-memory.recall',
+      tier: 'volatile',
+      order: 110,
+      content: 'RECALL',
+      status: 'loaded',
+      source: 'provider',
+      ...over,
+    });
+    const result = collectMemoryPromptContext(
+      [
+        factsBlock({ meta: { factIds: ['mem_1', 'mem_2'], itemCount: 2 } }),
+        recallBlock({ meta: { itemCount: 3 } }),
+      ],
+      'synth-memory',
+    );
+    expect(result.meta?.facts).toEqual({
+      chars: 5,
+      estTokens: 2,
+      status: 'loaded',
+      itemCount: 2,
+      factIds: ['mem_1', 'mem_2'],
+    });
+    expect(result.meta?.recall).toEqual({
+      chars: 6,
+      estTokens: 2,
+      status: 'loaded',
+      itemCount: 3,
+    });
+  });
+
+  it('itemCount дробный — отбрасывается дробная часть; явный важнее factIds', () => {
+    const result = collectMemoryPromptContext(
+      [factsBlock({ meta: { factIds: ['mem_1', 'mem_2', 'mem_3'], itemCount: 2.9 } })],
+      'synth-memory',
+    );
+    expect(result.meta?.facts?.itemCount).toBe(2);
+  });
+
+  it('без meta/factIds поля factIds отсутствует', () => {
+    const noMeta = collectMemoryPromptContext([factsBlock()], 'synth-memory');
+    expect(noMeta.meta?.facts).toEqual({ chars: 5, estTokens: 2, status: 'loaded' });
+    expect('factIds' in noMeta.meta!.facts!).toBe(false);
+    expect('itemCount' in noMeta.meta!.facts!).toBe(false);
+
+    const badIds = collectMemoryPromptContext(
+      [factsBlock({ meta: { factIds: 'mem_1' } })],
+      'synth-memory',
+    );
+    expect('factIds' in badIds.meta!.facts!).toBe(false);
+    expect('itemCount' in badIds.meta!.facts!).toBe(false);
+
+    const emptyIds = collectMemoryPromptContext(
+      [factsBlock({ meta: { factIds: [] } })],
+      'synth-memory',
+    );
+    expect('factIds' in emptyIds.meta!.facts!).toBe(false);
+    expect('itemCount' in emptyIds.meta!.facts!).toBe(false);
+  });
+
+  it('itemCount нечисловой/невалидный — поля нет (recall); facts падает на factIds.length', () => {
+    const recallBlock = (over: Partial<PromptBlock> = {}): PromptBlock => ({
+      key: 'plugin.synth-memory.recall',
+      tier: 'volatile',
+      order: 110,
+      content: 'RECALL',
+      status: 'loaded',
+      source: 'provider',
+      ...over,
+    });
+    for (const meta of [
+      undefined,
+      {},
+      { itemCount: '3' },
+      { itemCount: -1 },
+      { itemCount: Number.NaN },
+      { itemCount: Number.POSITIVE_INFINITY },
+    ]) {
+      const result = collectMemoryPromptContext(
+        [recallBlock(meta ? { meta } : {})],
+        'synth-memory',
+      );
+      expect('itemCount' in result.meta!.recall!).toBe(false);
+    }
+
+    // facts без валидного itemCount: есть factIds → itemCount = factIds.length.
+    const factsFallback = collectMemoryPromptContext(
+      [factsBlock({ meta: { factIds: ['mem_1'], itemCount: -1 } })],
+      'synth-memory',
+    );
+    expect(factsFallback.meta?.facts?.itemCount).toBe(1);
   });
 });

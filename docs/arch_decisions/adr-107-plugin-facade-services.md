@@ -55,6 +55,7 @@ internals ядра, тогда как `out-of-process` по проводу — �
 | Настройки | `engine/plugins/settings.ts`; ридер по умолчанию — `engine/plugins/runtime.ts` |
 | Сужение контекста тула | `engine/tools/tool-execution.ts` (`narrowToolContext`) |
 | Конфиг | `shared/config/{types,defaults,env-overrides}.ts` (`plugins.embedding*`), `storage/runtime-settings.ts` (`mergePluginsConfig`) |
+| Метаданные блока (`meta.factIds` → `promptMeta.memory.facts.factIds`, ADR-160) | `shared/src/types/{prompt-blocks,prompt}.ts`, `packages/plugin-memory/src/blocks/facts-block.ts`, `engine/orchestrator/phases/process-setup.ts` (`collectMemoryPromptContext`) |
 
 ## Альтернативы
 

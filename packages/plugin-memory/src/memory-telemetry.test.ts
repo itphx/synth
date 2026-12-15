@@ -23,6 +23,15 @@ import type { MemoryTelemetryInput } from './telemetry.js';
 
 const tempDirs: string[] = [];
 
+/** Текст блока из результата `load()` (объект `{ content, meta }`). */
+function contentOf(loaded: unknown): string {
+  if (typeof loaded === 'string') return loaded;
+  if (loaded !== null && typeof loaded === 'object' && 'content' in loaded) {
+    return String((loaded as { content: unknown }).content);
+  }
+  return '';
+}
+
 /**
  * Корпус из двух фрагментов (два markdown-блока → два чанка).
  *
@@ -84,7 +93,7 @@ describe('телеметрия памяти: блок recall', () => {
   it('индекс с двумя фрагментами → kind=recall, outcome=hit, hits = число строк', async () => {
     const { block, events } = await makeIndexed();
 
-    const content = String(await block.load(blockCtx({ projectId: 'p1', query: 'деплой' })));
+    const content = contentOf(await block.load(blockCtx({ projectId: 'p1', query: 'деплой' })));
     expect(content).toContain('Деплой проекта идёт через Fleet.');
     expect(content).toContain('Деплой инстанса идёт через Fleet.');
 
@@ -148,7 +157,7 @@ describe('телеметрия памяти: блок recall', () => {
     await provider.indexManager.whenIdle();
 
     const block = createRecallBlock(provider);
-    const content = String(await block.load(blockCtx({ projectId: 'p1', query: 'деплой' })));
+    const content = contentOf(await block.load(blockCtx({ projectId: 'p1', query: 'деплой' })));
     expect(content).toContain('Деплой проекта идёт через Fleet.');
   });
 
@@ -166,7 +175,7 @@ describe('телеметрия памяти: блок recall', () => {
     await provider.indexManager.whenIdle();
 
     const block = createRecallBlock(provider);
-    const content = String(await block.load(blockCtx({ projectId: 'p1', query: 'деплой' })));
+    const content = contentOf(await block.load(blockCtx({ projectId: 'p1', query: 'деплой' })));
     expect(content).toContain('Деплой проекта идёт через Fleet.');
   });
 

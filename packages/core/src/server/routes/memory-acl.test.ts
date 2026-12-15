@@ -174,7 +174,8 @@ describe('createMemoryRoutes — проектная авторизация (ин
     const facts = await app.request('/api/v2/memory/facts?status=all&projectId=p-1');
     expect(facts.status).toBe(200);
     const factsBody = await json(facts);
-    expect((factsBody.items as MemoryFactRecord[]).map((f) => f.id)).toEqual(['f-3']);
+    // `projectId` — видимые в проекте: проектный f-3 и инстансный f-1.
+    expect((factsBody.items as MemoryFactRecord[]).map((f) => f.id)).toEqual(['f-1', 'f-3']);
 
     const indexes = await app.request('/api/v2/memory/indexes?projectId=p-1');
     expect(indexes.status).toBe(200);

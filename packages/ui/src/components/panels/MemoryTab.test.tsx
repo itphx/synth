@@ -26,6 +26,7 @@ vi.hoisted(() => {
 
 const mocks = vi.hoisted(() => ({
   getSessionMemory: vi.fn(),
+  getAgents: vi.fn(),
   getMemoryProviders: vi.fn(),
   getProviderStats: vi.fn(),
   getMemoryFacts: vi.fn(),
@@ -42,15 +43,23 @@ const mocks = vi.hoisted(() => ({
   publishProjectPipeline: vi.fn(),
   startPipelineRun: vi.fn(),
   listPipelineRuns: vi.fn(),
+  confirm: vi.fn(),
 }))
 
-vi.mock('@/lib/api/synthApi', () => ({ synthApi: mocks }))
+vi.mock('@/lib/api/synthApi', () => ({
+  synthApi: mocks,
+  MEMORY_FACTS_DEFAULT_LIMIT: 50,
+}))
+
+vi.mock('@/lib/confirm', () => ({ confirm: mocks.confirm }))
 
 import { I18nProvider, useI18nStore } from '@/lib/i18n'
 import { dict as enDict } from '@/lib/i18n/messages/en'
 import { MemoryTab } from './MemoryTab'
 import { useUIStore } from '@/stores/useUIStore'
 import { useAuthStore } from '@/stores/authStore'
+import { useMemoryStore } from '@/stores/memoryStore'
+import { useAgentsStore } from '@/stores/agentsStore'
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -62,7 +71,7 @@ function memoryPayload(overrides: Record<string, unknown> = {}) {
     provider: { name: 'synth-memory', active: true, readiness: 'ready' },
     scope: { projectId: 'p1' },
     lastContext: {
-      facts: { chars: 1200, estTokens: 300, status: 'loaded' },
+      facts: { chars: 1200, estTokens: 300, status: 'loaded', factIds: ['fact-1'] },
       recall: { chars: 400, estTokens: 100, status: 'truncated' },
     },
     facts: { active: 12 },
@@ -126,7 +135,7 @@ function pipelineFromTemplate(templateId: string, overrides: Record<string, unkn
   })
 }
 
-/** Ответ `GET /memory/providers` по умолчанию (один активный провайдер). */
+/** Ответ `GET /memory/providers` по умолчанию (два активных провайдера). */
 function providersPayload(overrides: Record<string, unknown> = {}) {
   return {
     providers: [
@@ -136,6 +145,13 @@ function providersPayload(overrides: Record<string, unknown> = {}) {
         description: 'Facts, recall and indexes',
         capabilities: ['search', 'write'],
         version: '1.0.0',
+      },
+      {
+        name: 'other-memory',
+        title: 'Other Memory',
+        description: 'Second provider',
+        capabilities: ['search'],
+        version: '0.5.0',
       },
     ],
     missing: [],
@@ -194,6 +210,13 @@ async function flush(times = 3): Promise<void> {
   }
 }
 
+/** Параметры вызова `getMemoryFacts` (по умолчанию — последнего). */
+function memoryFilterParams(index = -1): Record<string, unknown> {
+  const calls = mocks.getMemoryFacts.mock.calls
+  const call = index < 0 ? calls[calls.length - 1] : calls[index]
+  return (call?.[0] ?? {}) as Record<string, unknown>
+}
+
 /** Значение контролируемого input — так, как это делает React. */
 function setInputValue(el: HTMLInputElement, value: string): void {
   const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
@@ -231,9 +254,22 @@ async function renderMemory(): Promise<HTMLElement> {
   return container
 }
 
+/** Реестр агентов (`GET /agents`) по умолчанию. */
+function agentsPayload(overrides: Record<string, unknown> = {}) {
+  return {
+    agents: [
+      { id: 'general', display_name: 'General Assistant' },
+      { id: 'devops', display_name: 'DevOps' },
+    ],
+    default_agent: 'general',
+    ...overrides,
+  }
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.getSessionMemory.mockResolvedValue(memoryPayload())
+  mocks.getAgents.mockResolvedValue(agentsPayload())
   mocks.getMemoryProviders.mockResolvedValue(providersPayload())
   mocks.getProviderStats.mockResolvedValue(providerStats())
   mocks.getMemoryFacts.mockResolvedValue({ items: [], total: 0, limit: 50, offset: 0 })
@@ -254,6 +290,7 @@ beforeEach(() => {
   mocks.publishProjectPipeline.mockResolvedValue({ pipeline: projectPipeline(), published: null })
   mocks.startPipelineRun.mockResolvedValue({})
   mocks.listPipelineRuns.mockResolvedValue([])
+  mocks.confirm.mockResolvedValue(true)
 
   useUIStore.setState({
     activeCenterTabId: 'tab-1',
@@ -265,6 +302,9 @@ beforeEach(() => {
     rightPanelTab: 'context',
   })
   useAuthStore.setState({ user: { id: 'u1', username: 'admin', roles: ['ADMIN'] } as never })
+  // Сигнал `memory.updated` — счётчик на модуль: между тестами обнуляем,
+  // иначе эффект перечитывания сработает на монтировании.
+  useMemoryStore.setState({ revision: 0 })
 })
 
 afterEach(async () => {
@@ -277,8 +317,8 @@ afterEach(async () => {
   }
 })
 
-describe('MemoryTab — статус и блоки последнего хода (ADR-107)', () => {
-  it('рендерит статус (готовность, провайдер, проект) и блоки фактов/recall', async () => {
+describe('MemoryTab — статус (ADR-107)', () => {
+  it('рендерит статус (готовность, провайдер, проект)', async () => {
     const container = await renderMemory()
     const text = container.textContent ?? ''
 
@@ -288,49 +328,6 @@ describe('MemoryTab — статус и блоки последнего хода
     expect(container.querySelector('[data-testid="memory-readiness-badge"]')?.textContent).toBe('Ready')
     expect(container.querySelector('[data-testid="memory-provider-badge"]')?.textContent).toBe('Active')
     expect(text).toContain('p1')
-
-    // Блоки последнего хода: статус, символы и оценка токенов.
-    const facts = container.querySelector('[data-testid="memory-block-facts"]')!
-    expect(facts.textContent).toContain('loaded')
-    expect(facts.textContent).toContain((1200).toLocaleString('en'))
-    expect(facts.textContent).toContain('≈' + (300).toLocaleString('en'))
-    expect(facts.textContent).toContain('Block passed in full')
-
-    const recall = container.querySelector('[data-testid="memory-block-recall"]')!
-    expect(recall.textContent).toContain('truncated')
-    expect(recall.textContent).toContain('truncated by the context budget')
-  })
-
-  it('lastContext === null → «память ещё не участвовала в ходах», блоков нет', async () => {
-    mocks.getSessionMemory.mockResolvedValue(memoryPayload({ lastContext: null }))
-
-    const container = await renderMemory()
-
-    expect(container.querySelector('[data-testid="memory-no-turns"]')?.textContent).toBe(
-      'Memory has not taken part in turns yet',
-    )
-    expect(container.querySelector('[data-testid="memory-block-facts"]')).toBeNull()
-  })
-
-  it('recall отсутствует → «не передавался» + пояснение «не было вопроса в ходе»', async () => {
-    mocks.getSessionMemory.mockResolvedValue(
-      memoryPayload({
-        lastContext: {
-          facts: { chars: 10, estTokens: 2, status: 'empty' },
-        },
-      }),
-    )
-
-    const container = await renderMemory()
-    const recall = container.querySelector('[data-testid="memory-block-recall"]')!
-
-    expect(recall.textContent).toContain('not passed')
-    expect(recall.textContent).toContain('Recall is not passed when the turn has no question')
-
-    // Пустой блок фактов — со своим пояснением.
-    const facts = container.querySelector('[data-testid="memory-block-facts"]')!
-    expect(facts.textContent).toContain('empty')
-    expect(facts.textContent).toContain('No facts / nothing found')
   })
 
   it('скоуп: активные факты и счётчики индексов (total/project/instance/ready/building/failed)', async () => {
@@ -388,7 +385,7 @@ describe('MemoryTab — подсказки и ошибки', () => {
 })
 
 describe('MemoryTab — управление памятью проекта (ADR-160)', () => {
-  it('проект без провайдера: селектор + «Подключить» шлёт updateProject({memory.provider})', async () => {
+  it('проект без провайдера: селектор + «Включить» шлёт updateProject({memory.provider}) после подтверждения', async () => {
     const disabledPayload = memoryPayload({
       provider: { name: null, active: false, readiness: 'unavailable' },
       projectMemory: { provider: null },
@@ -409,16 +406,29 @@ describe('MemoryTab — управление памятью проекта (ADR-
       '[data-testid="memory-provider-select"]',
     ) as HTMLSelectElement
     expect(select).not.toBeNull()
+    expect(select.value).toBe('synth-memory')
+
+    const enable = container.querySelector(
+      '[data-testid="memory-provider-enable"]',
+    ) as HTMLButtonElement
+    expect(enable).not.toBeNull()
+    expect(enable.disabled).toBe(false)
+    const factsCallsBefore = mocks.getMemoryFacts.mock.calls.length
+
     await act(async () => {
-      ;(container.querySelector('[data-testid="memory-connect-provider"]') as HTMLButtonElement).click()
+      enable.click()
     })
     await act(async () => {})
     await flush(5)
 
+    expect(mocks.confirm).toHaveBeenCalledTimes(1)
+    const options = mocks.confirm.mock.calls[0]?.[0] as { message?: string } | undefined
+    expect(options?.message).toContain('Data is not deleted')
     expect(mocks.updateProject).toHaveBeenCalledWith('p1', {
       memory: { provider: 'synth-memory' },
     })
     expect(mocks.getSessionMemory.mock.calls.length).toBeGreaterThanOrEqual(2)
+    expect(mocks.getMemoryFacts.mock.calls.length).toBeGreaterThan(factsCallsBefore)
   })
 
   it('missing-провайдер: предупреждение «не установлен» + выбор другого', async () => {
@@ -435,14 +445,18 @@ describe('MemoryTab — управление памятью проекта (ADR-
     const warning = container.querySelector('[data-testid="memory-provider-missing"]')
     expect(warning).not.toBeNull()
     expect(warning?.textContent).toContain('legacy-memory')
-    // Селектор содержит активного провайдера — можно выбрать другого.
+    // Селектор содержит и отсутствующего (с пометкой), и активного — можно выбрать другого.
     const select = container.querySelector(
       '[data-testid="memory-provider-select"]',
     ) as HTMLSelectElement
+    expect(select.value).toBe('legacy-memory')
     expect(select.querySelector('option[value="synth-memory"]')).not.toBeNull()
+    expect(select.querySelector('option[value="legacy-memory"]')?.textContent).toContain(
+      'not installed',
+    )
   })
 
-  it('ошибка 403 при подключении → inline-сообщение, подключение не применяется', async () => {
+  it('ошибка 403 при включении → inline-сообщение, данные не перечитываются', async () => {
     mocks.getSessionMemory.mockResolvedValue(
       memoryPayload({
         provider: { name: null, active: false, readiness: 'unavailable' },
@@ -455,11 +469,11 @@ describe('MemoryTab — управление памятью проекта (ADR-
     const container = await renderMemory()
 
     await act(async () => {
-      ;(container.querySelector('[data-testid="memory-connect-provider"]') as HTMLButtonElement).click()
+      ;(container.querySelector('[data-testid="memory-provider-enable"]') as HTMLButtonElement).click()
     })
     await act(async () => {})
 
-    const errorBox = container.querySelector('[data-testid="memory-project-memory-error"]')
+    const errorBox = container.querySelector('[data-testid="memory-provider-error"]')
     expect(errorBox).not.toBeNull()
     expect(errorBox?.getAttribute('role')).toBe('alert')
     expect(errorBox?.textContent).toBe('Not enough rights to change memory')
@@ -476,11 +490,100 @@ describe('MemoryTab — управление памятью проекта (ADR-
     expect(container.querySelector('[data-testid="memory-no-project-notice"]')).not.toBeNull()
     expect(container.querySelector('[data-testid="memory-disconnect-project"]')).toBeNull()
     expect(container.querySelector('[data-testid="memory-clear-project"]')).toBeNull()
+    // Управления провайдером проекта нет: ни селектора, ни кнопок; тумблера области тоже нет.
+    expect(container.querySelector('[data-testid="memory-provider-select"]')).toBeNull()
+    expect(container.querySelector('[data-testid="memory-provider-enable"]')).toBeNull()
+    expect(container.querySelector('[data-testid="memory-provider-disable"]')).toBeNull()
+    expect(container.querySelector('[data-testid="memory-provider-change"]')).toBeNull()
+    expect(container.querySelector('[data-testid="memory-show-instance"]')).toBeNull()
     // Факты запрашиваются в instance-скоупе и без projectId.
     expect(mocks.getMemoryFacts).toHaveBeenCalled()
     const params = mocks.getMemoryFacts.mock.calls[0]?.[0] as Record<string, unknown>
     expect(params.scope).toBe('instance')
     expect(params.projectId).toBeUndefined()
+  })
+})
+
+describe('MemoryTab — управление провайдером в «Статусе» (ADR-160)', () => {
+  it('память включена: «Выключить» активна, «Включить»/«Сменить» — нет; смена на другого провайдера', async () => {
+    const container = await renderMemory()
+
+    const select = container.querySelector(
+      '[data-testid="memory-provider-select"]',
+    ) as HTMLSelectElement
+    expect(select).not.toBeNull()
+    expect(select.value).toBe('synth-memory')
+    expect(
+      (container.querySelector('[data-testid="memory-provider-enable"]') as HTMLButtonElement)
+        .disabled,
+    ).toBe(true)
+    expect(
+      (container.querySelector('[data-testid="memory-provider-disable"]') as HTMLButtonElement)
+        .disabled,
+    ).toBe(false)
+    expect(
+      (container.querySelector('[data-testid="memory-provider-change"]') as HTMLButtonElement)
+        .disabled,
+    ).toBe(true)
+
+    await setNativeSelect(select, 'other-memory')
+
+    const change = container.querySelector(
+      '[data-testid="memory-provider-change"]',
+    ) as HTMLButtonElement
+    expect(change.disabled).toBe(false)
+
+    await act(async () => {
+      change.click()
+    })
+    await act(async () => {})
+    await flush(5)
+
+    expect(mocks.confirm).toHaveBeenCalledTimes(1)
+    const options = mocks.confirm.mock.calls[0]?.[0] as { message?: string } | undefined
+    expect(options?.message).toContain('Data is not deleted')
+    expect(mocks.updateProject).toHaveBeenCalledWith('p1', {
+      memory: { provider: 'other-memory' },
+    })
+    // Смена провайдера не удаляет данные: очистка/удаление не вызываются.
+    expect(mocks.clearProviderData).not.toHaveBeenCalled()
+    expect(mocks.patchMemoryFact).not.toHaveBeenCalled()
+  })
+
+  it('«Выключить» — подтверждение и сброс на дефолт инстанса (provider: null)', async () => {
+    const container = await renderMemory()
+
+    await act(async () => {
+      ;(
+        container.querySelector('[data-testid="memory-provider-disable"]') as HTMLButtonElement
+      ).click()
+    })
+    await act(async () => {})
+    await flush(5)
+
+    expect(mocks.confirm).toHaveBeenCalledTimes(1)
+    const options = mocks.confirm.mock.calls[0]?.[0] as { message?: string } | undefined
+    expect(options?.message).toContain('Data is not deleted')
+    expect(mocks.updateProject).toHaveBeenCalledWith('p1', { memory: { provider: null } })
+    expect(mocks.clearProviderData).not.toHaveBeenCalled()
+    expect(mocks.getSessionMemory.mock.calls.length).toBeGreaterThanOrEqual(2)
+  })
+
+  it('отмена подтверждения — updateProject не вызывается', async () => {
+    mocks.confirm.mockResolvedValue(false)
+    const container = await renderMemory()
+
+    await act(async () => {
+      ;(
+        container.querySelector('[data-testid="memory-provider-disable"]') as HTMLButtonElement
+      ).click()
+    })
+    await act(async () => {})
+    await flush(3)
+
+    expect(mocks.confirm).toHaveBeenCalledTimes(1)
+    expect(mocks.updateProject).not.toHaveBeenCalled()
+    expect(mocks.getSessionMemory).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -679,7 +782,7 @@ describe('MemoryTab — список индексов', () => {
     ).toBeNull()
   })
 
-  it('выключенный индекс помечен и приглушён', async () => {
+  it('выключенный индекс помечен и переключатель снят', async () => {
     mocks.getSessionMemory.mockResolvedValue(
       memoryPayload({
         indexes: {
@@ -698,8 +801,9 @@ describe('MemoryTab — список индексов', () => {
 
     const row = container.querySelector('[data-testid="memory-index-idx-1"]') as HTMLElement
     expect(row.getAttribute('data-enabled')).toBe('false')
-    expect(row.className).toContain('opacity-60')
-    expect(row.textContent).toContain('not used in recall')
+    expect(
+      container.querySelector('[data-testid="memory-index-status-idx-1"]')?.textContent,
+    ).toContain('not used in recall')
     expect(
       container
         .querySelector('[data-testid="memory-index-idx-1"] [role="switch"]')
@@ -983,6 +1087,10 @@ describe('MemoryTab — гибрид (remote-сессия)', () => {
     expect(mocks.getSessionMemory).toHaveBeenCalledWith('s1')
     expect(mocks.getPipelineTemplates).toHaveBeenCalledWith('remote:p1')
     expect(mocks.getProjectPipelines).toHaveBeenCalledWith('remote:p1')
+    // Удалённая сессия: управления провайдером проекта нет (только строка статуса).
+    expect(container.querySelector('[data-testid="memory-remote-notice"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="memory-provider-select"]')).toBeNull()
+    expect(container.querySelector('[data-testid="memory-provider-enable"]')).toBeNull()
   })
 })
 
@@ -997,7 +1105,7 @@ describe('MemoryTab — три состояния (ADR-160 §UI)', () => {
     expect(empty?.textContent).toContain('Memory unavailable')
     // Секций подключённого провайдера нет.
     expect(container.querySelector('[data-testid="memory-facts-section"]')).toBeNull()
-    expect(container.querySelector('[data-testid="memory-stats"]')).toBeNull()
+    expect(container.querySelector('[data-testid="memory-provider-select"]')).toBeNull()
 
     const open = container.querySelector(
       '[data-testid="memory-open-plugins-settings"]',
@@ -1010,7 +1118,7 @@ describe('MemoryTab — три состояния (ADR-160 §UI)', () => {
     expect(useUIStore.getState().isSettingsDialogOpen).toBe(true)
   })
 
-  it('провайдеры есть, в проекте не подключены → уведомление + селектор + «Подключить»', async () => {
+  it('провайдеры есть, в проекте не подключены → уведомление + селектор + «Включить»', async () => {
     mocks.getSessionMemory.mockResolvedValue(
       memoryPayload({
         provider: { name: null, active: false, readiness: 'unavailable' },
@@ -1023,11 +1131,11 @@ describe('MemoryTab — три состояния (ADR-160 §UI)', () => {
 
     expect(container.querySelector('[data-testid="memory-project-disabled"]')).not.toBeNull()
     expect(container.querySelector('[data-testid="memory-provider-select"]')).not.toBeNull()
-    expect(container.querySelector('[data-testid="memory-connect-provider"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="memory-provider-enable"]')).not.toBeNull()
     expect(container.querySelector('[data-testid="memory-facts-section"]')).toBeNull()
   })
 
-  it('подключён → секции провайдера: статус, статистика, факты, индексы', async () => {
+  it('подключён → секции провайдера: статус, факты, индексы (без секций-переездов в «Статистику»)', async () => {
     mocks.getMemoryFacts.mockResolvedValue({
       items: [memoryFact()],
       total: 1,
@@ -1039,34 +1147,14 @@ describe('MemoryTab — три состояния (ADR-160 §UI)', () => {
 
     expect(container.querySelector('[data-testid="memory-readiness-badge"]')?.textContent).toBe('Ready')
     expect(container.querySelector('[data-testid="memory-provider-badge"]')?.textContent).toBe('Active')
-    expect(container.querySelector('[data-testid="memory-stats"]')).not.toBeNull()
     expect(container.querySelector('[data-testid="memory-facts-list"]')).not.toBeNull()
     expect(container.querySelector('[data-testid="memory-index-list"]')).toBeNull() // items пустые в payload
     expect(container.querySelector('[data-testid="memory-index-empty"]')).not.toBeNull()
-  })
-
-  it('статистика провайдера: счётчики фактов по аудитории/области и индексы', async () => {
-    const container = await renderMemory()
-
-    expect(mocks.getProviderStats).toHaveBeenCalledWith('synth-memory', 'p1')
-    const stats = container.querySelector('[data-testid="memory-stats"]')!
-    expect(stats.textContent).toContain('Facts total')
-    expect(stats.textContent).toContain('3')
-    expect(stats.textContent).toContain('By audience')
-    expect(stats.textContent).toContain('By scope')
-    expect(stats.textContent).toContain('Indexes total')
-    expect(stats.textContent).toContain('Indexes by state')
-  })
-
-  it('ошибка статистики → inline alert, вкладка не падает', async () => {
-    mocks.getProviderStats.mockRejectedValue(new Error('stats down'))
-
-    const container = await renderMemory()
-
-    const errorBox = container.querySelector('[data-testid="memory-stats-error"]')
-    expect(errorBox).not.toBeNull()
-    expect(errorBox?.textContent).toContain('stats down')
-    expect(container.querySelector('[data-testid="memory-facts-section"]')).not.toBeNull()
+    // Секции «последний ход» и «статистика провайдера» переезжают в «Статистику».
+    expect(container.querySelector('[data-testid="memory-stats"]')).toBeNull()
+    expect(container.querySelector('[data-testid="memory-block-facts"]')).toBeNull()
+    expect(container.querySelector('[data-testid="memory-block-recall"]')).toBeNull()
+    expect(mocks.getProviderStats).not.toHaveBeenCalled()
   })
 })
 
@@ -1087,7 +1175,7 @@ describe('MemoryTab — действия провайдера только в а
     expect(mocks.clearProviderData).not.toHaveBeenCalled()
   })
 
-  it('проект без провайдера: селектор и «Подключить» остаются во вкладке', async () => {
+  it('проект без провайдера: селектор и «Включить» остаются во вкладке', async () => {
     mocks.getSessionMemory.mockResolvedValue(
       memoryPayload({
         provider: { name: null, active: false, readiness: 'unavailable' },
@@ -1099,7 +1187,7 @@ describe('MemoryTab — действия провайдера только в а
     const container = await renderMemory()
 
     expect(container.querySelector('[data-testid="memory-provider-select"]')).not.toBeNull()
-    expect(container.querySelector('[data-testid="memory-connect-provider"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="memory-provider-enable"]')).not.toBeNull()
     expect(container.querySelector('[data-testid="memory-provider-actions"]')).toBeNull()
     expect(container.querySelector('[data-testid="memory-clear-instance"]')).toBeNull()
   })
@@ -1126,42 +1214,129 @@ describe('MemoryTab — факты: скоупы, теги и фильтры (AD
 
     const row = container.querySelector('[data-testid="memory-fact-f-agent"]')!
     expect(row.textContent).toContain('Deploy to test goes through Fleet')
+    expect(row.textContent).toContain('active')
+    expect(
+      container.querySelector('[data-testid="memory-fact-status-f-agent"]')?.textContent,
+    ).toBe('active')
     expect(
       container.querySelector('[data-testid="memory-fact-audience-f-agent"]')?.textContent,
-    ).toBe('agent')
+    ).toContain('agent')
     expect(
       container.querySelector('[data-testid="memory-fact-scope-f-agent"]')?.textContent,
-    ).toBe('instance')
+    ).toContain('instance')
     expect(container.querySelector('[data-testid="memory-fact-agent-f-agent"]')?.textContent).toContain(
       'devops',
     )
     expect(
-      container.querySelector('[data-testid="memory-fact-tag-f-agent-deploy"]')?.textContent,
-    ).toContain('deploy')
-    expect(
-      container.querySelector('[data-testid="memory-fact-tag-f-agent-fleet"]')?.textContent,
-    ).toContain('fleet')
+      container.querySelector('[data-testid="memory-fact-tags-f-agent"]')?.textContent,
+    ).toContain('#deploy #fleet')
   })
 
-  it('фильтры audience/scope/tags/agentRole уходят в getMemoryFacts', async () => {
+  it('фильтры: дефолт — проектные факты «В промпте» активные (ids из lastContext)', async () => {
+    await renderMemory()
+
+    expect(memoryFilterParams()).toEqual({
+      provider: 'synth-memory',
+      projectId: 'p1',
+      scope: ['project', 'projects'],
+      status: 'active',
+      ids: ['fact-1'],
+      limit: 50,
+      offset: 0,
+    })
+    // Чип «В промпте» нажат по умолчанию.
+    expect(
+      document.querySelector('[data-testid="memory-filter-in-prompt"]')?.getAttribute('aria-pressed'),
+    ).toBe('true')
+    expect(
+      document.querySelector('[data-testid="memory-status-active"]')?.getAttribute('aria-pressed'),
+    ).toBe('true')
+  })
+
+  it('тумблер «Show instance» расширяет scope до instance и снимается обратно', async () => {
     const container = await renderMemory()
 
-    await setNativeSelect(
-      container.querySelector('[data-testid="memory-facts-filter-audience"]') as HTMLSelectElement,
-      'agent',
-    )
-    await act(async () => {})
-    let params = mocks.getMemoryFacts.mock.calls.at(-1)?.[0] as Record<string, unknown>
-    expect(params.audience).toBe('agent')
-    expect(params.projectId).toBe('p1')
+    expect(memoryFilterParams().scope).toEqual(['project', 'projects'])
+    const toggle = container.querySelector(
+      '[data-testid="memory-show-instance"]',
+    ) as HTMLButtonElement
+    expect(toggle).not.toBeNull()
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
 
-    await setNativeSelect(
-      container.querySelector('[data-testid="memory-facts-filter-scope"]') as HTMLSelectElement,
-      'projects',
-    )
+    await act(async () => {
+      toggle.click()
+    })
     await act(async () => {})
-    params = mocks.getMemoryFacts.mock.calls.at(-1)?.[0] as Record<string, unknown>
-    expect(params.scope).toBe('projects')
+
+    let params = memoryFilterParams()
+    expect(params.scope).toEqual(['project', 'projects', 'instance'])
+    expect(params.projectId).toBe('p1')
+    expect(
+      container.querySelector('[data-testid="memory-show-instance"]')?.getAttribute('aria-checked'),
+    ).toBe('true')
+
+    await act(async () => {
+      ;(container.querySelector('[data-testid="memory-show-instance"]') as HTMLButtonElement).click()
+    })
+    await act(async () => {})
+
+    params = memoryFilterParams()
+    expect(params.scope).toEqual(['project', 'projects'])
+    expect(
+      container.querySelector('[data-testid="memory-show-instance"]')?.getAttribute('aria-checked'),
+    ).toBe('false')
+  })
+
+  it('снятие «В промпте» убирает ids из запроса', async () => {
+    const container = await renderMemory()
+
+    expect(memoryFilterParams().ids).toEqual(['fact-1'])
+
+    await act(async () => {
+      ;(container.querySelector('[data-testid="memory-filter-in-prompt"]') as HTMLButtonElement).click()
+    })
+    await act(async () => {})
+
+    const params = memoryFilterParams()
+    expect(params.ids).toBeUndefined()
+    expect(
+      container.querySelector('[data-testid="memory-filter-in-prompt"]')?.getAttribute('aria-pressed'),
+    ).toBe('false')
+  })
+
+  it('статус-чип «Заменённые» → status: superseded, повторный клик сбрасывает в all', async () => {
+    const container = await renderMemory()
+
+    await act(async () => {
+      ;(
+        container.querySelector('[data-testid="memory-status-superseded"]') as HTMLButtonElement
+      ).click()
+    })
+    await act(async () => {})
+    expect(memoryFilterParams().status).toBe('superseded')
+
+    await act(async () => {
+      ;(
+        container.querySelector('[data-testid="memory-status-superseded"]') as HTMLButtonElement
+      ).click()
+    })
+    await act(async () => {})
+    expect(memoryFilterParams().status).toBe('all')
+  })
+
+  it('чип аудитории «Агент» → audience: agent', async () => {
+    const container = await renderMemory()
+
+    await act(async () => {
+      ;(container.querySelector('[data-testid="memory-audience-agent"]') as HTMLButtonElement).click()
+    })
+    await act(async () => {})
+
+    expect(memoryFilterParams().audience).toBe('agent')
+  })
+
+  it('фильтры tags/agentRole уходят в getMemoryFacts; сброс возвращает дефолты', async () => {
+    const container = await renderMemory()
 
     const tagsInput = container.querySelector(
       '[data-testid="memory-facts-filter-tags"]',
@@ -1170,29 +1345,239 @@ describe('MemoryTab — факты: скоупы, теги и фильтры (AD
       setInputValue(tagsInput, 'deploy, fleet')
     })
     await act(async () => {})
-    params = mocks.getMemoryFacts.mock.calls.at(-1)?.[0] as Record<string, unknown>
-    expect(params.tags).toEqual(['deploy', 'fleet'])
+    expect(memoryFilterParams().tags).toEqual(['deploy', 'fleet'])
 
-    const agentInput = container.querySelector(
+    const agentSelect = container.querySelector(
       '[data-testid="memory-facts-filter-agent-role"]',
-    ) as HTMLInputElement
-    await act(async () => {
-      setInputValue(agentInput, 'devops')
-    })
-    await act(async () => {})
-    params = mocks.getMemoryFacts.mock.calls.at(-1)?.[0] as Record<string, unknown>
-    expect(params.agentRole).toBe('devops')
+    ) as HTMLSelectElement
+    expect(agentSelect.tagName).toBe('SELECT')
+    expect(agentSelect.value).toBe('')
+    // Селектор агентов: первая опция «Все агенты», далее — агенты реестра.
+    expect(agentSelect.querySelector('option[value=""]')?.textContent).toBe('All agents')
+    expect(agentSelect.querySelector('option[value="devops"]')?.textContent).toBe('DevOps')
 
-    // Сброс фильтров очищает их.
+    await setNativeSelect(agentSelect, 'devops')
+    await act(async () => {})
+    expect(memoryFilterParams().agentRole).toBe('devops')
+
+    // Возврат на «Все агенты» — agentRole из запроса уходит.
+    await setNativeSelect(agentSelect, '')
+    await act(async () => {})
+    expect(memoryFilterParams().agentRole).toBeUndefined()
+
+    // Снова выбираем агента — проверим, что сброс фильтров его гасит.
+    await setNativeSelect(agentSelect, 'devops')
+    await act(async () => {})
+    expect(memoryFilterParams().agentRole).toBe('devops')
+
+    // Тумблер области включаем вручную — сброс обязан его выключить.
     await act(async () => {
-      ;(container.querySelector('[data-testid="memory-facts-filter-reset"]') as HTMLButtonElement).click()
+      ;(container.querySelector('[data-testid="memory-show-instance"]') as HTMLButtonElement).click()
     })
     await act(async () => {})
-    params = mocks.getMemoryFacts.mock.calls.at(-1)?.[0] as Record<string, unknown>
+    expect(memoryFilterParams().scope).toEqual(['project', 'projects', 'instance'])
+
+    // Кнопка сброса — иконочная: текста нет, подпись в title/aria-label.
+    const resetButton = container.querySelector(
+      '[data-testid="memory-facts-filter-reset"]',
+    ) as HTMLButtonElement
+    expect(resetButton.textContent?.trim()).toBe('')
+    expect(resetButton.getAttribute('title')).toBe('Reset filters')
+    expect(resetButton.getAttribute('aria-label')).toBe('Reset filters')
+
+    // Сброс фильтров возвращает дефолты: проектные, в промпте, активные.
+    await act(async () => {
+      resetButton.click()
+    })
+    await act(async () => {})
+    const params = memoryFilterParams()
     expect(params.audience).toBeUndefined()
-    expect(params.scope).toBeUndefined()
     expect(params.tags).toBeUndefined()
     expect(params.agentRole).toBeUndefined()
+    expect(params.scope).toEqual(['project', 'projects'])
+    expect(params.ids).toEqual(['fact-1'])
+    expect(params.status).toBe('active')
+    expect(
+      container.querySelector('[data-testid="memory-show-instance"]')?.getAttribute('aria-checked'),
+    ).toBe('false')
+    expect(
+      (container.querySelector('[data-testid="memory-facts-filter-agent-role"]') as HTMLSelectElement)
+        .value,
+    ).toBe('')
+  })
+
+  it('селектор агентов: удалённая роль показывается опцией с пометкой «не найден»', async () => {
+    mocks.getAgents.mockResolvedValue(agentsPayload())
+    const container = await renderMemory()
+
+    const select = container.querySelector(
+      '[data-testid="memory-facts-filter-agent-role"]',
+    ) as HTMLSelectElement
+    await setNativeSelect(select, 'devops')
+    await act(async () => {})
+    expect(memoryFilterParams().agentRole).toBe('devops')
+
+    // Агента выключили/удалили — ревизия реестра перечитывает список без него.
+    mocks.getAgents.mockResolvedValue(
+      agentsPayload({ agents: [{ id: 'general', display_name: 'General Assistant' }] }),
+    )
+    await act(async () => {
+      useAgentsStore.setState({ revision: 1 })
+    })
+    await flush()
+
+    const unknown = select.querySelector('option[value="devops"]')
+    expect(unknown?.textContent).toContain('devops — not found')
+    expect(select.value).toBe('devops')
+  })
+
+  it('раскладка фильтров: строка 1 — аудитория + тумблер справа, строка 2 — статусы, строка 3 — теги/агент/сброс', async () => {
+    const container = await renderMemory()
+
+    const audience = container.querySelector('[data-testid="memory-audience-filter"]')!
+    const scope = container.querySelector('[data-testid="memory-scope-filter"]')!
+    const row1 = audience.parentElement!
+    expect(row1.contains(scope)).toBe(true)
+    expect(scope.className).toContain('ml-auto')
+
+    const row2 = container.querySelector('[data-testid="memory-status-filter"]')!
+    expect(row1.contains(row2)).toBe(false)
+    const filterRows = Array.from(row1.parentElement!.children)
+    expect(filterRows.indexOf(row1)).toBeLessThan(filterRows.indexOf(row2))
+
+    const tags = container.querySelector('[data-testid="memory-facts-filter-tags"]')!
+    const agent = container.querySelector('[data-testid="memory-facts-filter-agent-role"]')!
+    const reset = container.querySelector('[data-testid="memory-facts-filter-reset"]')!
+    const row3 = tags.parentElement!
+    expect(row3.contains(agent)).toBe(true)
+    expect(row3.contains(reset)).toBe(true)
+    expect(tags.className).toContain('flex-1')
+    expect(agent.className).toContain('flex-1')
+    expect(reset.className).toContain('shrink-0')
+    expect(row2.contains(tags)).toBe(false)
+    expect(filterRows.indexOf(row2)).toBeLessThan(filterRows.indexOf(row3))
+  })
+
+  it('нет factIds в lastContext при «В промпте» → подсказка, запроса с ids нет', async () => {
+    mocks.getSessionMemory.mockResolvedValue(
+      memoryPayload({
+        lastContext: {
+          facts: { chars: 0, estTokens: 0, status: 'empty' },
+        },
+      }),
+    )
+
+    const container = await renderMemory()
+
+    expect(container.querySelector('[data-testid="memory-facts-empty-prompt"]')?.textContent).toContain(
+      'Nothing has gone into the prompt yet',
+    )
+    expect(mocks.getMemoryFacts).not.toHaveBeenCalled()
+  })
+
+  it('карточка факта: текст + статус-бейдж, подробности, правка внутри карточки', async () => {
+    mocks.getMemoryFacts.mockResolvedValue({
+      items: [
+        memoryFact({
+          id: 'fact-1',
+          status: 'candidate',
+          scope: 'projects',
+          projectIds: ['p1'],
+          tags: ['deploy', 'fleet'],
+        }),
+      ],
+      total: 1,
+      limit: 50,
+      offset: 0,
+    })
+
+    const container = await renderMemory()
+
+    const card = container.querySelector('[data-testid="memory-fact-fact-1"]')!
+    expect(card.textContent).toContain('Deploy to test goes through Fleet')
+    expect(
+      container.querySelector('[data-testid="memory-fact-status-fact-1"]')?.textContent,
+    ).toBe('candidate')
+    expect(
+      container.querySelector('[data-testid="memory-fact-scope-fact-1"]')?.textContent,
+    ).toContain('projects')
+    expect(
+      container.querySelector('[data-testid="memory-fact-tags-fact-1"]')?.textContent,
+    ).toContain('#deploy #fleet')
+
+    // «Видимость» открывает форму внутри карточки.
+    await act(async () => {
+      ;(container.querySelector('[data-testid="memory-fact-edit-fact-1"]') as HTMLButtonElement).click()
+    })
+    expect(
+      container.querySelector('[data-testid="memory-fact-fact-1"] [data-testid="memory-fact-edit-form"]'),
+    ).not.toBeNull()
+
+    const callsBefore = mocks.getMemoryFacts.mock.calls.length
+    await act(async () => {
+      ;(container.querySelector('[data-testid="memory-fact-edit-save"]') as HTMLButtonElement).click()
+    })
+    await act(async () => {})
+    await flush(3)
+
+    expect(mocks.patchMemoryFact).toHaveBeenCalled()
+    expect(mocks.getMemoryFacts.mock.calls.length).toBeGreaterThan(callsBefore)
+    expect(container.querySelector('[data-testid="memory-fact-edit-form"]')).toBeNull()
+  })
+
+  it('«Показать ещё» дозагружает по offset текущей страницы', async () => {
+    mocks.getMemoryFacts
+      .mockResolvedValueOnce({
+        items: [memoryFact({ id: 'f1' })],
+        total: 2,
+        limit: 50,
+        offset: 0,
+      })
+      .mockResolvedValue({
+        items: [memoryFact({ id: 'f2' })],
+        total: 2,
+        limit: 50,
+        offset: 1,
+      })
+
+    const container = await renderMemory()
+    expect(container.querySelector('[data-testid="memory-facts-shown"]')?.textContent).toContain(
+      'showing 1 of 2',
+    )
+
+    const loadMore = container.querySelector(
+      '[data-testid="memory-facts-load-more"]',
+    ) as HTMLButtonElement
+    expect(loadMore).not.toBeNull()
+    await act(async () => {
+      loadMore.click()
+    })
+    await act(async () => {})
+
+    expect(memoryFilterParams().offset).toBe(1)
+  })
+
+  it('секция «Статус» рендерится ниже остальных', async () => {
+    mocks.getMemoryFacts.mockResolvedValue({
+      items: [memoryFact()],
+      total: 1,
+      limit: 50,
+      offset: 0,
+    })
+
+    const container = await renderMemory()
+    const order = Array.from(
+      container.querySelectorAll('[data-testid]'),
+    ).map((el) => el.getAttribute('data-testid'))
+    const indexOf = (id: string): number => order.indexOf(id)
+
+    const facts = indexOf('memory-facts-section')
+    const indexes = indexOf('memory-indexes-section')
+    const readiness = indexOf('memory-readiness-badge')
+    expect(facts).toBeGreaterThanOrEqual(0)
+    expect(indexes).toBeGreaterThan(facts)
+    // «Статус» — в самом низу вкладки (после фактов и индексов).
+    expect(readiness).toBeGreaterThan(indexes)
   })
 })
 
@@ -1324,5 +1709,23 @@ describe('MemoryTab — правка видимости факта (ADR-160)', (
 
     const container = await renderMemory()
     expect(container.querySelector('[data-testid="memory-fact-edit-f-inst"]')).toBeNull()
+  })
+})
+
+describe('MemoryTab — live-обновление (memory.updated)', () => {
+  it('событие шины перечитывает срез сессии и факты', async () => {
+    const container = await renderMemory()
+
+    const memoryCalls = mocks.getSessionMemory.mock.calls.length
+    const factsCalls = mocks.getMemoryFacts.mock.calls.length
+
+    await act(async () => {
+      useMemoryStore.getState().applyEvent()
+    })
+    await flush(5)
+
+    expect(mocks.getSessionMemory.mock.calls.length).toBe(memoryCalls + 1)
+    expect(mocks.getMemoryFacts.mock.calls.length).toBe(factsCalls + 1)
+    expect(container).toBeTruthy()
   })
 })

@@ -213,6 +213,65 @@ describe('RightPanel — порядок вкладок (ADR-071)', () => {
     expect(useUIStore.getState().rightPanelTab).toBe('memory')
   })
 
+  it('первая вкладка монтируется одна; непосещённые вкладки не рендерятся', async () => {
+    const container = await renderRightPanel()
+
+    const contextPane = container.querySelector('[data-testid="right-tab-pane-context"]')
+    expect(contextPane).not.toBeNull()
+    expect(contextPane!.getAttribute('data-active')).toBe('true')
+    expect(contextPane!.hasAttribute('hidden')).toBe(false)
+
+    expect(container.querySelector('[data-testid="right-tab-pane-memory"]')).toBeNull()
+    expect(container.querySelector('[data-testid="right-tab-pane-secrets"]')).toBeNull()
+    expect(container.querySelectorAll('[data-testid^="right-tab-pane-"]').length).toBe(1)
+  })
+
+  it('посещённая вкладка остаётся смонтированной (hidden/data-active), возврат не перемонтирует', async () => {
+    const container = await renderRightPanel()
+    expect(mocks.getOptimization).toHaveBeenCalledTimes(1)
+
+    // Переключение на «Память».
+    const memoryButton = [...container.querySelectorAll('button')].find(
+      (button) => button.getAttribute('title') === 'Memory',
+    )
+    expect(memoryButton).toBeDefined()
+    await act(async () => {
+      memoryButton!.click()
+    })
+    await vi.waitFor(
+      () => {
+        expect(container.querySelector('[data-testid="right-tab-pane-memory"]')).not.toBeNull()
+      },
+      { timeout: 5000, interval: 10 },
+    )
+
+    const contextPaneHidden = container.querySelector('[data-testid="right-tab-pane-context"]')!
+    expect(contextPaneHidden.getAttribute('data-active')).toBe('false')
+    expect(contextPaneHidden.hasAttribute('hidden')).toBe(true)
+    expect(contextPaneHidden.className).toContain('hidden')
+    const memoryPane = container.querySelector('[data-testid="right-tab-pane-memory"]')!
+    expect(memoryPane.getAttribute('data-active')).toBe('true')
+    expect(memoryPane.hasAttribute('hidden')).toBe(false)
+
+    // Возврат на «Контекст»: прежняя вкладка не перемонтируется — API не
+    // перезапрашивается, а панель «Память» остаётся скрытой в DOM.
+    await act(async () => {
+      ;(
+        container.querySelector('[data-panel-tab="context"]') as HTMLButtonElement
+      ).click()
+    })
+    const contextPaneShown = container.querySelector('[data-testid="right-tab-pane-context"]')!
+    expect(contextPaneShown).toBe(contextPaneHidden)
+    expect(contextPaneShown.getAttribute('data-active')).toBe('true')
+    expect(contextPaneShown.hasAttribute('hidden')).toBe(false)
+    expect(mocks.getOptimization).toHaveBeenCalledTimes(1)
+
+    const memoryPaneHidden = container.querySelector('[data-testid="right-tab-pane-memory"]')!
+    expect(memoryPaneHidden).toBe(memoryPane)
+    expect(memoryPaneHidden.getAttribute('data-active')).toBe('false')
+    expect(memoryPaneHidden.hasAttribute('hidden')).toBe(true)
+  })
+
   it('вкладка «Автоматизация» открывается и рендерит свои секции', async () => {
     useUIStore.setState({ rightPanelTab: 'automation' })
     const container = await renderRightPanel()

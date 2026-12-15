@@ -21,7 +21,6 @@ import { buildSecretRefLines, secretRefLineValue } from '@/lib/vault/secretRefs'
 import {
   resolveSecretState,
   secretStateActions,
-  STATE_BADGE_CLASSES,
   STATE_HINT_KEYS,
   STATE_LABEL_KEYS,
 } from '@/lib/vault/secretState'
@@ -29,12 +28,29 @@ import { Icon } from '@/components/icon/Icon'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { TextField } from '@/components/ui/settings'
+import {
+  PanelCard,
+  type PanelCardAction,
+  type PanelCardBadge,
+  type PanelCardDetails,
+  type PanelCardField,
+  type PanelCardTone,
+} from '@/components/ui/PanelCard'
+import type { VaultSecretState } from '@itphx/synth-shared/types'
 import { secretsErrorMessage } from '@/stores/secretsStore'
 import { SecretForm } from './SecretForm'
 import { SecretValueFields } from './SecretValueFields'
 
 /** Сколько имён ключей `kv` показывать в карточке (остальные — «…»). */
 const KV_KEYS_PREVIEW = 6
+
+/** Тон бейджа состояния по смыслу (ADR-151): цвет — дополнение к тексту. */
+const STATE_TONE: Record<VaultSecretState, PanelCardTone> = {
+  pending: 'caution',
+  active: 'success',
+  expired: 'warning',
+  revoked: 'error',
+}
 
 export interface SecretCardProps {
   /** Метаданные записи — значения в них нет (только `mask`, PROP-145). */
@@ -56,12 +72,18 @@ export interface SecretCardProps {
 }
 
 /**
- * PROP-145: карточка секрета.
+ * PROP-145: карточка секрета на китовом `PanelCard`.
  *
  * Показывает **только метаданные**: имя, `id` (`sec_…`, публичный идентификатор
  * для ссылок в API/тулах), вид, маску, срок, `rotated_at`, `last_used_at` и
  * создателя. Значение не выводится никогда — даже сразу после создания или
  * ротации (write-only): в DOM попадает лишь `mask`.
+ *
+ * Каркас — стандартная карточка правой панели (`PanelCard`): шапка с иконкой,
+ * именем, бейджем состояния и вида; описание и подсказка состояния в теле;
+ * подробности — в сворачиваемом блоке (id с копированием, метаданные, ключи
+ * `kv`, авто-подсказка, «Используется в»); действия — иконочные кнопки справа
+ * внизу; формы и подтверждения — в `children`.
  *
  * Действия видны только при праве записи и **зависят от состояния** записи
  * (ADR-151): `pending` — «Вписать значение», `active` — «Ротировать»/«Метаданные»/
@@ -235,245 +257,135 @@ export function SecretCard({
       .catch(() => undefined)
   }
 
-  return (
-    <div
-      data-testid={`${testIdPrefix}-${secret.name}`}
-      className="space-y-2 rounded-lg border border-border/60 bg-surface-inset p-2.5 min-w-0"
-    >
-      <div className="flex flex-wrap items-start justify-between gap-2 min-w-0">
-        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-          <span className="min-w-0 break-words text-sm font-semibold text-foreground">
-            {secret.name}
-          </span>
-          {/* ADR-151: состояние записи — смысл в тексте и `title`/`aria-label`, цвет — дополнение. */}
-          <span
-            className={`shrink-0 rounded px-1.5 py-0.5 text-[0.625rem] font-medium ${STATE_BADGE_CLASSES[state]}`}
-            title={stateLabel}
-            aria-label={`${t('secrets.meta.state')}: ${stateLabel}`}
-            data-state={state}
-            data-testid={`${testIdPrefix}-${secret.name}-state`}
-          >
-            {stateLabel}
-          </span>
-          <span className="shrink-0 rounded bg-primary/15 px-1.5 py-0.5 text-[0.625rem] font-medium text-primary">
-            {t(`secrets.kind.${secret.kind}`)}
-          </span>
-          {secret.hasRefresh && (
-            <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[0.625rem] font-medium text-muted-foreground">
-              refresh
-            </span>
-          )}
-          {/* PROP-145 (фаза 4b): авто-захват — значение нашла обфускация. */}
-          {isAuto && (
-            <span
-              className="shrink-0 rounded bg-status-warning/15 px-1.5 py-0.5 text-[0.625rem] font-medium text-status-warning"
-              title={t('secrets.autoHint')}
-              data-testid={`${testIdPrefix}-${secret.name}-auto`}
-            >
-              {t('secrets.autoBadge')}
-            </span>
-          )}
-        </div>
-        {canWrite && (
-          <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
-            {/* ADR-151: действия — строго по состоянию записи: чего сервер не
-                примет (`rotate` без значения, повторный отзыв), того нет и в UI. */}
-            {actions.fillValue && (
-              <Button
-                variant="outline-primary"
-                size="sm"
-                onClick={() => {
-                  setValueForm((v) => (v === 'fill' ? null : 'fill'))
-                  setEditing(false)
-                  setExtending(false)
-                  setError(null)
-                }}
-                disabled={busy}
-                title={t('secrets.action.fillValue')}
-                aria-label={t('secrets.action.fillValue')}
-                data-testid={`${testIdPrefix}-${secret.name}-fill`}
-              >
-                <Icon name="key" className="size-4" />
-                {t('secrets.action.fillValue')}
-              </Button>
-            )}
-            {actions.rotate && (
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => {
-                  setValueForm((v) => (v === 'rotate' ? null : 'rotate'))
-                  setEditing(false)
-                  setExtending(false)
-                  setError(null)
-                }}
-                disabled={busy}
-                title={t('secrets.action.rotate')}
-                aria-label={t('secrets.action.rotate')}
-                data-testid={`${testIdPrefix}-${secret.name}-rotate`}
-              >
-                <Icon name="refresh" className="size-4" />
-              </Button>
-            )}
-            {actions.extend && (
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  setExtending((v) => !v)
-                  setValueForm(null)
-                  setEditing(false)
-                  setExtendsAt(secret.expiresAt ?? '')
-                  setError(null)
-                }}
-                disabled={busy}
-                title={t('secrets.action.extend')}
-                aria-label={t('secrets.action.extend')}
-                data-testid={`${testIdPrefix}-${secret.name}-extend`}
-              >
-                <Icon name="calendar-schedule" className="size-4" />
-                {t('secrets.action.extend')}
-              </Button>
-            )}
-            {actions.restore && (
-              <Button
-                variant="outline-primary"
-                size="sm"
-                onClick={handleRestore}
-                disabled={busy}
-                title={t('secrets.action.restore')}
-                aria-label={t('secrets.action.restore')}
-                data-testid={`${testIdPrefix}-${secret.name}-restore`}
-              >
-                <Icon name="shield-check" className="size-4" />
-                {t('secrets.action.restore')}
-              </Button>
-            )}
-            {actions.edit && (
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => {
-                  setEditing((v) => !v)
-                  setValueForm(null)
-                  setExtending(false)
-                  setError(null)
-                }}
-                disabled={busy}
-                title={t('secrets.action.edit')}
-                aria-label={t('secrets.action.edit')}
-                data-testid={`${testIdPrefix}-${secret.name}-edit`}
-              >
-                <Icon name="edit-2" className="size-4" />
-              </Button>
-            )}
-            {actions.revoke && (
-              <Button
-                variant="outline"
-                size="sm"
-                className="hover:text-destructive"
-                onClick={() => {
-                  setError(null)
-                  setConfirmRevoke(true)
-                }}
-                disabled={busy}
-                title={t('secrets.action.revoke')}
-                aria-label={t('secrets.action.revoke')}
-                data-testid={`${testIdPrefix}-${secret.name}-revoke`}
-              >
-                <Icon name="stop" className="size-4" />
-                {t('secrets.action.revoke')}
-              </Button>
-            )}
-            <Button
-              variant="ghost"
-              size="sm"
-              className="hover:text-destructive"
-              onClick={() => setConfirmDelete(true)}
-              disabled={busy || inUse}
-              title={inUse ? t('secrets.refs.deleteBlocked') : t('secrets.action.delete')}
-              aria-label={inUse ? t('secrets.refs.deleteBlocked') : t('secrets.action.delete')}
-              data-testid={`${testIdPrefix}-${secret.name}-delete`}
-            >
-              <Icon name="delete-bin" className="size-4" />
-            </Button>
-          </div>
-        )}
-      </div>
+  const cardTestId = `${testIdPrefix}-${secret.name}`
 
-      {/* Описание записи (PROP-145, шаг 2c) — под именем, если оно задано. */}
-      {secret.description && (
-        <p
-          className="min-w-0 break-words text-[0.6875rem] text-muted-foreground"
-          data-testid={`${testIdPrefix}-${secret.name}-description`}
-        >
-          {secret.description}
-        </p>
-      )}
+  /** Бейджи шапки: вид, refresh и авто-захват (состояние — в `status`). */
+  const badges: PanelCardBadge[] = [
+    { label: t(`secrets.kind.${secret.kind}`), tone: 'primary' },
+  ]
+  if (secret.hasRefresh) badges.push({ label: 'refresh', tone: 'muted' })
+  if (isAuto) {
+    badges.push({
+      label: t('secrets.autoBadge'),
+      tone: 'warning',
+      testId: `${cardTestId}-auto`,
+    })
+  }
 
-      {/* ADR-151: подсказка для состояний, в которых использовать нельзя. */}
-      {stateHintKey && (
-        <p
-          className={`min-w-0 break-words text-[0.6875rem] ${
-            state === 'revoked' ? 'text-destructive' : 'text-status-caution'
-          }`}
-          data-testid={`${testIdPrefix}-${secret.name}-state-hint`}
-        >
-          {t(stateHintKey)}
-        </p>
-      )}
+  /** Тело карточки: описание записи и подсказка состояния (ADR-151). */
+  const bodyParts = []
+  if (secret.description) {
+    bodyParts.push(
+      <span
+        key="description"
+        className="min-w-0 break-words"
+        data-testid={`${cardTestId}-description`}
+      >
+        {secret.description}
+      </span>,
+    )
+  }
+  if (stateHintKey) {
+    bodyParts.push(
+      <span
+        key="state-hint"
+        className={`min-w-0 break-words ${
+          state === 'revoked' ? 'text-destructive' : 'text-status-caution'
+        }`}
+        data-testid={`${cardTestId}-state-hint`}
+      >
+        {t(stateHintKey)}
+      </span>,
+    )
+  }
+  const body =
+    bodyParts.length === 0 ? undefined : (
+      <span className="flex flex-col gap-0.5 min-w-0">
+        {bodyParts.map((part, index) => (
+          <span key={index} className="contents">
+            {part}
+          </span>
+        ))}
+      </span>
+    )
 
+  /** Подробности карточки: строки «лейбл — значение» (сворачиваемый блок). */
+  const detailFields: PanelCardField[] = [
+    {
+      label: t('secrets.form.kind'),
+      value: t(`secrets.kind.${secret.kind}`),
+      testId: `${cardTestId}-kind`,
+    },
+    {
+      label: t('secrets.meta.mask'),
+      value: secret.mask,
+      mono: true,
+      testId: `${cardTestId}-mask`,
+    },
+    {
+      label: t('secrets.meta.expiresAt'),
+      value: secret.expiresAt
+        ? formatDateTime(secret.expiresAt, locale)
+        : t('secrets.meta.never'),
+      testId: `${cardTestId}-expires`,
+    },
+  ]
+  if (secret.rotatedAt) {
+    detailFields.push({
+      label: t('secrets.meta.rotatedAt'),
+      value: formatDateTime(secret.rotatedAt, locale),
+      testId: `${cardTestId}-rotated`,
+    })
+  }
+  detailFields.push(
+    {
+      label: t('secrets.meta.lastUsedAt'),
+      value: secret.lastUsedAt
+        ? formatDateTime(secret.lastUsedAt, locale)
+        : t('secrets.meta.neverUsed'),
+      testId: `${cardTestId}-last-used`,
+    },
+    {
+      label: t('secrets.meta.createdBy'),
+      value: secret.createdBy ?? '—',
+      testId: `${cardTestId}-created-by`,
+    },
+  )
+
+  /**
+   * Содержимое подробностей: id с копированием, подсказка хеша, ключи `kv`,
+   * подсказка авто-секрета и блок «Используется в».
+   */
+  const detailsContent = (
+    <div className="mt-1 space-y-1 min-w-0">
       {/* Публичный идентификатор записи (ADR-151): по нему секрет привязывают
           к потребителю (`secretId` реестра MCP и аргументов тулов), поэтому он
           виден и копируется прямо с карточки. Значение рядом не показываем —
-          только маска ниже. Нет `id` (старый ответ) — блока нет. */}
+          только маска выше. Нет `id` (старый ответ) — блока нет. */}
       {secret.id && (
-        <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
-          <span className="text-[0.6875rem] text-muted-foreground">{t('secrets.meta.id')}:</span>
-          <span
-            className="min-w-0 break-all font-mono text-[0.6875rem] text-foreground"
-            data-testid={`${testIdPrefix}-${secret.name}-id`}
-          >
-            {secret.id}
+        <div className="flex min-w-0 items-center justify-between gap-2 text-xs">
+          <span className="shrink-0 text-muted-foreground">{t('secrets.meta.id')}:</span>
+          <span className="flex min-w-0 items-center justify-end gap-1">
+            <span
+              className="min-w-0 break-all text-right font-mono text-[0.6875rem] text-foreground"
+              data-testid={`${cardTestId}-id`}
+            >
+              {secret.id}
+            </span>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="size-5 shrink-0"
+              onClick={copyId}
+              title={copyIdLabel}
+              aria-label={copyIdLabel}
+              data-testid={`${cardTestId}-id-copy`}
+            >
+              <Icon name="copy" className="size-3" />
+            </Button>
           </span>
-          <Button
-            variant="ghost"
-            size="icon"
-            className="size-5 shrink-0"
-            onClick={copyId}
-            title={copyIdLabel}
-            aria-label={copyIdLabel}
-            data-testid={`${testIdPrefix}-${secret.name}-id-copy`}
-          >
-            <Icon name="copy" className="size-3" />
-          </Button>
         </div>
       )}
-
-      {/* Маска — единственная форма «значения» в UI (PROP-145). */}
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[0.6875rem] text-muted-foreground min-w-0">
-        <span className="min-w-0 break-all font-mono" data-testid={`${testIdPrefix}-${secret.name}-mask`}>
-          {t('secrets.meta.mask')}: {secret.mask}
-        </span>
-        <span className="min-w-0 break-words">
-          {t('secrets.meta.expiresAt')}:{' '}
-          {secret.expiresAt ? formatDateTime(secret.expiresAt, locale) : t('secrets.meta.never')}
-        </span>
-        {secret.rotatedAt && (
-          <span className="min-w-0 break-words" data-testid={`${testIdPrefix}-${secret.name}-rotated`}>
-            {t('secrets.meta.rotatedAt')}: {formatDateTime(secret.rotatedAt, locale)}
-          </span>
-        )}
-        <span className="min-w-0 break-words">
-          {t('secrets.meta.lastUsedAt')}:{' '}
-          {secret.lastUsedAt
-            ? formatDateTime(secret.lastUsedAt, locale)
-            : t('secrets.meta.neverUsed')}
-        </span>
-        <span className="min-w-0 break-words">
-          {t('secrets.meta.createdBy')}: {secret.createdBy ?? '—'}
-        </span>
-      </div>
 
       {!secret.revealable && (
         <p className="text-[0.6875rem] text-muted-foreground/80 min-w-0 break-words">
@@ -485,7 +397,7 @@ export function SecretCard({
       {kvKeys.length > 0 && (
         <p
           className="min-w-0 break-words text-[0.6875rem] text-muted-foreground"
-          data-testid={`${testIdPrefix}-${secret.name}-kv-keys`}
+          data-testid={`${cardTestId}-kv-keys`}
         >
           {t('secrets.meta.kvKeys', { count: kvKeys.length, keys: kvKeysPreview })}
         </p>
@@ -495,17 +407,14 @@ export function SecretCard({
       {isAuto && (
         <p
           className="text-[0.6875rem] text-muted-foreground/80 min-w-0 break-words"
-          data-testid={`${testIdPrefix}-${secret.name}-auto-hint`}
+          data-testid={`${cardTestId}-auto-hint`}
         >
           {t('secrets.autoHint')}
         </p>
       )}
 
       {/* «Используется в»: потребители по группам (MCP, провайдер, ключ, …). */}
-      <div
-        className="space-y-0.5 min-w-0"
-        data-testid={`${testIdPrefix}-${secret.name}-refs`}
-      >
+      <div className="space-y-0.5 min-w-0" data-testid={`${cardTestId}-refs`}>
         <span className="block text-[0.625rem] font-medium uppercase tracking-wide text-muted-foreground/70">
           {t('secrets.refs.title')}
         </span>
@@ -514,7 +423,7 @@ export function SecretCard({
             {refLines.map((line) => (
               <li
                 key={line.kind}
-                data-testid={`${testIdPrefix}-${secret.name}-refs-${line.kind}`}
+                data-testid={`${cardTestId}-refs-${line.kind}`}
                 className="min-w-0 break-words text-[0.6875rem] text-foreground"
               >
                 {t(`secrets.refs.kind.${line.kind}`)}: {secretRefLineValue(line)}
@@ -524,20 +433,131 @@ export function SecretCard({
         ) : (
           <span className="text-[0.6875rem] text-muted-foreground">{t('secrets.refs.empty')}</span>
         )}
-        {inUse && canWrite && (
-          <span
-            className="block text-[0.6875rem] text-status-warning"
-            data-testid={`${testIdPrefix}-${secret.name}-delete-blocked`}
-          >
-            {t('secrets.refs.deleteBlocked')}
-          </span>
-        )}
       </div>
+    </div>
+  )
 
+  const details: PanelCardDetails = {
+    testId: `${cardTestId}-details`,
+    fields: detailFields,
+    content: detailsContent,
+  }
+
+  /**
+   * ADR-151: действия — строго по состоянию записи: чего сервер не примет
+   * (`rotate` без значения, повторный отзыв), того нет и в UI.
+   */
+  const cardActions: PanelCardAction[] = []
+  if (canWrite) {
+    if (actions.fillValue) {
+      cardActions.push({
+        key: 'fill',
+        icon: 'key',
+        label: t('secrets.action.fillValue'),
+        disabled: busy,
+        onClick: () => {
+          setValueForm((v) => (v === 'fill' ? null : 'fill'))
+          setEditing(false)
+          setExtending(false)
+          setError(null)
+        },
+      })
+    }
+    if (actions.rotate) {
+      cardActions.push({
+        key: 'rotate',
+        icon: 'refresh',
+        label: t('secrets.action.rotate'),
+        disabled: busy,
+        onClick: () => {
+          setValueForm((v) => (v === 'rotate' ? null : 'rotate'))
+          setEditing(false)
+          setExtending(false)
+          setError(null)
+        },
+      })
+    }
+    if (actions.extend) {
+      cardActions.push({
+        key: 'extend',
+        icon: 'calendar-schedule',
+        label: t('secrets.action.extend'),
+        disabled: busy,
+        onClick: () => {
+          setExtending((v) => !v)
+          setValueForm(null)
+          setEditing(false)
+          setExtendsAt(secret.expiresAt ?? '')
+          setError(null)
+        },
+      })
+    }
+    if (actions.restore) {
+      cardActions.push({
+        key: 'restore',
+        icon: 'shield-check',
+        label: t('secrets.action.restore'),
+        disabled: busy,
+        onClick: handleRestore,
+      })
+    }
+    if (actions.edit) {
+      cardActions.push({
+        key: 'edit',
+        icon: 'edit-2',
+        label: t('secrets.action.edit'),
+        disabled: busy,
+        onClick: () => {
+          setEditing((v) => !v)
+          setValueForm(null)
+          setExtending(false)
+          setError(null)
+        },
+      })
+    }
+    if (actions.revoke) {
+      cardActions.push({
+        key: 'revoke',
+        icon: 'stop',
+        label: t('secrets.action.revoke'),
+        disabled: busy,
+        destructive: true,
+        onClick: () => {
+          setError(null)
+          setConfirmRevoke(true)
+        },
+      })
+    }
+    cardActions.push({
+      key: 'delete',
+      icon: 'delete-bin',
+      label: inUse ? t('secrets.refs.deleteBlocked') : t('secrets.action.delete'),
+      disabled: busy || inUse,
+      destructive: true,
+      onClick: () => setConfirmDelete(true),
+    })
+  }
+
+  return (
+    <PanelCard
+      testId={cardTestId}
+      dataAttributes={{ state }}
+      icon="shield-keyhole"
+      title={secret.name}
+      status={{
+        label: stateLabel,
+        tone: STATE_TONE[state],
+        testId: `${cardTestId}-state`,
+      }}
+      badges={badges}
+      body={body}
+      details={details}
+      actions={canWrite ? cardActions : undefined}
+    >
       {error && (
         <div
           role="alert"
-          data-testid={`${testIdPrefix}-${secret.name}-error`}
+          data-testid={`${cardTestId}-error`}
           className="rounded-lg bg-destructive/10 p-2 text-xs text-destructive"
         >
           {error}
@@ -547,7 +567,7 @@ export function SecretCard({
       {valueForm !== null && canWrite && (
         <div
           className="space-y-2 rounded-lg border border-border/60 bg-background p-2 min-w-0"
-          data-testid={`${testIdPrefix}-${secret.name}-${valueForm}-form`}
+          data-testid={`${cardTestId}-${valueForm}-form`}
         >
           <p className="text-xs font-medium text-foreground">
             {valueForm === 'fill' ? t('secrets.form.fillTitle') : t('secrets.form.rotateTitle')}
@@ -567,7 +587,7 @@ export function SecretCard({
               setRotateValues((prev) => ({ ...prev, ...patch }))
               setRotateDirty(true)
             }}
-            testIdPrefix={`${testIdPrefix}-${secret.name}-${valueForm}`}
+            testIdPrefix={`${cardTestId}-${valueForm}`}
           />
           <div className="flex justify-end gap-2">
             <Button
@@ -578,7 +598,7 @@ export function SecretCard({
                 setRotateDirty(false)
               }}
               disabled={busy}
-              data-testid={`${testIdPrefix}-${secret.name}-${valueForm}-cancel`}
+              data-testid={`${cardTestId}-${valueForm}-cancel`}
             >
               {t('common.cancel')}
             </Button>
@@ -586,7 +606,7 @@ export function SecretCard({
               variant="primary"
               onClick={handleRotate}
               disabled={busy || rotateInvalid}
-              data-testid={`${testIdPrefix}-${secret.name}-${valueForm}-submit`}
+              data-testid={`${cardTestId}-${valueForm}-submit`}
             >
               {valueForm === 'fill'
                 ? t('secrets.form.fillSubmit')
@@ -600,7 +620,7 @@ export function SecretCard({
       {extending && canWrite && (
         <div
           className="space-y-2 rounded-lg border border-border/60 bg-background p-2 min-w-0"
-          data-testid={`${testIdPrefix}-${secret.name}-extend-form`}
+          data-testid={`${cardTestId}-extend-form`}
         >
           <p className="text-xs font-medium text-foreground">{t('secrets.form.extendTitle')}</p>
           <TextField
@@ -611,7 +631,7 @@ export function SecretCard({
             description={t('secrets.form.extendHint')}
             disabled={busy}
             mono
-            data-testid={`${testIdPrefix}-${secret.name}-extend-input`}
+            data-testid={`${cardTestId}-extend-input`}
           />
           <div className="flex justify-end gap-2">
             <Button
@@ -621,7 +641,7 @@ export function SecretCard({
                 setExtendsAt(secret.expiresAt ?? '')
               }}
               disabled={busy}
-              data-testid={`${testIdPrefix}-${secret.name}-extend-cancel`}
+              data-testid={`${cardTestId}-extend-cancel`}
             >
               {t('common.cancel')}
             </Button>
@@ -629,7 +649,7 @@ export function SecretCard({
               variant="primary"
               onClick={handleExtend}
               disabled={busy || extendsAt.trim() === ''}
-              data-testid={`${testIdPrefix}-${secret.name}-extend-submit`}
+              data-testid={`${cardTestId}-extend-submit`}
             >
               {t('secrets.form.extendSubmit')}
             </Button>
@@ -645,7 +665,7 @@ export function SecretCard({
           error={null}
           onSubmit={handleEdit}
           onCancel={() => setEditing(false)}
-          testIdPrefix={`${testIdPrefix}-${secret.name}-edit-form`}
+          testIdPrefix={`${cardTestId}-edit-form`}
         />
       )}
 
@@ -657,7 +677,7 @@ export function SecretCard({
         confirmLabel={t('common.delete')}
         variant="danger"
         icon="delete-bin"
-        confirmTestId={`${testIdPrefix}-${secret.name}-delete-confirm`}
+        confirmTestId={`${cardTestId}-delete-confirm`}
         onConfirm={handleDelete}
       />
 
@@ -670,9 +690,9 @@ export function SecretCard({
         confirmLabel={t('secrets.confirm.revokeConfirm')}
         variant="warning"
         icon="stop"
-        confirmTestId={`${testIdPrefix}-${secret.name}-revoke-confirm`}
+        confirmTestId={`${cardTestId}-revoke-confirm`}
         onConfirm={handleRevoke}
       />
-    </div>
+    </PanelCard>
   )
 }

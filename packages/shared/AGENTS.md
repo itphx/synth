@@ -286,7 +286,7 @@ LLM-шлюз профильного дефолта больше не имеет 
   `PromptBlockProvider` (`key`/`tier`/`order`/`title?`/`load(ctx)`), узкий DTO-контекст
   `PromptBlockContext` (`sessionId`/`agentRole`/`language`/`projectId?`/`mode`/`query?`/`turnId?`/
   `timestamp?` — история сессии наружу не отдаётся) и `PromptBlockContent` (`content`/`provenance?`/
-  `status?`); тир провайдера ограничен `context`/`volatile` **на уровне типа**
+  `status?`/`meta?` — служебные метаданные провайдера, в текст промпта не идут); тир провайдера ограничен `context`/`volatile` **на уровне типа**
   (`PROMPT_BLOCK_PROVIDER_TIERS`) — `stable` запрещён (граница prompt-cache, ADR-070 §2.1);
   единый источник истины для бюджета символов блока — `DEFAULT_PROMPT_BLOCK_MAX_CHARS = 4000`
   (совпадает с `plugins.promptBlockMaxChars` в конфиге) и префикс ключа плагинного блока

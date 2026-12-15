@@ -1,12 +1,15 @@
-import React, { lazy, Suspense, useEffect, useRef } from 'react'
+import React, { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { useUIStore } from '@/stores/useUIStore'
 import { useI18n } from '@/lib/i18n'
-import { Icon } from '@/components/icon/Icon'
 import { useAdaptiveIcons } from '@/hooks/useAdaptiveIcons'
+import { cn } from '@/lib/utils'
 import { ContextTab } from './ContextTab'
 import { ReferencesTab } from './ReferencesTab'
 import { PanelTab } from './PanelTab'
 import { PanelTabs, type PanelTabItem } from './PanelTabs'
+import { PanelTabActiveProvider } from './panelTabActive'
+
+export { PanelTabActiveProvider, usePanelTabActive } from './panelTabActive'
 
 /**
  * Тяжёлые вкладки правой панели грузятся лениво (`import()`): их код не входит
@@ -29,16 +32,24 @@ const ProcessesTab = lazy(() => import('./ProcessesTab').then((m) => ({ default:
 // панели.
 const SecretsTab = lazy(() => import('./SecretsTab').then((m) => ({ default: m.SecretsTab })))
 
-/** Заглушка на время загрузки ленивой вкладки — спиннер в сетке панели. */
+/** Заглушка на время загрузки ленивой вкладки — пустое тело + отложенная полоса. */
 function TabLoadingFallback() {
-  return (
-    <PanelTab>
-      <div className="flex h-full items-center justify-center text-muted-foreground">
-        <Icon name="refresh" className="size-4 animate-spin" />
-      </div>
-    </PanelTab>
-  )
+  return <PanelTab loading />
 }
+
+/**
+ * Прогрев ленивых чанков вкладок в простое: первое открытие вкладки не ждёт
+ * сеть. Тот же `import()` переиспользует уже созданный чанк.
+ */
+const WARM_TAB_IMPORTS: Array<() => Promise<unknown>> = [
+  () => import('./StatsTab'),
+  () => import('./MemoryTab'),
+  () => import('./SessionSettingsTab'),
+  () => import('./ProjectTab'),
+  () => import('./automation/AutomationTab'),
+  () => import('./ProcessesTab'),
+  () => import('./SecretsTab'),
+]
 
 // ADR-071: верхний ряд правой панели — «Сессия», «Проект», «Контекст», «Статистика».
 export const RIGHT_TABS = [
@@ -97,6 +108,32 @@ export const RightPanel: React.FC = () => {
     }
   }, [projectScope, rightPanelTab, setRightPanelTab])
 
+  // Посещённые вкладки остаются смонтированными (скрываются, а не размонтируются):
+  // переключение не теряет состояние вкладки и не монтирует её повторно.
+  const [visited, setVisited] = useState<Set<string>>(() => new Set([rightPanelTab]))
+  useEffect(() => {
+    setVisited((prev) => {
+      if (prev.has(rightPanelTab)) return prev
+      const next = new Set(prev)
+      next.add(rightPanelTab)
+      return next
+    })
+  }, [rightPanelTab])
+
+  // Прогрев ленивых чанков вкладок в простое (как у модалок в App.tsx).
+  useEffect(() => {
+    const warm = () => {
+      for (const load of WARM_TAB_IMPORTS) void load()
+    }
+    const idle = window.requestIdleCallback?.bind(window)
+    if (!idle) {
+      const timer = window.setTimeout(warm, 3000)
+      return () => window.clearTimeout(timer)
+    }
+    const handle = idle(warm, { timeout: 8000 })
+    return () => window.cancelIdleCallback?.(handle)
+  }, [])
+
   const firstRow = tabs.slice(0, 4)
   const secondRow = tabs.slice(4)
 
@@ -109,6 +146,43 @@ export const RightPanel: React.FC = () => {
     projectScope && SESSION_SCOPED_TABS.has(tab.id)
   const titleFor = (tab: PanelTabItem, disabled: boolean) =>
     disabled ? t('rightPanel.tab.requiresSession') : t(tab.labelKey)
+
+  /** Содержимое вкладки по её id. */
+  const renderTab = (id: string): React.ReactNode => {
+    switch (id) {
+      case 'stats':
+        return <StatsTab />
+      case 'memory':
+        return <MemoryTab />
+      case 'params':
+        return <SessionSettingsTab />
+      case 'project':
+        return <ProjectTab />
+      case 'context':
+        return <ContextTab />
+      case 'references':
+        return sessionId ? (
+          <ReferencesTab sessionId={sessionId} />
+        ) : (
+          <PanelTab>
+            <div className="flex items-center justify-center h-full text-muted-foreground text-sm">
+              {t('reference.empty')}
+            </div>
+          </PanelTab>
+        )
+      case 'secrets':
+        return <SecretsTab />
+      case 'automation':
+        return <AutomationTab />
+      case 'processes':
+        return <ProcessesTab />
+      default:
+        return null
+    }
+  }
+
+  // Непосещённые и недоступные вкладки не рендерятся.
+  const mountedTabs = tabs.filter((tab) => visited.has(tab.id) && !isTabDisabled(tab))
 
   return (
     <div className="flex h-full flex-col">
@@ -131,24 +205,24 @@ export const RightPanel: React.FC = () => {
         />
       </div>
       <div className="flex-1 min-h-0">
-        <Suspense fallback={<TabLoadingFallback />}>
-          {rightPanelTab === 'stats' && <StatsTab />}
-          {rightPanelTab === 'memory' && <MemoryTab />}
-          {rightPanelTab === 'params' && <SessionSettingsTab />}
-          {rightPanelTab === 'project' && <ProjectTab />}
-          {rightPanelTab === 'context' && <ContextTab />}
-          {rightPanelTab === 'references' && sessionId && <ReferencesTab sessionId={sessionId} />}
-          {rightPanelTab === 'references' && !sessionId && (
-            <PanelTab>
-              <div className="flex items-center justify-center h-full text-muted-foreground text-sm">
-                {t('reference.empty')}
-              </div>
-            </PanelTab>
-          )}
-          {rightPanelTab === 'secrets' && <SecretsTab />}
-          {rightPanelTab === 'automation' && <AutomationTab />}
-          {rightPanelTab === 'processes' && <ProcessesTab />}
-        </Suspense>
+        {mountedTabs.map((tab) => {
+          const isActive = rightPanelTab === tab.id
+          return (
+            <div
+              key={tab.id}
+              hidden={!isActive}
+              className={cn('h-full', !isActive && 'hidden')}
+              data-testid={`right-tab-pane-${tab.id}`}
+              data-active={isActive ? 'true' : 'false'}
+            >
+              <PanelTabActiveProvider active={isActive}>
+                {/* У каждой вкладки свой Suspense: загрузка новой ленивой вкладки
+                    не подменяет фоллбеком уже показанную. */}
+                <Suspense fallback={<TabLoadingFallback />}>{renderTab(tab.id)}</Suspense>
+              </PanelTabActiveProvider>
+            </div>
+          )
+        })}
       </div>
     </div>
   )

@@ -35,6 +35,7 @@ import { isRemoteRef, toLocalId, toRemoteSessionMemory } from '../../remote/aggr
 import { checkServiceProjectProjection } from '../service-scope.js';
 import type { ProjectStoreLike } from '../../storage/project-store.js';
 import { pluginMemoryNamespace } from '../../engine/plugins/scoped-memory.js';
+import { factScopeOf, factVisibleInProject } from '../../memory/fact-visibility.js';
 import { resolveMemoryProvider } from '../../engine/memory/policy.js';
 import type { MemoryFactRepository } from '../../storage/ports/memory-fact-repository.js';
 import type { MemoryIndexRepository } from '../../storage/ports/memory-index-repository.js';
@@ -229,8 +230,8 @@ export function createSessionSummaryRoutes(deps: SessionSummaryRoutesDeps): Hono
       });
       activeFacts = facts.filter((fact) =>
         session.projectId
-          ? fact.projectId === undefined || fact.projectId === session.projectId
-          : fact.projectId === undefined,
+          ? factVisibleInProject(fact, session.projectId)
+          : factScopeOf(fact) === 'instance',
       ).length;
     } catch {
       // Порт недоступен — показываем 0, но readiness не притворяется healthy.

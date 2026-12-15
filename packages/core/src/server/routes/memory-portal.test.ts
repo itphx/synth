@@ -529,11 +529,75 @@ describe('ADR-160 Ф8: фильтры GET /memory/facts', () => {
     expect(byTag.items[0]!.tags).toEqual(['fleet', 'deploy.v2']);
   });
 
+  it('projectId=P — видимые в проекте (project + projects-scope + instance)', async () => {
+    const { app, storage } = createApp();
+    await seed(storage);
+    const all = await json<{ items: MemoryFactRecord[]; total: number }>(
+      await app.request('/api/v2/memory/facts?status=all&projectId=p-1'),
+    );
+    expect(all.total).toBe(4);
+    expect(all.items.map((f) => f.id).sort()).toEqual(['f-agent', 'f-legacy', 'f-multi', 'f-proj']);
+    // f-proj2 (p-2) и чужой namespace не попадают.
+    expect(all.items.some((f) => f.id === 'f-proj2')).toBe(false);
+    // По умолчанию — только active среди видимых.
+    const active = await json<{ items: MemoryFactRecord[]; total: number }>(
+      await app.request('/api/v2/memory/facts?projectId=p-1'),
+    );
+    expect(active.total).toBe(3);
+    expect(active.items.map((f) => f.id).sort()).toEqual(['f-legacy', 'f-multi', 'f-proj']);
+  });
+
+  it('scope=project,projects — список значений через запятую', async () => {
+    const { app, storage } = createApp();
+    await seed(storage);
+    const list = await json<{ items: MemoryFactRecord[]; total: number }>(
+      await app.request('/api/v2/memory/facts?status=all&scope=project,projects'),
+    );
+    expect(list.total).toBe(3);
+    expect(list.items.map((f) => f.id).sort()).toEqual(['f-multi', 'f-proj', 'f-proj2']);
+    const inProject = await json<{ items: MemoryFactRecord[]; total: number }>(
+      await app.request('/api/v2/memory/facts?status=all&projectId=p-1&scope=project,projects'),
+    );
+    expect(inProject.items.map((f) => f.id).sort()).toEqual(['f-multi', 'f-proj']);
+  });
+
+  it('ids=a,b — только указанные id; total = число под фильтрами', async () => {
+    const { app, storage } = createApp();
+    await seed(storage);
+    const list = await json<{ items: MemoryFactRecord[]; total: number }>(
+      await app.request('/api/v2/memory/facts?status=all&ids=f-proj,f-multi'),
+    );
+    expect(list.total).toBe(2);
+    expect(list.items.map((f) => f.id).sort()).toEqual(['f-multi', 'f-proj']);
+    const paged = await json<{ items: MemoryFactRecord[]; total: number }>(
+      await app.request('/api/v2/memory/facts?status=all&limit=1&ids=f-proj,f-multi'),
+    );
+    expect(paged.items).toHaveLength(1);
+    expect(paged.total).toBe(2);
+    // trim/дедуп; чужой namespace по id не отдаётся
+    const dedup = await json<{ items: MemoryFactRecord[]; total: number }>(
+      await app.request('/api/v2/memory/facts?status=all&ids=%20f-proj%20,%20f-proj%20,,%20f-other'),
+    );
+    expect(dedup.total).toBe(1);
+    expect(dedup.items[0]!.id).toBe('f-proj');
+    // status=all работает и на пути в памяти: f-agent — candidate
+    const activeOnly = await json<{ total: number }>(
+      await app.request('/api/v2/memory/facts?ids=f-agent'),
+    );
+    expect(activeOnly.total).toBe(0);
+    const allStatuses = await json<{ items: MemoryFactRecord[]; total: number }>(
+      await app.request('/api/v2/memory/facts?status=all&ids=f-agent'),
+    );
+    expect(allStatuses.total).toBe(1);
+    expect(allStatuses.items[0]!.id).toBe('f-agent');
+  });
+
   it('невалидные значения фильтров → 400 VALIDATION_ERROR', async () => {
     const { app } = createApp();
     for (const qs of [
       'audience=nope',
       'scope=nope',
+      'scope=project,nope',
       'tags=bad%20tag',
       'tags=-bad',
       'tags=a,b,c,d,e,f,g,h,i',

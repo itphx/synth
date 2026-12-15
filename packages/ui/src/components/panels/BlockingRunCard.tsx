@@ -4,14 +4,14 @@
 // реестра (`BackgroundRunRecord`), а у блокирующего прогона ни статуса, ни
 // команды/exit code нет — он ещё идёт внутри хода. Показываем только то, что
 // есть: вид, имя, время работы и три действия — открыть, остановить, в фон.
+//
+// Оболочка — китовый `PanelCard` (единый вид карточек правых панелей).
 
 import { useI18n } from '@/lib/i18n'
 import { formatDuration } from '@/lib/formatStats'
 import { Icon } from '@/components/icon/Icon'
-import { Button } from '@/components/ui/button'
+import { PanelCard, type PanelCardAction, type PanelCardField } from '@/components/ui/PanelCard'
 import type { BlockingRun } from '@/lib/api/synthApi'
-
-const BADGE = 'shrink-0 rounded px-1.5 py-0.5 text-[0.625rem] font-medium'
 
 /** Время работы блокирующего прогона от старта до «сейчас» (мс). */
 export function blockingUptimeMs(run: BlockingRun, now: number): number | undefined {
@@ -60,74 +60,59 @@ export function BlockingRunCard({
   const uptimeMs = blockingUptimeMs(run, now)
   const canOpen = run.kind === 'process' || Boolean(run.childSessionId)
 
+  const fields: PanelCardField[] = [
+    { label: t('processes.row.session'), value: sessionName },
+  ]
+  if (uptimeMs !== undefined) {
+    fields.push({
+      label: t('processes.row.uptime'),
+      value: formatDuration(uptimeMs),
+      testId: `processes-blocking-uptime-${run.id}`,
+    })
+  }
+
+  const actions: PanelCardAction[] = [
+    {
+      key: 'detach',
+      icon: 'download',
+      label: t('processes.action.detach'),
+      onClick: onDetach,
+      disabled: busy,
+      testId: `processes-blocking-detach-${run.id}`,
+    },
+    {
+      key: 'stop',
+      icon: 'stop',
+      label: t('processes.action.stop'),
+      onClick: onStop,
+      disabled: busy,
+      testId: `processes-blocking-stop-${run.id}`,
+    },
+  ]
+  if (canOpen) {
+    actions.push({
+      key: 'open',
+      icon: run.kind === 'process' ? 'eye' : 'arrow-right-s',
+      label: t('processes.action.open'),
+      onClick: onOpen,
+      testId: `processes-blocking-open-${run.id}`,
+    })
+  }
+
   return (
-    <li
-      data-testid={`processes-blocking-item-${run.id}`}
-      data-kind={run.kind}
-      className="min-w-0 space-y-1.5 rounded-lg border border-border bg-surface-inset p-2.5"
-    >
-      <div className="flex items-center gap-2 min-w-0">
-        <Icon
-          name={run.kind === 'subagent' ? 'robot-2' : 'terminal-box'}
-          className="size-4 shrink-0 text-muted-foreground"
-        />
-        <span className="min-w-0 flex-1 truncate text-sm font-medium" title={runTitle(run)}>
-          {runTitle(run)}
-        </span>
-        <span className={`${BADGE} bg-primary/15 text-primary`} data-testid={`processes-blocking-status-${run.id}`}>
-          <Icon name="loader-2" className="mr-1 inline size-3 animate-spin" />
-          {t('processes.status.running')}
-        </span>
-      </div>
-
-      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
-        <span className="min-w-0 truncate" title={sessionName}>
-          {t('processes.row.session')}: <span className="break-words">{sessionName}</span>
-        </span>
-        {uptimeMs !== undefined && (
-          <span data-testid={`processes-blocking-uptime-${run.id}`}>
-            {t('processes.row.uptime')}: {formatDuration(uptimeMs)}
-          </span>
-        )}
-      </div>
-
-      <div className="flex flex-wrap items-center justify-end gap-1">
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={onDetach}
-          disabled={busy}
-          title={t('processes.action.detach')}
-          aria-label={t('processes.action.detach')}
-          data-testid={`processes-blocking-detach-${run.id}`}
-        >
-          <Icon name="download" className="size-4" />
-          {t('processes.action.detach')}
-        </Button>
-        <Button
-          variant="ghost"
-          size="icon"
-          onClick={onStop}
-          disabled={busy}
-          title={t('processes.action.stop')}
-          aria-label={t('processes.action.stop')}
-          data-testid={`processes-blocking-stop-${run.id}`}
-        >
-          <Icon name="stop" className="size-4" />
-        </Button>
-        {canOpen && (
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={onOpen}
-            title={t('processes.action.open')}
-            aria-label={t('processes.action.open')}
-            data-testid={`processes-blocking-open-${run.id}`}
-          >
-            <Icon name={run.kind === 'process' ? 'eye' : 'arrow-right-s'} className="size-4" />
-          </Button>
-        )}
-      </div>
-    </li>
+    <PanelCard
+      testId={`processes-blocking-item-${run.id}`}
+      dataAttributes={{ 'data-kind': run.kind }}
+      icon={run.kind === 'subagent' ? 'robot-2' : 'terminal-box'}
+      title={runTitle(run)}
+      status={{
+        label: t('processes.status.running'),
+        tone: 'primary',
+        testId: `processes-blocking-status-${run.id}`,
+        icon: <Icon name="loader-2" className="mr-1 inline size-3 animate-spin" />,
+      }}
+      details={{ fields, testId: `processes-blocking-details-${run.id}` }}
+      actions={actions}
+    />
   )
 }

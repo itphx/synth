@@ -192,6 +192,38 @@ describe('GET /api/v2/sessions/:id/memory', () => {
     expect(body.indexes.items.find((item: { scope: string }) => item.scope === 'instance')?.enabled).toBe(true);
   });
 
+  it('facts.active считает видимые: project + projects-scope + instance', async () => {
+    const facts = {
+      list: vi.fn(async () => [
+        { id: 'a', namespace: MEMORY_NAMESPACE, projectId: 'p1', scope: 'project' },
+        { id: 'b', namespace: MEMORY_NAMESPACE, scope: 'projects', projectIds: ['p1', 'p9'] },
+        { id: 'c', namespace: MEMORY_NAMESPACE, scope: 'instance' },
+        { id: 'd', namespace: MEMORY_NAMESPACE, projectId: 'p2', scope: 'project' },
+        { id: 'e', namespace: MEMORY_NAMESPACE, scope: 'projects', projectIds: ['p2'] },
+      ]),
+      count: vi.fn(),
+    } as unknown as MemoryFactRepository;
+    const indexes = { listIndexes: vi.fn(async () => []) } as unknown as MemoryIndexRepository;
+    const { app, sessionManager } = createApp({
+      facts,
+      indexes,
+      isPluginActive: (name: string) => name === MEMORY_PROVIDER,
+      defaultProvider: MEMORY_PROVIDER,
+    });
+    const withProject = await sessionManager.createSession({ title: 'S', projectId: 'p1' });
+    const body = (await (await app.request(`/api/v2/sessions/${withProject.id}/memory`)).json()) as {
+      facts: { active: number };
+    };
+    // a (project p1) + b (projects p1) + c (instance); d/e чужие — не видны.
+    expect(body.facts.active).toBe(3);
+    const withoutProject = await sessionManager.createSession({ title: 'NoProject' });
+    const noProjectBody = (await (await app.request(`/api/v2/sessions/${withoutProject.id}/memory`)).json()) as {
+      facts: { active: number };
+    };
+    // Сессия без проекта видит только instance-скоуп.
+    expect(noProjectBody.facts.active).toBe(1);
+  });
+
   it('project.memory.provider → projectMemory.provider (выбор проекта)', async () => {
     const facts = { list: vi.fn(async () => []) } as unknown as MemoryFactRepository;
     const indexes = { listIndexes: vi.fn(async () => []) } as unknown as MemoryIndexRepository;

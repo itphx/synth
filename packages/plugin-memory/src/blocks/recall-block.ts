@@ -146,7 +146,9 @@ export function createRecallBlock(provider: MemoryProviderLite): PromptBlockProv
         hits,
         durationMs: elapsedMs(startedAt),
       });
-      return content;
+      if (content === null) return null;
+      // itemCount — число строк-фрагментов/фактов в блоке (для статистики).
+      return { content, meta: { itemCount: hits } };
     },
   };
 }

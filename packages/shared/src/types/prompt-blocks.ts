@@ -79,6 +79,13 @@ export interface PromptBlockContent {
   content: string;
   provenance?: string;
   status?: PromptManifestStatus;
+  /**
+   * Служебные метаданные провайдера блока (ADR-160): в текст промпта **не**
+   * уходят — хост переносит их в `PromptBlock.meta` для учёта (например,
+   * `factIds` фактов, попавших в блок). Значение должно быть JSON-сериализуемым
+   * и небольшим.
+   */
+  meta?: Record<string, unknown>;
 }
 
 /**

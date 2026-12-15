@@ -319,6 +319,59 @@ describe('createRemotePluginLoader: активация через PluginHost', (
     expect(verdict).toEqual({ verdict: 'deny', reason: 'DLP' });
   });
 
+  it('ADR-160: promptBlocks: meta plain object переносится в PromptBlockContent', async () => {
+    const registry = new PromptBlockRegistry();
+    const url = await startPluginStub({
+      onInvoke: () => ({ content: 'ПАМЯТЬ', meta: { factIds: ['mem_1', 'mem_2'] } }),
+    });
+    const { host } = makeHost({ promptBlocks: registry });
+    expect((await host.activate(descriptor(url))).outcome).toBe('activated');
+
+    const loaded = await registry.get(BLOCK_KEY)!.provider.load({
+      sessionId: 's1',
+      agentRole: 'assistant',
+      language: 'ru',
+      mode: 'act',
+    });
+    expect(loaded).toEqual({ content: 'ПАМЯТЬ', meta: { factIds: ['mem_1', 'mem_2'] } });
+  });
+
+  it('ADR-160: promptBlocks: meta не-plain-object (массив/строка) отбрасывается', async () => {
+    const cases = [['not', 'object'], 'строка', null];
+    for (const meta of cases) {
+      const registry = new PromptBlockRegistry();
+      const url = await startPluginStub({
+        onInvoke: () => ({ content: 'ПАМЯТЬ', meta }),
+      });
+      const { host } = makeHost({ promptBlocks: registry });
+      expect((await host.activate(descriptor(url))).outcome).toBe('activated');
+      const loaded = await registry.get(BLOCK_KEY)!.provider.load({
+        sessionId: 's1',
+        agentRole: 'assistant',
+        language: 'ru',
+        mode: 'act',
+      });
+      expect(loaded).toEqual({ content: 'ПАМЯТЬ' });
+    }
+  });
+
+  it('ADR-160: promptBlocks: слишком большая meta (> 8 КиБ) отбрасывается', async () => {
+    const registry = new PromptBlockRegistry();
+    const url = await startPluginStub({
+      onInvoke: () => ({ content: 'ПАМЯТЬ', meta: { blob: 'x'.repeat(9000) } }),
+    });
+    const { host } = makeHost({ promptBlocks: registry });
+    expect((await host.activate(descriptor(url))).outcome).toBe('activated');
+
+    const loaded = await registry.get(BLOCK_KEY)!.provider.load({
+      sessionId: 's1',
+      agentRole: 'assistant',
+      language: 'ru',
+      mode: 'act',
+    });
+    expect(loaded).toEqual({ content: 'ПАМЯТЬ' });
+  });
+
   it('ответы точек нормализуются: строка блока и redact-вердикт', async () => {
     const promptBlocks = new PromptBlockRegistry();
     const llmFilters = new LlmFilterRegistry();

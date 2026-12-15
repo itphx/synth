@@ -17,6 +17,8 @@ import { useNotification } from '@/hooks/useNotification'
 import { Icon } from '@/components/icon/Icon'
 import { Button } from '@/components/ui/button'
 import { TextField } from '@/components/ui/settings'
+import { PanelSectionEmpty } from '@/components/panels/PanelSection'
+import { usePanelTabLoading } from '@/components/panels/PanelTab'
 import { secretsErrorMessage, secretsScopeKey, useSecretsStore } from '@/stores/secretsStore'
 import { SecretCard } from './SecretCard'
 import { SecretForm } from './SecretForm'
@@ -56,7 +58,23 @@ export interface SecretsListProps {
   canWrite: boolean
   /** Текст пустого состояния. */
   emptyText?: string
+  /** Подсказка пустого состояния (по умолчанию — нейтральная `secrets.emptyHint`). */
+  emptyHint?: string
   testIdPrefix: string
+  /**
+   * Внешний поиск (вкладка «Секреты»): если задан, список использует его и не
+   * рисует собственное поле поиска. Не задан — прежнее локальное поведение
+   * (раздел настроек).
+   */
+  query?: string
+  /** Внешний фильтр вида — в паре с `query`. */
+  kind?: SecretsKindFilter
+  /**
+   * Управляемое состояние формы создания (кнопка «+» в заголовке секции).
+   * Если не задано — прежняя внутренняя кнопка «Создать».
+   */
+  creating?: boolean
+  onCreatingChange?: (open: boolean) => void
 }
 
 /**
@@ -69,6 +87,10 @@ export interface SecretsListProps {
  * Действия карточки зависят от состояния записи (ADR-151): тосты различают
  * заполнение `pending`-записи, отзыв и возврат в строй — по тому же действию
  * стора, что прислала карточка.
+ *
+ * Список умеет работать с внешними фильтрами и внешним открытием формы: в
+ * правой панели фильтры и кнопка «+» живут в шапке вкладки, а в настройках
+ * список остаётся самодостаточным (локальные поиск/вид/«Создать»).
  */
 export function SecretsList({
   scope,
@@ -77,7 +99,12 @@ export function SecretsList({
   error,
   canWrite,
   emptyText,
+  emptyHint,
   testIdPrefix,
+  query,
+  kind,
+  creating,
+  onCreatingChange,
 }: SecretsListProps) {
   const { t } = useI18n()
   const { notify } = useNotification()
@@ -93,13 +120,34 @@ export function SecretsList({
   const restoreSecret = useSecretsStore((s) => s.restoreSecret)
   const revision = useSecretsStore((s) => s.revision)
 
-  const [creating, setCreating] = useState(false)
+  // Загрузка списка — общей полосой вкладки, без строки в потоке.
+  usePanelTabLoading(loading && items === null)
+
+  const [localCreating, setLocalCreating] = useState(false)
   const [saving, setSaving] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
-  /** Поиск по имени и описанию (клиентский: список уже прочитан целиком). */
-  const [query, setQuery] = useState('')
-  /** Фильтр по виду записи (PROP-145, фаза 5e) — рядом с поиском. */
-  const [kind, setKind] = useState<SecretsKindFilter>('all')
+  /** Локальный поиск по имени и описанию (список уже прочитан целиком). */
+  const [localQuery, setLocalQuery] = useState('')
+  /** Локальный фильтр по виду записи (PROP-145, фаза 5e) — рядом с поиском. */
+  const [localKind, setLocalKind] = useState<SecretsKindFilter>('all')
+
+  /** Внешние фильтры (вкладка) отключают локальные поля поиска/вида/сброса. */
+  const filtersExternal = query !== undefined || kind !== undefined
+  const effectiveQuery = query ?? localQuery
+  const effectiveKind = kind ?? localKind
+
+  /** Управляемое открытие формы (кнопка «+» в шапке) отключает свою кнопку. */
+  const creatingControlled = creating !== undefined || onCreatingChange !== undefined
+  const isCreating = creating ?? localCreating
+  const setCreatingOpen = (open: boolean) => {
+    onCreatingChange?.(open)
+    if (!creatingControlled) setLocalCreating(open)
+  }
+
+  // Внешнее закрытие формы (повторный «+»/отмена в шапке) сбрасывает ошибку.
+  useEffect(() => {
+    if (!isCreating) setFormError(null)
+  }, [isCreating])
 
   // Ссылки потребителей: нужны и для показа, и для блокировки удаления.
   // Перечитываются при смене состава списка и после мутаций (`revision`).
@@ -119,7 +167,7 @@ export function SecretsList({
     setFormError(null)
     void createSecret(input)
       .then(() => {
-        setCreating(false)
+        setCreatingOpen(false)
         // Тост без значения: материал не попадает ни в уведомления, ни в лог.
         notify({ text: t('secrets.created'), type: 'success', category: 'system' })
       })
@@ -163,39 +211,41 @@ export function SecretsList({
   const visibleItems = useMemo(
     () =>
       allItems.filter(
-        (item) => matchesSecretQuery(item, query) && matchesSecretKind(item, kind),
+        (item) =>
+          matchesSecretQuery(item, effectiveQuery) && matchesSecretKind(item, effectiveKind),
       ),
-    [allItems, query, kind],
+    [allItems, effectiveQuery, effectiveKind],
   )
-  const filtersActive = query.trim() !== '' || kind !== 'all'
+  const filtersActive = effectiveQuery.trim() !== '' || effectiveKind !== 'all'
 
   return (
     <div className="space-y-2 min-w-0" data-testid={testIdPrefix}>
-      {canWrite && (
+      {!creatingControlled && canWrite && (
         <div className="flex justify-end">
           <Button
             variant="outline"
             onClick={() => {
-              setCreating((v) => !v)
+              setCreatingOpen(!isCreating)
               setFormError(null)
             }}
             data-testid={`${testIdPrefix}-add`}
           >
-            <Icon name={creating ? 'close' : 'add'} className="size-3.5" />
-            {creating ? t('common.cancel') : t('secrets.create')}
+            <Icon name={isCreating ? 'close' : 'add'} className="size-3.5" />
+            {isCreating ? t('common.cancel') : t('secrets.create')}
           </Button>
         </div>
       )}
 
       {/* Поиск — по имени и описанию (PROP-145, шаг 2с): поле есть всегда,
-          когда есть что искать (иначе оно только загромождает пустой блок). */}
-      {(allItems.length > 0 || query !== '') && (
+          когда есть что искать (иначе оно только загромождает пустой блок).
+          С внешними фильтрами (вкладка) поля живут сверху, в шапке вкладки. */}
+      {!filtersExternal && (allItems.length > 0 || localQuery !== '') && (
         <div className="flex flex-col gap-2 sm:flex-row sm:items-end min-w-0">
           <TextField
             aria-label={t('secrets.search')}
             placeholder={t('secrets.searchPlaceholder')}
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            value={localQuery}
+            onChange={(e) => setLocalQuery(e.target.value)}
             data-testid="secrets-search"
             containerClassName="min-w-0 flex-1"
           />
@@ -205,8 +255,8 @@ export function SecretsList({
               {t('secrets.filter.kind')}
             </span>
             <select
-              value={kind}
-              onChange={(e) => setKind(e.target.value as SecretsKindFilter)}
+              value={localKind}
+              onChange={(e) => setLocalKind(e.target.value as SecretsKindFilter)}
               aria-label={t('secrets.filter.kind')}
               data-testid={`${testIdPrefix}-kind-filter`}
               className="w-full min-w-0 rounded-lg border border-border bg-background px-3 py-1 text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
@@ -225,8 +275,8 @@ export function SecretsList({
               size="sm"
               className="shrink-0"
               onClick={() => {
-                setQuery('')
-                setKind('all')
+                setLocalQuery('')
+                setLocalKind('all')
               }}
               data-testid={`${testIdPrefix}-filters-reset`}
             >
@@ -236,14 +286,14 @@ export function SecretsList({
         </div>
       )}
 
-      {creating && canWrite && (
+      {isCreating && canWrite && (
         <SecretForm
           mode="create"
           saving={saving}
           error={formError}
           onSubmit={handleCreate}
           onCancel={() => {
-            setCreating(false)
+            setCreatingOpen(false)
             setFormError(null)
           }}
           testIdPrefix={`${testIdPrefix}-create-form`}
@@ -260,32 +310,27 @@ export function SecretsList({
         </div>
       )}
 
-      {loading && items === null && (
-        <div className="py-3 text-center text-xs text-muted-foreground">{t('common.loading')}</div>
-      )}
-
-      {items !== null && allItems.length === 0 && !creating && (
-        <div
-          className="flex flex-col items-center gap-1 py-4 text-center text-muted-foreground"
-          data-testid={`${testIdPrefix}-empty`}
-        >
-          <Icon name="shield-keyhole" className="size-6 opacity-40" />
-          <p className="text-xs">{emptyText ?? t('secrets.empty')}</p>
-        </div>
+      {items !== null && allItems.length === 0 && !isCreating && (
+        <PanelSectionEmpty
+          icon="shield-keyhole"
+          title={emptyText ?? t('secrets.empty')}
+          hint={emptyHint ?? t('secrets.emptyHint')}
+          testId={`${testIdPrefix}-empty`}
+        />
       )}
 
       {/* Ничего не нашлось по запросу — это не «секретов нет». */}
       {items !== null && allItems.length > 0 && visibleItems.length === 0 && (
-        <div
-          className="py-3 text-center text-xs text-muted-foreground"
-          data-testid={`${testIdPrefix}-no-matches`}
-        >
-          {t('secrets.searchEmpty')}
-        </div>
+        <PanelSectionEmpty
+          icon="shield-keyhole"
+          title={t('secrets.searchEmpty')}
+          hint={t('secrets.searchEmptyHint')}
+          testId={`${testIdPrefix}-no-matches`}
+        />
       )}
 
       {items !== null && visibleItems.length > 0 && (
-        <div className="space-y-2 min-w-0" data-testid={`${testIdPrefix}-items`}>
+        <ul className="space-y-2 min-w-0" data-testid={`${testIdPrefix}-items`}>
           {visibleItems.map((item) => (
             <SecretCard
               key={item.id}
@@ -300,7 +345,7 @@ export function SecretsList({
               testIdPrefix={testIdPrefix}
             />
           ))}
-        </div>
+        </ul>
       )}
     </div>
   )

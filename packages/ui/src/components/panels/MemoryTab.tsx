@@ -7,17 +7,15 @@ import {
 import { useI18n } from '@/lib/i18n'
 import { useUIStore } from '@/stores/useUIStore'
 import { useAuthStore } from '@/stores/authStore'
+import { useMemoryStore } from '@/stores/memoryStore'
 import { Icon } from '@/components/icon/Icon'
 import { Button } from '@/components/ui/button'
 import { PanelTab } from './PanelTab'
 import { Section, statusOf } from './memory/shared'
 import { MemoryProviderStatusSection } from './memory/MemoryProviderStatusSection'
-import { MemoryProviderDisabledSection } from './memory/MemoryProviderDisabledSection'
-import { MemoryProviderStatsSection } from './memory/MemoryProviderStats'
 import { MemoryFactsSection } from './memory/MemoryFactsSection'
 import { MemoryIndexesSection } from './memory/MemoryIndexesSection'
 import { MemoryAutomationSection } from './memory/MemoryAutomationSection'
-import { MemoryLastContextSection } from './memory/MemoryLastContextSection'
 
 /**
  * ADR-107 / ADR-160: вкладка «Память» правой панели.
@@ -26,16 +24,20 @@ import { MemoryLastContextSection } from './memory/MemoryLastContextSection'
  * 1. на инстансе нет активных провайдеров памяти → «память недоступна» +
  *    переход в настройки «Плагины»;
  * 2. провайдеры есть, но в проекте не подключены (или выбранный провайдер не
- *    установлен — `missing`) → селектор провайдера + «Подключить»
+ *    установлен — `missing`) → статус с селектором провайдера и «Включить»
  *    (`PUT /projects/:id { memory: { provider } }`);
- * 3. провайдер подключён → статус/готовность, факты/recall последнего хода,
- *    индексы, статистика провайдера и список фактов со скоупами/тегами и
- *    правкой видимости.
+ * 3. провайдер подключён → список фактов со скоупами/тегами и правкой
+ *    видимости, индексы, автоматизация и статус с управлением провайдером
+ *    проекта.
  *
- * Действия провайдера («Отключить», «Очистить данные», «Очистить данные
+ * Секция «Статус» рендерится всегда (и в подключённом, и в неподключённом
+ * состоянии) в самом низу вкладки: бейджи/строки + селектор провайдера и
+ * «Включить»/«Выключить»/«Сменить провайдера» с подтверждением.
+ *
+ * Действия провайдера с данными («Очистить данные», «Очистить данные
  * инстанса») — только в админ-разделе «Настройки → Память» (`MemorySettings`,
- * `settings/MemoryProviderActions.tsx`): во вкладке их нет намеренно, здесь
- * остаётся подключение провайдера к проекту (селектор + «Подключить»).
+ * `settings/MemoryProviderActions.tsx`): во вкладке их нет намеренно — смена и
+ * выключение провайдера данные не удаляют.
  *
  * Сессия без проекта видит только `instance`-скоуп (факты и индексы инстанса),
  * проектных действий нет (ADR-160 Q2).
@@ -61,6 +63,9 @@ export const MemoryTab: React.FC = () => {
   const isAdmin = !!user?.roles?.some((role) => role === 'ADMIN')
   const setSettingsPage = useUIStore((s) => s.setSettingsPage)
   const setSettingsDialogOpen = useUIStore((s) => s.setSettingsDialogOpen)
+  // Событие шины `memory.updated` (ADR-107, инвариант 27): счётчик растёт —
+  // перечитываем срез сессии и все секции вкладки.
+  const memoryRevision = useMemoryStore((s) => s.revision)
 
   const load = useCallback(async () => {
     if (!sessionId) {
@@ -105,6 +110,16 @@ export const MemoryTab: React.FC = () => {
     setReloadTick((value) => value + 1)
   }, [load])
 
+  /**
+   * Память изменилась в другом клиенте/агентом (`memory.updated`, инвариант 27):
+   * перечитываем срез сессии и секции. Первый рендер пропускаем
+   * (`revision === 0`) — начальную загрузку делает эффект выше.
+   */
+  useEffect(() => {
+    if (!memoryRevision) return
+    void reloadAll()
+  }, [memoryRevision, reloadAll])
+
   if (!sessionId) {
     return (
       <PanelTab>
@@ -119,18 +134,12 @@ export const MemoryTab: React.FC = () => {
   const noProviders = providersInfo !== null && providers.length === 0
   const providerName = data?.provider?.name ?? null
   const providerActive = data?.provider?.active === true
-  const providerMissing = data?.provider?.missing === true
   const projectId = data?.scope?.projectId
   const hasProject = !!projectId
   const isRemote = hasProject && projectId!.startsWith('remote:')
   const connected = !!data && !noProviders && providerActive && !!providerName
-  const projectProvider = data?.projectMemory?.provider ?? null
-  const missingName = providerMissing
-    ? (projectProvider ?? providerName ?? null)
-    : projectProvider && (providersInfo?.missing ?? []).includes(projectProvider)
-      ? projectProvider
-      : null
   const providerMeta = providers.find((provider) => provider.name === providerName)
+  const providersMissing = providersInfo?.missing ?? []
 
   const indexes = data?.indexes ?? {
     total: 0,
@@ -149,7 +158,7 @@ export const MemoryTab: React.FC = () => {
   }
 
   return (
-    <PanelTab>
+    <PanelTab loading={loading && !data}>
       {error && (
         <div
           role="alert"
@@ -168,18 +177,6 @@ export const MemoryTab: React.FC = () => {
             <Icon name="refresh" className="size-3.5" />
             {t('rightPanel.memory.retry')}
           </Button>
-        </div>
-      )}
-
-      {loading && !data && (
-        <div
-          role="status"
-          aria-live="polite"
-          data-testid="memory-loading"
-          className="flex items-center justify-center gap-2 py-3 text-xs text-muted-foreground"
-        >
-          <Icon name="refresh" className="size-3.5 animate-spin" />
-          {t('rightPanel.memory.loading')}
         </div>
       )}
 
@@ -206,9 +203,22 @@ export const MemoryTab: React.FC = () => {
         </div>
       )}
 
-      {data && !noProviders && connected && (
+      {data && !noProviders && (
         <>
-          <MemoryProviderStatusSection data={data} providerMeta={providerMeta} />
+          {connected && (
+            /* Факты — первая секция: фильтры области/промпта/статуса сверху. */
+            <MemoryFactsSection
+              providerName={providerName as string}
+              projectId={projectId}
+              promptFactIds={data.lastContext?.facts?.factIds}
+              isAdmin={isAdmin}
+              remote={isRemote}
+              reloadKey={reloadTick}
+              onMutated={() => {
+                setReloadTick((value) => value + 1)
+              }}
+            />
+          )}
 
           {!hasProject && (
             <div
@@ -227,64 +237,45 @@ export const MemoryTab: React.FC = () => {
             </div>
           )}
 
-          <MemoryLastContextSection lastContext={data.lastContext ?? null} />
+          {connected && (
+            <>
+              <MemoryIndexesSection
+                indexes={indexes}
+                factsActive={factsActive}
+                projectId={projectId}
+                isAdmin={isAdmin}
+                onReload={reloadAll}
+              />
 
-          {!isRemote && (
-            <MemoryProviderStatsSection
-              providerName={providerName as string}
-              projectId={projectId}
-              reloadKey={reloadTick}
-            />
+              <MemoryAutomationSection
+                projectId={projectId}
+                sessionId={sessionId}
+                isAdmin={isAdmin}
+              />
+
+              {indexes.failed > 0 && (
+                <Section title={t('rightPanel.memory.hints')}>
+                  <p
+                    data-testid="memory-hint-failed-indexes"
+                    className="text-xs text-status-warning break-words"
+                  >
+                    {t('rightPanel.memory.hint.failedIndexes')}
+                  </p>
+                </Section>
+              )}
+            </>
           )}
 
-          <MemoryFactsSection
-            providerName={providerName as string}
-            projectId={projectId}
-            isAdmin={isAdmin}
-            remote={isRemote}
-            reloadKey={reloadTick}
-            onMutated={() => {
-              setReloadTick((value) => value + 1)
-            }}
-          />
-
-          <MemoryIndexesSection
-            indexes={indexes}
-            factsActive={factsActive}
-            projectId={projectId}
-            isAdmin={isAdmin}
-            onReload={reloadAll}
-          />
-
-          <MemoryAutomationSection
-            projectId={projectId}
-            sessionId={sessionId}
-            isAdmin={isAdmin}
-          />
-
-          {indexes.failed > 0 && (
-            <Section title={t('rightPanel.memory.hints')}>
-              <p
-                data-testid="memory-hint-failed-indexes"
-                className="text-xs text-status-warning break-words"
-              >
-                {t('rightPanel.memory.hint.failedIndexes')}
-              </p>
-            </Section>
-          )}
-        </>
-      )}
-
-      {data && !noProviders && !connected && (
-        <>
-          <MemoryProviderStatusSection data={data} providerMeta={providerMeta} />
-          <MemoryProviderDisabledSection
+          {/* Статус — всегда в самом низу вкладки: бейджи/строки и управление
+              провайдером памяти проекта (селектор + включить/выключить/сменить). */}
+          <MemoryProviderStatusSection
+            data={data}
+            providerMeta={providerMeta}
             providers={providers}
-            missing={missingName}
-            projectId={projectId}
             hasProject={hasProject}
-            initialProvider={projectProvider ?? providerName}
-            onConnected={reloadAll}
+            isRemote={isRemote}
+            providersMissing={providersMissing}
+            onChanged={reloadAll}
           />
         </>
       )}

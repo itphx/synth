@@ -1,4 +1,8 @@
-import { useEffect } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import {
+  VAULT_SECRET_KINDS,
+  type VaultSecretMeta,
+} from '@itphx/synth-shared/types'
 import { useI18n } from '@/lib/i18n'
 import { useActiveProject } from '@/hooks/useActiveProject'
 import { canEditProjectContent } from '@/lib/projectAccess'
@@ -6,8 +10,15 @@ import { useAuthStore } from '@/stores/authStore'
 import { useProjectsStore } from '@/stores/projectsStore'
 import { SECRETS_INSTANCE_KEY, useSecretsStore } from '@/stores/secretsStore'
 import { Icon } from '@/components/icon/Icon'
-import { SecretsList } from '@/components/vault/SecretsList'
-import { PanelSection } from './PanelSection'
+import { Button } from '@/components/ui/button'
+import { TextField } from '@/components/ui/settings'
+import {
+  SecretsList,
+  matchesSecretKind,
+  matchesSecretQuery,
+  type SecretsKindFilter,
+} from '@/components/vault/SecretsList'
+import { PanelSectionEmpty, PanelSectionHeader } from './PanelSection'
 import { PanelTab } from './PanelTab'
 import { SessionSecretsSection } from './SessionSecretsSection'
 
@@ -20,9 +31,17 @@ const INSTANCE_SCOPE = { scope: 'instance', projectId: null } as const
  */
 const INSTANCE_READ_ROLES = new Set(['ADMIN', 'LEAD', 'AUDITOR'])
 
+/** Фильтр показа разделов вкладки (чипы «Все | Сессия | Проект | Инстанс»). */
+type ScopeFilter = 'all' | 'session' | 'project' | 'instance'
+
 /**
- * PROP-145: вкладка «Секреты» правой панели — три блока-карточки в порядке
+ * PROP-145: вкладка «Секреты» правой панели — три блока в порядке
  * «Сессия → Проект → Инстанс» (решение владельца).
+ *
+ * Сверху — общие фильтры (как в «Процессах»/«Автоматизации»/«Памяти»):
+ * чипы раздела, поиск по имени/описанию, вид записи и иконочная кнопка сброса.
+ * Они применяются ко всем секциям сразу; счётчики в шапках секций считаются по
+ * отфильтрованным записям.
  *
  * Скоупы разные, и права у них разные:
  * - **сессия** — карта обфускации сессии (ADR-036): блок виден всем, содержимое
@@ -62,6 +81,22 @@ export function SecretsTab() {
   const canReadInstance = roles.some((role) => INSTANCE_READ_ROLES.has(role))
   const isAdmin = roles.includes('ADMIN')
 
+  // Фильтры вкладки (общие для всех секций).
+  const [scopeFilter, setScopeFilter] = useState<ScopeFilter>('all')
+  const [query, setQuery] = useState('')
+  const [kind, setKind] = useState<SecretsKindFilter>('all')
+  // Форма создания управляется кнопкой «+» в шапке секции.
+  const [projectCreating, setProjectCreating] = useState(false)
+  const [instanceCreating, setInstanceCreating] = useState(false)
+  const [sessionCount, setSessionCount] = useState(0)
+  const onSessionCountChange = useCallback((count: number) => setSessionCount(count), [])
+
+  // Выбранный раздел мог исчезнуть (сменился проект/роль) — возвращаемся к «Все».
+  useEffect(() => {
+    if (scopeFilter === 'project' && !projectId) setScopeFilter('all')
+    if (scopeFilter === 'instance' && !canReadInstance) setScopeFilter('all')
+  }, [scopeFilter, projectId, canReadInstance])
+
   useEffect(() => {
     if (!projectId) return
     void fetchSecrets({ scope: 'project', projectId })
@@ -79,69 +114,200 @@ export function SecretsTab() {
     standalone: deployment === 'standalone',
   })
 
+  const filteredCount = useCallback(
+    (list: VaultSecretMeta[] | null) =>
+      (list ?? []).filter(
+        (item) => matchesSecretQuery(item, query) && matchesSecretKind(item, kind),
+      ).length,
+    [query, kind],
+  )
+  const projectCount = useMemo(() => filteredCount(items), [filteredCount, items])
+  const instanceCount = useMemo(() => filteredCount(instanceItems), [filteredCount, instanceItems])
+
+  const scopeOptions: Array<{ key: ScopeFilter; label: string }> = [
+    { key: 'all', label: t('secrets.filter.scope.all') },
+    { key: 'session', label: t('secrets.filter.scope.session') },
+    ...(projectId ? [{ key: 'project' as const, label: t('secrets.filter.scope.project') }] : []),
+    ...(canReadInstance
+      ? [{ key: 'instance' as const, label: t('secrets.filter.scope.instance') }]
+      : []),
+  ]
+
+  const resetFilters = () => {
+    setQuery('')
+    setKind('all')
+    setScopeFilter('all')
+  }
+
+  const showSession = scopeFilter === 'all' || scopeFilter === 'session'
+  const showProject = scopeFilter === 'all' || scopeFilter === 'project'
+  const showInstance =
+    canReadInstance && (scopeFilter === 'all' || scopeFilter === 'instance')
+
   return (
     <PanelTab>
       <div className="space-y-2 min-w-0" data-testid="secrets-panel">
-        <PanelSection title={t('secrets.session.title')} testId="secrets-panel-session">
-          <SessionSecretsSection sessionId={sessionId} />
-        </PanelSection>
+        {/* Верхние фильтры вкладки: чипы раздела + поиск/вид/сброс. */}
+        <div className="space-y-2" data-testid="secrets-filters">
+          <div
+            className="flex flex-wrap items-center gap-1"
+            role="group"
+            aria-label={t('secrets.filter.scope')}
+            data-testid="secrets-scope-filter"
+          >
+            {scopeOptions.map((option) => (
+              <Button
+                key={option.key}
+                variant={scopeFilter === option.key ? 'primary' : 'outline-muted'}
+                size="sm"
+                aria-pressed={scopeFilter === option.key}
+                onClick={() => setScopeFilter(option.key)}
+                data-testid={`secrets-scope-${option.key}`}
+              >
+                {option.label}
+              </Button>
+            ))}
+          </div>
 
-        <PanelSection
-          title={
-            project
-              ? t('secrets.panel.projectTitle', { name: project.name })
-              : t('secrets.panel.title')
-          }
-          testId="secrets-panel-project"
-          titleTestId="secrets-panel-title"
-        >
-          {projectId ? (
-            <>
-              <p className="text-[0.6875rem] text-muted-foreground min-w-0 break-words">
-                {t('secrets.writeOnly')}
-              </p>
-
-              <SecretsList
-                scope={{ scope: 'project', projectId }}
-                items={items}
-                loading={loading}
-                error={error}
-                canWrite={canWrite}
-                emptyText={t('secrets.panel.projectEmpty')}
-                testIdPrefix="secrets-panel"
-              />
-
-              {!canWrite && (
-                <p
-                  className="text-[0.6875rem] text-muted-foreground min-w-0 break-words"
-                  data-testid="secrets-panel-readonly"
-                >
-                  {t('secrets.readonlyNotice')}
-                </p>
-              )}
-
-              <p className="text-[0.6875rem] text-muted-foreground/80 min-w-0 break-words">
-                {t('secrets.panel.instanceHint')}
-              </p>
-            </>
-          ) : (
-            // Сессия без проекта: проектного скоупа нет — подсказываем, где
-            // инстанс-записи. Блок сессии при этом работает: у него своя сессия.
-            <div
-              className="flex flex-col items-center gap-2 py-6 text-center text-muted-foreground"
-              data-testid="secrets-panel-no-project"
+          <div className="flex items-center gap-2 min-w-0">
+            <TextField
+              aria-label={t('secrets.search')}
+              placeholder={t('secrets.searchPlaceholder')}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              data-testid="secrets-search"
+              containerClassName="flex-1 min-w-0"
+            />
+            <select
+              value={kind}
+              onChange={(e) => setKind(e.target.value as SecretsKindFilter)}
+              aria-label={t('secrets.filter.kind')}
+              data-testid="secrets-kind-filter"
+              className="min-w-0 flex-1 rounded-lg border border-border bg-background px-3 py-1 text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
             >
-              <Icon name="shield-keyhole" className="size-6 opacity-40" />
-              <p className="text-xs min-w-0 break-words">{t('secrets.panel.noProject')}</p>
-              <p className="text-[0.6875rem] min-w-0 break-words">
-                {t('secrets.panel.instanceHint')}
-              </p>
-            </div>
-          )}
-        </PanelSection>
+              <option value="all">{t('secrets.filter.kindAll')}</option>
+              {VAULT_SECRET_KINDS.map((option) => (
+                <option key={option} value={option}>
+                  {t(`secrets.kind.${option}`)}
+                </option>
+              ))}
+            </select>
+            <Button
+              variant="outline"
+              size="icon"
+              className="shrink-0"
+              title={t('secrets.filter.reset')}
+              aria-label={t('secrets.filter.reset')}
+              data-testid="secrets-filters-reset"
+              onClick={resetFilters}
+            >
+              <Icon name="refresh" className="size-3.5" />
+            </Button>
+          </div>
+        </div>
 
-        {canReadInstance && (
-          <PanelSection title={t('secrets.panel.instanceTitle')} testId="secrets-panel-instance">
+        {showSession && (
+          <section className="space-y-2" data-testid="secrets-section-session">
+            <PanelSectionHeader
+              title={t('secrets.session.title')}
+              count={String(sessionCount)}
+              testId="secrets-section-session"
+            />
+            <SessionSecretsSection
+              sessionId={sessionId}
+              onCountChange={onSessionCountChange}
+            />
+          </section>
+        )}
+
+        {showProject && (
+          <section className="space-y-2" data-testid="secrets-section-project">
+            <PanelSectionHeader
+              title={
+                project
+                  ? t('secrets.panel.projectTitle', { name: project.name })
+                  : t('secrets.panel.title')
+              }
+              count={String(projectId ? projectCount : 0)}
+              testId="secrets-section-project"
+              actions={
+                projectId && canWrite ? (
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="size-6 shrink-0"
+                    onClick={() => setProjectCreating((value) => !value)}
+                    title={t('secrets.create')}
+                    aria-label={t('secrets.create')}
+                    data-testid="secrets-panel-add"
+                  >
+                    <Icon name="add" className="size-3.5" />
+                  </Button>
+                ) : undefined
+              }
+            />
+            {projectId ? (
+              <>
+                <SecretsList
+                  scope={{ scope: 'project', projectId }}
+                  items={items}
+                  loading={loading}
+                  error={error}
+                  canWrite={canWrite}
+                  emptyText={t('secrets.panel.projectEmpty')}
+                  emptyHint={t('secrets.panel.projectEmptyHint')}
+                  testIdPrefix="secrets-panel"
+                  query={query}
+                  kind={kind}
+                  creating={projectCreating}
+                  onCreatingChange={setProjectCreating}
+                />
+
+                {!canWrite && (
+                  <p
+                    className="text-[0.6875rem] text-muted-foreground min-w-0 break-words"
+                    data-testid="secrets-panel-readonly"
+                  >
+                    {t('secrets.readonlyNotice')}
+                  </p>
+                )}
+
+              </>
+            ) : (
+              // Сессия без проекта: проектного скоупа нет — подсказываем, где
+              // инстанс-записи. Блок сессии при этом работает: у него своя сессия.
+              <PanelSectionEmpty
+                icon="shield-keyhole"
+                title={t('secrets.panel.noProject')}
+                hint={t('secrets.panel.instanceHint')}
+                testId="secrets-panel-no-project"
+              />
+            )}
+          </section>
+        )}
+
+        {showInstance && (
+          <section className="space-y-2" data-testid="secrets-section-instance">
+            <PanelSectionHeader
+              title={t('secrets.panel.instanceTitle')}
+              count={String(instanceCount)}
+              testId="secrets-section-instance"
+              actions={
+                isAdmin ? (
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="size-6 shrink-0"
+                    onClick={() => setInstanceCreating((value) => !value)}
+                    title={t('secrets.create')}
+                    aria-label={t('secrets.create')}
+                    data-testid="secrets-panel-instance-add"
+                  >
+                    <Icon name="add" className="size-3.5" />
+                  </Button>
+                ) : undefined
+              }
+            />
             <SecretsList
               scope={INSTANCE_SCOPE}
               items={instanceItems}
@@ -149,12 +315,14 @@ export function SecretsTab() {
               error={instanceError}
               canWrite={isAdmin}
               emptyText={t('secrets.panel.instanceEmpty')}
+              emptyHint={t('secrets.panel.instanceEmptyHint')}
               testIdPrefix="secrets-panel-instance"
+              query={query}
+              kind={kind}
+              creating={instanceCreating}
+              onCreatingChange={setInstanceCreating}
             />
-            <p className="text-[0.6875rem] text-muted-foreground/80 min-w-0 break-words">
-              {t('secrets.panel.instanceHint')}
-            </p>
-          </PanelSection>
+          </section>
         )}
       </div>
     </PanelTab>

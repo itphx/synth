@@ -41,7 +41,12 @@ export function createFactsBlock(provider: MemoryProviderLite): PromptBlockProvi
       const candidates = await provider.candidates(scope);
       const facts = provider.selectFacts(candidates);
       if (facts.length === 0) return null;
-      return [FACTS_BLOCK_HEADER, ...facts.map(formatFactLine)].join('\n');
+      return {
+        content: [FACTS_BLOCK_HEADER, ...facts.map(formatFactLine)].join('\n'),
+        // ADR-160: id фактов, попавших в блок — для фильтра «ушли в промпт».
+        // itemCount — число фактов в блоке (для компактной строки статистики).
+        meta: { factIds: facts.map((fact) => fact.id), itemCount: facts.length },
+      };
     },
   };
 }
