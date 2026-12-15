@@ -5,9 +5,15 @@ import type { TodoItem, TodoPriority, TodoStatus } from '@itphx/synth-shared/typ
 import { useI18n } from '@/lib/i18n'
 import { markdownToPlain } from '@/lib/markdown/plain'
 import { Icon } from '@/components/icon/Icon'
+import {
+  PanelCard,
+  type PanelCardAction,
+  type PanelCardBadge,
+  type PanelCardTone,
+} from '@/components/ui/PanelCard'
 import { TaskGroup } from './TaskGroup'
 import { TaskRow } from './TaskRow'
-import { TODO_STATUS_LABEL_KEYS } from './labels'
+import { TODO_PRIORITY_LABEL_KEYS, TODO_STATUS_LABEL_KEYS } from './labels'
 import type { WorkMoveTarget } from './types'
 
 /** Порядок групп ToDo и их подписи (общий словарь статусов). */
@@ -18,6 +24,21 @@ const TODO_COLLAPSED_BY_DEFAULT: TodoStatus[] = ['completed', 'cancelled']
 
 /** Длина plain-заголовка пункта ToDo. */
 const TODO_TITLE_LENGTH = 80
+
+/** Тон бейджа статуса пункта в карточке панели. */
+const TODO_STATUS_TONE: Record<TodoStatus, PanelCardTone> = {
+  pending: 'muted',
+  in_progress: 'primary',
+  completed: 'success',
+  cancelled: 'error',
+}
+
+/** Тон бейджа приоритета пункта в карточке панели. */
+const TODO_PRIORITY_TONE: Record<TodoPriority, PanelCardTone> = {
+  high: 'error',
+  medium: 'warning',
+  low: 'muted',
+}
 
 export interface TodoSummaryProps {
   /** Пункты ToDo сессии. */
@@ -44,6 +65,8 @@ export interface TodoSummaryProps {
   onMoveDown?: (todoId: string) => void
   /** Маркер для тестов. */
   testId?: string
+  /** Пункты — стандартные карточки `PanelCard` (правая панель). */
+  cardItems?: boolean
 }
 
 /**
@@ -66,6 +89,7 @@ export function TodoSummary({
   onMoveUp,
   onMoveDown,
   testId = 'todo-summary',
+  cardItems = false,
 }: TodoSummaryProps) {
   const { t } = useI18n()
   const [adding, setAdding] = useState(false)
@@ -205,112 +229,215 @@ export function TodoSummary({
           defaultCollapsed={TODO_COLLAPSED_BY_DEFAULT.includes(group.status)}
           testId={`${testId}-group-${group.status}`}
         >
-          {group.items.map((todo) => {
-            const planTitle = todo.planItemId ? planItemTitles?.[todo.planItemId] : undefined
-            return (
-              <Fragment key={todo.id}>
-                <TaskRow
-                  title={plainTitle(todo.content)}
-                  priority={todo.priority}
-                  body={todo.content}
-                  showPreview={false}
-                  badges={
-                    <>
-                      {planTitle && (
-                        <button
-                          type="button"
-                          onClick={() => onOpenPlanItem?.(todo.planItemId!)}
-                          title={t('work.todo.planLink', { title: planTitle })}
-                          data-testid={`${testId}-item-${todo.id}-plan`}
-                          className="max-w-[10rem] truncate rounded bg-primary/10 px-1 py-0.5 text-[0.5625rem] text-primary transition-colors hover:bg-primary/20"
-                        >
-                          {t('work.todo.planLink', { title: planTitle })}
-                        </button>
-                      )}
-                      {(onMoveUp || onMoveDown) && (
-                        <span className="flex shrink-0 items-center gap-0.5">
-                          {onMoveUp && (
-                            <button
-                              type="button"
-                              onClick={() => onMoveUp(todo.id)}
-                              aria-label={t('work.todo.moveUp')}
-                              data-testid={`${testId}-item-${todo.id}-up`}
-                              className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-interactive-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                            >
-                              <Icon name="arrow-up-s" className="size-3" />
-                            </button>
-                          )}
-                          {onMoveDown && (
-                            <button
-                              type="button"
-                              onClick={() => onMoveDown(todo.id)}
-                              aria-label={t('work.todo.moveDown')}
-                              data-testid={`${testId}-item-${todo.id}-down`}
-                              className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-interactive-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                            >
-                              <Icon name="arrow-down-s" className="size-3" />
-                            </button>
-                          )}
-                        </span>
-                      )}
-                    </>
-                  }
-                  details={<TodoDetails todo={todo} planTitle={planTitle} />}
-                  onEdit={
-                    canEdit && onUpdate
-                      ? () => {
-                          setEditingId(todo.id)
-                          setEditDraft(todo.content)
-                        }
-                      : undefined
-                  }
-                  onMove={undefined}
-                  moveTargets={canEdit && onUpdate ? moveTargets : undefined}
-                  onMoveTo={
-                    canEdit && onUpdate
-                      ? (status) => onUpdate(todo.id, { status: status as TodoStatus })
-                      : undefined
-                  }
+          {cardItems ? (
+            <ul className="space-y-2">
+              {group.items.map((todo) => {
+                const planTitle = todo.planItemId ? planItemTitles?.[todo.planItemId] : undefined
+                const itemTestId = `${testId}-item-${todo.id}`
+                const badges: PanelCardBadge[] = [
+                  {
+                    label: t(TODO_STATUS_LABEL_KEYS[todo.status]),
+                    tone: TODO_STATUS_TONE[todo.status],
+                    testId: `${itemTestId}-status`,
+                  },
+                ]
+                if (todo.priority) {
+                  badges.push({
+                    label: t(TODO_PRIORITY_LABEL_KEYS[todo.priority]),
+                    tone: TODO_PRIORITY_TONE[todo.priority],
+                    testId: `${itemTestId}-priority`,
+                  })
+                }
+                const actions: PanelCardAction[] = []
+                if (canEdit && onUpdate) {
+                  actions.push({
+                    key: 'edit',
+                    icon: 'edit-2',
+                    label: t('work.task.action.edit'),
+                    onClick: () => {
+                      setEditingId(todo.id)
+                      setEditDraft(todo.content)
+                    },
+                  })
+                }
+                if (canEdit && onDelete) {
+                  actions.push({
+                    key: 'delete',
+                    icon: 'trash-2',
+                    label: t('work.task.action.delete'),
+                    onClick: () => onDelete(todo.id),
+                    destructive: true,
+                  })
+                }
+                return (
+                  <PanelCard
+                    key={todo.id}
+                    testId={itemTestId}
+                    title={plainTitle(todo.content)}
+                    badges={badges}
+                    details={{
+                      testId: `${itemTestId}-details`,
+                      content: <TodoDetails todo={todo} planTitle={planTitle} />,
+                    }}
+                    actions={actions}
+                  >
+                    {planTitle && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenPlanItem?.(todo.planItemId!)}
+                        title={t('work.todo.planLink', { title: planTitle })}
+                        data-testid={`${itemTestId}-plan`}
+                        className="w-fit max-w-full truncate rounded bg-primary/10 px-1 py-0.5 text-left text-[0.5625rem] text-primary transition-colors hover:bg-primary/20"
+                      >
+                        {t('work.todo.planLink', { title: planTitle })}
+                      </button>
+                    )}
+                    {editingId === todo.id && (
+                      <div
+                        className="flex flex-col gap-1 rounded-lg border border-border bg-input p-2"
+                        data-testid={`${itemTestId}-editor`}
+                      >
+                        <textarea
+                          autoFocus
+                          value={editDraft}
+                          onChange={(e) => setEditDraft(e.target.value)}
+                          rows={3}
+                          aria-label={t('work.todo.edit')}
+                          data-testid={`${itemTestId}-textarea`}
+                          className="w-full min-w-0 resize-y rounded border border-border bg-background px-2 py-1 text-base text-foreground sm:text-xs focus:outline-none focus:ring-1 focus:ring-ring"
+                        />
+                        <div className="flex items-center justify-end gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setEditingId(null)}
+                            data-testid={`${itemTestId}-cancel`}
+                            className="rounded-lg border border-border px-2 py-1 text-[0.625rem] text-foreground transition-colors hover:bg-interactive-hover"
+                          >
+                            {t('common.cancel')}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => submitEdit(todo.id)}
+                            data-testid={`${itemTestId}-submit`}
+                            className="rounded-lg border border-transparent bg-primary px-2 py-1 text-[0.625rem] font-medium text-primary-foreground transition-opacity hover:opacity-90"
+                          >
+                            {t('common.save')}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </PanelCard>
+                )
+              })}
+            </ul>
+          ) : (
+            group.items.map((todo) => {
+              const planTitle = todo.planItemId ? planItemTitles?.[todo.planItemId] : undefined
+              return (
+                <Fragment key={todo.id}>
+                  <TaskRow
+                    title={plainTitle(todo.content)}
+                    priority={todo.priority}
+                    body={todo.content}
+                    showPreview={false}
+                    badges={
+                      <>
+                        {planTitle && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenPlanItem?.(todo.planItemId!)}
+                            title={t('work.todo.planLink', { title: planTitle })}
+                            data-testid={`${testId}-item-${todo.id}-plan`}
+                            className="max-w-[10rem] truncate rounded bg-primary/10 px-1 py-0.5 text-[0.5625rem] text-primary transition-colors hover:bg-primary/20"
+                          >
+                            {t('work.todo.planLink', { title: planTitle })}
+                          </button>
+                        )}
+                        {(onMoveUp || onMoveDown) && (
+                          <span className="flex shrink-0 items-center gap-0.5">
+                            {onMoveUp && (
+                              <button
+                                type="button"
+                                onClick={() => onMoveUp(todo.id)}
+                                aria-label={t('work.todo.moveUp')}
+                                data-testid={`${testId}-item-${todo.id}-up`}
+                                className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-interactive-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                              >
+                                <Icon name="arrow-up-s" className="size-3" />
+                              </button>
+                            )}
+                            {onMoveDown && (
+                              <button
+                                type="button"
+                                onClick={() => onMoveDown(todo.id)}
+                                aria-label={t('work.todo.moveDown')}
+                                data-testid={`${testId}-item-${todo.id}-down`}
+                                className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-interactive-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                              >
+                                <Icon name="arrow-down-s" className="size-3" />
+                              </button>
+                            )}
+                          </span>
+                        )}
+                      </>
+                    }
+                    details={<TodoDetails todo={todo} planTitle={planTitle} />}
+                    onEdit={
+                      canEdit && onUpdate
+                        ? () => {
+                            setEditingId(todo.id)
+                            setEditDraft(todo.content)
+                          }
+                        : undefined
+                    }
+                    onMove={undefined}
+                    moveTargets={canEdit && onUpdate ? moveTargets : undefined}
+                    onMoveTo={
+                      canEdit && onUpdate
+                        ? (status) => onUpdate(todo.id, { status: status as TodoStatus })
+                        : undefined
+                    }
                     onDelete={canEdit && onDelete ? () => onDelete(todo.id) : undefined}
                     testId={`${testId}-item-${todo.id}`}
                   />
-                {editingId === todo.id && (
-                  <div
-                    className="flex flex-col gap-1 rounded-lg border border-border bg-input p-2"
-                    data-testid={`${testId}-item-${todo.id}-editor`}
-                  >
-                    <textarea
-                      autoFocus
-                      value={editDraft}
-                      onChange={(e) => setEditDraft(e.target.value)}
-                      rows={3}
-                      aria-label={t('work.todo.edit')}
-                      data-testid={`${testId}-item-${todo.id}-textarea`}
-                      className="w-full min-w-0 resize-y rounded border border-border bg-background px-2 py-1 text-base text-foreground sm:text-xs focus:outline-none focus:ring-1 focus:ring-ring"
-                    />
-                    <div className="flex items-center justify-end gap-1">
-                      <button
-                        type="button"
-                        onClick={() => setEditingId(null)}
-                        data-testid={`${testId}-item-${todo.id}-cancel`}
-                        className="rounded-lg border border-border px-2 py-1 text-[0.625rem] text-foreground transition-colors hover:bg-interactive-hover"
-                      >
-                        {t('common.cancel')}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => submitEdit(todo.id)}
-                        data-testid={`${testId}-item-${todo.id}-submit`}
-                        className="rounded-lg border border-transparent bg-primary px-2 py-1 text-[0.625rem] font-medium text-primary-foreground transition-opacity hover:opacity-90"
-                      >
-                        {t('common.save')}
-                      </button>
+                  {editingId === todo.id && (
+                    <div
+                      className="flex flex-col gap-1 rounded-lg border border-border bg-input p-2"
+                      data-testid={`${testId}-item-${todo.id}-editor`}
+                    >
+                      <textarea
+                        autoFocus
+                        value={editDraft}
+                        onChange={(e) => setEditDraft(e.target.value)}
+                        rows={3}
+                        aria-label={t('work.todo.edit')}
+                        data-testid={`${testId}-item-${todo.id}-textarea`}
+                        className="w-full min-w-0 resize-y rounded border border-border bg-background px-2 py-1 text-base text-foreground sm:text-xs focus:outline-none focus:ring-1 focus:ring-ring"
+                      />
+                      <div className="flex items-center justify-end gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setEditingId(null)}
+                          data-testid={`${testId}-item-${todo.id}-cancel`}
+                          className="rounded-lg border border-border px-2 py-1 text-[0.625rem] text-foreground transition-colors hover:bg-interactive-hover"
+                        >
+                          {t('common.cancel')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => submitEdit(todo.id)}
+                          data-testid={`${testId}-item-${todo.id}-submit`}
+                          className="rounded-lg border border-transparent bg-primary px-2 py-1 text-[0.625rem] font-medium text-primary-foreground transition-opacity hover:opacity-90"
+                        >
+                          {t('common.save')}
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                )}
-              </Fragment>
-            )
-          })}
+                  )}
+                </Fragment>
+              )
+            })
+          )}
         </TaskGroup>
       ))}
     </div>

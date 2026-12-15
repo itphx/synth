@@ -130,7 +130,7 @@ describe('ProjectInstructions (ADR-069 §9.3)', () => {
     expect(container.querySelector('[data-testid="instructions-suspicious"]')?.textContent).toContain('(1)')
   })
 
-  it('бейдж статуса — в одной строке с именем файла (одна строка, путь truncate)', async () => {
+  it('бейдж статуса — в одной строке с именем файла (шапка карточки, путь truncate)', async () => {
     mocks.getSessionInstructions.mockResolvedValue(info({
       files: [
         {
@@ -147,16 +147,17 @@ describe('ProjectInstructions (ADR-069 §9.3)', () => {
     await toggle(container)
 
     const file = container.querySelector('[data-testid="instructions-file"]')!
-    // Одна строка: единственный прямой потомок-контейнер.
-    expect(file.children).toHaveLength(1)
-    const row = file.children[0] as HTMLElement
+    // Имя файла и бейдж статуса — в одной строке-шапке карточки.
+    const row = file.firstElementChild as HTMLElement
+    expect(row.className).toContain('flex')
     const path = row.querySelector('.font-mono') as HTMLElement
     const badge = row.querySelector('[data-testid="instructions-status"]') as HTMLElement
     expect(path, 'путь файла').toBeTruthy()
     expect(badge, 'бейдж статуса').toBeTruthy()
-    // Путь обрезается и лежит в том же контейнере строки, что и бейдж.
+    // Путь обрезается и лежит в той же строке шапки, что и бейдж.
     expect(path.className).toContain('truncate')
-    expect(path.parentElement).toBe(badge.parentElement)
+    expect(row.contains(path)).toBe(true)
+    expect(row.contains(badge)).toBe(true)
   })
 
   it('enabled:false — понятное пустое состояние без списка', async () => {

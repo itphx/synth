@@ -2,7 +2,8 @@ import React, { useEffect, useState } from 'react'
 import { synthApi, type MemoryProviderStats as MemoryProviderStatsDto } from '@/lib/api/synthApi'
 import { useI18n } from '@/lib/i18n'
 import { Icon } from '@/components/icon/Icon'
-import { Row, Section, errorMessageOf } from './shared'
+import { Row, errorMessageOf } from './shared'
+import { PanelBlock } from '../PanelSection'
 import { usePanelTabLoading } from '../PanelTab'
 
 /**
@@ -56,14 +57,14 @@ export const MemoryProviderStatsSection: React.FC<{
   }, [providerName, projectId, reloadKey, t])
 
   return (
-    <Section title={t('rightPanel.memory.stats.title')}>
+    <PanelBlock title={t('rightPanel.memory.stats.title')}>
       <div data-testid="memory-stats" className="space-y-2">
         {error && (
           <div
             role="alert"
             aria-live="polite"
             data-testid="memory-stats-error"
-            className="rounded-lg bg-destructive/10 p-2 text-xs text-destructive break-words"
+            className="rounded-lg bg-destructive/10 p-3 text-sm text-destructive break-words"
           >
             {error}
           </div>
@@ -78,6 +79,18 @@ export const MemoryProviderStatsSection: React.FC<{
               <Row
                 label={t('rightPanel.memory.stats.indexesTotal')}
                 value={fmt(stats.indexes.total)}
+              />
+              <Row
+                label={t('rightPanel.memory.stats.factsActive')}
+                value={fmt(stats.facts.byStatus.active ?? 0)}
+              />
+              <Row
+                label={t('rightPanel.memory.stats.indexesProject')}
+                value={fmt(stats.indexes.byScope?.project ?? 0)}
+              />
+              <Row
+                label={t('rightPanel.memory.stats.indexesInstance')}
+                value={fmt(stats.indexes.byScope?.instance ?? 0)}
               />
             </div>
             <button
@@ -153,6 +166,6 @@ export const MemoryProviderStatsSection: React.FC<{
           </div>
         )}
       </div>
-    </Section>
+    </PanelBlock>
   )
 }

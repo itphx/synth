@@ -22,13 +22,10 @@ import { synthApi } from '@/lib/api/synthApi'
 import type { TerminalForeground } from '@/lib/api/synthApi'
 import { confirm } from '@/lib/confirm'
 import { useI18n } from '@/lib/i18n'
-import { cn } from '@/lib/utils'
 import { formatDateTime } from '@/lib/formatDate'
 import { formatDuration } from '@/lib/formatStats'
 import { openTerminalTab } from '@/lib/terminalTabs'
 import { shortenPath } from '@/lib/terminalContext'
-import { Icon } from '@/components/icon/Icon'
-import { Button } from '@/components/ui/button'
 import {
   PanelCard,
   type PanelCardAction,
@@ -36,11 +33,12 @@ import {
   type PanelCardField,
   type PanelCardTone,
 } from '@/components/ui/PanelCard'
+import { PanelAddButton } from '@/components/ui/PanelControls'
 import { useNotification } from '@/hooks/useNotification'
 import { useSessionsStore } from '@/stores/sessionsStore'
 import { useTerminalsStore } from '@/stores/terminalsStore'
 import { useUIStore } from '@/stores/useUIStore'
-import { PanelSectionEmpty, PanelSectionHeader } from './PanelSection'
+import { PanelSection, PanelSectionEmpty } from './PanelSection'
 
 /** Период перечитывания списка терминалов, мс (секция открыта). */
 const LIST_REFRESH_MS = 5000
@@ -290,33 +288,24 @@ export const TerminalsSection: React.FC<TerminalsSectionProps> = ({
   }
 
   return (
-    <div className="space-y-2" data-testid="terminals-section">
-      <PanelSectionHeader
-        title={t('terminals.title')}
-        count={t('terminals.count', { count: terminals.length })}
-        testId="terminals-section"
-        actions={
-          // Создание доступно всегда (не только в пустом состоянии): у проекта
-          // уже могут быть терминалы, а нужен ещё один.
-          projectId ? (
-            <Button
-              variant="ghost"
-              size="icon"
-              className="size-6 shrink-0"
-              onClick={() => void handleCreate()}
-              disabled={creating || !projectId}
-              title={t('terminals.create')}
-              aria-label={t('terminals.create')}
-              data-testid="terminals-create-header"
-            >
-              <Icon
-                name={creating ? 'loader-2' : 'add'}
-                className={cn('size-3.5', creating && 'animate-spin')}
-              />
-            </Button>
-          ) : undefined
-        }
-      />
+    <PanelSection
+      title={t('terminals.title')}
+      count={String(terminals.length)}
+      testId="terminals-section"
+      actions={
+        // Создание доступно всегда (не только в пустом состоянии): у проекта
+        // уже могут быть терминалы, а нужен ещё один.
+        projectId ? (
+          <PanelAddButton
+            label={t('terminals.create')}
+            onClick={() => void handleCreate()}
+            disabled={creating || !projectId}
+            loading={creating}
+            testId="terminals-create-header"
+          />
+        ) : undefined
+      }
+    >
 
       {loadError && (
         <div
@@ -418,6 +407,6 @@ export const TerminalsSection: React.FC<TerminalsSectionProps> = ({
           })}
         </ul>
       )}
-    </div>
+    </PanelSection>
   )
 }

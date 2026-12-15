@@ -134,6 +134,9 @@ async function clickReveal(testId = 'secret-form-value') {
  * «(по умолчанию …)» — он живёт подсказкой в `placeholder`.
  */
 function labelTextOf(el: HTMLElement): string {
+  // PanelField оборачивает контрол в собственный <label> (первый span — подпись).
+  const ownLabel = el.closest('label')
+  if (ownLabel) return ownLabel.querySelector('span')?.textContent?.trim() ?? ''
   return el.parentElement?.querySelector('label')?.textContent?.trim() ?? ''
 }
 

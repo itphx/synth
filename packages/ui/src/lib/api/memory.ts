@@ -214,6 +214,8 @@ export interface MemoryProviderStatsFacts {
 export interface MemoryProviderStatsIndexes {
   total: number
   byState: Record<MemoryIndexState, number>
+  /** Разбивка по областям видимости (нет у старого сервера — читать как 0). */
+  byScope?: { project: number; instance: number }
 }
 
 /** Ответ `GET /memory/providers/:name/stats`. */

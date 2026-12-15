@@ -11,7 +11,6 @@ import { formatDateTime } from '@/lib/formatDate'
 import { formatDuration } from '@/lib/formatStats'
 import { openBlockingLogTab, openProcessLogTab } from '@/lib/processTabs'
 import { Icon } from '@/components/icon/Icon'
-import { Button } from '@/components/ui/button'
 import {
   PanelCard,
   type PanelCardAction,
@@ -20,14 +19,20 @@ import {
   type PanelCardField,
   type PanelCardTone,
 } from '@/components/ui/PanelCard'
-import { Toggle } from '@/components/ui/Toggle'
+import {
+  PanelChip,
+  PanelChipGroup,
+  PanelFilterRow,
+  PanelFilters,
+  PanelToggleRow,
+} from '@/components/ui/PanelControls'
 import { useUIStore } from '@/stores/useUIStore'
 import { useSessionsStore } from '@/stores/sessionsStore'
 import { useProcessesStore } from '@/stores/processesStore'
 import { useActiveProject } from '@/hooks/useActiveProject'
 import { PanelTab } from './PanelTab'
 import { usePanelTabActive } from './panelTabActive'
-import { PanelSectionEmpty, PanelSectionHeader } from './PanelSection'
+import { PanelSection, PanelSectionEmpty } from './PanelSection'
 import { TerminalsSection } from './TerminalsSection'
 import { BlockingRunCard } from './BlockingRunCard'
 import { useRecoveryRetry } from '@/components/chat/recoveryRetry'
@@ -522,54 +527,45 @@ export const ProcessesTab: React.FC = () => {
     <PanelTab loading={loading && runs.length === 0}>
       {/* Фильтры вида + переключатель скоупа. Чипы переносятся внутри своей
           области, тумблер всегда прижат к правому краю строки фильтров. */}
-      <div
-        className="flex items-start gap-2"
-        role="group"
-        aria-label={t('processes.filter.title')}
-        data-testid="processes-kind-filter"
-      >
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
-          {KIND_FILTERS.map((filter) => (
-            <Button
-              key={filter}
-              variant={kindFilter === filter ? 'primary' : 'outline-muted'}
-              size="sm"
-              aria-pressed={kindFilter === filter}
-              onClick={() => setKindFilter(filter)}
-              data-testid={`processes-filter-${filter}`}
-            >
-              {t(`processes.filter.${filter}`)}
-            </Button>
-          ))}
-        </div>
+      <PanelFilters>
+        <PanelFilterRow>
+          <PanelChipGroup ariaLabel={t('processes.filter.title')} testId="processes-kind-filter">
+            {KIND_FILTERS.map((filter) => (
+              <PanelChip
+                key={filter}
+                active={kindFilter === filter}
+                onClick={() => setKindFilter(filter)}
+                testId={`processes-filter-${filter}`}
+              >
+                {t(`processes.filter.${filter}`)}
+              </PanelChip>
+            ))}
+          </PanelChipGroup>
 
-        {/* Тумблер есть только у сессии проекта: без сессии скоуп всегда
-            проектный, а без проекта расширять выборку нечем. */}
-        {sessionId && projectId && (
-          <span
-            className="shrink-0 ml-auto flex items-center gap-2 text-xs text-muted-foreground"
-            data-testid="processes-whole-project"
-          >
-            {t('processes.filter.wholeProject')}
-            <Toggle
+          {/* Тумблер есть только у сессии проекта: без сессии скоуп всегда
+              проектный, а без проекта расширять выборку нечем. */}
+          {sessionId && projectId && (
+            <PanelToggleRow
+              label={t('processes.filter.wholeProject')}
               enabled={wholeProject}
               onToggle={() => setWholeProject((value) => !value)}
               ariaLabel={t('processes.filter.wholeProject')}
+              testId="processes-whole-project"
             />
-          </span>
-        )}
-      </div>
+          )}
+        </PanelFilterRow>
+      </PanelFilters>
 
       {loadError && (
         <div
           role={stalled ? 'status' : 'alert'}
           className={cn(
-            'rounded-lg p-3 text-sm break-words',
+            'rounded-lg break-words',
             // «Нет ответа» — не авария реестра: нейтральная плашка с текстом
             // «список обновится автоматически» вместо красной ошибки.
             stalled
-              ? 'bg-muted text-muted-foreground'
-              : 'bg-destructive/10 text-destructive',
+              ? 'bg-muted p-2 text-[0.6875rem] text-muted-foreground'
+              : 'bg-destructive/10 p-3 text-sm text-destructive',
           )}
           data-testid="processes-error"
         >
@@ -579,12 +575,11 @@ export const ProcessesTab: React.FC = () => {
 
       {/* Блокирующие саб-агенты (ADR-111 §detach) — идут внутри хода. */}
       {(kindFilter === 'subagent' || kindFilter === 'all') && (
-        <section className="space-y-2" data-testid="processes-section-blocking-subagent">
-          <PanelSectionHeader
-            title={t('processes.section.blockingSubagent')}
-            count={t('processes.count.blockingSubagent', { count: blockingSubagentRuns.length })}
-            testId="processes-section-blocking-subagent"
-          />
+        <PanelSection
+          title={t('processes.section.blockingSubagent')}
+          count={String(blockingSubagentRuns.length)}
+          testId="processes-section-blocking-subagent"
+        >
           {blockingSubagentRuns.length === 0 ? (
             <PanelSectionEmpty
               icon="robot-2"
@@ -608,17 +603,16 @@ export const ProcessesTab: React.FC = () => {
               ))}
             </ul>
           )}
-        </section>
+        </PanelSection>
       )}
 
       {/* Блокирующие процессы (ADR-111 §detach) — foreground `execute_shell`. */}
       {(kindFilter === 'process' || kindFilter === 'all') && (
-        <section className="space-y-2" data-testid="processes-section-blocking-process">
-          <PanelSectionHeader
-            title={t('processes.section.blockingProcess')}
-            count={t('processes.count.blockingProcess', { count: blockingProcessRuns.length })}
-            testId="processes-section-blocking-process"
-          />
+        <PanelSection
+          title={t('processes.section.blockingProcess')}
+          count={String(blockingProcessRuns.length)}
+          testId="processes-section-blocking-process"
+        >
           {blockingProcessRuns.length === 0 ? (
             <PanelSectionEmpty
               icon="terminal-box"
@@ -642,7 +636,7 @@ export const ProcessesTab: React.FC = () => {
               ))}
             </ul>
           )}
-        </section>
+        </PanelSection>
       )}
 
       {/* Секция терминалов — свой срез (серверный список проекта). */}
@@ -656,12 +650,11 @@ export const ProcessesTab: React.FC = () => {
 
       {/* Фоновые процессы. */}
       {(kindFilter === 'process' || kindFilter === 'all') && (
-        <section className="space-y-2" data-testid="processes-section-process">
-          <PanelSectionHeader
-            title={t('processes.title')}
-            count={t('processes.count.process', { count: processRuns.length })}
-            testId="processes-section-process"
-          />
+        <PanelSection
+          title={t('processes.title')}
+          count={String(processRuns.length)}
+          testId="processes-section-process"
+        >
           {processRuns.length === 0 ? (
             <PanelSectionEmpty
               icon="terminal-box"
@@ -686,17 +679,16 @@ export const ProcessesTab: React.FC = () => {
               ))}
             </ul>
           )}
-        </section>
+        </PanelSection>
       )}
 
       {/* Фоновые саб-агенты. */}
       {(kindFilter === 'subagent' || kindFilter === 'all') && (
-        <section className="space-y-2" data-testid="processes-section-subagent">
-          <PanelSectionHeader
-            title={t('processes.section.subagent')}
-            count={t('processes.count.subagent', { count: subagentRuns.length })}
-            testId="processes-section-subagent"
-          />
+        <PanelSection
+          title={t('processes.section.subagent')}
+          count={String(subagentRuns.length)}
+          testId="processes-section-subagent"
+        >
           {subagentRuns.length === 0 ? (
             <PanelSectionEmpty
               icon="robot-2"
@@ -727,7 +719,7 @@ export const ProcessesTab: React.FC = () => {
               ))}
             </ul>
           )}
-        </section>
+        </PanelSection>
       )}
     </PanelTab>
   )

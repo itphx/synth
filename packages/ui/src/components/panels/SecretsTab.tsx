@@ -9,16 +9,23 @@ import { canEditProjectContent } from '@/lib/projectAccess'
 import { useAuthStore } from '@/stores/authStore'
 import { useProjectsStore } from '@/stores/projectsStore'
 import { SECRETS_INSTANCE_KEY, useSecretsStore } from '@/stores/secretsStore'
-import { Icon } from '@/components/icon/Icon'
-import { Button } from '@/components/ui/button'
-import { TextField } from '@/components/ui/settings'
+import {
+  PanelAddButton,
+  PanelChip,
+  PanelChipGroup,
+  PanelFilterRow,
+  PanelFilters,
+  PanelIconButton,
+  PanelInput,
+  PanelSelect,
+} from '@/components/ui/PanelControls'
 import {
   SecretsList,
   matchesSecretKind,
   matchesSecretQuery,
   type SecretsKindFilter,
 } from '@/components/vault/SecretsList'
-import { PanelSectionEmpty, PanelSectionHeader } from './PanelSection'
+import { PanelSection, PanelSectionEmpty } from './PanelSection'
 import { PanelTab } from './PanelTab'
 import { SessionSecretsSection } from './SessionSecretsSection'
 
@@ -146,44 +153,37 @@ export function SecretsTab() {
 
   return (
     <PanelTab>
-      <div className="space-y-2 min-w-0" data-testid="secrets-panel">
+      <div className="min-w-0 space-y-4" data-testid="secrets-panel">
         {/* Верхние фильтры вкладки: чипы раздела + поиск/вид/сброс. */}
-        <div className="space-y-2" data-testid="secrets-filters">
-          <div
-            className="flex flex-wrap items-center gap-1"
-            role="group"
-            aria-label={t('secrets.filter.scope')}
-            data-testid="secrets-scope-filter"
-          >
+        <PanelFilters testId="secrets-filters">
+          <PanelChipGroup ariaLabel={t('secrets.filter.scope')} testId="secrets-scope-filter">
             {scopeOptions.map((option) => (
-              <Button
+              <PanelChip
                 key={option.key}
-                variant={scopeFilter === option.key ? 'primary' : 'outline-muted'}
-                size="sm"
-                aria-pressed={scopeFilter === option.key}
+                active={scopeFilter === option.key}
                 onClick={() => setScopeFilter(option.key)}
-                data-testid={`secrets-scope-${option.key}`}
+                testId={`secrets-scope-${option.key}`}
               >
                 {option.label}
-              </Button>
+              </PanelChip>
             ))}
-          </div>
+          </PanelChipGroup>
 
-          <div className="flex items-center gap-2 min-w-0">
-            <TextField
+          <PanelFilterRow>
+            <PanelInput
               aria-label={t('secrets.search')}
               placeholder={t('secrets.searchPlaceholder')}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               data-testid="secrets-search"
-              containerClassName="flex-1 min-w-0"
+              className="flex-1"
             />
-            <select
+            <PanelSelect
               value={kind}
               onChange={(e) => setKind(e.target.value as SecretsKindFilter)}
               aria-label={t('secrets.filter.kind')}
               data-testid="secrets-kind-filter"
-              className="min-w-0 flex-1 rounded-lg border border-border bg-background px-3 py-1 text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+              className="flex-1"
             >
               <option value="all">{t('secrets.filter.kindAll')}</option>
               {VAULT_SECRET_KINDS.map((option) => (
@@ -191,61 +191,48 @@ export function SecretsTab() {
                   {t(`secrets.kind.${option}`)}
                 </option>
               ))}
-            </select>
-            <Button
-              variant="outline"
-              size="icon"
-              className="shrink-0"
-              title={t('secrets.filter.reset')}
-              aria-label={t('secrets.filter.reset')}
-              data-testid="secrets-filters-reset"
+            </PanelSelect>
+            <PanelIconButton
+              icon="refresh"
+              label={t('secrets.filter.reset')}
               onClick={resetFilters}
-            >
-              <Icon name="refresh" className="size-3.5" />
-            </Button>
-          </div>
-        </div>
+              testId="secrets-filters-reset"
+            />
+          </PanelFilterRow>
+        </PanelFilters>
 
         {showSession && (
-          <section className="space-y-2" data-testid="secrets-section-session">
-            <PanelSectionHeader
-              title={t('secrets.session.title')}
-              count={String(sessionCount)}
-              testId="secrets-section-session"
-            />
+          <PanelSection
+            title={t('secrets.session.title')}
+            count={String(sessionCount)}
+            testId="secrets-section-session"
+          >
             <SessionSecretsSection
               sessionId={sessionId}
               onCountChange={onSessionCountChange}
             />
-          </section>
+          </PanelSection>
         )}
 
         {showProject && (
-          <section className="space-y-2" data-testid="secrets-section-project">
-            <PanelSectionHeader
-              title={
-                project
-                  ? t('secrets.panel.projectTitle', { name: project.name })
-                  : t('secrets.panel.title')
-              }
-              count={String(projectId ? projectCount : 0)}
-              testId="secrets-section-project"
-              actions={
-                projectId && canWrite ? (
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="size-6 shrink-0"
-                    onClick={() => setProjectCreating((value) => !value)}
-                    title={t('secrets.create')}
-                    aria-label={t('secrets.create')}
-                    data-testid="secrets-panel-add"
-                  >
-                    <Icon name="add" className="size-3.5" />
-                  </Button>
-                ) : undefined
-              }
-            />
+          <PanelSection
+            title={
+              project
+                ? t('secrets.panel.projectTitle', { name: project.name })
+                : t('secrets.panel.title')
+            }
+            count={String(projectId ? projectCount : 0)}
+            testId="secrets-section-project"
+            actions={
+              projectId && canWrite ? (
+                <PanelAddButton
+                  label={t('secrets.create')}
+                  onClick={() => setProjectCreating((value) => !value)}
+                  testId="secrets-panel-add"
+                />
+              ) : undefined
+            }
+          >
             {projectId ? (
               <>
                 <SecretsList
@@ -283,31 +270,24 @@ export function SecretsTab() {
                 testId="secrets-panel-no-project"
               />
             )}
-          </section>
+          </PanelSection>
         )}
 
         {showInstance && (
-          <section className="space-y-2" data-testid="secrets-section-instance">
-            <PanelSectionHeader
-              title={t('secrets.panel.instanceTitle')}
-              count={String(instanceCount)}
-              testId="secrets-section-instance"
-              actions={
-                isAdmin ? (
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="size-6 shrink-0"
-                    onClick={() => setInstanceCreating((value) => !value)}
-                    title={t('secrets.create')}
-                    aria-label={t('secrets.create')}
-                    data-testid="secrets-panel-instance-add"
-                  >
-                    <Icon name="add" className="size-3.5" />
-                  </Button>
-                ) : undefined
-              }
-            />
+          <PanelSection
+            title={t('secrets.panel.instanceTitle')}
+            count={String(instanceCount)}
+            testId="secrets-section-instance"
+            actions={
+              isAdmin ? (
+                <PanelAddButton
+                  label={t('secrets.create')}
+                  onClick={() => setInstanceCreating((value) => !value)}
+                  testId="secrets-panel-instance-add"
+                />
+              ) : undefined
+            }
+          >
             <SecretsList
               scope={INSTANCE_SCOPE}
               items={instanceItems}
@@ -322,7 +302,7 @@ export function SecretsTab() {
               creating={instanceCreating}
               onCreatingChange={setInstanceCreating}
             />
-          </section>
+          </PanelSection>
         )}
       </div>
     </PanelTab>

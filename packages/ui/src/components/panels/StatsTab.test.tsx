@@ -84,8 +84,8 @@ async function renderStats(): Promise<HTMLElement> {
 }
 
 function findSection(container: HTMLElement, title: string): HTMLElement | null {
-  const h = [...container.querySelectorAll('h4')].find((el) => el.textContent === title)
-  return (h?.parentElement as HTMLElement) ?? null
+  return [...container.querySelectorAll('section')].find((s) =>
+    s.firstElementChild?.querySelector('span.truncate')?.textContent === title) ?? null
 }
 
 /** ADR-071 §2.6: таблицы инструментов/MCP свёрнуты — раскрываем через toggle. */

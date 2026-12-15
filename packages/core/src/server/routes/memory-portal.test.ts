@@ -258,6 +258,8 @@ describe('ADR-160 Ф8: GET /memory/providers/:name/stats', () => {
     // 3 индекса в namespace (i-proj, i-inst, i-proj2).
     expect(body.indexes.total).toBe(3);
     expect(body.indexes.byState).toEqual({ building: 0, ready: 1, stale: 1, failed: 1 });
+    // Разбивка по областям: проектные (i-proj, i-proj2) и инстансный (i-inst).
+    expect(body.indexes.byScope).toEqual({ project: 2, instance: 1 });
   });
 
   it('в скоупе проекта: видны projectId-матч, scope:projects с projectId и instance', async () => {
@@ -276,6 +278,7 @@ describe('ADR-160 Ф8: GET /memory/providers/:name/stats', () => {
     // Индексы: i-proj (p-1) + i-inst (instance); i-proj2 (p-2) не виден.
     expect(body.indexes.total).toBe(2);
     expect(body.indexes.byState).toEqual({ building: 0, ready: 1, stale: 1, failed: 0 });
+    expect(body.indexes.byScope).toEqual({ project: 1, instance: 1 });
   });
 
   it('неизвестный/неактивный провайдер → 404 MEMORY_PROVIDER_NOT_FOUND', async () => {

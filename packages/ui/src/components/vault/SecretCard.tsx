@@ -24,10 +24,8 @@ import {
   STATE_HINT_KEYS,
   STATE_LABEL_KEYS,
 } from '@/lib/vault/secretState'
-import { Icon } from '@/components/icon/Icon'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
-import { TextField } from '@/components/ui/settings'
 import {
   PanelCard,
   type PanelCardAction,
@@ -36,6 +34,7 @@ import {
   type PanelCardField,
   type PanelCardTone,
 } from '@/components/ui/PanelCard'
+import { PanelField, PanelIconButton, PanelInput } from '@/components/ui/PanelControls'
 import type { VaultSecretState } from '@itphx/synth-shared/types'
 import { secretsErrorMessage } from '@/stores/secretsStore'
 import { SecretForm } from './SecretForm'
@@ -372,17 +371,13 @@ export function SecretCard({
             >
               {secret.id}
             </span>
-            <Button
-              variant="ghost"
-              size="icon"
-              className="size-5 shrink-0"
+            <PanelIconButton
+              icon="copy"
+              label={copyIdLabel}
               onClick={copyId}
-              title={copyIdLabel}
-              aria-label={copyIdLabel}
-              data-testid={`${cardTestId}-id-copy`}
-            >
-              <Icon name="copy" className="size-3" />
-            </Button>
+              testId={`${cardTestId}-id-copy`}
+              className="size-5"
+            />
           </span>
         </div>
       )}
@@ -558,7 +553,7 @@ export function SecretCard({
         <div
           role="alert"
           data-testid={`${cardTestId}-error`}
-          className="rounded-lg bg-destructive/10 p-2 text-xs text-destructive"
+          className="rounded-lg bg-destructive/10 p-3 text-sm text-destructive break-words"
         >
           {error}
         </div>
@@ -623,16 +618,19 @@ export function SecretCard({
           data-testid={`${cardTestId}-extend-form`}
         >
           <p className="text-xs font-medium text-foreground">{t('secrets.form.extendTitle')}</p>
-          <TextField
-            label={t('secrets.form.expiresAt')}
-            value={extendsAt}
-            onChange={(e) => setExtendsAt(e.target.value)}
-            placeholder="2027-01-01"
-            description={t('secrets.form.extendHint')}
-            disabled={busy}
-            mono
-            data-testid={`${cardTestId}-extend-input`}
-          />
+          <PanelField label={t('secrets.form.expiresAt')}>
+            <PanelInput
+              value={extendsAt}
+              onChange={(e) => setExtendsAt(e.target.value)}
+              placeholder="2027-01-01"
+              disabled={busy}
+              className="font-mono"
+              data-testid={`${cardTestId}-extend-input`}
+            />
+            <span className="block text-xs text-muted-foreground break-words">
+              {t('secrets.form.extendHint')}
+            </span>
+          </PanelField>
           <div className="flex justify-end gap-2">
             <Button
               variant="outline-muted"

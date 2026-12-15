@@ -22,10 +22,11 @@ import { DEFAULT_SESSION_ICON_COLOR, resolveIconName, resolveIconColor } from '@
 import { useEntityEditStore } from '@/stores/entityEditStore'
 import { ModelSelector } from '../chat/ModelSelector'
 import { ProjectInstructions } from './ProjectInstructions'
-import { ExpandableListRow, RowBadge } from './ExpandableListRow'
+import { PanelCard, type PanelCardBadge } from '../ui/PanelCard'
 import { Tooltip, TooltipTrigger, TooltipContent } from '../ui/tooltip'
-import { SelectContent, SelectItem } from '../ui/select'
-import { InfoField as Field, InfoSection as Section, ModelPairSelect, SelectField, SliderField } from '../ui/settings'
+import { InfoField as Field, ModelPairSelect, SliderField } from '../ui/settings'
+import { PanelField, PanelInput, PanelSelect } from '../ui/PanelControls'
+import { PanelBlock, PanelSection } from './PanelSection'
 import { PanelTab, usePanelTabLoading } from './PanelTab'
 import { useWorktreesStore } from '@/stores/worktreesStore'
 import { mcpRevisionForSession, useMcpStore } from '@/stores/mcpStore'
@@ -135,30 +136,6 @@ function parseMaxTokens(raw: string): number | null {
     return null
   }
   return value
-}
-
-/**
- * ADR-126 §10: бейдж «недоступен» с подсказкой о недостающих capability агента.
- * Списка нет (старый сервер) — прежний вид без подсказки.
- */
-function SkillUnavailableBadge({ missingCapabilities }: { missingCapabilities?: string[] }) {
-  const { t } = useI18n()
-  const hint =
-    missingCapabilities && missingCapabilities.length > 0
-      ? t('skills.unavailable.hint', { capabilities: missingCapabilities.join(', ') })
-      : undefined
-  const badge = (
-    <span data-testid="session-skill-badge-unavailable" title={hint} className="inline-flex">
-      <RowBadge tone="muted">{t('skills.unavailable')}</RowBadge>
-    </span>
-  )
-  if (!hint) return badge
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>{badge}</TooltipTrigger>
-      <TooltipContent>{hint}</TooltipContent>
-    </Tooltip>
-  )
 }
 
 /**
@@ -900,7 +877,7 @@ export function SessionSettingsTab() {
 
   return (
     <PanelTab>
-        <Section title={t('rightPanel.params.session')}>
+        <PanelBlock title={t('rightPanel.params.session')}>
           <Field
             label={t('rightPanel.params.name')}
             valueNode={
@@ -930,36 +907,36 @@ export function SessionSettingsTab() {
           <Field label={t('rightPanel.params.project')} value={projectName || session.project_id || t('rightPanel.params.none')} />
           <Field label={t('rightPanel.params.creator')} value={session.user_id || session.owner_id || t('rightPanel.params.none')} />
           <Field label={t('rightPanel.params.created')} value={formatDateTime(session.created_at, locale)} />
-        </Section>
+        </PanelBlock>
 
         {/* PROP-054: ToDo сессии — общий визуальный язык с планом (TaskGroup/TaskRow). */}
-        <Section title={t('sessionTab.todos.title')}>
+        <PanelSection title={t('sessionTab.todos.title')}>
           <SessionTodosSection session={session} project={project} />
-        </Section>
+        </PanelSection>
 
         {/* ADR-114 §9: рабочий каталог сессии — каталог проекта или worktree. */}
-        <Section title={t('worktrees.session.title')}>
+        <PanelSection title={t('worktrees.session.title')}>
           <WorktreeSelector sessionId={session.id} projectId={session.project_id} />
-        </Section>
+        </PanelSection>
 
         {/* ADR-069 §9.3: прозрачность проектных инструкций (AGENTS.md chain/sources) */}
-        <Section title={t('sessionTab.instructions.title')}>
+        <PanelSection title={t('sessionTab.instructions.title')}>
           <ProjectInstructions sessionId={session.id} />
-        </Section>
+        </PanelSection>
 
-        <Section title={t('sessionSettings.providerModel')}>
+        <PanelBlock title={t('sessionSettings.providerModel')}>
           <ModelSelector sessionId={sessionId} alwaysShowLabel />
-        </Section>
+        </PanelBlock>
 
         {/* PROP-135 Ф6b: профиль исполнения сессии (пусто — наследовать). */}
-        <Section title={t('sessionSettings.executor.title')}>
+        <PanelBlock title={t('sessionSettings.executor.title')}>
           <SessionExecutorProfileField session={session} project={project} />
           {/* PROP-135 (браузерный контур): второй блок «Браузер». */}
           <SessionBrowserProfileField session={session} project={project} />
-        </Section>
+        </PanelBlock>
 
         {/* Таймаут подтверждения (ask) */}
-        <Section title={t('sessionSettings.askTimeout')}>
+        <PanelBlock title={t('sessionSettings.askTimeout')}>
           <label className="flex items-center gap-3 cursor-pointer">
             <Toggle
               enabled={askTimeoutEnabled}
@@ -980,21 +957,22 @@ export function SessionSettingsTab() {
           {askTimeoutEnabled && (
             <div className="flex items-center justify-between gap-3">
               <span className="text-xs text-foreground">{t('sessionSettings.askTimeoutSeconds')}</span>
-              <input
+              <PanelInput
                 type="number"
                 min={0}
                 value={askTimeoutSec}
                 onChange={(e) => setAskTimeoutSec(e.target.value)}
-                className="w-24 shrink-0 rounded-md bg-input border border-border px-2 py-1 text-xs text-foreground text-right focus:outline-none focus:ring-1 focus:ring-ring"
+                aria-label={t('sessionSettings.askTimeoutSeconds')}
+                className="w-24 shrink-0 text-right"
               />
             </div>
           )}
-        </Section>
+        </PanelBlock>
 
         {/* Лимит ответа (`max_tokens`): 0 = авто (каталог модели → llm.maxTokens) */}
-        <Section title={t('sessionSettings.maxTokens')}>
+        <PanelBlock title={t('sessionSettings.maxTokens')}>
           <div className="flex items-center justify-between gap-3">
-            <input
+            <PanelInput
               data-testid="session-max-tokens"
               type="number"
               min={0}
@@ -1005,16 +983,14 @@ export function SessionSettingsTab() {
               onChange={(e) => setMaxTokens(e.target.value)}
               aria-label={t('sessionSettings.maxTokens')}
               aria-invalid={maxTokensInvalid || undefined}
-              className={`w-24 shrink-0 rounded-md bg-input border px-2 py-1 text-xs text-foreground text-right focus:outline-none focus:ring-1 focus:ring-ring ${
-                maxTokensInvalid ? 'border-destructive' : 'border-border'
-              }`}
+              className={`w-24 shrink-0 text-right ${maxTokensInvalid ? 'border-destructive' : ''}`}
             />
           </div>
           <p className="text-[0.625rem] text-muted-foreground/60">{t('sessionSettings.maxTokensHint')}</p>
-        </Section>
+        </PanelBlock>
 
         {/* Сессионные одобрения (ADR-029) */}
-        <Section title={t('sessionSettings.allow.title')}>
+        <PanelBlock title={t('sessionSettings.allow.title')}>
           {sessionAllowRules.length === 0 ? (
             <div className="rounded-lg border border-border bg-surface-inset px-3 py-2">
               <div className="text-xs text-muted-foreground">{t('sessionSettings.allow.empty')}</div>
@@ -1037,10 +1013,10 @@ export function SessionSettingsTab() {
               ))}
             </div>
           )}
-        </Section>
+        </PanelBlock>
 
         {/* Быстрые ответы */}
-        <Section
+        <PanelBlock
           title={
             <span className="inline-flex items-center gap-1">
               {t('sessionSettings.micro.title')}
@@ -1074,11 +1050,11 @@ export function SessionSettingsTab() {
               formatValue={(value) => value.toFixed(2)}
             />
           )}
-        </Section>
+        </PanelBlock>
 
         {/* Embedding */}
         {microFirst && (
-          <Section title={t('sessionSettings.micro.embedding')}>
+          <PanelBlock title={t('sessionSettings.micro.embedding')}>
             <div className="text-[0.625rem] text-muted-foreground/60">
               {t('sessionSettings.micro.embeddingHint')}
             </div>
@@ -1105,12 +1081,12 @@ export function SessionSettingsTab() {
                 />
               </div>
             )}
-          </Section>
+          </PanelBlock>
         )}
 
         {/* Decision-уровень (ADR-084) */}
         {microFirst && (
-          <Section title={t('sessionSettings.micro.decision')}>
+          <PanelBlock title={t('sessionSettings.micro.decision')}>
             <div className="text-[0.625rem] text-muted-foreground/60">
               {t('sessionSettings.micro.decisionHint')}
             </div>
@@ -1127,11 +1103,11 @@ export function SessionSettingsTab() {
                 {decisionFirst ? t('common.enabled') : t('common.disabled')}
               </span>
             </label>
-          </Section>
+          </PanelBlock>
         )}
 
         {/* Маршрутизация */}
-        <Section
+        <PanelBlock
           title={
             <span className="inline-flex items-center gap-1">
               {t('routing.title')}
@@ -1160,19 +1136,18 @@ export function SessionSettingsTab() {
             {routingEnabled && (
               <>
                 {/* Стратегия */}
-                <SelectField
-                  label={t('routing.strategy')}
-                  value={routingStrategy}
-                  onValueChange={(value) => setRoutingStrategy(value as typeof routingStrategy)}
-                  ariaLabel={t('routing.strategy')}
-                >
-                  <SelectContent>
-                    <SelectItem value="auto">{t('routing.strategy.auto')}</SelectItem>
-                    <SelectItem value="content">{t('routing.strategy.content')}</SelectItem>
-                    <SelectItem value="cost">{t('routing.strategy.cost')}</SelectItem>
-                    <SelectItem value="content+cost">{t('routing.strategy.contentCost')}</SelectItem>
-                  </SelectContent>
-                </SelectField>
+                <PanelField label={t('routing.strategy')}>
+                  <PanelSelect
+                    value={routingStrategy}
+                    onChange={(value) => setRoutingStrategy(value.target.value as typeof routingStrategy)}
+                    aria-label={t('routing.strategy')}
+                  >
+                    <option value="auto">{t('routing.strategy.auto')}</option>
+                    <option value="content">{t('routing.strategy.content')}</option>
+                    <option value="cost">{t('routing.strategy.cost')}</option>
+                    <option value="content+cost">{t('routing.strategy.contentCost')}</option>
+                  </PanelSelect>
+                </PanelField>
 
                 {/* Контентная */}
                 <div className="space-y-2 pl-2 border-l-2 border-border/30">
@@ -1245,12 +1220,13 @@ export function SessionSettingsTab() {
                       />
                       <div className="flex items-center justify-between text-xs">
                         <span className="text-muted-foreground">{t('routing.escalation.minLength')}</span>
-                        <input
+                        <PanelInput
                           type="number"
                           min={1}
                           value={routingEscalationMinLength}
                           onChange={(e) => setRoutingEscalationMinLength(Number(e.target.value) || 1)}
-                          className="w-16 rounded-md bg-input border border-border px-2 py-0.5 text-xs text-foreground text-right focus:outline-none focus:ring-1 focus:ring-ring"
+                          aria-label={t('routing.escalation.minLength')}
+                          className="w-16 shrink-0 text-right"
                         />
                       </div>
                     </>
@@ -1282,12 +1258,13 @@ export function SessionSettingsTab() {
                       />
                       <div className="flex items-center justify-between text-xs">
                         <span className="text-muted-foreground">{t('routing.cost.threshold')}</span>
-                        <input
+                        <PanelInput
                           type="number"
                           min={1}
                           value={routingCostMaxTokens}
                           onChange={(e) => setRoutingCostMaxTokens(Number(e.target.value) || 1)}
-                          className="w-20 rounded-md bg-input border border-border px-2 py-0.5 text-xs text-foreground text-right focus:outline-none focus:ring-1 focus:ring-ring"
+                          aria-label={t('routing.cost.threshold')}
+                          className="w-20 shrink-0 text-right"
                         />
                       </div>
                     </>
@@ -1303,23 +1280,23 @@ export function SessionSettingsTab() {
                     <Toggle enabled={routingSubagentEnabled} onToggle={() => setRoutingSubagentEnabled(!routingSubagentEnabled)} pending={isFieldPending('routingSubagentEnabled')} />
                   </div>
                   {routingSubagentEnabled && (
-                    <SelectField
-                      label={t('routing.subagent.model')}
-                      value={routingSubagentProvider ? `${routingSubagentProvider}:${routingSubagentModel}` : 'auto'}
-                      onValueChange={(value) => {
-                        if (value === 'auto') {
-                          setRoutingSubagentProvider('')
-                          setRoutingSubagentModel('')
-                        } else {
-                          const [provider, ...rest] = value.split(':')
-                          setRoutingSubagentProvider(provider!)
-                          setRoutingSubagentModel(rest.join(':'))
-                        }
-                      }}
-                      ariaLabel={t('routing.subagent.model')}
-                    >
-                      <SelectContent>
-                        <SelectItem value="auto">{t('routing.subagent.modelAuto')}</SelectItem>
+                    <PanelField label={t('routing.subagent.model')}>
+                      <PanelSelect
+                        value={routingSubagentProvider ? `${routingSubagentProvider}:${routingSubagentModel}` : 'auto'}
+                        onChange={(event) => {
+                          const value = event.target.value
+                          if (value === 'auto') {
+                            setRoutingSubagentProvider('')
+                            setRoutingSubagentModel('')
+                          } else {
+                            const [provider, ...rest] = value.split(':')
+                            setRoutingSubagentProvider(provider!)
+                            setRoutingSubagentModel(rest.join(':'))
+                          }
+                        }}
+                        aria-label={t('routing.subagent.model')}
+                      >
+                        <option value="auto">{t('routing.subagent.modelAuto')}</option>
                         {[
                           ...models.filter((m) => m.enabled),
                           // Текущее значение видно всегда: каталог постраничный,
@@ -1342,171 +1319,189 @@ export function SessionSettingsTab() {
                               ]
                             : []),
                         ].map((m) => (
-                          <SelectItem key={`${m.provider}:${m.name}`} value={`${m.provider}:${m.name}`}>
+                          <option key={`${m.provider}:${m.name}`} value={`${m.provider}:${m.name}`}>
                             {m.provider}/{m.name}
-                          </SelectItem>
+                          </option>
                         ))}
-                      </SelectContent>
-                    </SelectField>
+                      </PanelSelect>
+                    </PanelField>
                   )}
                 </div>
               </>
             )}
           </div>
-        </Section>
+        </PanelBlock>
 
-        <Section title={t('sessionSettings.debug')}>
+        <PanelBlock title={t('sessionSettings.debug')}>
           <label className="flex items-center gap-3 cursor-pointer">
             <Toggle enabled={debugEnabled} onToggle={() => setDebugEnabled(!debugEnabled)} pending={isFieldPending('debugEnabled')} />
             <span className="text-xs text-foreground">{debugEnabled ? t('sessionSettings.debugOn') : t('sessionSettings.debugOff')}</span>
           </label>
-        </Section>
+        </PanelBlock>
 
         {(mcpEffective.length > 0 || mcpLoading) && (
-          <Section title={t('sessionSettings.mcp.title')}>
+          <PanelSection title={t('sessionSettings.mcp.title')}>
             {mcpLoading && mcpEffective.length === 0 ? null : (
-              <div className="flex flex-col gap-1.5" data-testid="session-mcp-list">
-                {mcpEffective.map((srv) => (
-                  <ExpandableListRow
-                    key={srv.name}
-                    testId={`session-mcp-${srv.name}`}
-                    name={srv.name}
-                    badges={
-                      <>
-                        <RowBadge tone="neutral">{t(`rightPanel.stats.mcpLevel.${srv.level}`)}</RowBadge>
-                        {srv.source === 'server' && (
-                          <RowBadge tone="primary">{t('sessionSettings.mcp.source.server')}</RowBadge>
-                        )}
-                      </>
+              <div className="flex min-w-0 flex-col gap-2" data-testid="session-mcp-list">
+                <ul className="space-y-2">
+                  {mcpEffective.map((srv) => {
+                    const mcpTestId = `session-mcp-${srv.name}`
+                    const badges: PanelCardBadge[] = [
+                      {
+                        label: t(`rightPanel.stats.mcpLevel.${srv.level}`),
+                        tone: 'muted',
+                        testId: `${mcpTestId}-level`,
+                      },
+                    ]
+                    if (srv.source === 'server') {
+                      badges.push({
+                        label: t('sessionSettings.mcp.source.server'),
+                        tone: 'primary',
+                        testId: `${mcpTestId}-source`,
+                      })
                     }
-                    aside={
-                      <label className="flex items-center gap-1">
-                        <Toggle
-                          enabled={srv.enabled}
-                          onToggle={() => handleToggleMcp(srv)}
-                          disabled={srv.reason === 'system_disabled' || srv.reason === 'project_disabled'}
-                          pending={isPending(`mcp:${srv.name}`)}
-                          ariaLabel={srv.enabled ? t('mcp.disable') : t('mcp.enable')}
-                        />
-                      </label>
-                    }
-                    details={
-                      // PROP-125: причина недоступности серверного MCP (backend офлайн,
-                      // сервер упал, relay не поднялся) — дописывается к статусу.
+                    // PROP-125: причина недоступности серверного MCP (backend офлайн,
+                    // сервер упал, relay не поднялся) — дописывается к статусу.
+                    const mcpDetails =
                       (srv.enabled
                         ? t(`rightPanel.stats.mcpStatus.${srv.status ?? 'connected'}`)
                         : `${t('rightPanel.stats.mcpStatus.disabled')}${srv.reason ? ` · ${t(`rightPanel.stats.mcpReason.${srv.reason}`)}` : ''}`
                       ) + (srv.error ? ` · ${srv.error}` : '')
-                    }
-                  />
-                ))}
+                    return (
+                      <PanelCard
+                        key={srv.name}
+                        testId={mcpTestId}
+                        title={srv.name}
+                        badges={badges}
+                        aside={
+                          <label className="flex items-center gap-1">
+                            <Toggle
+                              enabled={srv.enabled}
+                              onToggle={() => handleToggleMcp(srv)}
+                              disabled={srv.reason === 'system_disabled' || srv.reason === 'project_disabled'}
+                              pending={isPending(`mcp:${srv.name}`)}
+                              ariaLabel={srv.enabled ? t('mcp.disable') : t('mcp.enable')}
+                            />
+                          </label>
+                        }
+                        details={{
+                          testId: `${mcpTestId}-details`,
+                          content: <span>{mcpDetails}</span>,
+                        }}
+                      />
+                    )
+                  })}
+                </ul>
+                <p className="text-[0.625rem] text-muted-foreground/60">{t('sessionSettings.mcp.hint')}</p>
               </div>
             )}
-            <p className="text-[0.625rem] text-muted-foreground/60">{t('sessionSettings.mcp.hint')}</p>
-          </Section>
+          </PanelSection>
         )}
 
         {(sessionSkills.length > 0 || skillsLoading) && (
-          <Section title={t('sessionSettings.skills.title')}>
+          <PanelSection title={t('sessionSettings.skills.title')}>
             {skillsLoading && sessionSkills.length === 0 ? null : (
-              <div className="flex flex-col gap-1.5" data-testid="session-skills-list">
-                {sessionSkills.map((skill) => (
-                  <ExpandableListRow
-                    key={skill.name}
-                    testId={`session-skill-${skill.name}`}
-                    name={skill.name}
-                    badges={
-                      <>
-                        <RowBadge tone="neutral">{t(`skills.scope.${skill.scope}`)}</RowBadge>
-                        <RowBadge tone="neutral">{t(`skills.level.${skill.level}`)}</RowBadge>
-                        {!skill.trusted && <RowBadge tone="danger">{t('skills.untrusted')}</RowBadge>}
-                        {!skill.available && (
-                          <SkillUnavailableBadge missingCapabilities={skill.missingCapabilities} />
-                        )}
-                      </>
+              <div className="flex min-w-0 flex-col gap-2" data-testid="session-skills-list">
+                <ul className="space-y-2">
+                  {sessionSkills.map((skill) => {
+                    const skillTestId = `session-skill-${skill.name}`
+                    const badges: PanelCardBadge[] = [
+                      { label: t(`skills.scope.${skill.scope}`), tone: 'muted' },
+                      { label: t(`skills.level.${skill.level}`), tone: 'muted' },
+                    ]
+                    if (!skill.trusted) {
+                      badges.push({ label: t('skills.untrusted'), tone: 'error' })
                     }
-                    aside={
-                      <label className="flex items-center gap-1">
-                        <Toggle
-                          enabled={skill.enabled}
-                          onToggle={() => handleToggleSkill(skill)}
-                          disabled={skill.disabledReason === 'system' || skill.disabledReason === 'project'}
-                          pending={isPending(`skill:${skill.name}`)}
-                          ariaLabel={skill.enabled ? t('sessionSettings.skills.disable') : t('sessionSettings.skills.enable')}
-                        />
-                      </label>
+                    if (!skill.available) {
+                      badges.push({
+                        label: t('skills.unavailable'),
+                        tone: 'muted',
+                        testId: 'session-skill-badge-unavailable',
+                        title:
+                          skill.missingCapabilities && skill.missingCapabilities.length > 0
+                            ? t('skills.unavailable.hint', {
+                                capabilities: skill.missingCapabilities.join(', '),
+                              })
+                            : undefined,
+                      })
                     }
-                    details={
-                      <div className="flex flex-col gap-0.5">
-                        {skill.description && <span>{skill.description}</span>}
-                        <span>
-                          {skill.disabled
-                            ? `${t('sessionSettings.skills.disabled')}${skill.disabledReason ? ` · ${t(`sessionSettings.skills.disabledReason.${skill.disabledReason}`)}` : ''}`
-                            : skill.enabled
-                              ? t('sessionSettings.skills.enabled')
-                              : t('sessionSettings.skills.notEnabled')}
-                        </span>
-                      </div>
-                    }
-                  />
-                ))}
+                    return (
+                      <PanelCard
+                        key={skill.name}
+                        testId={skillTestId}
+                        title={skill.name}
+                        badges={badges}
+                        aside={
+                          <label className="flex items-center gap-1">
+                            <Toggle
+                              enabled={skill.enabled}
+                              onToggle={() => handleToggleSkill(skill)}
+                              disabled={skill.disabledReason === 'system' || skill.disabledReason === 'project'}
+                              pending={isPending(`skill:${skill.name}`)}
+                              ariaLabel={skill.enabled ? t('sessionSettings.skills.disable') : t('sessionSettings.skills.enable')}
+                            />
+                          </label>
+                        }
+                        details={{
+                          testId: `${skillTestId}-details`,
+                          content: (
+                            <div className="flex flex-col gap-0.5">
+                              {skill.description && <span>{skill.description}</span>}
+                              <span>
+                                {skill.disabled
+                                  ? `${t('sessionSettings.skills.disabled')}${skill.disabledReason ? ` · ${t(`sessionSettings.skills.disabledReason.${skill.disabledReason}`)}` : ''}`
+                                  : skill.enabled
+                                    ? t('sessionSettings.skills.enabled')
+                                    : t('sessionSettings.skills.notEnabled')}
+                              </span>
+                            </div>
+                          ),
+                        }}
+                      />
+                    )
+                  })}
+                </ul>
+                <p className="text-[0.625rem] text-muted-foreground/60">{t('sessionSettings.skills.hint')}</p>
               </div>
             )}
-            <p className="text-[0.625rem] text-muted-foreground/60">{t('sessionSettings.skills.hint')}</p>
-          </Section>
+          </PanelSection>
         )}
 
         {/* ADR-071 §2.3: политики включения инструментов (per-session override) */}
-        <Section title={t('toolsPolicy.title')}>
+        <PanelBlock title={t('toolsPolicy.title')}>
           <div className="flex flex-col gap-1">
-            <SelectField
+            <PanelSelect
               value={toolsPolicy}
-              onValueChange={(v) => setToolsPolicy(v as ToolsPolicy | '')}
-              ariaLabel={t('toolsPolicy.label')}
-              items={[
-                { value: '', label: inheritLabel('toolsPolicy', globalToolsPolicy) },
-                { value: 'consistency', label: t('policy.short.consistency') },
-                { value: 'available', label: t('policy.short.available') },
-                { value: 'auto', label: t('policy.short.auto') },
-              ]}
+              onChange={(event) => setToolsPolicy(event.target.value as ToolsPolicy | '')}
+              aria-label={t('toolsPolicy.label')}
             >
-              <SelectContent>
-                <SelectItem value="">{inheritLabel('toolsPolicy', globalToolsPolicy)}</SelectItem>
-                <SelectItem value="consistency">{t('policy.short.consistency')}</SelectItem>
-                <SelectItem value="available">{t('policy.short.available')}</SelectItem>
-                <SelectItem value="auto">{t('policy.short.auto')}</SelectItem>
-              </SelectContent>
-            </SelectField>
+              <option value="">{inheritLabel('toolsPolicy', globalToolsPolicy)}</option>
+              <option value="consistency">{t('policy.short.consistency')}</option>
+              <option value="available">{t('policy.short.available')}</option>
+              <option value="auto">{t('policy.short.auto')}</option>
+            </PanelSelect>
             <p className="text-[0.625rem] text-muted-foreground/60">{t('toolsPolicy.sessionHelp')}</p>
           </div>
-        </Section>
+        </PanelBlock>
 
-        <Section title={t('mcpPolicy.title')}>
+        <PanelBlock title={t('mcpPolicy.title')}>
           <div className="flex flex-col gap-1">
-            <SelectField
+            <PanelSelect
               value={mcpPolicy}
-              onValueChange={(v) => setMcpPolicy(v as ToolsPolicy | '')}
-              ariaLabel={t('mcpPolicy.label')}
-              items={[
-                { value: '', label: inheritLabel('mcpPolicy', globalMcpPolicy) },
-                { value: 'consistency', label: t('policy.short.consistency') },
-                { value: 'available', label: t('policy.short.available') },
-                { value: 'auto', label: t('policy.short.auto') },
-              ]}
+              onChange={(event) => setMcpPolicy(event.target.value as ToolsPolicy | '')}
+              aria-label={t('mcpPolicy.label')}
             >
-              <SelectContent>
-                <SelectItem value="">{inheritLabel('mcpPolicy', globalMcpPolicy)}</SelectItem>
-                <SelectItem value="consistency">{t('policy.short.consistency')}</SelectItem>
-                <SelectItem value="available">{t('policy.short.available')}</SelectItem>
-                <SelectItem value="auto">{t('policy.short.auto')}</SelectItem>
-              </SelectContent>
-            </SelectField>
+              <option value="">{inheritLabel('mcpPolicy', globalMcpPolicy)}</option>
+              <option value="consistency">{t('policy.short.consistency')}</option>
+              <option value="available">{t('policy.short.available')}</option>
+              <option value="auto">{t('policy.short.auto')}</option>
+            </PanelSelect>
             <p className="text-[0.625rem] text-muted-foreground/60">{t('mcpPolicy.sessionHelp')}</p>
           </div>
-        </Section>
+        </PanelBlock>
 
         {agents.length > 0 && (
-          <Section title={t('rightPanel.params.agents')}>
+          <PanelBlock title={t('rightPanel.params.agents')}>
             <div className="flex flex-col gap-1">
               {agents.map((a) => (
                 <div key={a.id} className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -1515,7 +1510,7 @@ export function SessionSettingsTab() {
                 </div>
               ))}
             </div>
-          </Section>
+          </PanelBlock>
         )}
 
     </PanelTab>
@@ -1624,15 +1619,13 @@ function SessionExecutorProfileField({
 
   return (
     <div className="flex min-w-0 flex-col gap-1.5" data-testid="session-executor">
-      <label className="flex flex-col gap-1 text-xs text-muted-foreground">
-        <span>{t('sessionSettings.executor.label')}</span>
-        <select
+      <PanelField label={t('sessionSettings.executor.label')}>
+        <PanelSelect
           value={current}
           onChange={(e) => void handleChange(e.target.value)}
           disabled={isPending('executorProfile')}
           aria-label={t('sessionSettings.executor.label')}
           data-testid="session-executor-profile"
-          className="w-full rounded-md bg-input border border-border px-2 py-1.5 text-xs font-mono text-foreground focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-60"
         >
           <option value="">{inheritLabel}</option>
           {profileNames.map((name) => (
@@ -1640,8 +1633,8 @@ function SessionExecutorProfileField({
               {name}
             </option>
           ))}
-        </select>
-      </label>
+        </PanelSelect>
+      </PanelField>
       <p className="text-[0.625rem] text-muted-foreground/60">{inheritHint}</p>
       {profilesFailed && (
         <div className="text-[0.625rem] text-status-warning" data-testid="session-executor-profiles-error">
@@ -1751,16 +1744,14 @@ function SessionBrowserProfileField({
   }
 
   return (
-    <div className="flex min-w-0 flex-col gap-1.5 mt-3" data-testid="session-browser-profile">
-      <label className="flex flex-col gap-1 text-xs text-muted-foreground">
-        <span>{t('sessionSettings.browserProfile.label')}</span>
-        <select
+    <div className="flex min-w-0 flex-col gap-1.5" data-testid="session-browser-profile">
+      <PanelField label={t('sessionSettings.browserProfile.label')}>
+        <PanelSelect
           value={current}
           onChange={(e) => void handleChange(e.target.value)}
           disabled={isPending('browserProfile')}
           aria-label={t('sessionSettings.browserProfile.label')}
           data-testid="session-browser-profile-select"
-          className="w-full rounded-md bg-input border border-border px-2 py-1.5 text-xs font-mono text-foreground focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-60"
         >
           <option value="">{inheritLabel}</option>
           {profileNames.map((name) => (
@@ -1768,8 +1759,8 @@ function SessionBrowserProfileField({
               {name}
             </option>
           ))}
-        </select>
-      </label>
+        </PanelSelect>
+      </PanelField>
       <p className="text-[0.625rem] text-muted-foreground/60">{inheritHint}</p>
       {profilesFailed && (
         <div
@@ -1839,12 +1830,12 @@ function WorktreeSelector({ sessionId, projectId }: { sessionId: string; project
   }
 
   return (
-    <div className="worktrees-panel space-y-1.5" data-testid="session-worktrees">
-      <select
+    <div className="worktrees-panel space-y-2" data-testid="session-worktrees">
+      <PanelSelect
         value={boundId}
         onChange={(e) => void handleChange(e.target.value)}
         disabled={isPending('worktree')}
-        className="w-full rounded-md bg-input border border-border px-2 py-1.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+        aria-label={t('worktrees.session.title')}
         data-testid="session-worktree-select"
       >
         <option value="">{t('worktrees.session.projectDir')}</option>
@@ -1853,7 +1844,7 @@ function WorktreeSelector({ sessionId, projectId }: { sessionId: string; project
             {worktree.name} · {worktree.branch}
           </option>
         ))}
-      </select>
+      </PanelSelect>
       <div className="text-[0.625rem] text-muted-foreground/60">{t('worktrees.session.hint')}</div>
       {worktrees && worktrees.length === 0 && (
         <div className="text-[0.625rem] text-muted-foreground/60" data-testid="session-worktrees-empty">
@@ -1978,6 +1969,7 @@ function SessionTodosSection({
         onDelete={canEdit ? (todoId) => void handleDelete(todoId) : undefined}
         onClearCompleted={canEdit ? () => void handleClear() : undefined}
         testId="session-todos"
+        cardItems
       />
 
       <WorkModal

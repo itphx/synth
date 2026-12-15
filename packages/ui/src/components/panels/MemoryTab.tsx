@@ -10,8 +10,9 @@ import { useAuthStore } from '@/stores/authStore'
 import { useMemoryStore } from '@/stores/memoryStore'
 import { Icon } from '@/components/icon/Icon'
 import { Button } from '@/components/ui/button'
+import { PanelSection } from './PanelSection'
 import { PanelTab } from './PanelTab'
-import { Section, statusOf } from './memory/shared'
+import { statusOf } from './memory/shared'
 import { MemoryProviderStatusSection } from './memory/MemoryProviderStatusSection'
 import { MemoryFactsSection } from './memory/MemoryFactsSection'
 import { MemoryIndexesSection } from './memory/MemoryIndexesSection'
@@ -150,7 +151,6 @@ export const MemoryTab: React.FC = () => {
     failed: 0,
     items: [],
   }
-  const factsActive = data?.facts?.active ?? 0
 
   const openPluginsSettings = (): void => {
     setSettingsPage('plugins')
@@ -164,7 +164,7 @@ export const MemoryTab: React.FC = () => {
           role="alert"
           aria-live="polite"
           data-testid="memory-error"
-          className="flex flex-wrap items-start justify-between gap-2 rounded-lg bg-destructive/10 p-3 text-sm text-destructive min-w-0"
+          className="flex flex-wrap items-start justify-between gap-2 rounded-lg bg-destructive/10 p-3 text-sm text-destructive break-words min-w-0"
         >
           <span className="min-w-0 break-words">{error}</span>
           <Button
@@ -241,7 +241,6 @@ export const MemoryTab: React.FC = () => {
             <>
               <MemoryIndexesSection
                 indexes={indexes}
-                factsActive={factsActive}
                 projectId={projectId}
                 isAdmin={isAdmin}
                 onReload={reloadAll}
@@ -254,14 +253,14 @@ export const MemoryTab: React.FC = () => {
               />
 
               {indexes.failed > 0 && (
-                <Section title={t('rightPanel.memory.hints')}>
+                <PanelSection title={t('rightPanel.memory.hints')}>
                   <p
                     data-testid="memory-hint-failed-indexes"
                     className="text-xs text-status-warning break-words"
                   >
                     {t('rightPanel.memory.hint.failedIndexes')}
                   </p>
-                </Section>
+                </PanelSection>
               )}
             </>
           )}

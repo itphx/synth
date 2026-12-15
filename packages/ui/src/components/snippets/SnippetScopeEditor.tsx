@@ -3,8 +3,16 @@ import { useI18n } from '@/lib/i18n'
 import { snippetsApi, type Snippet, type SnippetScope } from '@/lib/api/snippets'
 import { useSnippetsStore } from '@/stores/snippetsStore'
 import { Icon } from '../icon/Icon'
+import { PanelCard, type PanelCardBadge } from '../ui/PanelCard'
 import { Button } from '../ui/button'
 import { TextArea, TextField } from '../ui/settings'
+
+/** i18n-ключи уровня сниппета. */
+const SCOPE_LABEL_KEYS: Record<SnippetScope, string> = {
+  user: 'snippets.scopeUser',
+  project: 'snippets.scopeProject',
+  instance: 'snippets.scopeInstance',
+}
 
 /**
  * ADR-126 §4: редактор сниппетов одного уровня.
@@ -204,25 +212,66 @@ export function SnippetScopeEditor({
         </div>
       )}
       {!loading && items.length > 0 && (
-        <div className="flex flex-col gap-1" data-testid="snippet-list">
-          {items.map((item) => (
-            <button
-              key={`${item.scope}:${item.name}`}
-              type="button"
-              className="w-full rounded-lg px-2 py-1.5 text-left hover:bg-interactive-hover"
-              onClick={() => select(item)}
-              data-testid={`snippet-${item.name}`}
-            >
-              <span className="text-sm font-medium">#{item.name}</span>
-              {item.description && (
-                <span className="ml-2 text-xs text-muted-foreground">{item.description}</span>
-              )}
-              {!item.trusted && (
-                <span className="ml-2 text-xs text-status-warning">{t('snippets.untrusted')}</span>
-              )}
-            </button>
-          ))}
-        </div>
+        <ul className="space-y-2" data-testid="snippet-list">
+          {items.map((item) => {
+            const snippetTestId = `snippet-${item.name}`
+            const badges: PanelCardBadge[] = [
+              { label: t(SCOPE_LABEL_KEYS[item.scope]), tone: 'muted' },
+            ]
+            if (!item.trusted) {
+              badges.push({ label: t('snippets.untrusted'), tone: 'warning' })
+            }
+            return (
+              <PanelCard
+                key={`${item.scope}:${item.name}`}
+                testId={snippetTestId}
+                title={
+                  <button
+                    type="button"
+                    onClick={() => select(item)}
+                    title={`#${item.name}`}
+                    className="block w-full min-w-0 truncate text-left text-sm font-medium hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    #{item.name}
+                  </button>
+                }
+                badges={badges}
+                details={{
+                  testId: `${snippetTestId}-details`,
+                  content: (
+                    <div className="flex flex-col gap-0.5">
+                      {item.description && <span>{item.description}</span>}
+                      <span className="whitespace-pre-wrap break-words font-mono text-[0.625rem]">
+                        {item.body}
+                      </span>
+                    </div>
+                  ),
+                }}
+                actions={
+                  canEdit
+                    ? [
+                        {
+                          key: 'edit',
+                          icon: 'edit-2',
+                          label: t('snippets.edit'),
+                          onClick: () => select(item),
+                          testId: `${snippetTestId}-edit`,
+                        },
+                        {
+                          key: 'delete',
+                          icon: 'trash-2',
+                          label: t('snippets.delete'),
+                          onClick: () => void remove(item.name),
+                          destructive: true,
+                          testId: `${snippetTestId}-delete`,
+                        },
+                      ]
+                    : undefined
+                }
+              />
+            )
+          })}
+        </ul>
       )}
 
       {!loading && items.some((item) => !item.trusted) && (

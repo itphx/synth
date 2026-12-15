@@ -276,14 +276,14 @@ describe('AutomationTab — секции и счётчики', () => {
     expect(card!.textContent).toContain('In 15 min')
   })
 
-  it('счётчики секций — ICU-плараль по числу записей', async () => {
+  it('счётчики секций — просто число записей', async () => {
     mocks.listTimers.mockResolvedValue(timersPage([timer(), timer({ id: 'tmr_2', kind: 'alarm' })]))
 
     const container = await renderTab()
 
-    expect(query(container, 'automation-section-schedule-count')?.textContent).toBe('1 schedule')
-    expect(query(container, 'automation-section-timer-count')?.textContent).toBe('1 timer')
-    expect(query(container, 'automation-section-alarm-count')?.textContent).toBe('1 alarm')
+    expect(query(container, 'automation-section-schedule-count')?.textContent).toBe('1')
+    expect(query(container, 'automation-section-timer-count')?.textContent).toBe('1')
+    expect(query(container, 'automation-section-alarm-count')?.textContent).toBe('1')
   })
 
   it('карточка расписания показывает цель, триггер и времена', async () => {

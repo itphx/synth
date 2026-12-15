@@ -241,25 +241,24 @@ describe('ProjectTab — проектный MCP-скоуп (ADR-071 §2.4, PROP-
 
     const sysRow = container.querySelector('[data-testid="project-mcp-sys"]')!
     expect(sysRow.textContent).toContain(enDict['projectTab.mcp.originInstance'])
-    expect(sysRow.textContent).not.toContain('the project can also disable access')
     // Системный сервер теперь тоже можно гасить на уровне проекта: два тумблера.
     expect(sysRow.querySelectorAll('button[role="switch"]')).toHaveLength(2)
 
-    // Подсказка для системного сервера скрыта под катом.
-    const sysCat = sysRow.querySelector('[data-testid="project-mcp-sys-details-toggle"]') as HTMLButtonElement
-    expect(sysCat).toBeTruthy()
-    expect(sysCat.getAttribute('aria-expanded')).toBe('false')
+    // Подсказка для системного сервера скрыта под катом (блок подробностей свёрнут).
+    const sysDetails = sysRow.querySelector('[data-testid="project-mcp-sys-details"]') as HTMLDetailsElement
+    expect(sysDetails).toBeTruthy()
+    expect(sysDetails.open).toBe(false)
     await act(async () => {
-      sysCat.click()
+      sysDetails.querySelector('summary')!.click()
     })
-    expect(sysCat.getAttribute('aria-expanded')).toBe('true')
-    expect(container.querySelector('[data-testid="project-mcp-sys-details-content"]')!.textContent).toContain('the project can also disable access')
+    expect(sysDetails.open).toBe(true)
+    expect(sysDetails.textContent).toContain('the project can also disable access')
 
     const srvRow = container.querySelector('[data-testid="project-mcp-srvB"]')!
     expect(srvRow.textContent).toContain(enDict['projectTab.mcp.originInstance'])
     expect(srvRow.querySelectorAll('button[role="switch"]')).toHaveLength(2)
     // У instance-сервера есть подсказка под катом (как у любого сервера инстанса).
-    expect(srvRow.querySelector('[data-testid="project-mcp-srvB-details-toggle"]')).not.toBeNull()
+    expect(srvRow.querySelector('[data-testid="project-mcp-srvB-details"]')).not.toBeNull()
 
     // PROP-146: проектная запись помечена как сервер проекта и правится здесь.
     const prjRow = container.querySelector('[data-testid="project-mcp-prj"]')!

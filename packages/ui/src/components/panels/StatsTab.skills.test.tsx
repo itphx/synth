@@ -112,8 +112,8 @@ async function renderStats(): Promise<HTMLElement> {
 }
 
 function findSection(container: HTMLElement, title: string): HTMLElement | null {
-  const h = [...container.querySelectorAll('h4')].find((el) => el.textContent === title)
-  return (h?.parentElement as HTMLElement) ?? null
+  return [...container.querySelectorAll('section')].find((s) =>
+    s.firstElementChild?.querySelector('span.truncate')?.textContent === title) ?? null
 }
 
 async function expandSection(container: HTMLElement, title: string): Promise<HTMLElement> {

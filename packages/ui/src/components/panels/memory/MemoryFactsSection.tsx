@@ -12,13 +12,23 @@ import {
 import { useI18n } from '@/lib/i18n'
 import { useAgentsStore } from '@/stores/agentsStore'
 import { formatDateTime } from '@/lib/formatDate'
+import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Icon } from '@/components/icon/Icon'
-import { Toggle } from '@/components/ui/Toggle'
 import { PanelCard, type PanelCardField, type PanelCardTone } from '@/components/ui/PanelCard'
-import { PanelSectionEmpty, PanelSectionHeader } from '../PanelSection'
+import {
+  PanelChip,
+  PanelChipGroup,
+  PanelFilterRow,
+  PanelFilters,
+  PanelIconButton,
+  PanelInput,
+  PanelSelect,
+  PanelToggleRow,
+} from '@/components/ui/PanelControls'
+import { PanelSection, PanelSectionEmpty } from '../PanelSection'
 import { usePanelTabLoading } from '../PanelTab'
-import { FIELD_CLASS, errorMessageOf } from './shared'
+import { errorMessageOf } from './shared'
 import { factAudienceOf, factScopeOf } from './fact-utils'
 import { MemoryFactEditForm } from './MemoryFactEditForm'
 
@@ -39,6 +49,29 @@ const FACT_STATUS_TONE: Record<MemoryFactStatus, PanelCardTone> = {
 /** Пустая страница фактов (для фильтра «В промпте» без данных последнего хода). */
 function emptyPage(): MemoryFactList {
   return { items: [], total: 0, limit: MEMORY_FACTS_DEFAULT_LIMIT, offset: 0 }
+}
+
+/**
+ * Заголовок карточки факта: свёрнуто — не больше 3 строк (`line-clamp-3`),
+ * клик разворачивает полный текст, повторный — сворачивает обратно.
+ * `whitespace-pre-line` сохраняет переносы строк из `fact.text`, длинные
+ * строки по-прежнему переносятся по словам.
+ */
+function FactTitle({ text, testId }: { text: string; testId: string }) {
+  const [expanded, setExpanded] = useState(false)
+  return (
+    <button
+      type="button"
+      aria-expanded={expanded}
+      data-testid={testId}
+      onClick={() => setExpanded((value) => !value)}
+      className="block w-full min-w-0 cursor-pointer text-left"
+    >
+      <span className={cn('break-words whitespace-pre-line', !expanded && 'line-clamp-3')}>
+        {text}
+      </span>
+    </button>
+  )
 }
 
 /**
@@ -242,104 +275,88 @@ export const MemoryFactsSection: React.FC<{
   }
 
   return (
-    <section className="space-y-2" data-testid="memory-facts-section">
+    <>
       {/* Фильтры в три строки: аудитория + область; «В промпте» + статусы;
           теги, селектор агента и сброс. */}
-      <div className="space-y-2" data-testid="memory-filters">
+      <PanelFilters testId="memory-filters">
         {/* Строка 1: аудитория слева, тумблер области прижат вправо — как
             «Весь проект» в «Процессах»: выключен — только проектные факты,
             включён — включая факты инстанса. У сессии без проекта выборки нет
             (память только инстансная) — тумблера нет. */}
-        <div className="flex flex-wrap items-center gap-2">
-          <div
-            className="flex flex-wrap items-center gap-1"
-            role="group"
-            aria-label={t('rightPanel.memory.facts.filter.audience')}
-            data-testid="memory-audience-filter"
+        <PanelFilterRow>
+          <PanelChipGroup
+            ariaLabel={t('rightPanel.memory.facts.filter.audience')}
+            testId="memory-audience-filter"
           >
-            <Button
-              variant={audience === 'agent' ? 'primary' : 'outline-muted'}
-              size="sm"
-              aria-pressed={audience === 'agent'}
+            <PanelChip
+              active={audience === 'agent'}
               onClick={() => setAudience((current) => (current === 'agent' ? '' : 'agent'))}
-              data-testid="memory-audience-agent"
+              testId="memory-audience-agent"
             >
               {t('rightPanel.memory.facts.filter.audienceAgent')}
-            </Button>
-            <Button
-              variant={audience === 'shared' ? 'primary' : 'outline-muted'}
-              size="sm"
-              aria-pressed={audience === 'shared'}
+            </PanelChip>
+            <PanelChip
+              active={audience === 'shared'}
               onClick={() => setAudience((current) => (current === 'shared' ? '' : 'shared'))}
-              data-testid="memory-audience-shared"
+              testId="memory-audience-shared"
             >
               {t('rightPanel.memory.facts.filter.audienceShared')}
-            </Button>
-          </div>
+            </PanelChip>
+          </PanelChipGroup>
           {hasProject && (
-            <span
-              className="ml-auto flex items-center gap-2 text-xs text-muted-foreground"
-              data-testid="memory-scope-filter"
-            >
-              {t('rightPanel.memory.facts.showInstance')}
-              <Toggle
-                enabled={includeInstance}
-                onToggle={() => setIncludeInstance((value) => !value)}
-                ariaLabel={t('rightPanel.memory.facts.showInstance')}
-                testId="memory-show-instance"
-              />
-            </span>
+            <PanelToggleRow
+              label={t('rightPanel.memory.facts.showInstance')}
+              enabled={includeInstance}
+              onToggle={() => setIncludeInstance((value) => !value)}
+              ariaLabel={t('rightPanel.memory.facts.showInstance')}
+              testId="memory-scope-filter"
+              toggleTestId="memory-show-instance"
+            />
           )}
-        </div>
+        </PanelFilterRow>
 
         {/* Строка 2: «В промпте» + статусы фактов. */}
-        <div
-          className="flex flex-wrap items-center gap-1"
-          role="group"
-          aria-label={t('rightPanel.memory.facts.filter.status')}
-          data-testid="memory-status-filter"
+        <PanelChipGroup
+          ariaLabel={t('rightPanel.memory.facts.filter.status')}
+          testId="memory-status-filter"
         >
-          <Button
-            variant={inPrompt ? 'primary' : 'outline-muted'}
-            size="sm"
-            aria-pressed={inPrompt}
+          <PanelChip
+            active={inPrompt}
             onClick={() => setInPrompt((value) => !value)}
-            data-testid="memory-filter-in-prompt"
+            testId="memory-filter-in-prompt"
           >
             {t('rightPanel.memory.facts.filter.inPrompt')}
-          </Button>
+          </PanelChip>
           {STATUS_FILTERS.map((status) => (
-            <Button
+            <PanelChip
               key={status}
-              variant={statusFilter === status ? 'primary' : 'outline-muted'}
-              size="sm"
-              aria-pressed={statusFilter === status}
+              active={statusFilter === status}
               onClick={() =>
                 setStatusFilter((current) => (current === status ? 'all' : status))
               }
-              data-testid={`memory-status-${status}`}
+              testId={`memory-status-${status}`}
             >
               {t(`rightPanel.memory.factStatus.${status}`)}
-            </Button>
+            </PanelChip>
           ))}
-        </div>
+        </PanelChipGroup>
 
         {/* Строка 3: теги, селектор агента и иконочная кнопка сброса. */}
-        <div className="flex items-center gap-2 min-w-0">
-          <input
+        <PanelFilterRow>
+          <PanelInput
             type="text"
             value={tagsInput}
             placeholder={t('rightPanel.memory.facts.filter.tagsPlaceholder')}
             onChange={(event) => setTagsInput(event.target.value)}
             aria-label={t('rightPanel.memory.facts.filter.tags')}
-            className={`${FIELD_CLASS} flex-1 min-w-0`}
+            className="flex-1"
             data-testid="memory-facts-filter-tags"
           />
-          <select
+          <PanelSelect
             value={agentRole}
             onChange={(event) => setAgentRole(event.target.value)}
             aria-label={t('rightPanel.memory.facts.filter.agentRole')}
-            className={`${FIELD_CLASS} flex-1 min-w-0`}
+            className="flex-1"
             data-testid="memory-facts-filter-agent-role"
           >
             <option value="">{t('rightPanel.memory.facts.filter.agentAll')}</option>
@@ -353,33 +370,27 @@ export const MemoryFactsSection: React.FC<{
                 {t('rightPanel.memory.facts.filter.agentUnknown', { role: agentRole })}
               </option>
             )}
-          </select>
-          <Button
-            variant="outline"
-            size="icon"
-            className="shrink-0"
-            title={t('rightPanel.memory.facts.filter.reset')}
-            aria-label={t('rightPanel.memory.facts.filter.reset')}
-            data-testid="memory-facts-filter-reset"
+          </PanelSelect>
+          <PanelIconButton
+            icon="refresh"
+            label={t('rightPanel.memory.facts.filter.reset')}
             onClick={resetFilters}
-          >
-            <Icon name="refresh" className="size-3.5" />
-          </Button>
-        </div>
-      </div>
+            testId="memory-facts-filter-reset"
+          />
+        </PanelFilterRow>
+      </PanelFilters>
 
-      <PanelSectionHeader
+      <PanelSection
         title={t('rightPanel.memory.facts.title')}
         count={facts ? String(facts.total) : '…'}
         testId="memory-facts-section"
-      />
-
+      >
       {error && (
         <div
           role="alert"
           aria-live="polite"
           data-testid="memory-facts-error"
-          className="flex flex-wrap items-start justify-between gap-2 rounded-lg bg-destructive/10 p-2 text-xs text-destructive min-w-0"
+          className="flex flex-wrap items-start justify-between gap-2 rounded-lg bg-destructive/10 p-3 text-sm text-destructive break-words min-w-0"
         >
           <span className="min-w-0 break-words">{error}</span>
           <Button
@@ -397,31 +408,26 @@ export const MemoryFactsSection: React.FC<{
 
       {facts && (
         <>
-          <div className="flex flex-wrap items-center gap-2 text-[0.6875rem] text-muted-foreground">
-            <span data-testid="memory-facts-total">
-              {t('rightPanel.memory.facts.total', { total: String(facts.total) })}
-            </span>
-            {facts.total > facts.items.length && (
-              <>
-                <span data-testid="memory-facts-shown">
-                  {t('rightPanel.memory.facts.shown', {
-                    shown: String(facts.items.length),
-                    total: String(facts.total),
-                  })}
-                </span>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="ml-auto"
-                  onClick={() => void loadMore()}
-                  disabled={loadingMore}
-                  data-testid="memory-facts-load-more"
-                >
-                  {t('rightPanel.memory.facts.loadMore')}
-                </Button>
-              </>
-            )}
-          </div>
+          {facts.total > facts.items.length && (
+            <div className="flex flex-wrap items-center gap-2 text-[0.6875rem] text-muted-foreground">
+              <span data-testid="memory-facts-shown">
+                {t('rightPanel.memory.facts.shown', {
+                  shown: String(facts.items.length),
+                  total: String(facts.total),
+                })}
+              </span>
+              <Button
+                variant="outline"
+                size="sm"
+                className="ml-auto"
+                onClick={() => void loadMore()}
+                disabled={loadingMore}
+                data-testid="memory-facts-load-more"
+              >
+                {t('rightPanel.memory.facts.loadMore')}
+              </Button>
+            </div>
+          )}
           {facts.items.length === 0 ? (
             promptEmpty ? (
               <PanelSectionEmpty
@@ -485,7 +491,7 @@ export const MemoryFactsSection: React.FC<{
                   <PanelCard
                     key={fact.id}
                     testId={testId}
-                    title={<span className="break-words">{fact.text}</span>}
+                    title={<FactTitle text={fact.text} testId={`memory-fact-text-${fact.id}`} />}
                     status={{
                       label: t(`rightPanel.memory.factStatus.${fact.status}`),
                       tone: FACT_STATUS_TONE[fact.status] ?? 'muted',
@@ -524,6 +530,7 @@ export const MemoryFactsSection: React.FC<{
           )}
         </>
       )}
-    </section>
+      </PanelSection>
+    </>
   )
 }

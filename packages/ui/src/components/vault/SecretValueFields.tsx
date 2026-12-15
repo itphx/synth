@@ -1,4 +1,4 @@
-import { useState, type CSSProperties } from 'react'
+import { useState, type ChangeEvent, type CSSProperties } from 'react'
 import type { VaultSecretKind } from '@itphx/synth-shared'
 import { VAULT_SECRET_VALUE_MAX } from '@itphx/synth-shared/types'
 import { useI18n } from '@/lib/i18n'
@@ -14,7 +14,8 @@ import {
 } from '@/lib/vault/secretValidation'
 import { Icon } from '@/components/icon/Icon'
 import { Button } from '@/components/ui/button'
-import { TextArea, TextField, type TextFieldProps } from '@/components/ui/settings'
+import { PanelField, PanelInput } from '@/components/ui/PanelControls'
+import { TextArea } from '@/components/ui/settings'
 
 /**
  * Класс сетки парных полей (PROP-145, шаг 2c): два поля в одной сетке с
@@ -29,7 +30,7 @@ const PAIR_GRID_CLASS = 'grid grid-cols-1 items-end gap-2 sm:grid-cols-2 min-w-0
  * лейбла), поэтому подписи пары занимают ровно одну строку и контролы под ними
  * начинаются на одном уровне.
  */
-const PAIR_FIELD_CLASS = 'min-w-0 [&>label]:min-h-5'
+const PAIR_FIELD_CLASS = 'min-w-0 [&>span:first-child]:min-h-5'
 
 /**
  * Маска **многострочного** значения (ADR-151: `text` и значения строк `kv`).
@@ -99,15 +100,29 @@ export interface SecretValueFieldsProps {
  * скрыто: раскрытое значение не «переживает» смену контекста.
  */
 function SecretPasswordField({
-  revealResetKey = '',
-  testId,
-  containerClassName,
-  className,
+  label,
+  description,
+  error,
+  mono,
+  value,
+  onChange,
+  required,
   disabled,
-  ...props
-}: TextFieldProps & {
+  revealResetKey = '',
+  containerClassName,
+  testId,
+}: {
+  label: string
+  description?: string
+  error?: string
+  mono?: boolean
+  value: string
+  onChange: (event: ChangeEvent<HTMLInputElement>) => void
+  required?: boolean
+  disabled?: boolean
   /** Сброс «показать» (см. `SecretValueFieldsProps.revealResetKey`). */
   revealResetKey?: string
+  containerClassName?: string
   /** `data-testid` самого `input` (кнопка — `<testId>-toggle`). */
   testId: string
 }) {
@@ -120,38 +135,51 @@ function SecretPasswordField({
     setResetKey(revealResetKey)
     setRevealed(false)
   }
-  const label = revealed ? t('secrets.form.hideValue') : t('secrets.form.showValue')
+  const revealLabel = revealed ? t('secrets.form.hideValue') : t('secrets.form.showValue')
 
   return (
-    <TextField
-      {...props}
-      type={revealed ? 'text' : 'password'}
-      autoComplete="off"
-      spellCheck={false}
-      // Менеджер паролей не должен предлагать сохранение значения секрета.
-      data-1p-ignore
-      disabled={disabled}
-      containerClassName={cn('min-w-0', containerClassName)}
-      className={className}
-      data-testid={testId}
-      // Кнопка «показать/скрыть» — **внутри** поля справа: когда поле пустое
-      // или с ошибкой, она не смещается под ним (PROP-145).
-      rightSlot={
-        <Button
-          variant="ghost"
-          size="sm"
-          className="size-7 p-0"
-          onClick={() => setRevealed((value) => !value)}
-          aria-pressed={revealed}
-          aria-label={label}
-          title={label}
+    <PanelField label={label} className={cn('min-w-0', containerClassName)}>
+      <div className="relative min-w-0">
+        <PanelInput
+          type={revealed ? 'text' : 'password'}
+          autoComplete="off"
+          spellCheck={false}
+          // Менеджер паролей не должен предлагать сохранение значения секрета.
+          data-1p-ignore
+          value={value}
+          onChange={onChange}
+          required={required}
           disabled={disabled}
-          data-testid={`${testId}-toggle`}
-        >
-          <Icon name={revealed ? 'eye-off' : 'eye'} className="size-4" />
-        </Button>
-      }
-    />
+          className={cn(
+            mono && 'font-mono',
+            error && 'border-destructive',
+            'pr-10',
+          )}
+          data-testid={testId}
+        />
+        <div className="absolute inset-y-0 right-1 flex items-center">
+          {/* Кнопка «показать/скрыть» — **внутри** поля справа: когда поле пустое
+              или с ошибкой, она не смещается под ним (PROP-145). */}
+          <Button
+            variant="ghost"
+            size="sm"
+            className="size-7 p-0"
+            onClick={() => setRevealed((value) => !value)}
+            aria-pressed={revealed}
+            aria-label={revealLabel}
+            title={revealLabel}
+            disabled={disabled}
+            data-testid={`${testId}-toggle`}
+          >
+            <Icon name={revealed ? 'eye-off' : 'eye'} className="size-4" />
+          </Button>
+        </div>
+      </div>
+      {description && (
+        <span className="block text-xs text-muted-foreground break-words">{description}</span>
+      )}
+      {error && <span className="block text-xs text-destructive">{error}</span>}
+    </PanelField>
   )
 }
 
@@ -231,38 +259,48 @@ export function SecretValueFields({
         <>
           {valueField}
           <div className={PAIR_GRID_CLASS} data-testid={`${testIdPrefix}-pair-token`}>
-            <TextField
-              label={t('secrets.form.header')}
-              type="text"
-              autoComplete="off"
-              spellCheck={false}
-              // Дефолт показываем подсказкой внутри поля (PROP-145, шаг 2c):
-              // подпись не должна содержать «(по умолчанию …)».
-              placeholder="Authorization"
-              value={values.header}
-              onChange={(e) => onChange({ header: e.target.value })}
-              error={errorOf('header')}
-              description={withHints ? t('secrets.form.headerHint') : undefined}
-              required
-              mono
-              disabled={disabled}
-              containerClassName={PAIR_FIELD_CLASS}
-              data-testid={`${testIdPrefix}-header`}
-            />
-            <TextField
-              label={t('secrets.form.prefix')}
-              type="text"
-              autoComplete="off"
-              spellCheck={false}
-              placeholder="Bearer "
-              value={values.prefix}
-              onChange={(e) => onChange({ prefix: e.target.value })}
-              description={withHints ? t('secrets.form.prefixHint') : undefined}
-              mono
-              disabled={disabled}
-              containerClassName={PAIR_FIELD_CLASS}
-              data-testid={`${testIdPrefix}-prefix`}
-            />
+            <PanelField label={t('secrets.form.header')} className={PAIR_FIELD_CLASS}>
+              <PanelInput
+                type="text"
+                autoComplete="off"
+                spellCheck={false}
+                // Дефолт показываем подсказкой внутри поля (PROP-145, шаг 2c):
+                // подпись не должна содержать «(по умолчанию …)».
+                placeholder="Authorization"
+                value={values.header}
+                onChange={(e) => onChange({ header: e.target.value })}
+                required
+                disabled={disabled}
+                className={cn('font-mono', errorOf('header') && 'border-destructive')}
+                data-testid={`${testIdPrefix}-header`}
+              />
+              {withHints && (
+                <span className="block text-xs text-muted-foreground break-words">
+                  {t('secrets.form.headerHint')}
+                </span>
+              )}
+              {errorOf('header') && (
+                <span className="block text-xs text-destructive">{errorOf('header')}</span>
+              )}
+            </PanelField>
+            <PanelField label={t('secrets.form.prefix')} className={PAIR_FIELD_CLASS}>
+              <PanelInput
+                type="text"
+                autoComplete="off"
+                spellCheck={false}
+                placeholder="Bearer "
+                value={values.prefix}
+                onChange={(e) => onChange({ prefix: e.target.value })}
+                disabled={disabled}
+                className="font-mono"
+                data-testid={`${testIdPrefix}-prefix`}
+              />
+              {withHints && (
+                <span className="block text-xs text-muted-foreground break-words">
+                  {t('secrets.form.prefixHint')}
+                </span>
+              )}
+            </PanelField>
           </div>
         </>
       )
@@ -272,21 +310,27 @@ export function SecretValueFields({
       // «показать/скрыть» (PROP-145, шаг 2c), значение в разметку не попадает.
       return (
         <div className={PAIR_GRID_CLASS} data-testid={`${testIdPrefix}-pair-basic`}>
-          <TextField
-            label={t('secrets.form.login')}
-            type="text"
-            autoComplete="off"
-            spellCheck={false}
-            value={values.login}
-            onChange={(e) => onChange({ login: e.target.value })}
-            error={errorOf('login')}
-            description={withHints ? t('secrets.form.loginHint') : undefined}
-            required
-            mono
-            disabled={disabled}
-            containerClassName={PAIR_FIELD_CLASS}
-            data-testid={`${testIdPrefix}-login`}
-          />
+          <PanelField label={t('secrets.form.login')} className={PAIR_FIELD_CLASS}>
+            <PanelInput
+              type="text"
+              autoComplete="off"
+              spellCheck={false}
+              value={values.login}
+              onChange={(e) => onChange({ login: e.target.value })}
+              required
+              disabled={disabled}
+              className={cn('font-mono', errorOf('login') && 'border-destructive')}
+              data-testid={`${testIdPrefix}-login`}
+            />
+            {withHints && (
+              <span className="block text-xs text-muted-foreground break-words">
+                {t('secrets.form.loginHint')}
+              </span>
+            )}
+            {errorOf('login') && (
+              <span className="block text-xs text-destructive">{errorOf('login')}</span>
+            )}
+          </PanelField>
           <SecretPasswordField
             label={t('secrets.form.password')}
             value={values.password}
@@ -381,35 +425,44 @@ export function SecretValueFields({
       return (
         <>
           <div className={PAIR_GRID_CLASS} data-testid={`${testIdPrefix}-pair-oauth2-meta`}>
-            <TextField
-              label={t('secrets.form.provider')}
-              type="text"
-              autoComplete="off"
-              spellCheck={false}
-              value={values.provider}
-              onChange={(e) => onChange({ provider: e.target.value })}
-              error={errorOf('provider')}
-              description={withHints ? t('secrets.form.providerHint') : undefined}
-              required
-              mono
-              disabled={disabled}
-              containerClassName={PAIR_FIELD_CLASS}
-              data-testid={`${testIdPrefix}-provider`}
-            />
-            <TextField
-              label={t('secrets.form.scopes')}
-              type="text"
-              autoComplete="off"
-              spellCheck={false}
-              value={values.scopes}
-              onChange={(e) => onChange({ scopes: e.target.value })}
-              error={errorOf('scopes')}
-              description={withHints ? t('secrets.form.scopesHint') : undefined}
-              mono
-              disabled={disabled}
-              containerClassName={PAIR_FIELD_CLASS}
-              data-testid={`${testIdPrefix}-scopes`}
-            />
+            <PanelField label={t('secrets.form.provider')} className={PAIR_FIELD_CLASS}>
+              <PanelInput
+                type="text"
+                autoComplete="off"
+                spellCheck={false}
+                value={values.provider}
+                onChange={(e) => onChange({ provider: e.target.value })}
+                required
+                disabled={disabled}
+                className={cn('font-mono', errorOf('provider') && 'border-destructive')}
+                data-testid={`${testIdPrefix}-provider`}
+              />
+              {withHints && (
+                <span className="block text-xs text-muted-foreground break-words">
+                  {t('secrets.form.providerHint')}
+                </span>
+              )}
+              {errorOf('provider') && (
+                <span className="block text-xs text-destructive">{errorOf('provider')}</span>
+              )}
+            </PanelField>
+            <PanelField label={t('secrets.form.scopes')} className={PAIR_FIELD_CLASS}>
+              <PanelInput
+                type="text"
+                autoComplete="off"
+                spellCheck={false}
+                value={values.scopes}
+                onChange={(e) => onChange({ scopes: e.target.value })}
+                disabled={disabled}
+                className="font-mono"
+                data-testid={`${testIdPrefix}-scopes`}
+              />
+              {withHints && (
+                <span className="block text-xs text-muted-foreground break-words">
+                  {t('secrets.form.scopesHint')}
+                </span>
+              )}
+            </PanelField>
           </div>
           <div className={PAIR_GRID_CLASS} data-testid={`${testIdPrefix}-pair-oauth2-tokens`}>
             <SecretPasswordField
@@ -546,22 +599,26 @@ export function SecretValueFields({
               className="grid grid-cols-1 items-end gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_auto] min-w-0"
               data-testid={`${testIdPrefix}-kv-row-${index}`}
             >
-              <TextField
-                label={t('secrets.form.kvKey')}
-                type="text"
-                autoComplete="off"
-                spellCheck={false}
-                // Менеджер паролей не должен подставлять сюда сохранённые логины.
-                data-1p-ignore
-                value={row.key}
-                onChange={(e) => setRow(index, { key: e.target.value })}
-                error={errorOf(`kv${index}.key`)}
-                required
-                mono
-                disabled={disabled}
-                containerClassName={PAIR_FIELD_CLASS}
-                data-testid={`${testIdPrefix}-kv-row-${index}-key`}
-              />
+              <PanelField label={t('secrets.form.kvKey')} className={PAIR_FIELD_CLASS}>
+                <PanelInput
+                  type="text"
+                  autoComplete="off"
+                  spellCheck={false}
+                  // Менеджер паролей не должен подставлять сюда сохранённые логины.
+                  data-1p-ignore
+                  value={row.key}
+                  onChange={(e) => setRow(index, { key: e.target.value })}
+                  required
+                  disabled={disabled}
+                  className={cn('font-mono', errorOf(`kv${index}.key`) && 'border-destructive')}
+                  data-testid={`${testIdPrefix}-kv-row-${index}-key`}
+                />
+                {errorOf(`kv${index}.key`) && (
+                  <span className="block text-xs text-destructive">
+                    {errorOf(`kv${index}.key`)}
+                  </span>
+                )}
+              </PanelField>
               <TextArea
                 label={t('secrets.form.kvValue')}
                 rows={2}

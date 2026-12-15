@@ -165,22 +165,17 @@ describe('ProjectTab — проектный скоуп скиллов (ADR-126 �
 
   it('описание скилла скрыто по умолчанию и раскрывается по кату', async () => {
     const container = await renderTab()
-    const row = container.querySelector('[data-testid="project-skill-api-review"]')!
-    // Описание не выводится в самой строке.
-    expect(row.textContent).not.toContain('Review API')
-    expect(container.querySelector('[data-testid="project-skill-api-review-details-content"]')).toBeNull()
-
-    const toggle = row.querySelector('[data-testid="project-skill-api-review-details-toggle"]') as HTMLButtonElement
-    expect(toggle).toBeTruthy()
-    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    // Описание — в сворачиваемом блоке подробностей, по умолчанию свёрнуто.
+    const details = container.querySelector('[data-testid="project-skill-api-review-details"]') as HTMLDetailsElement
+    expect(details).toBeTruthy()
+    expect(details.open).toBe(false)
 
     await act(async () => {
-      toggle.click()
+      details.querySelector('summary')!.click()
     })
 
-    expect(toggle.getAttribute('aria-expanded')).toBe('true')
-    const content = container.querySelector('[data-testid="project-skill-api-review-details-content"]')!
-    expect(content.textContent).toContain('Review API')
+    expect(details.open).toBe(true)
+    expect(details.textContent).toContain('Review API')
   })
 
   it('системный скилл тоже управляем проектом (два тумблера) и hint поясняет семантику', async () => {
@@ -219,7 +214,7 @@ describe('ProjectTab — проектный скоуп скиллов (ADR-126 �
     }))
     const container = await renderTab()
     expect(container.querySelector('[data-testid="project-skill-no-desc"]')).not.toBeNull()
-    expect(container.querySelector('[data-testid="project-skill-no-desc-details-toggle"]')).toBeNull()
+    expect(container.querySelector('[data-testid="project-skill-no-desc-details"]')).toBeNull()
   })
 
   it('defaultOn → PUT /projects/:id/skills с enabled и defaultOn', async () => {

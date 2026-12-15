@@ -97,7 +97,11 @@ function providerStats(overrides: Record<string, unknown> = {}) {
       byAudience: { agent: 1, shared: 2 },
       byScope: { project: 2, projects: 0, instance: 1 },
     },
-    indexes: { total: 1, byState: { building: 0, ready: 1, stale: 0, failed: 0 } },
+    indexes: {
+      total: 1,
+      byState: { building: 0, ready: 1, stale: 0, failed: 0 },
+      byScope: { project: 1, instance: 0 },
+    },
     ...overrides,
   }
 }
@@ -122,7 +126,9 @@ async function renderStats(): Promise<HTMLElement> {
 }
 
 function headings(container: HTMLElement): string[] {
-  return [...container.querySelectorAll('h4')].map((el) => el.textContent ?? '')
+  return [...container.querySelectorAll('h4, section > div:first-child span.truncate')].map(
+    (el) => el.textContent ?? '',
+  )
 }
 
 function headingIndex(container: HTMLElement, title: string): number {
@@ -310,6 +316,56 @@ describe('StatsTab — секции памяти (ADR-160)', () => {
     expect(container.querySelector('[data-testid="memory-stats-by-scope"]')).not.toBeNull()
     expect(container.querySelector('[data-testid="memory-stats-indexes"]')).not.toBeNull()
     expect(container.textContent).toContain('By status')
+  })
+
+  it('видимая сводка: активные факты и индексы по областям (project/instance)', async () => {
+    mocks.getSessionMemory.mockResolvedValue(memoryPayload())
+    mocks.getProviderStats.mockResolvedValue(
+      providerStats({
+        facts: {
+          total: 7,
+          byStatus: { candidate: 1, active: 4, superseded: 1, retracted: 1 },
+          byAudience: { agent: 2, shared: 5 },
+          byScope: { project: 3, projects: 1, instance: 3 },
+        },
+        indexes: {
+          total: 5,
+          byState: { building: 1, ready: 3, stale: 0, failed: 1 },
+          byScope: { project: 3, instance: 2 },
+        },
+      }),
+    )
+    const container = await renderStats()
+
+    const grid = container.querySelector('[data-testid="memory-stats"] .grid')!
+    expect(grid).not.toBeNull()
+    const rows = [...grid.children]
+    const valueOf = (label: string): string | undefined =>
+      rows.find((row) => row.children[0]?.textContent === label)?.children[1]?.textContent ??
+      undefined
+    expect(valueOf('Facts total')).toBe('7')
+    expect(valueOf('Indexes total')).toBe('5')
+    expect(valueOf('Active facts')).toBe('4')
+    expect(valueOf('Project indexes')).toBe('3')
+    expect(valueOf('Instance indexes')).toBe('2')
+  })
+
+  it('старый сервер без indexes.byScope: сводка не падает и показывает 0', async () => {
+    mocks.getSessionMemory.mockResolvedValue(memoryPayload())
+    mocks.getProviderStats.mockResolvedValue(
+      providerStats({
+        indexes: { total: 1, byState: { building: 0, ready: 1, stale: 0, failed: 0 } },
+      }),
+    )
+    const container = await renderStats()
+
+    const grid = container.querySelector('[data-testid="memory-stats"] .grid')!
+    const rows = [...grid.children]
+    const valueOf = (label: string): string | undefined =>
+      rows.find((row) => row.children[0]?.textContent === label)?.children[1]?.textContent ??
+      undefined
+    expect(valueOf('Project indexes')).toBe('0')
+    expect(valueOf('Instance indexes')).toBe('0')
   })
 
   it('провайдера нет (provider.name=null) → статистики памяти нет, статистика не запрашивается', async () => {

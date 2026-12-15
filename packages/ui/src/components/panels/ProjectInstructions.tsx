@@ -2,23 +2,23 @@ import { useEffect, useState } from 'react'
 import { useI18n } from '@/lib/i18n'
 import { useInstructionsStore } from '@/stores/instructionsStore'
 import { formatTokens } from '@/lib/formatStats'
-import { cn } from '@/lib/utils'
 import { Icon } from '@/components/icon/Icon'
+import { PanelCard, type PanelCardBadge, type PanelCardTone } from '@/components/ui/PanelCard'
 import type { InstructionFileInfo, InstructionFileStatus } from '@/lib/api/synthApi'
 
 /** Коды диагностик пустого снимка, для которых есть локализованный текст. */
 const KNOWN_DIAGNOSTIC_CODES = new Set(['skipped-install-tree', 'excluded', 'fetch-error'])
 
-const STATUS_CLASS: Record<InstructionFileStatus, string> = {
-  loaded: 'bg-muted text-muted-foreground',
-  truncated: 'bg-muted text-foreground',
-  blocked: 'bg-destructive/15 text-destructive',
-  dedup: 'bg-muted text-muted-foreground/70',
-  skipped: 'bg-muted text-muted-foreground/70',
-  untrusted: 'bg-destructive/15 text-destructive',
-  'skipped-install-tree': 'bg-muted text-muted-foreground/70',
-  excluded: 'bg-muted text-muted-foreground/70',
-  'fetch-error': 'bg-destructive/15 text-destructive',
+const STATUS_TONE: Record<InstructionFileStatus, PanelCardTone> = {
+  loaded: 'muted',
+  truncated: 'warning',
+  blocked: 'error',
+  dedup: 'muted',
+  skipped: 'muted',
+  untrusted: 'error',
+  'skipped-install-tree': 'muted',
+  excluded: 'muted',
+  'fetch-error': 'error',
 }
 
 /**
@@ -160,7 +160,7 @@ export function ProjectInstructions({ sessionId }: { sessionId: string }) {
   const blockedCount = info.files.filter((file) => file.status === 'blocked' || file.scan?.blocked).length
 
   return (
-    <div className="min-w-0" data-testid="instructions-block">
+    <div className="min-w-0 space-y-2" data-testid="instructions-block">
       <button
         type="button"
         data-testid="instructions-toggle"
@@ -187,7 +187,7 @@ export function ProjectInstructions({ sessionId }: { sessionId: string }) {
       </button>
 
       {expanded && (
-        <ul className="mt-1.5 space-y-1" data-testid="instructions-files">
+        <ul className="space-y-2" data-testid="instructions-files">
           {info.files.map((file, index) => (
             <InstructionFileRow key={`${file.kind}:${file.path}:${index}`} file={file} />
           ))}
@@ -202,54 +202,47 @@ function InstructionFileRow({ file }: { file: InstructionFileInfo }) {
   const displayPath = file.kind === 'url' ? (file.label ?? file.url ?? file.path) : file.path
   const title = file.kind === 'url' ? (file.url ?? file.path) : file.path
 
+  const badges: PanelCardBadge[] = [
+    {
+      label: t(`sessionTab.instructions.status.${file.status}`),
+      tone: STATUS_TONE[file.status] ?? 'muted',
+      testId: 'instructions-status',
+    },
+  ]
+  if (file.truncated) {
+    badges.push({
+      label: t('sessionTab.instructions.truncated'),
+      tone: 'warning',
+      testId: 'instructions-truncated',
+    })
+  }
+  if (file.scan?.suspicious) {
+    badges.push({
+      label: `${t('sessionTab.instructions.suspicious')}${file.scan.matches.length > 0 ? ` (${file.scan.matches.length})` : ''}`,
+      tone: 'error',
+      testId: 'instructions-suspicious',
+      title: file.scan.matches.join(' | ') || undefined,
+    })
+  }
+
   return (
-    <li
-      data-testid="instructions-file"
-      className="min-w-0 rounded-lg border border-border/60 bg-input px-2 py-1.5"
-    >
-      {/* Имя файла + бейджи статуса в одну строку (как в ExpandableListRow):
-          путь сжимается/обрезается, бейджи остаются видимыми, `chars` — справа. */}
-      <div className="flex min-w-0 items-center gap-1.5">
-        <Icon
-          name={file.kind === 'url' ? 'link' : 'file-text'}
-          className="size-3 shrink-0 text-muted-foreground"
-        />
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-          <span className="min-w-0 truncate font-mono text-xs text-foreground" title={title} dir="ltr">
-            {displayPath}
-          </span>
-          <span
-            data-testid="instructions-status"
-            className={cn(
-              'rounded px-1 py-0.5 text-[0.5625rem] uppercase tracking-wide',
-              STATUS_CLASS[file.status],
-            )}
-          >
-            {t(`sessionTab.instructions.status.${file.status}`)}
-          </span>
-          {file.truncated && (
-            <span className="text-[0.5625rem] text-foreground">
-              {t('sessionTab.instructions.truncated')}
-            </span>
-          )}
-          {file.scan?.suspicious && (
-            <span
-              data-testid="instructions-suspicious"
-              className="text-[0.5625rem] text-destructive"
-              title={file.scan.matches.join(' | ') || undefined}
-            >
-              {t('sessionTab.instructions.suspicious')}
-              {file.scan.matches.length > 0 && ` (${file.scan.matches.length})`}
-            </span>
-          )}
-        </div>
+    <PanelCard
+      testId="instructions-file"
+      icon={file.kind === 'url' ? 'link' : 'file-text'}
+      title={
+        <span className="block truncate font-mono text-xs text-foreground" title={title} dir="ltr">
+          {displayPath}
+        </span>
+      }
+      badges={badges}
+      aside={
         <span
           className="shrink-0 text-[0.625rem] text-muted-foreground tabular-nums"
           title={t('sessionTab.instructions.chars')}
         >
           {formatTokens(file.chars)}
         </span>
-      </div>
-    </li>
+      }
+    />
   )
 }

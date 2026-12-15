@@ -383,6 +383,8 @@ export interface MemoryProviderStatsView {
   indexes: {
     total: number;
     byState: Record<MemoryIndexState, number>;
+    /** Разбивка по областям видимости (`project`/`instance`). */
+    byScope: Record<MemoryIndexScope, number>;
   };
 }
 
@@ -1569,6 +1571,7 @@ export function createMemoryRoutes(
    * Без `projectId` — инстансные агрегаты по namespace; с `projectId` — только
    * видимое в проекте: факты (`projectId` матч / `scope:'projects'` содержит
    * `projectId` / `instance`) и индексы (`projectId` матч либо `scope:'instance'`).
+   * Индексы отдают и разбивку по областям (`byScope`: `project`/`instance`).
    * Фильтр — в памяти поверх `list` (составного фильтра видимости у порта нет).
    */
   app.get('/providers/:name/stats', guard, async (c) => {
@@ -1614,8 +1617,11 @@ export function createMemoryRoutes(
       stale: 0,
       failed: 0,
     };
+    const indexesByScope: Record<MemoryIndexScope, number> = { project: 0, instance: 0 };
     for (const index of indexesInScope) {
       if (index.state in byState) byState[index.state] += 1;
+      const indexScope: MemoryIndexScope = index.scope === 'instance' ? 'instance' : 'project';
+      indexesByScope[indexScope] += 1;
     }
     const view: MemoryProviderStatsView = {
       provider: name,
@@ -1630,6 +1636,7 @@ export function createMemoryRoutes(
       indexes: {
         total: indexesInScope.length,
         byState,
+        byScope: indexesByScope,
       },
     };
     return c.json(view);

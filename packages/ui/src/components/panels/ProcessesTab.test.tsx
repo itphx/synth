@@ -402,20 +402,20 @@ describe('ProcessesTab — реестр фоновой работы (PROP-096/09
       'Terminals',
     )
     expect(container.querySelector('[data-testid="terminals-section-count"]')?.textContent).toBe(
-      '1 terminal',
+      '1',
     )
     expect(container.querySelector('[data-testid="processes-section-process-title"]')?.textContent).toBe(
       'Background processes',
     )
     expect(
       container.querySelector('[data-testid="processes-section-process-count"]')?.textContent,
-    ).toBe('1 process')
+    ).toBe('1')
     expect(container.querySelector('[data-testid="processes-section-subagent-title"]')?.textContent).toBe(
       'Background subagents',
     )
     expect(
       container.querySelector('[data-testid="processes-section-subagent-count"]')?.textContent,
-    ).toBe('1 sub-agent')
+    ).toBe('1')
   })
 
   it('пустые состояния секций — крупные блоки без кнопок', async () => {
@@ -577,15 +577,14 @@ describe('ProcessesTab — реестр фоновой работы (PROP-096/09
     expect(filter.className).not.toContain('min-h-10')
     expect(filter.className).not.toContain('min-w-10')
 
-    // Кнопки-действия строк — компактные (size="icon" → 32px), не 40px.
+    // Кнопки-действия строк — высота контрола панели (токен 30px / 40px на touch).
     for (const testId of ['processes-stop-bgr_1', 'processes-output-bgr_1', 'processes-remove-bgr_2']) {
       const button = container.querySelector(`[data-testid="${testId}"]`) as HTMLElement
       expect(button, `элемент ${testId} не найден`).toBeTruthy()
       expect(button.className).not.toContain('min-h-10')
       expect(button.className).not.toContain('min-w-10')
-      expect(button.className).toContain('size-8')
-      // Тач-таргет ≥40px на coarse-указателе (ADR-044).
-      expect(button.className).toContain('pointer-coarse:size-10')
+      expect(button.className).toContain('size-[var(--panel-control-height)]')
+      expect(button.className).not.toContain('pointer-coarse:size-10')
     }
   })
 })
@@ -991,10 +990,10 @@ describe('ProcessesTab — терминалы при активной вклад
     ).toBe('Blocking processes')
     expect(
       container.querySelector('[data-testid="processes-section-blocking-subagent-count"]')?.textContent,
-    ).toBe('1 sub-agent')
+    ).toBe('1')
     expect(
       container.querySelector('[data-testid="processes-section-blocking-process-count"]')?.textContent,
-    ).toBe('1 process')
+    ).toBe('1')
     expect(container.querySelector('[data-testid="processes-blocking-item-blk_p1"]')).not.toBeNull()
     expect(container.querySelector('[data-testid="processes-blocking-item-blk_s1"]')).not.toBeNull()
   })

@@ -149,6 +149,20 @@ async function renderTabStrict(): Promise<HTMLElement> {
 
 /** Открывает Base UI select и кликает опцию по подписи (опции рендерятся в portal). */
 async function selectOption(trigger: HTMLElement, label: string): Promise<void> {
+  // Нативные селекты кита правой панели (`PanelSelect`).
+  if (trigger.tagName === 'SELECT') {
+    const select = trigger as HTMLSelectElement
+    const option = [...select.options].find((o) => o.textContent?.trim().startsWith(label))
+    expect(option, `option "${label}"`).toBeTruthy()
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(
+        select,
+        option!.value,
+      )
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    return
+  }
   await act(async () => {
     trigger.click()
   })
@@ -222,10 +236,10 @@ afterEach(async () => {
   vi.clearAllMocks()
 })
 
-/** Находит секцию с заголовком (по тексту первого дочернего узла). */
+/** Находит секцию с заголовком (PanelSection: корень `section`, шапка — первый ребёнок). */
 function findSection(container: HTMLElement, title: string): HTMLElement | undefined {
-  return [...container.querySelectorAll('div')].find(
-    (d) => d.firstElementChild?.textContent?.trim() === title,
+  return [...container.querySelectorAll('section')].find(
+    (s) => s.firstElementChild?.textContent?.trim() === title,
   ) as HTMLElement | undefined
 }
 
@@ -283,25 +297,24 @@ describe('SessionSettingsTab — MCP-скоуп сессии (ADR-071 §2.4)', (
 
     const sysRow = container.querySelector('[data-testid="session-mcp-sys"]')!
     expect(sysRow.textContent).toContain('system')
-    // Статус скрыт под катом по умолчанию.
-    expect(sysRow.textContent).not.toContain('connected')
-    const sysCat = sysRow.querySelector('[data-testid="session-mcp-sys-details-toggle"]') as HTMLButtonElement
-    expect(sysCat).toBeTruthy()
-    expect(sysCat.getAttribute('aria-expanded')).toBe('false')
+    // Статус скрыт под катом по умолчанию (блок подробностей свёрнут).
+    const sysDetails = sysRow.querySelector('[data-testid="session-mcp-sys-details"]') as HTMLDetailsElement
+    expect(sysDetails).toBeTruthy()
+    expect(sysDetails.open).toBe(false)
     await act(async () => {
-      sysCat.click()
+      sysDetails.querySelector('summary')!.click()
     })
-    expect(container.querySelector('[data-testid="session-mcp-sys-details-content"]')!.textContent).toContain('connected')
+    expect(sysDetails.open).toBe(true)
+    expect(sysDetails.textContent).toContain('connected')
 
     const projRow = container.querySelector('[data-testid="session-mcp-proj"]')!
     expect(projRow.textContent).toContain('project')
-    const projCat = projRow.querySelector('[data-testid="session-mcp-proj-details-toggle"]') as HTMLButtonElement
+    const projDetails = projRow.querySelector('[data-testid="session-mcp-proj-details"]') as HTMLDetailsElement
     await act(async () => {
-      projCat.click()
+      projDetails.querySelector('summary')!.click()
     })
-    const projContent = container.querySelector('[data-testid="session-mcp-proj-details-content"]')!
-    expect(projContent.textContent).toContain('disabled')
-    expect(projContent.textContent).toContain('session opt-out')
+    expect(projDetails.textContent).toContain('disabled')
+    expect(projDetails.textContent).toContain('session opt-out')
   })
 
   it('opt-out системного сервера вызывает PUT с { name, enabled: false }', async () => {
@@ -328,11 +341,11 @@ describe('SessionSettingsTab — MCP-скоуп сессии (ADR-071 §2.4)', (
     expect(mocks.updateSessionMcp).toHaveBeenCalledWith('s1', { name: 'sys', enabled: false })
     // Эффективный список перечитан с сервера; причина — в раскрываемом контенте.
     const updatedRow = container.querySelector('[data-testid="session-mcp-sys"]')!
-    const updatedCat = updatedRow.querySelector('[data-testid="session-mcp-sys-details-toggle"]') as HTMLButtonElement
+    const updatedDetails = updatedRow.querySelector('[data-testid="session-mcp-sys-details"]') as HTMLDetailsElement
     await act(async () => {
-      updatedCat.click()
+      updatedDetails.querySelector('summary')!.click()
     })
-    expect(container.querySelector('[data-testid="session-mcp-sys-details-content"]')!.textContent).toContain('session opt-out')
+    expect(updatedDetails.textContent).toContain('session opt-out')
   })
 
   it('включение отключённого сервера вызывает PUT с { name, enabled: true }', async () => {
@@ -392,11 +405,10 @@ describe('SessionSettingsTab — источник и причина сбоя MCP
     const container = await renderTab()
 
     const row = container.querySelector('[data-testid="session-mcp-sys"]')!
-    const cat = row.querySelector('[data-testid="session-mcp-sys-details-toggle"]') as HTMLButtonElement
+    const details = row.querySelector('[data-testid="session-mcp-sys-details"]') as HTMLDetailsElement
     await act(async () => {
-      cat.click()
+      details.querySelector('summary')!.click()
     })
-    const details = container.querySelector('[data-testid="session-mcp-sys-details-content"]')!
     expect(details.textContent).toContain('error')
     expect(details.textContent).toContain('backend offline')
   })
@@ -416,11 +428,10 @@ describe('SessionSettingsTab — источник и причина сбоя MCP
     const container = await renderTab()
 
     const row = container.querySelector('[data-testid="session-mcp-sys"]')!
-    const cat = row.querySelector('[data-testid="session-mcp-sys-details-toggle"]') as HTMLButtonElement
+    const details = row.querySelector('[data-testid="session-mcp-sys-details"]') as HTMLDetailsElement
     await act(async () => {
-      cat.click()
+      details.querySelector('summary')!.click()
     })
-    const details = container.querySelector('[data-testid="session-mcp-sys-details-content"]')!
     expect(details.textContent).toContain('disabled')
     expect(details.textContent).toContain('backend offline')
   })
@@ -490,21 +501,24 @@ describe('SessionSettingsTab — тумблер MCP: pending vs disabled', () =>
 })
 
 describe('SessionSettingsTab — per-session политики инструментов (ADR-071 §2.3)', () => {
+  const selectedLabel = (select: HTMLElement) =>
+    (select as HTMLSelectElement).options[(select as HTMLSelectElement).selectedIndex]?.textContent ?? ''
+
   it('переопределяет обе политики (встроенные + MCP) и сохраняет их', async () => {
     const container = await renderTab()
     const toolsTrigger = container.querySelector(
-      '[role="combobox"][aria-label="Global built-in tools policy"]',
-    ) as HTMLElement | null
+      'select[aria-label="Global built-in tools policy"]',
+    ) as HTMLSelectElement | null
     const mcpTrigger = container.querySelector(
-      '[role="combobox"][aria-label="Global MCP policy"]',
-    ) as HTMLElement | null
+      'select[aria-label="Global MCP policy"]',
+    ) as HTMLSelectElement | null
     expect(toolsTrigger).not.toBeNull()
     expect(mcpTrigger).not.toBeNull()
     // Наследование: «Глобальная (<короткое имя глобальной политики>)».
-    expect(toolsTrigger!.textContent).toContain('Global')
-    expect(toolsTrigger!.textContent).toContain('By provider')
-    expect(mcpTrigger!.textContent).toContain('Global')
-    expect(mcpTrigger!.textContent).toContain('Consistency')
+    expect(selectedLabel(toolsTrigger!)).toContain('Global')
+    expect(selectedLabel(toolsTrigger!)).toContain('By provider')
+    expect(selectedLabel(mcpTrigger!)).toContain('Global')
+    expect(selectedLabel(mcpTrigger!)).toContain('Consistency')
 
     // Селекты автосохраняются сразу — кнопка Save не нужна.
     await selectOption(toolsTrigger!, 'Available only')
@@ -522,16 +536,16 @@ describe('SessionSettingsTab — per-session политики инструмен
     const container = await renderTab()
 
     const toolsTrigger = container.querySelector(
-      '[role="combobox"][aria-label="Global built-in tools policy"]',
-    ) as HTMLElement
+      'select[aria-label="Global built-in tools policy"]',
+    ) as HTMLSelectElement
     const mcpTrigger = container.querySelector(
-      '[role="combobox"][aria-label="Global MCP policy"]',
-    ) as HTMLElement
-    expect(toolsTrigger.textContent).toContain('Global')
-    expect(mcpTrigger.textContent).toContain('Global')
+      'select[aria-label="Global MCP policy"]',
+    ) as HTMLSelectElement
+    expect(selectedLabel(toolsTrigger)).toContain('Global')
+    expect(selectedLabel(mcpTrigger)).toContain('Global')
     // Без скобки со значением — только фоллбек-метка.
-    expect(toolsTrigger.textContent).not.toContain('(')
-    expect(mcpTrigger.textContent).not.toContain('(')
+    expect(selectedLabel(toolsTrigger)).not.toContain('(')
+    expect(selectedLabel(mcpTrigger)).not.toContain('(')
   })
 
   it('подтягивает per-session переопределения обеих политик', async () => {
@@ -548,13 +562,13 @@ describe('SessionSettingsTab — per-session политики инструмен
     const container = await renderTab()
 
     const toolsTrigger = container.querySelector(
-      '[role="combobox"][aria-label="Global built-in tools policy"]',
-    ) as HTMLElement
+      'select[aria-label="Global built-in tools policy"]',
+    ) as HTMLSelectElement
     const mcpTrigger = container.querySelector(
-      '[role="combobox"][aria-label="Global MCP policy"]',
-    ) as HTMLElement
-    expect(toolsTrigger.textContent).toContain('Consistency')
-    expect(mcpTrigger.textContent).toContain('Available only')
+      'select[aria-label="Global MCP policy"]',
+    ) as HTMLSelectElement
+    expect(selectedLabel(toolsTrigger)).toContain('Consistency')
+    expect(selectedLabel(mcpTrigger)).toContain('Available only')
   })
 })
 

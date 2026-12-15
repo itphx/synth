@@ -502,6 +502,11 @@
   --control-height-touch: 2.5rem; /* 40px — touch-таргеты (ADR-044) */
 }
 
+/* Тот же канон для правых панелей: `--panel-control-height` (кит
+   `components/ui/PanelControls.tsx`) — 30px на десктопе и 40px на
+   touch-устройствах (ADR-072/ADR-044). Переменная объявлена в `styles/index.css`
+   через эти токены, чтобы контролы панели не разъезжались по высоте. */
+
 /* Agent color system using theme variables */
 @layer components {
   /* Agent color variants - each maps to theme colors */

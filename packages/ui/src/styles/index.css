@@ -124,6 +124,27 @@ html.device-phone .Toastify__toast-container--top-center {
   --chat-pad-right: 0px;
   --ui-scale: 1;
   --chat-scale: 1;
+  --panel-control-height: var(--control-height);
+}
+
+html.pointer-coarse,
+html.device-phone,
+html.device-tablet {
+  --panel-control-height: var(--control-height-touch);
+}
+
+/* Компактная кнопка панели (24×24): тач-зону расширяем невидимым ::after
+   без влияния на layout — 24px + 8px с каждой стороны = 40px. */
+.panel-compact-hit {
+  position: relative;
+}
+
+html.pointer-coarse .panel-compact-hit::after,
+html.device-phone .panel-compact-hit::after,
+html.device-tablet .panel-compact-hit::after {
+  content: '';
+  position: absolute;
+  inset: -0.5rem;
 }
 
 html {

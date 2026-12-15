@@ -8,16 +8,21 @@ import { confirm } from '@/lib/confirm'
 import { formatDateTime } from '@/lib/formatDate'
 import { formatDuration } from '@/lib/formatStats'
 import { formatRemaining } from '@/lib/formatDuration'
-import { Icon } from '@/components/icon/Icon'
-import { Button } from '@/components/ui/button'
-import { Toggle } from '@/components/ui/Toggle'
+import {
+  PanelAddButton,
+  PanelChip,
+  PanelChipGroup,
+  PanelFilterRow,
+  PanelFilters,
+  PanelToggleRow,
+} from '@/components/ui/PanelControls'
 import { useActiveProject } from '@/hooks/useActiveProject'
 import { useSessionsStore } from '@/stores/sessionsStore'
 import { useTimersStore } from '@/stores/timersStore'
 import { useUIStore } from '@/stores/useUIStore'
 import { PanelTab } from '../PanelTab'
 import { usePanelTabActive } from '../panelTabActive'
-import { PanelSectionEmpty, PanelSectionHeader } from '../PanelSection'
+import { PanelSection, PanelSectionEmpty } from '../PanelSection'
 import { AutomationCard, type AutomationCardAction, type AutomationCardField } from './AutomationCard'
 import { AutomationHistory, type AutomationHistoryEntry } from './AutomationHistory'
 import { ScheduleEditorDialog, type ScheduleEditorDraft } from './ScheduleEditorDialog'
@@ -583,25 +588,18 @@ export const AutomationTab: React.FC = () => {
 
   /** Секция «Расписания». */
   const schedulesSection = (kindFilter === 'all' || kindFilter === 'schedule') && (
-    <section className="space-y-2" data-testid="automation-section-schedule">
-      <PanelSectionHeader
-        title={t('automation.section.schedules')}
-        count={t('automation.count.schedules', { count: visibleSchedules.length })}
-        testId="automation-section-schedule"
-        actions={
-          <Button
-            variant="ghost"
-            size="icon"
-            className="size-6 shrink-0"
-            onClick={() => setScheduleDialog({ open: true, schedule: null, draft: null })}
-            title={t('automation.action.addSchedule')}
-            aria-label={t('automation.action.addSchedule')}
-            data-testid="automation-add-schedule"
-          >
-            <Icon name="add" className="size-3.5" />
-          </Button>
-        }
-      />
+    <PanelSection
+      title={t('automation.section.schedules')}
+      count={String(visibleSchedules.length)}
+      testId="automation-section-schedule"
+      actions={
+        <PanelAddButton
+          label={t('automation.action.addSchedule')}
+          onClick={() => setScheduleDialog({ open: true, schedule: null, draft: null })}
+          testId="automation-add-schedule"
+        />
+      }
+    >
       {visibleSchedules.length === 0 ? (
         <PanelSectionEmpty
           icon="calendar-schedule"
@@ -656,30 +654,23 @@ export const AutomationTab: React.FC = () => {
           })}
         </ul>
       )}
-    </section>
+    </PanelSection>
   )
 
   /** Секция «Таймеры». */
   const timersSection = (kindFilter === 'all' || kindFilter === 'timer') && (
-    <section className="space-y-2" data-testid="automation-section-timer">
-      <PanelSectionHeader
-        title={t('automation.section.timers')}
-        count={t('automation.count.timers', { count: visibleTimers.length })}
-        testId="automation-section-timer"
-        actions={
-          <Button
-            variant="ghost"
-            size="icon"
-            className="size-6 shrink-0"
-            onClick={() => setTimerDialog({ open: true, kind: 'timer', timer: null })}
-            title={t('automation.action.addTimer')}
-            aria-label={t('automation.action.addTimer')}
-            data-testid="automation-add-timer"
-          >
-            <Icon name="add" className="size-3.5" />
-          </Button>
-        }
-      />
+    <PanelSection
+      title={t('automation.section.timers')}
+      count={String(visibleTimers.length)}
+      testId="automation-section-timer"
+      actions={
+        <PanelAddButton
+          label={t('automation.action.addTimer')}
+          onClick={() => setTimerDialog({ open: true, kind: 'timer', timer: null })}
+          testId="automation-add-timer"
+        />
+      }
+    >
       {visibleTimers.length === 0 ? (
         <PanelSectionEmpty
           icon="time"
@@ -735,30 +726,23 @@ export const AutomationTab: React.FC = () => {
           })}
         </ul>
       )}
-    </section>
+    </PanelSection>
   )
 
   /** Секция «Будильники». */
   const alarmsSection = (kindFilter === 'all' || kindFilter === 'alarm') && (
-    <section className="space-y-2" data-testid="automation-section-alarm">
-      <PanelSectionHeader
-        title={t('automation.section.alarms')}
-        count={t('automation.count.alarms', { count: visibleAlarms.length })}
-        testId="automation-section-alarm"
-        actions={
-          <Button
-            variant="ghost"
-            size="icon"
-            className="size-6 shrink-0"
-            onClick={() => setTimerDialog({ open: true, kind: 'alarm', timer: null })}
-            title={t('automation.action.addAlarm')}
-            aria-label={t('automation.action.addAlarm')}
-            data-testid="automation-add-alarm"
-          >
-            <Icon name="add" className="size-3.5" />
-          </Button>
-        }
-      />
+    <PanelSection
+      title={t('automation.section.alarms')}
+      count={String(visibleAlarms.length)}
+      testId="automation-section-alarm"
+      actions={
+        <PanelAddButton
+          label={t('automation.action.addAlarm')}
+          onClick={() => setTimerDialog({ open: true, kind: 'alarm', timer: null })}
+          testId="automation-add-alarm"
+        />
+      }
+    >
       {visibleAlarms.length === 0 ? (
         <PanelSectionEmpty
           icon="alarm"
@@ -814,73 +798,63 @@ export const AutomationTab: React.FC = () => {
           })}
         </ul>
       )}
-    </section>
+    </PanelSection>
   )
 
   return (
     <PanelTab loading={loading && schedules === null}>
       {/* Фильтры вида + состояния и переключатель скоупа. */}
-      <div className="space-y-2" data-testid="automation-filters">
-        <div
-          className="flex items-start gap-2"
-          role="group"
-          aria-label={t('automation.filter.title')}
-          data-testid="automation-kind-filter"
-        >
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
+      <PanelFilters testId="automation-filters">
+        <PanelFilterRow>
+          <PanelChipGroup
+            ariaLabel={t('automation.filter.title')}
+            testId="automation-kind-filter"
+          >
             {KIND_FILTERS.map((filter) => (
-              <Button
+              <PanelChip
                 key={filter}
-                variant={kindFilter === filter ? 'primary' : 'outline-muted'}
-                size="sm"
-                aria-pressed={kindFilter === filter}
+                active={kindFilter === filter}
                 onClick={() => setKindFilter(filter)}
-                data-testid={`automation-filter-${filter}`}
+                testId={`automation-filter-${filter}`}
               >
                 {t(KIND_FILTER_LABELS[filter])}
-              </Button>
+              </PanelChip>
             ))}
-          </div>
+          </PanelChipGroup>
 
           {/* Тумблер есть только у сессии проекта: без сессии скоуп всегда
               проектный, а без проекта расширять выборку нечем. */}
           {sessionId && projectId && (
-            <span
-              className="shrink-0 ml-auto flex items-center gap-2 text-xs text-muted-foreground"
-              data-testid="automation-whole-project"
-            >
-              {t('automation.filter.wholeProject')}
-              <Toggle
-                enabled={wholeProject}
-                onToggle={() => setWholeProject((value) => !value)}
-                ariaLabel={t('automation.filter.wholeProject')}
-              />
-            </span>
+            <PanelToggleRow
+              label={t('automation.filter.wholeProject')}
+              enabled={wholeProject}
+              onToggle={() => setWholeProject((value) => !value)}
+              ariaLabel={t('automation.filter.wholeProject')}
+              testId="automation-whole-project"
+            />
           )}
-        </div>
+        </PanelFilterRow>
 
-        <div
-          className="flex items-start gap-2"
-          role="group"
-          aria-label={t('automation.filter.title')}
-          data-testid="automation-status-filter"
-        >
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
+        <PanelFilterRow>
+          <PanelChipGroup
+            ariaLabel={t('automation.filter.title')}
+            testId="automation-status-filter"
+          >
             {STATUS_FILTERS.map((filter) => (
-              <Button
+              <PanelChip
                 key={filter}
-                variant={statusFilter === filter ? 'primary' : 'outline-muted'}
-                size="sm"
-                aria-pressed={statusFilter === filter}
-                onClick={() => setStatusFilter((current) => (current === filter ? 'all' : filter))}
-                data-testid={`automation-status-${filter}`}
+                active={statusFilter === filter}
+                onClick={() =>
+                  setStatusFilter((current) => (current === filter ? 'all' : filter))
+                }
+                testId={`automation-status-${filter}`}
               >
                 {t(`automation.filter.${filter}`)}
-              </Button>
+              </PanelChip>
             ))}
-          </div>
-        </div>
-      </div>
+          </PanelChipGroup>
+        </PanelFilterRow>
+      </PanelFilters>
 
       {loadError && (
         <div

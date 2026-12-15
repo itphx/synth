@@ -8,7 +8,8 @@ import {
 } from '@/lib/api/synthApi'
 import { useI18n } from '@/lib/i18n'
 import { Button } from '@/components/ui/button'
-import { FIELD_CLASS, codeOf, errorMessageOf, statusOf } from './shared'
+import { PanelField, PanelInput, PanelSelect } from '@/components/ui/PanelControls'
+import { codeOf, errorMessageOf, statusOf } from './shared'
 import { factAudienceOf, factScopeOf } from './fact-utils'
 
 const AUDIENCES: MemoryFactAudience[] = ['shared', 'agent']
@@ -90,15 +91,11 @@ export const MemoryFactEditForm: React.FC<{
       </div>
 
       <div className="grid grid-cols-2 gap-2 min-w-0">
-        <label className="block space-y-1 text-xs">
-          <span className="text-muted-foreground">
-            {t('rightPanel.memory.factEdit.audience')}
-          </span>
-          <select
+        <PanelField label={t('rightPanel.memory.factEdit.audience')}>
+          <PanelSelect
             value={audience}
             onChange={(event) => setAudience(event.target.value as MemoryFactAudience)}
             aria-label={t('rightPanel.memory.factEdit.audience')}
-            className={FIELD_CLASS}
             data-testid="memory-fact-edit-audience"
           >
             {AUDIENCES.map((value) => (
@@ -106,16 +103,14 @@ export const MemoryFactEditForm: React.FC<{
                 {t(`rightPanel.memory.audience.${value}`)}
               </option>
             ))}
-          </select>
-        </label>
+          </PanelSelect>
+        </PanelField>
 
-        <label className="block space-y-1 text-xs">
-          <span className="text-muted-foreground">{t('rightPanel.memory.factEdit.scope')}</span>
-          <select
+        <PanelField label={t('rightPanel.memory.factEdit.scope')}>
+          <PanelSelect
             value={scope}
             onChange={(event) => setScope(event.target.value as MemoryFactScope)}
             aria-label={t('rightPanel.memory.factEdit.scope')}
-            className={FIELD_CLASS}
             data-testid="memory-fact-edit-scope"
           >
             {SCOPES.map((value) => (
@@ -123,46 +118,40 @@ export const MemoryFactEditForm: React.FC<{
                 {t(`rightPanel.memory.factScope.${value}`)}
               </option>
             ))}
-          </select>
-        </label>
+          </PanelSelect>
+        </PanelField>
       </div>
 
       {scope === 'projects' && (
-        <label className="block space-y-1 text-xs">
-          <span className="text-muted-foreground">
-            {t('rightPanel.memory.factEdit.projectIds')}
-          </span>
-          <input
+        <PanelField label={t('rightPanel.memory.factEdit.projectIds')}>
+          <PanelInput
             type="text"
             value={projectIds}
             placeholder={t('rightPanel.memory.factEdit.projectIdsPlaceholder')}
             onChange={(event) => setProjectIds(event.target.value)}
             aria-label={t('rightPanel.memory.factEdit.projectIds')}
-            className={FIELD_CLASS}
             data-testid="memory-fact-edit-projectids"
           />
-        </label>
+        </PanelField>
       )}
 
-      <label className="block space-y-1 text-xs">
-        <span className="text-muted-foreground">{t('rightPanel.memory.factEdit.tags')}</span>
-        <input
+      <PanelField label={t('rightPanel.memory.factEdit.tags')}>
+        <PanelInput
           type="text"
           value={tags}
           placeholder={t('rightPanel.memory.factEdit.tagsPlaceholder')}
           onChange={(event) => setTags(event.target.value)}
           aria-label={t('rightPanel.memory.factEdit.tags')}
-          className={FIELD_CLASS}
           data-testid="memory-fact-edit-tags"
         />
-      </label>
+      </PanelField>
 
       {error && (
         <div
           role="alert"
           aria-live="polite"
           data-testid="memory-fact-edit-error"
-          className="rounded-lg bg-destructive/10 p-2 text-xs text-destructive break-words"
+          className="rounded-lg bg-destructive/10 p-3 text-sm text-destructive break-words"
         >
           {error}
         </div>

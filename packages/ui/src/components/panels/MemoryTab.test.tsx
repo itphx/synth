@@ -330,18 +330,18 @@ describe('MemoryTab — статус (ADR-107)', () => {
     expect(text).toContain('p1')
   })
 
-  it('скоуп: активные факты и счётчики индексов (total/project/instance/ready/building/failed)', async () => {
+  it('статистики скоупа в «Индексах» нет (перенесена в «Статистику памяти»)', async () => {
     const container = await renderMemory()
-    const text = container.textContent ?? ''
+    const section = container.querySelector('[data-testid="memory-indexes-section"]')
+    expect(section).not.toBeNull()
+    const text = section?.textContent ?? ''
 
-    expect(text).toContain('Active facts')
-    expect(text).toContain('12')
-    expect(text).toContain('Indexes total')
-    expect(text).toContain('Project indexes')
-    expect(text).toContain('Instance indexes')
-    expect(text).toContain('Ready')
-    expect(text).toContain('Building')
-    expect(text).toContain('Failed')
+    expect(text).not.toContain('Active facts')
+    expect(text).not.toContain('Indexes total')
+    expect(text).not.toContain('Project indexes')
+    expect(text).not.toContain('Instance indexes')
+    // На вкладке «Память» сводки «Активных фактов» нет.
+    expect(container.textContent ?? '').not.toContain('Active facts')
   })
 })
 
@@ -501,6 +501,10 @@ describe('MemoryTab — управление памятью проекта (ADR-
     const params = mocks.getMemoryFacts.mock.calls[0]?.[0] as Record<string, unknown>
     expect(params.scope).toBe('instance')
     expect(params.projectId).toBeUndefined()
+    // Подсказка «проект не выбран» под шапкой «Индексов» (форма закрыта).
+    expect(container.textContent ?? '').toContain(
+      enDict['rightPanel.memory.control.noProjectHint'],
+    )
   })
 })
 
@@ -595,11 +599,33 @@ describe('MemoryTab — создание индексов', () => {
       '[data-testid="memory-create-index"]',
     ) as HTMLButtonElement
     expect(createButton).not.toBeNull()
+    // Кнопка иконочная «+»: title/aria-label = createIndex, в шапке секции.
+    expect(createButton.getAttribute('title')).toBe(
+      enDict['rightPanel.memory.control.createIndex'],
+    )
+    expect(createButton.getAttribute('aria-label')).toBe(
+      enDict['rightPanel.memory.control.createIndex'],
+    )
+    const headerTitle = container.querySelector('[data-testid="memory-indexes-section-title"]')
+    expect(headerTitle?.parentElement?.parentElement?.contains(createButton)).toBe(true)
     await act(async () => {
       createButton.click()
     })
 
-    expect(container.querySelector('[data-testid="memory-create-index-form"]')).not.toBeNull()
+    const form = container.querySelector('[data-testid="memory-create-index-form"]')
+    expect(form).not.toBeNull()
+    // Форма — сразу под шапкой секции, до списка/пустого состояния.
+    const sectionChildren = Array.from(
+      container.querySelector('[data-testid="memory-indexes-section"]')!.children,
+    )
+    const formIdx = sectionChildren.findIndex(
+      (el) => el.getAttribute('data-testid') === 'memory-create-index-form',
+    )
+    const emptyIdx = sectionChildren.findIndex(
+      (el) => el.getAttribute('data-testid') === 'memory-index-empty',
+    )
+    expect(formIdx).toBeGreaterThanOrEqual(0)
+    expect(emptyIdx).toBeGreaterThan(formIdx)
     const name = container.querySelector('[data-testid="memory-create-name"]') as HTMLInputElement
     // Осмысленное имя по умолчанию для индекса проекта.
     expect(name.value).toBe('project-memory')
@@ -618,6 +644,23 @@ describe('MemoryTab — создание индексов', () => {
       projectId: 'p1',
     })
     expect(mocks.getSessionMemory).toHaveBeenCalledTimes(2)
+    expect(container.querySelector('[data-testid="memory-create-index-form"]')).toBeNull()
+  })
+
+  it('ADMIN: «+» в шапке — переключатель формы (повторный клик закрывает)', async () => {
+    const container = await renderMemory()
+
+    const createButton = container.querySelector(
+      '[data-testid="memory-create-index"]',
+    ) as HTMLButtonElement
+    await act(async () => {
+      createButton.click()
+    })
+    expect(container.querySelector('[data-testid="memory-create-index-form"]')).not.toBeNull()
+
+    await act(async () => {
+      createButton.click()
+    })
     expect(container.querySelector('[data-testid="memory-create-index-form"]')).toBeNull()
   })
 
@@ -1452,7 +1495,7 @@ describe('MemoryTab — факты: скоупы, теги и фильтры (AD
     expect(row3.contains(agent)).toBe(true)
     expect(row3.contains(reset)).toBe(true)
     expect(tags.className).toContain('flex-1')
-    expect(agent.className).toContain('flex-1')
+    expect(agent.parentElement!.className).toContain('flex-1')
     expect(reset.className).toContain('shrink-0')
     expect(row2.contains(tags)).toBe(false)
     expect(filterRows.indexOf(row2)).toBeLessThan(filterRows.indexOf(row3))
@@ -1523,6 +1566,67 @@ describe('MemoryTab — факты: скоупы, теги и фильтры (AD
     expect(mocks.patchMemoryFact).toHaveBeenCalled()
     expect(mocks.getMemoryFacts.mock.calls.length).toBeGreaterThan(callsBefore)
     expect(container.querySelector('[data-testid="memory-fact-edit-form"]')).toBeNull()
+  })
+
+  it('текст факта: 3 строки с переносами, клик раскрывает и сворачивает обратно', async () => {
+    mocks.getMemoryFacts.mockResolvedValue({
+      items: [
+        memoryFact({
+          id: 'fact-long',
+          text: 'Строка 1\nСтрока 2\nСтрока 3\nСтрока 4',
+        }),
+      ],
+      total: 1,
+      limit: 50,
+      offset: 0,
+    })
+
+    const container = await renderMemory()
+
+    const button = container.querySelector(
+      '[data-testid="memory-fact-text-fact-long"]',
+    ) as HTMLButtonElement
+    expect(button).not.toBeNull()
+    expect(button.getAttribute('aria-expanded')).toBe('false')
+
+    // Свёрнутый вид: не больше 3 строк + переносы строк из оригинала сохранены.
+    const collapsed = button.querySelector('span')!
+    expect(collapsed.className).toContain('line-clamp-3')
+    expect(collapsed.className).toContain('whitespace-pre-line')
+    expect(collapsed.textContent).toBe('Строка 1\nСтрока 2\nСтрока 3\nСтрока 4')
+
+    // Клик — полный текст без ограничения строк.
+    await act(async () => {
+      button.click()
+    })
+    expect(button.getAttribute('aria-expanded')).toBe('true')
+    expect(button.querySelector('span')!.className).not.toContain('line-clamp-3')
+    expect(button.querySelector('span')!.className).toContain('whitespace-pre-line')
+
+    // Повторный клик — снова 3 строки.
+    await act(async () => {
+      button.click()
+    })
+    expect(button.getAttribute('aria-expanded')).toBe('false')
+    expect(button.querySelector('span')!.className).toContain('line-clamp-3')
+  })
+
+  it('фильтры и секция «Факты» — отдельные блоки верхнего уровня (без mt-костыля)', async () => {
+    mocks.getMemoryFacts.mockResolvedValue({
+      items: [memoryFact()],
+      total: 1,
+      limit: 50,
+      offset: 0,
+    })
+
+    const container = await renderMemory()
+    const filters = container.querySelector('[data-testid="memory-filters"]')!
+    const section = container.querySelector('[data-testid="memory-facts-section"]')!
+    // Фрагмент не создаёт DOM-обёртки: оба блока — прямые дети тела вкладки,
+    // межсекционный зазор 16px даёт `PanelTab` (`space-y-4`).
+    expect(filters.parentElement?.getAttribute('data-testid')).toBe('panel-tab-body')
+    expect(section.parentElement?.getAttribute('data-testid')).toBe('panel-tab-body')
+    expect(section.className).not.toContain('mt-2')
   })
 
   it('«Показать ещё» дозагружает по offset текущей страницы', async () => {

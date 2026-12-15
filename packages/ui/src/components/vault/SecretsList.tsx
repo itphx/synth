@@ -16,7 +16,7 @@ import {
 import { useNotification } from '@/hooks/useNotification'
 import { Icon } from '@/components/icon/Icon'
 import { Button } from '@/components/ui/button'
-import { TextField } from '@/components/ui/settings'
+import { PanelField, PanelInput, PanelSelect } from '@/components/ui/PanelControls'
 import { PanelSectionEmpty } from '@/components/panels/PanelSection'
 import { usePanelTabLoading } from '@/components/panels/PanelTab'
 import { secretsErrorMessage, secretsScopeKey, useSecretsStore } from '@/stores/secretsStore'
@@ -241,25 +241,21 @@ export function SecretsList({
           С внешними фильтрами (вкладка) поля живут сверху, в шапке вкладки. */}
       {!filtersExternal && (allItems.length > 0 || localQuery !== '') && (
         <div className="flex flex-col gap-2 sm:flex-row sm:items-end min-w-0">
-          <TextField
+          <PanelInput
             aria-label={t('secrets.search')}
             placeholder={t('secrets.searchPlaceholder')}
             value={localQuery}
             onChange={(e) => setLocalQuery(e.target.value)}
             data-testid="secrets-search"
-            containerClassName="min-w-0 flex-1"
+            className="min-w-0 flex-1"
           />
           {/* Вид записи — второй клиентский фильтр (PROP-145, фаза 5e). */}
-          <label className="block shrink-0 space-y-1 min-w-0 sm:w-44">
-            <span className="block text-xs font-medium text-foreground">
-              {t('secrets.filter.kind')}
-            </span>
-            <select
+          <PanelField label={t('secrets.filter.kind')} className="shrink-0 min-w-0 sm:w-44">
+            <PanelSelect
               value={localKind}
               onChange={(e) => setLocalKind(e.target.value as SecretsKindFilter)}
               aria-label={t('secrets.filter.kind')}
               data-testid={`${testIdPrefix}-kind-filter`}
-              className="w-full min-w-0 rounded-lg border border-border bg-background px-3 py-1 text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
             >
               <option value="all">{t('secrets.filter.kindAll')}</option>
               {VAULT_SECRET_KINDS.map((option) => (
@@ -267,8 +263,8 @@ export function SecretsList({
                   {t(`secrets.kind.${option}`)}
                 </option>
               ))}
-            </select>
-          </label>
+            </PanelSelect>
+          </PanelField>
           {filtersActive && (
             <Button
               variant="ghost"
@@ -304,7 +300,7 @@ export function SecretsList({
         <div
           role="alert"
           data-testid={`${testIdPrefix}-error`}
-          className="rounded-lg bg-destructive/10 p-2 text-xs text-destructive"
+          className="rounded-lg bg-destructive/10 p-3 text-sm text-destructive break-words"
         >
           {error}
         </div>

@@ -105,7 +105,7 @@ export function ReferencesTab({ sessionId }: ReferencesTabProps) {
 
   return (
     <PanelTab>
-      <div className="flex flex-col gap-1.5">
+      <div className="space-y-2">
       {refs.map((ref) => {
         const name =
           ref.label || sessionNames[ref.sessionId] || shortId(ref.sessionId)

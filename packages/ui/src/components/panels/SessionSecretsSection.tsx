@@ -99,7 +99,7 @@ export function SessionSecretsSection({ sessionId, onCountChange }: SessionSecre
       <div
         role="alert"
         data-testid="secrets-session-error"
-        className="rounded-lg bg-destructive/10 p-2 text-xs text-destructive"
+        className="rounded-lg bg-destructive/10 p-3 text-sm text-destructive break-words"
       >
         {error === 'forbidden' ? t('secrets.session.forbidden') : t('secrets.session.loadFailed')}
       </div>

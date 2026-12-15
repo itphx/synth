@@ -11,7 +11,7 @@ import type { MouseEventHandler, ReactNode } from 'react'
 import { useI18n } from '@/lib/i18n'
 import { cn } from '@/lib/utils'
 import { Icon, type IconName } from '@/components/icon/Icon'
-import { Button } from '@/components/ui/button'
+import { PanelIconButton } from '@/components/ui/PanelControls'
 import { InfoField } from '@/components/ui/settings'
 
 /** Тон бейджа карточки. */
@@ -45,6 +45,8 @@ export interface PanelCardBadge {
   label: string
   tone?: PanelCardTone
   testId?: string
+  /** Подсказка при наведении (title). */
+  title?: string
   /** Иконка перед подписью (напр. спиннер выполняющегося прогона). */
   icon?: ReactNode
 }
@@ -113,6 +115,7 @@ function PanelBadge({ badge, defaultTestId }: { badge: PanelCardBadge; defaultTe
     <span
       className={cn(PANEL_BADGE, PANEL_TONE_CLASS[badge.tone ?? 'muted'])}
       data-testid={badge.testId ?? defaultTestId}
+      title={badge.title}
     >
       {badge.icon}
       {badge.label}
@@ -181,12 +184,12 @@ export function PanelCard({
       </div>
 
       {hasBody && (
-        <p
+        <div
           className="break-words text-xs text-muted-foreground"
           data-testid={testId ? `${testId}-body` : undefined}
         >
           {body}
-        </p>
+        </div>
       )}
 
       {error && (
@@ -230,19 +233,15 @@ export function PanelCard({
       {actions && actions.length > 0 && (
         <div className="flex flex-wrap items-center justify-end gap-1">
           {actions.map((action) => (
-            <Button
+            <PanelIconButton
               key={action.key}
-              variant="ghost"
-              size="icon"
-              className={cn(action.destructive && 'hover:text-destructive')}
+              icon={action.icon}
+              label={action.label}
               onClick={action.onClick}
               disabled={action.disabled}
-              title={action.label}
-              aria-label={action.label}
-              data-testid={action.testId ?? (testId ? `${testId}-${action.key}` : undefined)}
-            >
-              <Icon name={action.icon} className="size-4" />
-            </Button>
+              destructive={action.destructive}
+              testId={action.testId ?? (testId ? `${testId}-${action.key}` : undefined)}
+            />
           ))}
         </div>
       )}

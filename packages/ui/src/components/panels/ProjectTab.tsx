@@ -16,11 +16,16 @@ import { Toggle } from '@/components/ui/Toggle'
 import { Button } from '@/components/ui/button'
 import { resolveIconName, resolveIconColor } from '@/lib/entityIcon'
 import { useEntityEditStore } from '@/stores/entityEditStore'
-import { InfoField as Field, InfoSection as Section, MultiSelectField } from '@/components/ui/settings'
+import { InfoField as Field, MultiSelectField } from '@/components/ui/settings'
+import { PanelField, PanelInput, PanelSelect } from '@/components/ui/PanelControls'
+import {
+  PanelBlock,
+  PanelSection,
+} from './PanelSection'
+import { PanelCard, type PanelCardBadge } from '@/components/ui/PanelCard'
 import { DirectoryPickerDialog } from '@/components/ui/DirectoryPickerDialog'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { CreateProjectPopover } from '@/components/panels/CreateProjectPopover'
-import { ExpandableListRow, RowBadge } from '@/components/panels/ExpandableListRow'
 import { SnippetScopeEditor } from '@/components/snippets/SnippetScopeEditor'
 import { ProjectAccessProjectionField } from '@/components/ui/ProjectAccessProjectionField'
 import {
@@ -353,7 +358,7 @@ export function ProjectTab() {
 
     return (
       <PanelTab>
-        <Section title={t('rightPanel.tab.project')}>
+        <PanelBlock title={t('rightPanel.tab.project')}>
           <div className="rounded-lg border border-border bg-surface-inset px-3 py-4 text-center space-y-3">
             <div className="text-xs text-muted-foreground">{t('projectTab.noProject.title')}</div>
             <div className="text-[0.625rem] text-muted-foreground/60">{t('projectTab.noProject.hint')}</div>
@@ -380,19 +385,19 @@ export function ProjectTab() {
                   notify({ text: t('projectTab.noProject.createError'), type: 'error', category: 'error', sessionId: sessionId || undefined })
                 }}
               />
-              <select
+              <PanelSelect
                 value=""
                 onChange={handleAttachProject}
-                className="w-full rounded-md bg-input border border-border px-2 py-1.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                aria-label={t('projectTab.noProject.attachPlaceholder')}
               >
                 <option value="" disabled>{t('projectTab.noProject.attachPlaceholder')}</option>
                 {projects.map((p) => (
                   <option key={p.id} value={p.id}>{p.name}</option>
                 ))}
-              </select>
+              </PanelSelect>
             </div>
           </div>
-        </Section>
+        </PanelBlock>
       </PanelTab>
     )
   }
@@ -535,7 +540,7 @@ export function ProjectTab() {
 
   return (
     <PanelTab>
-      <Section title={t('rightPanel.tab.project')}>
+      <PanelBlock title={t('rightPanel.tab.project')}>
         <div className="space-y-1.5">
           <Field
             label={t('projectTab.info.name')}
@@ -561,10 +566,10 @@ export function ProjectTab() {
           <Field label={t('projectTab.info.creator')} value={project?.owner_id || '—'} />
           <Field label={t('projectTab.info.created')} value={formatDateTime(project?.created_at, locale)} />
         </div>
-      </Section>
+      </PanelBlock>
 
       {/* PROP-054: компактный план — группы по колонкам, полный список — в модальном окне. */}
-      <Section title={t('sessionTab.plan.title')}>
+      <PanelBlock title={t('sessionTab.plan.title')}>
         <PlanSummary
           plan={project?.plan ?? null}
           canEdit={canEditProject}
@@ -573,26 +578,26 @@ export function ProjectTab() {
           onCreatePlan={canEditProject ? () => void handleCreatePlan() : undefined}
           onOpenBoard={() => setWorkTab('board')}
         />
-      </Section>
+      </PanelBlock>
 
       {/* PROP-054: инварианты — под планом: компактное отрендеренное превью + правка в модалке. */}
-      <Section title={t('projectTab.invariants.title')}>
+      <PanelBlock title={t('projectTab.invariants.title')}>
         <InvariantsPreview
           invariants={project?.invariants ?? ''}
           canEdit={canEditProject}
           onEdit={() => setWorkTab('invariants')}
         />
-      </Section>
+      </PanelBlock>
 
-      <Section title={t('projectTab.workspace.title')}>
+      <PanelBlock title={t('projectTab.workspace.title')}>
         <div className="flex gap-2">
-          <input
+          <PanelInput
             type="text"
             value={workspaceDraft}
             onChange={(e) => setWorkspaceDraft(e.target.value)}
             placeholder={t('projectTab.workspace.placeholder')}
             readOnly={workspaceReadOnly}
-            className={`flex-1 min-w-0 rounded-md bg-input border border-border px-2 py-1.5 text-xs font-mono text-foreground focus:outline-none focus:ring-1 focus:ring-ring${workspaceReadOnly ? ' opacity-70 cursor-default' : ''}`}
+            className={`flex-1 font-mono${workspaceReadOnly ? ' cursor-default opacity-70' : ''}`}
             onKeyDown={(e) => !workspaceReadOnly && e.key === 'Enter' && handleSaveWorkspace()}
             data-testid="project-workspace-input"
           />
@@ -623,11 +628,11 @@ export function ProjectTab() {
           </div>
         )}
         <div className="text-[0.625rem] text-muted-foreground/60">{t('projectTab.workspace.hint')}</div>
-      </Section>
+      </PanelBlock>
 
       {/* ADR-140 Ф3: владение проектом — передача другому пользователю. */}
       {project && (
-        <Section title={t('project.access.transfer.title')}>
+        <PanelBlock title={t('project.access.transfer.title')}>
           <ProjectOwnershipBlock
             project={project}
             sessionId={sessionId ?? undefined}
@@ -636,12 +641,12 @@ export function ProjectTab() {
               useProjectsStore.getState().updateProjectInList(updated)
             }}
           />
-        </Section>
+        </PanelBlock>
       )}
 
       {/* PROP-133 §4: блок «Доступ» — три проекции состояния списка доступа. */}
       {canManageAccess && project && (
-        <Section title={t('project.access.title')}>
+        <PanelSection title={t('project.access.title')}>
           <ProjectAccessBlock
             project={project}
             sessionId={sessionId ?? undefined}
@@ -650,7 +655,7 @@ export function ProjectTab() {
               useProjectsStore.getState().updateProjectInList(updated)
             }}
           />
-        </Section>
+        </PanelSection>
       )}
 
       <DirectoryPickerDialog
@@ -662,15 +667,15 @@ export function ProjectTab() {
 
       {/* ADR-114 §9: инвентарь worktree проекта (per-session рабочий каталог). */}
       {project && session && (
-        <Section title={t('worktrees.title')}>
+        <PanelSection title={t('worktrees.title')}>
           <WorktreesBlock projectId={project.id} sessionId={session.id} />
-        </Section>
+        </PanelSection>
       )}
 
       {/* PROP-135 Ф6a/6b-2a: профиль исполнения проекта и потолок профилей.
           Право — управление проектом (owner/LEAD/ADMIN), как workspace/MCP. */}
       {project && (
-        <Section title={t('projectTab.executor.title')}>
+        <PanelBlock title={t('projectTab.executor.title')}>
           <ProjectExecutorBlock
             project={project}
             canManage={canManageMcp}
@@ -680,14 +685,14 @@ export function ProjectTab() {
               useProjectsStore.getState().updateProjectInList(updated)
             }}
           />
-        </Section>
+        </PanelBlock>
       )}
 
       {/* п.13: дефолтный агент/модель проекта и allowlist агентов/моделей.
           Право — управление проектом (owner/LEAD/ADMIN), как у workspace/MCP:
           секция влияет на сессии всех участников. Остальные видят read-only. */}
       {project && (
-        <Section title={t('projectTab.llm.title')}>
+        <PanelBlock title={t('projectTab.llm.title')}>
           <ProjectLlmBlock
             project={project}
             canManage={canManageMcp}
@@ -697,7 +702,7 @@ export function ProjectTab() {
               useProjectsStore.getState().updateProjectInList(updated)
             }}
           />
-        </Section>
+        </PanelBlock>
       )}
 
       <ConfirmDialog
@@ -713,7 +718,7 @@ export function ProjectTab() {
       />
 
       {canManageMcp && (
-        <Section title={t('projectTab.mcp.title')}>
+        <PanelSection title={t('projectTab.mcp.title')}>
           <ProjectMcpBlock
             projectId={projectId}
             mcp={projectMcp}
@@ -725,14 +730,14 @@ export function ProjectTab() {
             isPending={(name) => isPending(`mcp:${name}`)}
             onRegistryChanged={() => setMcpRefreshToken((n) => n + 1)}
           />
-        </Section>
+        </PanelSection>
       )}
 
       {/* PROP-145: секреты проекта живут в правой панели — вкладка «Секреты».
           Здесь осталась только ссылка-переключатель: своей модалки у секретов
           больше нет (решение владельца по дизайну UI). */}
       {project && (
-        <Section title={t('projectTab.secrets.title')}>
+        <PanelBlock title={t('projectTab.secrets.title')}>
           <div className="flex flex-col gap-1.5 min-w-0" data-testid="project-secrets-block">
             <div className="text-[0.625rem] text-muted-foreground/70 break-words">
               {t('projectTab.secrets.description')}
@@ -748,35 +753,35 @@ export function ProjectTab() {
               </Button>
             </div>
           </div>
-        </Section>
+        </PanelBlock>
       )}
 
       {canManageMcp && (
-        <Section title={t('projectTab.skills.title')}>
+        <PanelSection title={t('projectTab.skills.title')}>
           <ProjectSkillsBlock
             skills={projectSkills}
             failed={skillsFailed}
             isPending={(name) => isPending(`skill:${name}`)}
             onToggle={handleToggleProjectSkill}
           />
-        </Section>
+        </PanelSection>
       )}
 
       {/* ADR-126 §4: проектные сниппеты — `#name` в workspace проекта. */}
       {project && (
-        <Section title={t('projectTab.snippets.title')}>
+        <PanelSection title={t('projectTab.snippets.title')}>
           <SnippetScopeEditor
             scope="project"
             projectId={project.id}
             canEdit={canEditProject}
           />
-        </Section>
+        </PanelSection>
       )}
 
       {/* PROP-054: журнал — последние записи страницы; полный список — в модальном окне. */}
-      <Section title={t('projectTab.log.title')}>
+      <PanelSection title={t('projectTab.log.title')}>
         <ProjectJournalPreview projectId={projectId} onOpenAll={() => setWorkTab('journal')} />
-      </Section>
+      </PanelSection>
 
       {/* PROP-054: модальное рабочее окно (доска/ToDo/журнал/инварианты/статистика). */}
       <WorkModal
@@ -971,24 +976,28 @@ function WorktreesBlock({ projectId, sessionId }: { projectId: string; sessionId
 
       {formOpen && (
         <div className="space-y-2 rounded-lg border border-border bg-surface-inset px-3 py-2" data-testid="worktrees-create-form">
-          <input
-            type="text"
-            value={branch}
-            onChange={(e) => setBranch(e.target.value)}
-            placeholder={t('worktrees.form.branchPlaceholder')}
-            aria-label={t('worktrees.form.branch')}
-            className="w-full rounded-md bg-input border border-border px-2 py-1.5 text-xs font-mono text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
-            data-testid="worktrees-branch-input"
-          />
-          <input
-            type="text"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder={t('worktrees.form.namePlaceholder')}
-            aria-label={t('worktrees.form.name')}
-            className="w-full rounded-md bg-input border border-border px-2 py-1.5 text-xs font-mono text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
-            data-testid="worktrees-name-input"
-          />
+          <PanelField label={t('worktrees.form.branch')}>
+            <PanelInput
+              type="text"
+              value={branch}
+              onChange={(e) => setBranch(e.target.value)}
+              placeholder={t('worktrees.form.branchPlaceholder')}
+              aria-label={t('worktrees.form.branch')}
+              className="font-mono"
+              data-testid="worktrees-branch-input"
+            />
+          </PanelField>
+          <PanelField label={t('worktrees.form.name')}>
+            <PanelInput
+              type="text"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder={t('worktrees.form.namePlaceholder')}
+              aria-label={t('worktrees.form.name')}
+              className="font-mono"
+              data-testid="worktrees-name-input"
+            />
+          </PanelField>
           <div className="flex items-center justify-between gap-2">
             <span className="text-[0.625rem] text-muted-foreground/60">{t('worktrees.form.hint')}</span>
             <Button
@@ -1018,72 +1027,79 @@ function WorktreesBlock({ projectId, sessionId }: { projectId: string; sessionId
       )}
 
       {worktrees && worktrees.length > 0 && (
-        <div className="flex flex-col gap-1.5" data-testid="worktrees-list">
-          {worktrees.map((worktree) => (
-            <ExpandableListRow
-              key={worktree.id}
-              testId={`worktree-${worktree.id}`}
-              name={worktree.name}
-              badges={
-                <>
-                  <span className="min-w-0 truncate font-mono text-[0.625rem] text-muted-foreground">
-                    {worktree.branch}
-                  </span>
-                  {worktree.dirty && (
-                    <RowBadge tone="danger" className="worktree-badge">
-                      {t('worktrees.badge.dirty')}
-                    </RowBadge>
-                  )}
-                  {worktree.exists === false && (
-                    <RowBadge tone="muted" className="worktree-badge">
-                      {t('worktrees.badge.missing')}
-                    </RowBadge>
-                  )}
-                  {worktree.attachedSessionId && (
-                    <RowBadge tone="primary" className="worktree-badge">
-                      {t('worktrees.badge.attached')}
-                    </RowBadge>
-                  )}
-                </>
+        <div className="flex min-w-0 flex-col gap-2" data-testid="worktrees-list">
+          <ul className="space-y-2">
+            {worktrees.map((worktree) => {
+              const wtTestId = `worktree-${worktree.id}`
+              const badges: PanelCardBadge[] = [
+                { label: worktree.branch, tone: 'muted', testId: `${wtTestId}-branch` },
+              ]
+              if (worktree.dirty) {
+                badges.push({ label: t('worktrees.badge.dirty'), tone: 'error' })
               }
-              aside={
-                <>
-                  {boundWorktreeId === worktree.id ? (
+              if (worktree.exists === false) {
+                badges.push({ label: t('worktrees.badge.missing'), tone: 'muted' })
+              }
+              if (worktree.attachedSessionId) {
+                badges.push({ label: t('worktrees.badge.attached'), tone: 'primary' })
+              }
+              return (
+                <PanelCard
+                  key={worktree.id}
+                  testId={wtTestId}
+                  title={worktree.name}
+                  badges={badges}
+                  details={{
+                    testId: `${wtTestId}-details`,
+                    content: (
+                      <div className="flex flex-col gap-0.5">
+                        <span className="break-all font-mono" dir="ltr">
+                          {worktree.directory}
+                        </span>
+                        {worktree.attachedSessionId && (
+                          <span>
+                            {t('worktrees.row.session', {
+                              name: sessionName(worktree.attachedSessionId),
+                            })}
+                          </span>
+                        )}
+                      </div>
+                    ),
+                  }}
+                >
+                  <div className="flex flex-wrap items-center justify-end gap-1">
+                    {boundWorktreeId === worktree.id ? (
+                      <Button
+                        variant="outline-muted"
+                        size="sm"
+                        onClick={() => void handleDetach()}
+                        data-testid={`worktree-${worktree.id}-detach`}
+                      >
+                        {t('worktrees.action.detach')}
+                      </Button>
+                    ) : (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => void handleAttach(worktree)}
+                        data-testid={`worktree-${worktree.id}-attach`}
+                      >
+                        {t('worktrees.action.attach')}
+                      </Button>
+                    )}
                     <Button
-                      variant="outline-muted"
+                      variant="danger"
                       size="sm"
-                      onClick={() => void handleDetach()}
-                      data-testid={`worktree-${worktree.id}-detach`}
+                      onClick={() => void handleRemove(worktree)}
+                      data-testid={`worktree-${worktree.id}-remove`}
                     >
-                      {t('worktrees.action.detach')}
+                      {t('worktrees.action.remove')}
                     </Button>
-                  ) : (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => void handleAttach(worktree)}
-                      data-testid={`worktree-${worktree.id}-attach`}
-                    >
-                      {t('worktrees.action.attach')}
-                    </Button>
-                  )}
-                  <Button
-                    variant="danger"
-                    size="sm"
-                    onClick={() => void handleRemove(worktree)}
-                    data-testid={`worktree-${worktree.id}-remove`}
-                  >
-                    {t('worktrees.action.remove')}
-                  </Button>
-                </>
-              }
-              details={
-                worktree.attachedSessionId
-                  ? t('worktrees.row.session', { name: sessionName(worktree.attachedSessionId) })
-                  : undefined
-              }
-            />
-          ))}
+                  </div>
+                </PanelCard>
+              )
+            })}
+          </ul>
         </div>
       )}
     </div>
@@ -1372,15 +1388,13 @@ function ProjectExecutorBlock({
       {/* Подсекция «Исполнитель». */}
       <div className="flex min-w-0 flex-col gap-2" data-testid="project-executor-exec">
         <span className="text-xs font-medium text-foreground">{t('projectTab.executor.execSection')}</span>
-        <label className="flex flex-col gap-1 text-xs text-muted-foreground">
-          <span>{t('projectTab.executor.profile')}</span>
-          <select
+        <PanelField label={t('projectTab.executor.profile')}>
+          <PanelSelect
             value={profileDraft}
             onChange={(e) => setProfileDraft(e.target.value)}
             disabled={!canManage || busy || allowedDraft.length === 0}
             aria-label={t('projectTab.executor.profile')}
             data-testid="project-executor-profile"
-            className="w-full rounded-md bg-input border border-border px-2 py-1.5 text-xs font-mono text-foreground focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-60"
           >
             <option value="">{defaultProfileLabel}</option>
             {profileNames.map((name) => (
@@ -1388,8 +1402,8 @@ function ProjectExecutorBlock({
                 {name}
               </option>
             ))}
-          </select>
-        </label>
+          </PanelSelect>
+        </PanelField>
 
         <div className="flex flex-col gap-1" data-testid="project-executor-allowed">
           <span className="text-xs text-muted-foreground">{t('projectTab.executor.allowed')}</span>
@@ -1425,15 +1439,13 @@ function ProjectExecutorBlock({
         data-testid="project-browser-profile"
       >
         <span className="text-xs font-medium text-foreground">{t('projectTab.executor.browserSection')}</span>
-        <label className="flex flex-col gap-1 text-xs text-muted-foreground">
-          <span>{t('projectTab.executor.browserProfile')}</span>
-          <select
+        <PanelField label={t('projectTab.executor.browserProfile')}>
+          <PanelSelect
             value={browserProfileDraft}
             onChange={(e) => setBrowserProfileDraft(e.target.value)}
             disabled={!canManage || busy || browserAllowedDraft.length === 0}
             aria-label={t('projectTab.executor.browserProfile')}
             data-testid="project-browser-profile-select"
-            className="w-full rounded-md bg-input border border-border px-2 py-1.5 text-xs font-mono text-foreground focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-60"
           >
             <option value="">{defaultBrowserProfileLabel}</option>
             {browserNames.map((name) => (
@@ -1441,8 +1453,8 @@ function ProjectExecutorBlock({
                 {name}
               </option>
             ))}
-          </select>
-        </label>
+          </PanelSelect>
+        </PanelField>
 
         <div className="flex flex-col gap-1" data-testid="project-browser-allowed">
           <span className="text-xs text-muted-foreground">{t('projectTab.executor.allowedBrowserProfiles')}</span>
@@ -1673,94 +1685,112 @@ function ProjectMcpBlock({
           <div className="text-xs text-muted-foreground">{t('projectTab.mcp.empty')}</div>
         </div>
       ) : (
-        <div className="flex flex-col gap-1.5" data-testid="project-mcp-list">
-          {mcp.knownServers.map((name) => {
-            const entry = entryByName.get(name)
-            // PROP-146: проектная запись проекта — своя у проекта, поэтому его
-            // имя/подключение правятся здесь, а не в админской панели.
-            const isProjectEntry = entry?.origin === 'project'
-            // PROP-125: серверный источник — по карте источников или по удалённому проекту.
-            const isServerSource = sources[name] === 'server' || remote === true
-            const enabled = mcp.enabled.includes(name) || mcp.defaultOn.includes(name)
-            const defaultOn = mcp.defaultOn.includes(name)
-            return (
-              <ExpandableListRow
-                key={name}
-                testId={`project-mcp-${name}`}
-                name={name}
-                badges={
-                  <>
-                    {entry ? (
-                      <RowBadge tone={isProjectEntry ? 'neutral' : 'primary'}>
-                        {isProjectEntry
-                          ? t('projectTab.mcp.originProject')
-                          : t('projectTab.mcp.originInstance')}
-                      </RowBadge>
-                    ) : undefined}
-                    {isServerSource ? <RowBadge tone="primary">{t('projectTab.mcp.source.server')}</RowBadge> : undefined}
-                    {/* PROP-145: запись со ссылкой на секрет vault — имя секрета
-                        (значения секрета в UI нет). */}
-                    {entry?.config.auth?.kind === 'secret' && (
-                      <span
-                        className="text-[0.625rem] text-muted-foreground"
-                        data-testid={`project-mcp-${name}-secret`}
-                      >
-                        {secretLabel(entry.config.auth)}
-                      </span>
-                    )}
-                  </>
+        <div className="flex min-w-0 flex-col gap-2" data-testid="project-mcp-list">
+          <ul className="space-y-2">
+            {mcp.knownServers.map((name) => {
+              const entry = entryByName.get(name)
+              // PROP-146: проектная запись проекта — своя у проекта, поэтому его
+              // имя/подключение правятся здесь, а не в админской панели.
+              const isProjectEntry = entry?.origin === 'project'
+              // PROP-125: серверный источник — по карте источников или по удалённому проекту.
+              const isServerSource = sources[name] === 'server' || remote === true
+              const enabled = mcp.enabled.includes(name) || mcp.defaultOn.includes(name)
+              const defaultOn = mcp.defaultOn.includes(name)
+              const mcpTestId = `project-mcp-${name}`
+              const badges: PanelCardBadge[] = []
+              if (entry) {
+                badges.push({
+                  label: isProjectEntry
+                    ? t('projectTab.mcp.originProject')
+                    : t('projectTab.mcp.originInstance'),
+                  tone: isProjectEntry ? 'muted' : 'primary',
+                  testId: `${mcpTestId}-origin`,
+                })
+              }
+              if (isServerSource) {
+                badges.push({
+                  label: t('projectTab.mcp.source.server'),
+                  tone: 'primary',
+                  testId: `${mcpTestId}-source`,
+                })
+              }
+              // PROP-145: запись со ссылкой на секрет vault — имя секрета
+              // (значения секрета в UI нет).
+              if (entry?.config.auth?.kind === 'secret') {
+                const label = secretLabel(entry.config.auth)
+                if (label !== null) {
+                  badges.push({
+                    label,
+                    tone: 'muted',
+                    testId: `${mcpTestId}-secret`,
+                  })
                 }
-                aside={
-                  isProjectEntry ? (
-                    <>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="shrink-0"
-                        onClick={() => entry && editor.openEdit(entry)}
-                        aria-label={t('mcp.edit')}
-                        data-testid={`project-mcp-${name}-edit`}
-                      >
-                        <Icon name="edit-2" className="size-4" />
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="shrink-0 hover:text-destructive"
-                        onClick={() => entry && editor.setDeleteTarget(entry)}
-                        aria-label={t('mcp.delete')}
-                        data-testid={`project-mcp-${name}-delete`}
-                      >
-                        <Icon name="delete-bin" className="size-4" />
-                      </Button>
-                    </>
-                  ) : (
-                    <>
-                      <label className="flex items-center gap-1">
-                        <span className="text-[0.625rem] text-muted-foreground">{t('projectTab.mcp.available')}</span>
-                        <Toggle
-                          enabled={enabled}
-                          onToggle={() => onToggle(name, 'enabled')}
-                          pending={isPending(name)}
-                          ariaLabel={`${name}: ${t('projectTab.mcp.available')}`}
-                        />
-                      </label>
-                      <label className="flex items-center gap-1">
-                        <span className="text-[0.625rem] text-muted-foreground">{t('projectTab.mcp.defaultOn')}</span>
-                        <Toggle
-                          enabled={defaultOn}
-                          onToggle={() => onToggle(name, 'defaultOn')}
-                          pending={isPending(name)}
-                          ariaLabel={`${name}: ${t('projectTab.mcp.defaultOn')}`}
-                        />
-                      </label>
-                    </>
-                  )
-                }
-                details={isProjectEntry ? t('projectTab.mcp.projectHint') : entry ? t('projectTab.mcp.systemHint') : undefined}
-              />
-            )
-          })}
+              }
+              const detailsText = isProjectEntry
+                ? t('projectTab.mcp.projectHint')
+                : entry
+                  ? t('projectTab.mcp.systemHint')
+                  : undefined
+              return (
+                <PanelCard
+                  key={name}
+                  testId={mcpTestId}
+                  title={name}
+                  badges={badges}
+                  aside={
+                    isProjectEntry ? undefined : (
+                      <>
+                        <label className="flex items-center gap-1">
+                          <span className="text-[0.625rem] text-muted-foreground">{t('projectTab.mcp.available')}</span>
+                          <Toggle
+                            enabled={enabled}
+                            onToggle={() => onToggle(name, 'enabled')}
+                            pending={isPending(name)}
+                            ariaLabel={`${name}: ${t('projectTab.mcp.available')}`}
+                          />
+                        </label>
+                        <label className="flex items-center gap-1">
+                          <span className="text-[0.625rem] text-muted-foreground">{t('projectTab.mcp.defaultOn')}</span>
+                          <Toggle
+                            enabled={defaultOn}
+                            onToggle={() => onToggle(name, 'defaultOn')}
+                            pending={isPending(name)}
+                            ariaLabel={`${name}: ${t('projectTab.mcp.defaultOn')}`}
+                          />
+                        </label>
+                      </>
+                    )
+                  }
+                  details={
+                    detailsText
+                      ? { testId: `${mcpTestId}-details`, content: <span>{detailsText}</span> }
+                      : undefined
+                  }
+                  actions={
+                    isProjectEntry
+                      ? [
+                          {
+                            key: 'edit',
+                            icon: 'edit-2',
+                            label: t('mcp.edit'),
+                            onClick: () => entry && editor.openEdit(entry),
+                            testId: `${mcpTestId}-edit`,
+                          },
+                          {
+                            key: 'delete',
+                            icon: 'delete-bin',
+                            label: t('mcp.delete'),
+                            onClick: () => entry && editor.setDeleteTarget(entry),
+                            destructive: true,
+                            testId: `${mcpTestId}-delete`,
+                          },
+                        ]
+                      : undefined
+                  }
+                />
+              )
+            })}
+          </ul>
           <p className="text-[0.625rem] text-muted-foreground/60">{t('projectTab.mcp.hint')}</p>
         </div>
       )}
@@ -1810,47 +1840,55 @@ function ProjectSkillsBlock({
   }
 
   return (
-    <div className="flex flex-col gap-1.5" data-testid="project-skills-list">
-      {skills.skills.map((skill: EffectiveSkillEntry) => {
-        const enabled = skills.enabled.includes(skill.name) || skills.defaultOn.includes(skill.name)
-        const defaultOn = skills.defaultOn.includes(skill.name)
-        return (
-          <ExpandableListRow
-            key={skill.name}
-            testId={`project-skill-${skill.name}`}
-            name={skill.name}
-            badges={
-              <>
-                <RowBadge tone="neutral">{t(`skills.scope.${skill.scope}`)}</RowBadge>
-                {!skill.trusted && <RowBadge tone="danger">{t('skills.untrusted')}</RowBadge>}
-              </>
-            }
-            aside={
-              <>
-                <label className="flex items-center gap-1">
-                  <span className="text-[0.625rem] text-muted-foreground">{t('projectTab.skills.available')}</span>
-                  <Toggle
-                    enabled={enabled}
-                    onToggle={() => onToggle(skill.name, 'enabled')}
-                    pending={isPending(skill.name)}
-                    ariaLabel={`${skill.name}: ${t('projectTab.skills.available')}`}
-                  />
-                </label>
-                <label className="flex items-center gap-1">
-                  <span className="text-[0.625rem] text-muted-foreground">{t('projectTab.skills.defaultOn')}</span>
-                  <Toggle
-                    enabled={defaultOn}
-                    onToggle={() => onToggle(skill.name, 'defaultOn')}
-                    pending={isPending(skill.name)}
-                    ariaLabel={`${skill.name}: ${t('projectTab.skills.defaultOn')}`}
-                  />
-                </label>
-              </>
-            }
-            details={skill.description || undefined}
-          />
-        )
-      })}
+    <div className="flex min-w-0 flex-col gap-2" data-testid="project-skills-list">
+      <ul className="space-y-2">
+        {skills.skills.map((skill: EffectiveSkillEntry) => {
+          const enabled = skills.enabled.includes(skill.name) || skills.defaultOn.includes(skill.name)
+          const defaultOn = skills.defaultOn.includes(skill.name)
+          const skillTestId = `project-skill-${skill.name}`
+          const badges: PanelCardBadge[] = [
+            { label: t(`skills.scope.${skill.scope}`), tone: 'muted' },
+          ]
+          if (!skill.trusted) {
+            badges.push({ label: t('skills.untrusted'), tone: 'error' })
+          }
+          return (
+            <PanelCard
+              key={skill.name}
+              testId={skillTestId}
+              title={skill.name}
+              badges={badges}
+              aside={
+                <>
+                  <label className="flex items-center gap-1">
+                    <span className="text-[0.625rem] text-muted-foreground">{t('projectTab.skills.available')}</span>
+                    <Toggle
+                      enabled={enabled}
+                      onToggle={() => onToggle(skill.name, 'enabled')}
+                      pending={isPending(skill.name)}
+                      ariaLabel={`${skill.name}: ${t('projectTab.skills.available')}`}
+                    />
+                  </label>
+                  <label className="flex items-center gap-1">
+                    <span className="text-[0.625rem] text-muted-foreground">{t('projectTab.skills.defaultOn')}</span>
+                    <Toggle
+                      enabled={defaultOn}
+                      onToggle={() => onToggle(skill.name, 'defaultOn')}
+                      pending={isPending(skill.name)}
+                      ariaLabel={`${skill.name}: ${t('projectTab.skills.defaultOn')}`}
+                    />
+                  </label>
+                </>
+              }
+              details={
+                skill.description
+                  ? { testId: `${skillTestId}-details`, content: <span>{skill.description}</span> }
+                  : undefined
+              }
+            />
+          )
+        })}
+      </ul>
       <p className="text-[0.625rem] text-muted-foreground/60">{t('projectTab.skills.hint')}</p>
     </div>
   )
@@ -2051,13 +2089,12 @@ function ProjectAccessBlock({
 
       {hasUsers && projection === 'selected' && (
         <div className="flex min-w-0 flex-col gap-2" data-testid="project-access-selected-users">
-          <input
+          <PanelInput
             type="search"
             value={directory.query}
             onChange={(e) => directory.setQuery(e.target.value)}
             placeholder={t('project.access.usersSearch')}
             aria-label={t('project.access.usersSearch')}
-            className="w-full min-w-0 rounded-md bg-input border border-border px-2 py-1.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
             data-testid="project-access-user-search"
           />
           <MultiSelectField
@@ -2080,36 +2117,46 @@ function ProjectAccessBlock({
             </div>
           )}
           {selectedIds.length > 0 && (
-            <div className="flex flex-col gap-1" data-testid="project-access-roles">
+            <ul className="space-y-2" data-testid="project-access-roles">
               {selectedIds.map((id) => (
-                <div key={id} className="flex items-center justify-between gap-2">
-                  <span className="min-w-0 truncate text-xs text-foreground">{userLabel(id)}</span>
-                  <select
-                    value={members[id]}
-                    onChange={(e) =>
-                      handleRoleChange(id, e.target.value as ProjectGrantRole)
-                    }
-                    aria-label={t('project.access.roleOf', { name: userLabel(id) })}
-                    data-testid={`project-access-role-${id}`}
-                    className="shrink-0 rounded-md bg-input border border-border px-2 py-1 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
-                  >
-                    <option value="viewer">{t('project.access.role.viewer')}</option>
-                    <option value="editor">{t('project.access.role.editor')}</option>
-                  </select>
-                </div>
+                <PanelCard
+                  key={id}
+                  testId={`project-access-user-role-${id}`}
+                  title={userLabel(id)}
+                  badges={[
+                    {
+                      label: t(`project.access.role.${members[id]}`),
+                      tone: members[id] === 'editor' ? 'primary' : 'muted',
+                      testId: `project-access-user-role-badge-${id}`,
+                    },
+                  ]}
+                  aside={
+                    <PanelSelect
+                      value={members[id]}
+                      onChange={(e) =>
+                        handleRoleChange(id, e.target.value as ProjectGrantRole)
+                      }
+                      aria-label={t('project.access.roleOf', { name: userLabel(id) })}
+                      data-testid={`project-access-role-${id}`}
+                      className="shrink-0"
+                    >
+                      <option value="viewer">{t('project.access.role.viewer')}</option>
+                      <option value="editor">{t('project.access.role.editor')}</option>
+                    </PanelSelect>
+                  }
+                />
               ))}
-            </div>
+            </ul>
           )}
 
           {/* ADR-140 Ф2: гранты группам — вторая ось того же списка доступа. */}
           <div className="flex min-w-0 flex-col gap-2" data-testid="project-access-groups">
-            <input
+            <PanelInput
               type="search"
               value={groupsCatalog.query}
               onChange={(e) => groupsCatalog.setQuery(e.target.value)}
               placeholder={t('project.access.groups.search')}
               aria-label={t('project.access.groups.search')}
-              className="w-full min-w-0 rounded-md bg-input border border-border px-2 py-1.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
               data-testid="project-access-group-search"
             />
             <MultiSelectField
@@ -2131,59 +2178,75 @@ function ProjectAccessBlock({
               </div>
             )}
             {selectedGroupNames.length > 0 && (
-              <div className="flex flex-col gap-1" data-testid="project-access-group-roles">
+              <ul className="space-y-2" data-testid="project-access-group-roles">
                 {groupsInCatalog.map((name) => (
-                  <div key={name} className="flex items-center justify-between gap-2">
-                    <span className="min-w-0 truncate text-xs text-foreground">{name}</span>
-                    <select
-                      value={groupMembers[name]}
-                      onChange={(e) =>
-                        handleGroupRoleChange(name, e.target.value as ProjectGrantRole)
-                      }
-                      aria-label={t('project.access.groups.roleOf', { name })}
-                      data-testid={`project-access-group-role-${name}`}
-                      className="shrink-0 rounded-md bg-input border border-border px-2 py-1 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
-                    >
-                      <option value="viewer">{t('project.access.role.viewer')}</option>
-                      <option value="editor">{t('project.access.role.editor')}</option>
-                    </select>
-                  </div>
-                ))}
-                {/* Грант вне каталога: сохраняем и даём снять явно. */}
-                {groupsOutsideCatalog.map((name) => (
-                  <div
+                  <PanelCard
                     key={name}
-                    className="flex items-center justify-between gap-2"
-                    data-testid={`project-access-group-outside-${name}`}
-                  >
-                    <span className="min-w-0 truncate text-xs text-muted-foreground">
-                      {t('project.access.groups.notInCatalog', { name })}
-                    </span>
-                    <span className="flex shrink-0 items-center gap-1">
-                      <select
+                    testId={`project-access-group-card-${name}`}
+                    title={name}
+                    badges={[
+                      {
+                        label: t(`project.access.role.${groupMembers[name]}`),
+                        tone: groupMembers[name] === 'editor' ? 'primary' : 'muted',
+                        testId: `project-access-group-role-badge-${name}`,
+                      },
+                    ]}
+                    aside={
+                      <PanelSelect
                         value={groupMembers[name]}
                         onChange={(e) =>
                           handleGroupRoleChange(name, e.target.value as ProjectGrantRole)
                         }
                         aria-label={t('project.access.groups.roleOf', { name })}
                         data-testid={`project-access-group-role-${name}`}
-                        className="rounded-md bg-input border border-border px-2 py-1 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                        className="shrink-0"
                       >
                         <option value="viewer">{t('project.access.role.viewer')}</option>
                         <option value="editor">{t('project.access.role.editor')}</option>
-                      </select>
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveGroup(name)}
-                        className="rounded border border-border px-2 py-1 text-[0.625rem] text-muted-foreground hover:text-foreground"
-                        data-testid={`project-access-group-remove-${name}`}
-                      >
-                        {t('project.access.groups.remove')}
-                      </button>
-                    </span>
-                  </div>
+                      </PanelSelect>
+                    }
+                  />
                 ))}
-              </div>
+                {/* Грант вне каталога: сохраняем и даём снять явно. */}
+                {groupsOutsideCatalog.map((name) => (
+                  <PanelCard
+                    key={name}
+                    testId={`project-access-group-outside-${name}`}
+                    title={t('project.access.groups.notInCatalog', { name })}
+                    badges={[
+                      {
+                        label: t(`project.access.role.${groupMembers[name]}`),
+                        tone: groupMembers[name] === 'editor' ? 'primary' : 'muted',
+                        testId: `project-access-group-role-badge-${name}`,
+                      },
+                    ]}
+                    aside={
+                      <PanelSelect
+                        value={groupMembers[name]}
+                        onChange={(e) =>
+                          handleGroupRoleChange(name, e.target.value as ProjectGrantRole)
+                        }
+                        aria-label={t('project.access.groups.roleOf', { name })}
+                        data-testid={`project-access-group-role-${name}`}
+                        className="shrink-0"
+                      >
+                        <option value="viewer">{t('project.access.role.viewer')}</option>
+                        <option value="editor">{t('project.access.role.editor')}</option>
+                      </PanelSelect>
+                    }
+                    actions={[
+                      {
+                        key: 'remove',
+                        icon: 'close',
+                        label: t('project.access.groups.remove'),
+                        onClick: () => handleRemoveGroup(name),
+                        destructive: true,
+                        testId: `project-access-group-remove-${name}`,
+                      },
+                    ]}
+                  />
+                ))}
+              </ul>
             )}
           </div>
         </div>
@@ -2352,13 +2415,12 @@ function ProjectOwnershipBlock({
 
       {canTransfer && pickerOpen && (
         <div className="flex min-w-0 flex-col gap-1.5" data-testid="project-transfer-picker">
-          <input
+          <PanelInput
             type="search"
             value={directory.query}
             onChange={(e) => directory.setQuery(e.target.value)}
             placeholder={t('project.access.usersSearch')}
             aria-label={t('project.access.usersSearch')}
-            className="w-full min-w-0 rounded-md bg-input border border-border px-2 py-1.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
             data-testid="project-transfer-search"
           />
           {!directory.loading && candidates.length === 0 && (
@@ -2518,32 +2580,40 @@ function ProjectJournalPreview({
   const total = page?.total ?? 0
 
   return (
-    <div className="flex min-w-0 flex-col gap-1.5" data-testid="project-journal">
+    <div className="flex min-w-0 flex-col gap-2" data-testid="project-journal">
       {!page?.loading && entries.length === 0 && (
         <div className="rounded-lg border border-border bg-surface-inset px-3 py-2">
           <div className="text-xs text-muted-foreground">{t('work.journal.empty')}</div>
         </div>
       )}
 
-      {entries.map((entry) => (
-        <div
-          key={entry.id}
-          className="min-w-0 rounded-md border border-border bg-input px-2 py-1.5"
-          data-testid={`project-journal-entry-${entry.id}`}
-        >
-          <div className="flex min-w-0 items-center gap-1.5 text-[0.625rem] text-muted-foreground/60">
-            <span className="min-w-0 truncate">{entry.author ?? t('work.journal.unknownAuthor')}</span>
-            <span className="shrink-0">{formatDateTime(entry.created_at, locale)}</span>
-          </div>
-          <MarkdownText
-            content={entry.text}
-            mode="plain"
-            maxLength={200}
-            className="text-xs"
-            testId={`project-journal-entry-${entry.id}-text`}
-          />
-        </div>
-      ))}
+      {entries.length > 0 && (
+        <ul className="space-y-2">
+          {entries.map((entry) => (
+            <PanelCard
+              key={entry.id}
+              testId={`project-journal-entry-${entry.id}`}
+              title={entry.author ?? t('work.journal.unknownAuthor')}
+              badges={[
+                {
+                  label: formatDateTime(entry.created_at, locale),
+                  tone: 'muted',
+                  testId: `project-journal-entry-${entry.id}-date`,
+                },
+              ]}
+              body={
+                <MarkdownText
+                  content={entry.text}
+                  mode="plain"
+                  maxLength={200}
+                  className="text-xs"
+                  testId={`project-journal-entry-${entry.id}-text`}
+                />
+              }
+            />
+          ))}
+        </ul>
+      )}
 
       <button
         type="button"

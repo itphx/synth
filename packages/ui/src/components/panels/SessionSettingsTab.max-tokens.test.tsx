@@ -238,8 +238,8 @@ describe('SessionSettingsTab — лимит ответа (maxTokens, 0 = авт�
 
     await typeInto(input, '999999')
     // Меняем тумблер Debug — сохраняется тело целиком.
-    const debugSection = [...container.querySelectorAll('div')].find(
-      (d) => d.firstElementChild?.textContent?.trim() === 'Debug',
+    const debugSection = [...container.querySelectorAll('section')].find(
+      (s) => s.firstElementChild?.textContent?.trim() === 'Debug',
     ) as HTMLElement
     const toggle = debugSection.querySelector('button[role="switch"]') as HTMLButtonElement
     await act(async () => {

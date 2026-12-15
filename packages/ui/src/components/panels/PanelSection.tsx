@@ -5,45 +5,73 @@
 // рисуется в `TerminalsSection`, остальные — в `ProcessesTab`, поэтому формат
 // задан здесь: иначе секции разъедутся по вёрстке.
 //
-// `PanelSection` — карточка-секция (заголовок + содержимое в рамке). Тот же вид,
-// что был у локальной `Section` в «Статистике»; вынесен сюда, чтобы карточки
-// «Статистики» и «Секретов» не расходились по отступам и типографике.
+// Два варианта раскладки:
+//   • `PanelSection` — плоская секция (заголовок + содержимое без рамки) со
+//     списком `PanelCard`: для динамических списков объектов. Счётчик в
+//     заголовке — только число («ЗАГОЛОВОК · 3»), без слова-единицы.
+//   • `PanelBlock` — блок-карточка в рамке (`rounded-lg border bg-card p-3`)
+//     для фиксированных наборов: метрики, поля, настройки.
 
 import type { ReactNode } from 'react'
 
 import { Icon, type IconName } from '@/components/icon/Icon'
 
 export interface PanelSectionProps {
-  title: string
+  title: ReactNode
   children: ReactNode
-  /** Основа `data-testid` карточки. */
+  /** Числовой счётчик справа от заголовка («ЗАГОЛОВОК · 3»); без него «·» нет. */
+  count?: string
+  /** Действия справа от заголовка (кнопка «+» и т.п.). */
+  actions?: ReactNode
+  /** Основа `data-testid` секции и её заголовка/счётчика. */
   testId?: string
-  /** `data-testid` заголовка (нужен потребителям, которые ищут заголовок). */
-  titleTestId?: string
 }
 
-/** Карточка-секция: заголовок и содержимое в рамке (статичная, без сворачивания). */
-export function PanelSection({ title, children, testId, titleTestId }: PanelSectionProps) {
+/** Плоская секция: заголовок и содержимое без рамки-карточки. */
+export function PanelSection({ title, children, count, actions, testId }: PanelSectionProps) {
   return (
-    <div className="rounded-lg border border-border bg-card p-3" data-testid={testId}>
-      <h4
-        className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground"
-        data-testid={titleTestId}
-      >
-        {title}
-      </h4>
-      <div className="space-y-2">{children}</div>
-    </div>
+    <section className="space-y-2 min-w-0" data-testid={testId}>
+      <PanelSectionHeader title={title} count={count} testId={testId} actions={actions} />
+      {children}
+    </section>
+  )
+}
+
+export interface PanelBlockProps {
+  /** Заголовок блока; без него шапка не рисуется. */
+  title?: ReactNode
+  /** Действия справа от заголовка (кнопка «+» и т.п.). */
+  actions?: ReactNode
+  /** Основа `data-testid` блока и его шапки. */
+  testId?: string
+  children: ReactNode
+}
+
+/**
+ * Блок-карточка правой панели для фиксированных наборов (метрики, поля,
+ * настройки): рамка и отступы, шапка — тот же `PanelSectionHeader` без счётчика.
+ */
+export function PanelBlock({ title, actions, testId, children }: PanelBlockProps) {
+  return (
+    <section
+      className="min-w-0 rounded-lg border border-border bg-card p-3 space-y-2"
+      data-testid={testId}
+    >
+      {title !== undefined && (
+        <PanelSectionHeader title={title} testId={testId} actions={actions} />
+      )}
+      {children}
+    </section>
   )
 }
 
 export interface PanelSectionHeaderProps {
   /** Заголовок секции («Терминалы», «Фоновые процессы», «Саб-агенты»). */
-  title: string
-  /** Подпись со счётчиком (уже отформатированная: «2 терминала»). */
-  count: string
-  /** Идентификатор секции — основа `data-testid`. */
-  testId: string
+  title: ReactNode
+  /** Числовой счётчик (без слова-единицы); без него «·» не рисуется. */
+  count?: string
+  /** Идентификатор секции — основа `data-testid`; без него атрибуты не ставятся. */
+  testId?: string
   /** Действия справа от заголовка (кнопка «+» и т.п.). */
   actions?: ReactNode
 }
@@ -51,17 +79,26 @@ export interface PanelSectionHeaderProps {
 /** Шапка секции: заголовок, счётчик и действия справа. */
 export function PanelSectionHeader({ title, count, testId, actions }: PanelSectionHeaderProps) {
   return (
-    <div className="flex items-center justify-between gap-2">
+    <div className="flex min-h-4 items-center justify-between gap-2">
       <span className="flex min-w-0 items-baseline gap-1.5 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-        <span className="truncate" data-testid={`${testId}-title`}>
+        <span className="truncate" data-testid={testId ? `${testId}-title` : undefined}>
           {title}
         </span>
-        <span aria-hidden="true">·</span>
-        <span className="shrink-0 normal-case" data-testid={`${testId}-count`}>
-          {count}
-        </span>
+        {count !== undefined && (
+          <>
+            <span aria-hidden="true">·</span>
+            <span
+              className="shrink-0 normal-case"
+              data-testid={testId ? `${testId}-count` : undefined}
+            >
+              {count}
+            </span>
+          </>
+        )}
       </span>
-      {actions !== undefined && <div className="flex shrink-0 items-center gap-1">{actions}</div>}
+      {actions !== undefined && (
+        <div className="flex shrink-0 items-center gap-1 -my-1">{actions}</div>
+      )}
     </div>
   )
 }

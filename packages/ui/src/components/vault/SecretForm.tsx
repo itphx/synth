@@ -16,7 +16,8 @@ import {
   type SecretTouchedKey,
 } from '@/lib/vault/secretValidation'
 import { Button } from '@/components/ui/button'
-import { TextArea, TextField } from '@/components/ui/settings'
+import { PanelField, PanelInput, PanelSelect } from '@/components/ui/PanelControls'
+import { TextArea } from '@/components/ui/settings'
 import { SecretValueFields } from './SecretValueFields'
 
 export type { SecretFormValues }
@@ -29,7 +30,7 @@ export { secretFormValues }
 const PAIR_GRID_CLASS = 'grid grid-cols-1 items-end gap-2 sm:grid-cols-2 min-w-0'
 
 /** Класс ячейки пары: одинаковая высота строки подписи (одна строка лейбла). */
-const PAIR_FIELD_CLASS = 'min-w-0 [&>label]:min-h-5'
+const PAIR_FIELD_CLASS = 'min-w-0 [&>span:first-child]:min-h-5'
 
 export interface SecretFormProps {
   /**
@@ -156,21 +157,25 @@ export function SecretForm({
         <div
           role="alert"
           data-testid={`${testIdPrefix}-error`}
-          className="rounded-lg bg-destructive/10 p-2 text-xs text-destructive"
+          className="rounded-lg bg-destructive/10 p-3 text-sm text-destructive break-words"
         >
           {error}
         </div>
       )}
 
-      <TextField
-        label={t('secrets.form.name')}
-        value={values.name}
-        onChange={(e) => change({ name: e.target.value })}
-        error={errorText('name')}
-        placeholder={t('secrets.form.namePlaceholder')}
-        required
-        data-testid={`${testIdPrefix}-name`}
-      />
+      <PanelField label={t('secrets.form.name')}>
+        <PanelInput
+          value={values.name}
+          onChange={(e) => change({ name: e.target.value })}
+          placeholder={t('secrets.form.namePlaceholder')}
+          required
+          aria-invalid={!!errorText('name') || undefined}
+          data-testid={`${testIdPrefix}-name`}
+        />
+        {errorText('name') && (
+          <span className="block text-xs text-destructive">{errorText('name')}</span>
+        )}
+      </PanelField>
 
       {/* Описание (PROP-145, шаг 2c): необязательные метаданные, до 500 символов. */}
       <div className="space-y-1 min-w-0">
@@ -202,22 +207,20 @@ export function SecretForm({
 
       {mode === 'create' && (
         <>
-          <label className="block space-y-1 min-w-0">
-            <span className="block text-xs font-medium text-foreground">{t('secrets.form.kind')}</span>
-            <select
+          <PanelField label={t('secrets.form.kind')}>
+            <PanelSelect
               value={values.kind}
               onChange={(e) => change({ kind: e.target.value as VaultSecretKind })}
               aria-label={t('secrets.form.kind')}
               data-testid={`${testIdPrefix}-kind`}
-              className="w-full min-w-0 rounded-lg border border-border bg-background px-3 py-1 text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
             >
               {VAULT_SECRET_KINDS.map((kind) => (
                 <option key={kind} value={kind}>
                   {t(`secrets.kind.${kind}`)}
                 </option>
               ))}
-            </select>
-          </label>
+            </PanelSelect>
+          </PanelField>
 
           {kindHint && (
             <p
@@ -246,53 +249,64 @@ export function SecretForm({
           значения в метаданных нет, оно вводится заново в «Ротировать». */}
       {mode === 'edit' && values.kind === 'token' && (
         <div className={PAIR_GRID_CLASS} data-testid={`${testIdPrefix}-pair-token`}>
-          <TextField
-            label={t('secrets.form.header')}
-            // Дефолт — подсказкой в поле, а не «(по умолчанию …)» в подписи.
-            placeholder="Authorization"
-            value={values.header}
-            onChange={(e) => change({ header: e.target.value })}
-            error={errorText('header')}
-            description={t('secrets.form.headerHint')}
-            mono
-            containerClassName={PAIR_FIELD_CLASS}
-            data-testid={`${testIdPrefix}-header`}
-          />
-          <TextField
-            label={t('secrets.form.prefix')}
-            placeholder="Bearer "
-            value={values.prefix}
-            onChange={(e) => change({ prefix: e.target.value })}
-            description={t('secrets.form.prefixHint')}
-            mono
-            containerClassName={PAIR_FIELD_CLASS}
-            data-testid={`${testIdPrefix}-prefix`}
-          />
+          <PanelField label={t('secrets.form.header')} className={PAIR_FIELD_CLASS}>
+            <PanelInput
+              // Дефолт — подсказкой в поле, а не «(по умолчанию …)» в подписи.
+              placeholder="Authorization"
+              value={values.header}
+              onChange={(e) => change({ header: e.target.value })}
+              className={cn('font-mono', errorText('header') && 'border-destructive')}
+              data-testid={`${testIdPrefix}-header`}
+            />
+            <span className="block text-xs text-muted-foreground break-words">
+              {t('secrets.form.headerHint')}
+            </span>
+            {errorText('header') && (
+              <span className="block text-xs text-destructive">{errorText('header')}</span>
+            )}
+          </PanelField>
+          <PanelField label={t('secrets.form.prefix')} className={PAIR_FIELD_CLASS}>
+            <PanelInput
+              placeholder="Bearer "
+              value={values.prefix}
+              onChange={(e) => change({ prefix: e.target.value })}
+              className="font-mono"
+              data-testid={`${testIdPrefix}-prefix`}
+            />
+            <span className="block text-xs text-muted-foreground break-words">
+              {t('secrets.form.prefixHint')}
+            </span>
+          </PanelField>
         </div>
       )}
 
       {mode === 'edit' && values.kind === 'oauth2' && (
         <div className={PAIR_GRID_CLASS} data-testid={`${testIdPrefix}-pair-oauth2-meta`}>
-          <TextField
-            label={t('secrets.form.provider')}
-            value={values.provider}
-            onChange={(e) => change({ provider: e.target.value })}
-            error={errorText('provider')}
-            description={t('secrets.form.providerHint')}
-            mono
-            containerClassName={PAIR_FIELD_CLASS}
-            data-testid={`${testIdPrefix}-provider`}
-          />
-          <TextField
-            label={t('secrets.form.scopes')}
-            value={values.scopes}
-            onChange={(e) => change({ scopes: e.target.value })}
-            error={errorText('scopes')}
-            description={t('secrets.form.scopesHint')}
-            mono
-            containerClassName={PAIR_FIELD_CLASS}
-            data-testid={`${testIdPrefix}-scopes`}
-          />
+          <PanelField label={t('secrets.form.provider')} className={PAIR_FIELD_CLASS}>
+            <PanelInput
+              value={values.provider}
+              onChange={(e) => change({ provider: e.target.value })}
+              className={cn('font-mono', errorText('provider') && 'border-destructive')}
+              data-testid={`${testIdPrefix}-provider`}
+            />
+            <span className="block text-xs text-muted-foreground break-words">
+              {t('secrets.form.providerHint')}
+            </span>
+            {errorText('provider') && (
+              <span className="block text-xs text-destructive">{errorText('provider')}</span>
+            )}
+          </PanelField>
+          <PanelField label={t('secrets.form.scopes')} className={PAIR_FIELD_CLASS}>
+            <PanelInput
+              value={values.scopes}
+              onChange={(e) => change({ scopes: e.target.value })}
+              className="font-mono"
+              data-testid={`${testIdPrefix}-scopes`}
+            />
+            <span className="block text-xs text-muted-foreground break-words">
+              {t('secrets.form.scopesHint')}
+            </span>
+          </PanelField>
         </div>
       )}
 
@@ -312,20 +326,25 @@ export function SecretForm({
         />
       )}
 
-      <TextField
-        label={isOauth ? t('secrets.form.oauthExpiresAt') : t('secrets.form.expiresAt')}
-        type={isOauth ? 'datetime-local' : 'text'}
-        value={isOauth ? toDateTimeLocalValue(values.expiresAt) : values.expiresAt}
-        onChange={(e) =>
-          change({
-            expiresAt: isOauth ? fromDateTimeLocalValue(e.target.value) : e.target.value,
-          })
-        }
-        placeholder={isOauth ? undefined : '2027-01-01'}
-        description={isOauth ? t('secrets.form.oauthExpiresAtHint') : t('secrets.form.expiresAtHint')}
-        mono
-        data-testid={`${testIdPrefix}-expires`}
-      />
+      <PanelField label={isOauth ? t('secrets.form.oauthExpiresAt') : t('secrets.form.expiresAt')}>
+        <PanelInput
+          type={isOauth ? 'datetime-local' : 'text'}
+          value={isOauth ? toDateTimeLocalValue(values.expiresAt) : values.expiresAt}
+          onChange={(e) =>
+            change({
+              expiresAt: isOauth ? fromDateTimeLocalValue(e.target.value) : e.target.value,
+            })
+          }
+          placeholder={isOauth ? undefined : '2027-01-01'}
+          className="font-mono"
+          data-testid={`${testIdPrefix}-expires`}
+        />
+        <span className="block text-xs text-muted-foreground break-words">
+          {isOauth
+            ? t('secrets.form.oauthExpiresAtHint')
+            : t('secrets.form.expiresAtHint')}
+        </span>
+      </PanelField>
 
       <div className="flex flex-wrap items-center justify-end gap-2">
         <Button

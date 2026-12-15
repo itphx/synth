@@ -4,6 +4,7 @@ import { useI18n } from '@/lib/i18n'
 import { cn } from '@/lib/utils'
 import { Icon } from '@/components/icon/Icon'
 import { Button } from '@/components/ui/button'
+import { PANEL_BADGE } from '@/components/ui/PanelCard'
 
 /**
  * Раскрываемый блок истории автоматизации (PROP-141, этап 7b).
@@ -75,7 +76,7 @@ export function AutomationHistory({ testId, open, onToggle, load }: AutomationHi
   }
 
   return (
-    <div className="min-w-0" data-testid={testId}>
+    <div className="min-w-0 space-y-2" data-testid={testId}>
       <button
         type="button"
         onClick={toggle}
@@ -93,7 +94,7 @@ export function AutomationHistory({ testId, open, onToggle, load }: AutomationHi
       </button>
 
       {open && (
-        <div className="mt-2 space-y-1.5 min-w-0">
+        <div className="space-y-2 min-w-0">
           <div className="flex items-center justify-end">
             <Button
               variant="ghost"
@@ -121,7 +122,7 @@ export function AutomationHistory({ testId, open, onToggle, load }: AutomationHi
           )}
 
           {!error && entries && entries.length > 0 && (
-            <ul className="space-y-1.5 min-w-0" data-testid={`${testId}-list`}>
+            <ul className="space-y-2 min-w-0" data-testid={`${testId}-list`}>
               {entries.map((entry) => (
                 <li
                   key={entry.id}
@@ -131,7 +132,7 @@ export function AutomationHistory({ testId, open, onToggle, load }: AutomationHi
                   <div className="flex items-center gap-2 min-w-0">
                     <span
                       className={cn(
-                        'shrink-0 rounded px-1.5 py-0.5 text-[0.625rem] font-medium',
+                        PANEL_BADGE,
                         HISTORY_STATUS_CLASS[entry.statusKey] ?? 'bg-muted text-muted-foreground',
                       )}
                     >

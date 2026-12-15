@@ -11,8 +11,14 @@ import { Icon } from '@/components/icon/Icon'
 import { Button } from '@/components/ui/button'
 import { Toggle } from '@/components/ui/Toggle'
 import { PanelCard, type PanelCardField, type PanelCardTone } from '@/components/ui/PanelCard'
-import { PanelSectionEmpty, PanelSectionHeader } from '../PanelSection'
-import { FIELD_CLASS, Row, codeOf, errorMessageOf, statusOf } from './shared'
+import {
+  PanelAddButton,
+  PanelField,
+  PanelInput,
+  PanelSelect,
+} from '@/components/ui/PanelControls'
+import { PanelSection, PanelSectionEmpty } from '../PanelSection'
+import { codeOf, errorMessageOf, statusOf } from './shared'
 
 /** Тон бейджа состояния индекса. */
 const INDEX_STATE_TONE: Record<SessionMemoryIndexState, PanelCardTone> = {
@@ -35,19 +41,17 @@ function defaultIndexName(scope: MemoryIndexScope, projectId: string | undefined
 }
 
 /**
- * ADR-107 / ADR-160: секция «Индексы» — счётчики скоупа, карточки индексов
- * (`PanelCard`) и создание/пересборка/переключатель `enabled` (ADMIN);
- * общие индексы инстанса не отключаются.
+ * ADR-107 / ADR-160: секция «Индексы» — карточки индексов (`PanelCard`) и
+ * создание (иконочная кнопка «+» в шапке)/пересборка/переключатель `enabled`
+ * (ADMIN); общие индексы инстанса не отключаются.
  */
 export const MemoryIndexesSection: React.FC<{
   indexes: SessionMemoryIndexes
-  factsActive: number
   projectId?: string
   isAdmin: boolean
   onReload: () => Promise<void> | void
-}> = ({ indexes, factsActive, projectId, isAdmin, onReload }) => {
-  const { t, locale } = useI18n()
-  const fmt = (value: number): string => value.toLocaleString(locale)
+}> = ({ indexes, projectId, isAdmin, onReload }) => {
+  const { t } = useI18n()
 
   const [busy, setBusy] = useState<string | null>(null)
   const [indexError, setIndexError] = useState<string | null>(null)
@@ -147,22 +151,129 @@ export const MemoryIndexesSection: React.FC<{
   }
 
   return (
-    <section className="space-y-2" data-testid="memory-indexes-section">
-      <PanelSectionHeader
-        title={t('rightPanel.memory.indexes')}
-        count={fmt(indexes.total)}
-        testId="memory-indexes-section"
-      />
+    <PanelSection
+      title={t('rightPanel.memory.indexes')}
+      count={String(indexes.total)}
+      testId="memory-indexes-section"
+      actions={
+        isAdmin ? (
+          <PanelAddButton
+            label={t('rightPanel.memory.control.createIndex')}
+            onClick={() => (formOpen ? closeCreateForm() : openCreateForm())}
+            testId="memory-create-index"
+          />
+        ) : undefined
+      }
+    >
 
-      <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
-        <Row label={t('rightPanel.memory.scope.factsActive')} value={fmt(factsActive)} />
-        <Row label={t('rightPanel.memory.scope.indexesTotal')} value={fmt(indexes.total)} />
-        <Row label={t('rightPanel.memory.scope.indexesProject')} value={fmt(indexes.project)} />
-        <Row label={t('rightPanel.memory.scope.indexesInstance')} value={fmt(indexes.instance)} />
-        <Row label={t('rightPanel.memory.scope.indexesReady')} value={fmt(indexes.ready)} />
-        <Row label={t('rightPanel.memory.scope.indexesBuilding')} value={fmt(indexes.building)} />
-        <Row label={t('rightPanel.memory.scope.indexesFailed')} value={fmt(indexes.failed)} />
-      </div>
+      {isAdmin && !formOpen && !projectId && (
+        <p className="text-[0.6875rem] text-muted-foreground break-words">
+          {t('rightPanel.memory.control.noProjectHint')}
+        </p>
+      )}
+
+      {isAdmin && formOpen && (
+        <div
+          className="space-y-2 rounded-md border border-border/60 bg-surface-inset p-2 min-w-0"
+          data-testid="memory-create-index-form"
+        >
+          <PanelField label={t('rightPanel.memory.control.name')}>
+            <PanelInput
+              type="text"
+              value={nameInput}
+              placeholder={t('rightPanel.memory.control.namePlaceholder')}
+              onChange={(event) => setNameInput(event.target.value)}
+              aria-label={t('rightPanel.memory.control.name')}
+              data-testid="memory-create-name"
+            />
+          </PanelField>
+
+          <div className="grid grid-cols-2 gap-2 min-w-0">
+            <PanelField label={t('rightPanel.memory.control.source')}>
+              <PanelSelect
+                value={sourceKind}
+                onChange={(event) => setSourceKind(event.target.value as 'files' | 'facts')}
+                aria-label={t('rightPanel.memory.control.source')}
+                data-testid="memory-create-source"
+              >
+                {INDEX_SOURCE_KINDS.map((kind) => (
+                  <option key={kind} value={kind}>
+                    {t(`rightPanel.memory.control.source.${kind}`)}
+                  </option>
+                ))}
+              </PanelSelect>
+            </PanelField>
+
+            <PanelField label={t('rightPanel.memory.control.scope')}>
+              <PanelSelect
+                value={scope}
+                onChange={(event) => setScope(event.target.value as MemoryIndexScope)}
+                aria-label={t('rightPanel.memory.control.scope')}
+                data-testid="memory-create-scope"
+              >
+                {INDEX_SCOPES.map((value) => (
+                  <option key={value} value={value} disabled={value === 'project' && !projectId}>
+                    {t(`rightPanel.memory.control.scope.${value}`)}
+                  </option>
+                ))}
+              </PanelSelect>
+            </PanelField>
+          </div>
+
+          {/* Предупреждение (не блокирует): общий индекс по файлам
+              раскрывает workspace проекта всем пользователям инстанса. */}
+          {scope === 'instance' && sourceKind === 'files' && (
+            <p
+              data-testid="memory-create-instance-warning"
+              className="text-[0.6875rem] text-status-warning break-words"
+            >
+              {t('rightPanel.memory.control.instanceFilesWarning')}
+            </p>
+          )}
+
+          {!canCreate && (
+            <p
+              data-testid="memory-create-project-hint"
+              className="text-[0.6875rem] text-muted-foreground break-words"
+            >
+              {t('rightPanel.memory.control.projectRequired')}
+            </p>
+          )}
+
+          {formError && (
+            <div
+              role="alert"
+              aria-live="polite"
+              data-testid="memory-create-error"
+              className="rounded-lg bg-destructive/10 p-3 text-sm text-destructive break-words"
+            >
+              {formError}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => void handleCreateIndex()}
+              disabled={busy !== null || !canCreate}
+              data-testid="memory-create-submit"
+            >
+              <Icon name="check" className="size-3.5" />
+              {t('rightPanel.memory.control.createSubmit')}
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={closeCreateForm}
+              disabled={busy !== null}
+              data-testid="memory-create-cancel"
+            >
+              {t('rightPanel.memory.control.createCancel')}
+            </Button>
+          </div>
+        </div>
+      )}
 
       {indexItems.length === 0 ? (
         <PanelSectionEmpty
@@ -269,159 +380,16 @@ export const MemoryIndexesSection: React.FC<{
         </ul>
       )}
 
-      {isAdmin && (
-        <div className="space-y-2 border-t border-border/60 pt-2">
-          {!formOpen && (
-            <div className="space-y-1">
-              <Button
-                variant="outline"
-                size="sm"
-                className="w-full"
-                onClick={openCreateForm}
-                data-testid="memory-create-index"
-              >
-                <Icon name="add" className="size-3.5" />
-                {t('rightPanel.memory.control.createIndex')}
-              </Button>
-              {!projectId && (
-                <p className="text-[0.6875rem] text-muted-foreground break-words">
-                  {t('rightPanel.memory.control.noProjectHint')}
-                </p>
-              )}
-            </div>
-          )}
-
-          {formOpen && (
-            <div
-              className="space-y-2 rounded-md border border-border/60 bg-surface-inset p-2 min-w-0"
-              data-testid="memory-create-index-form"
-            >
-              <label className="block space-y-1 text-xs">
-                <span className="text-muted-foreground">
-                  {t('rightPanel.memory.control.name')}
-                </span>
-                <input
-                  type="text"
-                  value={nameInput}
-                  placeholder={t('rightPanel.memory.control.namePlaceholder')}
-                  onChange={(event) => setNameInput(event.target.value)}
-                  aria-label={t('rightPanel.memory.control.name')}
-                  className={FIELD_CLASS}
-                  data-testid="memory-create-name"
-                />
-              </label>
-
-              <div className="grid grid-cols-2 gap-2 min-w-0">
-                <label className="block space-y-1 text-xs">
-                  <span className="text-muted-foreground">
-                    {t('rightPanel.memory.control.source')}
-                  </span>
-                  <select
-                    value={sourceKind}
-                    onChange={(event) => setSourceKind(event.target.value as 'files' | 'facts')}
-                    aria-label={t('rightPanel.memory.control.source')}
-                    className={FIELD_CLASS}
-                    data-testid="memory-create-source"
-                  >
-                    {INDEX_SOURCE_KINDS.map((kind) => (
-                      <option key={kind} value={kind}>
-                        {t(`rightPanel.memory.control.source.${kind}`)}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-
-                <label className="block space-y-1 text-xs">
-                  <span className="text-muted-foreground">
-                    {t('rightPanel.memory.control.scope')}
-                  </span>
-                  <select
-                    value={scope}
-                    onChange={(event) => setScope(event.target.value as MemoryIndexScope)}
-                    aria-label={t('rightPanel.memory.control.scope')}
-                    className={FIELD_CLASS}
-                    data-testid="memory-create-scope"
-                  >
-                    {INDEX_SCOPES.map((value) => (
-                      <option
-                        key={value}
-                        value={value}
-                        disabled={value === 'project' && !projectId}
-                      >
-                        {t(`rightPanel.memory.control.scope.${value}`)}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              </div>
-
-              {/* Предупреждение (не блокирует): общий индекс по файлам
-                  раскрывает workspace проекта всем пользователям инстанса. */}
-              {scope === 'instance' && sourceKind === 'files' && (
-                <p
-                  data-testid="memory-create-instance-warning"
-                  className="text-[0.6875rem] text-status-warning break-words"
-                >
-                  {t('rightPanel.memory.control.instanceFilesWarning')}
-                </p>
-              )}
-
-              {!canCreate && (
-                <p
-                  data-testid="memory-create-project-hint"
-                  className="text-[0.6875rem] text-muted-foreground break-words"
-                >
-                  {t('rightPanel.memory.control.projectRequired')}
-                </p>
-              )}
-
-              {formError && (
-                <div
-                  role="alert"
-                  aria-live="polite"
-                  data-testid="memory-create-error"
-                  className="rounded-lg bg-destructive/10 p-2 text-xs text-destructive break-words"
-                >
-                  {formError}
-                </div>
-              )}
-
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  variant="primary"
-                  size="sm"
-                  onClick={() => void handleCreateIndex()}
-                  disabled={busy !== null || !canCreate}
-                  data-testid="memory-create-submit"
-                >
-                  <Icon name="check" className="size-3.5" />
-                  {t('rightPanel.memory.control.createSubmit')}
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={closeCreateForm}
-                  disabled={busy !== null}
-                  data-testid="memory-create-cancel"
-                >
-                  {t('rightPanel.memory.control.createCancel')}
-                </Button>
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-
       {indexError && (
         <div
           role="alert"
           aria-live="polite"
           data-testid="memory-index-error"
-          className="rounded-lg bg-destructive/10 p-2 text-xs text-destructive break-words"
+          className="rounded-lg bg-destructive/10 p-3 text-sm text-destructive break-words"
         >
           {indexError}
         </div>
       )}
-    </section>
+    </PanelSection>
   )
 }

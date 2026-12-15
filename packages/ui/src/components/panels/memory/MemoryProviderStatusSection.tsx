@@ -5,17 +5,18 @@ import { confirm } from '@/lib/confirm'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Icon } from '@/components/icon/Icon'
+import { PANEL_BADGE, PANEL_TONE_CLASS, type PanelCardTone } from '@/components/ui/PanelCard'
+import { PanelField, PanelSelect } from '@/components/ui/PanelControls'
 import { useUIStore } from '@/stores/useUIStore'
-import {
-  BADGE,
-  FIELD_CLASS,
-  READINESS_CLASS,
-  Row,
-  Section,
-  codeOf,
-  errorMessageOf,
-  statusOf,
-} from './shared'
+import { PanelBlock } from '../PanelSection'
+import { Row, codeOf, errorMessageOf, statusOf } from './shared'
+
+/** Тон бейджа готовности памяти. */
+const READINESS_TONE: Record<string, PanelCardTone> = {
+  ready: 'success',
+  degraded: 'warning',
+  unavailable: 'error',
+}
 
 /**
  * ADR-160: секция «Статус» вкладки «Память» — готовность, активность, проект
@@ -150,21 +151,19 @@ export const MemoryProviderStatusSection: React.FC<{
   }
 
   return (
-    <Section title={t('rightPanel.memory.status')}>
+    <PanelBlock title={t('rightPanel.memory.status')}>
       <div className="flex flex-wrap items-center gap-1.5" data-testid="memory-badges">
         <span
           data-testid="memory-readiness-badge"
-          className={cn(BADGE, READINESS_CLASS[readiness] ?? 'bg-muted text-muted-foreground')}
+          className={cn(PANEL_BADGE, PANEL_TONE_CLASS[READINESS_TONE[readiness] ?? 'muted'])}
         >
           {t(`rightPanel.memory.readiness.${readiness}`)}
         </span>
         <span
           data-testid="memory-provider-badge"
           className={cn(
-            BADGE,
-            providerActive
-              ? 'bg-status-success/15 text-status-success'
-              : 'bg-muted text-muted-foreground',
+            PANEL_BADGE,
+            providerActive ? PANEL_TONE_CLASS.success : PANEL_TONE_CLASS.muted,
           )}
         >
           {providerActive
@@ -225,15 +224,11 @@ export const MemoryProviderStatusSection: React.FC<{
             </div>
           )}
 
-          <label className="block space-y-1 text-xs">
-            <span className="text-muted-foreground">
-              {t('rightPanel.memory.control.providerLabel')}
-            </span>
-            <select
+          <PanelField label={t('rightPanel.memory.control.providerLabel')}>
+            <PanelSelect
               value={selected}
               onChange={(event) => setSelected(event.target.value)}
               aria-label={t('rightPanel.memory.control.providerLabel')}
-              className={FIELD_CLASS}
               data-testid="memory-provider-select"
             >
               <option value="">{t('rightPanel.memory.control.providerDefault')}</option>
@@ -247,15 +242,15 @@ export const MemoryProviderStatusSection: React.FC<{
                   {`${unlistedProjectProvider} — ${t('rightPanel.memory.control.providerMissing')}`}
                 </option>
               )}
-            </select>
-          </label>
+            </PanelSelect>
+          </PanelField>
 
           {error && (
             <div
               role="alert"
               aria-live="polite"
               data-testid="memory-provider-error"
-              className="rounded-lg bg-destructive/10 p-2 text-xs text-destructive break-words"
+              className="rounded-lg bg-destructive/10 p-3 text-sm text-destructive break-words"
             >
               {error}
             </div>
@@ -293,6 +288,6 @@ export const MemoryProviderStatusSection: React.FC<{
           </div>
         </div>
       )}
-    </Section>
+    </PanelBlock>
   )
 }

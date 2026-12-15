@@ -10,8 +10,9 @@ import { cn } from '@/lib/utils'
 import { formatDateTime } from '@/lib/formatDate'
 import { Icon } from '@/components/icon/Icon'
 import { Button } from '@/components/ui/button'
+import { PANEL_BADGE } from '@/components/ui/PanelCard'
 import { useUIStore } from '@/stores/useUIStore'
-import { BADGE, Section } from './shared'
+import { PanelBlock } from '../PanelSection'
 import { usePanelTabLoading } from '../PanelTab'
 
 /** Действие секции «Автоматизация» памяти (ADR-101/ADR-160: шаблоны плагина памяти). */
@@ -242,7 +243,7 @@ export const MemoryAutomationSection: React.FC<{
   if (!enabled) return null
 
   return (
-    <Section title={t('rightPanel.memory.automation.title')}>
+    <PanelBlock title={t('rightPanel.memory.automation.title')}>
       <p className="text-[0.6875rem] text-muted-foreground break-words">
         {t('rightPanel.memory.automation.description')}
       </p>
@@ -252,7 +253,7 @@ export const MemoryAutomationSection: React.FC<{
           role="alert"
           aria-live="polite"
           data-testid="memory-automation-error"
-          className="flex flex-wrap items-start justify-between gap-2 rounded-lg bg-destructive/10 p-2 text-xs text-destructive min-w-0"
+          className="flex flex-wrap items-start justify-between gap-2 rounded-lg bg-destructive/10 p-3 text-sm text-destructive break-words min-w-0"
         >
           <span className="min-w-0 break-words">{error}</span>
           <Button
@@ -301,7 +302,7 @@ export const MemoryAutomationSection: React.FC<{
                   <span
                     data-testid={`memory-automation-template-${action.key}`}
                     className={cn(
-                      BADGE,
+                      PANEL_BADGE,
                       templateAvailable
                         ? 'bg-status-success/15 text-status-success'
                         : 'bg-status-warning/15 text-status-warning',
@@ -314,7 +315,7 @@ export const MemoryAutomationSection: React.FC<{
                   <span
                     data-testid={`memory-automation-pipeline-${action.key}`}
                     className={cn(
-                      BADGE,
+                      PANEL_BADGE,
                       published
                         ? 'bg-status-success/15 text-status-success'
                         : 'bg-muted text-muted-foreground',
@@ -337,7 +338,7 @@ export const MemoryAutomationSection: React.FC<{
                     <>
                       <span
                         className={cn(
-                          BADGE,
+                          PANEL_BADGE,
                           RUN_STATUS_CLASS[run.status] ?? 'bg-muted text-muted-foreground',
                         )}
                       >
@@ -408,7 +409,7 @@ export const MemoryAutomationSection: React.FC<{
                     role="alert"
                     aria-live="polite"
                     data-testid={`memory-automation-action-error-${action.key}`}
-                    className="rounded-lg bg-destructive/10 p-2 text-xs text-destructive break-words"
+                    className="rounded-lg bg-destructive/10 p-3 text-sm text-destructive break-words"
                   >
                     {actionError}
                   </div>
@@ -418,6 +419,6 @@ export const MemoryAutomationSection: React.FC<{
           })}
         </ul>
       )}
-    </Section>
+    </PanelBlock>
   )
 }

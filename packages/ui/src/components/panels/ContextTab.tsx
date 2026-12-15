@@ -7,7 +7,9 @@ import { useNotification } from '@/hooks/useNotification'
 import { usePanelSettingSave } from '@/hooks/usePanelSettingSave'
 import { synthApi } from '@/lib/api/synthApi'
 import { Toggle } from '../ui/Toggle'
+import { PanelInput } from '../ui/PanelControls'
 import { Icon } from '../icon/Icon'
+import { PanelBlock } from './PanelSection'
 import { PanelTab } from './PanelTab'
 
 /** Ключ pending для всей секции оптимизации контекста (сохраняется одним запросом). */
@@ -357,7 +359,7 @@ export function ContextTab() {
 function SectionHeader({ label }: { label: string }) {
   return (
     <div>
-      <span className="text-[0.625rem] font-semibold uppercase tracking-wider text-muted-foreground/60">{label}</span>
+      <span className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{label}</span>
     </div>
   )
 }
@@ -377,15 +379,16 @@ function Block({
   pending?: boolean
 }) {
   return (
-    <div className="rounded-lg border border-border bg-card p-3">
-      <div className="flex items-center justify-between mb-2">
-        <span className="text-xs font-medium text-foreground">{title}</span>
-        {onToggle && enabled !== undefined && (
+    <PanelBlock
+      title={title}
+      actions={
+        onToggle && enabled !== undefined ? (
           <Toggle enabled={enabled} onToggle={onToggle} pending={pending} />
-        )}
-      </div>
-      {children && <div className="space-y-1.5">{children}</div>}
-    </div>
+        ) : undefined
+      }
+    >
+      {children}
+    </PanelBlock>
   )
 }
 
@@ -431,12 +434,13 @@ function RadioSetting({
         >
           −
         </button>
-        <input
+        <PanelInput
           type="number"
           value={value}
           onChange={(e) => { if (selected) onChange(Math.min(max, Math.max(min, parseInt(e.target.value) || 0))) }}
           disabled={!selected}
-          className="w-12 rounded bg-interactive px-1 py-0.5 text-center text-xs text-foreground outline-none tabular-nums [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none [-moz-appearance:textfield] disabled:pointer-events-none"
+          aria-label={label}
+          className="w-16 px-1 py-0 text-center text-xs [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none [-moz-appearance:textfield] disabled:pointer-events-none"
           min={min}
           max={max}
         />
@@ -480,11 +484,12 @@ function NumberSetting({
         >
           −
         </button>
-        <input
+        <PanelInput
           type="number"
           value={value}
           onChange={(e) => onChange(Math.min(max, Math.max(min, parseInt(e.target.value) || 0)))}
-          className="w-12 rounded bg-interactive px-1 py-0.5 text-center text-xs text-foreground outline-none tabular-nums [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none [-moz-appearance:textfield]"
+          aria-label={label}
+          className="w-16 px-1 py-0 text-center text-xs [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none [-moz-appearance:textfield]"
           min={min}
           max={max}
         />
