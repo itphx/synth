@@ -22,7 +22,13 @@ corresponding tag range.
 
 ## [Unreleased]
 
+### Added
+
+- **Mobile UI: pinning the left and right panels.** The `pushpin` button in the panel header turns the overlay drawer into a **docked panel in the layout flow**: no backdrop, Esc and the system “back” button do not close it, and navigating the tree/tabs does not collapse it. The dock is `min(22.5rem, 86vw)` wide, and at a viewport ≤ 600px the panel takes the whole screen (the chat is hidden but stays mounted). Pinning is exclusive (one panel) and is not persisted; the cross closes the panel and keeps the pin.
+
 ### Fixed
+
+- **Mobile UI: the same tab-switcher height on both panels.** The switcher is now a single component (`PanelTabs`) with a shared `data-panel-tab` attribute: the right panel used to carry `data-tab-id` (the central-tabs attribute) and therefore got a 36px touch target on phone/tablet while the left one stayed at 28px. The height is now the same (36px on touch, 28px on desktop), the active tab is highlighted identically, and a test guards the parity.
 
 - **The plugin scanner no longer flags `package.json` metadata.** The text and composite rules
   (`PLUGIN_SCAN_RULES`) are not applied to `package.json` (npm always puts it into the tarball,

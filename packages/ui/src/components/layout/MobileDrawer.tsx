@@ -1,13 +1,16 @@
 import React, { useEffect } from 'react'
 import { cn } from '@/lib/utils'
-import { Icon } from '../icon/Icon'
 import { useI18n } from '@/lib/i18n'
 import { useBackClose } from '@/hooks/useBackClose'
+import { PanelShell } from './PanelShell'
 
 interface MobileDrawerProps {
   side: 'left' | 'right'
   open: boolean
   onClose: () => void
+  /** Панель закреплена — оверлей не перехватывает «назад»/Esc (док закрывают крестиком). */
+  pinned: boolean
+  onTogglePin: () => void
   children: React.ReactNode
   headerActions?: React.ReactNode
 }
@@ -21,16 +24,19 @@ export const MobileDrawer: React.FC<MobileDrawerProps> = ({
   side,
   open,
   onClose,
+  pinned,
+  onTogglePin,
   children,
   headerActions,
 }) => {
   const { t } = useI18n()
 
   // Кнопка «назад» закрывает дровер так же, как Esc и клик по backdrop.
-  useBackClose(open, onClose)
+  // Закреплённую панель «назад» не закрывает: она часть раскладки, а не оверлей.
+  useBackClose(open && !pinned, onClose)
 
   useEffect(() => {
-    if (!open) return
+    if (!open || pinned) return
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation()
@@ -39,7 +45,7 @@ export const MobileDrawer: React.FC<MobileDrawerProps> = ({
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [open, onClose])
+  }, [open, pinned, onClose])
 
   const hideLabel = side === 'left' ? t('header.hideLeftPanel') : t('header.hideRightPanel')
 
@@ -59,22 +65,16 @@ export const MobileDrawer: React.FC<MobileDrawerProps> = ({
         aria-modal="true"
         aria-label={hideLabel}
       >
-        <div
-          className={cn(
-            'flex shrink-0 items-center gap-1 border-b border-sidebar-border px-2 pt-safe',
-            side === 'right' && 'justify-end'
-          )}
+        <PanelShell
+          side={side}
+          pinned={pinned}
+          onTogglePin={onTogglePin}
+          onClose={onClose}
+          headerActions={headerActions}
+          insetTop
         >
-          <button
-            onClick={onClose}
-            className="rounded-lg p-2 text-muted-foreground transition-colors hover:bg-interactive-hover hover:text-foreground"
-            title={hideLabel}
-          >
-            <Icon name="close" className="h-5 w-5" />
-          </button>
-          {side === 'left' && headerActions}
-        </div>
-        <div className="flex flex-col flex-1 overflow-hidden pb-safe">{children}</div>
+          {children}
+        </PanelShell>
       </aside>
     </div>
   )

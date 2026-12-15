@@ -176,14 +176,14 @@ describe('RightPanel — порядок вкладок (ADR-071)', () => {
     // Обычный пользователь: «Секреты» есть, отдельной вкладки обфускации нет.
     useAuthStore.setState({ user: { id: 'u1', username: 'user', roles: ['USER'] } as never })
     let container = await renderRightPanel()
-    expect(container.querySelector('[data-tab-id="secrets"]')).not.toBeNull()
-    expect(container.querySelector('[data-tab-id="obfuscation"]')).toBeNull()
+    expect(container.querySelector('[data-panel-tab="secrets"]')).not.toBeNull()
+    expect(container.querySelector('[data-panel-tab="obfuscation"]')).toBeNull()
 
     // ADMIN тоже не видит отдельной вкладки: карта обфускации — блок «Секретов».
     useAuthStore.setState({ user: { id: 'u1', username: 'admin', roles: ['ADMIN'] } as never })
     container = await renderRightPanel()
-    expect(container.querySelector('[data-tab-id="secrets"]')).not.toBeNull()
-    expect(container.querySelector('[data-tab-id="obfuscation"]')).toBeNull()
+    expect(container.querySelector('[data-panel-tab="secrets"]')).not.toBeNull()
+    expect(container.querySelector('[data-panel-tab="obfuscation"]')).toBeNull()
   })
 
   it('сохранённый rightPanelTab: obfuscation нормализуется в secrets', async () => {
@@ -236,7 +236,7 @@ describe('RightPanel — порядок вкладок (ADR-071)', () => {
 
 describe('RightPanel — выделенный проект (сессии нет)', () => {
   const tabButton = (container: HTMLElement, id: string): HTMLButtonElement =>
-    container.querySelector(`[data-tab-id="${id}"]`) as HTMLButtonElement
+    container.querySelector(`[data-panel-tab="${id}"]`) as HTMLButtonElement
 
   it('сессионные вкладки недоступны, проектные — доступны', async () => {
     useUIStore.setState({ selectedProjectId: 'p1' })

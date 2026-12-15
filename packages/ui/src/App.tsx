@@ -14,6 +14,7 @@ import { FilesTabToolbar } from './components/panels/FilesTabToolbar'
 import { GitTabToolbar } from './components/panels/GitTabToolbar'
 import { CenterPanel } from './components/layout/CenterPanel'
 import { MobileDrawer } from './components/layout/MobileDrawer'
+import { DockedPanel } from './components/layout/DockedPanel'
 import { BackendConnection } from './components/layout/BackendConnection'
 import { ConnectionStatus } from './components/layout/ConnectionStatus'
 import { PwaUpdatePrompt } from './components/layout/PwaUpdatePrompt'
@@ -36,6 +37,9 @@ import {
 import { useAuthStore } from '@/stores/authStore'
 import { useConfirmStore } from '@/stores/confirmStore'
 import { useDevice } from '@/hooks/useDevice'
+import { useMediaQuery } from '@/hooks/useMediaQuery'
+import { DOCK_FULL_WIDTH_MAX } from '@/lib/device'
+import { cn } from '@/lib/utils'
 import { useToastPlacement } from '@/hooks/useToastPlacement'
 import { useViewportHeight } from '@/hooks/useViewportHeight'
 import { useStaleTurnGuard } from '@/hooks/useStaleTurnGuard'
@@ -181,6 +185,10 @@ function App() {
   const mobileRightOpen = useUIStore(s => s.mobileRightOpen)
   const setMobileLeftOpen = useUIStore(s => s.setMobileLeftOpen)
   const setMobileRightOpen = useUIStore(s => s.setMobileRightOpen)
+  const mobileLeftPinned = useUIStore(s => s.mobileLeftPinned)
+  const mobileRightPinned = useUIStore(s => s.mobileRightPinned)
+  const setMobileLeftPinned = useUIStore(s => s.setMobileLeftPinned)
+  const setMobileRightPinned = useUIStore(s => s.setMobileRightPinned)
   const forwardMode = useUIStore(s => s.forwardMode)
   const { deviceType } = useDevice()
   // На телефоне тосты идут сверху (не перекрывают композер), на планшете и
@@ -192,6 +200,12 @@ function App() {
   // `chatStore` и не должен зависеть от открытой вкладки чата (ADR-118 §5).
   useStaleTurnGuard()
   const isMobile = deviceType !== 'desktop'
+  // Узкий экран: закреплённая панель занимает всю ширину, чат скрыт (но остаётся
+  // смонтированным — иначе терялось бы состояние ленты и композера).
+  const dockFullWidth = useMediaQuery(`(max-width: ${DOCK_FULL_WIDTH_MAX}px)`)
+  const leftDocked = mobileLeftPinned && mobileLeftOpen
+  const rightDocked = mobileRightPinned && mobileRightOpen
+  const fullWidthDock = dockFullWidth && (leftDocked || rightDocked)
   const confirmOpen = useConfirmStore(s => s.open)
   const confirmOptions = useConfirmStore(s => s.options)
   const closeConfirm = useConfirmStore(s => s.closeConfirm)
@@ -239,6 +253,10 @@ function App() {
     if (isMobile) {
       useUIStore.getState().setMobileLeftOpen(false)
       useUIStore.getState().setMobileRightOpen(false)
+      // Закрепление — свойство мобильной раскладки: при смене зоны устройства
+      // оно сбрасывается вместе с открытостью панелей.
+      useUIStore.getState().setMobileLeftPinned(false)
+      useUIStore.getState().setMobileRightPinned(false)
     }
   }, [isMobile])
 
@@ -311,22 +329,57 @@ function App() {
 
   const mobileLayout = (
     <div className="app-shell relative flex w-full flex-col overflow-hidden bg-background pt-safe">
-      {centerColumn}
-      <MobileDrawer
-        side="left"
-        open={mobileLeftOpen}
-        onClose={() => setMobileLeftOpen(false)}
-        headerActions={leftHeaderActions}
-      >
-        <LeftPanel />
-      </MobileDrawer>
-      <MobileDrawer
-        side="right"
-        open={mobileRightOpen}
-        onClose={() => setMobileRightOpen(false)}
-      >
-        <RightPanel />
-      </MobileDrawer>
+      <div className="flex min-h-0 w-full flex-1">
+        {leftDocked && (
+          <DockedPanel
+            side="left"
+            fullWidth={fullWidthDock}
+            onClose={() => setMobileLeftOpen(false)}
+            onTogglePin={() => setMobileLeftPinned(false)}
+            headerActions={leftHeaderActions}
+          >
+            <LeftPanel />
+          </DockedPanel>
+        )}
+        {/* Центральная колонка не размонтируется: при доке на всю ширину она
+            только скрыта, чтобы чат сохранил состояние. */}
+        <div className={cn('flex min-h-0 min-w-0 flex-1 flex-col', fullWidthDock && 'hidden')}>
+          {centerColumn}
+        </div>
+        {rightDocked && (
+          <DockedPanel
+            side="right"
+            fullWidth={fullWidthDock}
+            onClose={() => setMobileRightOpen(false)}
+            onTogglePin={() => setMobileRightPinned(false)}
+          >
+            <RightPanel />
+          </DockedPanel>
+        )}
+      </div>
+      {!leftDocked && (
+        <MobileDrawer
+          side="left"
+          open={mobileLeftOpen}
+          onClose={() => setMobileLeftOpen(false)}
+          pinned={false}
+          onTogglePin={() => setMobileLeftPinned(true)}
+          headerActions={leftHeaderActions}
+        >
+          <LeftPanel />
+        </MobileDrawer>
+      )}
+      {!rightDocked && (
+        <MobileDrawer
+          side="right"
+          open={mobileRightOpen}
+          onClose={() => setMobileRightOpen(false)}
+          pinned={false}
+          onTogglePin={() => setMobileRightPinned(true)}
+        >
+          <RightPanel />
+        </MobileDrawer>
+      )}
     </div>
   )
 

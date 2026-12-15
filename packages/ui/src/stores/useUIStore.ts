@@ -257,6 +257,19 @@ interface UIStore {
   mobileRightOpen: boolean
   setMobileRightOpen: (open: boolean) => void
 
+  /**
+   * Закрепление мобильной панели (runtime, **не персистится**).
+   *
+   * Закреплённая и открытая панель живёт в потоке доком (`DockedPanel`), а не
+   * оверлеем: чат остаётся рядом и доступен, навигация по вкладкам её не
+   * закрывает. Закрепление эксклюзивно — закрепление одной панели снимает
+   * закрепление другой: два дока на телефоне не помещаются.
+   */
+  mobileLeftPinned: boolean
+  setMobileLeftPinned: (pinned: boolean) => void
+  mobileRightPinned: boolean
+  setMobileRightPinned: (pinned: boolean) => void
+
   /** Центральная колонка узкая (десктоп с открытыми панелями) — runtime-флаг,
    *  выставляется ResizeObserver'ом в App. Не персистится. */
   centralNarrow: boolean
@@ -529,6 +542,17 @@ export const useUIStore = create<UIStore>()(
       mobileRightOpen: false,
       setMobileRightOpen: (open) => set({ mobileRightOpen: open }),
 
+      mobileLeftPinned: false,
+      setMobileLeftPinned: (pinned) =>
+        set(pinned
+          ? { mobileLeftPinned: true, mobileRightPinned: false }
+          : { mobileLeftPinned: false }),
+      mobileRightPinned: false,
+      setMobileRightPinned: (pinned) =>
+        set(pinned
+          ? { mobileRightPinned: true, mobileLeftPinned: false }
+          : { mobileRightPinned: false }),
+
       centralNarrow: false,
       setCentralNarrow: (narrow) => set({ centralNarrow: narrow }),
 
@@ -643,14 +667,15 @@ export const useUIStore = create<UIStore>()(
             return {
               centerTabs: nextTabs,
               activeCenterTabId: tab.id,
-              mobileLeftOpen: false,
+              // Закреплённая панель навигацией не закрывается: она док, а не оверлей.
+              mobileLeftOpen: state.mobileLeftPinned ? state.mobileLeftOpen : false,
               selectedProjectId,
             }
           }
           return {
             centerTabs: [...state.centerTabs, tab],
             activeCenterTabId: tab.id,
-            mobileLeftOpen: false,
+            mobileLeftOpen: state.mobileLeftPinned ? state.mobileLeftOpen : false,
             selectedProjectId,
           }
         }),

@@ -1,0 +1,68 @@
+import type { ReactNode } from 'react'
+import { cn } from '@/lib/utils'
+import { Icon } from '../icon/Icon'
+import { useI18n } from '@/lib/i18n'
+
+interface PanelShellProps {
+  side: 'left' | 'right'
+  pinned: boolean
+  onTogglePin: () => void
+  onClose: () => void
+  headerActions?: ReactNode
+  /** Отступ safe-area сверху нужен только оверлею-дроверу (док живёт внутри уже отступленного контейнера). */
+  insetTop?: boolean
+  children: ReactNode
+}
+
+/**
+ * Общая оболочка мобильной панели: шапка (закрыть/закрепить + действия вкладки)
+ * и тело. Одна на дровер и док — иначе у двух представлений одной панели
+ * разъезжаются кнопки и отступы.
+ */
+export const PanelShell: React.FC<PanelShellProps> = ({
+  side,
+  pinned,
+  onTogglePin,
+  onClose,
+  headerActions,
+  insetTop,
+  children,
+}) => {
+  const { t } = useI18n()
+
+  const hideLabel = side === 'left' ? t('header.hideLeftPanel') : t('header.hideRightPanel')
+  const pinLabel = pinned ? t('header.unpinPanel') : t('header.pinPanel')
+
+  return (
+    <>
+      <div
+        className={cn(
+          'flex shrink-0 items-center gap-1 border-b border-sidebar-border px-2',
+          insetTop && 'pt-safe',
+          side === 'right' && 'justify-end'
+        )}
+      >
+        <button
+          onClick={onClose}
+          className="rounded-lg p-2 text-muted-foreground transition-colors hover:bg-interactive-hover hover:text-foreground"
+          title={hideLabel}
+        >
+          <Icon name="close" className="h-5 w-5" />
+        </button>
+        <button
+          onClick={onTogglePin}
+          aria-pressed={pinned}
+          className={cn(
+            'rounded-lg p-2 transition-colors hover:bg-interactive-hover',
+            pinned ? 'text-primary' : 'text-muted-foreground hover:text-foreground'
+          )}
+          title={pinLabel}
+        >
+          <Icon name="pushpin" className="h-5 w-5" />
+        </button>
+        {side === 'left' && headerActions}
+      </div>
+      <div className="flex flex-col flex-1 overflow-hidden pb-safe">{children}</div>
+    </>
+  )
+}

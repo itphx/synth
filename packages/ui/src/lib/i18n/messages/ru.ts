@@ -88,6 +88,8 @@ export const dict = {
   'header.hideLeftPanel': 'Скрыть левую панель',
   'header.showRightPanel': 'Показать правую панель',
   'header.hideRightPanel': 'Скрыть правую панель',
+  'header.pinPanel': 'Закрепить панель',
+  'header.unpinPanel': 'Открепить панель',
   'header.settings': 'Настройки',
   'header.logs': 'Логи и аудит',
   'header.chatView.title': 'Вид и плотность чата',

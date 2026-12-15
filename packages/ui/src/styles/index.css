@@ -586,6 +586,17 @@ html.device-tablet [data-tab-id] {
   min-height: 2.25rem;
 }
 
+/* Переключатели вкладок панелей (`PanelTabs`) — свой атрибут `data-panel-tab`,
+   а не `data-tab-id`: правило выше написано для ЦЕНТРАЛЬНЫХ вкладок (там же
+   стили кнопки закрытия). Пока правая панель вешала `data-tab-id`, её вкладки
+   на телефоне были 36px, а левой — 28px. Один атрибут на обе панели — одна
+   высота тач-таргета; десктоп остаётся 28px. */
+html.pointer-coarse [data-panel-tab],
+html.device-phone [data-panel-tab],
+html.device-tablet [data-panel-tab] {
+  min-height: 2.25rem;
+}
+
 /* Кнопка закрытия вкладки — маленькая (~18-20px), иконка по центру. Вкладка
    остаётся крупным тап-таргетом (min-height:36px выше); разведены стили. */
 html.pointer-coarse [data-tab-id] button,

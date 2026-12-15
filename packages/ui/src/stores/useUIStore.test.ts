@@ -117,6 +117,82 @@ describe('useUIStore.openTab', () => {
   })
 })
 
+/**
+ * Закрепление мобильной панели: runtime-состояние (не персистится), эксклюзивное,
+ * и навигация по вкладкам закреплённую панель не закрывает.
+ */
+describe('useUIStore — закрепление мобильных панелей', () => {
+  beforeEach(() => {
+    storage.clear()
+    useUIStore.setState({
+      centerTabs: [],
+      activeCenterTabId: null,
+      mobileLeftOpen: false,
+      mobileRightOpen: false,
+      mobileLeftPinned: false,
+      mobileRightPinned: false,
+    })
+  })
+
+  it('по умолчанию обе панели не закреплены', () => {
+    const s = useUIStore.getState()
+    expect(s.mobileLeftPinned).toBe(false)
+    expect(s.mobileRightPinned).toBe(false)
+  })
+
+  it('закрепление эксклюзивно: левая снимает правую и наоборот', () => {
+    useUIStore.getState().setMobileLeftPinned(true)
+    expect(useUIStore.getState().mobileLeftPinned).toBe(true)
+    expect(useUIStore.getState().mobileRightPinned).toBe(false)
+
+    useUIStore.getState().setMobileRightPinned(true)
+    expect(useUIStore.getState().mobileRightPinned).toBe(true)
+    expect(useUIStore.getState().mobileLeftPinned).toBe(false)
+
+    useUIStore.getState().setMobileRightPinned(false)
+    expect(useUIStore.getState().mobileRightPinned).toBe(false)
+  })
+
+  it('openTab не закрывает закреплённую левую панель', () => {
+    useUIStore.setState({ mobileLeftOpen: true, mobileLeftPinned: true })
+
+    useUIStore.getState().openTab(tab('chat-1'))
+
+    expect(useUIStore.getState().mobileLeftOpen).toBe(true)
+  })
+
+  it('openTab не закрывает закреплённую левую панель и для существующей вкладки', () => {
+    useUIStore.setState({
+      centerTabs: [tab('chat-1', 'Старое')],
+      mobileLeftOpen: true,
+      mobileLeftPinned: true,
+    })
+
+    useUIStore.getState().openTab(tab('chat-1', 'Новое'))
+
+    expect(useUIStore.getState().mobileLeftOpen).toBe(true)
+  })
+
+  it('openTab закрывает незакреплённую левую панель', () => {
+    useUIStore.setState({ mobileLeftOpen: true, mobileLeftPinned: false })
+
+    useUIStore.getState().openTab(tab('chat-1'))
+
+    expect(useUIStore.getState().mobileLeftOpen).toBe(false)
+  })
+
+  it('закрепление не попадает в persist', () => {
+    useUIStore.getState().setMobileLeftPinned(true)
+
+    const partialize = useUIStore.persist.getOptions().partialize
+    expect(partialize).toBeTypeOf('function')
+    const persisted = partialize!(useUIStore.getState()) as Record<string, unknown>
+    expect('mobileLeftPinned' in persisted).toBe(false)
+    expect('mobileRightPinned' in persisted).toBe(false)
+    expect(storage.getItem('synth-ui-settings') ?? '').not.toContain('mobileLeftPinned')
+  })
+})
+
 // Выделенный проект (runtime-навигация): снимается при переходе в сессию.
 describe('useUIStore.selectedProjectId', () => {
   beforeEach(() => {

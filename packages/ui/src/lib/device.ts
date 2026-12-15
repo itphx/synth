@@ -14,6 +14,9 @@ const QUERIES = {
 
 const POINTER_QUERIES = ['(pointer: coarse)'] as const
 
+/** Порог «закреплённая панель на всю ширину»: уже этого — чат скрыт, панель занимает экран. */
+export const DOCK_FULL_WIDTH_MAX = 600
+
 /** Запрос «точного» указателя: мышь/трекпад, а не палец. */
 const FINE_POINTER_QUERY = '(pointer: fine)'
 

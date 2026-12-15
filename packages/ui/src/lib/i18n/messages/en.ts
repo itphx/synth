@@ -98,6 +98,8 @@ export const dict = {
   'header.hideLeftPanel': 'Hide left panel',
   'header.showRightPanel': 'Show right panel',
   'header.hideRightPanel': 'Hide right panel',
+  'header.pinPanel': 'Pin panel',
+  'header.unpinPanel': 'Unpin panel',
   'header.settings': 'Settings',
   'header.logs': 'Logs & Audit',
   'header.chatView.title': 'Chat view & density',

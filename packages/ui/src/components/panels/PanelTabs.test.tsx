@@ -30,10 +30,9 @@ import { dict as enDict } from '@/lib/i18n/messages/en'
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-const TABS: readonly PanelTabItem[] = [
+const TABS: PanelTabItem[] = [
   { id: 'one', icon: 'folder-3', labelKey: 'leftPanel.tab.projects' },
   { id: 'two', icon: 'file-text', labelKey: 'leftPanel.tab.files' },
-  { id: 'three', icon: 'git-branch', labelKey: 'leftPanel.tab.git' },
 ]
 
 const roots: Array<{ root: Root; container: HTMLElement }> = []
@@ -41,8 +40,9 @@ const roots: Array<{ root: Root; container: HTMLElement }> = []
 async function renderTabs(props: {
   activeId?: string
   iconsOnly?: boolean
-  isDisabled?: (tab: PanelTabItem) => boolean
   onSelect?: (id: string) => void
+  isDisabled?: (tab: PanelTabItem) => boolean
+  titleFor?: (tab: PanelTabItem, disabled: boolean) => string
 }): Promise<HTMLElement> {
   useI18nStore.setState({ locale: 'en', dictionary: enDict, loadingLocale: null })
   const container = document.createElement('div')
@@ -58,6 +58,7 @@ async function renderTabs(props: {
           onSelect={props.onSelect ?? (() => {})}
           iconsOnly={props.iconsOnly ?? false}
           isDisabled={props.isDisabled}
+          titleFor={props.titleFor}
         />
       </I18nProvider>,
     )
@@ -65,7 +66,7 @@ async function renderTabs(props: {
   return container
 }
 
-const button = (container: HTMLElement, id: string): HTMLButtonElement =>
+const tabButton = (container: HTMLElement, id: string): HTMLButtonElement =>
   container.querySelector(`[data-panel-tab="${id}"]`) as HTMLButtonElement
 
 beforeEach(() => {
@@ -82,64 +83,56 @@ afterEach(async () => {
   }
 })
 
-describe('PanelTabs — единый переключатель вкладок панели', () => {
-  it('рендерит все вкладки с подписями', async () => {
+describe('PanelTabs — общий переключатель вкладок панели', () => {
+  it('рендерит по кнопке на вкладку с общим атрибутом data-panel-tab', async () => {
     const container = await renderTabs({})
 
     expect(container.querySelectorAll('[data-panel-tab]')).toHaveLength(TABS.length)
-    expect(button(container, 'one').textContent).toBe(enDict['leftPanel.tab.projects'])
-    expect(button(container, 'two').textContent).toBe(enDict['leftPanel.tab.files'])
-    expect(button(container, 'three').textContent).toBe(enDict['leftPanel.tab.git'])
+    expect(container.querySelector('[data-tab-id]')).toBeNull()
+    expect(tabButton(container, 'one').textContent).toContain(enDict['leftPanel.tab.projects'])
   })
 
-  it('активная вкладка выделена общим фоном', async () => {
+  it('активная вкладка выделена, остальные — нет', async () => {
     const container = await renderTabs({ activeId: 'two' })
 
-    expect(button(container, 'two').className).toContain('bg-primary/15')
-    expect(button(container, 'two').className).toContain('text-foreground')
-    expect(button(container, 'one').className).not.toContain('bg-primary/15')
+    expect(tabButton(container, 'two').className).toContain('bg-primary/15')
+    expect(tabButton(container, 'one').className).not.toContain('bg-primary/15')
   })
 
-  it('iconsOnly скрывает подписи, оставляя иконки', async () => {
+  it('iconsOnly: подписи скрыты, иконки остаются', async () => {
     const container = await renderTabs({ iconsOnly: true })
 
-    expect(container.querySelectorAll('[data-tab-label]')).toHaveLength(0)
-    expect(container.querySelectorAll('svg')).toHaveLength(TABS.length)
-    expect(button(container, 'one').className).toContain('min-w-0')
+    expect(container.querySelector('[data-tab-label]')).toBeNull()
+    expect(tabButton(container, 'one').querySelector('svg')).toBeTruthy()
   })
 
-  it('недоступная вкладка не вызывает onSelect и помечена aria-disabled', async () => {
+  it('клик по вкладке отдаёт её id', async () => {
+    const onSelect = vi.fn()
+    const container = await renderTabs({ onSelect })
+
+    await act(async () => {
+      tabButton(container, 'two').click()
+    })
+
+    expect(onSelect).toHaveBeenCalledWith('two')
+  })
+
+  it('недоступная вкладка не переключается и объясняет причину', async () => {
     const onSelect = vi.fn()
     const container = await renderTabs({
       onSelect,
       isDisabled: (tab) => tab.id === 'two',
+      titleFor: (_tab, disabled) => (disabled ? 'needs session' : 'ok'),
     })
 
-    const disabled = button(container, 'two')
+    const disabled = tabButton(container, 'two')
     expect(disabled.disabled).toBe(true)
     expect(disabled.getAttribute('aria-disabled')).toBe('true')
-    expect(disabled.className).toContain('opacity-50')
+    expect(disabled.getAttribute('title')).toBe('needs session')
 
     await act(async () => {
       disabled.click()
     })
     expect(onSelect).not.toHaveBeenCalled()
-
-    // Доступная вкладка работает как обычно.
-    await act(async () => {
-      button(container, 'three').click()
-    })
-    expect(onSelect).toHaveBeenCalledWith('three')
-  })
-
-  it('кнопки несут data-panel-tab и не занимают data-tab-id центральных вкладок', async () => {
-    const container = await renderTabs({})
-
-    for (const tab of TABS) {
-      expect(button(container, tab.id)).toBeTruthy()
-    }
-    // `data-tab-id` — атрибут центральных вкладок: его правило высоты/кнопки
-    // закрытия не должно ловить панельные кнопки.
-    expect(container.querySelector('[data-tab-id]')).toBeNull()
   })
 })

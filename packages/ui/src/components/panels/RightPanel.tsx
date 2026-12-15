@@ -6,6 +6,7 @@ import { useAdaptiveIcons } from '@/hooks/useAdaptiveIcons'
 import { ContextTab } from './ContextTab'
 import { ReferencesTab } from './ReferencesTab'
 import { PanelTab } from './PanelTab'
+import { PanelTabs, type PanelTabItem } from './PanelTabs'
 
 /**
  * Тяжёлые вкладки правой панели грузятся лениво (`import()`): их код не входит
@@ -102,41 +103,32 @@ export const RightPanel: React.FC = () => {
   const containerRef = useRef<HTMLDivElement>(null)
   const iconsOnly = useAdaptiveIcons(containerRef)
 
-  const renderTab = (tab: (typeof tabs)[number]) => {
-    const active = rightPanelTab === tab.id
-    const disabled = projectScope && SESSION_SCOPED_TABS.has(tab.id)
-    return (
-      <button
-        key={tab.id}
-        onClick={() => { if (disabled) return; setRightPanelTab(tab.id) }}
-        disabled={disabled}
-        aria-disabled={disabled || undefined}
-        title={disabled ? t('rightPanel.tab.requiresSession') : t(tab.labelKey)}
-        data-compact
-        data-tab-id={tab.id}
-        className={`flex items-center justify-center gap-1.5 py-1.5 text-xs transition-colors
-          border-r border-sidebar-border last:border-r-0
-          flex-1
-          ${iconsOnly ? 'min-w-0 px-2' : 'min-w-[4.5rem] px-3'}
-          ${active ? 'bg-card text-foreground' : disabled ? 'text-muted-foreground' : 'text-muted-foreground hover:bg-interactive-hover hover:text-foreground'}
-          ${disabled ? 'cursor-default opacity-50' : ''}
-        `}
-      >
-        <Icon name={tab.icon} className="h-4 w-4 shrink-0" />
-        {!iconsOnly && <span data-tab-label className="truncate">{t(tab.labelKey)}</span>}
-      </button>
-    )
-  }
+  // В режиме выделенного проекта сессионные вкладки остаются в списке, но
+  // недоступны — подсказка объясняет, чего не хватает.
+  const isTabDisabled = (tab: PanelTabItem) =>
+    projectScope && SESSION_SCOPED_TABS.has(tab.id)
+  const titleFor = (tab: PanelTabItem, disabled: boolean) =>
+    disabled ? t('rightPanel.tab.requiresSession') : t(tab.labelKey)
 
   return (
     <div className="flex h-full flex-col">
       <div ref={containerRef} className="flex flex-col gap-1 shrink-0 px-2 py-1">
-        <div data-tab-row className="flex w-full rounded-lg border border-sidebar-border overflow-hidden">
-          {firstRow.map(renderTab)}
-        </div>
-        <div data-tab-row className="flex w-full rounded-lg border border-sidebar-border overflow-hidden">
-          {secondRow.map(renderTab)}
-        </div>
+        <PanelTabs
+          tabs={firstRow}
+          activeId={rightPanelTab}
+          onSelect={setRightPanelTab}
+          iconsOnly={iconsOnly}
+          isDisabled={isTabDisabled}
+          titleFor={titleFor}
+        />
+        <PanelTabs
+          tabs={secondRow}
+          activeId={rightPanelTab}
+          onSelect={setRightPanelTab}
+          iconsOnly={iconsOnly}
+          isDisabled={isTabDisabled}
+          titleFor={titleFor}
+        />
       </div>
       <div className="flex-1 min-h-0">
         <Suspense fallback={<TabLoadingFallback />}>
