@@ -277,18 +277,43 @@ describe('ProjectTab — компактный план (PROP-054)', () => {
     expect(container.querySelector('[data-testid="plan-summary-group-c1-wip"]')).toBeNull()
   })
 
-  it('показываются первые 5 пунктов, остальные — по кнопке «показать ещё»', async () => {
+  it('показываются первые 20 пунктов, остальные — по китовому футеру колонки', async () => {
+    // 25 пунктов в колонке: первая порция — 20, остаток 5.
+    const manyItems = Array.from({ length: 25 }, (_, idx) => makeItem(`m${idx + 1}`, 'c1', idx))
+    const plan = {
+      ...PLAN,
+      items: [...manyItems, makeItem('d1', 'c2', 0, 'В работе')],
+    }
+    mocks.getProject.mockResolvedValue({ ...PROJECT, plan })
+    useProjectsStore.setState({ projects: [{ ...PROJECT, plan }] as never })
+
     const container = await renderTab()
 
-    expect(container.querySelector('[data-testid="plan-summary-item-i5"]')).not.toBeNull()
-    expect(container.querySelector('[data-testid="plan-summary-item-i6"]')).toBeNull()
+    expect(container.querySelector('[data-testid="plan-summary-item-m20"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="plan-summary-item-m21"]')).toBeNull()
 
+    const footer = container.querySelector('[data-testid="plan-summary-group-c1-footer"]')
+    expect(footer).not.toBeNull()
     const more = container.querySelector('[data-testid="plan-summary-group-c1-more"]')!
-    expect(more.textContent).toContain('2')
-    await clickEl(more)
+    expect(more.textContent).toContain('5')
+    const all = container.querySelector('[data-testid="plan-summary-group-c1-all"]')!
+    expect(all.textContent).toContain('25')
 
-    expect(container.querySelector('[data-testid="plan-summary-item-i6"]')).not.toBeNull()
-    expect(container.querySelector('[data-testid="plan-summary-item-i7"]')).not.toBeNull()
+    // «ещё 5» раскрывает остаток и показывает «Свернуть».
+    await clickEl(more)
+    expect(container.querySelector('[data-testid="plan-summary-item-m21"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="plan-summary-item-m25"]')).not.toBeNull()
+    const collapse = container.querySelector('[data-testid="plan-summary-group-c1-collapse"]')!
+    expect(collapse).not.toBeNull()
+
+    // «Свернуть» возвращает первую порцию.
+    await clickEl(collapse)
+    expect(container.querySelector('[data-testid="plan-summary-item-m20"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="plan-summary-item-m21"]')).toBeNull()
+
+    // «все 25» раскрывает колонку целиком.
+    await clickEl(container.querySelector('[data-testid="plan-summary-group-c1-all"]'))
+    expect(container.querySelector('[data-testid="plan-summary-item-m25"]')).not.toBeNull()
   })
 
   it('фиксированного max-h-48 в панели плана нет', async () => {

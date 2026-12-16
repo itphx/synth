@@ -8,6 +8,8 @@ import { PanelAddButton, PanelField, PanelIconButton, PanelInput } from '@/compo
 import { PanelSection, PanelSectionEmpty } from '@/components/panels/PanelSection'
 import { PanelCard, type PanelCardBadge } from '@/components/ui/PanelCard'
 import { usePanelTabLoading } from '@/components/panels/PanelTab'
+import { usePanelPagination } from '@/hooks/usePanelPagination'
+import { PanelListFooter } from '@/components/panels/PanelListFooter'
 import { useWorktreesStore } from '@/stores/worktreesStore'
 import { confirm } from '@/lib/confirm'
 import { errorText, isForceRequired } from '@/components/panels/project/helpers'
@@ -25,6 +27,11 @@ export function WorktreesBlock({ projectId, sessionId }: { projectId: string; se
   const { notify } = useNotification()
 
   const worktrees = useWorktreesStore((s) => s.byProject[projectId])
+  const worktreeItems = worktrees ?? []
+  const pagination = usePanelPagination({
+    total: worktreeItems.length,
+    loaded: worktreeItems.length,
+  })
   const loading = useWorktreesStore((s) => Boolean(s.loadingByProject[projectId]))
   const error = useWorktreesStore((s) => s.error)
   const refresh = useWorktreesStore((s) => s.refresh)
@@ -223,7 +230,7 @@ export function WorktreesBlock({ projectId, sessionId }: { projectId: string; se
       {worktrees && worktrees.length > 0 && (
         <div className="flex min-w-0 flex-col gap-2" data-testid="worktrees-list">
           <ul className="space-y-2">
-            {worktrees.map((worktree) => {
+            {worktreeItems.slice(0, pagination.shown).map((worktree) => {
               const wtTestId = `worktree-${worktree.id}`
               const badges: PanelCardBadge[] = [
                 { label: worktree.branch, tone: 'muted', testId: `${wtTestId}-branch` },
@@ -294,6 +301,7 @@ export function WorktreesBlock({ projectId, sessionId }: { projectId: string; se
               )
             })}
           </ul>
+          <PanelListFooter pagination={pagination} testId="project-worktrees" />
         </div>
       )}
     </div>

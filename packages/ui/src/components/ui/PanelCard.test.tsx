@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { readFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import { I18nProvider, useI18nStore } from '@/lib/i18n'
 import { dict as enDict } from '@/lib/i18n/messages/en'
@@ -110,9 +113,10 @@ describe('PanelCard — шапка', () => {
     expect(query(host, 'card-status')).toBeNull()
   })
 
-  it('доп. бейджи и правый слот aside', async () => {
+  it('шапка — один panel-card-head (без flex-wrap): иконка, имя, status, бейджи, aside в одной строке', async () => {
     const host = await renderCard({
       testId: 'card',
+      icon: 'terminal-box',
       title: 'Run',
       status: { label: 'Running', tone: 'primary' },
       badges: [
@@ -122,11 +126,67 @@ describe('PanelCard — шапка', () => {
       aside: <span data-testid="card-aside">2m</span>,
     })
 
-    const script = query(host, 'card-script')
-    expect(script!.textContent).toBe('script: dev')
-    expect(script!.className).toContain(PANEL_TONE_CLASS.caution)
+    const title = host.querySelector('[title="Run"]')!
+    const head = title.parentElement!
+    expect(head.className).toContain('panel-card-head')
+    expect(head.className).toContain('flex')
+    expect(head.className).toContain('min-w-0')
+    expect(head.className).toContain('items-center')
+    expect(head.className).toContain('gap-2')
+    // Перенос бейджей на вторую строку — только CSS в мобильном варианте, не структура.
+    expect(head.className).not.toContain('flex-wrap')
+
+    // Всё содержимое шапки — в одном флексе: иконка, status и aside на месте.
+    expect(head.contains(query(host, 'card-status'))).toBe(true)
+    expect(head.contains(query(host, 'card-aside'))).toBe(true)
+    expect(head.querySelector('svg')).not.toBeNull()
+
+    // Порядок: status → контейнер бейджей → aside.
+    const badgesBox = query(host, 'card-badges')!
+    expect(badgesBox).not.toBeNull()
+    const children = [...head.children]
+    const statusIndex = children.indexOf(query(host, 'card-status')!)
+    const badgesIndex = children.indexOf(badgesBox)
+    const asideIndex = children.findIndex((el) => el.contains(query(host, 'card-aside')))
+    expect(statusIndex).toBeGreaterThan(0)
+    expect(badgesIndex).toBeGreaterThan(statusIndex)
+    expect(asideIndex).toBeGreaterThan(badgesIndex)
+
+    // Контейнер бейджей сжимается и переносит бейджи внутри себя (шапку не распирает).
+    expect(badgesBox.className).toContain('panel-card-badges')
+    expect(badgesBox.className).toContain('min-w-0')
+    expect(badgesBox.className).toContain('flex-wrap')
+    expect(badgesBox.className).not.toContain('float-right')
+
+    // Длинный бейдж усекается.
+    const script = query(host, 'card-script')!
+    expect(script.textContent).toBe('script: dev')
+    expect(script.className).toContain(PANEL_TONE_CLASS.caution)
+    expect(script.className).toContain('truncate')
+    expect(script.className).toContain('max-w-full')
+    expect(badgesBox.contains(script)).toBe(true)
+
     expect(query(host, 'card-aside')!.textContent).toBe('2m')
     expect(query(host, 'card-status')!.textContent).toBe('Running')
+  })
+
+  it('без badges контейнера бейджей нет, шапка остаётся', async () => {
+    const host = await renderCard({ testId: 'card', title: 'Run', badges: [] })
+
+    expect(query(host, 'card-badges')).toBeNull()
+    const title = host.querySelector('[title="Run"]')!
+    expect(title.parentElement!.className).toContain('panel-card-head')
+  })
+
+  it('мобильный перенос бейджей — CSS-правила device-phone/device-tablet в styles/index.css', () => {
+    const cssPath = resolve(dirname(fileURLToPath(import.meta.url)), '../../styles/index.css')
+    const css = readFileSync(cssPath, 'utf8')
+    expect(css).toMatch(
+      /html\.device-phone \.panel-card-head,\s*\n\s*html\.device-tablet \.panel-card-head \{\s*\n\s*flex-wrap: wrap;/,
+    )
+    expect(css).toMatch(
+      /html\.device-phone \.panel-card-badges,\s*\n\s*html\.device-tablet \.panel-card-badges \{\s*\n\s*order: 10;\s*\n\s*flex-basis: 100%;/,
+    )
   })
 })
 

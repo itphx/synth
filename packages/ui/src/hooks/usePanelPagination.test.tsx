@@ -214,17 +214,31 @@ describe('usePanelPagination', () => {
     expect(r.pagination.loading).toBe(false)
   })
 
-  it('без серверной пагинации видно только loaded; «все» нет при остатке ≤ 20', async () => {
+  it('без серверной пагинации видно только loaded; «все» есть и при остатке ≤ 20', async () => {
     const h = await mountPagination({ total: 50, loaded: 30 })
     let p = h.result().pagination
     expect(p.total).toBe(30)
     expect(p.moreCount).toBe(10)
     expect(p.canShowMore).toBe(true)
-    expect(p.canShowAll).toBe(false)
+    // Новое правило: «все TOTAL» показывается рядом с «ещё» при любом остатке.
+    expect(p.canShowAll).toBe(true)
     expect(h.result().loadCalls).toBe(0)
 
     await h.showMore()
     p = h.result().pagination
+    expect(p.shown).toBe(30)
+    expect(p.canShowMore).toBe(false)
+    expect(p.canShowAll).toBe(false)
+    expect(p.canCollapse).toBe(true)
+    expect(h.result().loadCalls).toBe(0)
+  })
+
+  it('«все TOTAL» при остатке ≤ 20 раскрывает загруженное (клик «все»)', async () => {
+    const h = await mountPagination({ total: 50, loaded: 30 })
+    expect(h.result().pagination.canShowAll).toBe(true)
+
+    await h.showAll()
+    const p = h.result().pagination
     expect(p.shown).toBe(30)
     expect(p.canShowMore).toBe(false)
     expect(p.canCollapse).toBe(true)
@@ -318,11 +332,12 @@ describe('usePanelPagination', () => {
     let p = h.result().pagination
     expect(p.shown).toBe(5)
     expect(p.moreCount).toBe(5)
-    expect(p.canShowAll).toBe(true) // остаток 7 > порции 5
+    expect(p.canShowAll).toBe(true)
     await h.showMore()
     p = h.result().pagination
     expect(p.shown).toBe(10)
     expect(p.moreCount).toBe(2)
+    expect(p.canShowAll).toBe(true) // остаток 2 ≤ порции 5, «все» всё равно есть
     await h.showMore()
     p = h.result().pagination
     expect(p.shown).toBe(12)

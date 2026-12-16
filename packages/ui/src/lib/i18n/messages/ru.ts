@@ -1651,8 +1651,9 @@ export const dict = {
   'projectTab.mcp.systemHint': 'Системный сервер: администратор управляет им глобально, но проект тоже может выключить доступ у себя.',
   // PROP-146: проектная запись реестра — принадлежит проекту.
   'projectTab.mcp.projectHint': 'Сервер проекта: принадлежит проекту, доступен его сессиям и правится здесь. stdio в проекте запрещён.',
-  'projectTab.mcp.originInstance': 'сервер инстанса',
-  'projectTab.mcp.originProject': 'сервер проекта',
+  'projectTab.mcp.originInstance': 'инстанс',
+  'projectTab.mcp.originProject': 'проект',
+  'projectTab.mcp.secret': 'Секрет',
   'projectTab.mcp.addServer': 'Добавить сервер проекта',
   'projectTab.mcp.newServer': 'Новый сервер проекта',
   'projectTab.mcp.editServer': 'Редактирование сервера проекта',
@@ -1778,8 +1779,6 @@ export const dict = {
   'work.modal.tab.todos': 'ToDo',
   // PROP-054 (волна 2): компактные план/ToDo/журнал/инварианты в правой панели.
   'work.plan.summary': '{count, plural, one {# пункт} few {# пункта} many {# пунктов} other {# пункта}} · {active} в работе',
-  'work.plan.showMore': 'Показать ещё ({count})',
-  'work.plan.showLess': 'Свернуть',
   'work.plan.create': 'Создать план',
   'work.plan.defaultColumn.backlog': 'Бэклог',
   'work.plan.defaultColumn.todo': 'К выполнению',
@@ -3042,6 +3041,9 @@ export const dict = {
   'sessionSettings.routing.tooltip': 'Запросы, которые не обработали Быстрые ответы, распределяются между моделями автоматически: стратегия выбирает модель по типу задачи (кодинг/чат/анализ), по стоимости или сочетанием. Дополнительно работает контроль качества: если ответ неуверенный или слишком короткий — запрос пересылается на fallback-модель. Если маршрутизация выключена — используется модель, выбранная в сессии.',
   // ADR-071 §2.4: MCP-скоуп в сессии
   'sessionSettings.mcp.title': 'MCP-серверы',
+  // Уточнение владельца: подсказка одиночного переключателя скоупа сессии
+  // (MCP и скиллы) — «Виден агенту».
+  'sessionSettings.scope.visibleToAgent': 'Виден агенту',
   // PROP-125: серверный MCP-сервер (живёт на сервере гибрида).
   'sessionSettings.mcp.source.server': 'серверный',
   'sessionSettings.mcp.toggleLabel': 'Включён',

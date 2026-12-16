@@ -1,9 +1,11 @@
 import { useI18n } from '@/lib/i18n'
 import { type ProjectSkillsResponse, type EffectiveSkillEntry } from '@/lib/api/synthApi'
-import { Toggle } from '@/components/ui/Toggle'
+import { usePanelPagination } from '@/hooks/usePanelPagination'
+import { IconToggle } from '@/components/ui/Toggle'
 import { PanelSectionEmpty } from '@/components/panels/PanelSection'
 import { PanelCard, type PanelCardBadge } from '@/components/ui/PanelCard'
 import { usePanelTabLoading } from '@/components/panels/PanelTab'
+import { PanelListFooter } from '@/components/panels/PanelListFooter'
 
 /** ADR-126 §11: проектный скоуп скиллов — «Доступен» и «Включён по умолчанию». */
 export function ProjectSkillsBlock({
@@ -18,6 +20,8 @@ export function ProjectSkillsBlock({
   onToggle: (name: string, kind: 'enabled' | 'defaultOn') => void
 }) {
   const { t } = useI18n()
+  const skillList = skills?.skills ?? []
+  const pagination = usePanelPagination({ total: skillList.length, loaded: skillList.length })
 
   // Загрузка skill-скоупа проекта — общей полосой вкладки, без строки в потоке.
   usePanelTabLoading(!skills && !failed)
@@ -49,7 +53,7 @@ export function ProjectSkillsBlock({
   return (
     <div className="flex min-w-0 flex-col gap-2" data-testid="project-skills-list">
       <ul className="space-y-2">
-        {skills.skills.map((skill: EffectiveSkillEntry) => {
+        {skillList.slice(0, pagination.shown).map((skill: EffectiveSkillEntry) => {
           const enabled = skills.enabled.includes(skill.name) || skills.defaultOn.includes(skill.name)
           const defaultOn = skills.defaultOn.includes(skill.name)
           const skillTestId = `project-skill-${skill.name}`
@@ -67,24 +71,24 @@ export function ProjectSkillsBlock({
               badges={badges}
               aside={
                 <>
-                  <label className="flex items-center gap-1">
-                    <span className="text-[0.625rem] text-muted-foreground">{t('projectTab.skills.available')}</span>
-                    <Toggle
-                      enabled={enabled}
-                      onToggle={() => onToggle(skill.name, 'enabled')}
-                      pending={isPending(skill.name)}
-                      ariaLabel={`${skill.name}: ${t('projectTab.skills.available')}`}
-                    />
-                  </label>
-                  <label className="flex items-center gap-1">
-                    <span className="text-[0.625rem] text-muted-foreground">{t('projectTab.skills.defaultOn')}</span>
-                    <Toggle
-                      enabled={defaultOn}
-                      onToggle={() => onToggle(skill.name, 'defaultOn')}
-                      pending={isPending(skill.name)}
-                      ariaLabel={`${skill.name}: ${t('projectTab.skills.defaultOn')}`}
-                    />
-                  </label>
+                  <IconToggle
+                    enabled={enabled}
+                    onToggle={() => onToggle(skill.name, 'enabled')}
+                    onIcon="checkbox-circle"
+                    offIcon="checkbox-blank-circle"
+                    pending={isPending(skill.name)}
+                    ariaLabel={`${skill.name}: ${t('projectTab.skills.available')}`}
+                    title={t('projectTab.skills.available')}
+                  />
+                  <IconToggle
+                    enabled={defaultOn}
+                    onToggle={() => onToggle(skill.name, 'defaultOn')}
+                    onIcon="star"
+                    offIcon="star-off"
+                    pending={isPending(skill.name)}
+                    ariaLabel={`${skill.name}: ${t('projectTab.skills.defaultOn')}`}
+                    title={t('projectTab.skills.defaultOn')}
+                  />
                 </>
               }
               details={
@@ -96,6 +100,7 @@ export function ProjectSkillsBlock({
           )
         })}
       </ul>
+      <PanelListFooter pagination={pagination} testId="project-skills" />
     </div>
   )
 }

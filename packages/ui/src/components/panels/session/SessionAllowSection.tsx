@@ -10,8 +10,10 @@ import { formatDateTime } from '@/lib/formatDate'
 import { synthApi, type SessionData } from '@/lib/api/synthApi'
 import type { PanelSettingSave } from '@/hooks/usePanelSettingSave'
 import { useSessionsStore } from '@/stores/sessionsStore'
+import { usePanelPagination } from '@/hooks/usePanelPagination'
 import { PanelCard } from '@/components/ui/PanelCard'
 import { PanelSection, PanelSectionEmpty } from '@/components/panels/PanelSection'
+import { PanelListFooter } from '@/components/panels/PanelListFooter'
 
 export interface SessionAllowSectionProps {
   session: SessionData
@@ -53,6 +55,11 @@ export function SessionAllowSection({ session, sessionId, run, isPending }: Sess
         return []
       })
     : []
+
+  const pagination = usePanelPagination({
+    total: sessionAllowRules.length,
+    loaded: sessionAllowRules.length,
+  })
 
   const handleRemoveAllowRule = async (rule: { tool: string; path?: string; label: string }) => {
     if (!sessionId || !session) return
@@ -96,7 +103,7 @@ export function SessionAllowSection({ session, sessionId, run, isPending }: Sess
         />
       ) : (
         <ul className="space-y-2" data-testid="session-allow-list">
-          {sessionAllowRules.map((rule, index) => {
+          {sessionAllowRules.slice(0, pagination.shown).map((rule, index) => {
             const ruleTestId = `session-allow-${rule.tool}${rule.path !== undefined ? `-${rule.path}` : ''}`
             // ADR-029: автор/время выдачи — из `settings.permissionRuleMeta`;
             // у старых правил записи нет — показываем «—».
@@ -152,6 +159,7 @@ export function SessionAllowSection({ session, sessionId, run, isPending }: Sess
           })}
         </ul>
       )}
+      <PanelListFooter pagination={pagination} testId="session-allow" />
     </PanelSection>
   )
 }

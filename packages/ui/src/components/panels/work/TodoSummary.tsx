@@ -1,4 +1,4 @@
-import { Fragment, useState } from 'react'
+import { Fragment, useState, type ReactNode } from 'react'
 
 import type { TodoItem, TodoPriority, TodoStatus } from '@itphx/synth-shared/types'
 
@@ -15,7 +15,9 @@ import {
 } from '@/components/ui/PanelCard'
 import { PanelField, PanelIconButton, PanelSelect, PanelTextarea } from '@/components/ui/PanelControls'
 import { PanelEditor } from '@/components/ui/PanelEditor'
+import { usePanelPagination } from '@/hooks/usePanelPagination'
 import { PanelSectionEmpty } from '../PanelSection'
+import { PanelListFooter } from '../PanelListFooter'
 import { TaskGroup } from './TaskGroup'
 import { TaskRow } from './TaskRow'
 import { TODO_PRIORITY_LABEL_KEYS, TODO_STATUS_LABEL_KEYS } from './labels'
@@ -281,16 +283,16 @@ export function TodoSummary({
       )}
 
       {groups.map((group) => (
-        <TaskGroup
+        <TodoGroupSection
           key={group.status}
           title={t(TODO_STATUS_LABEL_KEYS[group.status])}
-          count={group.items.length}
+          items={group.items}
           defaultCollapsed={TODO_COLLAPSED_BY_DEFAULT.includes(group.status)}
           testId={`${testId}-group-${group.status}`}
-        >
-          {cardItems ? (
+          renderItems={(visible) =>
+          cardItems ? (
             <ul className="space-y-2">
-              {group.items.map((todo) => {
+              {visible.map((todo) => {
                 const planTitle = todo.planItemId ? planItemTitles?.[todo.planItemId] : undefined
                 const itemTestId = `${testId}-item-${todo.id}`
                 const badges: PanelCardBadge[] = [
@@ -365,7 +367,7 @@ export function TodoSummary({
               })}
             </ul>
           ) : (
-            group.items.map((todo) => {
+            visible.map((todo) => {
               const planTitle = todo.planItemId ? planItemTitles?.[todo.planItemId] : undefined
               return (
                 <Fragment key={todo.id}>
@@ -444,10 +446,39 @@ export function TodoSummary({
                 </Fragment>
               )
             })
-          )}
-        </TaskGroup>
+          )
+          }
+        />
       ))}
     </div>
+  )
+}
+
+/** Содержимое группы ToDo: китовый футер листает пункты группы порцией 20. */
+function TodoGroupSection({
+  title,
+  items,
+  defaultCollapsed,
+  testId,
+  renderItems,
+}: {
+  title: string
+  items: TodoItem[]
+  defaultCollapsed: boolean
+  testId: string
+  renderItems: (visible: TodoItem[]) => ReactNode
+}) {
+  const pagination = usePanelPagination({ total: items.length, loaded: items.length })
+  return (
+    <TaskGroup
+      title={title}
+      count={items.length}
+      defaultCollapsed={defaultCollapsed}
+      testId={testId}
+    >
+      {renderItems(items.slice(0, pagination.shown))}
+      <PanelListFooter pagination={pagination} testId={testId} />
+    </TaskGroup>
   )
 }
 

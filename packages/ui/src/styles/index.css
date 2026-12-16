@@ -979,6 +979,17 @@ html.device-tablet .notifications-popup {
   background: var(--primary);
 }
 
+/* PanelCard: в мобильном варианте бейджи карточки уходят на вторую строку под имя */
+html.device-phone .panel-card-head,
+html.device-tablet .panel-card-head {
+  flex-wrap: wrap;
+}
+html.device-phone .panel-card-badges,
+html.device-tablet .panel-card-badges {
+  order: 10;
+  flex-basis: 100%;
+}
+
 /* =============================================================
    Markdown в ответах (чат): блок кода, таблица, инлайн-код.
 

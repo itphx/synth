@@ -1678,8 +1678,9 @@ export const dict = {
   'projectTab.mcp.systemHint': 'System server: managed globally by the administrator, but the project can also disable access for itself.',
   // PROP-146: a project registry entry belongs to the project.
   'projectTab.mcp.projectHint': 'Project server: belongs to the project, is available to its sessions and is edited here. stdio is not allowed in a project.',
-  'projectTab.mcp.originInstance': 'instance server',
-  'projectTab.mcp.originProject': 'project server',
+  'projectTab.mcp.originInstance': 'instance',
+  'projectTab.mcp.originProject': 'project',
+  'projectTab.mcp.secret': 'Secret',
   'projectTab.mcp.addServer': 'Add project server',
   'projectTab.mcp.newServer': 'New project server',
   'projectTab.mcp.editServer': 'Edit project server',
@@ -1805,8 +1806,6 @@ export const dict = {
   'work.modal.tab.todos': 'ToDo',
   // PROP-054 (wave 2): compact plan/ToDo/journal/invariants in the right panel.
   'work.plan.summary': '{count, plural, one {# item} few {# items} many {# items} other {# items}} · {active} in progress',
-  'work.plan.showMore': 'Show {count} more',
-  'work.plan.showLess': 'Show less',
   'work.plan.create': 'Create plan',
   'work.plan.defaultColumn.backlog': 'Backlog',
   'work.plan.defaultColumn.todo': 'To do',
@@ -3055,6 +3054,8 @@ export const dict = {
   'sessionSettings.routing.tooltip': 'Requests not handled by Quick answers are distributed across models automatically: the strategy picks a model by task type (coding/chat/research), by cost, or a combination. Additionally, quality control applies: if the answer is uncertain or too short, the request is forwarded to a fallback model. If routing is off, the model selected in the session is used.',
   // ADR-071 §2.4: MCP scope in session
   'sessionSettings.mcp.title': 'MCP servers',
+  // Owner's refinement: tooltip of the single session-scope toggle (MCP and skills).
+  'sessionSettings.scope.visibleToAgent': 'Visible to agent',
   // PROP-125: серверный MCP-сервер (живёт на сервере гибрида).
   'sessionSettings.mcp.source.server': 'server',
   'sessionSettings.mcp.toggleLabel': 'Enabled',

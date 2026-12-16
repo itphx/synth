@@ -17,7 +17,9 @@ import {
   PanelInput,
   PanelSelect,
 } from '@/components/ui/PanelControls'
+import { usePanelPagination } from '@/hooks/usePanelPagination'
 import { PanelSection, PanelSectionEmpty } from '../PanelSection'
+import { PanelListFooter } from '../PanelListFooter'
 import { codeOf, errorMessageOf, statusOf } from './shared'
 
 /** Тон бейджа состояния индекса. */
@@ -64,6 +66,7 @@ export const MemoryIndexesSection: React.FC<{
   const [formError, setFormError] = useState<string | null>(null)
 
   const indexItems = indexes.items ?? []
+  const pagination = usePanelPagination({ total: indexItems.length, loaded: indexItems.length })
   const projectRequired = scope === 'project' || sourceKind === 'files'
   const canCreate = !!projectId || (scope === 'instance' && sourceKind === 'facts')
 
@@ -284,7 +287,7 @@ export const MemoryIndexesSection: React.FC<{
         />
       ) : (
         <ul className="space-y-2" data-testid="memory-index-list">
-          {indexItems.map((index) => {
+          {indexItems.slice(0, pagination.shown).map((index) => {
             const isInstance = index.scope === 'instance'
             const fields: PanelCardField[] = [
               { label: t('rightPanel.memory.indexes.field.id'), value: index.id, mono: true },
@@ -379,6 +382,7 @@ export const MemoryIndexesSection: React.FC<{
           })}
         </ul>
       )}
+      <PanelListFooter pagination={pagination} testId="memory-indexes" />
 
       {indexError && (
         <div

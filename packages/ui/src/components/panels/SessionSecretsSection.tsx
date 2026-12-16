@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
 import { Icon } from '@/components/icon/Icon'
 import { PanelSectionEmpty } from './PanelSection'
+import { PanelListFooter } from './PanelListFooter'
 import { usePanelTabLoading } from './PanelTab'
+import { usePanelPagination } from '@/hooks/usePanelPagination'
 import { synthApi } from '@/lib/api/synthApi'
 import type { SessionSecretPlaceholder } from '@/lib/api/security'
 import { useI18n } from '@/lib/i18n'
@@ -39,6 +41,10 @@ export function SessionSecretsSection({ sessionId, onCountChange }: SessionSecre
   const [loading, setLoading] = useState(true)
   const [revealed, setRevealed] = useState(false)
   const [error, setError] = useState<LoadError | null>(null)
+  const pagination = usePanelPagination({
+    total: placeholders.length,
+    loaded: placeholders.length,
+  })
 
   // Загрузка секции — общей полосой вкладки (хук безусловно, до early-return).
   usePanelTabLoading(!!sessionId && loading && placeholders.length === 0)
@@ -137,7 +143,7 @@ export function SessionSecretsSection({ sessionId, onCountChange }: SessionSecre
         </div>
       )}
       <div className="flex flex-col gap-1.5">
-        {placeholders.map((entry) => {
+        {placeholders.slice(0, pagination.shown).map((entry) => {
           const value = secrets[entry.placeholder]
           const fromVault = entry.source === 'vault'
           return (
@@ -181,6 +187,7 @@ export function SessionSecretsSection({ sessionId, onCountChange }: SessionSecre
           )
         })}
       </div>
+      <PanelListFooter pagination={pagination} testId="secrets-session" />
     </div>
   )
 }

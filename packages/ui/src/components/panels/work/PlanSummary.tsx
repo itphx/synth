@@ -1,10 +1,12 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 
 import type { PlanItem, ProjectPlan } from '@itphx/synth-shared/types'
 
 import { useI18n } from '@/lib/i18n'
 import { formatDateTime } from '@/lib/formatDate'
 import { markdownToPlain } from '@/lib/markdown/plain'
+import { usePanelPagination } from '@/hooks/usePanelPagination'
+import { PanelListFooter } from '../PanelListFooter'
 import {
   PanelCard,
   type PanelCardAction,
@@ -24,15 +26,7 @@ import { PanelEditor } from '@/components/ui/PanelEditor'
 import { PanelSection, PanelSectionEmpty } from '../PanelSection'
 import { TaskGroup } from './TaskGroup'
 import { TODO_PRIORITY_LABEL_KEYS } from './labels'
-
-/**
- * Сколько пунктов группы показываем в панели до «показать ещё».
- *
- * Полный список — в модальном окне (`WorkModal`, вкладка «Доска»): в панели
- * нет ни вложенного скролла, ни `max-h-*` (PROP-054: «Убрать фиксированный
- * max-h-48»).
- */
-export const PLAN_PREVIEW_ITEMS = 5
+import type { WipCounter } from './types'
 
 /** Приоритеты пункта плана в порядке селекта. */
 const PLAN_PRIORITY_ORDER: PlanItem['priority'][] = ['high', 'medium', 'low']
@@ -87,9 +81,8 @@ function itemsOfColumn(items: PlanItem[], columnId: string): PlanItem[] {
  * рисуются), пункты — стандартные карточки `PanelCard` с текстом в 3 строки
  * (`text`), бейджем приоритета и «Подробностями» (поля приоритет/колонка/
  * обновлён/теги/зависимости/id); правка — inline-форма `PanelEditor`
- * (название, описание, колонка, приоритет). Показаны первые
- * {@link PLAN_PREVIEW_ITEMS} пунктов группы, дальше — «показать ещё»; полный
- * список — в модальном окне.
+ * (название, описание, колонка, приоритет). Пункты группы листаются
+ * китовым футером (`PanelListFooter`, порция 20); полный список — в модальном окне.
  */
 export function PlanSummary({
   plan,
@@ -102,7 +95,6 @@ export function PlanSummary({
   testId = 'plan-summary',
 }: PlanSummaryProps) {
   const { t, locale } = useI18n()
-  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({})
   const [addingColumnId, setAddingColumnId] = useState<string | null>(null)
   const [draftTitle, setDraftTitle] = useState('')
   const [draftDescription, setDraftDescription] = useState('')
@@ -308,17 +300,14 @@ export function PlanSummary({
           const columnItems = itemsOfColumn(items, column.id)
           // Как в ToDo: статусы (колонки) без пунктов не рисуем.
           if (columnItems.length === 0) return null
-          const expanded = expandedGroups[column.id] === true
-          const visible = expanded ? columnItems : columnItems.slice(0, PLAN_PREVIEW_ITEMS)
-          const hidden = columnItems.length - visible.length
           return (
-            <TaskGroup
+            <PlanGroupSection
               key={column.id}
               title={column.name}
-              count={columnItems.length}
+              items={columnItems}
               wip={column.wipLimit ? { current: columnItems.length, limit: column.wipLimit } : null}
               testId={`${testId}-group-${column.id}`}
-            >
+              renderItems={(visible) => (
               <ul className="space-y-2">
                 {visible.map((item) => {
                   const itemTestId = `${testId}-item-${item.id}`
@@ -473,33 +462,35 @@ export function PlanSummary({
                   )
                 })}
               </ul>
-
-              {hidden > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setExpandedGroups((prev) => ({ ...prev, [column.id]: true }))}
-                  data-testid={`${testId}-group-${column.id}-more`}
-                  className="min-h-6 self-start rounded border border-border px-2 py-1 text-[0.625rem] text-muted-foreground transition-colors hover:bg-interactive-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  {t('work.plan.showMore', { count: hidden })}
-                </button>
               )}
-
-              {expanded && columnItems.length > PLAN_PREVIEW_ITEMS && (
-                <button
-                  type="button"
-                  onClick={() => setExpandedGroups((prev) => ({ ...prev, [column.id]: false }))}
-                  data-testid={`${testId}-group-${column.id}-less`}
-                  className="min-h-6 self-start rounded border border-border px-2 py-1 text-[0.625rem] text-muted-foreground transition-colors hover:bg-interactive-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  {t('work.plan.showLess')}
-                </button>
-              )}
-            </TaskGroup>
+            />
           )
         })}
       </div>
       )}
     </PanelSection>
+  )
+}
+
+/** Колонка плана: китовый футер листает пункты колонки порцией 20. */
+function PlanGroupSection({
+  title,
+  items,
+  wip,
+  testId,
+  renderItems,
+}: {
+  title: string
+  items: PlanItem[]
+  wip: WipCounter | null
+  testId: string
+  renderItems: (visible: PlanItem[]) => ReactNode
+}) {
+  const pagination = usePanelPagination({ total: items.length, loaded: items.length })
+  return (
+    <TaskGroup title={title} count={items.length} wip={wip} testId={testId}>
+      {renderItems(items.slice(0, pagination.shown))}
+      <PanelListFooter pagination={pagination} testId={testId} />
+    </TaskGroup>
   )
 }

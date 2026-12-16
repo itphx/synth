@@ -135,17 +135,24 @@ describe('ProjectInstructions (ADR-069 §9.3)', () => {
     const container = await render()
 
     const file = container.querySelector('[data-testid="instructions-file"]')!
-    // Имя файла и бейдж статуса — в одной строке-шапке карточки.
-    const row = file.firstElementChild as HTMLElement
-    expect(row.className).toContain('flex')
-    const path = row.querySelector('.font-mono') as HTMLElement
-    const badge = row.querySelector('[data-testid="instructions-status"]') as HTMLElement
+    // Шапка карточки (разметка PanelCard): один `div.panel-card-head` — flex-строка,
+    // в которой иконка, заголовок-путь (min-w-0 flex-1), контейнер бейджей и aside.
+    // Не завязываемся на `firstElementChild`: первым ребёнком шапки идёт иконка (`<svg>`).
+    const header = file.querySelector('.panel-card-head') as HTMLElement
+    expect(header, 'шапка карточки (panel-card-head)').toBeTruthy()
+    expect(header.className).toContain('flex')
+    const path = header.querySelector('.font-mono') as HTMLElement
+    const badge = header.querySelector('[data-testid="instructions-status"]') as HTMLElement
     expect(path, 'путь файла').toBeTruthy()
     expect(badge, 'бейдж статуса').toBeTruthy()
-    // Путь обрезается и лежит в той же строке шапки, что и бейдж.
+    // Путь обрезается и лежит в шапке карточки, бейдж статуса — в контейнере
+    // бейджей той же шапки (на десктопе — в одной строке с именем файла).
     expect(path.className).toContain('truncate')
-    expect(row.contains(path)).toBe(true)
-    expect(row.contains(badge)).toBe(true)
+    expect(header.contains(path)).toBe(true)
+    expect(header.contains(badge)).toBe(true)
+    const badges = header.querySelector('.panel-card-badges') as HTMLElement
+    expect(badges, 'контейнер бейджей в шапке').toBeTruthy()
+    expect(badges.contains(badge)).toBe(true)
   })
 
   it('enabled:false — понятное пустое состояние без списка', async () => {

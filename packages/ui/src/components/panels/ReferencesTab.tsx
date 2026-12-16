@@ -5,9 +5,11 @@ import { confirm } from '@/lib/confirm'
 import { MESSAGES_PAGE_LIMIT } from '@/lib/api/messages'
 import { applyHistoryPage } from '@/stores/transportStore'
 import { useUIStore } from '@/stores/useUIStore'
+import { usePanelPagination } from '@/hooks/usePanelPagination'
 import { PanelCard, type PanelCardAction, type PanelCardField } from '@/components/ui/PanelCard'
 import { PanelTab } from './PanelTab'
 import { PanelSection, PanelSectionEmpty } from './PanelSection'
+import { PanelListFooter } from './PanelListFooter'
 
 interface Reference {
   sessionId: string
@@ -39,6 +41,7 @@ export function ReferencesTab({ sessionId }: ReferencesTabProps) {
   const [sessionNames, setSessionNames] = useState<Record<string, string>>({})
   const [loading, setLoading] = useState(false)
   const openTab = useUIStore((s) => s.openTab)
+  const pagination = usePanelPagination({ total: refs.length, loaded: refs.length })
 
   const load = async () => {
     setLoading(true)
@@ -119,7 +122,7 @@ export function ReferencesTab({ sessionId }: ReferencesTabProps) {
         testId="references-section"
       >
         <ul className="space-y-2">
-          {refs.map((ref) => {
+          {refs.slice(0, pagination.shown).map((ref) => {
             const name =
               ref.label || sessionNames[ref.sessionId] || shortId(ref.sessionId)
             const fields: PanelCardField[] = [
@@ -163,6 +166,7 @@ export function ReferencesTab({ sessionId }: ReferencesTabProps) {
             )
           })}
         </ul>
+        <PanelListFooter pagination={pagination} testId="references" />
       </PanelSection>
     </PanelTab>
   )

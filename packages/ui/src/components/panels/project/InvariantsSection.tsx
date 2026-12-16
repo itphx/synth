@@ -6,6 +6,8 @@ import { PanelAddButton, PanelField, PanelIconButton, PanelTextarea } from '@/co
 import { PanelEditor } from '@/components/ui/PanelEditor'
 import { PanelSection, PanelSectionEmpty } from '@/components/panels/PanelSection'
 import { PanelCard, type PanelCardField } from '@/components/ui/PanelCard'
+import { usePanelPagination } from '@/hooks/usePanelPagination'
+import { PanelListFooter } from '@/components/panels/PanelListFooter'
 import { markdownToPlain } from '@/lib/markdown/plain'
 import { MARKDOWN_LIMITS } from '@/lib/markdown/limits'
 import { utf8ByteLength } from '@/lib/providerAdvanced'
@@ -33,6 +35,7 @@ export function InvariantsSection({
   onSaved: (state: ProjectInvariantsResponse) => void
 }) {
   const { t, locale } = useI18n()
+  const pagination = usePanelPagination({ total: items.length, loaded: items.length })
   const [adding, setAdding] = useState(false)
   const [addDraft, setAddDraft] = useState('')
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -206,7 +209,7 @@ export function InvariantsSection({
       )}
       {items.length > 0 ? (
         <ul className="space-y-2">
-          {items.map((item) => {
+          {items.slice(0, pagination.shown).map((item) => {
             const itemTestId = `project-invariants-item-${item.id}`
             return (
               <PanelCard
@@ -273,6 +276,7 @@ export function InvariantsSection({
           testId="project-invariants-empty"
         />
       ) : null}
+      <PanelListFooter pagination={pagination} testId="project-invariants" />
     </PanelSection>
   )
 }

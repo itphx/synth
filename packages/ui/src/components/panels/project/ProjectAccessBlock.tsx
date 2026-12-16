@@ -7,6 +7,8 @@ import { MultiSelectField } from '@/components/ui/settings'
 import { PanelInput, PanelSelect } from '@/components/ui/PanelControls'
 import { PanelSectionHeader } from '@/components/panels/PanelSection'
 import { PanelCard } from '@/components/ui/PanelCard'
+import { usePanelPagination } from '@/hooks/usePanelPagination'
+import { PanelListFooter } from '@/components/panels/PanelListFooter'
 import { ProjectAccessProjectionField } from '@/components/ui/ProjectAccessProjectionField'
 import { accessProjectionOf, buildProjectAccessBody, draftGroupMembersOf, draftMembersOf, everyoneRoleOf, projectAccessDraftAfterProjection, type ProjectAccessProjection, type ProjectGrantRole } from '@/lib/projectAccess'
 import { useUsersDirectory } from '@/hooks/useUsersDirectory'
@@ -189,6 +191,16 @@ export function ProjectAccessBlock({
   const groupsOutsideCatalog = selectedGroupNames.filter(
     (name) => !catalogGroupNames.includes(name),
   )
+  const selectedIds = Object.keys(members)
+  const userPagination = usePanelPagination({
+    total: selectedIds.length,
+    loaded: selectedIds.length,
+  })
+  const groupNames = [...groupsInCatalog, ...groupsOutsideCatalog]
+  const groupPagination = usePanelPagination({
+    total: groupNames.length,
+    loaded: groupNames.length,
+  })
 
   /** Смена проекции — переход между состояниями одного списка доступа. */
   const handleProjectionChange = (next: ProjectAccessProjection) => {
@@ -265,8 +277,6 @@ export function ProjectAccessBlock({
       ]
     : [{ value: 'author', label: t('project.access.author') }]
 
-  const selectedIds = Object.keys(members)
-
   return (
     <div className="flex min-w-0 flex-col gap-2" data-testid="project-access">
       <PanelSectionHeader title={t('project.access.title')} />
@@ -318,8 +328,9 @@ export function ProjectAccessBlock({
             </div>
           )}
           {selectedIds.length > 0 && (
+            <>
             <ul className="space-y-2" data-testid="project-access-roles">
-              {selectedIds.map((id) => (
+              {selectedIds.slice(0, userPagination.shown).map((id) => (
                 <PanelCard
                   key={id}
                   testId={`project-access-user-role-${id}`}
@@ -348,6 +359,8 @@ export function ProjectAccessBlock({
                 />
               ))}
             </ul>
+            <PanelListFooter pagination={userPagination} testId="project-access" />
+            </>
           )}
 
           {/* ADR-140 Ф2: гранты группам — вторая ось того же списка доступа. */}
@@ -379,12 +392,23 @@ export function ProjectAccessBlock({
               </div>
             )}
             {selectedGroupNames.length > 0 && (
+              <>
               <ul className="space-y-2" data-testid="project-access-group-roles">
-                {groupsInCatalog.map((name) => (
+                {groupNames.slice(0, groupPagination.shown).map((name) => {
+                  const inCatalog = groupsInCatalog.includes(name)
+                  return (
                   <PanelCard
                     key={name}
-                    testId={`project-access-group-card-${name}`}
-                    title={name}
+                    testId={
+                      inCatalog
+                        ? `project-access-group-card-${name}`
+                        : `project-access-group-outside-${name}`
+                    }
+                    title={
+                      inCatalog
+                        ? name
+                        : t('project.access.groups.notInCatalog', { name })
+                    }
                     badges={[
                       {
                         label: t(`project.access.role.${groupMembers[name]}`),
@@ -406,48 +430,26 @@ export function ProjectAccessBlock({
                         <option value="editor">{t('project.access.role.editor')}</option>
                       </PanelSelect>
                     }
-                  />
-                ))}
-                {/* Грант вне каталога: сохраняем и даём снять явно. */}
-                {groupsOutsideCatalog.map((name) => (
-                  <PanelCard
-                    key={name}
-                    testId={`project-access-group-outside-${name}`}
-                    title={t('project.access.groups.notInCatalog', { name })}
-                    badges={[
-                      {
-                        label: t(`project.access.role.${groupMembers[name]}`),
-                        tone: groupMembers[name] === 'editor' ? 'primary' : 'muted',
-                        testId: `project-access-group-role-badge-${name}`,
-                      },
-                    ]}
-                    aside={
-                      <PanelSelect
-                        value={groupMembers[name]}
-                        onChange={(e) =>
-                          handleGroupRoleChange(name, e.target.value as ProjectGrantRole)
-                        }
-                        aria-label={t('project.access.groups.roleOf', { name })}
-                        data-testid={`project-access-group-role-${name}`}
-                        className="shrink-0"
-                      >
-                        <option value="viewer">{t('project.access.role.viewer')}</option>
-                        <option value="editor">{t('project.access.role.editor')}</option>
-                      </PanelSelect>
+                    actions={
+                      inCatalog
+                        ? undefined
+                        : [
+                            {
+                              key: 'remove',
+                              icon: 'close',
+                              label: t('project.access.groups.remove'),
+                              onClick: () => handleRemoveGroup(name),
+                              destructive: true,
+                              testId: `project-access-group-remove-${name}`,
+                            },
+                          ]
                     }
-                    actions={[
-                      {
-                        key: 'remove',
-                        icon: 'close',
-                        label: t('project.access.groups.remove'),
-                        onClick: () => handleRemoveGroup(name),
-                        destructive: true,
-                        testId: `project-access-group-remove-${name}`,
-                      },
-                    ]}
                   />
-                ))}
+                  )
+                })}
               </ul>
+              <PanelListFooter pagination={groupPagination} testId="project-access-groups" />
+              </>
             )}
           </div>
         </div>

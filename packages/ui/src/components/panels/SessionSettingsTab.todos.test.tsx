@@ -497,4 +497,38 @@ describe('SessionSettingsTab — ToDo (PROP-054)', () => {
 
     expect(container.textContent).toContain(enDict['sessionTab.todos.empty'])
   })
+
+  it('группа ToDo листается китовым футером (порция 20)', async () => {
+    const todos = Array.from({ length: 25 }, (_, i) => ({
+      id: `p${i + 1}`,
+      content: `Задача ${i + 1}`,
+      status: 'pending' as const,
+    }))
+    useSessionsStore.setState({
+      sessions: [
+        { id: 's1', name: 'S', project_id: 'p1', owner_id: 'u1', settings: { model: 'm' }, todos },
+      ],
+    } as never)
+
+    const container = await renderTab()
+
+    expect(container.querySelector('[data-testid="session-todos-item-p20"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="session-todos-item-p21"]')).toBeNull()
+    expect(
+      container.querySelector('[data-testid="session-todos-group-pending-footer"]'),
+    ).not.toBeNull()
+    const more = container.querySelector(
+      '[data-testid="session-todos-group-pending-more"]',
+    ) as HTMLButtonElement
+    const all = container.querySelector(
+      '[data-testid="session-todos-group-pending-all"]',
+    ) as HTMLButtonElement
+    expect(more.textContent).toContain('5')
+    expect(all.textContent).toContain('25')
+
+    await act(async () => {
+      more.click()
+    })
+    expect(container.querySelector('[data-testid="session-todos-item-p25"]')).not.toBeNull()
+  })
 })

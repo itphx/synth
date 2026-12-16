@@ -1,12 +1,14 @@
 import { useI18n } from '@/lib/i18n'
 import { useNotification } from '@/hooks/useNotification'
+import { usePanelPagination } from '@/hooks/usePanelPagination'
 import { formatDateTime } from '@/lib/formatDate'
 import { type ProjectMcpResponse } from '@/lib/api/synthApi'
-import { Toggle } from '@/components/ui/Toggle'
+import { IconToggle } from '@/components/ui/Toggle'
 import { PanelAddButton } from '@/components/ui/PanelControls'
 import { PanelSection, PanelSectionEmpty } from '@/components/panels/PanelSection'
 import { PanelCard, type PanelCardBadge, type PanelCardField } from '@/components/ui/PanelCard'
 import { usePanelTabLoading } from '@/components/panels/PanelTab'
+import { PanelListFooter } from '@/components/panels/PanelListFooter'
 import { mcpRegistryErrorMessage, useMcpStore } from '@/stores/mcpStore'
 import { McpRegistryForm } from '@/components/settings/McpRegistryForm'
 import { useMcpSecretLabels } from '@/components/settings/useMcpSecretLabels'
@@ -106,6 +108,8 @@ export function ProjectMcpBlock({
 
   // PROP-145: подписи ссылок на секреты vault в списке серверов проекта.
   const secretLabel = useMcpSecretLabels(registry.map((entry) => entry.config.auth))
+  const knownServers = mcp?.knownServers ?? []
+  const pagination = usePanelPagination({ total: knownServers.length, loaded: knownServers.length })
   // Загрузка MCP-скоупа проекта — общей полосой вкладки, без строки в потоке.
   usePanelTabLoading(!mcp && !failed)
 
@@ -174,7 +178,7 @@ export function ProjectMcpBlock({
       ) : (
         <div className="flex min-w-0 flex-col gap-2" data-testid="project-mcp-list">
           <ul className="space-y-2">
-            {mcp.knownServers.map((name) => {
+            {knownServers.slice(0, pagination.shown).map((name) => {
               const entry = entryByName.get(name)
               // PROP-146: проектная запись проекта — своя у проекта, поэтому его
               // имя/подключение правятся здесь, а не в админской панели.
@@ -202,24 +206,25 @@ export function ProjectMcpBlock({
                 })
               }
               // PROP-145: запись со ссылкой на секрет vault — имя секрета
-              // (значения секрета в UI нет).
-              if (entry?.config.auth?.kind === 'secret') {
-                const label = secretLabel(entry.config.auth)
-                if (label !== null) {
-                  badges.push({
-                    label,
-                    tone: 'muted',
-                    testId: `${mcpTestId}-secret`,
-                  })
-                }
-              }
+              // в «Подробностях» карточки (значения секрета в UI нет).
+              const secretName =
+                entry?.config.auth?.kind === 'secret'
+                  ? secretLabel(entry.config.auth, 'name')
+                  : null
               const detailsText = isProjectEntry
                 ? t('projectTab.mcp.projectHint')
                 : entry
                   ? t('projectTab.mcp.systemHint')
                   : undefined
-              // Автор и время добавления записи реестра — в «Подробностях» карточки.
+              // Поля «Подробностей»: секрет, автор и время добавления записи реестра.
               const detailFields: PanelCardField[] = []
+              if (secretName !== null) {
+                detailFields.push({
+                  label: t('projectTab.mcp.secret'),
+                  value: secretName,
+                  testId: `${mcpTestId}-secret`,
+                })
+              }
               if (entry?.author) {
                 detailFields.push({
                   label: t('mcp.field.author'),
@@ -241,24 +246,24 @@ export function ProjectMcpBlock({
                   aside={
                     isProjectEntry ? undefined : (
                       <>
-                        <label className="flex items-center gap-1">
-                          <span className="text-[0.625rem] text-muted-foreground">{t('projectTab.mcp.available')}</span>
-                          <Toggle
-                            enabled={enabled}
-                            onToggle={() => onToggle(name, 'enabled')}
-                            pending={isPending(name)}
-                            ariaLabel={`${name}: ${t('projectTab.mcp.available')}`}
-                          />
-                        </label>
-                        <label className="flex items-center gap-1">
-                          <span className="text-[0.625rem] text-muted-foreground">{t('projectTab.mcp.defaultOn')}</span>
-                          <Toggle
-                            enabled={defaultOn}
-                            onToggle={() => onToggle(name, 'defaultOn')}
-                            pending={isPending(name)}
-                            ariaLabel={`${name}: ${t('projectTab.mcp.defaultOn')}`}
-                          />
-                        </label>
+                        <IconToggle
+                          enabled={enabled}
+                          onToggle={() => onToggle(name, 'enabled')}
+                          onIcon="checkbox-circle"
+                          offIcon="checkbox-blank-circle"
+                          pending={isPending(name)}
+                          ariaLabel={`${name}: ${t('projectTab.mcp.available')}`}
+                          title={t('projectTab.mcp.available')}
+                        />
+                        <IconToggle
+                          enabled={defaultOn}
+                          onToggle={() => onToggle(name, 'defaultOn')}
+                          onIcon="star"
+                          offIcon="star-off"
+                          pending={isPending(name)}
+                          ariaLabel={`${name}: ${t('projectTab.mcp.defaultOn')}`}
+                          title={t('projectTab.mcp.defaultOn')}
+                        />
                       </>
                     )
                   }
@@ -298,6 +303,7 @@ export function ProjectMcpBlock({
               )
             })}
           </ul>
+          <PanelListFooter pagination={pagination} testId="project-mcp" />
         </div>
       )}
 

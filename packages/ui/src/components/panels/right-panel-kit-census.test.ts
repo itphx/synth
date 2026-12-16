@@ -17,8 +17,8 @@
  * (`LIST_FILES`) проверяются эвристикой: `.map(` + JSX-карточка списка
  * (`PanelCard`/`AutomationCard`/`RunCard`/`SecretCard`/`TerminalCard`) без
  * импорта `PanelListFooter` — нарушение, кроме осознанных исключений
- * `PAGINATION_ALLOWLIST` (полные списки без серверных страниц, превью,
- * фиксированные наборы) с причиной.
+ * `PAGINATION_ALLOWLIST` (превью → модалка, фиксированный набор, общий
+ * компонент настроек, не-списки) с причиной.
  *
  * Осознанные исключения — только через `RAW_CONTROL_ALLOWLIST` (контролы) и
  * `PAGINATION_ALLOWLIST` (списки) с причиной.
@@ -117,49 +117,25 @@ const LIST_FILES = [
 
 /**
  * Осознанные исключения для пагинации: файл → причина, почему его список не
- * листается китовым футером (полный список без серверных страниц, превью,
- * фиксированный набор). Файл, который уже импортирует `PanelListFooter`, в
- * allowlist не попадает — устаревшую/лишнюю запись роняет обратная проверка.
+ * листается китовым футером. После перевода всех списков правой панели на
+ * китовый футер здесь остались только точечные исключения (превью → модалка,
+ * фиксированный набор, общий компонент настроек, не-списки). Файл, который уже
+ * импортирует `PanelListFooter`, в allowlist не попадает — устаревшую/лишнюю
+ * запись роняет обратная проверка.
  */
 const PAGINATION_ALLOWLIST: Readonly<Record<string, string>> = {
-  'src/components/panels/memory/MemoryIndexesSection.tsx':
-    'индексы памяти проекта/инстанса — единицы записей, порт отдаёт полный список без страниц',
-  'src/components/panels/automation/AutomationCard.tsx':
-    'не список: карточка автоматизации, `.map` собирает её действия для PanelCard',
-  'src/components/panels/session/SessionAllowSection.tsx':
-    'сессионные allow-правила — полный набор сессии, постраничного API нет',
-  'src/components/panels/session/SessionMcpSection.tsx':
-    'MCP-скоуп сессии — полный набор эффективных серверов, постраничного API нет',
-  'src/components/panels/session/SessionSkillsSection.tsx':
-    'скоуп скиллов сессии — полный набор эффективных скиллов, постраничного API нет',
-  'src/components/panels/session/WorktreeSelector.tsx':
-    'рабочий каталог сессии — инвентарь worktree проекта (полный список из стора), постраничного API нет',
-  'src/components/panels/project/WorktreesBlock.tsx':
-    'инвентарь worktree проекта — полный список из стора, постраничного API нет',
-  'src/components/panels/project/ProjectMcpBlock.tsx':
-    'проектный MCP-скоуп — полный набор известных серверов проекта, постраничного API нет',
-  'src/components/panels/project/ProjectSkillsBlock.tsx':
-    'проектный скоуп скиллов — полный набор, постраничного API нет',
-  'src/components/panels/project/ProjectAccessBlock.tsx':
-    'карточки блока «Доступ» — участники и группы выбранной проекции (полный набор формы), серверных страниц нет',
-  'src/components/panels/project/InvariantsSection.tsx':
-    'инварианты проекта — полный инвентарь (по одной карточке на элемент), постраничного API нет',
   'src/components/panels/project/ProjectJournalPreview.tsx':
-    'превью журнала (5 записей → полный журнал в WorkModal)',
-  'src/components/panels/ReferencesTab.tsx':
-    'ссылки на сессии — сервер отдаёт весь набор (`GET /sessions/:id/references`), постраничного API нет',
+    'превью журнала в панели (короткая выборка) → полный журнал открывается в WorkModal',
   'src/components/panels/ProjectInstructions.tsx':
-    'фиксированный набор файлов инструкций (AGENTS.md и подключённые URL)',
-  'src/components/panels/work/TodoSummary.tsx':
-    'ToDo — полный список сессии (группы по статусам), серверных страниц нет',
+    'фиксированный набор файлов инструкций (AGENTS.md и подключённые URL), не растущий список',
   'src/components/snippets/SnippetScopeEditor.tsx':
-    'сниппеты скоупа — небольшой полный набор (общий компонент настроек и панели)',
+    'сниппеты скоупа — общий компонент настроек и панели, небольшой полный набор',
   'src/components/vault/SecretsList.tsx':
     'порцию режет вызывающая вкладка (`visibleLimit`) — футер пагинации у SecretsTab',
   'src/components/vault/SecretCard.tsx':
-    'не список: карточка секрета, `.map` — строки её тела и потребителей',
-  'src/components/panels/work/PlanSummary.tsx':
-    'превью плана: первые пункты группы + «показать ещё» → полный PlanBoard в модальном окне',
+    'не список: карточка секрета, `.map` собирает строки её тела и потребителей',
+  'src/components/panels/automation/AutomationCard.tsx':
+    'не список: карточка автоматизации, `.map` собирает её действия для PanelCard',
 }
 
 /** Снять комментарии, сохранив номера строк. */

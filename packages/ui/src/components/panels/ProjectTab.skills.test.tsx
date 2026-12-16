@@ -281,3 +281,33 @@ describe('ProjectTab — проектный скоуп скиллов (ADR-126 �
     expect(mocks.getProjectSkills).not.toHaveBeenCalled()
   })
 })
+
+describe('ProjectTab — пагинация скоупа скиллов проекта', () => {
+  it('список скиллов проекта листается китовым футером (порция 20)', async () => {
+    const skills = Array.from({ length: 25 }, (_, i) => ({
+      name: `skill-${i + 1}`,
+      description: '',
+      level: 'project',
+      scope: 'project',
+      trusted: true,
+      available: true,
+      enabled: false,
+      disabled: false,
+    }))
+    mocks.getProjectSkills.mockResolvedValue(projectSkills({ skills, enabled: [] }))
+    const container = await renderTab()
+
+    expect(container.querySelector('[data-testid="project-skill-skill-20"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="project-skill-skill-21"]')).toBeNull()
+    expect(container.querySelector('[data-testid="project-skills-footer"]')).not.toBeNull()
+    const more = container.querySelector('[data-testid="project-skills-more"]') as HTMLButtonElement
+    const all = container.querySelector('[data-testid="project-skills-all"]') as HTMLButtonElement
+    expect(more.textContent).toContain('5')
+    expect(all.textContent).toContain('25')
+
+    await act(async () => {
+      more.click()
+    })
+    expect(container.querySelector('[data-testid="project-skill-skill-25"]')).not.toBeNull()
+  })
+})

@@ -211,6 +211,14 @@ describe('SessionSettingsTab — скиллы сессии (ADR-126 §11)', () =
     expect((updated.querySelector('button[role="switch"]') as HTMLButtonElement).getAttribute('aria-checked')).toBe('true')
   })
 
+  it('тултип одиночного переключателя — «Виден агенту», aria-label прежний', async () => {
+    const container = await renderTab()
+    const row = container.querySelector('[data-testid="session-skill-api-review"]')!
+    const toggle = row.querySelector('button[role="switch"]') as HTMLButtonElement
+    expect(toggle.getAttribute('title')).toBe(enDict['sessionSettings.scope.visibleToAgent'])
+    expect(toggle.getAttribute('aria-label')).toBe(enDict['sessionSettings.skills.disable'])
+  })
+
   it('отключение включённого скилла вызывает PUT { name, enabled: false }', async () => {
     const container = await renderTab()
     const row = container.querySelector('[data-testid="session-skill-api-review"]')!
@@ -295,5 +303,35 @@ describe('SessionSettingsTab — тумблер скилла: pending vs disable
     expect(prjToggle.disabled).toBe(true)
     expect(sysToggle.getAttribute('aria-busy')).toBeNull()
     expect(prjToggle.getAttribute('aria-busy')).toBeNull()
+  })
+})
+
+describe('SessionSettingsTab — пагинация скоупа скиллов', () => {
+  it('список скиллов листается китовым футером (порция 20)', async () => {
+    const skills = Array.from({ length: 25 }, (_, i) => ({
+      name: `skill-${i + 1}`,
+      description: '',
+      level: 'system',
+      scope: 'instance',
+      trusted: true,
+      available: true,
+      enabled: true,
+      disabled: false,
+    }))
+    mocks.getSessionSkills.mockResolvedValue(skillsEffective({ skills, enabled: [] }))
+    const container = await renderTab()
+
+    expect(container.querySelector('[data-testid="session-skill-skill-20"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="session-skill-skill-21"]')).toBeNull()
+    expect(container.querySelector('[data-testid="session-skills-footer"]')).not.toBeNull()
+    const more = container.querySelector('[data-testid="session-skills-more"]') as HTMLButtonElement
+    const all = container.querySelector('[data-testid="session-skills-all"]') as HTMLButtonElement
+    expect(more.textContent).toContain('5')
+    expect(all.textContent).toContain('25')
+
+    await act(async () => {
+      more.click()
+    })
+    expect(container.querySelector('[data-testid="session-skill-skill-25"]')).not.toBeNull()
   })
 })

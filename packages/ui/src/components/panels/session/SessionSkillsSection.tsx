@@ -1,8 +1,10 @@
 import type { EffectiveSkillEntry } from '@/lib/api/synthApi'
 import { useI18n } from '@/lib/i18n'
+import { usePanelPagination } from '@/hooks/usePanelPagination'
 import { PanelCard, type PanelCardBadge } from '@/components/ui/PanelCard'
-import { Toggle } from '@/components/ui/Toggle'
+import { IconToggle } from '@/components/ui/Toggle'
 import { PanelSection } from '@/components/panels/PanelSection'
+import { PanelListFooter } from '@/components/panels/PanelListFooter'
 
 export interface SessionSkillsSectionProps {
   skills: EffectiveSkillEntry[]
@@ -15,6 +17,7 @@ export interface SessionSkillsSectionProps {
 /** Скоуп скиллов сессии (ADR-126 §11): эффективный набор и точечные переключатели. */
 export function SessionSkillsSection({ skills, loading, isPending, onToggle }: SessionSkillsSectionProps) {
   const { t } = useI18n()
+  const pagination = usePanelPagination({ total: skills.length, loaded: skills.length })
 
   return (
     <PanelSection
@@ -25,7 +28,7 @@ export function SessionSkillsSection({ skills, loading, isPending, onToggle }: S
       {loading && skills.length === 0 ? null : (
         <div className="flex min-w-0 flex-col gap-2" data-testid="session-skills-list">
           <ul className="space-y-2">
-            {skills.map((skill) => {
+            {skills.slice(0, pagination.shown).map((skill) => {
               const skillTestId = `session-skill-${skill.name}`
               const badges: PanelCardBadge[] = [
                 { label: t(`skills.scope.${skill.scope}`), tone: 'muted' },
@@ -54,15 +57,16 @@ export function SessionSkillsSection({ skills, loading, isPending, onToggle }: S
                   title={skill.name}
                   badges={badges}
                   aside={
-                    <label className="flex items-center gap-1">
-                      <Toggle
-                        enabled={skill.enabled}
-                        onToggle={() => onToggle(skill)}
-                        disabled={skill.disabledReason === 'system' || skill.disabledReason === 'project'}
-                        pending={isPending(`skill:${skill.name}`)}
-                        ariaLabel={skill.enabled ? t('sessionSettings.skills.disable') : t('sessionSettings.skills.enable')}
-                      />
-                    </label>
+                    <IconToggle
+                      enabled={skill.enabled}
+                      onToggle={() => onToggle(skill)}
+                      onIcon="eye"
+                      offIcon="eye-off"
+                      disabled={skill.disabledReason === 'system' || skill.disabledReason === 'project'}
+                      pending={isPending(`skill:${skill.name}`)}
+                      title={t('sessionSettings.scope.visibleToAgent')}
+                      ariaLabel={skill.enabled ? t('sessionSettings.skills.disable') : t('sessionSettings.skills.enable')}
+                    />
                   }
                   details={{
                     testId: `${skillTestId}-details`,
@@ -83,6 +87,7 @@ export function SessionSkillsSection({ skills, loading, isPending, onToggle }: S
               )
             })}
           </ul>
+          <PanelListFooter pagination={pagination} testId="session-skills" />
         </div>
       )}
     </PanelSection>

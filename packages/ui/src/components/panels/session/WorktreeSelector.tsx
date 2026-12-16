@@ -2,11 +2,13 @@ import { useEffect } from 'react'
 import { useI18n } from '@/lib/i18n'
 import { useNotification } from '@/hooks/useNotification'
 import { usePanelSettingSave } from '@/hooks/usePanelSettingSave'
+import { usePanelPagination } from '@/hooks/usePanelPagination'
 import { useSessionsStore } from '@/stores/sessionsStore'
 import { useWorktreesStore } from '@/stores/worktreesStore'
 import { PanelCard, type PanelCardBadge } from '@/components/ui/PanelCard'
 import { Toggle } from '@/components/ui/Toggle'
 import { PanelSectionEmpty } from '@/components/panels/PanelSection'
+import { PanelListFooter } from '@/components/panels/PanelListFooter'
 import { usePanelTabLoading } from '@/components/panels/PanelTab'
 
 /**
@@ -31,6 +33,8 @@ export function WorktreeSelector({ sessionId, projectId }: { sessionId: string; 
   const boundId = session?.worktree?.worktree_id ?? ''
   const { run, isPending } = usePanelSettingSave({ sessionId })
   const pending = isPending('worktree')
+  const worktreeList = worktrees ?? []
+  const pagination = usePanelPagination({ total: worktreeList.length, loaded: worktreeList.length })
 
   // Загрузка списка worktree — общей полосой вкладки, без строки в потоке.
   usePanelTabLoading(loading && !worktrees)
@@ -93,7 +97,7 @@ export function WorktreeSelector({ sessionId, projectId }: { sessionId: string; 
             </label>
           }
         />
-        {worktrees?.map((worktree) => {
+        {worktreeList.slice(0, pagination.shown).map((worktree) => {
           const wtTestId = `session-worktree-${worktree.id}`
           const active = boundId === worktree.id
           const badges: PanelCardBadge[] = [
@@ -143,6 +147,7 @@ export function WorktreeSelector({ sessionId, projectId }: { sessionId: string; 
           )
         })}
       </ul>
+      <PanelListFooter pagination={pagination} testId="session-worktrees" />
       {worktrees && worktrees.length === 0 && (
         <PanelSectionEmpty
           icon="git-branch"

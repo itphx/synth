@@ -83,14 +83,15 @@ function computeMetrics(args: {
 
   const reachableTotal = pagesLeft ? Math.max(args.total, loaded) : loaded
   const remaining = Math.max(reachableTotal - shown, 0)
-  const unloaded = Math.max(reachableTotal - loaded, 0)
   const moreCount = pagesLeft
     ? Math.min(chunk, remaining)
     : Math.min(chunk, remaining, loadedHidden)
   return {
     reachableTotal,
     canShowMore: remaining > 0 && moreCount > 0,
-    canShowAll: remaining > 0 && (remaining > chunk || unloaded > 0 || expandedOnce),
+    // «все TOTAL» есть всегда, когда есть что показать (как в левой панели:
+    // «ещё N» и «все TOTAL» стоят рядом при наличии скрытых строк).
+    canShowAll: remaining > 0,
     canCollapse: remaining === 0 && shown > chunk,
     moreCount,
   }

@@ -448,6 +448,14 @@ describe('SessionSettingsTab — MCP-скоуп сессии (ADR-071 §2.4)', (
     expect(updatedStatus.getAttribute('title')).toBe('session opt-out')
   })
 
+  it('тултип одиночного переключателя — «Виден агенту», aria-label прежний', async () => {
+    const container = await renderTab()
+    const row = container.querySelector('[data-testid="session-mcp-sys"]')!
+    const toggle = row.querySelector('button[role="switch"]') as HTMLButtonElement
+    expect(toggle.getAttribute('title')).toBe(enDict['sessionSettings.scope.visibleToAgent'])
+    expect(toggle.getAttribute('aria-label')).toBe(enDict['mcp.disable'])
+  })
+
   it('включение отключённого сервера вызывает PUT с { name, enabled: true }', async () => {
     mocks.getSessionMcpEffective.mockResolvedValue(effective({
       servers: [
@@ -1323,5 +1331,35 @@ describe('SessionSettingsTab — структура вкладки: порядо
     expect(settings.textContent).not.toContain(enDict['sessionSettings.maxTokensHint'])
     expect(settings.textContent).not.toContain(enDict['toolsPolicy.sessionHelp'])
     expect(settings.textContent).not.toContain(enDict['mcpPolicy.sessionHelp'])
+  })
+})
+
+describe('SessionSettingsTab — пагинация MCP-скоупа', () => {
+  it('список серверов листается китовым футером (порция 20)', async () => {
+    const servers = Array.from({ length: 25 }, (_, i) => ({
+      name: `srv-${i + 1}`,
+      level: 'system',
+      enabled: true,
+      status: 'connected',
+      origin: 'instance',
+      trust: 'builtin',
+      author: null,
+      tools: [],
+    }))
+    mocks.getSessionMcpEffective.mockResolvedValue(effective({ servers }))
+    const container = await renderTab()
+
+    expect(container.querySelector('[data-testid="session-mcp-srv-20"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="session-mcp-srv-21"]')).toBeNull()
+    expect(container.querySelector('[data-testid="session-mcp-footer"]')).not.toBeNull()
+    const more = container.querySelector('[data-testid="session-mcp-more"]') as HTMLButtonElement
+    const all = container.querySelector('[data-testid="session-mcp-all"]') as HTMLButtonElement
+    expect(more.textContent).toContain('5')
+    expect(all.textContent).toContain('25')
+
+    await act(async () => {
+      more.click()
+    })
+    expect(container.querySelector('[data-testid="session-mcp-srv-25"]')).not.toBeNull()
   })
 })

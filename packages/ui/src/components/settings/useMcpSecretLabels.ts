@@ -10,9 +10,13 @@ import { secretsScopeKey, useSecretsStore } from '@/stores/secretsStore'
  * Возвращает готовую строку («секрет: <имя>») либо `null`, если ссылки нет.
  * Значение секрета в подписи появиться не может — только имя из
  * `VaultSecretMeta` (PROP-145 «метаданные наружу — никогда значение»).
+ *
+ * `mode: 'name'` — только имя секрета (для поля «Секрет» в подробностях
+ * карточки); `null`, если ссылки нет или метаданные ещё не загружены.
  */
 export type McpSecretLabelResolver = (
   auth: McpServerConfig['auth'] | undefined,
+  mode?: 'label' | 'name',
 ) => string | null
 
 /** Ключ скоупа в строковой сигнатуре: `instance:` либо `project:<id>`. */
@@ -80,9 +84,10 @@ export function useMcpSecretLabels(
     for (const list of Object.values(items)) {
       for (const meta of list ?? []) if (!byId.has(meta.id)) byId.set(meta.id, meta)
     }
-    return (auth) => {
+    return (auth, mode = 'label') => {
       if (auth?.kind !== 'secret' || !auth.secretId) return null
       const meta = byId.get(auth.secretId)
+      if (mode === 'name') return meta?.name ?? null
       return meta
         ? t('mcp.auth.secretLabel', { name: meta.name })
         : t('mcp.auth.secretUnknown')

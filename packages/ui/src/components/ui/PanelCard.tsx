@@ -17,8 +17,8 @@ import { InfoField } from '@/components/ui/settings'
 /** Тон бейджа карточки. */
 export type PanelCardTone = 'primary' | 'success' | 'warning' | 'error' | 'muted' | 'caution'
 
-/** Общий стиль бейджа карточки панели. */
-export const PANEL_BADGE = 'shrink-0 rounded px-1.5 py-0.5 text-[0.625rem] font-medium'
+/** Общий стиль бейджа карточки панели (длинная подпись усекается, строку не ломает). */
+export const PANEL_BADGE = 'shrink-0 max-w-full truncate rounded px-1.5 py-0.5 text-[0.625rem] font-medium'
 
 /** Цвет бейджа по тону (как у статусов прогонов/автоматизации/терминалов). */
 export const PANEL_TONE_CLASS: Record<PanelCardTone, string> = {
@@ -102,9 +102,15 @@ export interface PanelCardProps {
   /** `data-testid` кнопки-текста (по умолчанию `${testId}-text`). */
   textTestId?: string
   status?: PanelCardBadge
-  /** Дополнительные бейджи рядом со status (напр. бейдж скрипта). */
+  /**
+   * Дополнительные бейджи (напр. бейдж скрипта): в строке шапки (после status,
+   * перед aside), внутри контейнера `flex-wrap` — на десктопе шапку не
+   * распирают, а в мобильном варианте (html.device-phone/device-tablet)
+   * CSS-правила `panel-card-head`/`panel-card-badges` уводят их на вторую
+   * строку под имя.
+   */
   badges?: PanelCardBadge[]
-  /** Правый слот шапки (напр. Toggle, длительность). */
+  /** Правый слот шапки (напр. Toggle, длительность) — всегда в верхней строке. */
   aside?: ReactNode
   /** Основной текст/содержимое под шапкой (напр. текст факта). */
   body?: ReactNode
@@ -195,7 +201,7 @@ export function PanelCard({
             data-testid={textTestId ? `${textTestId}-content` : undefined}
           >
             {(hasHeaderBadges || icon) && (
-              <span className="float-right mb-1 ml-2 flex max-w-[70%] flex-wrap items-center justify-end gap-1">
+              <span className="float-right mb-1 ml-2 flex max-w-[70%] min-w-0 flex-wrap items-center justify-end gap-1">
                 {icon && <Icon name={icon} className="size-4 shrink-0 text-muted-foreground" />}
                 {status && (
                   <PanelBadge
@@ -213,7 +219,7 @@ export function PanelCard({
           </span>
         </button>
       ) : (
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="panel-card-head flex min-w-0 items-center gap-2">
           {icon && <Icon name={icon} className="size-4 shrink-0 text-muted-foreground" />}
           {typeof title === 'string' ? (
             <span className="min-w-0 flex-1 truncate text-sm font-medium" title={title}>
@@ -228,10 +234,17 @@ export function PanelCard({
               defaultTestId={testId ? `${testId}-status` : undefined}
             />
           )}
-          {badges?.map((badge, index) => (
-            <PanelBadge key={badge.testId ?? `${badge.label}-${index}`} badge={badge} />
-          ))}
-          {aside && <span className="shrink-0 flex items-center gap-2">{aside}</span>}
+          {badges !== undefined && badges.length > 0 && (
+            <div
+              className="panel-card-badges flex min-w-0 flex-wrap items-center gap-1"
+              data-testid={testId ? `${testId}-badges` : undefined}
+            >
+              {badges.map((badge, index) => (
+                <PanelBadge key={badge.testId ?? `${badge.label}-${index}`} badge={badge} />
+              ))}
+            </div>
+          )}
+          {aside && <span className="flex shrink-0 items-center gap-2">{aside}</span>}
         </div>
       )}
 

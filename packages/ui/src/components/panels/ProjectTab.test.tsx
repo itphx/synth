@@ -574,21 +574,37 @@ describe('ProjectTab — ссылки на секрет vault (PROP-145)', () =>
   const saveButton = (form: HTMLElement): HTMLButtonElement =>
     [...form.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Save') as HTMLButtonElement
 
-  it('подпись «секрет: <имя>» в строке проектного сервера', async () => {
+  it('секрет показывается полем «Секрет» в «Подробностях» карточки, а не бейджем шапки', async () => {
     mocks.getMcpRegistry.mockResolvedValue({ entries: registryWithSecret() })
     const container = await renderTab()
     await act(async () => {})
 
     // Метаданные читаются для скоупа самой ссылки — проекта.
     expect(mocks.listSecrets).toHaveBeenCalledWith({ scope: 'project', projectId: 'p1' })
-    const label = container.querySelector('[data-testid="project-mcp-prj-secret"]')
-    expect(label, 'подпись секрета в строке сервера').not.toBeNull()
-    expect(label!.textContent).toBe(
-      enDict['mcp.auth.secretLabel'].replace('{name}', SECRET_PROJECT.name),
-    )
+    const row = container.querySelector('[data-testid="project-mcp-prj"]')!
+    // В шапке карточки (строка бейджей) секрета больше нет.
+    const badgesRow = row.querySelector('[data-testid="project-mcp-prj-badges"]')
+    expect(badgesRow?.textContent).not.toContain(SECRET_PROJECT.name)
+
+    const details = row.querySelector(
+      '[data-testid="project-mcp-prj-details"]',
+    ) as HTMLDetailsElement
+    expect(details).toBeTruthy()
+    await act(async () => {
+      details.querySelector('summary')!.click()
+    })
+    expect(details.open).toBe(true)
+
+    // Поле «Секрет» с именем секрета (без значения).
+    const field = row.querySelector('[data-testid="project-mcp-prj-secret"]')
+    expect(field, 'поле секрета в подробностях карточки').not.toBeNull()
+    expect(field!.closest('details')).toBe(details)
+    const spans = [...field!.querySelectorAll('span')].map((span) => span.textContent)
+    expect(spans).toEqual([enDict['projectTab.mcp.secret'], SECRET_PROJECT.name])
+
     // Значение секрета в подписи появиться не может — только имя.
     expect(container.innerHTML).not.toContain(SECRET_PROJECT.mask)
-    // У записи без ссылки подписи нет.
+    // У записи без ссылки поля секрета нет.
     expect(container.querySelector('[data-testid="project-mcp-sys-secret"]')).toBeNull()
   })
 
@@ -703,10 +719,9 @@ const blurEl = async (el: HTMLInputElement) => {
 }
 
 /**
- * Тексты бейджей строки — точное сравнение, а не подстрока.
- *
- * Нужно из-за бейджа скоупа (PROP-146): «instance server» содержит подстроку
- * «server», поэтому проверка вхождения в `textContent` ложно-положительна.
+ * Тексты бейджей строки — точное сравнение, а не подстрока: бейдж источника
+ * «server» — подстрока более длинных подписей, поэтому проверка вхождения в
+ * `textContent` дала бы ложное срабатывание.
  */
 const badgeTexts = (row: Element): string[] =>
   [...row.querySelectorAll('span')].map((span) => span.textContent?.trim() ?? '')
@@ -1248,5 +1263,31 @@ describe('ProjectTab — профиль исполнения проекта (PRO
     expect(container.querySelector('[data-testid="project-executor-profiles-error"]')).not.toBeNull()
     expect(profileSelect(container).value).toBe('devops')
     expect([...profileSelect(container).options].map((o) => o.value)).toEqual(['', 'devops'])
+  })
+})
+
+describe('ProjectTab — пагинация MCP-скоупа проекта', () => {
+  it('список серверов проекта листается китовым футером (порция 20)', async () => {
+    const knownServers = Array.from({ length: 25 }, (_, i) => `srv-${i + 1}`)
+    mocks.getProjectMcp.mockResolvedValue({
+      enabled: [],
+      defaultOn: [],
+      knownServers,
+    })
+    mocks.updateProjectMcp.mockResolvedValue({ enabled: [], defaultOn: [], knownServers })
+    const container = await renderTab()
+
+    expect(container.querySelector('[data-testid="project-mcp-srv-20"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="project-mcp-srv-21"]')).toBeNull()
+    expect(container.querySelector('[data-testid="project-mcp-footer"]')).not.toBeNull()
+    const more = container.querySelector('[data-testid="project-mcp-more"]') as HTMLButtonElement
+    const all = container.querySelector('[data-testid="project-mcp-all"]') as HTMLButtonElement
+    expect(more.textContent).toContain('5')
+    expect(all.textContent).toContain('25')
+
+    await act(async () => {
+      more.click()
+    })
+    expect(container.querySelector('[data-testid="project-mcp-srv-25"]')).not.toBeNull()
   })
 })

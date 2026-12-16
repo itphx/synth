@@ -1,9 +1,11 @@
 import type { McpServerEffective } from '@itphx/synth-shared'
 import { useI18n } from '@/lib/i18n'
 import { formatDateTime } from '@/lib/formatDate'
+import { usePanelPagination } from '@/hooks/usePanelPagination'
 import { PanelCard, type PanelCardBadge, type PanelCardField, type PanelCardTone } from '@/components/ui/PanelCard'
-import { Toggle } from '@/components/ui/Toggle'
+import { IconToggle } from '@/components/ui/Toggle'
 import { PanelSection } from '@/components/panels/PanelSection'
+import { PanelListFooter } from '@/components/panels/PanelListFooter'
 
 export interface SessionMcpSectionProps {
   servers: McpServerEffective[]
@@ -16,6 +18,7 @@ export interface SessionMcpSectionProps {
 /** MCP-скоуп сессии (ADR-071 §2.4): эффективные серверы и их точечные переключатели. */
 export function SessionMcpSection({ servers, loading, isPending, onToggle }: SessionMcpSectionProps) {
   const { t, locale } = useI18n()
+  const pagination = usePanelPagination({ total: servers.length, loaded: servers.length })
 
   return (
     <PanelSection
@@ -26,7 +29,7 @@ export function SessionMcpSection({ servers, loading, isPending, onToggle }: Ses
       {loading && servers.length === 0 ? null : (
         <div className="flex min-w-0 flex-col gap-2" data-testid="session-mcp-list">
           <ul className="space-y-2">
-            {servers.map((srv) => {
+            {servers.slice(0, pagination.shown).map((srv) => {
               const mcpTestId = `session-mcp-${srv.name}`
               const status = srv.status ?? (srv.enabled ? 'connected' : 'disabled')
               const statusTone: PanelCardTone =
@@ -85,15 +88,16 @@ export function SessionMcpSection({ servers, loading, isPending, onToggle }: Ses
                   title={srv.name}
                   badges={badges}
                   aside={
-                    <label className="flex items-center gap-1">
-                      <Toggle
-                        enabled={srv.enabled}
-                        onToggle={() => onToggle(srv)}
-                        disabled={srv.reason === 'system_disabled' || srv.reason === 'project_disabled'}
-                        pending={isPending(`mcp:${srv.name}`)}
-                        ariaLabel={srv.enabled ? t('mcp.disable') : t('mcp.enable')}
-                      />
-                    </label>
+                    <IconToggle
+                      enabled={srv.enabled}
+                      onToggle={() => onToggle(srv)}
+                      onIcon="eye"
+                      offIcon="eye-off"
+                      disabled={srv.reason === 'system_disabled' || srv.reason === 'project_disabled'}
+                      pending={isPending(`mcp:${srv.name}`)}
+                      title={t('sessionSettings.scope.visibleToAgent')}
+                      ariaLabel={srv.enabled ? t('mcp.disable') : t('mcp.enable')}
+                    />
                   }
                   error={srv.error}
                   details={hasDetails ? {
@@ -107,6 +111,7 @@ export function SessionMcpSection({ servers, loading, isPending, onToggle }: Ses
               )
             })}
           </ul>
+          <PanelListFooter pagination={pagination} testId="session-mcp" />
         </div>
       )}
     </PanelSection>
