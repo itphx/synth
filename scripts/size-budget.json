@@ -155,7 +155,6 @@
     "packages/ui/src/components/chat/MessageList.tsx": 1377,
     "packages/ui/src/components/chat/ModelSelector.tsx": 1276,
     "packages/ui/src/components/panels/ProcessesTab.tsx": 1044,
-    "packages/ui/src/components/panels/StatsTab.tsx": 1402,
     "packages/ui/src/components/panels/automation/AutomationTab.tsx": 991,
     "packages/ui/src/components/panels/left-panel/GitTab.tsx": 1124,
     "packages/ui/src/components/panels/left-panel/ProjectsTab.tsx": 1393,
