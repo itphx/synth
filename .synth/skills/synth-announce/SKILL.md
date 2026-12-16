@@ -92,7 +92,7 @@ _дата · стабильный_
 - ⚠️ breaking: что именно сломается и как миграция (если есть)
 
 **Ссылки**
-- [Релиз](https://gitverse.ru/itphx/synth/releases/tag/vX.Y.Z) · [Changelog](https://gitverse.ru/itphx/synth/blob/main/CHANGELOG.ru.md)
+- [Релиз](https://gitverse.ru/itphx/synth/releases/tag/vX.Y.Z) · [Changelog](https://gitverse.ru/itphx/synth/blob/master/CHANGELOG.ru.md)
 
 #release
 ```
@@ -111,7 +111,7 @@ _не для продакшена_
 - `команда` — вернуться на `vX.Y.(Z-1)`
 
 **Ссылки**
-- [Пакеты `@beta`](https://git.itphx.ru/itphx/-/packages/npm/@itphx%2Fsynth) · [Changelog](https://gitverse.ru/itphx/synth/blob/main/CHANGELOG.ru.md)
+- [Пакеты `@beta`](https://git.itphx.ru/itphx/-/packages/npm/@itphx%2Fsynth) · [Changelog](https://gitverse.ru/itphx/synth/blob/master/CHANGELOG.ru.md)
 
 #beta
 ```
