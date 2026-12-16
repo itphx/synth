@@ -396,7 +396,15 @@ function Block({
         ) : undefined
       }
     >
-      {children}
+      {/* Выключенный режим — неактивен весь набор контролов (и выглядит так).
+          Невыбранный пункт включённого режима «серым» быть не должен: радио
+          лишь показывает, какой триггер активен, а значения обоих редактируемы. */}
+      <div
+        className={enabled === false ? 'space-y-2 pointer-events-none opacity-50' : 'space-y-2'}
+        data-disabled={enabled === false ? 'true' : undefined}
+      >
+        {children}
+      </div>
     </PanelBlock>
   )
 }
@@ -421,11 +429,12 @@ function RadioSetting({
   onSelect: () => void
 }) {
   return (
-    <div className={`flex items-center justify-between gap-2 ${selected ? '' : 'opacity-40'}`}>
+    <div className="flex items-center justify-between gap-2">
       <div className="flex items-center gap-2">
         <button
           onClick={onSelect}
           data-compact
+          aria-pressed={selected}
           className={`flex items-center justify-center size-4 rounded-full border-2 transition-colors shrink-0 ${
             selected ? 'border-primary bg-primary' : 'border-border bg-transparent'
           }`}
@@ -438,10 +447,9 @@ function RadioSetting({
         <PanelInput
           type="number"
           value={value}
-          onChange={(e) => { if (selected) onChange(Math.min(max, Math.max(min, parseInt(e.target.value) || 0))) }}
-          disabled={!selected}
+          onChange={(e) => onChange(Math.min(max, Math.max(min, parseInt(e.target.value) || 0)))}
           aria-label={label}
-          className={`w-full text-right disabled:pointer-events-none${suffix ? ' pr-7' : ''}`}
+          className={`w-full text-right${suffix ? ' pr-7' : ''}`}
           min={min}
           max={max}
         />

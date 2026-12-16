@@ -419,6 +419,46 @@ describe('ContextTab — режимы сжатия контекста', () => {
     )
   })
 
+  it('невыбранный пункт радио не выглядит отключённым: значение редактируется', async () => {
+    // Фикстура: активен триггер «N сообщений», значит «Заполнение окна» не выбран.
+    const container = await renderContext()
+    const tokenInput = numbers(container)[1]
+    expect(tokenInput).toBeTruthy()
+    expect(tokenInput.disabled).toBe(false)
+    // Строка не приглушена (раньше был `opacity-40` у невыбранного пункта).
+    const row = tokenInput.closest('div.flex.items-center.justify-between')!
+    expect(row.className).not.toContain('opacity-40')
+    expect(row.className).not.toContain('opacity-50')
+
+    await act(async () => {
+      setNativeValue(tokenInput, '90')
+    })
+    expect(mocks.updateOptimization).toHaveBeenLastCalledWith(
+      's1',
+      expect.objectContaining({ sliding_window_token_threshold: 90 }),
+    )
+  })
+
+  it('выключенный режим гасит весь набор контролов, включённый — нет', async () => {
+    // Фикстура: `context_optimization: 'none'` — все три режима выключены.
+    const off = await renderContext()
+    const offBlocks = [...off.querySelectorAll('[data-disabled="true"]')]
+    expect(offBlocks.length).toBe(3)
+    for (const block of offBlocks) {
+      expect(block.className).toContain('opacity-50')
+      expect(block.className).toContain('pointer-events-none')
+    }
+
+    mocks.getOptimization.mockResolvedValue({
+      ...OPTIMIZATION,
+      context_optimization: 'sliding_window',
+    })
+    const on = await renderContext()
+    const onBlocks = [...on.querySelectorAll('[data-disabled="true"]')]
+    // Включён скользящий режим — его блок активен, выключены только два других.
+    expect(onBlocks.length).toBe(2)
+  })
+
   it('поля сжатия сохраняются сразу: хвост суммаризации, порог и хвост компактизации', async () => {
     const container = await renderContext()
 
