@@ -382,6 +382,21 @@ describe('MemoryTab — подсказки и ошибки', () => {
     expect(container.querySelector('[data-testid="memory-error"]')).toBeNull()
     expect(container.querySelector('[data-testid="memory-readiness-badge"]')).not.toBeNull()
   })
+
+  it('таймаут сети → баннер «Сервер не ответил вовремя», без сырого текста AbortError', async () => {
+    mocks.getSessionMemory.mockRejectedValue(
+      Object.assign(new Error('signal is aborted without reason'), { name: 'AbortError' }),
+    )
+
+    const container = await renderMemory()
+
+    const banner = container.querySelector('[data-testid="memory-error"]')
+    expect(banner).not.toBeNull()
+    const text = banner?.textContent ?? ''
+    expect(text).toContain(enDict['rightPanel.memory.timeout'])
+    expect(text).not.toContain('signal is aborted')
+    expect(container.querySelector('[data-testid="memory-retry"]')).not.toBeNull()
+  })
 })
 
 describe('MemoryTab — управление памятью проекта (ADR-160)', () => {

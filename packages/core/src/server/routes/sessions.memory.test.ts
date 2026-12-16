@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { MessageRole, generateId, makeTextPart, nowISO } from '@itphx/synth-shared';
+import type { Message, PromptMemoryMeta } from '@itphx/synth-shared';
 import type { AuthKit } from '../../auth/local.js';
 import { EventBus, FileStore, SessionManager } from '../../index.js';
 
@@ -71,6 +72,37 @@ function index(
     state,
     projectId,
     ...(enabled !== undefined ? { enabled } : {}),
+  };
+}
+
+/**
+ * Минимальное сообщение истории; `memory` — `promptMeta.memory` (ADR-107):
+ * блоки памяти, попавшие в промпт хода. Без него `promptMeta` не задаётся.
+ */
+function historyMessage(seq: number, memory?: PromptMemoryMeta): Message {
+  return {
+    id: generateId(),
+    role: MessageRole.ASSISTANT,
+    seq,
+    origin: 'local',
+    parts: [makeTextPart('ответ')],
+    content: 'ответ',
+    createdAt: nowISO(),
+    disabled: false,
+    pinned: false,
+    hidden: false,
+    ...(memory
+      ? {
+          promptMeta: {
+            agentRole: 'assistant',
+            generation: seq,
+            expected: 'hit' as const,
+            cachedTokens: 0,
+            validated: true,
+            memory,
+          },
+        }
+      : {}),
   };
 }
 
@@ -166,11 +198,17 @@ describe('GET /api/v2/sessions/:id/memory', () => {
       },
     });
 
+    // ADR-148 этап 4: полная история не читается (на длинной сессии это
+    // десятки секунд и обрыв клиентского дедлайна).
+    const getSessionSpy = vi.spyOn(sessionManager, 'getSession');
+
     const res = await app.request(`/api/v2/sessions/${session.id}/memory`);
     expect(res.status).toBe(200);
     const body = (await res.json()) as {
       indexes: { items: Array<{ scope: string; state: string; enabled: boolean }> };
     } & Record<string, unknown>;
+
+    expect(getSessionSpy).not.toHaveBeenCalled();
 
     expect(body).toMatchObject({
       provider: { name: MEMORY_PROVIDER, active: true, readiness: 'degraded' },
@@ -294,6 +332,53 @@ describe('GET /api/v2/sessions/:id/memory', () => {
     expect(body.provider.missing).toBeUndefined();
     expect(body.projectMemory).toBeNull();
     expect(body.readiness).toBe('unavailable');
+  });
+
+  it('lastContext берётся из хвоста истории (последние сообщения без promptMeta не мешают)', async () => {
+    const facts = { list: vi.fn(async () => []) } as unknown as MemoryFactRepository;
+    const indexes = { listIndexes: vi.fn(async () => []) } as unknown as MemoryIndexRepository;
+    const { app, sessionManager } = createApp({
+      facts,
+      indexes,
+      isPluginActive: (name: string) => name === MEMORY_PROVIDER,
+      defaultProvider: MEMORY_PROVIDER,
+    });
+    const session = await sessionManager.createSession({ title: 'S', projectId: 'p1' });
+    const memoryMeta: PromptMemoryMeta = {
+      facts: { chars: 100, estTokens: 25, status: 'loaded' },
+      recall: { chars: 0, estTokens: 0, status: 'empty' },
+    };
+    await sessionManager.addMessage(session.id, historyMessage(1, memoryMeta));
+    // Последующие сообщения без `promptMeta.memory` — блоки остаются от прошлого хода.
+    await sessionManager.addMessage(session.id, historyMessage(2));
+    await sessionManager.addMessage(session.id, historyMessage(3));
+
+    const getSessionSpy = vi.spyOn(sessionManager, 'getSession');
+    const res = await app.request(`/api/v2/sessions/${session.id}/memory`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { lastContext: unknown };
+    expect(body.lastContext).toEqual(memoryMeta);
+    expect(getSessionSpy).not.toHaveBeenCalled();
+  });
+
+  it('в хвосте нет promptMeta.memory → lastContext: null (полная история не читается)', async () => {
+    const facts = { list: vi.fn(async () => []) } as unknown as MemoryFactRepository;
+    const indexes = { listIndexes: vi.fn(async () => []) } as unknown as MemoryIndexRepository;
+    const { app, sessionManager } = createApp({
+      facts,
+      indexes,
+      isPluginActive: (name: string) => name === MEMORY_PROVIDER,
+      defaultProvider: MEMORY_PROVIDER,
+    });
+    const session = await sessionManager.createSession({ title: 'S' });
+    await sessionManager.addMessage(session.id, historyMessage(1));
+    await sessionManager.addMessage(session.id, historyMessage(2));
+
+    const getSessionSpy = vi.spyOn(sessionManager, 'getSession');
+    const res = await app.request(`/api/v2/sessions/${session.id}/memory`);
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { lastContext: unknown }).lastContext).toBeNull();
+    expect(getSessionSpy).not.toHaveBeenCalled();
   });
 
   it('без ходов — lastContext: null', async () => {

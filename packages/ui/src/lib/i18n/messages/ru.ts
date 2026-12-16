@@ -3193,6 +3193,7 @@ export const dict = {
   'rightPanel.memory.indexes.state.stale': 'устарел',
   'rightPanel.memory.indexes.state.failed': 'ошибка',
   'rightPanel.memory.error': 'Не удалось загрузить данные памяти: {error}',
+  'rightPanel.memory.timeout': 'Сервер не ответил вовремя. Повторите попытку.',
   'rightPanel.memory.unavailable': 'Сервис памяти не сконфигурирован',
   'rightPanel.memory.retry': 'Повторить',
   'rightPanel.memory.noSession': 'Нет активной сессии',

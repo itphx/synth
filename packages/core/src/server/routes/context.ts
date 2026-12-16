@@ -180,7 +180,9 @@ export function createContextRoutes(auth: AuthKit, opts: ContextRoutesOptions): 
 
     if (sessionId) {
       if (!opts.sessionManager) return fail(c, 500, 'INTERNAL_ERROR', messages(c).internal);
-      const session = await opts.sessionManager.getSession(sessionId);
+      // ADR-148 этап 4: истории здесь не нужны — только `projectId`, привязка к
+      // worktree и настройки (`settings.model` в `resolveContextWindow`).
+      const session = await opts.sessionManager.getSessionMeta(sessionId);
       if (!session) return fail(c, 404, 'NOT_FOUND', messages(c).sessionNotFound);
       // ADR-052: проекция — по проекту сессии, ДО RBAC (`canAccess`) и до чтения
       // файлов: инструкции чужого проекта — тоже исполняемый в следующем ходе

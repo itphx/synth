@@ -46,6 +46,14 @@ import type { SessionRemoteForward } from './remote-forward.js';
 // берём: цикла «фабрика ↔ под-фабрика» нет).
 import type { SessionRoutesCommonDeps } from './sessions-common.js';
 
+/**
+ * Размер хвоста истории, в котором ищется `promptMeta.memory` последнего хода
+ * (`GET /:id/memory`, ADR-148 этап 4): полная история не читается — метаданные
+ * хода всегда в хвосте (последний ход — последние сообщения). Значение ниже
+ * потолка порта `getMessagesTail` (`MESSAGES_TAIL_MAX = 1000`).
+ */
+const MEMORY_LAST_CONTEXT_TAIL = 100;
+
 /** Зависимости сводок сессии (`GET /:id/status|prompt|memory`). */
 export interface SessionSummaryRoutesDeps extends SessionRoutesCommonDeps {
   orchestrator: ChatOrchestrator;
@@ -163,7 +171,9 @@ export function createSessionSummaryRoutes(deps: SessionSummaryRoutesDeps): Hono
         throw err;
       }
     }
-    const session = await sessionManager.getSession(memoryId);
+    // ADR-148 этап 4: существование и `projectId` — из метаданных записи сессии;
+    // история целиком не читается (на длинной сессии это десятки секунд).
+    const session = await sessionManager.getSessionMeta(memoryId);
     if (!session) {
       return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
     }
@@ -192,9 +202,14 @@ export function createSessionSummaryRoutes(deps: SessionSummaryRoutesDeps): Hono
       ? { provider: project?.memory?.provider ?? null }
       : null;
 
+    // ADR-148 этап 4: полная история не читается — блоки последнего хода ищем в
+    // хвосте истории (`getMessagesTail` отдаёт его в порядке истории, старые→новые,
+    // поэтому сканируем с конца). Сессии нет/хвост недоступен → `null`.
+    const tail = await sessionManager.getMessagesTail(memoryId, MEMORY_LAST_CONTEXT_TAIL);
     const lastContext = (() => {
-      for (let i = session.messages.length - 1; i >= 0; i -= 1) {
-        const meta = session.messages[i]?.promptMeta?.memory;
+      if (!tail) return null;
+      for (let i = tail.length - 1; i >= 0; i -= 1) {
+        const meta = tail[i]?.promptMeta?.memory;
         if (meta) return meta;
       }
       return null;

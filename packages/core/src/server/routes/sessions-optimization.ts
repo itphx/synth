@@ -142,7 +142,9 @@ export function createSessionOptimizationRoutes(deps: SessionOptimizationRoutesD
         throw err;
       }
     }
-    const session = await sessionManager.getSession(id);
+    // ADR-148 этап 4: ответ строится только из `settings`, поэтому читаем
+    // метаданные записи сессии без истории.
+    const session = await sessionManager.getSessionMeta(id);
     if (!session) {
       return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
     }

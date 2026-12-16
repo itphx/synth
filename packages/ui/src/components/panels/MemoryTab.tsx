@@ -12,6 +12,7 @@ import { Icon } from '@/components/icon/Icon'
 import { Button } from '@/components/ui/button'
 import { PanelSection } from './PanelSection'
 import { PanelTab } from './PanelTab'
+import { isNetworkError } from '@/lib/api/errors'
 import { statusOf } from './memory/shared'
 import { MemoryProviderStatusSection } from './memory/MemoryProviderStatusSection'
 import { MemoryFactsSection } from './memory/MemoryFactsSection'
@@ -92,9 +93,11 @@ export const MemoryTab: React.FC = () => {
       setError(
         statusOf(err) === 503
           ? t('rightPanel.memory.unavailable')
-          : t('rightPanel.memory.error', {
-              error: err instanceof Error ? err.message : t('common.error'),
-            }),
+          : isNetworkError(err)
+            ? t('rightPanel.memory.timeout')
+            : t('rightPanel.memory.error', {
+                error: err instanceof Error ? err.message : t('common.error'),
+              }),
       )
     } finally {
       setLoading(false)

@@ -3206,6 +3206,7 @@ export const dict = {
   'rightPanel.memory.indexes.state.stale': 'stale',
   'rightPanel.memory.indexes.state.failed': 'failed',
   'rightPanel.memory.error': 'Failed to load memory data: {error}',
+  'rightPanel.memory.timeout': 'The server did not respond in time. Please retry.',
   'rightPanel.memory.unavailable': 'Memory service is not configured',
   'rightPanel.memory.retry': 'Retry',
   'rightPanel.memory.noSession': 'No active session',
