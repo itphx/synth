@@ -542,6 +542,14 @@ export const ModelsPanel = () => {
   }
 
   const handleResetDefaultModel = async () => {
+    const ok = await confirm({
+      title: t('settings.confirm.resetTitle'),
+      message: t('settings.confirm.resetMessage', { name: t('admin.models.defaultModelSection') }),
+      confirmLabel: t('common.reset'),
+      variant: 'danger',
+      icon: 'refresh',
+    })
+    if (!ok) return
     setDefaultSaving(true)
     setDefaultError('')
     try {

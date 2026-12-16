@@ -25,6 +25,7 @@
 import type {
   PermissionConfig,
   PermissionRule,
+  PermissionRuleMeta,
   Session,
   SessionSettings,
 } from '@itphx/synth-shared';
@@ -153,6 +154,10 @@ export async function materializeInheritedPolicyForChildren(
   const inherited = await resolveEffectivePermission({ session: deleted, getSession: load });
   const inheritedRules: Record<string, PermissionRule> = inherited.rules ?? {};
   if (Object.keys(inheritedRules).length === 0) return 0;
+  // ADR-029: метаданные унаследованных allow-правил (автор/время) переносятся
+  // вместе с правилами — только для тулов, которые реально пришли от
+  // предка (собственное правило ребёнка приоритетнее и заменяет тул целиком).
+  const inheritedRuleMeta: PermissionRuleMeta[] = deleted.settings.permissionRuleMeta ?? [];
 
   let children: Array<Pick<Session, 'id'>>;
   try {
@@ -184,7 +189,21 @@ export async function materializeInheritedPolicyForChildren(
           if (isSamePermission(own, next)) {
             return { changed: false, settings: meta.settings };
           }
-          meta.settings = { ...meta.settings, permission: next };
+          const ownTools = new Set(Object.keys(own?.rules ?? {}));
+          const nextMeta = new Map<string, PermissionRuleMeta>();
+          for (const entry of meta.settings.permissionRuleMeta ?? []) {
+            nextMeta.set(`${entry.tool}\u0000${entry.pattern ?? ''}`, entry);
+          }
+          for (const entry of inheritedRuleMeta) {
+            if (ownTools.has(entry.tool)) continue;
+            if (inheritedRules[entry.tool] === undefined) continue;
+            const key = `${entry.tool}\u0000${entry.pattern ?? ''}`;
+            if (!nextMeta.has(key)) nextMeta.set(key, { ...entry });
+          }
+          const settings: SessionSettings = { ...meta.settings, permission: next };
+          if (nextMeta.size > 0) settings.permissionRuleMeta = [...nextMeta.values()];
+          else delete settings.permissionRuleMeta;
+          meta.settings = settings;
           return { changed: true, settings: meta.settings };
         },
         // Пустая запись не нужна: без изменения — ни строки, ни `updatedAt`

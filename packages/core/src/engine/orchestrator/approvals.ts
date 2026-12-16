@@ -359,6 +359,7 @@ export async function grantSessionToolAllow(
   toolName: string,
   toolArgs: Record<string, unknown>,
   trigger?: PermissionGrantTrigger,
+  actor?: string,
 ): Promise<PermissionConfig> {
   // Рабочий каталог нужен для вычисления абсолютных путей (file-тулы).
   // Каталог привязки недоступен — грант считаем от рабочего каталога по
@@ -374,7 +375,7 @@ export async function grantSessionToolAllow(
       }`,
     );
   }
-  const granted = await grantSessionToolAllowFn(source, session, toolName, toolArgs, workingDir, trigger);
+  const granted = await grantSessionToolAllowFn(source, session, toolName, toolArgs, workingDir, trigger, actor);
   // ADR-029 (chain-no-copy): наружу — **эффективные** правила (собственные,
   // с грантом, поверх унаследованных по цепочке `parentId`). Без резолва
   // вызывающий получил бы конфиг без правил родителя.

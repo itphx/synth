@@ -50,6 +50,8 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('@/lib/api/synthApi', () => ({ synthApi: mocks }))
+const confirmMock = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/confirm', () => ({ confirm: confirmMock }))
 // Стабильный notify: попадает в deps эффекта ProjectTab, иначе бесконечный ререндер.
 vi.mock('@/hooks/useNotification', () => ({
   useNotification: () => ({ notify: mocks.notify }),
@@ -151,6 +153,7 @@ async function renderTab(): Promise<HTMLElement> {
 // («каталога нет», следующей страницы нет): иначе `useCatalogModels` крутит
 // загрузку на каждом ререндере и тест не доходит до ассертов.
 beforeEach(() => {
+  confirmMock.mockResolvedValue(true)
   mocks.getAllAgents.mockResolvedValue({ agents: [], default_agent: null })
   mocks.getProviders.mockResolvedValue({ providers: [], default_provider: '' })
   mocks.getModelGroups.mockResolvedValue({
@@ -436,17 +439,16 @@ describe('ProjectTab — проектные MCP-серверы (PROP-146)', () =
 
   it('удаление проектной записи идёт через подтверждение', async () => {
     const container = await renderTab()
+    confirmMock.mockResolvedValueOnce(false)
     await clickEl(container.querySelector('[data-testid="project-mcp-prj-delete"]'))
     await act(async () => {})
 
-    const dialog = [...document.body.querySelectorAll('[data-slot="dialog-content"]')].find(
-      (d) => d.textContent?.includes(enDict['mcp.deleteConfirm']),
+    expect(confirmMock).toHaveBeenCalledWith(
+      expect.objectContaining({ title: enDict['mcp.deleteConfirm'], variant: 'danger' }),
     )
-    expect(dialog, 'нет ConfirmDialog удаления').toBeTruthy()
-    const confirmButton = [...dialog!.querySelectorAll('button')].find(
-      (b) => b.textContent === enDict['common.delete'],
-    )
-    await clickEl(confirmButton)
+    expect(mocks.deleteMcpRegistryEntry).not.toHaveBeenCalled()
+
+    await clickEl(container.querySelector('[data-testid="project-mcp-prj-delete"]'))
     await act(async () => {})
 
     expect(mocks.deleteMcpRegistryEntry).toHaveBeenCalledWith('e-prj')

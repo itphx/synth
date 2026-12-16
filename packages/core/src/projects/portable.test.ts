@@ -294,6 +294,38 @@ describe('portable export/import проекта (ADR-091)', () => {
     expect(dstProject?.log?.[0]?.author).toBe('local');
   });
 
+  it('инварианты: список переносится через invariants_list и синхронизирует производный текст', async () => {
+    const fixture = await makeProject(src, 'Проект A');
+    const srcStorage = createFileStorage({ dataDir: src });
+    await srcStorage.projects.mutate(fixture.projectId, (p) => {
+      p.invariantsList = [
+        { id: 'i1', text: 'Первое', createdBy: 'alice', createdAt: '2026-01-01T00:00:00.000Z' },
+        { id: 'i2', text: 'Второе', updatedBy: 'bob', updatedAt: '2026-01-02T00:00:00.000Z' },
+      ];
+      p.invariants = 'Первое\n\nВторое';
+    });
+    const exported = await exportProject({ dataDir: src, projectId: fixture.projectId, out: tmpDir });
+
+    const projectJson = await readFileFromTarGz(exported.path, 'project.json');
+    const archived = JSON.parse(projectJson?.toString('utf-8') ?? '{}') as {
+      invariants?: string;
+      invariants_list?: Array<{ id: string; text: string }>;
+    };
+    expect(archived.invariants).toBe('Первое\n\nВторое');
+    expect(archived.invariants_list?.map((i) => i.text)).toEqual(['Первое', 'Второе']);
+
+    const dst = join(tmpDir, 'dst-invariants');
+    await mkdir(dst, { recursive: true });
+    const result = await importProject({ dataDir: dst, archive: exported.path, yes: true });
+    const dstStorage = createFileStorage({ dataDir: dst });
+    const dstProject = await dstStorage.projects.load(result.projectId);
+    expect(dstProject?.invariants).toBe('Первое\n\nВторое');
+    expect(dstProject?.invariantsList).toEqual([
+      { id: 'i1', text: 'Первое', createdBy: 'alice', createdAt: '2026-01-01T00:00:00.000Z' },
+      { id: 'i2', text: 'Второе', updatedBy: 'bob', updatedAt: '2026-01-02T00:00:00.000Z' },
+    ]);
+  });
+
   it('--merge-into: сессии попадают в существующий проект (project_id переписан)', async () => {    const fixture = await makeProject(src, 'Проект A');
     const exported = await exportProject({ dataDir: src, projectId: fixture.projectId, out: tmpDir });
 

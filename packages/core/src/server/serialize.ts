@@ -1,6 +1,11 @@
-import type { Session, Message, Project, StatusMessage } from '@itphx/synth-shared';
+import type { Session, Message, Project, StatusMessage, ProjectInvariant } from '@itphx/synth-shared';
 import type { EnqueuedMessageSnapshot } from '@itphx/synth-shared/types';
-import { DEFAULT_CONTEXT_WINDOW, deriveProjectVisibility } from '@itphx/synth-shared';
+import {
+  DEFAULT_CONTEXT_WINDOW,
+  deriveProjectVisibility,
+  generateId,
+  normalizeProjectInvariants,
+} from '@itphx/synth-shared';
 import { isModeApplicable } from '../engine/agents/mode.js';
 import { getLiveStreamSnapshot } from '../engine/live-stream-snapshot.js';
 import { evaluateRecovery, type RecoveryBudgetConfig } from '../sessions/recovery.js';
@@ -783,6 +788,12 @@ export function serializeProjectSummary(project: Project) {
      * `null` — метаданных нет (legacy-проект или инварианты не писали).
      */
     invariants_meta: project.invariantsMeta ?? null,
+    /**
+     * Список инвариантов — источник истины (у legacy-проекта — один элемент
+     * с id `legacy`, мета — из `invariants_meta`). `invariants` — производный
+     * текст, оставлен для старых клиентов.
+     */
+    invariants_list: normalizeProjectInvariants(project),
     icon: project.icon || null,
     color: project.color || null,
     workspace: project.workspace || null,
@@ -831,6 +842,35 @@ export function deserializeInvariantsMeta(dto: unknown) {
     ...(typeof src.updatedAt === 'string' ? { updatedAt: src.updatedAt } : {}),
   };
   return Object.keys(meta).length > 0 ? meta : undefined;
+}
+
+/**
+ * DTO списка инвариантов (`invariants_list`) → доменный список.
+ *
+ * Валидация минимальная: элементы-объекты с `text: string` (пустые
+ * пропускаются), `id` — строка либо сгенерированный id; мета-поля — строки
+ * (camelCase). Не массив → `undefined` (признак legacy-формата).
+ */
+export function deserializeProjectInvariantsList(dto: unknown): ProjectInvariant[] | undefined {
+  if (!Array.isArray(dto)) return undefined;
+  const items: ProjectInvariant[] = [];
+  for (const raw of dto) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    const src = raw as Record<string, unknown>;
+    if (typeof src.text !== 'string') continue;
+    const text = src.text.trim();
+    if (!text) continue;
+    const id = typeof src.id === 'string' && src.id.trim() ? src.id : generateId();
+    items.push({
+      id,
+      text,
+      ...(typeof src.createdBy === 'string' ? { createdBy: src.createdBy } : {}),
+      ...(typeof src.createdAt === 'string' ? { createdAt: src.createdAt } : {}),
+      ...(typeof src.updatedBy === 'string' ? { updatedBy: src.updatedBy } : {}),
+      ...(typeof src.updatedAt === 'string' ? { updatedAt: src.updatedAt } : {}),
+    });
+  }
+  return items;
 }
 
 /**

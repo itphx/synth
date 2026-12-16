@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 
 import { useI18n } from '@/lib/i18n'
+import { confirm } from '@/lib/confirm'
 import { useNotification } from '@/hooks/useNotification'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
@@ -111,6 +112,14 @@ export function AgentsLimitsSettings() {
 
   const handleReset = useCallback(async () => {
     if (saving || locked) return
+    const ok = await confirm({
+      title: t('settings.confirm.resetTitle'),
+      message: t('settings.confirm.resetMessage', { name: t('settings.category.agentsLimits') }),
+      confirmLabel: t('common.reset'),
+      variant: 'danger',
+      icon: 'refresh',
+    })
+    if (!ok) return
     setSaving(true)
     setActionError(null)
     try {

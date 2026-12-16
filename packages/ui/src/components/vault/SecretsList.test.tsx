@@ -15,6 +15,8 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('@/lib/api/synthApi', () => ({ synthApi: mocks }))
+const confirmMock = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/confirm', () => ({ confirm: confirmMock }))
 vi.mock('@/hooks/useNotification', () => ({
   useNotification: () => ({ notify: mocks.notify }),
 }))
@@ -129,6 +131,7 @@ async function renderList(props: {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  confirmMock.mockResolvedValue(true)
   useSecretsStore.setState({
     items: {},
     refs: {},
@@ -302,9 +305,16 @@ describe('SecretsList — состояние записи в строке (ADR-1
     )
     await renderList({ items: [meta()] })
 
+    confirmMock.mockResolvedValueOnce(false)
     await clickTestId('secrets-list-gitverse-revoke')
+    await act(async () => {})
     expect(mocks.revokeSecret).not.toHaveBeenCalled()
-    await clickTestId('secrets-list-gitverse-revoke-confirm')
+    expect(confirmMock).toHaveBeenCalledWith(
+      expect.objectContaining({ title: enDict['secrets.confirm.revokeTitle'], variant: 'warning' }),
+    )
+
+    await clickTestId('secrets-list-gitverse-revoke')
+    await act(async () => {})
 
     expect(mocks.revokeSecret).toHaveBeenCalledWith({ scope: 'instance', projectId: null }, 'sec_1')
     expect(mocks.notify).toHaveBeenCalledWith(

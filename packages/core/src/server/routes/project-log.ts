@@ -9,11 +9,16 @@
  * - `POST   /:id/log` → `{ entry }`;
  * - `PATCH  /:id/log/:entryId` → `{ entry }`;
  * - `DELETE /:id/log/:entryId` → `204`;
- * - `GET    /:id/invariants` → `{ invariants, updated_at, invariants_meta }`;
- * - `PUT    /:id/invariants` → `{ invariants, updated_at, invariants_meta }`.
+ * - `GET    /:id/invariants` → `{ invariants, updated_at, invariants_meta, items }`;
+ * - `PUT    /:id/invariants` → `{ invariants, updated_at, invariants_meta, items }`;
+ * - `POST   /:id/invariants/items` → `{ invariants, updated_at, invariants_meta, items }`;
+ * - `PATCH  /:id/invariants/items/:itemId` → тот же state;
+ * - `DELETE /:id/invariants/items/:itemId` → тот же state.
  *
  * `invariants_meta` (camelCase внутри) — аддитивное поле авторства инвариантов
- * (`createdBy`/`createdAt`/`updatedBy`/`updatedAt`); старые клиенты его игнорируют.
+ * (`createdBy`/`createdAt`/`updatedBy`/`updatedAt`); `items` — список элементов
+ * (`invariants_list`, источник истины; `invariants` — производный текст) —
+ * старые клиенты его игнорируют.
  *
  * Журнал **вынесен из детали проекта** (`GET /:id` больше не отдаёт `log`) —
  * единственный источник записей журнала — эта страница.
@@ -31,6 +36,8 @@ import {
   projectLogCreateSchema,
   projectLogUpdateSchema,
   projectInvariantsUpdateSchema,
+  projectInvariantCreateSchema,
+  projectInvariantUpdateSchema,
 } from '@itphx/synth-shared';
 import type { ProjectLogEntry } from '@itphx/synth-shared';
 import type { ProjectRepository } from '../../storage/ports/project-repository.js';
@@ -46,6 +53,9 @@ import {
   ProjectInvariantsService,
   ProjectInvariantsLimitExceededError,
   ProjectInvariantsNotFoundError,
+  ProjectInvariantNotFoundError,
+  ProjectInvariantsValidationError,
+  type ProjectInvariantsState,
 } from '../../engine/project/invariants-service.js';
 import { publishProjectUpdated } from '../../engine/project/events.js';
 import type { EventBus } from '../../events/bus.js';
@@ -68,6 +78,16 @@ export interface ProjectLogRoutesOptions extends ProjectWorkRoutesOptions {
   eventBus?: EventBus;
   /** Менеджер сессий (перечисление сессий проекта для события). */
   sessionManager?: SessionManager;
+}
+
+/** DTO состояния инвариантов (snake_case-поля, `items` — camelCase внутри). */
+function serializeInvariantsState(state: ProjectInvariantsState) {
+  return {
+    invariants: state.invariants,
+    updated_at: state.updatedAt,
+    invariants_meta: state.meta,
+    items: state.items,
+  };
 }
 
 /** DTO записи журнала (snake_case — как у остального API v2). */
@@ -105,9 +125,10 @@ export function createProjectLogRoutes(
   app.use('/:id/log', projectionGuard);
   app.use('/:id/log/*', projectionGuard);
   app.use('/:id/invariants', projectionGuard);
+  app.use('/:id/invariants/*', projectionGuard);
 
   const serviceError = (c: Context, err: unknown): Response | null => {
-    if (err instanceof ProjectLogEntryNotFoundError) {
+    if (err instanceof ProjectLogEntryNotFoundError || err instanceof ProjectInvariantNotFoundError) {
       return c.json({ error: { code: 'NOT_FOUND', message: err.message } }, 404);
     }
     if (err instanceof ProjectLogProjectNotFoundError || err instanceof ProjectInvariantsNotFoundError) {
@@ -116,6 +137,7 @@ export function createProjectLogRoutes(
     if (
       err instanceof ProjectLogLimitExceededError
       || err instanceof ProjectInvariantsLimitExceededError
+      || err instanceof ProjectInvariantsValidationError
       || err instanceof ProjectLogValidationError
     ) {
       return access.jsonInvalid(c, err.message);
@@ -244,7 +266,7 @@ export function createProjectLogRoutes(
     }
   });
 
-  // GET /api/v2/projects/:id/invariants — текст инвариантов + время записи.
+  // GET /api/v2/projects/:id/invariants — текст, метаданные и список элементов.
   app.get('/:id/invariants', auth.requireAuth, async (c) => {
     const projectId = c.req.param('id');
     const forwarded = await access.forwardRemote(c, projectId, 'GET', '/invariants');
@@ -253,11 +275,7 @@ export function createProjectLogRoutes(
     if (guard instanceof Response) return guard;
     try {
       const state = await invariants.get(projectId);
-      return c.json({
-        invariants: state.invariants,
-        updated_at: state.updatedAt,
-        invariants_meta: state.meta,
-      });
+      return c.json(serializeInvariantsState(state));
     } catch (err) {
       const mapped = serviceError(c, err);
       if (mapped) return mapped;
@@ -265,7 +283,7 @@ export function createProjectLogRoutes(
     }
   });
 
-  // PUT /api/v2/projects/:id/invariants — заменить текст инвариантов.
+  // PUT /api/v2/projects/:id/invariants — заменить инварианты одним элементом.
   app.put('/:id/invariants', auth.requireAuth, async (c) => {
     const projectId = c.req.param('id');
     const body = await c.req.json().catch(() => ({}));
@@ -284,11 +302,91 @@ export function createProjectLogRoutes(
         projectId,
         'invariants',
       );
-      return c.json({
-        invariants: state.invariants,
-        updated_at: state.updatedAt,
-        invariants_meta: state.meta,
+      return c.json(serializeInvariantsState(state));
+    } catch (err) {
+      const mapped = serviceError(c, err);
+      if (mapped) return mapped;
+      throw err;
+    }
+  });
+
+  // POST /api/v2/projects/:id/invariants/items — добавить элемент списка.
+  app.post('/:id/invariants/items', auth.requireAuth, async (c) => {
+    const projectId = c.req.param('id');
+    const body = await c.req.json().catch(() => ({}));
+    const forwarded = await access.forwardRemote(c, projectId, 'POST', '/invariants/items', body);
+    if (forwarded) return forwarded;
+    const parsed = projectInvariantCreateSchema.safeParse(body);
+    if (!parsed.success) return access.jsonInvalid(c, parsed.error.message);
+    const guard = await access.authorize(c, projectId, 'write');
+    if (guard instanceof Response) return guard;
+    try {
+      const state = await invariants.add(projectId, parsed.data.text, {
+        actor: guard.userId,
       });
+      await publishProjectUpdated(
+        { eventBus: opts.eventBus, sessionManager: opts.sessionManager },
+        projectId,
+        'invariants',
+      );
+      return c.json(serializeInvariantsState(state));
+    } catch (err) {
+      const mapped = serviceError(c, err);
+      if (mapped) return mapped;
+      throw err;
+    }
+  });
+
+  // PATCH /api/v2/projects/:id/invariants/items/:itemId — правка текста элемента.
+  app.patch('/:id/invariants/items/:itemId', auth.requireAuth, async (c) => {
+    const projectId = c.req.param('id');
+    const itemId = c.req.param('itemId');
+    const body = await c.req.json().catch(() => ({}));
+    const forwarded = await access.forwardRemote(
+      c, projectId, 'PATCH', `/invariants/items/${encodeURIComponent(itemId)}`, body,
+    );
+    if (forwarded) return forwarded;
+    const parsed = projectInvariantUpdateSchema.safeParse(body);
+    if (!parsed.success) return access.jsonInvalid(c, parsed.error.message);
+    const guard = await access.authorize(c, projectId, 'write');
+    if (guard instanceof Response) return guard;
+    try {
+      const state = await invariants.update(projectId, itemId, parsed.data.text, {
+        actor: guard.userId,
+      });
+      await publishProjectUpdated(
+        { eventBus: opts.eventBus, sessionManager: opts.sessionManager },
+        projectId,
+        'invariants',
+      );
+      return c.json(serializeInvariantsState(state));
+    } catch (err) {
+      const mapped = serviceError(c, err);
+      if (mapped) return mapped;
+      throw err;
+    }
+  });
+
+  // DELETE /api/v2/projects/:id/invariants/items/:itemId — удалить элемент.
+  app.delete('/:id/invariants/items/:itemId', auth.requireAuth, async (c) => {
+    const projectId = c.req.param('id');
+    const itemId = c.req.param('itemId');
+    const forwarded = await access.forwardRemote(
+      c, projectId, 'DELETE', `/invariants/items/${encodeURIComponent(itemId)}`,
+    );
+    if (forwarded) return forwarded;
+    const guard = await access.authorize(c, projectId, 'write');
+    if (guard instanceof Response) return guard;
+    try {
+      const state = await invariants.remove(projectId, itemId, {
+        actor: guard.userId,
+      });
+      await publishProjectUpdated(
+        { eventBus: opts.eventBus, sessionManager: opts.sessionManager },
+        projectId,
+        'invariants',
+      );
+      return c.json(serializeInvariantsState(state));
     } catch (err) {
       const mapped = serviceError(c, err);
       if (mapped) return mapped;

@@ -3987,6 +3987,8 @@ describe('Session API Routes (permissions, восстановленное ожи
       'gated_tool',
       {},
       undefined,
+      // ADR-029: автор allow-правила (метаданные) — ответивший принципал.
+      'local',
     );
     expect(world.clearPendingApproval).toHaveBeenCalledWith(expect.any(String), 'ap-restored');
     expect(result.events).toEqual([

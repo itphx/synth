@@ -102,6 +102,7 @@ vi.mock('@/lib/api/client', () => ({
   },
 }))
 
+vi.mock('@/lib/confirm', () => ({ confirm: vi.fn(async () => true) }))
 import { I18nProvider, useI18nStore } from '@/lib/i18n'
 import { dict as enDict } from '@/lib/i18n/messages/en'
 import { TooltipProvider } from '@/components/ui/tooltip'

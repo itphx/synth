@@ -176,6 +176,14 @@ export function DecisionSettings() {
   }
 
   const handleReset = async () => {
+    const ok = await confirm({
+      title: t('settings.confirm.resetTitle'),
+      message: t('settings.confirm.resetMessage', { name: t('decisionConfig.title') }),
+      confirmLabel: t('common.reset'),
+      variant: 'danger',
+      icon: 'refresh',
+    })
+    if (!ok) return
     setSaving(true)
     try {
       const res = await synthApi.resetDecisionSettings()

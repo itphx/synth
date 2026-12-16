@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 
 import { synthApi, type MemoryProviderDataClearResult } from '@/lib/api/synthApi'
 import { useI18n } from '@/lib/i18n'
+import { confirm } from '@/lib/confirm'
 import { Button } from '../ui/button'
 import { Icon } from '../icon/Icon'
 import { SelectContent, SelectItem } from '../ui/select'
@@ -36,7 +37,7 @@ const errorMessageOf = (err: unknown, fallback: string): string =>
  * - «Очистить данные» — `DELETE /memory/providers/:name/data?projectId=`
  *   (владелец проекта / `ADMIN`);
  * - «Очистить данные инстанса» — `?scope=instance` (только `ADMIN`);
- * - подтверждение — inline (двухшаговая кнопка), без `window.confirm`;
+ * - подтверждение — глобальный `confirm()` (единый компонент);
  * - права проверяет сервер: `403` → «недостаточно прав», прочее — текст ошибки;
  * - проектные действия доступны только при выбранном проекте.
  */
@@ -52,7 +53,6 @@ export function MemoryProviderActions({
   const { t } = useI18n()
   const [projectId, setProjectId] = useState('')
   const [busy, setBusy] = useState<'disconnect' | 'clear' | null>(null)
-  const [confirm, setConfirm] = useState<ClearTarget | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [result, setResult] = useState<MemoryProviderDataClearResult | null>(null)
 
@@ -69,7 +69,6 @@ export function MemoryProviderActions({
     setResult(null)
     try {
       await synthApi.updateProject(projectId, { memory: { provider: null } })
-      setConfirm(null)
       await onChanged()
     } catch (err) {
       if (statusOf(err) === 403 || codeOf(err) === 'FORBIDDEN') {
@@ -98,7 +97,6 @@ export function MemoryProviderActions({
         target === 'instance' ? { scope: 'instance' } : { projectId },
       )
       setResult(cleared)
-      setConfirm(null)
       await onChanged()
     } catch (err) {
       if (statusOf(err) === 403 || codeOf(err) === 'FORBIDDEN') {
@@ -115,10 +113,21 @@ export function MemoryProviderActions({
     }
   }
 
-  const askClear = (target: ClearTarget): void => {
+  const askClear = async (target: ClearTarget): Promise<void> => {
     setError(null)
     setResult(null)
-    setConfirm(target)
+    const ok = await confirm({
+      title: t('settings.memory.actions.clearConfirmTitle'),
+      message:
+        target === 'instance'
+          ? t('settings.memory.actions.clearConfirmInstance')
+          : t('settings.memory.actions.clearConfirmProject'),
+      confirmLabel: t('settings.memory.actions.confirm'),
+      variant: 'danger',
+      icon: 'delete-bin',
+    })
+    if (!ok) return
+    await handleClear(target)
   }
 
   return (
@@ -161,7 +170,7 @@ export function MemoryProviderActions({
           variant="outline"
           size="sm"
           data-testid="memory-disconnect-project"
-          disabled={!projectId || busy !== null || confirm !== null}
+          disabled={!projectId || busy !== null}
           onClick={() => void handleDisconnect()}
         >
           <Icon name="close" className="size-3.5" />
@@ -173,8 +182,8 @@ export function MemoryProviderActions({
           variant="danger"
           size="sm"
           data-testid="memory-clear-project"
-          disabled={!projectId || busy !== null || confirm !== null}
-          onClick={() => askClear('project')}
+          disabled={!projectId || busy !== null}
+          onClick={() => void askClear('project')}
         >
           <Icon name="delete-bin" className="size-3.5" />
           {t('settings.memory.actions.clearProject')}
@@ -183,48 +192,13 @@ export function MemoryProviderActions({
           variant="danger"
           size="sm"
           data-testid="memory-clear-instance"
-          disabled={busy !== null || confirm !== null}
-          onClick={() => askClear('instance')}
+          disabled={busy !== null}
+          onClick={() => void askClear('instance')}
         >
           <Icon name="delete-bin" className="size-3.5" />
           {t('settings.memory.actions.clearInstance')}
         </Button>
       </div>
-
-      {confirm && (
-        <div
-          data-testid="memory-clear-confirm-block"
-          className="space-y-2 rounded-md border border-destructive/30 bg-destructive/5 p-2 min-w-0"
-        >
-          <p className="text-xs text-foreground break-words">
-            {confirm === 'instance'
-              ? t('settings.memory.actions.clearConfirmInstance')
-              : t('settings.memory.actions.clearConfirmProject')}
-          </p>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="danger"
-              size="sm"
-              data-testid="memory-clear-confirm"
-              disabled={busy !== null}
-              onClick={() => void handleClear(confirm)}
-            >
-              {busy === 'clear'
-                ? t('settings.memory.actions.working')
-                : t('settings.memory.actions.confirm')}
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              data-testid="memory-clear-cancel"
-              disabled={busy !== null}
-              onClick={() => setConfirm(null)}
-            >
-              {t('settings.memory.actions.cancel')}
-            </Button>
-          </div>
-        </div>
-      )}
 
       {result && (
         <p

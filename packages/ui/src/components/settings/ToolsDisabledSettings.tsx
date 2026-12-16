@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { PromptToolDetail, ToolsDisabledConfig } from '@itphx/synth-shared'
 import { useI18n } from '@/lib/i18n'
+import { confirm } from '@/lib/confirm'
 import { useUIStore } from '@/stores/useUIStore'
 import { useMcpStore } from '@/stores/mcpStore'
 import { useNotification } from '@/hooks/useNotification'
@@ -187,6 +188,14 @@ export function ToolsDisabledSettings() {
   }
 
   const handleToolsPolicyReset = async () => {
+    const ok = await confirm({
+      title: t('settings.confirm.resetTitle'),
+      message: t('settings.confirm.resetMessage', { name: t('mcpAdmin.tools.title') }),
+      confirmLabel: t('common.reset'),
+      variant: 'danger',
+      icon: 'refresh',
+    })
+    if (!ok) return
     setToolsPolicySaving(true)
     setToolsPolicyError(null)
     try {
@@ -226,6 +235,14 @@ export function ToolsDisabledSettings() {
   }
 
   const handleReset = async () => {
+    const ok = await confirm({
+      title: t('settings.confirm.resetTitle'),
+      message: t('settings.confirm.resetMessage', { name: t('mcpAdmin.tools.title') }),
+      confirmLabel: t('common.reset'),
+      variant: 'danger',
+      icon: 'refresh',
+    })
+    if (!ok) return
     try {
       const config = await synthApi.resetToolsDisabled()
       useMcpStore.setState({ toolsDisabled: config })

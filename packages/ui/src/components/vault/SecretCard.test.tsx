@@ -20,6 +20,8 @@ vi.hoisted(() => {
 
 // Тост копирования проверяем моком уведомлений (react-toastify в тесте не нужен).
 const mocks = vi.hoisted(() => ({ notify: vi.fn() }))
+const confirmMock = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/confirm', () => ({ confirm: confirmMock }))
 
 vi.mock('@/hooks/useNotification', () => ({
   useNotification: () => ({ notify: mocks.notify }),
@@ -147,6 +149,7 @@ async function renderCard(props: {
 beforeEach(() => {
   useI18nStore.setState({ locale: 'en', dictionary: enDict, loadingLocale: null })
   vi.clearAllMocks()
+  confirmMock.mockResolvedValue(true)
   Object.defineProperty(navigator, 'clipboard', {
     value: { writeText: vi.fn().mockResolvedValue(undefined) },
     configurable: true,
@@ -584,17 +587,43 @@ describe('SecretCard — состояние записи (ADR-151)', () => {
   it('active: отзыв — через подтверждение, с предупреждением о прекращении использования', async () => {
     await renderCard({ secret: stateMeta('active') })
 
+    confirmMock.mockResolvedValueOnce(false)
     await clickTestId('secret-gitverse-revoke')
-    // До подтверждения API не вызывается.
+    await act(async () => {})
+
+    // До подтверждения API не вызывается; диалог — глобальный confirm().
     expect(handlers.onRevoke).not.toHaveBeenCalled()
-    const dialog = document.querySelector('[role="dialog"]')
-    expect(dialog, 'диалог подтверждения').toBeTruthy()
-    expect(dialog!.textContent).toContain(
-      formatMessage(enDict, 'secrets.confirm.revokeMessage', { name: 'gitverse' }, 'en'),
+    expect(confirmMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: enDict['secrets.confirm.revokeTitle'],
+        message: formatMessage(enDict, 'secrets.confirm.revokeMessage', { name: 'gitverse' }, 'en'),
+        variant: 'warning',
+      }),
     )
 
-    await clickTestId('secret-gitverse-revoke-confirm')
+    await clickTestId('secret-gitverse-revoke')
+    await act(async () => {})
     expect(handlers.onRevoke).toHaveBeenCalledTimes(1)
+  })
+
+  it('active: удаление — через подтверждение (без него onDelete не вызывается)', async () => {
+    await renderCard({ secret: stateMeta('active') })
+
+    confirmMock.mockResolvedValueOnce(false)
+    await clickTestId('secret-gitverse-delete')
+    await act(async () => {})
+    expect(confirmMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: enDict['secrets.delete.title'],
+        message: formatMessage(enDict, 'secrets.delete.message', { name: 'gitverse' }, 'en'),
+        variant: 'danger',
+      }),
+    )
+    expect(handlers.onDelete).not.toHaveBeenCalled()
+
+    await clickTestId('secret-gitverse-delete')
+    await act(async () => {})
+    expect(handlers.onDelete).toHaveBeenCalledTimes(1)
   })
 
   it('revoked: «Восстановить» и удаление, без ротации и повторного отзыва', async () => {

@@ -35,6 +35,7 @@ import { isSupersededStopRecord } from '@/lib/stopRecord'
 import { moveSessionToBackground } from '@/lib/backgroundDetach'
 import { StatsPopoverButton } from './StatsPopoverButton'
 import { synthApi } from '@/lib/api/synthApi'
+import { confirm } from '@/lib/confirm'
 import { MESSAGES_PAGE_LIMIT } from '@/lib/api/messages'
 import { applyHistoryPage } from '@/stores/transportStore'
 import { useCallback, useMemo, useState } from 'react'
@@ -2247,6 +2248,7 @@ function SessionReferenceCard({
   content: string
   metadata?: Record<string, unknown>
 }) {
+  const { t } = useI18n()
   const activeTab = useUIStore((s) => {
     const tab = s.centerTabs.find((t) => t.id === s.activeCenterTabId)
     return tab
@@ -2280,6 +2282,12 @@ function SessionReferenceCard({
 
   const handleRemove = async () => {
     if (!currentSessionId || !sessionId) return
+    const ok = await confirm({
+      title: t('reference.deleteConfirmTitle'),
+      message: t('reference.deleteConfirmMessage', { name: displayName }),
+      variant: 'danger',
+    })
+    if (!ok) return
     try {
       await synthApi.removeSessionReference(currentSessionId, sessionId)
       const result = await synthApi.getSessionMessages(currentSessionId, { limit: MESSAGES_PAGE_LIMIT })

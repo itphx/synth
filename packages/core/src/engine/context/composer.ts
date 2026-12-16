@@ -23,7 +23,12 @@ import type {
   StickyNote,
   ToolsPolicy,
 } from '@itphx/synth-shared';
-import { DEFAULT_PROMPT_BLOCK_MAX_CHARS, PLUGIN_PROMPT_BLOCK_KEY_PREFIX } from '@itphx/synth-shared';
+import {
+  DEFAULT_PROMPT_BLOCK_MAX_CHARS,
+  PLUGIN_PROMPT_BLOCK_KEY_PREFIX,
+  normalizeProjectInvariants,
+  renderProjectInvariants,
+} from '@itphx/synth-shared';
 import type { ContextBuilder } from './builder.js';
 import type { ContextFileRepository } from '../../storage/ports/context-file-repository.js';
 import { joinPromptBlocks, sortPromptBlocks, type PromptBlock } from './prompt-blocks.js';
@@ -1280,11 +1285,13 @@ export class SystemPromptComposer {
           lines.push(`${en ? 'Project root' : 'Корень проекта'}: ${extraRoot}`);
         }
 
-        const invariants = project.invariants?.trim();
+        // Инварианты — из списка (единый резолвер legacy/рассинхрона); формат
+        // блока прежний.
+        const invariants = renderProjectInvariants(normalizeProjectInvariants(project)).trim();
         if (invariants) {
           lines.push('');
           lines.push(lang === 'en' ? '[PROJECT INVARIANTS]' : '[ИНВАРИАНТЫ ПРОЕКТА]');
-          lines.push(project.invariants);
+          lines.push(invariants);
         }
       } else {
         lines.push(en ? '[SESSION INFO]' : '[ИНФОРМАЦИЯ О СЕССИИ]');

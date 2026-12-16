@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useI18n } from '@/lib/i18n'
 import { Icon } from '@/components/icon/Icon'
 import { synthApi } from '@/lib/api/synthApi'
+import { confirm } from '@/lib/confirm'
 import { MESSAGES_PAGE_LIMIT } from '@/lib/api/messages'
 import { applyHistoryPage } from '@/stores/transportStore'
 import { useUIStore } from '@/stores/useUIStore'
@@ -79,8 +80,14 @@ export function ReferencesTab({ sessionId }: ReferencesTabProps) {
     })
   }
 
-  const handleRemove = async (e: React.MouseEvent, refSessionId: string) => {
+  const handleRemove = async (e: React.MouseEvent, refSessionId: string, name: string) => {
     e.stopPropagation()
+    const ok = await confirm({
+      title: t('reference.deleteConfirmTitle'),
+      message: t('reference.deleteConfirmMessage', { name }),
+      variant: 'danger',
+    })
+    if (!ok) return
     await synthApi.removeSessionReference(sessionId, refSessionId)
     setRefs((prev) => prev.filter((r) => r.sessionId !== refSessionId))
     const msgResult = await synthApi.getSessionMessages(sessionId, { limit: MESSAGES_PAGE_LIMIT })
@@ -136,7 +143,7 @@ export function ReferencesTab({ sessionId }: ReferencesTabProps) {
               </div>
             </div>
             <button
-              onClick={(e) => handleRemove(e, ref.sessionId)}
+              onClick={(e) => handleRemove(e, ref.sessionId, name)}
               title={t('reference.remove')}
               className="opacity-0 group-hover:opacity-100 text-muted-foreground hover:text-destructive p-0.5 transition-all shrink-0"
             >

@@ -27,13 +27,15 @@ vi.mock('@/lib/api/synthApi', async (importOriginal) => {
       getAgents: vi.fn(),
       getSession: vi.fn(),
       returnQueue: vi.fn(),
+      clearQueue: vi.fn(),
       steerQueue: vi.fn(),
       enqueueMessage: vi.fn(),
     },
   }
 })
 
-vi.mock('@/lib/confirm', () => ({ confirm: vi.fn().mockResolvedValue(true) }))
+const confirmMock = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/confirm', () => ({ confirm: confirmMock }))
 const notify = vi.hoisted(() => vi.fn())
 vi.mock('@/hooks/useNotification', () => ({
   notifyMessage: vi.fn(),
@@ -84,6 +86,7 @@ beforeAll(() => {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  confirmMock.mockResolvedValue(true)
   resetChatStore()
   useAttachmentsStore.setState({ bySession: {} })
   vi.mocked(synthApi.getSessionMessages).mockResolvedValue({ messages: [], session_id: SESSION } as never)
@@ -209,11 +212,24 @@ describe('ChatTab — строка очереди без id', () => {
     expect(vi.mocked(synthApi.getSession).mock.calls.length).toBeGreaterThan(before)
   })
 
-  it('«Удалить»: строка с id → returnQueue({id})', async () => {
+  it('«Удалить»: строка с id → returnQueue({id}), только после подтверждения', async () => {
     const container = await mountWithPending('msg-1')
 
     const button = container.querySelector('[data-testid="queue-remove-0"]') as HTMLButtonElement | null
     expect(button).toBeTruthy()
+    confirmMock.mockResolvedValueOnce(false)
+    await act(async () => {
+      button!.click()
+    })
+    await flush()
+    expect(confirmMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: enDict['chat.queue.removeConfirmTitle'],
+        variant: 'danger',
+      }),
+    )
+    expect(synthApi.returnQueue).not.toHaveBeenCalled()
+
     await act(async () => {
       button!.click()
     })
@@ -221,6 +237,24 @@ describe('ChatTab — строка очереди без id', () => {
 
     expect(synthApi.returnQueue).toHaveBeenCalledWith(SESSION, { id: 'msg-1' })
     expect(synthApi.steerQueue).not.toHaveBeenCalled()
+  })
+
+  it('«Очистить»: без подтверждения clearQueue не вызывается; после — вызывается', async () => {
+    vi.mocked(synthApi.clearQueue).mockResolvedValue({} as never)
+    const container = await mountWithRows([{ id: 'm1', content: 'первое' }])
+
+    confirmMock.mockResolvedValueOnce(false)
+    await clickHeaderButton(container, enDict['chat.queue.clear'])
+    expect(confirmMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: enDict['chat.queue.clearConfirmTitle'],
+        variant: 'danger',
+      }),
+    )
+    expect(synthApi.clearQueue).not.toHaveBeenCalled()
+
+    await clickHeaderButton(container, enDict['chat.queue.clear'])
+    expect(synthApi.clearQueue).toHaveBeenCalledWith(SESSION)
   })
 
   it('«Вернуть в поле ввода»: восстанавливает вложения в композер (ADR-115)', async () => {

@@ -62,6 +62,8 @@ vi.mock('@/hooks/useNotification', () => ({
   useNotification: () => ({ notify: mocks.notify }),
 }))
 
+const confirmMock = vi.hoisted(() => vi.fn(async () => true))
+vi.mock('@/lib/confirm', () => ({ confirm: confirmMock }))
 import { I18nProvider, useI18nStore } from '@/lib/i18n'
 import { dict as enDict } from '@/lib/i18n/messages/en'
 import type { TerminalSettings } from '@/lib/api/terminalSettings'
@@ -457,6 +459,12 @@ describe('TerminalAdminSettings — фиксация через ENV', () => {
 
     const reset = buttonByText(container, 'Reset') as HTMLButtonElement
     expect(reset.disabled).toBe(false)
+    confirmMock.mockResolvedValueOnce(false)
+    await act(async () => {
+      reset.click()
+    })
+    await flush()
+    expect(mocks.reset).not.toHaveBeenCalled()
     await act(async () => {
       reset.click()
     })

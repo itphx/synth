@@ -8,7 +8,7 @@ import { useNotification } from '@/hooks/useNotification'
 import { usePanelSettingSave } from '@/hooks/usePanelSettingSave'
 import { useActiveProject } from '@/hooks/useActiveProject'
 import { formatDateTime } from '@/lib/formatDate'
-import { synthApi, type ProjectData, type ProjectMcpResponse, type ProjectSkillsResponse, type EffectiveSkillEntry, type ExecutionProfilesDto } from '@/lib/api/synthApi'
+import { synthApi, type ProjectData, type ProjectInvariant, type ProjectInvariantsResponse, type ProjectLogEntryDto, type ProjectMcpResponse, type ProjectSkillsResponse, type EffectiveSkillEntry, type ExecutionProfilesDto } from '@/lib/api/synthApi'
 import type { WorktreeSummary } from '@/lib/api/synthApi'
 import { Icon } from '@/components/icon/Icon'
 import { Toggle } from '@/components/ui/Toggle'
@@ -47,6 +47,8 @@ import { useUsersDirectory } from '@/hooks/useUsersDirectory'
 import { useGroupsCatalog } from '@/hooks/useGroupsCatalog'
 import { selectHasFeature, useInstanceCapabilitiesStore } from '@/stores/instanceCapabilitiesStore'
 import { markdownToPlain } from '@/lib/markdown/plain'
+import { MARKDOWN_LIMITS } from '@/lib/markdown/limits'
+import { utf8ByteLength } from '@/lib/providerAdvanced'
 import { PlanSummary, type PlanItemDraft } from './work/PlanSummary'
 import { WorkModal, type WorkTab } from './work/WorkModal'
 import { PanelTab, usePanelTabLoading } from './PanelTab'
@@ -146,10 +148,6 @@ export function ProjectTab() {
   const projectUpdatedAt = storeProject?.updated_at ?? ''
   const projectMcpRevision = useMcpStore((s) => mcpRevisionForProject(s, projectId))
   const projectSkillsRevision = useSkillsStore((s) => skillsRevisionForProject(s, projectId))
-  // Числовой счётчик секции-списка журнала (стандарт кита: заголовок «ЗАГОЛОВОК · N»).
-  const projectLogTotal = useProjectLogStore((s) =>
-    projectId ? s.byProject[projectId]?.total : undefined,
-  )
 
   // Право управления проектными скоупами (MCP и скиллы). Учитывает локальный
   // мир standalone/гибрида (`deployment === 'standalone'`), где личность
@@ -623,14 +621,25 @@ export function ProjectTab() {
         onOpenBoard={() => setWorkTab('board')}
       />
 
-      {/* PROP-054: инварианты — карточка + inline-редактор в панели; окно — в заголовке. */}
+      {/* PROP-054: инварианты — список карточек + inline-редактор в панели; окно — в заголовке. */}
       <InvariantsSection
         projectId={project?.id ?? null}
-        invariants={project?.invariants ?? ''}
-        meta={project?.invariants_meta ?? null}
+        items={
+          project?.invariants_list
+            ?? (project?.invariants?.trim() ? [{ id: 'legacy', text: project.invariants }] : [])
+        }
         canEdit={canEditProject}
         onOpenBoard={() => setWorkTab('invariants')}
-        onSaved={(updated) => {
+        onSaved={(state) => {
+          const base = project ?? storeProject
+          if (!base) return
+          const updated: ProjectData = {
+            ...base,
+            invariants: state.invariants,
+            invariants_list: state.items ?? [],
+            invariants_meta: state.invariants_meta ?? null,
+            updated_at: state.updated_at ?? base.updated_at,
+          }
           setProject(updated)
           useProjectsStore.getState().updateProjectInList(updated)
         }}
@@ -707,22 +716,11 @@ export function ProjectTab() {
       )}
 
       {/* PROP-054: журнал — последние записи страницы; полный список — в модальном окне. */}
-      <PanelSection
-        title={t('projectTab.log.title')}
-        count={projectLogTotal === undefined ? undefined : String(projectLogTotal)}
-        testId="project-journal-section"
-        actions={
-          <PanelIconButton
-            compact
-            icon="layout-masonry"
-            label={t('work.modal.tab.journal')}
-            onClick={() => setWorkTab('journal')}
-            testId="project-journal-all"
-          />
-        }
-      >
-        <ProjectJournalPreview projectId={projectId} />
-      </PanelSection>
+      <ProjectJournalPreview
+        projectId={projectId}
+        canEdit={canEditProject}
+        onOpenBoard={() => setWorkTab('journal')}
+      />
 
       {/* Настройки проекта — одним блоком внизу вкладки (после всех списков):
           рабочий каталог → исполнение → модели и агенты. */}
@@ -1657,19 +1655,6 @@ function ProjectMcpBlock({
     />
   ) : null
 
-  const deleteDialog = (
-    <ConfirmDialog
-      open={editor.deleteTarget !== null}
-      onOpenChange={() => editor.setDeleteTarget(null)}
-      title={t('mcp.deleteConfirm')}
-      message={editor.deleteTarget ? t('mcp.deleteConfirmMessage', { name: editor.deleteTarget.name }) : ''}
-      confirmLabel={t('common.delete')}
-      variant="danger"
-      icon="delete-bin"
-      onConfirm={editor.handleDeleteConfirm}
-    />
-  )
-
   if (!mcp) {
     // Отказ загрузки — пустое состояние с причиной (иначе блок висел бы
     // «Загрузка…» вечно: повтора запроса у панели нет).
@@ -1829,7 +1814,7 @@ function ProjectMcpBlock({
                             key: 'delete',
                             icon: 'delete-bin',
                             label: t('mcp.delete'),
-                            onClick: () => entry && editor.setDeleteTarget(entry),
+                            onClick: () => entry && void editor.requestDelete(entry),
                             destructive: true,
                             testId: `${mcpTestId}-delete`,
                           },
@@ -1843,7 +1828,6 @@ function ProjectMcpBlock({
         </div>
       )}
 
-      {deleteDialog}
     </div>
     </PanelSection>
   )
@@ -2580,83 +2564,144 @@ function ProjectOwnershipBlock({
 }
 
 /**
- * PROP-054: инварианты — стандартная карточка `PanelCard` + inline-редактор
- * `PanelEditor` прямо в панели; кнопка окна (полная правка Markdown) — в
- * заголовке секции (лимит 64 КиБ проверяет редактор и сервер).
+ * PROP-054: инварианты — список карточек `PanelCard` (по одной на элемент)
+ * с inline-редактором `PanelEditor` прямо в панели; кнопка окна (полный
+ * Markdown-редактор) — в заголовке секции (лимит элемента — 8 КиБ).
  */
 function InvariantsSection({
   projectId,
-  invariants,
-  meta,
+  items,
   canEdit,
   onOpenBoard,
   onSaved,
 }: {
   projectId: string | null
-  invariants: string
-  /** Авторство и время записи инвариантов (аддитивная мета проекта). */
-  meta?: ProjectData['invariants_meta']
+  /** Список инвариантов проекта (источник истины, у legacy — один `legacy`). */
+  items: ProjectInvariant[]
   canEdit: boolean
   onOpenBoard: () => void
-  onSaved: (updated: ProjectData) => void
+  /** Новое состояние списка после мутации (ответ API). */
+  onSaved: (state: ProjectInvariantsResponse) => void
 }) {
   const { t, locale } = useI18n()
-  const [editing, setEditing] = useState(false)
-  const [draft, setDraft] = useState('')
+  const [adding, setAdding] = useState(false)
+  const [addDraft, setAddDraft] = useState('')
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [editDraft, setEditDraft] = useState('')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const hasText = invariants.trim().length > 0
+  const [actionError, setActionError] = useState<string | null>(null)
 
-  // «Подробности» карточки инвариантов: строки только для присутствующих полей.
-  const detailFields: PanelCardField[] = []
-  if (meta?.createdBy) {
-    detailFields.push({ label: t('projectTab.invariants.field.createdBy'), value: meta.createdBy })
-  }
-  if (meta?.createdAt) {
-    detailFields.push({
+  /** Поля «Подробностей» элемента: у legacy без меты значения — «—». */
+  const detailFields = (item: ProjectInvariant): PanelCardField[] => [
+    { label: t('projectTab.invariants.field.createdBy'), value: item.createdBy || '—' },
+    {
       label: t('projectTab.invariants.field.createdAt'),
-      value: formatDateTime(meta.createdAt, locale),
-    })
-  }
-  if (meta?.updatedBy) {
-    detailFields.push({ label: t('projectTab.invariants.field.updatedBy'), value: meta.updatedBy })
-  }
-  if (meta?.updatedAt) {
-    detailFields.push({
+      value: item.createdAt ? formatDateTime(item.createdAt, locale) : '—',
+    },
+    { label: t('projectTab.invariants.field.updatedBy'), value: item.updatedBy || '—' },
+    {
       label: t('projectTab.invariants.field.updatedAt'),
-      value: formatDateTime(meta.updatedAt, locale),
-    })
+      value: item.updatedAt ? formatDateTime(item.updatedAt, locale) : '—',
+    },
+    { label: t('projectTab.invariants.field.id'), value: item.id, mono: true },
+  ]
+
+  const closeEditors = () => {
+    setAdding(false)
+    setAddDraft('')
+    setEditingId(null)
+    setEditDraft('')
+    setError(null)
   }
 
-  const openEditor = () => {
-    setDraft(invariants)
+  const toggleAdd = () => {
+    setActionError(null)
+    if (adding) {
+      closeEditors()
+      return
+    }
+    setEditingId(null)
+    setEditDraft('')
     setError(null)
-    setEditing(true)
-  }
-  const closeEditor = () => {
-    setEditing(false)
-    setError(null)
+    setAddDraft('')
+    setAdding(true)
   }
 
-  const save = async () => {
+  const startEdit = (item: ProjectInvariant) => {
+    setActionError(null)
+    setAdding(false)
+    setAddDraft('')
+    setError(null)
+    setEditingId(item.id)
+    setEditDraft(item.text)
+  }
+
+  const checkLimit = (text: string): boolean => {
+    if (utf8ByteLength(text) <= MARKDOWN_LIMITS.invariantItem) return true
+    setError(t('work.invariants.itemLimit', { limit: MARKDOWN_LIMITS.invariantItem }))
+    return false
+  }
+
+  const submitAdd = async () => {
     if (!projectId || saving) return
+    const text = addDraft.trim()
+    if (!text || !checkLimit(text)) return
     setSaving(true)
     setError(null)
     try {
-      const updated = await synthApi.updateProject(projectId, { invariants: draft })
+      const state = await synthApi.createProjectInvariant(projectId, text)
       setSaving(false)
-      setEditing(false)
-      onSaved(updated)
+      closeEditors()
+      onSaved(state)
     } catch (err) {
       setSaving(false)
-      const message = err instanceof Error ? err.message : String(err)
-      setError(`${t('panel.saveError')}: ${message}`)
+      setError(`${t('panel.saveError')}: ${errorText(err)}`)
+    }
+  }
+
+  const submitEdit = async (itemId: string) => {
+    if (!projectId || saving) return
+    const text = editDraft.trim()
+    if (!text || !checkLimit(text)) return
+    setSaving(true)
+    setError(null)
+    try {
+      const state = await synthApi.updateProjectInvariant(projectId, itemId, text)
+      setSaving(false)
+      closeEditors()
+      onSaved(state)
+    } catch (err) {
+      setSaving(false)
+      setError(`${t('panel.saveError')}: ${errorText(err)}`)
+    }
+  }
+
+  const handleDelete = async (item: ProjectInvariant) => {
+    if (!projectId || saving) return
+    setActionError(null)
+    const ok = await confirm({
+      title: t('projectTab.invariants.deleteConfirmTitle'),
+      message: t('projectTab.invariants.deleteConfirmMessage'),
+      variant: 'danger',
+    })
+    if (!ok) return
+    setSaving(true)
+    try {
+      const state = await synthApi.deleteProjectInvariant(projectId, item.id)
+      setSaving(false)
+      if (editingId === item.id) closeEditors()
+      onSaved(state)
+    } catch (err) {
+      setSaving(false)
+      setActionError(`${t('panel.saveError')}: ${errorText(err)}`)
     }
   }
 
   return (
     <PanelSection
       title={t('projectTab.invariants.title')}
+      count={String(items.length)}
       testId="project-invariants-section"
       actions={
         <>
@@ -2669,70 +2714,116 @@ function InvariantsSection({
           />
           {canEdit && (
             <PanelAddButton
-              label={t('work.invariants.edit')}
-              onClick={() => (editing ? closeEditor() : openEditor())}
+              label={t('work.invariants.add')}
+              onClick={toggleAdd}
               testId="project-invariants-add"
             />
           )}
         </>
       }
     >
-      {editing ? (
+      {actionError && (
+        <div
+          role="alert"
+          className="rounded-lg bg-destructive/10 p-2 text-xs text-destructive break-words"
+          data-testid="project-invariants-error"
+        >
+          {actionError}
+        </div>
+      )}
+      {adding && (
         <PanelEditor
-          testId="project-invariants-editor"
-          title={t('work.invariants.title')}
-          onSubmit={() => void save()}
-          onCancel={closeEditor}
+          testId="project-invariants-add-editor"
+          title={t('work.invariants.add')}
+          onSubmit={() => void submitAdd()}
+          onCancel={closeEditors}
           saving={saving}
           error={error}
-          errorTestId="project-invariants-error"
-          saveTestId="project-invariants-save"
-          cancelTestId="project-invariants-cancel"
+          errorTestId="project-invariants-add-error"
+          saveTestId="project-invariants-add-submit"
+          cancelTestId="project-invariants-add-cancel"
         >
           <PanelField label={t('work.invariants.title')}>
             <PanelTextarea
               autoFocus
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
+              value={addDraft}
+              onChange={(e) => setAddDraft(e.target.value)}
               rows={8}
-              aria-label={t('work.invariants.title')}
-              data-testid="project-invariants-textarea"
+              aria-label={t('work.invariants.add')}
+              data-testid="project-invariants-add-textarea"
             />
           </PanelField>
         </PanelEditor>
-      ) : hasText ? (
+      )}
+      {items.length > 0 ? (
         <ul className="space-y-2">
-          <PanelCard
-            testId="project-invariants"
-            text={markdownToPlain(invariants)}
-            textTestId="project-invariants-preview"
-            details={
-              detailFields.length > 0
-                ? { fields: detailFields, testId: 'project-invariants-details' }
-                : undefined
-            }
-            actions={
-              canEdit
-                ? [
-                    {
-                      key: 'edit',
-                      icon: 'edit-2',
-                      label: t('work.invariants.edit'),
-                      onClick: openEditor,
-                      testId: 'project-invariants-edit',
-                    },
-                  ]
-                : undefined
-            }
-          />
+          {items.map((item) => {
+            const itemTestId = `project-invariants-item-${item.id}`
+            return (
+              <PanelCard
+                key={item.id}
+                testId={itemTestId}
+                text={markdownToPlain(item.text)}
+                textTestId={`${itemTestId}-text`}
+                details={{ fields: detailFields(item), testId: `${itemTestId}-details` }}
+                actions={
+                  canEdit
+                    ? [
+                        {
+                          key: 'edit',
+                          icon: 'edit-2',
+                          label: t('work.invariants.edit'),
+                          onClick: () => startEdit(item),
+                          testId: `${itemTestId}-edit`,
+                        },
+                        {
+                          key: 'delete',
+                          icon: 'delete-bin',
+                          label: t('common.delete'),
+                          onClick: () => void handleDelete(item),
+                          destructive: true,
+                          testId: `${itemTestId}-delete`,
+                        },
+                      ]
+                    : undefined
+                }
+              >
+                {editingId === item.id && (
+                  <PanelEditor
+                    testId={`${itemTestId}-editor`}
+                    title={t('work.invariants.edit')}
+                    entityId={item.id}
+                    onSubmit={() => void submitEdit(item.id)}
+                    onCancel={closeEditors}
+                    saving={saving}
+                    error={error}
+                    errorTestId={`${itemTestId}-error`}
+                    saveTestId={`${itemTestId}-submit`}
+                    cancelTestId={`${itemTestId}-cancel`}
+                  >
+                    <PanelField label={t('work.invariants.title')}>
+                      <PanelTextarea
+                        autoFocus
+                        value={editDraft}
+                        onChange={(e) => setEditDraft(e.target.value)}
+                        rows={8}
+                        aria-label={t('work.invariants.edit')}
+                        data-testid={`${itemTestId}-textarea`}
+                      />
+                    </PanelField>
+                  </PanelEditor>
+                )}
+              </PanelCard>
+            )
+          })}
         </ul>
-      ) : (
+      ) : !adding ? (
         <PanelSectionEmpty
           icon="shield"
           title={t('work.invariants.empty')}
           testId="project-invariants-empty"
         />
-      )}
+      ) : null}
     </PanelSection>
   )
 }
@@ -2747,12 +2838,22 @@ function InvariantsSection({
  */
 function ProjectJournalPreview({
   projectId,
+  canEdit,
+  onOpenBoard,
 }: {
   projectId: string | null
+  /** Право изменять содержимое проекта: создание записи (VIEWER читает). */
+  canEdit: boolean
+  /** Открыть полный журнал в модальном окне. */
+  onOpenBoard: () => void
 }) {
   const { t, locale } = useI18n()
   const page = useProjectLogStore((s) => (projectId ? s.byProject[projectId] : undefined))
   const refresh = useProjectLogStore((s) => s.refresh)
+  const [adding, setAdding] = useState(false)
+  const [addDraft, setAddDraft] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
     if (!projectId) return
@@ -2770,42 +2871,160 @@ function ProjectJournalPreview({
     )
   }
 
+  const closeAdd = () => {
+    setAdding(false)
+    setAddDraft('')
+    setError(null)
+  }
+
+  const toggleAdd = () => {
+    if (adding) {
+      closeAdd()
+      return
+    }
+    setAddDraft('')
+    setError(null)
+    setAdding(true)
+  }
+
+  const submitAdd = async () => {
+    if (!projectId || saving) return
+    const text = addDraft.trim()
+    if (!text) {
+      closeAdd()
+      return
+    }
+    if (utf8ByteLength(text) > MARKDOWN_LIMITS.journalEntry) {
+      setError(t('work.journal.itemLimit', { limit: MARKDOWN_LIMITS.journalEntry }))
+      return
+    }
+    setSaving(true)
+    setError(null)
+    try {
+      await synthApi.createProjectLogEntry(projectId, { text })
+      setSaving(false)
+      closeAdd()
+      await refresh(projectId)
+    } catch (err) {
+      setSaving(false)
+      setError(`${t('panel.saveError')}: ${errorText(err)}`)
+    }
+  }
+
+  /** Поля «Подробностей» записи: у legacy-записи без меты значения — «—». */
+  const detailFields = (entry: ProjectLogEntryDto): PanelCardField[] => {
+    const fields: PanelCardField[] = [
+      { label: t('projectTab.log.field.createdBy'), value: entry.author || '—' },
+      {
+        label: t('projectTab.log.field.createdAt'),
+        value: entry.created_at ? formatDateTime(entry.created_at, locale) : '—',
+      },
+      { label: t('projectTab.log.field.updatedBy'), value: entry.updated_by || '—' },
+      {
+        label: t('projectTab.log.field.updatedAt'),
+        value: entry.updated_at ? formatDateTime(entry.updated_at, locale) : '—',
+      },
+    ]
+    if (entry.session_id) {
+      fields.push({
+        label: t('projectTab.log.field.session'),
+        value: entry.session_id,
+        mono: true,
+      })
+    }
+    fields.push({ label: t('projectTab.log.field.id'), value: entry.id, mono: true })
+    return fields
+  }
+
   const entries = (page?.entries ?? []).slice(0, JOURNAL_PREVIEW_ENTRIES)
 
   return (
-    <div className="flex min-w-0 flex-col gap-2" data-testid="project-journal">
-      {!page?.loading && entries.length === 0 && (
-        <PanelSectionEmpty
-          icon="newspaper"
-          title={t('work.journal.empty')}
-          testId="project-journal-empty"
-        />
-      )}
-
-      {entries.length > 0 && (
-        <ul className="space-y-2">
-          {entries.map((entry) => (
-            <PanelCard
-              key={entry.id}
-              testId={`project-journal-entry-${entry.id}`}
-              text={markdownToPlain(entry.text)}
-              textTestId={`project-journal-entry-${entry.id}-text`}
-              badges={[
-                {
-                  label: entry.author ?? t('work.journal.unknownAuthor'),
-                  tone: 'muted',
-                  testId: `project-journal-entry-${entry.id}-author`,
-                },
-                {
-                  label: formatDateTime(entry.created_at, locale),
-                  tone: 'muted',
-                  testId: `project-journal-entry-${entry.id}-date`,
-                },
-              ]}
+    <PanelSection
+      title={t('projectTab.log.title')}
+      count={page?.total === undefined ? undefined : String(page.total)}
+      testId="project-journal-section"
+      actions={
+        <>
+          <PanelIconButton
+            compact
+            icon="layout-masonry"
+            label={t('work.modal.tab.journal')}
+            onClick={onOpenBoard}
+            testId="project-journal-all"
+          />
+          {canEdit && (
+            <PanelAddButton
+              label={t('work.journal.add')}
+              onClick={toggleAdd}
+              testId="project-journal-add"
             />
-          ))}
-        </ul>
+          )}
+        </>
+      }
+    >
+      {adding && (
+        <PanelEditor
+          testId="project-journal-add-editor"
+          title={t('work.journal.add')}
+          onSubmit={() => void submitAdd()}
+          onCancel={closeAdd}
+          saving={saving}
+          error={error}
+          errorTestId="project-journal-add-error"
+          saveTestId="project-journal-add-submit"
+          cancelTestId="project-journal-add-cancel"
+        >
+          <PanelField label={t('work.journal.placeholder')}>
+            <PanelTextarea
+              autoFocus
+              value={addDraft}
+              onChange={(e) => setAddDraft(e.target.value)}
+              rows={4}
+              aria-label={t('work.journal.add')}
+              placeholder={t('work.journal.placeholder')}
+              data-testid="project-journal-add-textarea"
+            />
+          </PanelField>
+        </PanelEditor>
       )}
-    </div>
+      <div className="flex min-w-0 flex-col gap-2" data-testid="project-journal">
+        {!page?.loading && entries.length === 0 && !adding && (
+          <PanelSectionEmpty
+            icon="newspaper"
+            title={t('work.journal.empty')}
+            testId="project-journal-empty"
+          />
+        )}
+
+        {entries.length > 0 && (
+          <ul className="space-y-2">
+            {entries.map((entry) => {
+              const entryTestId = `project-journal-entry-${entry.id}`
+              return (
+                <PanelCard
+                  key={entry.id}
+                  testId={entryTestId}
+                  text={markdownToPlain(entry.text)}
+                  textTestId={`${entryTestId}-text`}
+                  details={{ fields: detailFields(entry), testId: `${entryTestId}-details` }}
+                  badges={[
+                    {
+                      label: entry.author ?? t('work.journal.unknownAuthor'),
+                      tone: 'muted',
+                      testId: `${entryTestId}-author`,
+                    },
+                    {
+                      label: formatDateTime(entry.created_at, locale),
+                      tone: 'muted',
+                      testId: `${entryTestId}-date`,
+                    },
+                  ]}
+                />
+              )
+            })}
+          </ul>
+        )}
+      </div>
+    </PanelSection>
   )
 }

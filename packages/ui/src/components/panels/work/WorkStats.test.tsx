@@ -5,7 +5,6 @@ import React from 'react'
 
 import { I18nProvider, useI18nStore } from '@/lib/i18n'
 import { dict as enDict } from '@/lib/i18n/messages/en'
-import { InvariantsEditor } from './InvariantsEditor'
 import { WorkStats } from './WorkStats'
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -32,40 +31,6 @@ afterEach(async () => {
     })
     container.remove()
   }
-})
-
-describe('InvariantsEditor: правка инвариантов', () => {
-  it('рисует Markdown-редактор с текущим текстом и лимитом', async () => {
-    const container = await render(<InvariantsEditor value="Правило" onSave={() => {}} testId="inv" />)
-    const textarea = container.querySelector('[data-testid="inv-markdown-textarea"]') as HTMLTextAreaElement
-    expect(textarea.value).toBe('Правило')
-    const counter = container.querySelector('[data-testid="inv-markdown-counter"]')!
-    expect(counter.textContent).toContain('65536')
-  })
-
-  it('сохранение отдаёт изменённый текст', async () => {
-    const saved: string[] = []
-    const container = await render(
-      <InvariantsEditor value="старое" onSave={(v) => saved.push(v)} testId="inv" />,
-    )
-    const textarea = container.querySelector('[data-testid="inv-markdown-textarea"]') as HTMLTextAreaElement
-    await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')!.set!
-      setter.call(textarea, 'новое')
-      textarea.dispatchEvent(new Event('input', { bubbles: true }))
-    })
-    await act(async () => {
-      ;(container.querySelector('[data-testid="inv-markdown-save"]') as HTMLButtonElement).click()
-    })
-    expect(saved).toEqual(['новое'])
-  })
-
-  it('read-only: сохранение недоступно', async () => {
-    const container = await render(
-      <InvariantsEditor value="текст" onSave={() => {}} readOnly testId="inv" />,
-    )
-    expect((container.querySelector('[data-testid="inv-markdown-save"]') as HTMLButtonElement).disabled).toBe(true)
-  })
 })
 
 describe('WorkStats: счётчики плана, ToDo и журнала', () => {

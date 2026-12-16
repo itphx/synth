@@ -27,6 +27,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import { useI18n } from '@/lib/i18n'
+import { confirm } from '@/lib/confirm'
 import { useNotification } from '@/hooks/useNotification'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
@@ -374,6 +375,14 @@ function RecoverySection() {
 
   const handleReset = useCallback(async () => {
     if (draft.saving) return
+    const ok = await confirm({
+      title: t('settings.confirm.resetTitle'),
+      message: t('settings.confirm.resetMessage', { name: t('settings.background.recovery.title') }),
+      confirmLabel: t('common.reset'),
+      variant: 'danger',
+      icon: 'refresh',
+    })
+    if (!ok) return
     setActionError(null)
     try {
       const saved = await recoverySettingsApi.resetRecoverySettings()
@@ -767,6 +776,14 @@ export function BackgroundSettings() {
 
   const handleReset = useCallback(async () => {
     if (draft.saving || lockedFields.size >= BACKGROUND_SETTINGS_FIELDS.length) return
+    const ok = await confirm({
+      title: t('settings.confirm.resetTitle'),
+      message: t('settings.confirm.resetMessage', { name: t('settings.category.background') }),
+      confirmLabel: t('common.reset'),
+      variant: 'danger',
+      icon: 'refresh',
+    })
+    if (!ok) return
     setActionError(null)
     try {
       const saved = await backgroundSettingsApi.resetBackgroundSettings()

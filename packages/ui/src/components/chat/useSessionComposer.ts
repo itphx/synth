@@ -18,6 +18,7 @@ import { composerGlobalDefaults, composerSessionSettings, resolveComposerSelecti
 import { useChatStore, type MessageData, type QueuedMessage, type QueueState } from '@/stores/chatStore'
 import { useTransportStore } from '@/stores/transportStore'
 import { synthApi } from '@/lib/api/synthApi'
+import { confirm } from '@/lib/confirm'
 import type { TerminalPromptContext } from '@/lib/api/sessions'
 import { isQueueChangedError, isMessageRunningError, isQueueItemNotFoundError } from '@/lib/api/queue'
 import { isContextWindowExceededError } from '@/lib/api/errors'
@@ -241,6 +242,15 @@ export function useSessionComposer(sessionId: string): SessionComposerController
   }, [sessionId])
 
   const handleStopAll = useCallback(async () => {
+    const pendingCount = (useChatStore.getState().pendingBySession[sessionId] ?? []).length
+    if (pendingCount > 0) {
+      const ok = await confirm({
+        title: t('chat.queue.clearConfirmTitle'),
+        message: t('chat.queue.clearConfirmMessage'),
+        variant: 'danger',
+      })
+      if (!ok) return
+    }
     try {
       useTransportStore.getState().cancel(sessionId)
       await synthApi.clearQueue(sessionId)
@@ -248,7 +258,7 @@ export function useSessionComposer(sessionId: string): SessionComposerController
     } catch {
       // ignore
     }
-  }, [sessionId])
+  }, [sessionId, t])
 
   const handleCreateNote = useCallback(async (text: string) => {
     try {
@@ -313,6 +323,12 @@ export function useSessionComposer(sessionId: string): SessionComposerController
   }, [sessionId, notify, t])
 
   const handleClearQueue = useCallback(async () => {
+    const ok = await confirm({
+      title: t('chat.queue.clearConfirmTitle'),
+      message: t('chat.queue.clearConfirmMessage'),
+      variant: 'danger',
+    })
+    if (!ok) return
     try {
       await synthApi.clearQueue(sessionId)
       useChatStore.getState().clearQueueState(sessionId)
@@ -473,6 +489,12 @@ export function useSessionComposer(sessionId: string): SessionComposerController
       void refreshQueueFromApi()
       return
     }
+    const ok = await confirm({
+      title: t('chat.queue.removeConfirmTitle'),
+      message: t('chat.queue.removeConfirmMessage'),
+      variant: 'danger',
+    })
+    if (!ok) return
     try {
       const resp = await synthApi.returnQueue(sessionId, { id })
       const data = resp as { texts?: string[] }

@@ -44,6 +44,8 @@ vi.mock('@/hooks/useNotification', () => ({
   useNotification: () => ({ notify: mocks.notify }),
 }))
 
+const confirmMock = vi.hoisted(() => vi.fn(async () => true))
+vi.mock('@/lib/confirm', () => ({ confirm: confirmMock }))
 import { I18nProvider, useI18nStore } from '@/lib/i18n'
 import { useUIStore } from '@/stores/useUIStore'
 import { useProvidersStore } from '@/stores/providersStore'
@@ -452,6 +454,10 @@ describe('MultimodalSettings — состояние и значения', () => 
 
     const reset = byTestId(container, 'attachments-reset') as HTMLButtonElement
     expect(reset.disabled).toBe(false)
+    confirmMock.mockResolvedValueOnce(false)
+    await click(reset)
+    await act(async () => {})
+    expect(mocks.resetAttachmentsSettings).not.toHaveBeenCalled()
     await click(reset)
 
     expect(mocks.resetAttachmentsSettings).toHaveBeenCalledTimes(1)

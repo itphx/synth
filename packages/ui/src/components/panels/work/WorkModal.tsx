@@ -4,6 +4,8 @@ import type { TodoItem, TodoPriority, TodoStatus } from '@itphx/synth-shared/typ
 import type { ProjectPlan } from '@itphx/synth-shared/types'
 import {
   synthApi,
+  type ProjectInvariant,
+  type ProjectInvariantsResponse,
   type ProjectLogEntryDto,
 } from '@/lib/api/synthApi'
 import { confirm as globalConfirm } from '@/lib/confirm'
@@ -13,7 +15,7 @@ import { useProjectsStore } from '@/stores/projectsStore'
 import { useProjectLogStore } from '@/stores/projectLogStore'
 import { Dialog, DialogContent } from '@/components/ui/dialog'
 import { Tabs } from '@/components/ui/settings/controls/Tabs'
-import { InvariantsEditor } from './InvariantsEditor'
+import { InvariantsList } from './InvariantsList'
 import { JournalList } from './JournalList'
 import { MarkdownEditor } from './MarkdownEditor'
 import { PlanBoard } from './PlanBoard'
@@ -58,6 +60,16 @@ export interface WorkModalProps {
 const PLAN_VERSION_CONFLICT = 'PLAN_VERSION_CONFLICT'
 
 /**
+ * Список инвариантов из ответа API: `items`, а при отсутствии поля (старый
+ * сервер) — один legacy-элемент из текста `invariants`.
+ */
+function invariantItemsOf(response: ProjectInvariantsResponse): ProjectInvariant[] {
+  if (Array.isArray(response.items)) return response.items
+  const text = response.invariants ?? ''
+  return text.trim() ? [{ id: 'legacy', text }] : []
+}
+
+/**
  * Модальное рабочее окно (PROP-054): доска, журнал, инварианты, статистика.
  *
  * Окно само читает и меняет данные (точечный API плана/ToDo/журнала/
@@ -81,11 +93,15 @@ export function WorkModal({
   const [plan, setPlan] = useState<ProjectPlan | null>(null)
   const [todos, setTodos] = useState<TodoItem[]>([])
   const [invariants, setInvariants] = useState('')
+  const [invariantItems, setInvariantItems] = useState<ProjectInvariant[]>([])
   // Деталь проекта в сторе — источник истины для инвариантов: событие
   // `project.updated { kind: 'invariants' }` обновляет её, и открытое окно
   // не должно показывать устаревший текст.
   const storeInvariants = useProjectsStore((s) => (
     projectId ? s.projects.find((p) => p.id === projectId)?.invariants : undefined
+  ))
+  const storeInvariantsList = useProjectsStore((s) => (
+    projectId ? s.projects.find((p) => p.id === projectId)?.invariants_list : undefined
   ))
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -159,18 +175,25 @@ export function WorkModal({
   const loadInvariants = useCallback(async () => {
     if (!projectId) {
       setInvariants('')
+      setInvariantItems([])
       return
     }
     const response = await synthApi.getProjectInvariants(projectId)
     setInvariants(response.invariants ?? '')
+    setInvariantItems(invariantItemsOf(response))
   }, [projectId])
 
   useEffect(() => {
     if (saving) return
     if (typeof storeInvariants === 'string' && storeInvariants !== invariants) {
       setInvariants(storeInvariants)
+      if (Array.isArray(storeInvariantsList)) {
+        setInvariantItems(storeInvariantsList)
+      } else {
+        setInvariantItems(storeInvariants.trim() ? [{ id: 'legacy', text: storeInvariants }] : [])
+      }
     }
-  }, [storeInvariants, saving, invariants])
+  }, [storeInvariants, storeInvariantsList, saving, invariants])
 
   useEffect(() => {
     if (!open) return
@@ -396,20 +419,78 @@ export function WorkModal({
     [askConfirm, loadJournal, projectId, reportError, t],
   )
 
-  const saveInvariants = useCallback(
-    async (value: string) => {
+  /** Применить состояние инвариантов из ответа API: локально и в стор проекта. */
+  const applyInvariantsState = useCallback(
+    (response: ProjectInvariantsResponse) => {
+      const nextItems = invariantItemsOf(response)
+      setInvariants(response.invariants ?? '')
+      setInvariantItems(nextItems)
+      if (!projectId) return
+      const store = useProjectsStore.getState()
+      const current = store.projects.find((entry) => entry.id === projectId)
+      if (!current) return
+      store.updateProjectInList({
+        ...current,
+        invariants: response.invariants ?? '',
+        invariants_list: nextItems,
+        invariants_meta: response.invariants_meta ?? null,
+        updated_at: response.updated_at ?? current.updated_at,
+      })
+    },
+    [projectId],
+  )
+
+  const addInvariant = useCallback(
+    async (text: string) => {
       if (!projectId) return
       setSaving(true)
       try {
-        const response = await synthApi.putProjectInvariants(projectId, { invariants: value })
-        setInvariants(response.invariants ?? value)
+        const response = await synthApi.createProjectInvariant(projectId, text)
+        applyInvariantsState(response)
       } catch (err) {
         reportError(err)
       } finally {
         setSaving(false)
       }
     },
-    [projectId, reportError],
+    [applyInvariantsState, projectId, reportError],
+  )
+
+  const editInvariant = useCallback(
+    async (itemId: string, text: string) => {
+      if (!projectId) return
+      setSaving(true)
+      try {
+        const response = await synthApi.updateProjectInvariant(projectId, itemId, text)
+        applyInvariantsState(response)
+      } catch (err) {
+        reportError(err)
+      } finally {
+        setSaving(false)
+      }
+    },
+    [applyInvariantsState, projectId, reportError],
+  )
+
+  const deleteInvariant = useCallback(
+    async (itemId: string) => {
+      if (!projectId) return
+      const ok = await askConfirm({
+        title: t('projectTab.invariants.deleteConfirmTitle'),
+        message: t('projectTab.invariants.deleteConfirmMessage'),
+      })
+      if (!ok) return
+      setSaving(true)
+      try {
+        const response = await synthApi.deleteProjectInvariant(projectId, itemId)
+        applyInvariantsState(response)
+      } catch (err) {
+        reportError(err)
+      } finally {
+        setSaving(false)
+      }
+    },
+    [applyInvariantsState, askConfirm, projectId, reportError, t],
   )
 
   // --- ToDo сессии (право — отдельное: write-доступ к сессии) ---
@@ -631,11 +712,13 @@ export function WorkModal({
             )}
 
             {tab === 'invariants' && (
-              <InvariantsEditor
-                value={invariants}
-                onSave={(value) => void saveInvariants(value)}
+              <InvariantsList
+                items={invariantItems}
+                canEdit={canEdit}
                 saving={saving}
-                readOnly={!canEdit}
+                onAdd={canEdit ? (text) => void addInvariant(text) : undefined}
+                onEdit={canEdit ? (itemId, text) => void editInvariant(itemId, text) : undefined}
+                onDelete={canEdit ? (itemId) => void deleteInvariant(itemId) : undefined}
                 testId="work-modal-invariants"
               />
             )}

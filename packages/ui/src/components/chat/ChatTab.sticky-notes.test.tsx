@@ -13,6 +13,7 @@ import { I18nProvider, useI18nStore } from '@/lib/i18n'
 import { dict as enDict } from '@/lib/i18n/messages/en'
 import { ChatTab } from './ChatTab'
 import { resetChatStore } from '@/stores/testUtils'
+import { useChatStore } from '@/stores/chatStore'
 import { synthApi, type AgentInfo } from '@/lib/api/synthApi'
 import { resetStickyNotesLimitsCache } from '@/lib/api/stickyNotesLimits'
 import type { CenterTab } from '@/stores/useUIStore'
@@ -27,12 +28,14 @@ vi.mock('@/lib/api/synthApi', async (importOriginal) => {
       getAgents: vi.fn(),
       getSession: vi.fn(),
       addStickyNote: vi.fn(),
+      deleteStickyNote: vi.fn(),
     },
   }
 })
 
 const notify = vi.hoisted(() => vi.fn())
-vi.mock('@/lib/confirm', () => ({ confirm: vi.fn().mockResolvedValue(true) }))
+const confirmMock = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/confirm', () => ({ confirm: confirmMock }))
 vi.mock('@/hooks/useNotification', () => ({
   notifyMessage: vi.fn(),
   useNotification: () => ({ notify }),
@@ -88,6 +91,7 @@ beforeAll(() => {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  confirmMock.mockResolvedValue(true)
   resetChatStore()
   resetStickyNotesLimitsCache({ maxCount: 2, maxChars: 2000 })
   vi.mocked(synthApi.getSessionMessages).mockResolvedValue({ messages: [], session_id: SESSION } as never)
@@ -171,6 +175,51 @@ describe('ChatTab — заметки и лимиты инстанса', () => {
     await createNote(container, 'заметка')
 
     expect(errorTexts()).toContain('The note was rejected: maximum 2000 characters')
+  })
+
+
+  it('удаление заметки — только после подтверждения', async () => {
+    const note = {
+      id: 'n1',
+      content: 'заметка',
+      created_at: '2026-11-02T00:00:00.000Z',
+      updated_at: '2026-11-02T00:00:00.000Z',
+      disabled: false,
+    }
+    vi.mocked(synthApi.getSession).mockResolvedValue({
+      id: SESSION,
+      settings: {},
+      session_origin: null,
+      pending_messages: [],
+      sticky_notes: [note],
+    } as never)
+    useChatStore.setState({ stickyNotesBySession: { [SESSION]: [note] } })
+    vi.mocked(synthApi.deleteStickyNote).mockResolvedValue({ notes: [] } as never)
+    const container = await mount()
+    await flush()
+    const counter = container.querySelector('[data-testid="sticky-notes-counter"]') as HTMLButtonElement
+    await act(async () => { counter.click() })
+    await flush()
+    const del = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.getAttribute('title') === 'Удалить',
+    ) as HTMLButtonElement | undefined
+    expect(del, 'кнопка удаления заметки').toBeTruthy()
+
+    confirmMock.mockResolvedValueOnce(false)
+    await act(async () => { del!.click() })
+    await flush()
+    expect(confirmMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: enDict['chat.notes.deleteTitle'],
+        message: enDict['chat.notes.deleteConfirm'],
+        variant: 'danger',
+      }),
+    )
+    expect(synthApi.deleteStickyNote).not.toHaveBeenCalled()
+
+    await act(async () => { del!.click() })
+    await flush()
+    expect(synthApi.deleteStickyNote).toHaveBeenCalledWith(SESSION, 'n1')
   })
 
   it('успешное создание обновляет панель заметок', async () => {

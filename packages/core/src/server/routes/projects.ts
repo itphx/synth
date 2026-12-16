@@ -34,7 +34,11 @@ import type { ExecutionProfileCatalog } from '../../execution/profile-binding.js
 import type { ProjectRepository } from '../../storage/ports/project-repository.js';
 import type { SecurityAuditRepository } from '../../storage/ports/security-audit-repository.js';
 import { provisionWorkspace, resolveWorkspaceForLocalProject } from '../../engine/workspace-provision.js';
-import { stampInvariantsMeta } from '../../engine/project/invariants-service.js';
+import {
+  applyProjectInvariantsText,
+  ProjectInvariantsLimitExceededError,
+  ProjectInvariantsValidationError,
+} from '../../engine/project/invariants-service.js';
 import { serializeProjectSummary } from '../serialize.js';
 import { paginate, parseBoundedInt } from '../pagination.js';
 // ADR-154: счётчики сессий проекта в DTO — единый шов (список, деталь, мутации).
@@ -1385,10 +1389,25 @@ export function createProjectRoutes(
     if (body.description !== undefined) project.description = body.description;
     if (body.current_task !== undefined) project.currentTask = body.current_task;
     if (body.invariants !== undefined) {
-      project.invariants = body.invariants;
-      // Метаданные авторства: меняются при любой записи инвариантов (даже с
-      // тем же текстом) — единый шов с `PUT /:id/invariants`.
-      stampInvariantsMeta(project, userId);
+      if (typeof body.invariants !== 'string') {
+        return c.json({
+          error: { code: 'VALIDATION_ERROR', message: 'invariants должен быть строкой' },
+        }, 400);
+      }
+      // Текстовая запись заменяет список одним элементом и синхронизирует
+      // производную строку; метаданные авторства штампуются тем же швом, что
+      // и `PUT /:id/invariants`. Превышение лимита — 400, не 500.
+      try {
+        applyProjectInvariantsText(project, body.invariants, userId, nowISO());
+      } catch (err) {
+        if (
+          err instanceof ProjectInvariantsLimitExceededError
+          || err instanceof ProjectInvariantsValidationError
+        ) {
+          return c.json({ error: { code: 'VALIDATION_ERROR', message: err.message } }, 400);
+        }
+        throw err;
+      }
     }
     if (body.icon !== undefined) project.icon = body.icon ?? undefined;
     if (body.color !== undefined) project.color = body.color ?? undefined;

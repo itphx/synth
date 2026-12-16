@@ -32,13 +32,12 @@ import { TreeContainer, TreeNode, TreeChildren } from '@/components/tree'
 import type { TreeNodeBase, TreeAction, ContextMenuEntry } from '@/components/tree'
 import { OriginBadge } from '@/components/ui/OriginBadge'
 import type { ContextMenuItem } from '@/components/ui/contextMenu'
-import { ConfirmDialog } from '@/components/ui/confirm-dialog'
+import { confirm } from '@/lib/confirm'
 import { Dialog, DialogContent } from '@/components/ui/dialog'
 import { PublishProjectDialog } from '@/components/projects/PublishProjectDialog'
 import { ForkProjectDialog } from '@/components/projects/ForkProjectDialog'
 import { useAutoScroll } from './useAutoScroll'
 import { useEnsureTreeLists } from '@/hooks/useEnsureTreeLists'
-import type { ConfirmAction } from './types'
 import { GroupNode } from './GroupNode'
 import { compareTreeItems } from '@/lib/sessionTreeSort'
 import { useUserSettingsStore } from '@/stores/userSettingsStore'
@@ -327,7 +326,6 @@ export function ProjectsTab() {
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renamingProjectId, setRenamingProjectId] = useState<string | null>(null)
   const [renameValue, setRenameValue] = useState('')
-  const [confirm, setConfirm] = useState<ConfirmAction | null>(null)
   const pendingDeleteRef = useRef<Set<string>>(new Set())
   const [forwardTarget, setForwardTarget] = useState<{ sessionId: string; sessionName: string } | null>(null)
   const [summarizeChecked, setSummarizeChecked] = useState(false)
@@ -814,31 +812,38 @@ export function ProjectsTab() {
           })
         }},
         ...archiveItems,
-        { label: t('leftPanel.clearSession'), icon: 'close', onClick: () => setConfirm({
-          title: t('leftPanel.clearSession'),
-          message: t('leftPanel.confirmClearSession'),
-          variant: 'warning',
-          onConfirm: async () => {
+        { label: t('leftPanel.clearSession'), icon: 'close', onClick: () => {
+          void (async () => {
+            const ok = await confirm({
+              title: t('leftPanel.clearSession'),
+              message: t('leftPanel.confirmClearSession'),
+              variant: 'warning',
+            })
+            if (!ok) return
             await synthApi.clearSession(session.id)
             useChatStore.getState().clearSession(session.id)
             const result = await synthApi.getSessionMessages(session.id, { limit: MESSAGES_PAGE_LIMIT })
             // История очищена: снимок авторитетен, пагинация сбрасывается.
             applyHistoryPage(session.id, result)
-          },
-        })},
+          })()
+        }},
         'separator' as const,
         { label: t('leftPanel.delete'), icon: 'delete-bin', onClick: () => {
-          pendingDeleteRef.current.add(session.id)
-          setConfirm({
-            title: t('leftPanel.delete'),
-            message: t('leftPanel.confirmDeleteSession'),
-            variant: 'danger',
-            onConfirm: async () => {
+          void (async () => {
+            const ok = await confirm({
+              title: t('leftPanel.delete'),
+              message: t('leftPanel.confirmDeleteSession'),
+              variant: 'danger',
+            })
+            if (!ok) return
+            pendingDeleteRef.current.add(session.id)
+            try {
               useUIStore.getState().closeTab(`chat-${session.id}`)
               await deleteSession(session.id)
+            } finally {
               pendingDeleteRef.current.delete(session.id)
-            },
-          })
+            }
+          })()
         }, destructive: true },
       ],
       onClick: () => {
@@ -978,12 +983,17 @@ export function ProjectsTab() {
     contextItems.push(
       'separator' as const,
       { label: t('leftPanel.archiveProject'), icon: 'inbox', onClick: () => void archiveProject(project.id) },
-      { label: t('leftPanel.delete'), icon: 'delete-bin' as const, onClick: () => setConfirm({
-        title: t('leftPanel.delete'),
-        message: t('leftPanel.confirmDelete'),
-        variant: 'danger',
-        onConfirm: async () => { await deleteProject(project.id) },
-      }), destructive: true },
+      { label: t('leftPanel.delete'), icon: 'delete-bin' as const, onClick: () => {
+        void (async () => {
+          const ok = await confirm({
+            title: t('leftPanel.delete'),
+            message: t('leftPanel.confirmDelete'),
+            variant: 'danger',
+          })
+          if (!ok) return
+          await deleteProject(project.id)
+        })()
+      }, destructive: true },
     )
     return { contextItems, actions: [starAction] }
   }
@@ -1118,15 +1128,6 @@ export function ProjectsTab() {
 
   return (
     <TreeContainer>
-      <ConfirmDialog
-        open={!!confirm}
-        onOpenChange={(open) => { if (!open) setConfirm(null) }}
-        title={confirm?.title ?? ''}
-        message={confirm?.message}
-        variant={confirm?.variant ?? 'danger'}
-        onConfirm={() => { confirm?.onConfirm(); setConfirm(null) }}
-      />
-
       {moveDialog && (
         <Dialog open onOpenChange={(open) => { if (!open) setMoveDialog(null) }}>
           <DialogContent className="max-w-sm p-4 gap-3" showCloseButton={true}>

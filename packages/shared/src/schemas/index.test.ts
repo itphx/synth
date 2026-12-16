@@ -303,6 +303,28 @@ describe('sessionSettingsSchema: профиль исполнения (PROP-135 �
   });
 });
 
+describe('sessionSettingsSchema: permissionRuleMeta (ADR-029)', () => {
+  const meta = [{ tool: 'read_file', pattern: '/a', by: 'u1', at: '2026-05-01T00:00:00.000Z' }];
+
+  it('принимает и отдаёт permissionRuleMeta', () => {
+    const parsed = sessionSettingsSchema.parse({ permissionRuleMeta: meta });
+    expect(parsed.permissionRuleMeta).toEqual(meta);
+  });
+
+  it('поле опционально', () => {
+    expect(sessionSettingsSchema.parse({}).permissionRuleMeta).toBeUndefined();
+  });
+
+  it('PATCH сессии: поле проходит патч-схему', () => {
+    const parsed = sessionUpdateSchema.parse({ settings: { permissionRuleMeta: meta } });
+    expect(parsed.settings?.permissionRuleMeta).toEqual(meta);
+  });
+
+  it('невалидная запись отвергается (нет tool/at)', () => {
+    expect(sessionSettingsSchema.safeParse({ permissionRuleMeta: [{ tool: 'x' }] }).success).toBe(false);
+  });
+});
+
 describe('иконки/цвета проектов и сессий', () => {
   it('канонические списки непустые, уникальные и без дублей', () => {
     expect(PROJECT_ICON_KEYS.length).toBeGreaterThanOrEqual(19 + 18);

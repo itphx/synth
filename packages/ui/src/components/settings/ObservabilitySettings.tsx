@@ -197,6 +197,14 @@ export function ObservabilitySettings() {
 
   const handleReset = useCallback(async () => {
     if (envLocked) return
+    const ok = await confirm({
+      title: t('settings.confirm.resetTitle'),
+      message: t('settings.confirm.resetMessage', { name: t('observability.title') }),
+      confirmLabel: t('common.reset'),
+      variant: 'danger',
+      icon: 'refresh',
+    })
+    if (!ok) return
     setSaving(true)
     try {
       await synthApi.reset()

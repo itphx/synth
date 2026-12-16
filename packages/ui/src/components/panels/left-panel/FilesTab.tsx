@@ -20,12 +20,11 @@ import { TreeNode, TreeChildren, TreeContainer } from '@/components/tree'
 import type { TreeNodeBase, TreeAction, ContextMenuEntry } from '@/components/tree'
 import { OriginBadge } from '@/components/ui/OriginBadge'
 import { Popover, PopoverTrigger, PopoverContent } from '@/components/ui/popover'
-import { ConfirmDialog } from '@/components/ui/confirm-dialog'
+import { confirm } from '@/lib/confirm'
 import { Dialog, DialogContent } from '@/components/ui/dialog'
 import { CurrentProjectHeader, ScopeHint, OtherProjectsGroup } from './scope-parts'
 import { useAutoScroll } from './useAutoScroll'
 import { useEnsureTreeLists } from '@/hooks/useEnsureTreeLists'
-import type { ConfirmAction } from './types'
 
 // ---- Files tab ----
 
@@ -82,7 +81,6 @@ export function FilesTab() {
   const [moveDirsTruncated, setMoveDirsTruncated] = useState(false)
   const moveDirsCacheRef = useRef<Map<string, string[]>>(new Map())
   const moveLoadProjectRef = useRef<string | null>(null)
-  const [confirm, setConfirm] = useState<ConfirmAction | null>(null)
   const pendingDeleteRef = useRef<Set<string>>(new Set())
   const [dragState, setDragState] = useState<{ projectId: string; path: string } | null>(null)
 
@@ -490,17 +488,22 @@ export function FilesTab() {
       { label: t('file.move'), icon: 'folder-received' as const, onClick: () => openMoveDialog(projectId, entry) },
       { label: t('files.rename'), icon: 'pencil-ai' as const, onClick: () => handleRenameStart(projectId, entry) },
       { label: t('common.delete'), icon: 'delete-bin' as const, onClick: () => {
-        pendingDeleteRef.current.add(`${projectId}::${entry.path}`)
-        setConfirm({
-          title: t('common.delete'),
-          message: t('file.confirmDelete', { name: entry.name }),
-          variant: 'danger',
-          onConfirm: async () => {
+        const key = `${projectId}::${entry.path}`
+        void (async () => {
+          const ok = await confirm({
+            title: t('common.delete'),
+            message: t('file.confirmDelete', { name: entry.name }),
+            variant: 'danger',
+          })
+          if (!ok) return
+          pendingDeleteRef.current.add(key)
+          try {
             useUIStore.getState().closeTab(`file-${projectId}/${entry.path}`)
             await deleteEntry(projectId, entry.path)
-            pendingDeleteRef.current.delete(`${projectId}::${entry.path}`)
-          },
-        })
+          } finally {
+            pendingDeleteRef.current.delete(key)
+          }
+        })()
       }, destructive: true },
     ]
 
@@ -661,15 +664,6 @@ export function FilesTab() {
 
   return (
     <TreeContainer>
-      <ConfirmDialog
-        open={!!confirm}
-        onOpenChange={(open) => { if (!open) setConfirm(null) }}
-        title={confirm?.title ?? ''}
-        message={confirm?.message}
-        variant={confirm?.variant ?? 'danger'}
-        onConfirm={() => { confirm?.onConfirm(); setConfirm(null) }}
-      />
-
       {moveTarget && (
         <Dialog open={!!moveTarget} onOpenChange={(open) => { if (!open) { setMoveTarget(null); setMoveDest('') } }}>
           <DialogContent className="max-w-sm p-4 gap-3" showCloseButton={true}>

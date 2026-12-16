@@ -4,9 +4,9 @@ import { Icon } from '../icon/Icon'
 import { useMcpStore } from '../../stores/mcpStore'
 import { useAuthStore } from '../../stores/authStore'
 import { useI18n } from '@/lib/i18n'
+import { confirm } from '@/lib/confirm'
 import { cn } from '@/lib/utils'
 import { Button } from '../ui/button'
-import { ConfirmDialog } from '../ui/confirm-dialog'
 import { Toggle } from '../ui/Toggle'
 import { SelectContent, SelectItem } from '../ui/select'
 import {
@@ -278,6 +278,14 @@ export const McpSettings = () => {
   }
 
   const handleMcpPolicyReset = async () => {
+    const ok = await confirm({
+      title: t('settings.confirm.resetTitle'),
+      message: t('settings.confirm.resetMessage', { name: t('mcpPolicy.title') }),
+      confirmLabel: t('common.reset'),
+      variant: 'danger',
+      icon: 'refresh',
+    })
+    if (!ok) return
     setMcpPolicySaving(true)
     setMcpPolicyError(null)
     try {
@@ -397,6 +405,14 @@ export const McpSettings = () => {
   }
 
   const handleResetAvailability = async () => {
+    const ok = await confirm({
+      title: t('settings.confirm.resetTitle'),
+      message: t('settings.confirm.resetMessage', { name: t('mcp.permissions.title') }),
+      confirmLabel: t('common.reset'),
+      variant: 'danger',
+      icon: 'refresh',
+    })
+    if (!ok) return
     try {
       const payload = await synthApi.resetMcpSettings()
       useMcpStore.getState().setToolSettingsLocal(payload.servers)
@@ -644,7 +660,7 @@ export const McpSettings = () => {
                           variant="ghost"
                           size="sm"
                           className="shrink-0 hover:text-destructive"
-                          onClick={() => editor.setDeleteTarget(entry)}
+                          onClick={() => void editor.requestDelete(entry)}
                           aria-label={t('mcp.delete')}
                         >
                           <Icon name="delete-bin" className="size-4" />
@@ -751,17 +767,6 @@ export const McpSettings = () => {
         />
       )}
 
-      {/* Delete confirmation */}
-      <ConfirmDialog
-        open={editor.deleteTarget !== null}
-        onOpenChange={() => editor.setDeleteTarget(null)}
-        title={t('mcp.deleteConfirm')}
-        message={editor.deleteTarget ? t('mcp.deleteConfirmMessage', { name: editor.deleteTarget.name }) : ''}
-        confirmLabel={t('common.delete')}
-        variant="danger"
-        icon="delete-bin"
-        onConfirm={editor.handleDeleteConfirm}
-      />
     </SettingsPanel>
   )
 }
@@ -822,6 +827,14 @@ function NetworkPolicySection({
   }
 
   const handleReset = async () => {
+    const ok = await confirm({
+      title: t('settings.confirm.resetTitle'),
+      message: t('settings.confirm.resetMessage', { name: t('mcp.network.title') }),
+      confirmLabel: t('common.reset'),
+      variant: 'danger',
+      icon: 'refresh',
+    })
+    if (!ok) return
     try {
       const next = await synthApi.resetMcpNetworkPolicy()
       useMcpStore.getState().setNetworkPolicyLocal(next)

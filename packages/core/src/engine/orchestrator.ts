@@ -1733,8 +1733,9 @@ export class ChatOrchestrator {
     toolName: string,
     toolArgs: Record<string, unknown>,
     trigger?: PermissionGrantTrigger,
+    actor?: string,
   ): Promise<PermissionConfig> {
-    return grantSessionToolAllow(this._depsSource(), session, toolName, toolArgs, trigger);
+    return grantSessionToolAllow(this._depsSource(), session, toolName, toolArgs, trigger, actor);
   }
 
   /**

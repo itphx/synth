@@ -9,7 +9,7 @@ import type {
   SessionStats,
   TodoItem,
 } from '@itphx/synth-shared'
-import type { PromptAcceptedResponse, SessionMode, SteerMode } from '@itphx/synth-shared/types'
+import type { PermissionRuleMeta, PromptAcceptedResponse, SessionMode, SteerMode } from '@itphx/synth-shared/types'
 import type { TodoPriority, TodoStatus } from '@itphx/synth-shared/types'
 import type { EntityOrigin } from './common'
 import type { UserSettingsResponse } from './user-settings'
@@ -250,7 +250,10 @@ export interface SessionData {
     /** ADR-041: классификация ошибки — по ней плашка показывает локализованную причину. */
     errorType?: string
   }
-  settings: Record<string, unknown>
+  settings: Record<string, unknown> & {
+    /** ADR-029: метаданные сессионных allow-правил (автор/время выдачи). */
+    permissionRuleMeta?: PermissionRuleMeta[]
+  }
   sticky_notes: StickyNoteData[]
   summarization_pending: boolean
   can_summarize: boolean

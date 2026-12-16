@@ -103,6 +103,10 @@ import {
   MIGRATION_064_PLUGIN_LOCK_REGISTRY,
   MIGRATION_064_NAME,
 } from './064-plugin-lock-registry.js';
+import {
+  MIGRATION_065_PROJECT_INVARIANTS_LIST,
+  MIGRATION_065_NAME,
+} from './065-project-invariants-list.js';
 
 /** Одна версионированная SQL-миграция. */
 export interface PostgresMigration {
@@ -227,6 +231,8 @@ export const MIGRATIONS: readonly PostgresMigration[] = [
   { version: 63, id: MIGRATION_063_NAME, sql: MIGRATION_063_MEMORY_SECRET_SCAN },
   // ADR-090: нормализованный npm-реестр источника в lock-записи плагина.
   { version: 64, id: MIGRATION_064_NAME, sql: MIGRATION_064_PLUGIN_LOCK_REGISTRY },
+  // Список инвариантов проекта (источник истины; `invariants` — производный текст).
+  { version: 65, id: MIGRATION_065_NAME, sql: MIGRATION_065_PROJECT_INVARIANTS_LIST },
 ];
 
 /** Последняя (ожидаемая) версия схемы. */

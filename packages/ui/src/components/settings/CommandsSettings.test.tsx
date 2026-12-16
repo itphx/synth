@@ -36,6 +36,8 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('@/lib/api/synthApi', () => ({ synthApi: mocks }))
+const confirmMock = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/confirm', () => ({ confirm: confirmMock }))
 vi.mock('@/hooks/useNotification', () => ({
   useNotification: () => ({ notify: mocks.notify }),
 }))
@@ -91,6 +93,7 @@ async function renderSettings(): Promise<HTMLElement> {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  confirmMock.mockResolvedValue(true)
   mocks.getCommands.mockResolvedValue({ commands: COMMANDS, diagnostics: [] })
   mocks.getSkillBundles.mockResolvedValue({ bundles: [BUNDLE] })
   mocks.createSkillBundle.mockResolvedValue(BUNDLE)
@@ -210,17 +213,25 @@ describe('CommandsSettings — команды и bundles (ADR-126 §7)', () => {
     })
   })
 
-  it('удаление bundle подтверждается', async () => {
+  it('удаление bundle подтверждается через global confirm()', async () => {
     const container = await renderSettings()
+    const del = container.querySelector('[data-testid="bundles-delete-backend"]') as HTMLButtonElement
+
+    confirmMock.mockResolvedValueOnce(false)
     await act(async () => {
-      (container.querySelector('[data-testid="bundles-delete-backend"]') as HTMLButtonElement).click()
+      del.click()
     })
-    const confirm = [...document.body.querySelectorAll('button')].find(
-      (b) => b.textContent?.trim() === 'Delete',
-    ) as HTMLButtonElement | undefined
-    expect(confirm).toBeTruthy()
+    await act(async () => {})
+    expect(confirmMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: enDict['commands.bundles.deleteConfirm'],
+        variant: 'danger',
+      }),
+    )
+    expect(mocks.deleteSkillBundle).not.toHaveBeenCalled()
+
     await act(async () => {
-      confirm!.click()
+      del.click()
     })
     await act(async () => {})
     expect(mocks.deleteSkillBundle).toHaveBeenCalledWith('backend')

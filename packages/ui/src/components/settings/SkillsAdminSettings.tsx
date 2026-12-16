@@ -2,12 +2,12 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { SkillSummary, SkillsDisabledRequest } from '@itphx/synth-shared'
 import { SKILL_DESCRIPTION_MAX, SKILL_NAME_MAX, SKILL_NAME_REGEX } from '@itphx/synth-shared/schemas'
 import { useI18n } from '@/lib/i18n'
+import { confirm } from '@/lib/confirm'
 import { useSkillsStore, EMPTY_SKILLS_DISABLED, EMPTY_SKILLS_DISABLED_FOR_NEW_PROJECTS, DEFAULT_SKILLS_POLICY } from '@/stores/skillsStore'
 import { useNotification } from '@/hooks/useNotification'
 import { cn } from '@/lib/utils'
 import { Icon } from '../icon/Icon'
 import { Button } from '../ui/button'
-import { ConfirmDialog } from '../ui/confirm-dialog'
 import { ListField, SettingsActions, SettingsPanel, SettingsSection, useSettingsDraft } from '../ui/settings'
 import type { SkillsTrustedProjectDirsSource, ToolsPolicy } from '@/lib/api/synthApi'
 import { PolicySettingsCard } from './PolicySettingsCard'
@@ -88,7 +88,6 @@ export function SkillsAdminSettings() {
   const [editingOriginalFiles, setEditingOriginalFiles] = useState<string[]>([])
   const [formErrors, setFormErrors] = useState<SkillEditorErrors>({})
   const [saving, setSaving] = useState(false)
-  const [deleteTarget, setDeleteTarget] = useState<SkillSummary | null>(null)
 
   const [policy, setPolicy] = useState<ToolsPolicy>(DEFAULT_SKILLS_POLICY)
   const [savedPolicy, setSavedPolicy] = useState<ToolsPolicy>(DEFAULT_SKILLS_POLICY)
@@ -272,10 +271,17 @@ export function SkillsAdminSettings() {
     }
   }
 
-  const handleDeleteConfirm = async () => {
-    if (!deleteTarget) return
+  const handleDelete = async (skill: SkillSummary) => {
+    const ok = await confirm({
+      title: t('skillsAdmin.deleteConfirm'),
+      message: t('skillsAdmin.deleteConfirmMessage', { name: skill.name }),
+      confirmLabel: t('common.delete'),
+      variant: 'danger',
+      icon: 'delete-bin',
+    })
+    if (!ok) return
     try {
-      await deleteSkill(deleteTarget.name)
+      await deleteSkill(skill.name)
       notify({ text: t('skillsAdmin.deleted'), type: 'success', category: 'system' })
     } catch (err) {
       notify({
@@ -283,8 +289,6 @@ export function SkillsAdminSettings() {
         type: 'error',
         category: 'error',
       })
-    } finally {
-      setDeleteTarget(null)
     }
   }
 
@@ -296,6 +300,14 @@ export function SkillsAdminSettings() {
   }
 
   const handleResetDisabled = async () => {
+    const ok = await confirm({
+      title: t('settings.confirm.resetTitle'),
+      message: t('settings.confirm.resetMessage', { name: t('skillsAdmin.title') }),
+      confirmLabel: t('common.reset'),
+      variant: 'danger',
+      icon: 'refresh',
+    })
+    if (!ok) return
     try {
       await resetSkillsSettings()
       draft.setDraft({ ...EMPTY_SKILLS_GATES })
@@ -329,6 +341,14 @@ export function SkillsAdminSettings() {
   }
 
   const handleResetTrust = async () => {
+    const ok = await confirm({
+      title: t('settings.confirm.resetTitle'),
+      message: t('settings.confirm.resetMessage', { name: t('skillsAdmin.trust.title') }),
+      confirmLabel: t('common.reset'),
+      variant: 'danger',
+      icon: 'refresh',
+    })
+    if (!ok) return
     setTrustSaving(true)
     setTrustError(null)
     try {
@@ -371,6 +391,14 @@ export function SkillsAdminSettings() {
   }
 
   const handleResetPolicy = async () => {
+    const ok = await confirm({
+      title: t('settings.confirm.resetTitle'),
+      message: t('settings.confirm.resetMessage', { name: t('skillsPolicy.title') }),
+      confirmLabel: t('common.reset'),
+      variant: 'danger',
+      icon: 'refresh',
+    })
+    if (!ok) return
     setPolicySaving(true)
     setPolicyError(null)
     try {
@@ -447,7 +475,7 @@ export function SkillsAdminSettings() {
                 key={skill.name}
                 skill={skill}
                 onEdit={() => void openEdit(skill)}
-                onDelete={() => setDeleteTarget(skill)}
+                onDelete={() => void handleDelete(skill)}
               />
             ))}
           </div>
@@ -628,17 +656,6 @@ export function SkillsAdminSettings() {
           </ul>
         </SettingsSection>
       )}
-
-      <ConfirmDialog
-        open={deleteTarget !== null}
-        onOpenChange={() => setDeleteTarget(null)}
-        title={t('skillsAdmin.deleteConfirm')}
-        message={deleteTarget ? t('skillsAdmin.deleteConfirmMessage', { name: deleteTarget.name }) : ''}
-        confirmLabel={t('common.delete')}
-        variant="danger"
-        icon="delete-bin"
-        onConfirm={() => void handleDeleteConfirm()}
-      />
     </SettingsPanel>
   )
 }

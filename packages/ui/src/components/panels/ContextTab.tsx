@@ -7,6 +7,7 @@ import { useNotification } from '@/hooks/useNotification'
 import { usePanelSettingSave } from '@/hooks/usePanelSettingSave'
 import { synthApi } from '@/lib/api/synthApi'
 import { Toggle } from '../ui/Toggle'
+import { confirm } from '@/lib/confirm'
 import { PanelInput } from '../ui/PanelControls'
 import { Icon } from '../icon/Icon'
 import { PanelBlock } from './PanelSection'
@@ -148,6 +149,12 @@ export function ContextTab() {
 
   const handleNoteDelete = async (noteId: string) => {
     if (!sessionId) return
+    const ok = await confirm({
+      title: t('chat.notes.deleteTitle'),
+      message: t('chat.notes.deleteConfirm'),
+      variant: 'danger',
+    })
+    if (!ok) return
     try {
       const result = await synthApi.deleteStickyNote(sessionId, noteId)
       setStickyNotes(sessionId, result.notes)

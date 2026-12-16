@@ -42,6 +42,12 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('@/lib/api/synthApi', () => ({ synthApi: mocks }))
+const confirmMock = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/confirm', () => ({ confirm: confirmMock }))
+
+beforeEach(() => {
+  confirmMock.mockResolvedValue(true)
+})
 vi.mock('@/hooks/useNotification', () => ({
   useNotification: () => ({ notify: mocks.notify }),
 }))
@@ -1080,14 +1086,18 @@ describe('SessionSettingsTab — StrictMode: монтирование не за�
 
 describe('SessionSettingsTab — сессионные shell-одобрения (ADR-029)', () => {
   /** Сессия с готовыми allow-правилами в `settings.permission.rules`. */
-  function setPermissionRules(rules: Record<string, unknown>): void {
+  function setPermissionRules(rules: Record<string, unknown>, meta?: unknown[]): void {
     useSessionsStore.setState({
       sessions: [
         {
           id: 's1',
           name: 'S',
           project_id: null,
-          settings: { model: 'm', permission: { rules } },
+          settings: {
+            model: 'm',
+            permission: { rules },
+            ...(meta ? { permissionRuleMeta: meta } : {}),
+          },
         },
       ],
     } as never)
@@ -1139,6 +1149,21 @@ describe('SessionSettingsTab — сессионные shell-одобрения (
     const removeButton = section.querySelector('button[aria-label="Удалить"]') as HTMLButtonElement | null
     expect(removeButton, 'кнопка «Удалить»').toBeTruthy()
 
+    confirmMock.mockResolvedValueOnce(false)
+    await act(async () => {
+      removeButton!.click()
+    })
+    await act(async () => {})
+
+    // Без подтверждения правило не снимается.
+    expect(confirmMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: ruDict['sessionSettings.allow.removeConfirmTitle'],
+        variant: 'danger',
+      }),
+    )
+    expect(mocks.updateSession).not.toHaveBeenCalled()
+
     await act(async () => {
       removeButton!.click()
     })
@@ -1149,6 +1174,76 @@ describe('SessionSettingsTab — сессионные shell-одобрения (
       settings: { permission: { rules: Record<string, unknown> } }
     }
     expect(body.settings.permission.rules).toEqual({})
+  })
+
+  it('«Подробнее» карточки: без меты показывает «—» (автор/время), инструмент и путь', async () => {
+    setPermissionRules({ read_file: { '/a': 'allow' } })
+    const container = await renderTab('ru')
+    const card = container.querySelector('[data-testid="session-allow-read_file-/a"]')!
+    expect(card).toBeTruthy()
+    const details = card.querySelector('[data-testid="session-allow-read_file-/a-details"]')
+    expect(details).toBeTruthy()
+    const row = (key: string) =>
+      details!.querySelector(`[data-testid="session-allow-read_file-/a-${key}"]`)!.textContent ?? ''
+    expect(row('by')).toContain('Выдал')
+    expect(row('by')).toContain('—')
+    expect(row('at')).toContain('Выдано')
+    expect(row('at')).toContain('—')
+    expect(row('tool')).toContain('read_file')
+    expect(row('path')).toContain('/a')
+  })
+
+  it('«Подробнее» карточки: мета показывает автора и время выдачи', async () => {
+    const at = '2026-05-01T10:00:00.000Z'
+    setPermissionRules(
+      { read_file: { '/a': 'allow' } },
+      [{ tool: 'read_file', pattern: '/a', by: 'user-1', at }],
+    )
+    const container = await renderTab('ru')
+    const details = container.querySelector('[data-testid="session-allow-read_file-/a-details"]')!
+    const byRow = details.querySelector('[data-testid="session-allow-read_file-/a-by"]')!.textContent ?? ''
+    const atRow = details.querySelector('[data-testid="session-allow-read_file-/a-at"]')!.textContent ?? ''
+    expect(byRow).toContain('user-1')
+    expect(byRow).not.toContain('—')
+    expect(atRow).toContain(formatDateTime(at, 'ru'))
+  })
+
+  it('«Подробнее»: для паттерн-правила берётся tool-wide мета, если нет точной', async () => {
+    const at = '2026-05-01T10:00:00.000Z'
+    setPermissionRules(
+      { execute_shell: { 'git status *': 'allow' } },
+      [{ tool: 'execute_shell', by: 'user-2', at }],
+    )
+    const container = await renderTab('ru')
+    const details = container.querySelector(
+      '[data-testid="session-allow-execute_shell-git status *-details"]',
+    )!
+    expect(details.querySelector('[data-testid="session-allow-execute_shell-git status *-by"]')!.textContent)
+      .toContain('user-2')
+    expect(details.querySelector('[data-testid="session-allow-execute_shell-git status *-path"]')!.textContent)
+      .toContain('git status *')
+  })
+
+  it('обновление сессии (session.updated) с новой метой обновляет «Подробнее»', async () => {
+    setPermissionRules({ read_file: { '/a': 'allow' } })
+    const container = await renderTab('ru')
+    const byRow = () =>
+      container.querySelector('[data-testid="session-allow-read_file-/a-by"]')!.textContent ?? ''
+    expect(byRow()).toContain('—')
+
+    const at = '2026-05-02T12:00:00.000Z'
+    await act(async () => {
+      const current = useSessionsStore.getState().sessions[0]!
+      useSessionsStore.getState().upsertSession({
+        ...current,
+        settings: {
+          ...current.settings,
+          permissionRuleMeta: [{ tool: 'read_file', pattern: '/a', by: 'user-3', at }],
+        },
+      } as typeof current)
+    })
+    expect(byRow()).toContain('user-3')
+    expect(byRow()).not.toContain('—')
   })
 })
 

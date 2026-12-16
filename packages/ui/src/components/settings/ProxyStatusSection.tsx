@@ -7,6 +7,7 @@ import {
   type ProxyStatusInfo,
 } from '@/lib/api/synthApi';
 import { useI18n } from '@/lib/i18n';
+import { confirm } from '@/lib/confirm'
 import { useNotification } from '@/hooks/useNotification';
 import { useUIStore } from '@/stores/useUIStore';
 import { cn } from '@/lib/utils';
@@ -302,6 +303,14 @@ export function ProxyStatusSection() {
   };
 
   const handleReset = async () => {
+    const ok = await confirm({
+      title: t('settings.confirm.resetTitle'),
+      message: t('settings.confirm.resetMessage', { name: t('proxy.title') }),
+      confirmLabel: t('common.reset'),
+      variant: 'danger',
+      icon: 'refresh',
+    })
+    if (!ok) return
     setSaving(true);
     try {
       const resp = await synthApi.resetProxy();

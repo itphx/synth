@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { create } from 'zustand'
 import type { ConfirmVariant } from '@/components/ui/confirm-dialog'
 import type { IconName } from '@/components/icon/icons'
@@ -9,6 +10,8 @@ export interface ConfirmOptions {
   cancelLabel?: string
   variant?: ConfirmVariant
   icon?: IconName
+  /** Дополнительное содержимое диалога (например, чекбокс опции удаления). */
+  children?: ReactNode
 }
 
 interface ConfirmState {

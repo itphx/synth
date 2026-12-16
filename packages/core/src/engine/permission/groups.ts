@@ -72,6 +72,9 @@ const RUNTIME_TOOLS = [
   'project_log_read',
   'project_invariants_read',
   'project_invariants_write',
+  'project_invariants_add',
+  'project_invariants_update',
+  'project_invariants_remove',
 ];
 
 /**

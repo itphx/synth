@@ -1,4 +1,4 @@
-import type { PermissionConfig, McpServerToolSettings } from './permission.js';
+import type { PermissionConfig, PermissionRuleMeta, McpServerToolSettings } from './permission.js';
 import type { Message, Part } from './message.js';
 import type { PromptState } from './prompt.js';
 import type { SessionWorktree } from './worktree.js';
@@ -415,6 +415,12 @@ export interface SessionSettings {
   // === Permissions (ADR-029) ===
   /** Гранулярные permissions сессии. Приоритетнее глобальной секции permission в config.yaml. */
   permission?: PermissionConfig;
+  /**
+   * Авторство и время выдачи сессионных allow-правил (ADR-029).
+   * Server-managed, аддитивное: пишется ядром рядом с правкой
+   * `settings.permission`; у старых сессий поля нет — UI показывает «—».
+   */
+  permissionRuleMeta?: PermissionRuleMeta[];
   /** Доступность MCP-инструментов по режимам plan/act (serverName → настройки). */
   mcpToolSettings?: Record<string, McpServerToolSettings>;
   // === Инструменты (ADR-071 §2.3) ===

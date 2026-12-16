@@ -20,6 +20,8 @@ vi.hoisted(() => {
 const mocks = vi.hoisted(() => ({ notify: vi.fn() }))
 
 vi.mock('@/hooks/useNotification', () => ({ useNotification: () => ({ notify: mocks.notify }) }))
+const confirmMock = vi.hoisted(() => vi.fn(async () => true))
+vi.mock('@/lib/confirm', () => ({ confirm: confirmMock }))
 
 import { I18nProvider, useI18nStore } from '@/lib/i18n'
 import { dict as enDict } from '@/lib/i18n/messages/en'
@@ -176,9 +178,16 @@ describe('BackgroundSettings', () => {
     expect(put?.body).toBe(JSON.stringify({ maxRunsPerSession: 9 }))
     expect(byTestId(container, 'background-settings-source-badge')?.textContent).toContain('runtime')
 
+    confirmMock.mockResolvedValueOnce(false)
     await act(async () => {
       buttonByText(container, 'Reset').click()
     })
+    await act(async () => {})
+    expect(calls.some((c) => c.method === 'DELETE')).toBe(false)
+    await act(async () => {
+      buttonByText(container, 'Reset').click()
+    })
+    await act(async () => {})
     expect(calls.some((c) => c.method === 'DELETE')).toBe(true)
     expect(byTestId(container, 'background-settings-source-badge')?.textContent).toContain('config')
   })
@@ -313,9 +322,16 @@ describe('BackgroundSettings — секция «Восстановление п�
     const container = await render()
 
     expect(recoveryInput(container, 'background-recovery-max-attempts').value).toBe('5')
+    confirmMock.mockResolvedValueOnce(false)
     await act(async () => {
       byTestId(container, 'background-recovery-reset')?.click()
     })
+    await act(async () => {})
+    expect(calls.filter((c) => c.method === 'DELETE' && isRecoveryCall(c))).toHaveLength(0)
+    await act(async () => {
+      byTestId(container, 'background-recovery-reset')?.click()
+    })
+    await act(async () => {})
 
     expect(calls.filter((c) => c.method === 'DELETE' && isRecoveryCall(c))).toHaveLength(1)
     // Перечитка: поле вернулось к базе из ответа DELETE.

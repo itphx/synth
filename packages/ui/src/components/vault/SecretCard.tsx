@@ -6,6 +6,7 @@ import { useMemo, useState } from 'react'
 import { VAULT_AUTO_CAPTURE_CREATED_BY, type VaultSecretMeta } from '@itphx/synth-shared/types'
 import type { SecretPatchInput, VaultSecretRef } from '@/lib/api/synthApi'
 import { useI18n } from '@/lib/i18n'
+import { confirm } from '@/lib/confirm'
 import { formatDateTime } from '@/lib/formatDate'
 import { useNotification } from '@/hooks/useNotification'
 import {
@@ -25,7 +26,6 @@ import {
   STATE_LABEL_KEYS,
 } from '@/lib/vault/secretState'
 import { Button } from '@/components/ui/button'
-import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import {
   PanelCard,
   type PanelCardAction,
@@ -112,8 +112,6 @@ export function SecretCard({
   /** Открыт ли ввод нового срока (`expired` — «Продлить срок»). */
   const [extending, setExtending] = useState(false)
   const [extendsAt, setExtendsAt] = useState(() => secret.expiresAt ?? '')
-  const [confirmDelete, setConfirmDelete] = useState(false)
-  const [confirmRevoke, setConfirmRevoke] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   /**
@@ -217,10 +215,17 @@ export function SecretCard({
     })
   }
 
-  const handleRevoke = () => {
-    void run(async () => {
+  const handleRevoke = async () => {
+    const ok = await confirm({
+      title: t('secrets.confirm.revokeTitle'),
+      message: t('secrets.confirm.revokeMessage', { name: secret.name }),
+      confirmLabel: t('secrets.confirm.revokeConfirm'),
+      variant: 'warning',
+      icon: 'stop',
+    })
+    if (!ok) return
+    await run(async () => {
       await onRevoke()
-      setConfirmRevoke(false)
     })
   }
 
@@ -230,10 +235,17 @@ export function SecretCard({
     })
   }
 
-  const handleDelete = () => {
-    void run(async () => {
+  const handleDelete = async () => {
+    const ok = await confirm({
+      title: t('secrets.delete.title'),
+      message: t('secrets.delete.message', { name: secret.name }),
+      confirmLabel: t('common.delete'),
+      variant: 'danger',
+      icon: 'delete-bin',
+    })
+    if (!ok) return
+    await run(async () => {
       await onDelete()
-      setConfirmDelete(false)
     })
   }
 
@@ -519,7 +531,7 @@ export function SecretCard({
         destructive: true,
         onClick: () => {
           setError(null)
-          setConfirmRevoke(true)
+          void handleRevoke()
         },
       })
     }
@@ -529,7 +541,7 @@ export function SecretCard({
       label: inUse ? t('secrets.refs.deleteBlocked') : t('secrets.action.delete'),
       disabled: busy || inUse,
       destructive: true,
-      onClick: () => setConfirmDelete(true),
+      onClick: () => void handleDelete(),
     })
   }
 
@@ -667,30 +679,6 @@ export function SecretCard({
         />
       )}
 
-      <ConfirmDialog
-        open={confirmDelete}
-        onOpenChange={setConfirmDelete}
-        title={t('secrets.delete.title')}
-        message={t('secrets.delete.message', { name: secret.name })}
-        confirmLabel={t('common.delete')}
-        variant="danger"
-        icon="delete-bin"
-        confirmTestId={`${cardTestId}-delete-confirm`}
-        onConfirm={handleDelete}
-      />
-
-      {/* ADR-151: отзыв обратим, но действует сразу — подтверждение говорит об этом. */}
-      <ConfirmDialog
-        open={confirmRevoke}
-        onOpenChange={setConfirmRevoke}
-        title={t('secrets.confirm.revokeTitle')}
-        message={t('secrets.confirm.revokeMessage', { name: secret.name })}
-        confirmLabel={t('secrets.confirm.revokeConfirm')}
-        variant="warning"
-        icon="stop"
-        confirmTestId={`${cardTestId}-revoke-confirm`}
-        onConfirm={handleRevoke}
-      />
     </PanelCard>
   )
 }

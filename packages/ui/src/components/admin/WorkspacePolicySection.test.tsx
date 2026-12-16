@@ -31,6 +31,8 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('@/lib/api/synthApi', () => ({ synthApi: mocks }))
+const confirmMock = vi.hoisted(() => vi.fn(async () => true))
+vi.mock('@/lib/confirm', () => ({ confirm: confirmMock }))
 vi.mock('@/hooks/useNotification', () => ({
   useNotification: () => ({ notify: mocks.notify }),
 }))
@@ -125,7 +127,12 @@ describe('WorkspacePolicySection (ADR-075)', () => {
     mocks.getWorkspacePolicy.mockResolvedValue({ outsideRoot: 'deny', isOverridden: true, defaults: 'confirm' })
     const container = await renderSection()
 
-    await click(container.querySelector('[data-testid="workspace-policy-reset"]'))
+    const reset = container.querySelector('[data-testid="workspace-policy-reset"]') as HTMLButtonElement
+    confirmMock.mockResolvedValueOnce(false)
+    await click(reset)
+    await act(async () => {})
+    expect(mocks.clearWorkspacePolicy).not.toHaveBeenCalled()
+    await click(reset)
     await act(async () => {})
 
     expect(mocks.clearWorkspacePolicy).toHaveBeenCalled()

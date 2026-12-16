@@ -15,9 +15,11 @@ const mocks = vi.hoisted(() => ({
   createSnippet: vi.fn(),
   updateSnippet: vi.fn(),
   deleteSnippet: vi.fn(),
+  confirm: vi.fn(),
 }))
 
 vi.mock('@/lib/api/snippets', () => ({ snippetsApi: mocks }))
+vi.mock('@/lib/confirm', () => ({ confirm: mocks.confirm }))
 
 import { I18nProvider, useI18nStore } from '@/lib/i18n'
 import { formatDateTime } from '@/lib/formatDate'
@@ -82,6 +84,8 @@ beforeEach(() => {
   vi.clearAllMocks()
   useSnippetsStore.setState({ revision: 0 })
   mocks.listSnippets.mockResolvedValue({ snippets: [snippet('signoff')] })
+  mocks.confirm.mockResolvedValue(true)
+  mocks.deleteSnippet.mockResolvedValue(undefined)
 })
 
 afterEach(async () => {
@@ -164,6 +168,31 @@ describe('SnippetScopeEditor — живое обновление реестра'
     await act(async () => {})
 
     expect(mocks.listSnippets).toHaveBeenCalledTimes(1)
+  })
+})
+
+
+describe('SnippetScopeEditor — подтверждение удаления', () => {
+  it('без подтверждения deleteSnippet не вызывается; после — вызывается', async () => {
+    const container = await renderEditor('panel')
+    const del = byTestId(container, 'snippet-signoff-delete') as HTMLButtonElement
+    expect(del).toBeTruthy()
+
+    mocks.confirm.mockResolvedValueOnce(false)
+    await act(async () => { del.click() })
+    await flush()
+    expect(mocks.confirm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: enDict['snippets.deleteConfirmTitle'],
+        message: enDict['snippets.deleteConfirmMessage'].replace('{name}', 'signoff'),
+        variant: 'danger',
+      }),
+    )
+    expect(mocks.deleteSnippet).not.toHaveBeenCalled()
+
+    await act(async () => { del.click() })
+    await flush()
+    expect(mocks.deleteSnippet).toHaveBeenCalledWith('signoff', undefined)
   })
 })
 

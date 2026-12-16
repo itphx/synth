@@ -32,6 +32,8 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('@/lib/api/synthApi', () => ({ synthApi: mocks }))
+const confirmMock = vi.hoisted(() => vi.fn(async () => true))
+vi.mock('@/lib/confirm', () => ({ confirm: confirmMock }))
 vi.mock('@/hooks/useNotification', () => ({
   useNotification: () => ({ notify: mocks.notify }),
 }))
@@ -353,6 +355,13 @@ describe('EventsSettings — админ-раздел «Параметры соб
     expect(reset).not.toBeNull()
     // Значения отличаются от дефолта — Reset активен и цветной.
     expect(reset.disabled).toBe(false)
+
+    confirmMock.mockResolvedValueOnce(false)
+    await act(async () => {
+      reset.click()
+    })
+    await act(async () => {})
+    expect(mocks.resetEventsSettings).not.toHaveBeenCalled()
 
     await act(async () => {
       reset.click()

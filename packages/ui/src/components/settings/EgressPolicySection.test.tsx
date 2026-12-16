@@ -12,6 +12,8 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('@/lib/api/synthApi', () => ({ synthApi: mocks }))
+const confirmMock = vi.hoisted(() => vi.fn(async () => true))
+vi.mock('@/lib/confirm', () => ({ confirm: confirmMock }))
 vi.mock('@/hooks/useNotification', () => ({
   useNotification: () => ({ notify: mocks.notify }),
 }))
@@ -213,6 +215,13 @@ describe('EgressPolicySection — адресная egress-политика (ADR-
     const container = await renderSection('tools')
 
     const reset = byTestId(container, 'egress-tools-reset') as HTMLButtonElement
+    confirmMock.mockResolvedValueOnce(false)
+    await act(async () => {
+      reset.click()
+    })
+    await act(async () => {})
+    expect(mocks.resetEgressPolicy).not.toHaveBeenCalled()
+
     await act(async () => {
       reset.click()
     })

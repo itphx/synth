@@ -40,6 +40,8 @@ vi.hoisted(() => {
 })
 
 vi.mock('@/lib/api/synthApi', () => ({ synthApi: mocks }))
+const confirmMock = vi.hoisted(() => vi.fn(async () => true))
+vi.mock('@/lib/confirm', () => ({ confirm: confirmMock }))
 vi.mock('@/hooks/useNotification', () => ({
   useNotification: () => ({ notify: mocks.notify }),
 }))
@@ -363,6 +365,16 @@ describe('ToolsDisabledSettings — админский tools.disabled (ADR-071 �
 
     const reset = container.querySelector('[data-testid="tools-disabled-reset"]') as HTMLButtonElement
     expect(reset).not.toBeNull()
+    confirmMock.mockResolvedValueOnce(false)
+    await act(async () => {
+      reset.click()
+    })
+    await act(async () => {})
+    expect(confirmMock).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'Reset settings?', variant: 'danger' }),
+    )
+    expect(mocks.resetToolsDisabled).not.toHaveBeenCalled()
+
     await act(async () => {
       reset.click()
     })
@@ -379,6 +391,13 @@ describe('ToolsDisabledSettings — админский tools.disabled (ADR-071 �
     const reset = container.querySelector('[data-testid="tools-policy-reset"]') as HTMLButtonElement
     expect(reset.disabled).toBe(false)
     expect(reset).not.toBeNull()
+    confirmMock.mockResolvedValueOnce(false)
+    await act(async () => {
+      reset.click()
+    })
+    await act(async () => {})
+    expect(mocks.resetToolsPolicy).not.toHaveBeenCalled()
+
     await act(async () => {
       reset.click()
     })

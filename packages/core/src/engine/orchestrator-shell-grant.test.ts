@@ -10,7 +10,7 @@ import {
 } from './orchestrator/grants.js';
 import type { OrchestratorDepsSource } from './orchestrator/deps-wiring.js';
 import { shellGrantPlan, shellSavePatterns } from './security/shell-guard.js';
-import type { PermissionConfig, Session } from '@itphx/synth-shared';
+import type { PermissionConfig, PermissionRuleMeta, Session } from '@itphx/synth-shared';
 import type { ShellPolicy } from './security/shell-guard.js';
 
 /**
@@ -51,7 +51,7 @@ type GrantSession = {
   ownerId?: string;
   parentId?: string;
   updatedAt?: string;
-  settings: { permission: PermissionConfig };
+  settings: { permission: PermissionConfig; permissionRuleMeta?: PermissionRuleMeta[] };
 };
 
 /** Фейковое хранилище: id → документ сессии. */
@@ -718,6 +718,145 @@ describe('UX-инвариант: предложенный грант снима�
     } finally {
       await rm(ws, { recursive: true, force: true });
       await rm(outside, { recursive: true, force: true });
+    }
+  });
+});
+
+/**
+ * ADR-029: метаданные сессионных allow-правил (`settings.permissionRuleMeta`) —
+ * автор и время выдачи пишутся той же точечной мутацией (`mutateMeta`), что и
+ * сами правила; родительская сессия получает их вместе с правилами.
+ */
+describe('метаданные сессионных allow-правил при гранте (ADR-029)', () => {
+  const baseSession = (): GrantSession => ({
+    id: 's1',
+    ownerId: 'user1',
+    settings: { permission: { rules: {}, askTimeoutMs: 30_000 } as PermissionConfig },
+  });
+
+  const makeCtx = (store: GrantStore) => ({
+    _permissionConfig: { rules: {}, askTimeoutMs: 30_000 } as PermissionConfig,
+    _sessionManager: { mutateMeta: fakeMutateMeta(store) },
+    _eventBus: { publish: () => {} },
+  });
+
+  it('файловый тул с путями → записи по каждому пути; повторный грант сохраняет первую', async () => {
+    const session = baseSession();
+    const store = grantStore(session);
+    const ctx = makeCtx(store);
+
+    await grantSessionToolAllow(
+      asSource(ctx), asSession(session), 'read_file', { file_path: 'a.txt' }, '/workspace/project',
+    );
+    const first = store.get('s1')!.settings.permissionRuleMeta!;
+    expect(first).toHaveLength(1);
+    expect(first[0]).toMatchObject({
+      tool: 'read_file',
+      pattern: '/workspace/project/a.txt',
+      by: 'user1',
+    });
+    expect(Number.isNaN(Date.parse(first[0]!.at))).toBe(false);
+
+    await grantSessionToolAllow(
+      asSource(ctx), asSession(session), 'read_file', { file_path: 'b.txt' }, '/workspace/project',
+    );
+    const second = store.get('s1')!.settings.permissionRuleMeta!;
+    expect(second).toHaveLength(2);
+    expect(second.find((m) => m.pattern === '/workspace/project/a.txt')).toEqual(first[0]);
+    expect(second.find((m) => m.pattern === '/workspace/project/b.txt')).toMatchObject({
+      tool: 'read_file',
+      by: 'user1',
+    });
+  });
+
+  it('тул без путей (tool-wide) → запись без pattern', async () => {
+    const session = baseSession();
+    const store = grantStore(session);
+    const config = await grantSessionToolAllow(
+      asSource(makeCtx(store)), asSession(session), 'custom_tool', {}, '/workspace/project',
+    );
+    expect(config.rules.custom_tool).toBe('allow');
+    const meta = store.get('s1')!.settings.permissionRuleMeta!;
+    expect(meta).toHaveLength(1);
+    expect(meta[0]).toMatchObject({ tool: 'custom_tool', by: 'user1' });
+    expect(meta[0]!.pattern).toBeUndefined();
+  });
+
+  it('shell-грант каталогом → записи external_directory (каталог и <dir>/*)', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'synth-grant-meta-'));
+    try {
+      const session = baseSession();
+      const store = grantStore(session);
+      const command = `cd ${root}; grep -l "н" *.js | head -20`;
+      await grantSessionToolAllow(
+        asSource(makeCtx(store)),
+        asSession(session),
+        'execute_shell',
+        { command },
+        '/workspace/project',
+        { params: { path: '*.js' }, askKind: 'dynamic' },
+      );
+      const meta = store.get('s1')!.settings.permissionRuleMeta!;
+      expect(meta).toHaveLength(2);
+      expect(meta).toContainEqual(
+        expect.objectContaining({ tool: 'external_directory', pattern: root, by: 'user1' }),
+      );
+      expect(meta).toContainEqual(
+        expect.objectContaining({ tool: 'external_directory', pattern: `${root}/*`, by: 'user1' }),
+      );
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('actor (решивший человек для восстановленного ожидания) попадает в by', async () => {
+    const session = baseSession();
+    const store = grantStore(session);
+    await grantSessionToolAllow(
+      asSource(makeCtx(store)),
+      asSession(session),
+      'custom_tool',
+      {},
+      '/workspace/project',
+      undefined,
+      'decider',
+    );
+    expect(store.get('s1')!.settings.permissionRuleMeta).toEqual([
+      expect.objectContaining({ tool: 'custom_tool', by: 'decider' }),
+    ]);
+  });
+
+  it('родительская сессия получает и правила, и мету', async () => {
+    const parent: GrantSession = {
+      id: 'p1',
+      ownerId: 'owner1',
+      settings: { permission: { rules: {}, askTimeoutMs: 30_000 } as PermissionConfig },
+    };
+    const child: GrantSession = {
+      id: 'c1',
+      ownerId: 'owner1',
+      parentId: 'p1',
+      settings: { permission: { rules: {}, askTimeoutMs: 30_000 } as PermissionConfig },
+    };
+    const store: GrantStore = new Map([
+      ['p1', structuredClone(parent)],
+      ['c1', structuredClone(child)],
+    ]);
+    await grantSessionToolAllow(
+      asSource(makeCtx(store)),
+      asSession(child),
+      'read_file',
+      { file_path: 'a.txt' },
+      '/workspace/project',
+    );
+    for (const id of ['c1', 'p1']) {
+      expect(store.get(id)!.settings.permissionRuleMeta).toEqual([
+        expect.objectContaining({
+          tool: 'read_file',
+          pattern: '/workspace/project/a.txt',
+          by: 'owner1',
+        }),
+      ]);
     }
   });
 });

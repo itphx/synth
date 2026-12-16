@@ -17,7 +17,6 @@ import { formatDateTime } from '@/lib/formatDate'
 import { TreeNode, TreeChildren, TreeContainer } from '@/components/tree'
 import { OriginBadge } from '@/components/ui/OriginBadge'
 import { Popover, PopoverTrigger, PopoverContent } from '@/components/ui/popover'
-import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import {
   canDeleteOccupiedPath,
   repoOccupiedAction,
@@ -26,6 +25,7 @@ import {
   type RepoOccupiedDetails,
 } from '@/lib/gitOccupancy'
 import type { CommitInfo, SSHKeyMeta } from '@itphx/synth-shared'
+import { confirm } from '@/lib/confirm'
 import { CurrentProjectHeader, ScopeHint, OtherProjectsGroup } from './scope-parts'
 import { useAutoScroll } from './useAutoScroll'
 import { MAX_VISIBLE_COMMITS } from './constants'
@@ -122,8 +122,6 @@ export function GitTab() {
   const [initBranch, setInitBranch] = useState('main')
   const [initName, setInitName] = useState('')
   const [sshKeys, setSshKeys] = useState<SSHKeyMeta[]>([])
-  const [removeTarget, setRemoveTarget] = useState<{ projectId: string; repo: GitRepoView } | null>(null)
-  const [deleteLocal, setDeleteLocal] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
   // Busy-состояния: без них форма клона выглядит зависшей (сеть идёт минутами).
   const [isCloning, setIsCloning] = useState(false)
@@ -497,6 +495,12 @@ export function GitTab() {
     if (cloneInFlightRef.current || !occupied) return
     const target = occupied.details.path
     if (!canDeleteOccupiedPath(occupied.details)) return
+    const ok = await confirm({
+      title: t('git.occupied.deleteConfirmTitle'),
+      message: t('git.occupied.deleteConfirmMessage', { path: target }),
+      variant: 'danger',
+    })
+    if (!ok) return
     cloneInFlightRef.current = true
     try {
       setActionError(null)
@@ -526,9 +530,8 @@ export function GitTab() {
     clonePathInputRef.current?.focus()
   }
 
-  const handleRemoveRepo = async () => {
-    if (!removeTarget || busyRepoRef.current) return
-    const { projectId, repo } = removeTarget
+  const handleRemoveRepo = async (projectId: string, repo: GitRepoView, deleteLocal: boolean) => {
+    if (busyRepoRef.current) return
     const busy = { projectId, path: repo.path, kind: 'remove' as const }
     busyRepoRef.current = busy
     setBusyRepo(busy)
@@ -543,8 +546,6 @@ export function GitTab() {
         return
       }
       await refreshRepos(projectId)
-      setRemoveTarget(null)
-      setDeleteLocal(false)
     } finally {
       busyRepoRef.current = null
       setBusyRepo(null)
@@ -895,7 +896,33 @@ export function GitTab() {
                     count={changedFiles.length > 0 ? changedFiles.length : undefined}
                     actions={[
                       { id: 'fetch', icon: 'refresh', title: t('git.fetchRepo'), onClick: () => handleFetchRepo(project.id, repo) },
-                      { id: 'remove', icon: 'delete-bin', title: t('git.remove'), variant: 'destructive', onClick: () => { if (busyRepoRef.current) return; setDeleteLocal(false); setRemoveTarget({ projectId: project.id, repo }) } },
+                      { id: 'remove', icon: 'delete-bin', title: t('git.remove'), variant: 'destructive', onClick: () => {
+                        if (busyRepoRef.current) return
+                        void (async () => {
+                          let deleteLocal = false
+                          const ok = await confirm({
+                            title: t('git.removeTitle'),
+                            message: t('git.removeConfirm', {
+                              path: repoDestination(repo.path, t('git.workspaceRoot')),
+                            }),
+                            confirmLabel: t('git.remove'),
+                            variant: 'danger',
+                            children: (
+                              <label className="flex items-center gap-2 text-sm text-foreground cursor-pointer min-h-[40px]">
+                                <input
+                                  type="checkbox"
+                                  defaultChecked={false}
+                                  onChange={(e) => { deleteLocal = e.target.checked }}
+                                  className="size-4"
+                                />
+                                {t('git.deleteLocal')}
+                              </label>
+                            ),
+                          })
+                          if (!ok) return
+                          await handleRemoveRepo(project.id, repo, deleteLocal)
+                        })()
+                      } },
                     ]}
                     subtitle={repo.lastCommitSubject?.slice(0, 30)}
                   />
@@ -1092,25 +1119,6 @@ export function GitTab() {
         </>
       )}
       </TreeContainer>
-      <ConfirmDialog
-        open={!!removeTarget}
-        onOpenChange={(open) => { if (!open) { setRemoveTarget(null); setDeleteLocal(false) } }}
-        title={t('git.removeTitle')}
-        message={removeTarget ? t('git.removeConfirm', { path: repoDestination(removeTarget.repo.path, t('git.workspaceRoot')) }) : undefined}
-        confirmLabel={t('git.remove')}
-        variant="danger"
-        onConfirm={handleRemoveRepo}
-      >
-        <label className="flex items-center gap-2 text-sm text-foreground cursor-pointer min-h-[40px]">
-          <input
-            type="checkbox"
-            checked={deleteLocal}
-            onChange={(e) => setDeleteLocal(e.target.checked)}
-            className="size-4"
-          />
-          {t('git.deleteLocal')}
-        </label>
-      </ConfirmDialog>
     </>
   )
 }

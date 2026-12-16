@@ -6,7 +6,10 @@ import React from 'react'
 const mocks = vi.hoisted(() => ({
   getOptimization: vi.fn(),
   updateOptimization: vi.fn(),
+  deleteStickyNote: vi.fn(),
+  updateStickyNote: vi.fn(),
   notify: vi.fn(),
+  confirm: vi.fn(),
 }))
 
 // persist (zustand) в useUIStore пишет в localStorage — в Node/vitest его нет.
@@ -31,6 +34,7 @@ vi.hoisted(() => {
 })
 
 vi.mock('@/lib/api/synthApi', () => ({ synthApi: mocks }))
+vi.mock('@/lib/confirm', () => ({ confirm: mocks.confirm }))
 vi.mock('@/hooks/useNotification', () => ({
   useNotification: () => ({ notify: mocks.notify }),
 }))
@@ -86,6 +90,10 @@ async function renderContext(): Promise<HTMLElement> {
 beforeEach(() => {
   mocks.getOptimization.mockResolvedValue(OPTIMIZATION)
   mocks.updateOptimization.mockResolvedValue({})
+  mocks.confirm.mockResolvedValue(true)
+  mocks.deleteStickyNote.mockResolvedValue({
+    notes: [{ id: 'n2', content: 'осталась', disabled: false }],
+  })
 
   useUIStore.setState({
     activeCenterTabId: 'tab-1',
@@ -103,6 +111,41 @@ afterEach(async () => {
     container.remove()
   }
   vi.clearAllMocks()
+})
+
+
+describe('ContextTab — удаление заметки', () => {
+  it('без подтверждения deleteStickyNote не вызывается; после — вызывается', async () => {
+    useChatStore.setState({
+      stickyNotesBySession: {
+        s1: [
+          { id: 'n1', content: 'заметка 1', disabled: false, created_at: '', updated_at: '' },
+          { id: 'n2', content: 'осталась', disabled: false, created_at: '', updated_at: '' },
+        ],
+      },
+    })
+    const container = await renderContext()
+    const buttons = [...container.querySelectorAll('button')]
+    const del = buttons.find((b) => b.getAttribute('title') === 'Удалить') as HTMLButtonElement
+    expect(del).toBeTruthy()
+
+    mocks.confirm.mockResolvedValueOnce(false)
+    await act(async () => { del.click() })
+    await act(async () => {})
+    expect(mocks.confirm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: enDict['chat.notes.deleteTitle'],
+        message: enDict['chat.notes.deleteConfirm'],
+        variant: 'danger',
+      }),
+    )
+    expect(mocks.deleteStickyNote).not.toHaveBeenCalled()
+
+    await act(async () => { del.click() })
+    await act(async () => {})
+    expect(mocks.deleteStickyNote).toHaveBeenCalledWith('s1', 'n1')
+    expect(useChatStore.getState().stickyNotesBySession.s1?.map((n) => n.id)).toEqual(['n2'])
+  })
 })
 
 describe('ContextTab — базовая отрисовка', () => {

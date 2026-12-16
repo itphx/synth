@@ -25,8 +25,9 @@
  */
 import { Hono } from 'hono';
 import type { Context } from 'hono';
-import { SESSION_MODES, sessionUpdateSchema } from '@itphx/synth-shared';
+import { SESSION_MODES, nowISO, sessionUpdateSchema } from '@itphx/synth-shared';
 import type { Session, SessionWorktree } from '@itphx/synth-shared';
+import { reconcilePermissionRuleMeta } from '../../engine/permission/rule-meta.js';
 import type { ChatOrchestrator, ContextOptimizer } from '../../index.js';
 import { serializeSession, SUMMARY_SERIALIZE_OPTS } from '../serialize.js';
 import type { SerializeSessionOptions } from '../serialize.js';
@@ -422,6 +423,13 @@ export function createSessionUpdateRoutes(deps: SessionUpdateRoutesDeps): Hono {
     const addedRules = parsed.data.settings?.permission !== undefined
       ? addedAllowRules(session.settings.permission, parsed.data.settings.permission)
       : [];
+    // Автор метаданных allow-правил (ADR-029) — тот же запросивший, что идёт в
+    // журнал решений (`recordSessionAllowRuleAudit`), резолвится до мутации:
+    // мутатор `mutateMeta` строго синхронный.
+    const permissionMetaActor = parsed.data.settings?.permission !== undefined
+      ? ((await resolveUserId(c)) || LOCAL_USER_ID)
+      : undefined;
+    const permissionMetaAt = permissionMetaActor !== undefined ? nowISO() : undefined;
     // P3.2 × ADR-148 (этап 5): кэш занятости контекста при смене пары
     // модель/провайдер **пересчитывается** (не удаляется) — шов
     // `resolveContextCacheRecompute` (`sessions-update-steps.ts`). Считается до
@@ -540,7 +548,27 @@ export function createSessionUpdateRoutes(deps: SessionUpdateRoutesDeps): Hono {
         // уровня), а не замена объекта целиком.
         const prevModel = s.settings.model;
         const prevProvider = s.settings.provider;
-        s.settings = { ...s.settings, ...parsed.data.settings };
+        // `permissionRuleMeta` — server-managed: клиент шлёт `settings`
+        // снимком (эхо), и его устаревшая мета не должна затирать свежую.
+        const incoming = { ...parsed.data.settings };
+        delete (incoming as { permissionRuleMeta?: unknown }).permissionRuleMeta;
+        const prevPermission = s.settings.permission;
+        const prevPermissionMeta = s.settings.permissionRuleMeta;
+        s.settings = { ...s.settings, ...incoming };
+        // ADR-029: метаданные allow-правил пересобираются по факту замены
+        // `permission`: снятые удаляются, новые получают автора/время,
+        // выжившие сохраняют прежние `by`/`at`.
+        if (incoming.permission !== undefined && permissionMetaActor !== undefined && permissionMetaAt !== undefined) {
+          const nextMeta = reconcilePermissionRuleMeta(
+            prevPermissionMeta,
+            prevPermission,
+            incoming.permission,
+            permissionMetaActor,
+            permissionMetaAt,
+          );
+          if (nextMeta.length > 0) s.settings.permissionRuleMeta = nextMeta;
+          else delete s.settings.permissionRuleMeta;
+        }
         // ADR-119/ADR-148 (этап 5): кэш занятости контекста (`contextTokens`/
         // `contextWindow`) посчитан для окна **прежней** модели. Смена модели или
         // провайдера делает его неверным (замер чужой модели против нового окна),

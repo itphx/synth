@@ -2182,9 +2182,13 @@ export {
 export type { ProjectWorkStore, ProjectLogAppendInput } from './engine/project/log-service.js';
 export {
   ProjectInvariantsService,
+  applyProjectInvariantsText,
   assertInvariantsLimit,
+  assertInvariantItemLimit,
   ProjectInvariantsLimitExceededError,
   ProjectInvariantsNotFoundError,
+  ProjectInvariantsValidationError,
+  ProjectInvariantNotFoundError,
 } from './engine/project/invariants-service.js';
 export type { ProjectInvariantsState } from './engine/project/invariants-service.js';
 export { publishProjectUpdated } from './engine/project/events.js';

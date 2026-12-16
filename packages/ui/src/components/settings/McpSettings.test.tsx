@@ -47,6 +47,8 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('@/lib/api/synthApi', () => ({ synthApi: mocks }))
+const confirmMock = vi.hoisted(() => vi.fn(async () => true))
+vi.mock('@/lib/confirm', () => ({ confirm: confirmMock }))
 // Стабильный notify (не в deps, но так предсказуемее).
 vi.mock('@/hooks/useNotification', () => ({
   useNotification: () => ({ notify: mocks.notify }),
@@ -759,6 +761,11 @@ describe('McpSettings — reset через API (ADR-072)', () => {
     expect(availabilityReset).not.toBeNull()
     expect(policyReset).not.toBeNull()
     expect(networkReset).not.toBeNull()
+
+    confirmMock.mockResolvedValueOnce(false)
+    await act(async () => { availabilityReset.click() })
+    await act(async () => {})
+    expect(mocks.resetMcpSettings).not.toHaveBeenCalled()
 
     await act(async () => { availabilityReset.click() })
     await act(async () => {})

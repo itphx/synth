@@ -44,6 +44,8 @@ type ProjectRow = {
   description: string;
   current_task: string;
   invariants: string;
+  /** Список инвариантов проекта (jsonb-массив; NULL — legacy). */
+  invariants_list: unknown;
   icon: string | null;
   color: string | null;
   workspace: string | null;
@@ -101,6 +103,7 @@ function rowToProject(row: ProjectRow): ProjectEntity {
     description: row.description ?? '',
     currentTask: row.current_task ?? '',
     invariants: row.invariants ?? '',
+    invariantsList: (row.invariants_list ?? undefined) as ProjectEntity['invariantsList'],
     // Нормализация метаданных при чтении (паритет с `ProjectStore.load`):
     // невалидные/legacy-ключи → `undefined`.
     icon: normalizeIconKey(row.icon),
@@ -129,13 +132,13 @@ function rowToProject(row: ProjectRow): ProjectEntity {
 async function writeProject(tx: PostgresExecutor, project: ProjectEntity): Promise<void> {
   await tx.query(
     `INSERT INTO projects (
-       id, name, owner_id, description, current_task, invariants, icon, color,
+       id, name, owner_id, description, current_task, invariants, invariants_list, icon, color,
        workspace, plan, log, status_messages, repos, mcp, skills, memory,
        llm, group_members, everyone_role, archived_at, created_at, updated_at
      ) VALUES (
-       $1, $2, $3, $4, $5, $6, $7, $8,
-       $9, $10::jsonb, $11::jsonb, $12::jsonb, $13::jsonb, $14::jsonb, $15::jsonb, $16::jsonb,
-       $17::jsonb, $18::jsonb, $19, $20, $21, $22
+       $1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9,
+       $10, $11::jsonb, $12::jsonb, $13::jsonb, $14::jsonb, $15::jsonb, $16::jsonb, $17::jsonb,
+       $18::jsonb, $19::jsonb, $20, $21, $22, $23
      )
      ON CONFLICT (id) DO UPDATE SET
        name = EXCLUDED.name,
@@ -143,6 +146,7 @@ async function writeProject(tx: PostgresExecutor, project: ProjectEntity): Promi
        description = EXCLUDED.description,
        current_task = EXCLUDED.current_task,
        invariants = EXCLUDED.invariants,
+       invariants_list = EXCLUDED.invariants_list,
        icon = EXCLUDED.icon,
        color = EXCLUDED.color,
        workspace = EXCLUDED.workspace,
@@ -165,6 +169,7 @@ async function writeProject(tx: PostgresExecutor, project: ProjectEntity): Promi
       project.description ?? '',
       project.currentTask ?? '',
       project.invariants ?? '',
+      jsonbParam(project.invariantsList ?? null),
       project.icon ?? null,
       project.color ?? null,
       project.workspace ?? null,

@@ -332,3 +332,127 @@ describe('F-P3: addedAllowRules/revokedAllowRules — таблица пар tool
     expect(addedAllowRules(before, after)).toEqual(revokedAllowRules(after, before));
   });
 });
+
+describe('ADR-029: settings.permissionRuleMeta — авторство и время allow-правил (PATCH)', () => {
+  let tmpDir: string;
+  let world: TestWorld;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-session-permission-meta-'));
+    world = await buildWorld(tmpDir);
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  const metaOf = async () =>
+    (await world.sessionManager.getSessionMeta(world.sessionId))!.settings.permissionRuleMeta;
+
+  it('выдача объектного allow-правила → запись с by/at', async () => {
+    const res = await patch(world, { userId: 'owner' }, {
+      permission: { rules: { read_file: { '/a': 'allow' } } },
+    });
+    expect(res.status).toBe(200);
+    const meta = await metaOf();
+    expect(meta).toHaveLength(1);
+    expect(meta![0]).toMatchObject({ tool: 'read_file', pattern: '/a', by: 'owner' });
+    expect(Number.isNaN(Date.parse(meta![0]!.at))).toBe(false);
+  });
+
+  it('выдача правила тула целиком → запись без pattern', async () => {
+    await patch(world, { userId: 'owner' }, { permission: { rules: { execute_shell: 'allow' } } });
+    const meta = await metaOf();
+    expect(meta).toEqual([expect.objectContaining({ tool: 'execute_shell', by: 'owner' })]);
+    expect(meta![0]!.pattern).toBeUndefined();
+  });
+
+  it('снятие правила удаляет его запись; без allow-правил мета очищается', async () => {
+    await patch(world, { userId: 'owner' }, {
+      permission: { rules: { read_file: { '/a': 'allow' }, write_file: 'allow' } },
+    });
+    expect(await metaOf()).toHaveLength(2);
+
+    await patch(world, { userId: 'owner' }, {
+      permission: { rules: { write_file: 'allow' } },
+    });
+    const meta = await metaOf();
+    expect(meta).toEqual([expect.objectContaining({ tool: 'write_file' })]);
+    expect(meta!.some((m) => m.tool === 'read_file')).toBe(false);
+
+    await patch(world, { userId: 'owner' }, { permission: { rules: {} } });
+    expect(await metaOf()).toBeUndefined();
+  });
+
+  it('tool-wide снимает записи покрытых паттернов; выживший паттерн сохраняет by/at', async () => {
+    await patch(world, { userId: 'owner' }, {
+      permission: { rules: { read_file: { '/a': 'allow', '/b': 'allow' } } },
+    });
+    const before = await metaOf();
+    const aBefore = before!.find((m) => m.pattern === '/a')!;
+    const bBefore = before!.find((m) => m.pattern === '/b')!;
+
+    await patch(world, { userId: 'admin', role: 'ADMIN' }, {
+      permission: { rules: { read_file: { '/a': 'deny', '/b': 'allow' } } },
+    });
+    const afterRemove = await metaOf();
+    expect(afterRemove).toEqual([
+      expect.objectContaining({ tool: 'read_file', pattern: '/b', by: 'owner', at: bBefore.at }),
+    ]);
+
+    // Расширение до правила тула целиком: паттерны сняты, одна запись tool-wide.
+    await patch(world, { userId: 'admin', role: 'ADMIN' }, {
+      permission: { rules: { read_file: 'allow' } },
+    });
+    const afterWide = await metaOf();
+    expect(afterWide).toHaveLength(1);
+    expect(afterWide![0]).toMatchObject({ tool: 'read_file', by: 'admin' });
+    expect(afterWide![0]!.pattern).toBeUndefined();
+    expect(afterWide![0]!.at >= bBefore.at).toBe(true);
+    expect(aBefore.at).toBeTruthy();
+  });
+
+  it('повторная выдача после снятия обновляет by/at', async () => {
+    await patch(world, { userId: 'owner' }, {
+      permission: { rules: { read_file: { '/a': 'allow' } } },
+    });
+    await patch(world, { userId: 'owner' }, { permission: { rules: {} } });
+    expect(await metaOf()).toBeUndefined();
+
+    await patch(world, { userId: 'admin', role: 'ADMIN' }, {
+      permission: { rules: { read_file: { '/a': 'allow' } } },
+    });
+    const meta = await metaOf();
+    expect(meta).toEqual([expect.objectContaining({ tool: 'read_file', pattern: '/a', by: 'admin' })]);
+  });
+
+  it('эхо снимка настроек (в т.ч. клиентское permissionRuleMeta) мету не перетирает', async () => {
+    await patch(world, { userId: 'owner' }, {
+      permission: { rules: { read_file: { '/a': 'allow' } } },
+    });
+    const first = (await metaOf())![0]!;
+
+    const res = await patch(world, { userId: 'owner' }, {
+      permission: { rules: { read_file: { '/a': 'allow' } } },
+      permissionRuleMeta: [{ tool: 'read_file', pattern: '/a', by: 'attacker', at: '1999-01-01T00:00:00.000Z' }],
+    });
+    expect(res.status).toBe(200);
+    const meta = await metaOf();
+    expect(meta).toEqual([first]);
+  });
+
+  it('правила не менялись — записи выживших правил сохраняют прежние by/at', async () => {
+    await patch(world, { userId: 'owner' }, {
+      permission: { rules: { read_file: { '/a': 'allow' } } },
+    });
+    const first = (await metaOf())![0]!;
+
+    await patch(world, { userId: 'owner' }, {
+      permission: { rules: { read_file: { '/a': 'allow', '/b': 'allow' } } },
+    });
+    const meta = await metaOf();
+    expect(meta).toHaveLength(2);
+    expect(meta!.find((m) => m.pattern === '/a')).toEqual(first);
+    expect(meta!.find((m) => m.pattern === '/b')).toMatchObject({ by: 'owner' });
+  });
+});

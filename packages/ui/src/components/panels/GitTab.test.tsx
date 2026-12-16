@@ -54,6 +54,8 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('@/lib/api/synthApi', () => ({ synthApi: mocks }))
+const confirmMock = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/confirm', () => ({ confirm: confirmMock }))
 vi.mock('@/hooks/useNotification', () => ({ useNotification: () => ({ notify: mocks.notify }) }))
 
 import { I18nProvider, useI18nStore } from '@/lib/i18n'
@@ -115,6 +117,7 @@ async function renderGitTab(): Promise<HTMLElement> {
 }
 
 beforeEach(() => {
+  confirmMock.mockResolvedValue(true)
   mocks.getProjects.mockResolvedValue([PROJECT])
   // Список проектов пагинирован: страница повторяет данные списка.
   mocks.getProjectsPage.mockImplementation(async () => ({
@@ -483,7 +486,16 @@ describe('GitTab — 409 «путь занят»: actionable-действия п
 
     expect(document.querySelector('[data-testid="git-occupied-delete-retry"]')).not.toBeNull()
 
+    confirmMock.mockResolvedValueOnce(false)
     await clickTestId('git-occupied-delete-retry')
+    await act(async () => {})
+    expect(confirmMock).toHaveBeenCalledWith(
+      expect.objectContaining({ title: enDict['git.occupied.deleteConfirmTitle'], variant: 'danger' }),
+    )
+    expect(mocks.deleteEntry).not.toHaveBeenCalled()
+
+    await clickTestId('git-occupied-delete-retry')
+    await act(async () => {})
 
     expect(mocks.deleteEntry).toHaveBeenCalledWith('p1', 'half')
     expect(mocks.cloneGitRepo).toHaveBeenCalledTimes(2)

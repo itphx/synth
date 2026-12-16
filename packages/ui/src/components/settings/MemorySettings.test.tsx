@@ -1238,16 +1238,25 @@ describe('MemorySettings — действия с провайдером (ADR-160
     expect(mocks.getMemoryStatus.mock.calls.length).toBeGreaterThan(statusCalls)
   })
 
-  it('«Очистить данные» проекта: inline-подтверждение → clearProviderData({projectId}) и итог', async () => {
+  it('«Очистить данные» проекта: подтверждение через confirm() → clearProviderData({projectId}) и итог', async () => {
     const container = await renderSettings()
     await pickProject(container)
 
+    mocks.confirm.mockResolvedValueOnce(false)
     await clickTestId(container, 'memory-clear-project')
-    expect(byTestId(container, 'memory-clear-confirm-block')).toBeTruthy()
+    await flush()
+    expect(mocks.confirm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: enDict['settings.memory.actions.clearConfirmTitle'],
+        message: enDict['settings.memory.actions.clearConfirmProject'],
+        variant: 'danger',
+      }),
+    )
     expect(mocks.clearProviderData).not.toHaveBeenCalled()
 
     const statusCalls = mocks.getMemoryStatus.mock.calls.length
-    await clickTestId(container, 'memory-clear-confirm')
+    await clickTestId(container, 'memory-clear-project')
+    await flush()
 
     expect(mocks.clearProviderData).toHaveBeenCalledWith('synth-memory', {
       projectId: 'project-1',
@@ -1262,10 +1271,10 @@ describe('MemorySettings — действия с провайдером (ADR-160
     const container = await renderSettings()
     await pickProject(container)
 
+    mocks.confirm.mockResolvedValueOnce(false)
     await clickTestId(container, 'memory-clear-project')
-    await clickTestId(container, 'memory-clear-cancel')
+    await flush()
 
-    expect(byTestId(container, 'memory-clear-confirm-block')).toBeNull()
     expect(mocks.clearProviderData).not.toHaveBeenCalled()
   })
 
@@ -1273,10 +1282,10 @@ describe('MemorySettings — действия с провайдером (ADR-160
     const container = await renderSettings()
 
     await clickTestId(container, 'memory-clear-instance')
-    expect(byTestId(container, 'memory-clear-confirm-block')?.textContent).toContain(
+    await flush()
+    expect(String(mocks.confirm.mock.calls[0]?.[0]?.message)).toContain(
       'ALL facts and indexes',
     )
-    await clickTestId(container, 'memory-clear-confirm')
 
     expect(mocks.clearProviderData).toHaveBeenCalledWith('synth-memory', { scope: 'instance' })
   })
@@ -1289,7 +1298,7 @@ describe('MemorySettings — действия с провайдером (ADR-160
     await pickProject(container)
 
     await clickTestId(container, 'memory-clear-project')
-    await clickTestId(container, 'memory-clear-confirm')
+    await flush()
 
     expect(byTestId(container, 'memory-clear-error')?.textContent).toBe(
       'Not enough rights to clear provider data',
@@ -1302,7 +1311,7 @@ describe('MemorySettings — действия с провайдером (ADR-160
     await pickProject(container)
 
     await clickTestId(container, 'memory-clear-project')
-    await clickTestId(container, 'memory-clear-confirm')
+    await flush()
 
     expect(byTestId(container, 'memory-clear-error')?.textContent).toBe(
       'Failed to clear provider data: boom',

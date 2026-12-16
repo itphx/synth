@@ -2,13 +2,13 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { projectCreateTool, projectAttachTool, projectUpdateTool, projectWorkspaceSetTool, projectLogWriteTool, projectLogReadTool, projectInvariantsReadTool, projectInvariantsWriteTool } from './project-manage.js';
+import { projectCreateTool, projectAttachTool, projectUpdateTool, projectWorkspaceSetTool, projectLogWriteTool, projectLogReadTool, projectInvariantsReadTool, projectInvariantsWriteTool, projectInvariantsAddTool, projectInvariantsUpdateTool, projectInvariantsRemoveTool } from './project-manage.js';
 import { SessionManager } from '../../sessions/manager.js';
 import { FileStore } from '../../storage/file-store.js';
 import { ProjectStore } from '../../storage/project-store.js';
 import { EventBus } from '../../events/bus.js';
 import type { Message, ToolContext } from '@itphx/synth-shared';
-import { generateId, makeTextPart, MessageRole, nowISO, ProjectRole } from '@itphx/synth-shared';
+import { generateId, makeTextPart, MessageRole, nowISO, ProjectRole, MARKDOWN_LIMITS } from '@itphx/synth-shared';
 import { RemoteError } from '../../remote/types.js';
 // PROP-141 (Часть D): сервис переноса сессии между проектами + реестр прогонов.
 import { SessionMoveService } from '../../sessions/move-service.js';
@@ -397,6 +397,77 @@ describe('project_log / project_invariants', () => {
     expect(project.invariantsMeta?.createdBy).toBe('u1');
     expect(project.invariantsMeta?.updatedBy).toBe('u1');
     expect(project.invariantsMeta?.createdAt).toBeTruthy();
+    // Текстовая запись — один элемент списка с автором.
+    expect(project.invariantsList).toHaveLength(1);
+    expect(project.invariantsList![0]!.text).toBe('Правило 1');
+    expect(project.invariantsList![0]!.createdBy).toBe('u1');
+  });
+
+  it('project_invariants_add/update/remove ведут список элементов', async () => {
+    const events: Array<Record<string, unknown>> = [];
+    eventBus.subscribe(sessionId, (e) => { events.push(e.data); });
+
+    const added = await projectInvariantsAddTool.execute({ text: 'Правило 1' }, makeCtx());
+    expect(added.isError).toBeUndefined();
+    const firstId = (added.metadata as { id: string }).id;
+    expect(firstId).toBeTruthy();
+    expect(added.content).toContain(firstId);
+
+    const second = await projectInvariantsAddTool.execute({ text: 'Правило 2' }, makeCtx());
+    expect(second.isError).toBeUndefined();
+    let project = (await projectStore.load(projectId))!;
+    expect(project.invariantsList).toHaveLength(2);
+    expect(project.invariants).toBe('Правило 1\n\nПравило 2');
+
+    const updated = await projectInvariantsUpdateTool.execute(
+      { id: firstId, text: 'Правило 1 (правка)' },
+      makeCtx(),
+    );
+    expect(updated.isError).toBeUndefined();
+    expect(updated.metadata?.i18n).toMatchObject({ key: 'project.invariants_updated' });
+    project = (await projectStore.load(projectId))!;
+    const changed = project.invariantsList!.find((i) => i.id === firstId)!;
+    expect(changed.text).toBe('Правило 1 (правка)');
+    expect(changed.createdBy).toBe('u1');
+    expect(changed.updatedBy).toBe('u1');
+    expect(project.invariants).toBe('Правило 1 (правка)\n\nПравило 2');
+
+    const read = await projectInvariantsReadTool.execute({}, makeCtx());
+    expect(read.content).toBe('Правило 1 (правка)\n\nПравило 2');
+
+    const removed = await projectInvariantsRemoveTool.execute({ id: firstId }, makeCtx());
+    expect(removed.isError).toBeUndefined();
+    project = (await projectStore.load(projectId))!;
+    expect(project.invariantsList).toHaveLength(1);
+    expect(project.invariants).toBe('Правило 2');
+    expect(events).toHaveLength(4);
+    for (const event of events) expect(event.kind).toBe('invariants');
+  });
+
+  it('project_invariants_add/update/remove: ошибки лимита и not found', async () => {
+    const tooLong = await projectInvariantsAddTool.execute(
+      { text: 'x'.repeat(MARKDOWN_LIMITS.invariantItem + 1) },
+      makeCtx(),
+    );
+    expect(tooLong.isError).toBe(true);
+    expect(tooLong.metadata?.i18n).toMatchObject({ key: 'project.invariants_save_error' });
+
+    const missingUpdate = await projectInvariantsUpdateTool.execute(
+      { id: 'nope', text: 'x' },
+      makeCtx(),
+    );
+    expect(missingUpdate.isError).toBe(true);
+    expect(missingUpdate.metadata?.i18n).toEqual({
+      key: 'project.invariants_item_not_found',
+      params: { id: 'nope' },
+    });
+
+    const missingRemove = await projectInvariantsRemoveTool.execute({ id: 'nope' }, makeCtx());
+    expect(missingRemove.isError).toBe(true);
+    expect(missingRemove.metadata?.i18n).toEqual({
+      key: 'project.invariants_item_not_found',
+      params: { id: 'nope' },
+    });
   });
 });
 
@@ -1243,6 +1314,21 @@ describe('PROP-154 (Ф1): архивный проект — пишущие ту�
     const result = await projectInvariantsWriteTool.execute({ invariants: 'нельзя' }, makeCtx());
     expect(result.isError).toBe(true);
     expect(result.metadata?.i18n).toEqual({ key: 'project.archived' });
+    expect((await projectStore.load(projectId))!.invariants).toBe('Правило до архива');
+  });
+
+  it('project_invariants_add/update/remove на архивном проекте → project.archived', async () => {
+    const added = await projectInvariantsAddTool.execute({ text: 'нельзя' }, makeCtx());
+    expect(added.isError).toBe(true);
+    expect(added.metadata?.i18n).toEqual({ key: 'project.archived' });
+
+    const updated = await projectInvariantsUpdateTool.execute({ id: 'legacy', text: 'нельзя' }, makeCtx());
+    expect(updated.isError).toBe(true);
+    expect(updated.metadata?.i18n).toEqual({ key: 'project.archived' });
+
+    const removed = await projectInvariantsRemoveTool.execute({ id: 'legacy' }, makeCtx());
+    expect(removed.isError).toBe(true);
+    expect(removed.metadata?.i18n).toEqual({ key: 'project.archived' });
     expect((await projectStore.load(projectId))!.invariants).toBe('Правило до архива');
   });
 

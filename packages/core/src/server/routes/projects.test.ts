@@ -916,11 +916,19 @@ describe('Project API Routes — invariantsMeta (авторство инвари
       const body = (await res.json()) as {
         invariants: string;
         invariants_meta: { createdBy?: string; createdAt?: string; updatedBy?: string; updatedAt?: string } | null;
+        invariants_list: Array<{ id: string; text: string; createdBy?: string; createdAt?: string }>;
       };
       expect(body.invariants).toBe('# Правила');
       expect(body.invariants_meta?.createdBy).toBe('alice');
       expect(body.invariants_meta?.createdAt).toBeTruthy();
       expect(body.invariants_meta?.updatedBy).toBe('alice');
+      // Текстовая запись — один элемент списка + производная строка.
+      expect(body.invariants_list).toHaveLength(1);
+      expect(body.invariants_list[0]!.text).toBe('# Правила');
+      expect(body.invariants_list[0]!.createdBy).toBe('alice');
+      expect(body.invariants_list[0]!.createdAt).toBeTruthy();
+      const stored = (await store.load(project.id))!;
+      expect(stored.invariantsList?.[0]?.text).toBe('# Правила');
 
       // Повторная запись тем же текстом — запись: мета обновляется, автор сохранён.
       const again = await app.request(`/api/v2/projects/${project.id}`, {
@@ -931,6 +939,61 @@ describe('Project API Routes — invariantsMeta (авторство инвари
       const b2 = (await again.json()) as typeof body;
       expect(b2.invariants_meta?.createdBy).toBe('alice');
       expect(b2.invariants_meta?.updatedBy).toBe('alice');
+      expect(b2.invariants_list).toHaveLength(1);
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('PUT /:id с invariants: пустой текст → пустой список, превышение лимита → 400', async () => {
+    const tmpDir = await mkdtemp(join(tmpdir(), 'synth-projects-invmeta-2-'));
+    const store = new ProjectStore({ dataDir: tmpDir });
+    try {
+      const project = store.create('P', 'alice');
+      await store.save(project);
+      const app = new Hono();
+      app.route(
+        '/api/v2/projects',
+        createProjectRoutes(createMockAuth(), store, undefined, {
+          getCurrentUserId: () => 'alice',
+        }),
+      );
+
+      const set = await app.request(`/api/v2/projects/${project.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ invariants: 'Правило' }),
+      });
+      expect(set.status).toBe(200);
+      const setBody = (await set.json()) as {
+        invariants: string;
+        invariants_list: Array<{ id: string; text: string }>;
+      };
+      expect(setBody.invariants).toBe('Правило');
+      expect(setBody.invariants_list).toHaveLength(1);
+      expect(setBody.invariants_list[0]!.text).toBe('Правило');
+
+      const cleared = await app.request(`/api/v2/projects/${project.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ invariants: '' }),
+      });
+      expect(cleared.status).toBe(200);
+      const clearedBody = (await cleared.json()) as {
+        invariants: string;
+        invariants_list: unknown[];
+      };
+      expect(clearedBody.invariants).toBe('');
+      expect(clearedBody.invariants_list).toEqual([]);
+
+      const tooLong = await app.request(`/api/v2/projects/${project.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ invariants: 'x'.repeat(64 * 1024 + 1) }),
+      });
+      expect(tooLong.status).toBe(400);
+      const errBody = (await tooLong.json()) as { error: { code: string } };
+      expect(errBody.error.code).toBe('VALIDATION_ERROR');
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }

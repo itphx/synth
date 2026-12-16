@@ -2,6 +2,8 @@ import { useState } from 'react'
 
 import type { McpRegistryEntry, McpRemoteMode } from '@itphx/synth-shared'
 import type { McpServerConfig } from '@/lib/api/synthApi'
+import { confirm } from '@/lib/confirm'
+import { useI18n } from '@/lib/i18n'
 
 export const EMPTY_MCP_CONFIG: McpServerConfig = { type: 'http' }
 
@@ -49,6 +51,7 @@ export function useMcpRegistryEditor({
   onOpen,
   onClose,
 }: UseMcpRegistryEditorOptions) {
+  const { t } = useI18n()
   const [editing, setEditing] = useState<string | null>(null)
   const [formName, setFormName] = useState('')
   const [formConfig, setFormConfig] = useState<McpServerConfig>(EMPTY_MCP_CONFIG)
@@ -57,7 +60,6 @@ export function useMcpRegistryEditor({
   /** PROP-125: режим доставки сервера в локальные сессии гибрида. */
   const [formRemoteMode, setFormRemoteMode] = useState<McpRemoteMode>(DEFAULT_MCP_REMOTE_MODE)
   const [savingForm, setSavingForm] = useState(false)
-  const [deleteTarget, setDeleteTarget] = useState<McpRegistryEntry | null>(null)
 
   const updateConfig = (patch: Partial<McpServerConfig>) => {
     setFormConfig((prev) => ({ ...prev, ...patch }))
@@ -113,14 +115,21 @@ export function useMcpRegistryEditor({
     }
   }
 
-  const handleDeleteConfirm = async () => {
-    if (!deleteTarget) return
+  /** Удаление записи реестра — через единый глобальный `confirm()`. */
+  const requestDelete = async (entry: McpRegistryEntry): Promise<void> => {
+    const ok = await confirm({
+      title: t('mcp.deleteConfirm'),
+      message: t('mcp.deleteConfirmMessage', { name: entry.name }),
+      confirmLabel: t('common.delete'),
+      variant: 'danger',
+      icon: 'delete-bin',
+    })
+    if (!ok) return
     try {
-      await deleteEntry(deleteTarget.id)
+      await deleteEntry(entry.id)
     } catch (err) {
       onError?.(err instanceof Error ? err.message : 'unknown', err)
     }
-    setDeleteTarget(null)
   }
 
   return {
@@ -136,13 +145,11 @@ export function useMcpRegistryEditor({
     formRemoteMode,
     setFormRemoteMode,
     savingForm,
-    deleteTarget,
-    setDeleteTarget,
     updateConfig,
     openAdd,
     openEdit,
     closeForm,
     handleSave,
-    handleDeleteConfirm,
+    requestDelete,
   }
 }

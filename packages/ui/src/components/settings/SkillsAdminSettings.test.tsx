@@ -43,6 +43,8 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('@/lib/api/synthApi', () => ({ synthApi: mocks }))
+const confirmMock = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/confirm', () => ({ confirm: confirmMock }))
 vi.mock('@/hooks/useNotification', () => ({
   useNotification: () => ({ notify: mocks.notify }),
 }))
@@ -117,6 +119,7 @@ async function renderSettings(): Promise<HTMLElement> {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  confirmMock.mockResolvedValue(true)
   mocks.getSkills.mockResolvedValue({ skills: [summary('api-review')], diagnostics: [] })
   mocks.getSkill.mockResolvedValue(detail('api-review'))
   mocks.createSkill.mockResolvedValue(detail('new-skill'))
@@ -433,22 +436,28 @@ describe('SkillsAdminSettings — админ-реестр скиллов (ADR-12
     expect(mocks.updateSkillsSettings).toHaveBeenCalledWith({ trustedProjectDirs: null })
   })
 
-  it('удаление instance-скилла подтверждается через ConfirmDialog', async () => {
+  it('удаление instance-скилла подтверждается через global confirm()', async () => {
     const container = await renderSettings()
     const del = container.querySelector('[data-testid="skills-admin-delete-api-review"]') as HTMLButtonElement
+
+    confirmMock.mockResolvedValueOnce(false)
     await act(async () => {
       del.click()
     })
+    await act(async () => {})
+    expect(confirmMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: enDict['skillsAdmin.deleteConfirm'],
+        message: enDict['skillsAdmin.deleteConfirmMessage'].replace('{name}', 'api-review'),
+        variant: 'danger',
+      }),
+    )
+    expect(mocks.deleteSkill).not.toHaveBeenCalled()
 
-    const confirm = [...document.body.querySelectorAll('button')].find(
-      (b) => b.textContent?.trim() === 'Delete',
-    ) as HTMLButtonElement | undefined
-    expect(confirm).toBeTruthy()
     await act(async () => {
-      confirm!.click()
+      del.click()
     })
     await act(async () => {})
-
     expect(mocks.deleteSkill).toHaveBeenCalledWith('api-review')
   })
 })

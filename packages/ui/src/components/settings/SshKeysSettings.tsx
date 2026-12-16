@@ -10,11 +10,11 @@ import {
   type SshSettings,
 } from '@/lib/api/synthApi'
 import { useI18n } from '@/lib/i18n'
+import { confirm } from '@/lib/confirm'
 import { useNotification } from '@/hooks/useNotification'
 import { cn } from '@/lib/utils'
 import { Icon } from '../icon/Icon'
 import { Button } from '../ui/button'
-import { ConfirmDialog } from '../ui/confirm-dialog'
 import { TooltipProvider } from '../ui/tooltip'
 import { ListField, SettingsField, SettingsSection, TextArea, TextField } from '../ui/settings'
 
@@ -73,7 +73,6 @@ export function SshKeysSettings() {
   const [formErrors, setFormErrors] = useState<EditorErrors>({})
   const [saveError, setSaveError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
-  const [deleteTarget, setDeleteTarget] = useState<SSHKeyMetaData | null>(null)
   // PROP-124: режим инстанса (`tools`|`agent`) — переключатель в шапке секции.
   const [settings, setSettings] = useState<SshSettings | null>(null)
   const [modeSaving, setModeSaving] = useState(false)
@@ -281,17 +280,26 @@ export function SshKeysSettings() {
     }
   }
 
-  const handleDeleteConfirm = async () => {
-    if (!deleteTarget) return
+  const handleDelete = async (key: SSHKeyMetaData) => {
+    const agentsWarning =
+      key.agentIds.length > 0
+        ? `\n${t('sshKeys.deleteConfirmAgents', { agents: linkedAgentsLabel(key) })}`
+        : ''
+    const ok = await confirm({
+      title: t('sshKeys.deleteTitle'),
+      message: `${t('sshKeys.deleteConfirm', { name: key.name })}${agentsWarning}`,
+      confirmLabel: t('common.delete'),
+      variant: 'danger',
+      icon: 'delete-bin',
+    })
+    if (!ok) return
     try {
-      await synthApi.deleteSshKey(deleteTarget.id)
+      await synthApi.deleteSshKey(key.id)
       await load()
       notify({ text: t('sshKeys.deleted'), type: 'success', category: 'system' })
     } catch (err) {
-      const message = describeError(err, { id: deleteTarget.id })
+      const message = describeError(err, { id: key.id })
       notify({ text: t('sshKeys.deleteError', { error: message }), type: 'error', category: 'error' })
-    } finally {
-      setDeleteTarget(null)
     }
   }
 
@@ -605,7 +613,7 @@ export function SshKeysSettings() {
                     variant="ghost"
                     size="sm"
                     className="shrink-0 min-h-[var(--control-height)] min-w-[var(--control-height)] hover:text-destructive"
-                    onClick={() => setDeleteTarget(key)}
+                    onClick={() => void handleDelete(key)}
                     title={t('common.delete')}
                     aria-label={t('common.delete')}
                     data-testid={`ssh-key-delete-${key.id}`}
@@ -618,23 +626,6 @@ export function SshKeysSettings() {
           </div>
         )}
       </SettingsSection>
-
-      <ConfirmDialog
-        open={deleteTarget !== null}
-        onOpenChange={() => setDeleteTarget(null)}
-        title={t('sshKeys.deleteTitle')}
-        message={deleteTarget ? t('sshKeys.deleteConfirm', { name: deleteTarget.name }) : ''}
-        confirmLabel={t('common.delete')}
-        variant="danger"
-        icon="delete-bin"
-        onConfirm={() => void handleDeleteConfirm()}
-      >
-        {deleteTarget && deleteTarget.agentIds.length > 0 && (
-          <p className="text-xs text-muted-foreground min-w-0 break-words">
-            {t('sshKeys.deleteConfirmAgents', { agents: linkedAgentsLabel(deleteTarget) })}
-          </p>
-        )}
-      </ConfirmDialog>
     </>
     </TooltipProvider>
   )

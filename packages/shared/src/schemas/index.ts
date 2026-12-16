@@ -258,6 +258,16 @@ export const sessionSettingsSchema = z.object({
   // === Микро-слой (ADR-035/ADR-084) ===
   /** ADR-084: per-session гейт decision-уровня микро-каскада (undefined → config.decision.enabled). */
   decisionFirst: z.boolean().optional(),
+  /**
+   * ADR-029: метаданные сессионных allow-правил (автор/время выдачи).
+   * Server-managed, аддитивное поле — не режется схемой настроек.
+   */
+  permissionRuleMeta: z.array(z.object({
+    tool: z.string(),
+    pattern: z.string().optional(),
+    by: z.string().optional(),
+    at: z.string(),
+  })).optional(),
 });
 
 export const sessionCreateSchema = z.object({
@@ -1821,9 +1831,25 @@ export const projectInvariantsUpdateSchema = z
   })
   .strict();
 
+/** Новый элемент списка инвариантов проекта (лимит `MARKDOWN_LIMITS.invariantItem`). */
+export const projectInvariantCreateSchema = z
+  .object({
+    text: z.string().min(1).max(MARKDOWN_LIMITS.invariantItem),
+  })
+  .strict();
+
+/** Правка текста элемента списка инвариантов проекта. */
+export const projectInvariantUpdateSchema = z
+  .object({
+    text: z.string().min(1).max(MARKDOWN_LIMITS.invariantItem),
+  })
+  .strict();
+
 export type ProjectLogCreateRequest = z.infer<typeof projectLogCreateSchema>;
 export type ProjectLogUpdateRequest = z.infer<typeof projectLogUpdateSchema>;
 export type ProjectInvariantsUpdateRequest = z.infer<typeof projectInvariantsUpdateSchema>;
+export type ProjectInvariantCreateRequest = z.infer<typeof projectInvariantCreateSchema>;
+export type ProjectInvariantUpdateRequest = z.infer<typeof projectInvariantUpdateSchema>;
 
 // --- Единый слой секретов (PROP-145 шаг 2b): тела HTTP-контура «Секреты» ---
 //

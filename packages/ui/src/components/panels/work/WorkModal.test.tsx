@@ -37,6 +37,9 @@ const mocks = vi.hoisted(() => ({
   updateProjectLogEntry: vi.fn(),
   deleteProjectLogEntry: vi.fn(),
   putProjectInvariants: vi.fn(),
+  createProjectInvariant: vi.fn(),
+  updateProjectInvariant: vi.fn(),
+  deleteProjectInvariant: vi.fn(),
   createSessionTodo: vi.fn(),
   updateSessionTodo: vi.fn(),
   deleteSessionTodo: vi.fn(),
@@ -96,7 +99,20 @@ beforeEach(() => {
     limit: 50,
     next_offset: null,
   })
-  mocks.getProjectInvariants.mockResolvedValue({ invariants: 'правило', updated_at: '2026-11-01T00:00:00.000Z' })
+  mocks.getProjectInvariants.mockResolvedValue({
+    invariants: '**правило**',
+    updated_at: '2026-11-01T00:00:00.000Z',
+    items: [
+      {
+        id: 'inv1',
+        text: '**правило**',
+        createdBy: 'u1',
+        createdAt: '2026-11-01T00:00:00.000Z',
+        updatedBy: 'u2',
+        updatedAt: '2026-11-02T00:00:00.000Z',
+      },
+    ],
+  })
   mocks.createSessionTodo.mockResolvedValue({ todos: [] })
   mocks.updateSessionTodo.mockResolvedValue({ todos: [] })
   mocks.deleteSessionTodo.mockResolvedValue({ todos: [] })
@@ -164,12 +180,22 @@ describe('WorkModal: вкладки рабочего окна', () => {
     expect(document.querySelector('[data-testid="work-modal-stats"]')).not.toBeNull()
   })
 
-  it('вкладка «Инварианты» показывает редактор с текущим текстом', async () => {
+  it('вкладка «Инварианты» показывает список с Markdown-рендером и подробностями', async () => {
     await render(
       <WorkModal open onOpenChange={() => {}} projectId="p1" initialTab="invariants" testId="wm" />,
     )
-    const textarea = document.querySelector('[data-testid="work-modal-invariants-markdown-textarea"]') as HTMLTextAreaElement
-    expect(textarea?.value).toBe('правило')
+    expect(document.querySelector('[data-testid="work-modal-invariants"]')).not.toBeNull()
+    const text = document.querySelector('[data-testid="work-modal-invariants-item-inv1-text"]')!
+    expect(text).not.toBeNull()
+    expect(text.getAttribute('data-markdown-mode')).toBe('render')
+    expect(text.textContent).toContain('правило')
+    const details = document.querySelector('[data-testid="work-modal-invariants-item-inv1-details"]')!
+    expect(details.textContent).toContain(enDict['projectTab.invariants.field.createdBy'])
+    expect(details.textContent).toContain('u1')
+    expect(details.textContent).toContain(enDict['projectTab.invariants.field.createdAt'])
+    expect(details.textContent).toContain(formatDateTime('2026-11-01T00:00:00.000Z', 'en'))
+    expect(details.textContent).toContain(enDict['projectTab.invariants.field.id'])
+    expect(details.textContent).toContain('inv1')
   })
 
   it('canEdit=false: доска только для чтения', async () => {
@@ -200,6 +226,171 @@ describe('WorkModal: вкладки рабочего окна', () => {
     mocks.getProjectPlan.mockRejectedValue(new Error('boom'))
     await render(<WorkModal open onOpenChange={() => {}} projectId="p1" initialTab="board" testId="wm" />)
     expect(document.querySelector('[data-testid="work-modal-error"]')!.textContent).toContain('Failed to load')
+  })
+})
+
+describe('WorkModal: вкладка «Инварианты» (PROP-054)', () => {
+  const setTextAreaValue = async (el: HTMLTextAreaElement, value: string) => {
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')!.set!
+    await act(async () => {
+      setter.call(el, value)
+      el.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  }
+
+  it('canEdit=true: добавление инварианта через MarkdownEditor', async () => {
+    mocks.getProjectInvariants.mockResolvedValue({
+      invariants: '**правило**\n\nновое',
+      updated_at: '2026-11-03T00:00:00.000Z',
+      items: [
+        { id: 'inv1', text: '**правило**' },
+        { id: 'inv2', text: 'новое' },
+      ],
+    })
+    mocks.createProjectInvariant.mockResolvedValue({
+      invariants: '**правило**\n\nновое',
+      updated_at: '2026-11-03T00:00:00.000Z',
+      items: [
+        { id: 'inv1', text: '**правило**' },
+        { id: 'inv2', text: 'новое' },
+      ],
+    })
+    await render(
+      <WorkModal open onOpenChange={() => {}} projectId="p1" initialTab="invariants" canEdit testId="wm" />,
+    )
+    const add = document.querySelector('[data-testid="work-modal-invariants-add"]') as HTMLButtonElement
+    expect(add).toBeTruthy()
+    await act(async () => {
+      add.click()
+    })
+    const textarea = document.querySelector(
+      '[data-testid="work-modal-invariants-add-editor-textarea"]',
+    ) as HTMLTextAreaElement
+    expect(textarea).toBeTruthy()
+    expect(textarea.value).toBe('')
+    await setTextAreaValue(textarea, 'новое')
+    const save = document.querySelector(
+      '[data-testid="work-modal-invariants-add-editor-save"]',
+    ) as HTMLButtonElement
+    await act(async () => {
+      save.click()
+    })
+    await act(async () => {})
+    expect(mocks.createProjectInvariant).toHaveBeenCalledWith('p1', 'новое')
+    expect(document.querySelector('[data-testid="work-modal-invariants-item-inv2"]')).not.toBeNull()
+  })
+
+  it('canEdit=true: правка элемента открывает MarkdownEditor с текущим текстом', async () => {
+    mocks.updateProjectInvariant.mockResolvedValue({
+      invariants: 'новое',
+      updated_at: '2026-11-03T00:00:00.000Z',
+      items: [{ id: 'inv1', text: 'новое' }],
+    })
+    await render(
+      <WorkModal open onOpenChange={() => {}} projectId="p1" initialTab="invariants" canEdit testId="wm" />,
+    )
+    const edit = document.querySelector(
+      '[data-testid="work-modal-invariants-item-inv1-edit"]',
+    ) as HTMLButtonElement
+    expect(edit).toBeTruthy()
+    await act(async () => {
+      edit.click()
+    })
+    const textarea = document.querySelector(
+      '[data-testid="work-modal-invariants-item-inv1-editor-textarea"]',
+    ) as HTMLTextAreaElement
+    expect(textarea).toBeTruthy()
+    expect(textarea.value).toBe('**правило**')
+    await setTextAreaValue(textarea, 'новое')
+    const save = document.querySelector(
+      '[data-testid="work-modal-invariants-item-inv1-editor-save"]',
+    ) as HTMLButtonElement
+    await act(async () => {
+      save.click()
+    })
+    await act(async () => {})
+    expect(mocks.updateProjectInvariant).toHaveBeenCalledWith('p1', 'inv1', 'новое')
+    expect(
+      document.querySelector('[data-testid="work-modal-invariants-item-inv1-text"]')!.textContent,
+    ).toContain('новое')
+  })
+
+  it('canEdit=true: удаление — только после подтверждения confirmAction', async () => {
+    const confirmAction = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+    mocks.deleteProjectInvariant.mockResolvedValue({
+      invariants: '',
+      updated_at: '2026-11-03T00:00:00.000Z',
+      items: [],
+    })
+    await render(
+      <WorkModal
+        open
+        onOpenChange={() => {}}
+        projectId="p1"
+        initialTab="invariants"
+        canEdit
+        confirmAction={confirmAction}
+        testId="wm"
+      />,
+    )
+    const del = document.querySelector(
+      '[data-testid="work-modal-invariants-item-inv1-delete"]',
+    ) as HTMLButtonElement
+    expect(del).toBeTruthy()
+    await act(async () => {
+      del.click()
+    })
+    await act(async () => {})
+    expect(confirmAction).toHaveBeenCalledWith({
+      title: enDict['projectTab.invariants.deleteConfirmTitle'],
+      message: enDict['projectTab.invariants.deleteConfirmMessage'],
+    })
+    expect(mocks.deleteProjectInvariant).not.toHaveBeenCalled()
+    expect(document.querySelector('[data-testid="work-modal-invariants-item-inv1"]')).not.toBeNull()
+
+    await act(async () => {
+      del.click()
+    })
+    await act(async () => {})
+    await act(async () => {})
+    expect(mocks.deleteProjectInvariant).toHaveBeenCalledWith('p1', 'inv1')
+    expect(document.querySelector('[data-testid="work-modal-invariants-item-inv1"]')).toBeNull()
+    expect(document.querySelector('[data-testid="work-modal-invariants-empty"]')).not.toBeNull()
+  })
+
+  it('canEdit=false: кнопок правки и добавления нет', async () => {
+    await render(
+      <WorkModal open onOpenChange={() => {}} projectId="p1" initialTab="invariants" canEdit={false} testId="wm" />,
+    )
+    expect(document.querySelector('[data-testid="work-modal-invariants-add"]')).toBeNull()
+    expect(document.querySelector('[data-testid="work-modal-invariants-item-inv1-edit"]')).toBeNull()
+    expect(document.querySelector('[data-testid="work-modal-invariants-item-inv1-delete"]')).toBeNull()
+    expect(document.querySelector('[data-testid="work-modal-invariants-item-inv1-text"]')).not.toBeNull()
+  })
+
+  it('legacy-fallback: старый сервер без items — один элемент legacy', async () => {
+    mocks.getProjectInvariants.mockResolvedValue({
+      invariants: 'старое правило',
+      updated_at: '2026-11-01T00:00:00.000Z',
+    })
+    await render(
+      <WorkModal open onOpenChange={() => {}} projectId="p1" initialTab="invariants" testId="wm" />,
+    )
+    const card = document.querySelector('[data-testid="work-modal-invariants-item-legacy"]')
+    expect(card).not.toBeNull()
+    expect(card!.textContent).toContain('старое правило')
+  })
+
+  it('пустой список — пустое состояние', async () => {
+    mocks.getProjectInvariants.mockResolvedValue({
+      invariants: '',
+      updated_at: '2026-11-01T00:00:00.000Z',
+      items: [],
+    })
+    await render(
+      <WorkModal open onOpenChange={() => {}} projectId="p1" initialTab="invariants" testId="wm" />,
+    )
+    expect(document.querySelector('[data-testid="work-modal-invariants-empty"]')).not.toBeNull()
   })
 })
 

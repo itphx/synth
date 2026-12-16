@@ -151,6 +151,16 @@ export interface ProjectLlmUpdate {
   allowedModels?: ProjectLlmPair[] | null
 }
 
+/** Элемент списка инвариантов проекта (camelCase внутри `items`/`invariants_list`). */
+export interface ProjectInvariant {
+  id: string
+  text: string
+  createdBy?: string
+  createdAt?: string
+  updatedBy?: string
+  updatedAt?: string
+}
+
 export interface ProjectData {
   id: string
   /** Происхождение сущности (гибридный режим): local — локальный мир, remote — удалённый backend. */
@@ -190,6 +200,12 @@ export interface ProjectData {
     updatedBy?: string
     updatedAt?: string
   } | null
+  /**
+   * Список инвариантов проекта — источник истины `invariants` (аддитивное поле;
+   * у legacy-проекта — один элемент с id `legacy`). `invariants` — производный
+   * текст.
+   */
+  invariants_list?: ProjectInvariant[] | null
   icon: string | null
   color: string | null
   workspace: string | null
@@ -556,6 +572,8 @@ export interface ProjectInvariantsResponse {
     updatedBy?: string
     updatedAt?: string
   }
+  /** Список элементов инвариантов (аддитивное поле; у legacy — один id `legacy`). */
+  items?: ProjectInvariant[]
 }
 
 
@@ -887,6 +905,40 @@ export const projectsApi = {
     return fetchJSON<ProjectInvariantsResponse>(
       `${BASE_URL}/projects/${encodeURIComponent(projectId)}/invariants`,
       { method: 'PUT', body: JSON.stringify(body) },
+    )
+  },
+
+  /** POST /projects/:id/invariants/items — добавить элемент списка инвариантов. */
+  async createProjectInvariant(
+    projectId: string,
+    text: string,
+  ): Promise<ProjectInvariantsResponse> {
+    return fetchJSON<ProjectInvariantsResponse>(
+      `${BASE_URL}/projects/${encodeURIComponent(projectId)}/invariants/items`,
+      { method: 'POST', body: JSON.stringify({ text }) },
+    )
+  },
+
+  /** PATCH /projects/:id/invariants/items/:itemId — изменить текст элемента. */
+  async updateProjectInvariant(
+    projectId: string,
+    itemId: string,
+    text: string,
+  ): Promise<ProjectInvariantsResponse> {
+    return fetchJSON<ProjectInvariantsResponse>(
+      `${BASE_URL}/projects/${encodeURIComponent(projectId)}/invariants/items/${encodeURIComponent(itemId)}`,
+      { method: 'PATCH', body: JSON.stringify({ text }) },
+    )
+  },
+
+  /** DELETE /projects/:id/invariants/items/:itemId — удалить элемент списка. */
+  async deleteProjectInvariant(
+    projectId: string,
+    itemId: string,
+  ): Promise<ProjectInvariantsResponse> {
+    return fetchJSON<ProjectInvariantsResponse>(
+      `${BASE_URL}/projects/${encodeURIComponent(projectId)}/invariants/items/${encodeURIComponent(itemId)}`,
+      { method: 'DELETE' },
     )
   },
 

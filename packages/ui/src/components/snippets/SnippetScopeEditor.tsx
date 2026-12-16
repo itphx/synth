@@ -3,6 +3,7 @@ import { useI18n } from '@/lib/i18n'
 import { formatDateTime } from '@/lib/formatDate'
 import { snippetsApi, type Snippet, type SnippetScope } from '@/lib/api/snippets'
 import { useSnippetsStore } from '@/stores/snippetsStore'
+import { confirm } from '@/lib/confirm'
 import { PanelCard, type PanelCardBadge, type PanelCardField } from '../ui/PanelCard'
 import {
   PanelAddButton,
@@ -150,6 +151,12 @@ export function SnippetScopeEditor({
   const remove = async (snippetName: string) => {
     if (!canEdit) return
     if (scope === 'project' && !projectId) return
+    const ok = await confirm({
+      title: t('snippets.deleteConfirmTitle'),
+      message: t('snippets.deleteConfirmMessage', { name: snippetName }),
+      variant: 'danger',
+    })
+    if (!ok) return
     setSaving(true)
     setError(null)
     try {

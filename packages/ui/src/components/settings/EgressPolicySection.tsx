@@ -3,6 +3,7 @@ import type { EgressPolicy, WebhooksEgressPolicy } from '@itphx/synth-shared/typ
 
 import { synthApi, type EgressCheckResult } from '@/lib/api/synthApi'
 import { useI18n } from '@/lib/i18n'
+import { confirm } from '@/lib/confirm'
 import { useNotification } from '@/hooks/useNotification'
 import { cn } from '@/lib/utils'
 import { Icon } from '../icon/Icon'
@@ -128,6 +129,14 @@ export function EgressPolicySection({
   }
 
   const handleReset = async () => {
+    const ok = await confirm({
+      title: t('settings.confirm.resetTitle'),
+      message: t('settings.confirm.resetMessage', { name: t(titleKey) }),
+      confirmLabel: t('common.reset'),
+      variant: 'danger',
+      icon: 'refresh',
+    })
+    if (!ok) return
     setSaving(true)
     try {
       const restored = normalize(await synthApi.resetEgressPolicy(scope))

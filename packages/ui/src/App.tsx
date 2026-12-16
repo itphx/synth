@@ -413,7 +413,9 @@ function App() {
           variant={confirmOptions?.variant ?? 'default'}
           icon={confirmOptions?.icon}
           onConfirm={() => closeConfirm(true)}
-        />
+        >
+          {confirmOptions?.children}
+        </ConfirmDialog>
       </AuthGate>
       <PwaUpdatePrompt />
       {/*

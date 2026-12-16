@@ -2074,14 +2074,17 @@ export function describeProjectRepository(
       const updated = await repo.mutate('p1', (project) => {
         project.name = 'after';
         project.invariants = 'rule';
+        project.invariantsList = [{ id: 'i1', text: 'rule', createdBy: 'alice' }];
         project.updatedAt = '2024-05-01T00:00:00.000Z';
       });
 
       expect(updated?.name).toBe('after');
       expect(updated?.invariants).toBe('rule');
+      expect(updated?.invariantsList).toEqual([{ id: 'i1', text: 'rule', createdBy: 'alice' }]);
       const stored = await repo.load('p1');
       expect(stored?.name).toBe('after');
       expect(stored?.invariants).toBe('rule');
+      expect(stored?.invariantsList).toEqual([{ id: 'i1', text: 'rule', createdBy: 'alice' }]);
     });
 
     it('mutate неизвестного id → null, мутатор не вызывается', async () => {

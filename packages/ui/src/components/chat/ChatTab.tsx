@@ -1176,6 +1176,12 @@ export function ChatTab({ tab }: ChatTabProps) {
   }, [sessionId, setStickyNotes])
 
   const handleDeleteNote = useCallback(async (noteId: string) => {
+    const ok = await confirm({
+      title: t('chat.notes.deleteTitle'),
+      message: t('chat.notes.deleteConfirm'),
+      variant: 'danger',
+    })
+    if (!ok) return
     try {
       const result = await synthApi.deleteStickyNote(sessionId, noteId)
       setStickyNotes(sessionId, result.notes)

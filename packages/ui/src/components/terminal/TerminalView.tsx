@@ -25,6 +25,7 @@ import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import { useI18n } from '@/lib/i18n'
+import { confirm } from '@/lib/confirm'
 import { useUIStore, type CenterTab } from '@/stores/useUIStore'
 import { useTerminalsStore } from '@/stores/terminalsStore'
 import { useSessionsStore } from '@/stores/sessionsStore'
@@ -581,10 +582,24 @@ export function TerminalView({ tab, onTerminalMissing }: TerminalViewProps) {
     }
   }, [palette])
 
-  const handleClose = useCallback(() => {
+  const handleClose = useCallback(async () => {
     if (!terminalId) return
+    // Закрытие завершённого терминала безопасно; живой — сначала подтверждаем
+    // (закрытие убивает PTY и запущенные в нём процессы).
+    if (terminal && terminal.status !== 'exited') {
+      const ok = await confirm({
+        title: t('terminals.confirm.stopTitle'),
+        message: t('terminals.confirm.stopMessage', {
+          name: terminal.title || terminal.shell || terminal.id,
+        }),
+        confirmLabel: t('terminals.action.stop'),
+        variant: 'danger',
+        icon: 'stop',
+      })
+      if (!ok) return
+    }
     void closeTerminal(terminalId)
-  }, [closeTerminal, terminalId])
+  }, [closeTerminal, terminal, terminalId, t])
 
   const handleReload = useCallback(() => {
     void loadTerminals(terminal?.projectId ? { projectId: terminal.projectId } : undefined)

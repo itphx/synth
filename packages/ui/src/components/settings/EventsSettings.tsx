@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 
 import { useI18n } from '@/lib/i18n'
+import { confirm } from '@/lib/confirm'
 import { useNotification } from '@/hooks/useNotification'
 import { synthApi, type EventsSettings as EventsSettingsData } from '@/lib/api/synthApi'
 import { SelectContent, SelectItem } from '../ui/select'
@@ -92,6 +93,14 @@ export function EventsSettings() {
   }
 
   const handleReset = async () => {
+    const ok = await confirm({
+      title: t('settings.confirm.resetTitle'),
+      message: t('settings.confirm.resetMessage', { name: t('eventsConfig.title') }),
+      confirmLabel: t('common.reset'),
+      variant: 'danger',
+      icon: 'refresh',
+    })
+    if (!ok) return
     setSaving(true)
     try {
       const res = await synthApi.resetEventsSettings()

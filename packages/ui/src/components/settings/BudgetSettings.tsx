@@ -16,6 +16,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import { useI18n } from '@/lib/i18n'
+import { confirm } from '@/lib/confirm'
 import { useNotification } from '@/hooks/useNotification'
 import { useUsersDirectory } from '@/hooks/useUsersDirectory'
 import { cn } from '@/lib/utils'
@@ -159,6 +160,14 @@ export function BudgetSettings() {
 
   const handleReset = useCallback(async () => {
     if (saving || locked) return
+    const ok = await confirm({
+      title: t('settings.confirm.resetTitle'),
+      message: t('settings.confirm.resetMessage', { name: t('settings.category.budgets') }),
+      confirmLabel: t('common.reset'),
+      variant: 'danger',
+      icon: 'refresh',
+    })
+    if (!ok) return
     setSaving(true)
     setActionError(null)
     try {

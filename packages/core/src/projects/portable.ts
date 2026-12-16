@@ -39,6 +39,7 @@ import {
   nowISO,
   normalizeColorKey,
   normalizeIconKey,
+  renderProjectInvariants,
   slugifyWorkspaceName,
 } from '@itphx/synth-shared';
 import type {
@@ -58,7 +59,12 @@ import { provisionManagedWorkspace } from '../engine/workspace-provision.js';
 import { isAttachmentPath } from '../engine/attachments/service.js';
 import { stripSessionSecrets } from '../engine/gateway/obfuscation-map-store.js';
 import { isInsideReal, resolveRealPath } from '../engine/tools/path-utils.js';
-import { serializeProjectArchive, deserializeLogEntry, deserializeInvariantsMeta } from '../server/serialize.js';
+import {
+  serializeProjectArchive,
+  deserializeLogEntry,
+  deserializeInvariantsMeta,
+  deserializeProjectInvariantsList,
+} from '../server/serialize.js';
 import { LOCAL_USER_ID } from '../server/local-owner.js';
 import { buildSessionExport, resolveLocalWorkspace, walkDir } from '../remote/transfer.js';
 import {
@@ -818,7 +824,17 @@ async function _importProject(opts: ImportProjectOptions): Promise<ImportProject
       mcp: projectDto.mcp && typeof projectDto.mcp === 'object' ? (projectDto.mcp as Project['mcp']) : undefined,
     });
     target.currentTask = typeof projectDto.current_task === 'string' ? projectDto.current_task : '';
-    target.invariants = typeof projectDto.invariants === 'string' ? projectDto.invariants : '';
+    // Инварианты: источник истины — `invariants_list` (массив camelCase-объектов);
+    // legacy-архив (поля нет) читается из строки `invariants` + `invariants_meta`.
+    const invariantsList = deserializeProjectInvariantsList(projectDto.invariants_list);
+    if (invariantsList !== undefined) {
+      target.invariantsList = invariantsList;
+      target.invariants = typeof projectDto.invariants === 'string'
+        ? projectDto.invariants
+        : renderProjectInvariants(invariantsList);
+    } else {
+      target.invariants = typeof projectDto.invariants === 'string' ? projectDto.invariants : '';
+    }
     const invariantsMeta = deserializeInvariantsMeta(projectDto.invariants_meta);
     if (invariantsMeta) target.invariantsMeta = invariantsMeta;
     target.statusMessages = Array.isArray(projectDto.status_messages)

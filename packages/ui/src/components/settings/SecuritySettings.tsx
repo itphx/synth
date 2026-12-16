@@ -559,6 +559,14 @@ export function SecuritySettings() {
   }, [])
 
   const handleGatewayReset = async () => {
+    const ok = await confirm({
+      title: t('settings.confirm.resetTitle'),
+      message: t('settings.confirm.resetMessage', { name: t('gateway.title') }),
+      confirmLabel: t('common.reset'),
+      variant: 'danger',
+      icon: 'refresh',
+    })
+    if (!ok) return
     try {
       const cfg = normalizeGatewaySettings(await synthApi.resetLlmGatewaySettings())
       setSettings(cfg)
@@ -604,6 +612,14 @@ export function SecuritySettings() {
   }
 
   const handlePatternsReset = async () => {
+    const ok = await confirm({
+      title: t('settings.confirm.resetTitle'),
+      message: t('settings.confirm.resetMessage', { name: t('gateway.patterns.title') }),
+      confirmLabel: t('common.reset'),
+      variant: 'danger',
+      icon: 'refresh',
+    })
+    if (!ok) return
     setPatternsResetting(true)
     try {
       await synthApi.resetGatewayPatterns()
@@ -655,6 +671,14 @@ export function SecuritySettings() {
   }
 
   const handlePolicyReset = async () => {
+    const ok = await confirm({
+      title: t('settings.confirm.resetTitle'),
+      message: t('settings.confirm.resetMessage', { name: t('security.protectedPaths.title') }),
+      confirmLabel: t('common.reset'),
+      variant: 'danger',
+      icon: 'refresh',
+    })
+    if (!ok) return
     setPolicyResetting(true)
     try {
       await synthApi.resetProtectedPaths()
@@ -713,6 +737,14 @@ export function SecuritySettings() {
   }
 
   const handlePromptInjectionReset = async () => {
+    const ok = await confirm({
+      title: t('settings.confirm.resetTitle'),
+      message: t('settings.confirm.resetMessage', { name: t('security.promptInjection.title') }),
+      confirmLabel: t('common.reset'),
+      variant: 'danger',
+      icon: 'refresh',
+    })
+    if (!ok) return
     setPromptInjectionSaving(true)
     setPromptInjectionError(null)
     try {
@@ -791,6 +823,14 @@ export function SecuritySettings() {
   }
 
   const handleAuditReset = async () => {
+    const ok = await confirm({
+      title: t('settings.confirm.resetTitle'),
+      message: t('settings.confirm.resetMessage', { name: t('securityaudit.title') }),
+      confirmLabel: t('common.reset'),
+      variant: 'danger',
+      icon: 'refresh',
+    })
+    if (!ok) return
     setAuditSaving(true)
     setAuditError(null)
     try {

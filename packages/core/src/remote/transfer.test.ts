@@ -736,6 +736,62 @@ describe('transfer helpers', () => {
   });
 
   describe('forkProjectToLocal', () => {
+    it('переносит invariants_list и синхронизирует производный текст', async () => {
+      const list = [
+        { id: 'i1', text: 'Первое', createdBy: 'alice', createdAt: '2026-01-01T00:00:00.000Z' },
+        { id: 'i2', text: 'Второе', updatedBy: 'bob', updatedAt: '2026-01-02T00:00:00.000Z' },
+      ];
+      const client = makeFakeRemoteClient({
+        getProject: vi.fn(async () => ({
+          id: 'remote-1', name: 'Remote Project', description: 'desc', icon: null, color: null,
+          repos: null, workspace: 'remote-project',
+          invariants: 'Первое\n\nВторое', invariants_list: list, invariants_meta: null,
+        })),
+      });
+      const projectStore = new ProjectStore({ dataDir: tmpDir });
+      const sessionManager = new SessionManager(new FileStore({ dataDir: tmpDir }));
+
+      const stats = await forkProjectToLocal({
+        remoteProjectId: 'remote-1',
+        remoteClient: client,
+        localProjectStore: projectStore,
+        localSessionManager: sessionManager,
+        includeFiles: false,
+        includeSessions: false,
+        localWorkspacesRoot: workspacesRoot,
+      });
+      const localProject = await projectStore.load(stats.projectId);
+      expect(localProject?.invariants).toBe('Первое\n\nВторое');
+      expect(localProject?.invariantsList).toEqual(list);
+    });
+
+    it('без invariants_list — legacy-текст переносится как раньше', async () => {
+      const client = makeFakeRemoteClient({
+        getProject: vi.fn(async () => ({
+          id: 'remote-1', name: 'Remote Project', description: 'desc', icon: null, color: null,
+          repos: null, workspace: 'remote-project',
+          invariants: 'старое правило',
+          invariants_meta: { createdBy: 'old', createdAt: '2026-01-01T00:00:00.000Z' },
+        })),
+      });
+      const projectStore = new ProjectStore({ dataDir: tmpDir });
+      const sessionManager = new SessionManager(new FileStore({ dataDir: tmpDir }));
+
+      const stats = await forkProjectToLocal({
+        remoteProjectId: 'remote-1',
+        remoteClient: client,
+        localProjectStore: projectStore,
+        localSessionManager: sessionManager,
+        includeFiles: false,
+        includeSessions: false,
+        localWorkspacesRoot: workspacesRoot,
+      });
+      const localProject = await projectStore.load(stats.projectId);
+      expect(localProject?.invariants).toBe('старое правило');
+      expect(localProject?.invariantsList).toBeUndefined();
+      expect(localProject?.invariantsMeta?.createdBy).toBe('old');
+    });
+
     it('создаёт локальный проект, сессии с историей и скачивает файлы', async () => {
       const client = makeFakeRemoteClient();
       const projectStore = new ProjectStore({ dataDir: tmpDir });

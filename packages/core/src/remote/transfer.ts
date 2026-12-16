@@ -6,7 +6,12 @@
 
 import { readdir, readFile, stat, mkdir, writeFile } from 'node:fs/promises';
 import { join, dirname, basename, isAbsolute, normalize, resolve } from 'node:path';
-import { slugifyWorkspaceName, normalizeIconKey, normalizeColorKey } from '@itphx/synth-shared';
+import {
+  slugifyWorkspaceName,
+  normalizeIconKey,
+  normalizeColorKey,
+  renderProjectInvariants,
+} from '@itphx/synth-shared';
 import type { Project, Session, Message, SessionSettings } from '@itphx/synth-shared';
 import type { DirectoryListResult } from '@itphx/synth-shared';
 import type { ProjectRepository } from '../storage/ports/project-repository.js';
@@ -14,7 +19,13 @@ import type { SessionManager } from '../sessions/manager.js';
 import type { RemoteBackendClient } from './client.js';
 import { RemoteError } from './types.js';
 import type { EventBus } from '../events/bus.js';
-import { serializeSession, deserializeLogEntry, deserializeInvariantsMeta, SUMMARY_SERIALIZE_OPTS } from '../server/serialize.js';
+import {
+  serializeSession,
+  deserializeLogEntry,
+  deserializeInvariantsMeta,
+  deserializeProjectInvariantsList,
+  SUMMARY_SERIALIZE_OPTS,
+} from '../server/serialize.js';
 import { computeTransferPercent, emptyTransferProgress } from './transfer-progress.js';
 import type { TransferProgress } from './transfer-progress.js';
 
@@ -767,7 +778,17 @@ export async function forkProjectToLocal(opts: ForkProjectToLocalOptions): Promi
   const remoteLog = await loadRemoteProjectLog(remoteClient, remoteProjectId, logger);
   if (remoteLog && remoteLog.length > 0) localProject.log = remoteLog;
   if (typeof remote.current_task === 'string') localProject.currentTask = remote.current_task;
-  if (typeof remote.invariants === 'string') localProject.invariants = remote.invariants;
+  // Инварианты: список (`invariants_list`) переносится, если массив; иначе
+  // legacy-текст как раньше. Производная строка синхронизируется по списку.
+  const remoteInvariantsList = deserializeProjectInvariantsList(remote.invariants_list);
+  if (remoteInvariantsList !== undefined) {
+    localProject.invariantsList = remoteInvariantsList;
+    localProject.invariants = typeof remote.invariants === 'string'
+      ? remote.invariants
+      : renderProjectInvariants(remoteInvariantsList);
+  } else if (typeof remote.invariants === 'string') {
+    localProject.invariants = remote.invariants;
+  }
   const remoteInvariantsMeta = deserializeInvariantsMeta(remote.invariants_meta);
   if (remoteInvariantsMeta) localProject.invariantsMeta = remoteInvariantsMeta;
   await localProjectStore.save(localProject);

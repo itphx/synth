@@ -484,9 +484,17 @@ describe('точечные мутации сообщений оркестрат�
       };
       const parentLoaded = (await sessionManager.getSession(parent.id))!;
       expect(parentLoaded.settings.permission?.rules.read_file).toEqual(expected);
+      expect(parentLoaded.settings.permissionRuleMeta).toEqual([
+        expect.objectContaining({ tool: 'read_file', pattern: join(tmpDir, 'a.txt') }),
+        expect.objectContaining({ tool: 'read_file', pattern: join(tmpDir, 'b.txt') }),
+      ]);
       expect(parentLoaded.updatedAt).toBe(OLD_STAMP);
       const childLoaded = (await sessionManager.getSession(child.id))!;
       expect(childLoaded.settings.permission?.rules.read_file).toEqual(expected);
+      expect(childLoaded.settings.permissionRuleMeta?.map((m) => m.pattern)).toEqual([
+        join(tmpDir, 'a.txt'),
+        join(tmpDir, 'b.txt'),
+      ]);
       expect(childLoaded.updatedAt).toBe(OLD_STAMP);
       // Событие — и по родителю (UI обновляет панель одобрений).
       expect(

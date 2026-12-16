@@ -110,6 +110,7 @@ export type {
   ProjectLogListParams,
   ProjectLogEntryResponse,
   ProjectInvariantsResponse,
+  ProjectInvariant,
 } from './projects'
 export type { SessionData, StickyNoteData, PromptInfoResponse } from './sessions'
 export type { SessionWorktreeBinding } from './sessions'

@@ -24,6 +24,52 @@ export const permissionRuleSchema = z.union([
 
 export type PermissionRule = z.infer<typeof permissionRuleSchema>;
 
+/**
+ * Авторство и время выдачи сессионного allow-правила (ADR-029).
+ *
+ * Хранится рядом с правилами в настройках сессии (`SessionSettings.permissionRuleMeta`):
+ * permission-аудит неполон для не-shell грантов, поэтому метаданные — часть
+ * самой настройки. Поле аддитивное: у старых сессий записей нет (UI — «—»).
+ */
+export interface PermissionRuleMeta {
+  tool: string;
+  /** Паттерн/путь объектного правила; отсутствует — правило тула целиком. */
+  pattern?: string;
+  /** Кто выдал (userId/принципал). */
+  by?: string;
+  /** Когда выдано (ISO). */
+  at: string;
+}
+
+/**
+ * Найти метаданные сессионного allow-правила (автор/время выдачи).
+ *
+ * При заданном `pattern` — сначала точное совпадение `pattern`, затем
+ * tool-wide (`pattern === undefined`, правило тула целиком). При
+ * `pattern === undefined` — только tool-wide. Из нескольких подходящих
+ * записей берётся самая свежая (максимальный `at`: ISO-строки сравнимы
+ * лексикографически).
+ */
+export function findPermissionRuleMeta(
+  meta: readonly PermissionRuleMeta[] | undefined,
+  tool: string,
+  pattern?: string,
+): PermissionRuleMeta | undefined {
+  if (!meta || meta.length === 0) return undefined;
+  const pickLatest = (list: readonly PermissionRuleMeta[]): PermissionRuleMeta | undefined => {
+    let latest: PermissionRuleMeta | undefined;
+    for (const entry of list) {
+      if (!latest || entry.at > latest.at) latest = entry;
+    }
+    return latest;
+  };
+  if (pattern !== undefined) {
+    const exact = pickLatest(meta.filter((m) => m.tool === tool && m.pattern === pattern));
+    if (exact) return exact;
+  }
+  return pickLatest(meta.filter((m) => m.tool === tool && m.pattern === undefined));
+}
+
 export const permissionConfigSchema = z.object({
   rules: z.record(z.string(), permissionRuleSchema).prefault({}),
   askTimeoutMs: z.number().int().min(0).default(30_000),

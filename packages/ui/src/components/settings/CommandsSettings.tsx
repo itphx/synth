@@ -7,7 +7,7 @@ import { useNotification } from '@/hooks/useNotification'
 import { cn } from '@/lib/utils'
 import { Icon } from '../icon/Icon'
 import { Button } from '../ui/button'
-import { ConfirmDialog } from '../ui/confirm-dialog'
+import { confirm } from '@/lib/confirm'
 import { ListField, SettingsPanel, SettingsSection, TextArea, TextField } from '../ui/settings'
 
 interface BundleEditorState {
@@ -64,7 +64,6 @@ export function CommandsSettings() {
   const [editor, setEditor] = useState<BundleEditorState | null>(null)
   const [errors, setErrors] = useState<BundleErrors>({})
   const [saving, setSaving] = useState(false)
-  const [deleteTarget, setDeleteTarget] = useState<SkillBundle | null>(null)
 
   useEffect(() => {
     void fetchCommands({ diagnostics: true })
@@ -149,10 +148,17 @@ export function CommandsSettings() {
     }
   }
 
-  const handleDelete = async () => {
-    if (!deleteTarget) return
+  const handleDelete = async (bundle: SkillBundle) => {
+    const ok = await confirm({
+      title: t('commands.bundles.deleteConfirm'),
+      message: t('commands.bundles.deleteConfirmMessage', { name: bundle.name }),
+      confirmLabel: t('common.delete'),
+      variant: 'danger',
+      icon: 'delete-bin',
+    })
+    if (!ok) return
     try {
-      await deleteBundle(deleteTarget.name)
+      await deleteBundle(bundle.name)
       notify({ text: t('skillBundles.deleted'), type: 'success', category: 'system' })
     } catch (err) {
       notify({
@@ -160,8 +166,6 @@ export function CommandsSettings() {
         type: 'error',
         category: 'error',
       })
-    } finally {
-      setDeleteTarget(null)
     }
   }
 
@@ -332,7 +336,7 @@ export function CommandsSettings() {
                     variant="ghost"
                     size="sm"
                     className="shrink-0 hover:text-destructive"
-                    onClick={() => setDeleteTarget(bundle)}
+                    onClick={() => void handleDelete(bundle)}
                     aria-label={t('common.delete')}
                     data-testid={`bundles-delete-${bundle.name}`}
                   >
@@ -344,17 +348,6 @@ export function CommandsSettings() {
           </div>
         )}
       </SettingsSection>
-
-      <ConfirmDialog
-        open={deleteTarget !== null}
-        onOpenChange={() => setDeleteTarget(null)}
-        title={t('commands.bundles.deleteConfirm')}
-        message={deleteTarget ? t('commands.bundles.deleteConfirmMessage', { name: deleteTarget.name }) : ''}
-        confirmLabel={t('common.delete')}
-        variant="danger"
-        icon="delete-bin"
-        onConfirm={() => void handleDelete()}
-      />
     </SettingsPanel>
   )
 }

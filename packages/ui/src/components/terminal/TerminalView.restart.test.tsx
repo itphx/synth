@@ -57,8 +57,10 @@ const mocks = vi.hoisted(() => ({
   restart: vi.fn(),
   update: vi.fn(),
   input: vi.fn(),
+  close: vi.fn(),
   stream: vi.fn(),
   notify: vi.fn(),
+  confirm: vi.fn(),
 }))
 
 // xterm.js в jsdom не работает — подменяем эмулятор минимальной заглушкой.
@@ -153,6 +155,7 @@ vi.mock('@/hooks/useNotification', () => ({
   notifyMessage: mocks.notify,
   useNotification: () => ({ notify: mocks.notify }),
 }))
+vi.mock('@/lib/confirm', () => ({ confirm: mocks.confirm }))
 
 // Тема интерфейса в тестах не нужна — палитра terminal берётся из дефолта.
 vi.mock('@/contexts/useThemeSystem', () => ({
@@ -171,6 +174,7 @@ vi.mock('@/lib/api/terminals', async (importOriginal) => {
       restart: mocks.restart,
       update: mocks.update,
       input: mocks.input,
+      close: mocks.close,
     },
   }
 })
@@ -330,6 +334,8 @@ beforeEach(() => {
     makeTerminal({ title: patch.title ?? null }),
   )
   mocks.stream.mockResolvedValue(undefined)
+  mocks.confirm.mockResolvedValue(true)
+  mocks.close.mockResolvedValue(true)
 })
 
 afterEach(async () => {
@@ -341,6 +347,48 @@ afterEach(async () => {
     container.remove()
   }
   document.body.innerHTML = ''
+})
+
+
+describe('TerminalView — закрытие терминала', () => {
+  it('живой терминал закрывается только после подтверждения', async () => {
+    useTerminalsStore.setState({
+      terminalsById: { [TERMINAL_ID]: makeTerminal({ status: 'running' }) },
+      order: [TERMINAL_ID],
+    })
+    const container = await render()
+    const close = byTestId(container, 'terminal-close') as HTMLButtonElement
+    expect(close).toBeTruthy()
+
+    mocks.confirm.mockResolvedValueOnce(false)
+    await act(async () => { close.click() })
+    await flush()
+    expect(mocks.confirm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: enDict['terminals.confirm.stopTitle'],
+        message: enDict['terminals.confirm.stopMessage'].replace('{name}', 'Логи'),
+        variant: 'danger',
+      }),
+    )
+    expect(mocks.close).not.toHaveBeenCalled()
+
+    await act(async () => { close.click() })
+    await flush()
+    expect(mocks.close).toHaveBeenCalledWith(TERMINAL_ID)
+  })
+
+  it('завершённый терминал закрывается без подтверждения', async () => {
+    useTerminalsStore.setState({
+      terminalsById: { [TERMINAL_ID]: makeTerminal({ status: 'exited', exitCode: 0 }) },
+      order: [TERMINAL_ID],
+    })
+    const container = await render()
+    const close = byTestId(container, 'terminal-close') as HTMLButtonElement
+    await act(async () => { close.click() })
+    await flush()
+    expect(mocks.confirm).not.toHaveBeenCalled()
+    expect(mocks.close).toHaveBeenCalledWith(TERMINAL_ID)
+  })
 })
 
 describe('TerminalView — завершённый терминал', () => {

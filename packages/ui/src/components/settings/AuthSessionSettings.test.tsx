@@ -20,6 +20,8 @@ vi.hoisted(() => {
 const mocks = vi.hoisted(() => ({ notify: vi.fn() }))
 
 vi.mock('@/hooks/useNotification', () => ({ useNotification: () => ({ notify: mocks.notify }) }))
+const confirmMock = vi.hoisted(() => vi.fn(async () => true))
+vi.mock('@/lib/confirm', () => ({ confirm: confirmMock }))
 
 import { I18nProvider, useI18nStore } from '@/lib/i18n'
 import { dict as enDict } from '@/lib/i18n/messages/en'
@@ -137,9 +139,16 @@ describe('AuthSessionSettings', () => {
     // После сохранения источник — runtime, доступен Reset.
     expect(byTestId(container, 'auth-session-source-badge')?.textContent).toContain('runtime')
 
+    confirmMock.mockResolvedValueOnce(false)
     await act(async () => {
       buttonByText(container, 'Reset').click()
     })
+    await act(async () => {})
+    expect(calls.some((c) => c.method === 'DELETE')).toBe(false)
+    await act(async () => {
+      buttonByText(container, 'Reset').click()
+    })
+    await act(async () => {})
     expect(calls.some((c) => c.method === 'DELETE')).toBe(true)
   })
 

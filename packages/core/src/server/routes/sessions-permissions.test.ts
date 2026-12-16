@@ -539,6 +539,10 @@ describe('HTTP: восстановленное ожидание подтверж
     const after = (await world.sessionManager.getSession(session.id))!;
     // Allow-правило в правилах сессии — тот же механизм, что «Разрешить в сессии».
     expect(after.settings.permission?.rules?.gated_tool).toBe('allow');
+    // ADR-029: метаданные выданного правила — автор/время (владелец/принципал сессии).
+    expect(after.settings.permissionRuleMeta).toEqual([
+      expect.objectContaining({ tool: 'gated_tool', by: 'local' }),
+    ]);
     // Ожидание снято из хранилища — счётчик DTO снова 0.
     expect(await world.repository.list()).toEqual([]);
     expect(world.orchestrator.listPendingApprovals(session.id)).toHaveLength(0);
@@ -748,6 +752,10 @@ describe('HTTP: восстановленное ожидание — грант �
       '/srv/data/*': 'allow',
     });
     expect(after.settings.permission?.rules?.execute_shell).toBeUndefined();
+    expect(after.settings.permissionRuleMeta).toEqual([
+      expect.objectContaining({ tool: 'external_directory', pattern: '/srv/data', by: 'local' }),
+      expect.objectContaining({ tool: 'external_directory', pattern: '/srv/data/*', by: 'local' }),
+    ]);
     expect(await world.repository.list()).toEqual([]);
   });
 

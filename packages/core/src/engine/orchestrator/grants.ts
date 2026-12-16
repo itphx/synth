@@ -32,11 +32,13 @@ import type {
   PermissionRule,
   Session,
 } from '@itphx/synth-shared';
+import { nowISO } from '@itphx/synth-shared';
 import { normalize } from 'node:path';
 import { warning } from '../../logger.js';
 import type { PendingApprovalRecord } from '../../storage/ports/pending-approval-repository.js';
 import { extractPaths } from '../permission/evaluator.js';
 import { buildPermissionPreview } from '../permission/preview.js';
+import { reconcileGrantRuleMeta } from '../permission/rule-meta.js';
 import { shellGrantPlan } from '../security/shell-guard.js';
 import { resolvePath } from '../tools/path-utils.js';
 import type { OrchestratorDepsSource } from './deps-wiring.js';
@@ -125,11 +127,18 @@ export async function grantRestoredSessionAllow(
       ...(record.trigger.askKind ? { askKind: record.trigger.askKind } : {}),
     }
     : undefined;
+  // Автор правила (ADR-029): решивший человек (`decidedBy`), иначе владелец/
+  // принципал сессии — живой путь автора решения не знает и берёт владельца.
+  const actor = record.decidedBy?.trim()
+    || session.ownerId
+    || session.userId
+    || 'local';
   await source.grantSessionAllowResolved(
     session,
     record.toolName,
     record.arguments ?? {},
     trigger,
+    actor,
   );
 }
 
@@ -305,6 +314,7 @@ export async function grantSessionToolAllow(
   toolArgs: Record<string, unknown>,
   workingDir: string,
   trigger?: PermissionGrantTrigger,
+  actor?: string,
 ): Promise<PermissionConfig> {
   const paths = extractPaths(toolName, toolArgs, workingDir);
   const isShellTool = toolName === 'execute_shell';
@@ -359,10 +369,25 @@ export async function grantSessionToolAllow(
   // `touchUpdatedAt:false` — выдача разрешения не «оживляет» сессию в списках
   // (паритет с прежним `saveSession`).
   let next: PermissionConfig = session.settings.permission ?? source.permissionConfig;
+  // Автор/время метаданных allow-правил (ADR-029): живой путь автора решения
+  // не знает — владелец/принципал сессии; восстановленное ожидание передаёт
+  // `decidedBy` через `actor`.
+  const grantedBy = actor?.trim() || session.ownerId || session.userId || 'local';
+  const grantedAt = nowISO();
 
   const granted = await source.sessionManager.mutateMeta(session.id, (meta) => {
+    const before = meta.settings.permission ?? source.permissionConfig;
     const applied = apply(meta.settings.permission);
+    const nextMeta = reconcileGrantRuleMeta(
+      meta.settings.permissionRuleMeta,
+      before,
+      applied,
+      grantedBy,
+      grantedAt,
+    );
     meta.settings = { ...meta.settings, permission: applied };
+    if (nextMeta.length > 0) meta.settings.permissionRuleMeta = nextMeta;
+    else delete meta.settings.permissionRuleMeta;
     // Настройки возвращаем из мутатора — событие несёт свежий документ.
     return { next: applied, settings: meta.settings };
   }, { touchUpdatedAt: false });
@@ -390,8 +415,18 @@ export async function grantSessionToolAllow(
   if (session.parentId) {
     const parentId = session.parentId;
     const parentGranted = await source.sessionManager.mutateMeta(parentId, (meta) => {
+      const before = meta.settings.permission ?? source.permissionConfig;
       const applied = apply(meta.settings.permission);
+      const nextMeta = reconcileGrantRuleMeta(
+        meta.settings.permissionRuleMeta,
+        before,
+        applied,
+        grantedBy,
+        grantedAt,
+      );
       meta.settings = { ...meta.settings, permission: applied };
+      if (nextMeta.length > 0) meta.settings.permissionRuleMeta = nextMeta;
+      else delete meta.settings.permissionRuleMeta;
       return { settings: meta.settings };
     }, { touchUpdatedAt: false });
     // Паритет с прежним `withLock`: нет родителя — ошибка (грант ребёнка уже

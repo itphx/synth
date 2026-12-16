@@ -309,6 +309,7 @@ export function createSessionPermissionsRoutes(deps: SessionPermissionsRoutesDep
             record.toolName,
             record.arguments ?? {},
             trigger,
+            decidedBy,
           );
         }
         await orchestrator.clearPendingApproval?.(id, approvalId);

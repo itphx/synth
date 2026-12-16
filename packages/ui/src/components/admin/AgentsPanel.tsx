@@ -222,6 +222,14 @@ export const AgentsPanel = () => {
   })
 
   const handleResetDefaultAgent = async () => {
+    const ok = await confirm({
+      title: t('settings.confirm.resetTitle'),
+      message: t('settings.confirm.resetMessage', { name: t('admin.agents.defaultAgent.title') }),
+      confirmLabel: t('common.reset'),
+      variant: 'danger',
+      icon: 'refresh',
+    })
+    if (!ok) return
     try {
       const info = await synthApi.resetDefaultAgent()
       setDefaultAgentInfo(info)

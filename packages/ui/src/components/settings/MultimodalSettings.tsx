@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import { useI18n } from '@/lib/i18n'
+import { confirm } from '@/lib/confirm'
 import { useNotification } from '@/hooks/useNotification'
 import { useEnsureModelsLoaded } from '@/hooks/useEnsureModelsLoaded'
 import { cn } from '@/lib/utils'
@@ -686,6 +687,14 @@ export function MultimodalSettings() {
   }, [draft, envLocked, hasErrors, info, notify, t])
 
   const handleReset = useCallback(async () => {
+    const ok = await confirm({
+      title: t('settings.confirm.resetTitle'),
+      message: t('settings.confirm.resetMessage', { name: t('settings.attachments.title') }),
+      confirmLabel: t('common.reset'),
+      variant: 'danger',
+      icon: 'refresh',
+    })
+    if (!ok) return
     setSaving(true)
     try {
       const res = await synthApi.resetAttachmentsSettings()

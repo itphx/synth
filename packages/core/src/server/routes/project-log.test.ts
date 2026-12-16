@@ -226,6 +226,130 @@ describe('HTTP журнала и инвариантов проекта (PROP-054
     expect(tooLong.status).toBe(400);
   });
 
+  it('инварианты: GET/PUT отдают items; PUT заменяет список одним элементом', async () => {
+    let actor = 'alice';
+    const app = makeApp({ getCurrentUserId: () => actor });
+    const put = await app.request(`/api/v2/projects/${projectId}/invariants`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ invariants: '# Правила' }),
+    });
+    const body = (await put.json()) as {
+      invariants: string;
+      items: Array<{ id: string; text: string; createdBy?: string; createdAt?: string }>;
+    };
+    expect(body.invariants).toBe('# Правила');
+    expect(body.items).toHaveLength(1);
+    expect(body.items[0]!.text).toBe('# Правила');
+    expect(body.items[0]!.createdBy).toBe('alice');
+    expect(body.items[0]!.createdAt).toBeTruthy();
+
+    actor = 'bob';
+    const cleared = await app.request(`/api/v2/projects/${projectId}/invariants`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ invariants: '' }),
+    });
+    const clearedBody = (await cleared.json()) as { invariants: string; items: unknown[] };
+    expect(clearedBody.invariants).toBe('');
+    expect(clearedBody.items).toEqual([]);
+  });
+
+  it('инварианты: POST/PATCH/DELETE items — CRUD списка и событие', async () => {
+    const events: Array<Record<string, unknown>> = [];
+    eventBus.subscribe(sessionId, (e) => { events.push(e.data); });
+    const app = makeApp({ getCurrentUserId: () => 'alice' });
+
+    const created = await app.request(`/api/v2/projects/${projectId}/invariants/items`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'Правило 1' }),
+    });
+    expect(created.status).toBe(200);
+    const c1 = (await created.json()) as {
+      invariants: string;
+      items: Array<{ id: string; text: string; createdBy?: string; createdAt?: string }>;
+    };
+    expect(c1.invariants).toBe('Правило 1');
+    expect(c1.items).toHaveLength(1);
+    const itemId = c1.items[0]!.id;
+    expect(c1.items[0]!.createdBy).toBe('alice');
+    expect(c1.items[0]!.createdAt).toBeTruthy();
+
+    const patched = await app.request(
+      `/api/v2/projects/${projectId}/invariants/items/${itemId}`,
+      {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ text: 'Правило 1 (новое)' }),
+      },
+    );
+    expect(patched.status).toBe(200);
+    const p1 = (await patched.json()) as typeof c1 & {
+      items: Array<{ id: string; text: string; createdBy?: string; updatedBy?: string; createdAt?: string }>;
+    };
+    expect(p1.invariants).toBe('Правило 1 (новое)');
+    expect(p1.items[0]!.id).toBe(itemId);
+    expect(p1.items[0]!.createdBy).toBe('alice');
+    expect(p1.items[0]!.updatedBy).toBe('alice');
+    expect(p1.items[0]!.createdAt).toBe(c1.items[0]!.createdAt);
+
+    const removed = await app.request(
+      `/api/v2/projects/${projectId}/invariants/items/${itemId}`,
+      { method: 'DELETE' },
+    );
+    expect(removed.status).toBe(200);
+    const r1 = (await removed.json()) as { invariants: string; items: unknown[] };
+    expect(r1.invariants).toBe('');
+    expect(r1.items).toEqual([]);
+
+    expect(events).toHaveLength(3);
+    for (const event of events) expect(event.kind).toBe('invariants');
+  });
+
+  it('инварианты: валидация и 404 элементов списка', async () => {
+    const app = makeApp();
+    const empty = await app.request(`/api/v2/projects/${projectId}/invariants/items`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: '' }),
+    });
+    expect(empty.status).toBe(400);
+
+    const tooLong = await app.request(`/api/v2/projects/${projectId}/invariants/items`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'x'.repeat(MARKDOWN_LIMITS.invariantItem + 1) }),
+    });
+    expect(tooLong.status).toBe(400);
+
+    const missingPatch = await app.request(
+      `/api/v2/projects/${projectId}/invariants/items/nope`,
+      {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ text: 'x' }),
+      },
+    );
+    expect(missingPatch.status).toBe(404);
+
+    const missingDelete = await app.request(
+      `/api/v2/projects/${projectId}/invariants/items/nope`,
+      { method: 'DELETE' },
+    );
+    expect(missingDelete.status).toBe(404);
+  });
+
+  it('инварианты: legacy-проект отдаёт один элемент id legacy', async () => {
+    await store.mutate(projectId, (p) => {
+      p.invariants = 'старое правило';
+    });
+    const app = makeApp();
+    const res = await app.request(`/api/v2/projects/${projectId}/invariants`);
+    const body = (await res.json()) as { items: Array<{ id: string; text: string }> };
+    expect(body.items).toEqual([{ id: 'legacy', text: 'старое правило' }]);
+  });
+
   it('правка журнала/инвариантов публикует project.updated с kind', async () => {
     const events: Array<Record<string, unknown>> = [];
     eventBus.subscribe(sessionId, (e) => { events.push(e.data); });
@@ -368,6 +492,36 @@ describe('Гибрид: журнал и инварианты удалённог�
     expect(calls[1]!.method).toBe('PUT');
     expect(calls[1]!.path).toBe(`/api/v2/projects/${LOCAL_ID}/invariants`);
     expect(calls[1]!.body).toEqual({ invariants: '# Правила' });
+  });
+
+  it('инварианты: items POST/PATCH/DELETE форвардятся', async () => {
+    const { app, calls } = makeApp(() => remoteJson({ invariants: '', updated_at: 'now', items: [] }));
+    const post = await app.request(`/api/v2/projects/${REMOTE_ID}/invariants/items`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'новое' }),
+    });
+    expect(post.status).toBe(200);
+    expect(calls[0]!.method).toBe('POST');
+    expect(calls[0]!.path).toBe(`/api/v2/projects/${LOCAL_ID}/invariants/items`);
+    expect(calls[0]!.body).toEqual({ text: 'новое' });
+
+    const patch = await app.request(`/api/v2/projects/${REMOTE_ID}/invariants/items/i-1`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'правка' }),
+    });
+    expect(patch.status).toBe(200);
+    expect(calls[1]!.method).toBe('PATCH');
+    expect(calls[1]!.path).toBe(`/api/v2/projects/${LOCAL_ID}/invariants/items/i-1`);
+    expect(calls[1]!.body).toEqual({ text: 'правка' });
+
+    const del = await app.request(`/api/v2/projects/${REMOTE_ID}/invariants/items/i-1`, {
+      method: 'DELETE',
+    });
+    expect(del.status).toBe(200);
+    expect(calls[2]!.method).toBe('DELETE');
+    expect(calls[2]!.path).toBe(`/api/v2/projects/${LOCAL_ID}/invariants/items/i-1`);
   });
 
   it('локальный проект обслуживается локально (удалённый клиент не вызывается)', async () => {

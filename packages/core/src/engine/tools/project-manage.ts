@@ -1,5 +1,14 @@
 import { z } from 'zod';
-import { nowISO, ToolCapability, PROJECT_ICON_KEYS, PROJECT_COLOR_KEYS, isProjectIconKey, isProjectColorKey } from '@itphx/synth-shared';
+import {
+  nowISO,
+  ToolCapability,
+  PROJECT_ICON_KEYS,
+  PROJECT_COLOR_KEYS,
+  isProjectIconKey,
+  isProjectColorKey,
+  normalizeProjectInvariants,
+  renderProjectInvariants,
+} from '@itphx/synth-shared';
 import type {
   ToolDefinition,
   ToolContext,
@@ -39,6 +48,9 @@ import {
 import {
   ProjectInvariantsService,
   ProjectInvariantsLimitExceededError,
+  ProjectInvariantsValidationError,
+  ProjectInvariantNotFoundError,
+  type ProjectInvariantsState,
 } from '../project/invariants-service.js';
 import { publishProjectUpdated } from '../project/events.js';
 // PROP-141 (Часть D): единая модель переноса сессии — блокеры, согласие и
@@ -1196,7 +1208,7 @@ export const projectInvariantsReadTool: ToolDefinition = {
       return { content: NO_PROJECT_INVARIANTS_ERROR, isError: true };
     }
 
-    const invariants = project.invariants?.trim();
+    const invariants = renderProjectInvariants(normalizeProjectInvariants(project)).trim();
     if (!invariants) {
       return { content: sm('project.invariants_empty'), metadata: { i18n: i18nMeta('project.invariants_empty') } };
     }
@@ -1260,8 +1272,16 @@ export const projectInvariantsWriteTool: ToolDefinition = {
         actor: viewer.userId,
       });
     } catch (err) {
-      if (err instanceof ProjectInvariantsLimitExceededError) {
-        return { content: err.message, isError: true };
+      if (
+        err instanceof ProjectInvariantsLimitExceededError
+        || err instanceof ProjectInvariantsValidationError
+      ) {
+        const params = { error: err.message };
+        return {
+          content: sm('project.invariants_save_error', params),
+          isError: true,
+          metadata: { i18n: i18nMeta('project.invariants_save_error', params) },
+        };
       }
       const error = err instanceof Error ? err.message : String(err);
       return {
@@ -1278,5 +1298,172 @@ export const projectInvariantsWriteTool: ToolDefinition = {
     );
 
     return { content: sm('project.invariants_saved'), metadata: { i18n: i18nMeta('project.invariants_saved') } };
+  },
+};
+
+/** Единый i18n-результат ошибки мутации элемента списка инвариантов. */
+function invariantsItemError(err: unknown): ToolResult | null {
+  if (err instanceof ProjectInvariantNotFoundError) {
+    const params = { id: err.itemId };
+    return {
+      content: sm('project.invariants_item_not_found', params),
+      isError: true,
+      metadata: { id: err.itemId, i18n: i18nMeta('project.invariants_item_not_found', params) },
+    };
+  }
+  if (
+    err instanceof ProjectInvariantsLimitExceededError
+    || err instanceof ProjectInvariantsValidationError
+  ) {
+    const params = { error: err.message };
+    return {
+      content: sm('project.invariants_save_error', params),
+      isError: true,
+      metadata: { i18n: i18nMeta('project.invariants_save_error', params) },
+    };
+  }
+  return null;
+}
+
+/**
+ * Общий пролог мутирующего тула элемента списка инвариантов: зависимости,
+ * архив/проект, право редактирования, запуск, событие `project.updated`.
+ */
+async function runInvariantsItemTool(
+  ctx: ToolContext,
+  toolName: string,
+  run: (
+    service: ProjectInvariantsService,
+    projectId: string,
+    actor: string | undefined,
+  ) => Promise<ToolResult>,
+): Promise<ToolResult> {
+  const extra = getSessionExtra(ctx);
+  if (!extra.sessionManager || !extra.projectStore || !extra.sessionId) {
+    return missingDepsError(toolName);
+  }
+  const loaded = await loadWritableSessionProject(
+    ctx,
+    () => ({ content: NO_PROJECT_INVARIANTS_ERROR, isError: true }),
+  );
+  if (!loaded.ok) return loaded.result;
+  const { session, project } = loaded;
+  if (!canEditProject(session, project, extra.principal?.groups)) {
+    return {
+      content: sm('project.write_forbidden'),
+      isError: true,
+      metadata: { i18n: i18nMeta('project.write_forbidden') },
+    };
+  }
+  try {
+    const viewer = await resolveViewer(ctx, extra);
+    const result = await run(new ProjectInvariantsService(extra.projectStore), project.id, viewer.userId);
+    await publishProjectUpdated(
+      { eventBus: extra.eventBus, sessionManager: extra.sessionManager },
+      project.id,
+      'invariants',
+    );
+    return result;
+  } catch (err) {
+    const mapped = invariantsItemError(err);
+    if (mapped) return mapped;
+    const error = err instanceof Error ? err.message : String(err);
+    return {
+      content: sm('project.invariants_save_error', { error }),
+      isError: true,
+      metadata: { i18n: i18nMeta('project.invariants_save_error', { error }) },
+    };
+  }
+}
+
+const projectInvariantsAddSchema = z.object({
+  text: z.string().min(1).describe('Invariant text (Markdown, limit 8 KiB)'),
+});
+
+/**
+ * project_invariants_add — добавить элемент в список инвариантов проекта.
+ * Legacy-текст при первой мутации материализуется элементом `legacy`.
+ */
+export const projectInvariantsAddTool: ToolDefinition = {
+  name: 'project_invariants_add',
+  description:
+    'Add one invariant item to the project invariants list (the rules and constraints the model '
+    + 'must follow while working on the project). The text is Markdown (limit 8 KiB, up to 200 items, '
+    + 'total 64 KiB). Requires the session to be attached to a project.',
+  parameters: projectInvariantsAddSchema,
+  capabilities: [ToolCapability.RUNTIME],
+  recovery: 'tombstone',
+  async execute(args, ctx) {
+    if (isAborted(ctx)) return abortedResult(this.name);
+    const parsed = this.parameters.safeParse(args);
+    if (!parsed.success) return argErrorResult(this.name, parsed.error.issues);
+    const params = parsed.data as { text: string };
+    return runInvariantsItemTool(ctx, this.name, async (service, projectId, actor) => {
+      const state: ProjectInvariantsState = await service.add(projectId, params.text, { actor });
+      const added = state.items[state.items.length - 1];
+      const id = added?.id ?? '';
+      return {
+        content: sm('project.invariants_added', { id }),
+        metadata: { id, i18n: i18nMeta('project.invariants_added', { id }) },
+      };
+    });
+  },
+};
+
+const projectInvariantsUpdateSchema = z.object({
+  id: z.string().min(1).describe('Id of the invariant item to update'),
+  text: z.string().min(1).describe('New invariant text (Markdown, limit 8 KiB)'),
+});
+
+/** project_invariants_update — изменить текст элемента списка инвариантов. */
+export const projectInvariantsUpdateTool: ToolDefinition = {
+  name: 'project_invariants_update',
+  description:
+    'Update the text of one invariant item in the project invariants list. '
+    + 'Parameters: { id, text }. The text is Markdown (limit 8 KiB). '
+    + 'Requires the session to be attached to a project.',
+  parameters: projectInvariantsUpdateSchema,
+  capabilities: [ToolCapability.RUNTIME],
+  recovery: 'tombstone',
+  async execute(args, ctx) {
+    if (isAborted(ctx)) return abortedResult(this.name);
+    const parsed = this.parameters.safeParse(args);
+    if (!parsed.success) return argErrorResult(this.name, parsed.error.issues);
+    const params = parsed.data as { id: string; text: string };
+    return runInvariantsItemTool(ctx, this.name, async (service, projectId, actor) => {
+      await service.update(projectId, params.id, params.text, { actor });
+      return {
+        content: sm('project.invariants_updated', { id: params.id }),
+        metadata: { id: params.id, i18n: i18nMeta('project.invariants_updated', { id: params.id }) },
+      };
+    });
+  },
+};
+
+const projectInvariantsRemoveSchema = z.object({
+  id: z.string().min(1).describe('Id of the invariant item to remove'),
+});
+
+/** project_invariants_remove — удалить элемент списка инвариантов. */
+export const projectInvariantsRemoveTool: ToolDefinition = {
+  name: 'project_invariants_remove',
+  description:
+    'Remove one invariant item from the project invariants list. Parameters: { id }. '
+    + 'Requires the session to be attached to a project.',
+  parameters: projectInvariantsRemoveSchema,
+  capabilities: [ToolCapability.RUNTIME],
+  recovery: 'tombstone',
+  async execute(args, ctx) {
+    if (isAborted(ctx)) return abortedResult(this.name);
+    const parsed = this.parameters.safeParse(args);
+    if (!parsed.success) return argErrorResult(this.name, parsed.error.issues);
+    const params = parsed.data as { id: string };
+    return runInvariantsItemTool(ctx, this.name, async (service, projectId, actor) => {
+      await service.remove(projectId, params.id, { actor });
+      return {
+        content: sm('project.invariants_removed', { id: params.id }),
+        metadata: { id: params.id, i18n: i18nMeta('project.invariants_removed', { id: params.id }) },
+      };
+    });
   },
 };

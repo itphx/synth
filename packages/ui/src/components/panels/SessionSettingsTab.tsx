@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useMemo, useRef, type ReactNode } from 'react'
-import type { TodoItem, TodoPriority, TodoStatus, McpServerEffective } from '@itphx/synth-shared'
+import { findPermissionRuleMeta, type PermissionRuleMeta, type TodoItem, type TodoPriority, type TodoStatus, type McpServerEffective } from '@itphx/synth-shared'
 import { useI18n } from '@/lib/i18n'
 import { useUIStore } from '@/stores/useUIStore'
 import { useSessionsStore } from '@/stores/sessionsStore'
@@ -837,8 +837,14 @@ export function SessionSettingsTab() {
     })
   }
 
-  const handleRemoveAllowRule = async (rule: { tool: string; path?: string }) => {
+  const handleRemoveAllowRule = async (rule: { tool: string; path?: string; label: string }) => {
     if (!sessionId || !session) return
+    const ok = await confirm({
+      title: t('sessionSettings.allow.removeConfirmTitle'),
+      message: t('sessionSettings.allow.removeConfirmMessage', { rule: rule.label }),
+      variant: 'danger',
+    })
+    if (!ok) return
     const rules = { ...(sessionPermission?.rules ?? {}) }
     if (rule.path !== undefined) {
       const obj = { ...(rules[rule.tool] as Record<string, string> | undefined ?? {}) }
@@ -954,11 +960,45 @@ export function SessionSettingsTab() {
             <ul className="space-y-2" data-testid="session-allow-list">
               {sessionAllowRules.map((rule, index) => {
                 const ruleTestId = `session-allow-${rule.tool}${rule.path !== undefined ? `-${rule.path}` : ''}`
+                // ADR-029: автор/время выдачи — из `settings.permissionRuleMeta`;
+                // у старых правил записи нет — показываем «—».
+                const meta = findPermissionRuleMeta(
+                  (session.settings.permissionRuleMeta as PermissionRuleMeta[] | undefined),
+                  rule.tool,
+                  rule.path,
+                )
                 return (
                   <PanelCard
                     key={`${rule.tool}:${rule.path ?? ''}:${index}`}
                     testId={ruleTestId}
                     title={<span className="font-mono text-xs">{rule.label}</span>}
+                    details={{
+                      testId: `${ruleTestId}-details`,
+                      fields: [
+                        {
+                          label: t('sessionSettings.allow.field.by'),
+                          value: meta?.by || '—',
+                          testId: `${ruleTestId}-by`,
+                        },
+                        {
+                          label: t('sessionSettings.allow.field.at'),
+                          value: meta?.at ? formatDateTime(meta.at, locale) : '—',
+                          testId: `${ruleTestId}-at`,
+                        },
+                        {
+                          label: t('sessionSettings.allow.field.tool'),
+                          value: rule.tool,
+                          mono: true,
+                          testId: `${ruleTestId}-tool`,
+                        },
+                        {
+                          label: t('sessionSettings.allow.field.path'),
+                          value: rule.path ?? '—',
+                          mono: true,
+                          testId: `${ruleTestId}-path`,
+                        },
+                      ],
+                    }}
                     actions={[
                       {
                         key: 'remove',

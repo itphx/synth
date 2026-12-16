@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { synthApi, type WorkspacePolicyInfo } from '@/lib/api/synthApi'
 import { useAuthStore } from '@/stores/authStore'
 import { useI18n } from '@/lib/i18n'
+import { confirm } from '@/lib/confirm'
 import { useNotification } from '@/hooks/useNotification'
 import {
   DefaultsBadge,
@@ -70,6 +71,14 @@ export function WorkspacePolicySection() {
   }
 
   const handleReset = async () => {
+    const ok = await confirm({
+      title: t('settings.confirm.resetTitle'),
+      message: t('settings.confirm.resetMessage', { name: t('workspace.policy.title') }),
+      confirmLabel: t('common.reset'),
+      variant: 'danger',
+      icon: 'refresh',
+    })
+    if (!ok) return
     setResetting(true)
     try {
       const fresh = await synthApi.clearWorkspacePolicy()

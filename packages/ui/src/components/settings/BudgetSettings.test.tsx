@@ -40,6 +40,8 @@ vi.hoisted(() => {
 const mocks = vi.hoisted(() => ({ notify: vi.fn() }))
 
 vi.mock('@/hooks/useNotification', () => ({ useNotification: () => ({ notify: mocks.notify }) }))
+const confirmMock = vi.hoisted(() => vi.fn(async () => true))
+vi.mock('@/lib/confirm', () => ({ confirm: confirmMock }))
 
 import { I18nProvider, useI18nStore } from '@/lib/i18n'
 import { dict as enDict } from '@/lib/i18n/messages/en'
@@ -235,9 +237,16 @@ describe('BudgetSettings — дефолты и сохранение', () => {
 
     const reset = buttonByTestId(container, 'budgets-reset')
     expect(reset).not.toBeNull()
+    confirmMock.mockResolvedValueOnce(false)
     await act(async () => {
       reset?.click()
     })
+    await act(async () => {})
+    expect(calls.some((c) => c.method === 'DELETE')).toBe(false)
+    await act(async () => {
+      reset?.click()
+    })
+    await act(async () => {})
 
     expect(calls.some((c) => c.method === 'DELETE')).toBe(true)
     expect((byTestId(container, 'budgets-default-user-amount') as HTMLInputElement).value).toBe('')

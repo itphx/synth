@@ -123,6 +123,7 @@ import {
   projectCreateTool, projectAttachTool, projectUpdateTool, projectWorkspaceSetTool,
   projectLogWriteTool, projectLogUpdateTool, projectLogDeleteTool, projectLogReadTool,
   projectInvariantsReadTool, projectInvariantsWriteTool,
+  projectInvariantsAddTool, projectInvariantsUpdateTool, projectInvariantsRemoveTool,
 } from './project-manage.js';
 import { projectRepoCloneTool, projectRepoInitTool, projectRepoAddTool, projectRepoFetchTool, projectRepoRemoveTool } from './project-repos.js';
 // ADR-101: пайплайны проекта — чтение и авторство (спецификация, версии).
@@ -344,6 +345,9 @@ export const ALL_BUILTIN_TOOLS: ToolDefinition[] = [
   projectLogReadTool,
   projectInvariantsReadTool,
   projectInvariantsWriteTool,
+  projectInvariantsAddTool,
+  projectInvariantsUpdateTool,
+  projectInvariantsRemoveTool,
   // ADR-101: пайплайны проекта
   pipelineListTool,
   pipelineGetTool,

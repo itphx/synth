@@ -313,8 +313,8 @@ export interface OrchestratorDepsSource {
    * правил (публичный шов фасада) — им пользуется восстановленное ожидание
    * (`grantRestoredSessionAllow`, ADR-095 шаг O9c).
    */
-  readonly grantSessionAllowResolved: (session: Session, toolName: string, toolArgs: Record<string, unknown>, trigger?: PermissionGrantTrigger) => Promise<PermissionConfig>;
-  readonly grantSessionToolAllow: (session: Session, toolName: string, toolArgs: Record<string, unknown>, workingDir: string, trigger?: PermissionGrantTrigger) => Promise<PermissionConfig>;
+  readonly grantSessionAllowResolved: (session: Session, toolName: string, toolArgs: Record<string, unknown>, trigger?: PermissionGrantTrigger, actor?: string) => Promise<PermissionConfig>;
+  readonly grantSessionToolAllow: (session: Session, toolName: string, toolArgs: Record<string, unknown>, workingDir: string, trigger?: PermissionGrantTrigger, actor?: string) => Promise<PermissionConfig>;
   readonly handleCommand: (args: ProcessCommandArgs) => Promise<ProcessMessageResult | null>;
   readonly handleDebugSystemMessage: (session: Session, message: Message, signal: AbortSignal, publishChunk: (event: string, data: Record<string, unknown>) => void, debugCollector: DebugCollector, streamId: string, reasoningLevel?: ReasoningLevel, attempt?: number) => Promise<ProcessMessageResult>;
   readonly handleDollarSkills: (args: ProcessCommandArgs) => Promise<ProcessMessageResult | null>;

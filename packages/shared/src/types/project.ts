@@ -49,10 +49,77 @@ export interface ProjectLogEntry {
  */
 export const MARKDOWN_LIMITS = {
   invariants: 64 * 1024,
+  /** Один элемент списка инвариантов проекта (8 КиБ). */
+  invariantItem: 8 * 1024,
   journalEntry: 16 * 1024,
   planDescription: 16 * 1024,
   todoContent: 4 * 1024,
 } as const;
+
+/**
+ * Максимальное число элементов списка инвариантов проекта
+ * (`Project.invariantsList`).
+ */
+export const PROJECT_INVARIANTS_MAX = 200;
+
+/** Идентификатор элемента, синтезированного из legacy-поля `invariants`. */
+export const LEGACY_PROJECT_INVARIANT_ID = 'legacy';
+
+/**
+ * Элемент списка инвариантов проекта.
+ *
+ * - `id` — стабильный идентификатор (у legacy-элемента — `legacy`);
+ * - `text` — текст правила (Markdown);
+ * - `createdBy`/`createdAt` — кто и когда создал элемент (у legacy-элемента
+ *   создатель может отсутствовать);
+ * - `updatedBy`/`updatedAt` — кто и когда менял текст элемента.
+ */
+export interface ProjectInvariant {
+  id: string;
+  text: string;
+  createdBy?: string;
+  createdAt?: string;
+  updatedBy?: string;
+  updatedAt?: string;
+}
+
+/**
+ * Нормализует инварианты проекта к списку элементов.
+ *
+ * Источник истины — `invariantsList` (если массив). Для legacy-проекта (поля
+ * нет, но `invariants` непустой) возвращается один элемент с id `legacy` и
+ * метаданными из `invariantsMeta` (только присутствующие поля). Пустой текст —
+ * пустой список.
+ */
+export function normalizeProjectInvariants(
+  project: Pick<Project, 'invariants' | 'invariantsList' | 'invariantsMeta'>,
+): ProjectInvariant[] {
+  if (Array.isArray(project.invariantsList)) return project.invariantsList;
+  const legacyText = typeof project.invariants === 'string' ? project.invariants : '';
+  if (!legacyText.trim()) return [];
+  const meta = project.invariantsMeta;
+  return [
+    {
+      id: LEGACY_PROJECT_INVARIANT_ID,
+      text: legacyText,
+      ...(meta?.createdBy ? { createdBy: meta.createdBy } : {}),
+      ...(meta?.createdAt ? { createdAt: meta.createdAt } : {}),
+      ...(meta?.updatedBy ? { updatedBy: meta.updatedBy } : {}),
+      ...(meta?.updatedAt ? { updatedAt: meta.updatedAt } : {}),
+    },
+  ];
+}
+
+/**
+ * Производный текст инвариантов из списка элементов: непустые `text`
+ * (обрезка по краям), склеенные через пустую строку.
+ */
+export function renderProjectInvariants(items: readonly ProjectInvariant[]): string {
+  return items
+    .map((item) => item.text.trim())
+    .filter(Boolean)
+    .join('\n\n');
+}
 
 /** Имя поля Markdown-лимита (ключ `MARKDOWN_LIMITS`). */
 export type MarkdownLimitKey = keyof typeof MARKDOWN_LIMITS;
@@ -200,7 +267,17 @@ export interface Project {
   everyoneRole?: ProjectRole | null;
   description: string;
   currentTask: string;
+  /**
+   * **Производная** строка инвариантов (склеенный текст элементов
+   * `invariantsList`). Источник истины — `invariantsList`; поле остаётся для
+   * промпта, SDK, экспорта и старых клиентов.
+   */
   invariants: string;
+  /**
+   * Список инвариантов проекта — источник истины. Отсутствует у legacy-проектов
+   * (тогда текст лежит в `invariants`) и материализуется при первой мутации списка.
+   */
+  invariantsList?: ProjectInvariant[];
   icon?: string;
   color?: string;
   workspace?: string;

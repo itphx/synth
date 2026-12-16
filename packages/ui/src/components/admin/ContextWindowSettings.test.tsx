@@ -32,6 +32,8 @@ vi.mock('@/hooks/useNotification', () => ({
   useNotification: () => ({ notify: mocks.notify }),
 }))
 
+const confirmMock = vi.hoisted(() => vi.fn(async () => true))
+vi.mock('@/lib/confirm', () => ({ confirm: confirmMock }))
 import { I18nProvider, useI18nStore } from '@/lib/i18n'
 import { dict as enDict } from '@/lib/i18n/messages/en'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -274,6 +276,9 @@ describe('ContextWindowSettings — сброс', () => {
     )
     const container = await renderSettings()
 
+    confirmMock.mockResolvedValueOnce(false)
+    await clickTestId(container, 'context-window-reset')
+    expect(calls.some((call) => call.method === 'DELETE')).toBe(false)
     await clickTestId(container, 'context-window-reset')
 
     expect(calls.some((call) => call.method === 'DELETE')).toBe(true)

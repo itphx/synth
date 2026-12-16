@@ -33,6 +33,7 @@ const mocks = vi.hoisted(() => ({
   updateProject: vi.fn(),
   getWorkspaceRoot: vi.fn(),
   getProjectLogPage: vi.fn(),
+  createProjectLogEntry: vi.fn(),
   notify: vi.fn(),
   // ProjectLlmBlock («Модели и агенты») грузит при монтировании каталог агентов
   // (`GET /agents/all`), провайдеров и полный каталог моделей
@@ -71,6 +72,7 @@ vi.mock('./work/WorkModal', () => ({
 }))
 
 import { I18nProvider, useI18nStore } from '@/lib/i18n'
+import { formatDateTime } from '@/lib/formatDate'
 import { dict as enDict } from '@/lib/i18n/messages/en'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { ProjectTab } from './ProjectTab'
@@ -142,6 +144,20 @@ const clickEl = async (el: Element | null | undefined) => {
   })
 }
 
+const clickResponse = async (el: Element | null | undefined) => {
+  await clickEl(el)
+  await act(async () => {})
+  await act(async () => {})
+}
+
+const setTextAreaValue = async (el: HTMLTextAreaElement, value: string) => {
+  const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')!.set!
+  await act(async () => {
+    setter.call(el, value)
+    el.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+}
+
 // Каталоги секции «Модели и агенты» — пустые ответы правильной формы
 // («каталога нет», следующей страницы нет): иначе `useCatalogModels` крутит
 // загрузку на каждом ререндере и тест не доходит до ассертов.
@@ -170,6 +186,7 @@ beforeEach(() => {
     limit: 50,
     next_offset: null,
   })
+  mocks.createProjectLogEntry.mockResolvedValue({ entry: entry('new', '') })
   mocks.confirm.mockResolvedValue(true)
 
   useUIStore.setState({
@@ -262,5 +279,185 @@ describe('ProjectTab — журнал проекта страницей (PROP-05
 
     const container = await renderTab()
     expect(container.textContent).toContain(enDict['work.journal.empty'])
+  })
+
+  it('«+» видит редактор, открывает форму, создаёт запись, обновляет список и закрывает форму', async () => {
+    const container = await renderTab()
+
+    const add = container.querySelector('[data-testid="project-journal-add"]')
+    expect(add).not.toBeNull()
+    expect(add!.getAttribute('aria-label')).toBe(enDict['work.journal.add'])
+
+    await clickEl(add)
+    const editor = container.querySelector('[data-testid="project-journal-add-editor"]')
+    expect(editor).not.toBeNull()
+    expect(container.querySelector('[data-testid="project-journal-add-error"]')).toBeNull()
+
+    const textarea = container.querySelector(
+      '[data-testid="project-journal-add-textarea"]',
+    ) as HTMLTextAreaElement
+    expect(textarea).toBeTruthy()
+    expect(textarea.value).toBe('')
+
+    mocks.createProjectLogEntry.mockResolvedValueOnce({
+      entry: entry('e3', 'Третья запись'),
+    })
+    // Локальное обновление после создания: стор перечитывает первую страницу.
+    mocks.getProjectLogPage.mockResolvedValueOnce({
+      entries: [entry('e3', 'Третья запись'), entry('e1', 'Первая запись'), entry('e2', 'Вторая запись')],
+      total: 3,
+      offset: 0,
+      limit: 50,
+      next_offset: null,
+    })
+
+    await setTextAreaValue(textarea, '  Третья запись  ')
+    await clickResponse(container.querySelector('[data-testid="project-journal-add-submit"]'))
+    await act(async () => {})
+
+    expect(mocks.createProjectLogEntry).toHaveBeenCalledWith('p1', { text: 'Третья запись' })
+    expect(container.querySelector('[data-testid="project-journal-add-editor"]')).toBeNull()
+    expect(mocks.getProjectLogPage).toHaveBeenCalledTimes(2)
+    expect(container.querySelector('[data-testid="project-journal-entry-e3"]')).not.toBeNull()
+    expect(
+      container.querySelector('[data-testid="project-journal-entry-e3-text"]')!.textContent,
+    ).toContain('Третья запись')
+  })
+
+  it('пустой ввод не отправляет запрос и закрывает форму', async () => {
+    const container = await renderTab()
+    await clickEl(container.querySelector('[data-testid="project-journal-add"]'))
+    const textarea = container.querySelector(
+      '[data-testid="project-journal-add-textarea"]',
+    ) as HTMLTextAreaElement
+    await setTextAreaValue(textarea, '   ')
+    await clickResponse(container.querySelector('[data-testid="project-journal-add-submit"]'))
+
+    expect(mocks.createProjectLogEntry).not.toHaveBeenCalled()
+    expect(container.querySelector('[data-testid="project-journal-add-editor"]')).toBeNull()
+  })
+
+  it('ошибка создания показывается в форме, редактор остаётся открытым', async () => {
+    mocks.createProjectLogEntry.mockRejectedValueOnce(new Error('entry too long'))
+    const container = await renderTab()
+
+    await clickEl(container.querySelector('[data-testid="project-journal-add"]'))
+    const textarea = container.querySelector(
+      '[data-testid="project-journal-add-textarea"]',
+    ) as HTMLTextAreaElement
+    await setTextAreaValue(textarea, 'Запись')
+    await clickResponse(container.querySelector('[data-testid="project-journal-add-submit"]'))
+
+    const error = container.querySelector('[data-testid="project-journal-add-error"]')
+    expect(error).not.toBeNull()
+    expect(error!.textContent).toContain('entry too long')
+    expect(container.querySelector('[data-testid="project-journal-add-editor"]')).not.toBeNull()
+  })
+
+  it('VIEWER не видит «+» добавления записи, но журнал читает', async () => {
+    useAuthStore.setState({
+      user: { id: 'u2', username: 'viewer', roles: [] },
+      deployment: null,
+    } as never)
+    const viewerProject = { ...PROJECT, members: { u1: 'owner', u2: 'viewer' } }
+    mocks.getProject.mockResolvedValue(viewerProject)
+    useProjectsStore.setState({ projects: [viewerProject] as never })
+
+    const container = await renderTab()
+
+    expect(container.querySelector('[data-testid="project-journal-add"]')).toBeNull()
+    expect(
+      container.querySelector('[data-testid="project-journal-entry-e1-text"]')!.textContent,
+    ).toContain('Первая запись')
+  })
+
+  it('«Подробнее» записи: создатель, создано, изменил, изменено, сессия, ID', async () => {
+    const CREATED_AT = '2026-11-01T00:00:00.000Z'
+    const UPDATED_AT = '2026-11-02T00:00:00.000Z'
+    mocks.getProjectLogPage.mockResolvedValue({
+      entries: [
+        {
+          id: 'e1',
+          text: 'Полная запись',
+          created_at: CREATED_AT,
+          session_id: 's1',
+          author: 'leader',
+          updated_by: 'editor',
+          updated_at: UPDATED_AT,
+        },
+      ],
+      total: 1,
+      offset: 0,
+      limit: 50,
+      next_offset: null,
+    })
+
+    const container = await renderTab()
+
+    // Бейджи автора и даты остаются в карточке.
+    expect(
+      container.querySelector('[data-testid="project-journal-entry-e1-author"]')!.textContent,
+    ).toContain('leader')
+    expect(
+      container.querySelector('[data-testid="project-journal-entry-e1-date"]')!.textContent,
+    ).toContain(formatDateTime(CREATED_AT, 'en'))
+
+    const details = container.querySelector(
+      '[data-testid="project-journal-entry-e1-details"]',
+    ) as HTMLDetailsElement
+    expect(details).toBeTruthy()
+    await act(async () => {
+      details.querySelector('summary')!.click()
+    })
+    const text = details.textContent ?? ''
+    expect(text).toContain(enDict['projectTab.log.field.createdBy'])
+    expect(text).toContain('leader')
+    expect(text).toContain(enDict['projectTab.log.field.createdAt'])
+    expect(text).toContain(formatDateTime(CREATED_AT, 'en'))
+    expect(text).toContain(enDict['projectTab.log.field.updatedBy'])
+    expect(text).toContain('editor')
+    expect(text).toContain(enDict['projectTab.log.field.updatedAt'])
+    expect(text).toContain(formatDateTime(UPDATED_AT, 'en'))
+    expect(text).toContain(enDict['projectTab.log.field.session'])
+    expect(text).toContain('s1')
+    expect(text).toContain(enDict['projectTab.log.field.id'])
+    expect(text).toContain('e1')
+  })
+
+  it('legacy-запись без updated_* и session_id: «—» для отсутствующих, поля сессии нет', async () => {
+    mocks.getProjectLogPage.mockResolvedValue({
+      entries: [
+        {
+          id: 'legacy',
+          text: 'Старая запись',
+          created_at: '',
+          author: null,
+        },
+      ],
+      total: 1,
+      offset: 0,
+      limit: 50,
+      next_offset: null,
+    })
+
+    const container = await renderTab()
+
+    const details = container.querySelector(
+      '[data-testid="project-journal-entry-legacy-details"]',
+    ) as HTMLDetailsElement
+    expect(details).toBeTruthy()
+    await act(async () => {
+      details.querySelector('summary')!.click()
+    })
+    const text = details.textContent ?? ''
+    expect(text).toContain(enDict['projectTab.log.field.createdBy'])
+    expect(text).toContain(enDict['projectTab.log.field.createdAt'])
+    expect(text).toContain(enDict['projectTab.log.field.updatedBy'])
+    expect(text).toContain(enDict['projectTab.log.field.updatedAt'])
+    expect(text).toContain(enDict['projectTab.log.field.id'])
+    expect(text).toContain('legacy')
+    expect(text).not.toContain(enDict['projectTab.log.field.session'])
+    // Создатель, создано, изменил, изменено — пусто → «—».
+    expect(text.match(/—/g)?.length ?? 0).toBe(4)
   })
 })
