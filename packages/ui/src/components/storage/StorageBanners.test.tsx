@@ -15,7 +15,7 @@ vi.mock('@/lib/i18n', () => ({
 import { useAuthStore } from '@/stores/authStore'
 import { useTransportStore } from '@/stores/transportStore'
 import { useStorageHealthStore } from '@/stores/storageHealthStore'
-import { StorageBanners } from './StorageBanners'
+import { StorageBanners, selectStorageBanner } from './StorageBanners'
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -111,6 +111,21 @@ describe('StorageBanners: сервер перезапускается (connectin
     const banner = byTestId(host, 'storage-banner-connecting')
     expect(banner).toBeTruthy()
     expect(banner!.textContent).toContain('storage.connecting.title')
+    expect(banner!.textContent).toContain('storage.connecting.message')
+  })
+
+  it('общий вид: та же жёлтая карточка со скруглением и слой размытия', async () => {
+    useStorageHealthStore.setState({ state: 'connecting' })
+    const host = await render()
+
+    const banner = byTestId(host, 'storage-banner-connecting')!
+    expect(banner.getAttribute('role')).toBe('status')
+    expect(banner.className).toContain('border-status-warning/20')
+    expect(banner.className).toContain('text-status-warning')
+    expect(banner.className).toContain('rounded-2xl')
+    // Жёлтый тинт — отдельным слоем поверх непрозрачной основы `bg-card`.
+    expect(banner.querySelector('[class*="bg-status-warning/"]')).toBeTruthy()
+    expect(host.querySelector('[class*="backdrop-blur"]')).toBeTruthy()
   })
 
   it('при мёртвом транспорте молчит — индикацию держит ConnectionStatus', async () => {
@@ -148,6 +163,25 @@ describe('StorageBanners: режим восстановления (recovery)', (
     // Признак снят — оверлей с причиной и действиями вернётся.
     expect(useStorageHealthStore.getState().recoveryOverlayDismissed).toBe(false)
   })
+
+  it('общий вид: та же жёлтая карточка со скруглением и слой размытия', async () => {
+    useStorageHealthStore.setState({
+      state: 'recovery',
+      recovery: true,
+      since: SINCE,
+      recoveryOverlayDismissed: true,
+    })
+    const host = await render()
+
+    const banner = byTestId(host, 'storage-banner-recovery')!
+    expect(banner.getAttribute('role')).toBe('status')
+    expect(banner.className).toContain('border-status-warning/20')
+    expect(banner.className).toContain('text-status-warning')
+    expect(banner.className).toContain('rounded-2xl')
+    expect(banner.querySelector('[class*="bg-status-warning/"]')).toBeTruthy()
+    expect(host.querySelector('[class*="backdrop-blur"]')).toBeTruthy()
+    expect(byTestId(host, 'storage-banner-since')!.textContent).toContain('01.01.2026')
+  })
 })
 
 describe('StorageBanners: приоритеты', () => {
@@ -158,6 +192,18 @@ describe('StorageBanners: приоритеты', () => {
     useStorageHealthStore.setState({ state: 'disconnected', since: SINCE })
     const host = await render()
     expect(byTestId(host, 'storage-banner-disconnected')).toBeNull()
+  })
+
+  it('баннер связи виден — recovery не рендерится (state может пережить потерю связи)', async () => {
+    useTransportStore.setState({ phase: 'reconnecting', phaseSince: Date.now() - 20_000 })
+    useStorageHealthStore.setState({
+      state: 'recovery',
+      recovery: true,
+      since: SINCE,
+      recoveryOverlayDismissed: true,
+    })
+    const host = await render()
+    expect(byTestId(host, 'storage-banner-recovery')).toBeNull()
   })
 
   it('обрыв короче 15 с — disconnected ещё рендерится (баннер связи молчит)', async () => {
@@ -178,5 +224,39 @@ describe('StorageBanners: приоритеты', () => {
     useStorageHealthStore.setState({ state: 'unavailable', reason: 'degraded' })
     const host = await render()
     expect(host.querySelector('[data-testid^="storage-banner"]')).toBeNull()
+  })
+})
+
+describe('selectStorageBanner: единое правило видимости', () => {
+  const base = {
+    authPhase: 'authenticated' as const,
+    phase: 'online' as const,
+    state: 'ok' as const,
+    recoveryOverlayDismissed: false,
+    connectionBannerVisible: false,
+  }
+
+  it('баннер связи подавляет disconnected и recovery, но не ломает connecting', () => {
+    expect(
+      selectStorageBanner({ ...base, state: 'disconnected', connectionBannerVisible: true }),
+    ).toBeNull()
+    expect(
+      selectStorageBanner({
+        ...base,
+        state: 'recovery',
+        recoveryOverlayDismissed: true,
+        connectionBannerVisible: true,
+      }),
+    ).toBeNull()
+    expect(selectStorageBanner({ ...base, state: 'connecting' })).toBe('connecting')
+  })
+
+  it('до входа — ничего, connecting требует живого транспорта, recovery — свёрнутого оверлея', () => {
+    expect(selectStorageBanner({ ...base, authPhase: 'guest', state: 'disconnected' })).toBeNull()
+    expect(selectStorageBanner({ ...base, state: 'connecting', phase: 'reconnecting' })).toBeNull()
+    expect(selectStorageBanner({ ...base, state: 'recovery' })).toBeNull()
+    expect(
+      selectStorageBanner({ ...base, state: 'recovery', recoveryOverlayDismissed: true }),
+    ).toBe('recovery')
   })
 })

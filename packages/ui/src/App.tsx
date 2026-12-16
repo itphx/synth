@@ -287,10 +287,13 @@ function App() {
   const centerColumn = (
     <div ref={centerRef} className="flex flex-col flex-1 min-w-0 min-h-0 relative">
       <Header onSettingsClick={() => { setSettingsPage('profile'); setSettingsDialogOpen(true) }} />
+      {/* Индикаторы недоступности: все — плавающие жёлтые карточки по центру
+          поверх размытого UI (`FloatingStatusBanner`), взаимно исключающие
+          (приоритет: `ConnectionStatus` > `StorageBanners` > гибридный offline). */}
       <HybridOfflineBanner />
       {/* A3: состояние хранилища (обрыв БД / перезапуск / режим восстановления) —
-          в потоке под шапкой, рядом с offline-баннером гибрида. Блокирующий
-          экран (`unavailable`/`recovery`) живёт в `AuthGate`. */}
+          тот же `FloatingStatusBanner`. Блокирующий экран (`unavailable`/`recovery`)
+          живёт в `AuthGate`. */}
       <StorageBanners />
       <CenterPanel />
       {forwardMode.active && (
