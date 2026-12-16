@@ -102,6 +102,7 @@ async function renderList(props: {
   kind?: SecretsKindFilter
   creating?: boolean
   onCreatingChange?: (open: boolean) => void
+  visibleLimit?: number
 }): Promise<HTMLElement> {
   const container = document.createElement('div')
   document.body.appendChild(container)
@@ -121,6 +122,7 @@ async function renderList(props: {
           {...(props.kind !== undefined ? { kind: props.kind } : {})}
           {...(props.creating !== undefined ? { creating: props.creating } : {})}
           {...(props.onCreatingChange ? { onCreatingChange: props.onCreatingChange } : {})}
+          {...(props.visibleLimit !== undefined ? { visibleLimit: props.visibleLimit } : {})}
         />
       </I18nProvider>,
     )
@@ -465,5 +467,31 @@ describe('SecretsList — внешние фильтры и управляемо�
     await renderList({})
     await setSearch('zzz-no-such-secret')
     expect(query('secrets-list-no-matches')!.querySelector('svg')).toBeTruthy()
+  })
+})
+
+/**
+ * Порция пагинации кита (`visibleLimit`): режет вызывающий список, а фильтры
+ * остаются прежними — порция применяется к **отфильтрованному** списку.
+ */
+describe('SecretsList — видимая порция (visibleLimit)', () => {
+  it('с visibleLimit видна только порция (остальное листает футер вызывающего)', async () => {
+    // Без visibleLimit весь список виден целиком — это проверяют тесты выше.
+    await renderList({ visibleLimit: 2 })
+    expect(query('secrets-list-items')!.children).toHaveLength(2)
+    expect(query('secrets-list-gitverse')).toBeTruthy()
+    expect(query('secrets-list-db')).toBeTruthy()
+    // Третья карточка — за порцией (её откроет «ещё» в футере вызывающего).
+    expect(query('secrets-list-keycloak')).toBeNull()
+  })
+
+  it('порция считается по отфильтрованному списку, а не по исходному', async () => {
+    await renderList({ visibleLimit: 2 })
+
+    // Фильтр оставляет одну запись — она входит в порцию, хотя в исходном
+    // списке она третья.
+    await setSearch('keycloak')
+    expect(query('secrets-list-items')!.children).toHaveLength(1)
+    expect(query('secrets-list-keycloak')).toBeTruthy()
   })
 })

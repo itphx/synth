@@ -23,7 +23,9 @@ import {
 } from '@/lib/vault/inventoryData'
 // Смыслы и цвета состояний — общий модуль с карточкой (ADR-151): не расходятся.
 import { resolveSecretState, STATE_BADGE_CLASSES, STATE_LABEL_KEYS } from '@/lib/vault/secretState'
+import { usePanelPagination } from '@/hooks/usePanelPagination'
 import { Icon } from '@/components/icon/Icon'
+import { PanelListFooter } from '@/components/panels/PanelListFooter'
 import { Button } from '@/components/ui/button'
 
 /** Класс выпадающего списка фильтра — как у выбора вида в форме секрета. */
@@ -42,6 +44,14 @@ export interface SecretsInventoryProps {
   /** Инвалидация после мутаций (`secretsStore.revision`) — перечитать инвентарь. */
   revision: number
   testIdPrefix: string
+  /**
+   * Есть ли ещё страницы инстанс-списка (`pageMeta.nextOffset !== null`).
+   * Список записей инвентаря листается китовым футером — чтобы не резать его
+   * молча первой страницей `GET /secrets` (default 100).
+   */
+  instanceHasMore?: boolean
+  /** Догрузка следующей страницы инстанс-списка (кит пагинации). */
+  onLoadMoreInstance?: () => Promise<void>
 }
 
 /**
@@ -70,6 +80,8 @@ export function SecretsInventory({
   canReadDoctor,
   revision,
   testIdPrefix,
+  instanceHasMore,
+  onLoadMoreInstance,
 }: SecretsInventoryProps) {
   const { t } = useI18n()
 
@@ -104,6 +116,24 @@ export function SecretsInventory({
     () => allItems.filter((item) => matchesInventoryFilters(item, filters)),
     [allItems, filters],
   )
+
+  /** Страницы инстанс-списка на сервере ещё есть и их чем догрузить. */
+  const hasMorePages = instanceHasMore === true && onLoadMoreInstance !== undefined
+  /**
+   * Кит пагинации списка записей.
+   *
+   * Фильтры инвентаря (вид/скоуп/состояние/«только авто») клиентские, поэтому
+   * пока страницы инстанса не исчерпаны, итог отфильтрованного списка
+   * неизвестен — `null` (кит рисует «все» без числа). Исчерпаны — все записи
+   * обоих скоупов уже загружены, и итог равен длине отфильтрованного списка.
+   */
+  const pagination = usePanelPagination({
+    total: hasMorePages ? null : visibleItems.length,
+    loaded: visibleItems.length,
+    hasMorePages,
+    loadPage: onLoadMoreInstance,
+    resetKey: `${revision}|${filters.kind}|${filters.scope}|${filters.state}|${filters.autoOnly}`,
+  })
 
   const filtersActive =
     filters.kind !== 'all' || filters.scope !== 'all' || filters.state !== 'all' || filters.autoOnly
@@ -294,7 +324,7 @@ export function SecretsInventory({
 
       {visibleItems.length > 0 && (
         <ul className="space-y-0.5 min-w-0" data-testid={`${testIdPrefix}-items`}>
-          {visibleItems.map((item) => (
+          {visibleItems.slice(0, pagination.shown).map((item) => (
             <li
               key={item.id}
               data-testid={`${testIdPrefix}-item-${item.name}`}
@@ -341,6 +371,8 @@ export function SecretsInventory({
           ))}
         </ul>
       )}
+
+      <PanelListFooter pagination={pagination} testId={testIdPrefix} />
     </div>
   )
 }
