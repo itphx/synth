@@ -806,10 +806,8 @@ export const projectUpdateTool: ToolDefinition = {
       return { content: sm('project.no_project'), isError: true, metadata: { i18n: i18nMeta('project.no_project') } };
     }
 
-    // Событие — в канал сессии разговора (инвариант 27): у саб-агента это
-    // родительская сессия, иначе UI родителя не обновил бы проект.
-    const sessionId = parentSessionIdOf(ctx) ?? '';
-    extra.eventBus?.publish(sessionId, 'project.updated', { project_id: updated.id });
+    // ADR-162: событие проекта — в канал проекта (один адрес на все клиенты).
+    await publishProjectUpdated({ eventBus: extra.eventBus }, updated.id, 'updated');
 
     return {
       content: sm('project.updated_ok', { name: updated.name }),
@@ -907,9 +905,8 @@ export const projectWorkspaceSetTool: ToolDefinition = {
       return { content: sm('project.no_project'), isError: true, metadata: { i18n: i18nMeta('project.no_project') } };
     }
 
-    // Канал сессии разговора (инвариант 27): у саб-агента — родительская.
-    const sessionId = parentSessionIdOf(ctx) ?? '';
-    extra.eventBus?.publish(sessionId, 'project.updated', { project_id: updated.id });
+    // ADR-162: событие проекта — в канал проекта (один адрес на все клиенты).
+    await publishProjectUpdated({ eventBus: extra.eventBus }, updated.id, 'updated');
 
     const dir = resolved.dir ?? resolved.workspace ?? '';
     return {
@@ -929,7 +926,7 @@ const projectLogWriteSchema = z.object({
  * Правка идёт через доменный сервис (`engine/project/log-service.ts`) — тот
  * же, что у HTTP-роута `POST /api/v2/projects/:id/log`, поэтому лимит
  * Markdown и атомарная запись одинаковы. После записи публикуется
- * `project.updated` (`kind: 'log'`) в каналы всех сессий проекта — прежде
+ * `project.updated` (`kind: 'log'`) в канал проекта (ADR-162) — прежде
  * события не было, и другие клиенты узнавали о правке только при перезагрузке.
  */
 export const projectLogWriteTool: ToolDefinition = {
@@ -987,7 +984,7 @@ export const projectLogWriteTool: ToolDefinition = {
     }
 
     await publishProjectUpdated(
-      { eventBus: extra.eventBus, sessionManager: extra.sessionManager },
+      { eventBus: extra.eventBus },
       project.id,
       'log',
     );
@@ -1067,7 +1064,7 @@ export const projectLogUpdateTool: ToolDefinition = {
     }
 
     await publishProjectUpdated(
-      { eventBus: extra.eventBus, sessionManager: extra.sessionManager },
+      { eventBus: extra.eventBus },
       project.id,
       'log',
     );
@@ -1134,7 +1131,7 @@ export const projectLogDeleteTool: ToolDefinition = {
     }
 
     await publishProjectUpdated(
-      { eventBus: extra.eventBus, sessionManager: extra.sessionManager },
+      { eventBus: extra.eventBus },
       project.id,
       'log',
     );
@@ -1292,7 +1289,7 @@ export const projectInvariantsWriteTool: ToolDefinition = {
     }
 
     await publishProjectUpdated(
-      { eventBus: extra.eventBus, sessionManager: extra.sessionManager },
+      { eventBus: extra.eventBus },
       project.id,
       'invariants',
     );
@@ -1359,7 +1356,7 @@ async function runInvariantsItemTool(
     const viewer = await resolveViewer(ctx, extra);
     const result = await run(new ProjectInvariantsService(extra.projectStore), project.id, viewer.userId);
     await publishProjectUpdated(
-      { eventBus: extra.eventBus, sessionManager: extra.sessionManager },
+      { eventBus: extra.eventBus },
       project.id,
       'invariants',
     );

@@ -336,7 +336,7 @@ export function createHybridRemoteState(
    * PROP-125 §2 (решение 7): авто-сид серверных дефолтов в `project.mcp`
    * существующих локальных проектов (идемпотентно, маркер `remoteSeeded`).
    *
-   * Изменение публикует `project.updated` в каналы сессий проекта
+   * Изменение публикует `project.updated` в канал проекта (ADR-162)
    * (инвариант 27) — иначе панель проекта «залипает» после коннекта.
    */
   async function seedRemoteMcpProjectsFromRemote(): Promise<number> {
@@ -361,7 +361,7 @@ export function createHybridRemoteState(
         // перечитать панель, инвариант 27). Своей копии цикла здесь больше нет:
         // копия уже разъехалась с общим правилом (теряла архивные).
         await publishProjectUpdated(
-          { eventBus: deps.getEventBus(), sessionManager: deps.getSessionManager() },
+          { eventBus: deps.getEventBus() },
           project.id,
           'updated',
         );

@@ -23,8 +23,7 @@
  */
 import { z } from 'zod';
 import {
-  nowISO,
-  ToolCapability,
+  nowISO, ToolCapability, projectEventChannel,
   findRedactedMcpEnvKeys,
   mcpSecretAuthorityApprovalRequiredMessage,
   mcpSecretAuthorityDeniedMessage,
@@ -859,7 +858,7 @@ export const synthMcpEnableTool: ToolDefinition = {
         target.updatedAt = nowISO();
       });
 
-      extra.eventBus?.publish(session.id, 'project.updated', { project_id: project.id });
+      extra.eventBus?.publish(projectEventChannel(project.id), 'project.updated', { project_id: project.id });
       const effective = (await effectiveFor(extra)).find((item) => item.name === entry.name);
       return {
         content: sm('instance.mcp_enable.project_ok', {

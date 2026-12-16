@@ -486,8 +486,11 @@ LLM-шлюз профильного дефолта больше не имеет 
   `plan.updated` (рядом с `message.added`/`project.updated`/`plan.approved`); payload-типы —
   `MessageDeletedEventData` (`message_id`), `MessageUpdatedEventData`
   (`message_id`, `pinned?`, `disabled?`), `SessionMessagesClearedEventData` (`session_id`),
-  `ProjectChangedEventData` (`project_id`, для `project.updated`/`project.deleted`). Все события —
-  в канале сессии (у проектных — в канал каждой сессии проекта), новых транспортных каналов нет.
+  `ProjectChangedEventData` (`project_id`, для `project.updated`/`project.deleted`). Сессионные
+  события — в канале сессии, проектно-скоуповые — **один раз в канал проекта** `project:<id>`
+  (ADR-162; хелперы — `types/event-channels.ts`: `PROJECT_EVENT_CHANNEL_PREFIX`,
+  `projectEventChannel`, `isProjectEventChannel`, `projectIdOfEventChannel`), новых транспортных
+  каналов нет.
 - ADR-115: **вложения** — медиа-части (`MediaPartType` = `image`/`audio`/`video`/`file`,
   `MediaPartData`: `blobPath`/`sha256`/`mime`/`size`/`name?`/`width?`/`height?`/`durationMs?`/
   `transcript?`; медиа-часть даёт плейсхолдер в `content`, `makeMediaPart`) и ссылки на объекты

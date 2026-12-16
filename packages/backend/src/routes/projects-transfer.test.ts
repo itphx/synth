@@ -20,6 +20,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EventBus, FileProfileStore, MemorySecurityAuditRepository, ProjectStore } from '@itphx/synth-core';
 import type { ProfileData, Project, User } from '@itphx/synth-shared';
+import { projectEventChannel } from '@itphx/synth-shared';
 import { ProjectRole } from '@itphx/synth-shared';
 import { createProjectRoutes } from './projects.js';
 
@@ -362,7 +363,7 @@ describe('ADR-140 Ф3: передача владения — событие и �
     const project = await seedProject('Transfer');
 
     const events: Array<{ type: string; data: Record<string, unknown> }> = [];
-    const unsubscribe = eventBus.subscribe('sess-1', (event) => {
+    const unsubscribe = eventBus.subscribe(projectEventChannel(project.id), (event) => {
       events.push({ type: event.type, data: event.data as Record<string, unknown> });
     });
 

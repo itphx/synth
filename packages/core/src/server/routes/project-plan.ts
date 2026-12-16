@@ -122,7 +122,7 @@ export function createProjectPlanRoutes(
 
   /**
    * Общая часть мутации: проверка права, вызов доменного сервиса,
-   * публикация `plan.updated` в каналы всех сессий проекта.
+   * публикация `plan.updated` в канал проекта (ADR-162).
    */
   const mutate = async (
     c: Context,
@@ -140,7 +140,7 @@ export function createProjectPlanRoutes(
       throw err;
     }
     await publishPlanUpdated(
-      { eventBus: opts.eventBus, sessionManager: opts.sessionManager },
+      { eventBus: opts.eventBus },
       projectId,
       result.version,
     );

@@ -1,27 +1,46 @@
 /**
- * Публикация событий проектных данных (ADR-118 §4, инвариант 27, PROP-054).
+ * Публикация событий проектных данных (ADR-162, инвариант 27, PROP-054).
  *
  * `project.updated` с `kind` — журнал (`log`) и инварианты (`invariants`)
- * изменились: событие идёт в каналы **всех сессий проекта** (инвентарь и
- * тексты — ресурс проекта, а не одной сессии), payload — `{project_id, kind}`.
+ * изменились: событие публикуется **один раз** в канал проекта
+ * `project:<projectId>` (ADR-162). Раньше копия события уходила в канал
+ * **каждой** сессии проекта — на проекте с сотнями сессий одна мутация
+ * порождала сотни кадров и вешала UI.
  *
  * Прежде `project_log_write`/`project_invariants_write` события не публиковали
  * вовсе — другие клиенты узнавали о правке только при перезагрузке.
  */
+import type { EventType } from '@itphx/synth-shared';
+import { projectEventChannel } from '@itphx/synth-shared';
 import type { EventBus } from '../../events/bus.js';
-import type { SessionManager } from '../../sessions/manager.js';
 
 /** Что изменилось в проекте (для `project.updated`). */
 export type ProjectUpdateKind = 'log' | 'invariants' | 'updated';
 
+/** Вид изменения проекта (как `ProjectChangeKind` фабрики проектов). */
+export type ProjectChangeKindLike = 'updated' | 'deleted' | 'access' | 'archive' | 'unarchive';
+
 /** Зависимости публикации (не заданы — событие не публикуется). */
 export interface ProjectEventDeps {
   eventBus?: EventBus;
-  sessionManager?: SessionManager;
+}
+
+/** Минимальный контракт шины (структурно совместим с `EventBus`). */
+export interface ProjectEventPublisherLike {
+  publish(channel: string, type: EventType, data?: Record<string, unknown>): void;
+}
+
+/** Изменение workspace для `publishProjectFsChanged` (форма HTTP `onFsChanged`). */
+export interface ProjectFsChangedInput {
+  scope: 'file' | 'all';
+  paths?: string[];
+  op?: 'write' | 'delete' | 'mkdir' | 'move';
+  from?: string;
+  to?: string;
 }
 
 /**
- * Опубликовать `project.updated` в каналы всех сессий проекта.
+ * Опубликовать `project.updated` один раз в канал проекта (ADR-162).
  *
  * Ошибки не пробрасываются: неудача уведомления не должна ломать уже
  * выполненную мутацию.
@@ -31,19 +50,54 @@ export async function publishProjectUpdated(
   projectId: string,
   kind: ProjectUpdateKind,
 ): Promise<void> {
-  const { eventBus, sessionManager } = deps;
-  if (!eventBus || !sessionManager || !projectId) return;
+  const { eventBus } = deps;
+  if (!eventBus || !projectId) return;
   try {
-    // `includeArchived: true` — событие идёт в канал **каждой** сессии проекта,
-    // включая архивные: архивный проект читаем (инвариант 37), а журнал/инварианты
-    // меняются и у него, поэтому подписчики архивной сессии должны узнать об
-    // изменении так же, как активной (инвариант 27). Без флага менеджер скрывал
-    // архивные сессии из списка по умолчанию, и канал молчал.
-    const sessions = await sessionManager.listSessions({ projectId }, { includeArchived: true });
-    for (const session of sessions) {
-      eventBus.publish(session.id, 'project.updated', { project_id: projectId, kind });
-    }
+    eventBus.publish(projectEventChannel(projectId), 'project.updated', {
+      project_id: projectId,
+      kind,
+    });
   } catch (err) {
     console.warn('[project] не удалось опубликовать project.updated:', err);
   }
+}
+
+/**
+ * Опубликовать `project.updated`/`project.deleted` в канал проекта (ADR-162).
+ *
+ * Одна публикация на мутацию вместо цикла по сессиям проекта. `deleted`
+ * публикуется **до** удаления — пока канал ещё адресуем.
+ */
+export function publishProjectChanged(
+  eventBus: ProjectEventPublisherLike | undefined,
+  projectId: string,
+  kind: ProjectChangeKindLike,
+): void {
+  if (!eventBus || !projectId) return;
+  eventBus.publish(
+    projectEventChannel(projectId),
+    kind === 'deleted' ? 'project.deleted' : 'project.updated',
+    { project_id: projectId, kind },
+  );
+}
+
+/**
+ * Опубликовать `fs.changed` от HTTP-мутации workspace в канал проекта
+ * (ADR-162). Payload — тот же, что у мутирующих тулов, `source: 'http'`.
+ */
+export function publishProjectFsChanged(
+  eventBus: ProjectEventPublisherLike | undefined,
+  projectId: string,
+  change: ProjectFsChangedInput,
+): void {
+  if (!eventBus || !projectId) return;
+  eventBus.publish(projectEventChannel(projectId), 'fs.changed', {
+    project_id: projectId,
+    scope: change.scope,
+    ...(change.paths ? { paths: change.paths } : {}),
+    ...(change.op ? { op: change.op } : {}),
+    ...(change.from ? { from: change.from } : {}),
+    ...(change.to ? { to: change.to } : {}),
+    source: 'http',
+  });
 }

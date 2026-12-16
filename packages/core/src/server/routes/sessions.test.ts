@@ -23,7 +23,7 @@ import { SessionMoveService } from '../../sessions/move-service.js';
 import { WorktreeService } from '../../engine/worktree/service.js';
 import { MemoryWorktreeRepository } from '../../storage/memory/worktrees.js';
 import type { AuthKit } from '../../auth/local.js';
-import { MessageRole, generateId, makeTextPart, nowISO, ProjectRole, DEFAULT_CONTEXT_WINDOW } from '@itphx/synth-shared';
+import { projectEventChannel, MessageRole, generateId, makeTextPart, nowISO, ProjectRole, DEFAULT_CONTEXT_WINDOW } from '@itphx/synth-shared';
 import type {
   ContextWindowPolicy,
   Message,
@@ -1919,7 +1919,7 @@ describe('PATCH /api/v2/sessions/:id — привязка к worktree (ADR-114)'
     });
 
     const events: Array<{ type: string; data: unknown }> = [];
-    world.eventBus.subscribe(session.id, (e) => events.push({ type: e.type, data: e.data }));
+    world.eventBus.subscribe(projectEventChannel(project.id), (e) => events.push({ type: e.type, data: e.data }));
 
     const res = await world.app.request(`/api/v2/sessions/${session.id}`, {
       method: 'PATCH',
@@ -1940,7 +1940,7 @@ describe('PATCH /api/v2/sessions/:id — привязка к worktree (ADR-114)'
     const persisted = await world.sessionManager.getSession(session.id);
     expect(persisted?.worktree?.worktreeId).toBe(created.worktree.id);
 
-    // Событие `worktree.updated` опубликовано в канал сессии проекта.
+    // ADR-162: событие `worktree.updated` опубликовано в канал проекта.
     const updated = events.find((e) => e.type === 'worktree.updated');
     expect(updated).toBeTruthy();
     expect((updated!.data as { project_id?: string }).project_id).toBe(project.id);

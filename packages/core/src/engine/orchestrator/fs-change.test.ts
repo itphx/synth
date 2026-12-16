@@ -56,7 +56,7 @@ describe('publishFsChange', () => {
 
   afterEach(() => unsubscribe());
 
-  it('успешный write_file внутри workspace → scope=file с POSIX-путём и op', () => {
+  it('успешный write_file внутри workspace → scope=file с POSIX-путём и op (канал проекта, ADR-162)', () => {
     publishFsChange(
       makeSession('p1'), 'write_file',
       { metadata: { path: '/ws/project/sub/hello.txt' } },
@@ -66,7 +66,7 @@ describe('publishFsChange', () => {
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({
       type: 'fs.changed',
-      sessionId: 's1',
+      sessionId: 'project:p1',
       data: {
         session_id: 's1',
         project_id: 'p1',
@@ -78,12 +78,13 @@ describe('publishFsChange', () => {
     });
   });
 
-  it('сессия без проекта → project_id=null', () => {
+  it('сессия без проекта → project_id=null и канал сессии (ADR-162)', () => {
     publishFsChange(
       makeSession(), 'delete_file',
       { metadata: { path: '/ws/project/a.txt' } },
       workingDir, eventBus,
     );
+    expect(events[0]!.sessionId).toBe('s1');
     expect(events[0]!.data.project_id).toBeNull();
     expect(events[0]!.data.op).toBe('delete');
   });

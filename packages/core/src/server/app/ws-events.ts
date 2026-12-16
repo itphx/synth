@@ -4,7 +4,7 @@
 // Вынесено из `server/app.ts` (ADR-095, шаг 4a) — «вынос по швам», без изменения поведения.
 import { WebSocketServer, WebSocket } from 'ws';
 import type { Server } from 'node:http';
-import { MessageRole, generateStreamId, nowISO, makeTextPart, isSteerMode, DEFAULT_STEER_MODE, MAX_STEER_INJECTIONS_PER_TURN, STEERING_ERROR_CODES, SUBAGENT_INPUT_BLOCKED_CODE, isSubagentChildSession } from '@itphx/synth-shared';
+import { MessageRole, generateStreamId, nowISO, makeTextPart, isSteerMode, DEFAULT_STEER_MODE, MAX_STEER_INJECTIONS_PER_TURN, STEERING_ERROR_CODES, SUBAGENT_INPUT_BLOCKED_CODE, isSubagentChildSession, projectEventChannel } from '@itphx/synth-shared';
 import type { BusEvent, Message } from '@itphx/synth-shared';
 import type { AuthorityPrincipal } from '@itphx/synth-shared';
 import { enqueueUserMessage, enqueueSteerMessage } from '../../index.js';
@@ -39,17 +39,10 @@ import type { MetricsRegistry } from '../../metrics/registry.js';
 import { BudgetExhaustedError } from '../../budgets/types.js';
 
 /**
- * Такт **таймерной** переаутентификации WS-канала `/ws/events`, мс (B1).
- *
- * Переаутентификация «на входящем кадре» недостаточна: клиент шлёт `ping`
- * только при простое ≥ 25 с (`ui/src/lib/api/transport.ts`,
- * `HEARTBEAT_INTERVAL`), а при живом потоке событий (активный ход, фоновая
- * работа) кадров нет вовсе — канал не проверялся бы никогда и `4401` не
- * приходил бы (инцидент владельца 2026-12-07: cookie истекла, UI не разлогинило).
- *
- * 60 с — обнаружение истечения в пределах минуты без лишних запросов к auth:
- * клиентский пульс `/auth/status` — 180 с (`SESSION_PULSE_INTERVAL_MS`), `ping`
- * — 25 с, то есть таймер в 3 раза реже пульса и в 2.4 раза реже ping'а.
+ * Такт **таймерной** переаутентификации WS-канала `/ws/events`, мс (B1):
+ * при живом потоке событий входящих кадров нет, поэтому cookie проверяется по
+ * таймеру (60 с — в 3 раза реже пульса `/auth/status` 180 с и в 2.4 раза реже
+ * `ping` 25 с); иначе `4401` не пришёл бы никогда.
  */
 const REAUTH_INTERVAL_MS = 60_000;
 
@@ -66,56 +59,34 @@ export interface EventWebSocketDeps {
   processMessage: ReturnType<ChatOrchestrator['createProcessMessage']>;
   orchestrator: ChatOrchestrator;
   /**
-   * ADR-089: реестр подписок активных клиентов. Funnel (`RequestSessionService`)
-   * через `onSessionMaterialized`, роуты через `onSessionCreated`/`onSessionForked`
-   * и сам хаб (по событиям `session.created`/`child.*`/`subagent.resume.*`)
-   * подписывают клиентов владельца на сессии, созданные ПОСЛЕ их подключения
-   * (паритет с managed `EventHub.subscribeToSession` + автоподписка на child).
+   * ADR-089: реестр подписок активных клиентов (сессии, созданные ПОСЛЕ
+   * подключения — funnel/роуты/child-события; паритет с managed `EventHub`).
    */
   subscriptions: EventWebSocketSubscriptions;
   /**
-   * ADR-089 (standalone): нормализация legacy-владельца (UUID профиля `local`,
-   * созданный до фикса резолвера внешней идентичности): при снимке подписок
-   * `connect` legacy-сессии попадают в `listSessions` владельца `local`, а
-   * авто-подписки нормализуют владельца из payload. Managed не задаёт.
+   * ADR-089 (standalone): нормализация legacy-владельца (UUID профиля `local`)
+   * при снимке подписок и авто-подписках. Managed не задаёт.
    */
   localOwnerResolver?: LocalOwnerResolver;
-  /**
-   * ADR-106 Ф3: реестр подтверждений. Задан — ответ на `permission_reply`
-   * принимает только **носитель покрывающего гранта** (реестр проверяет
-   * привязку к ходу и право носителя). Не задан — поведение прежнее.
-   */
+  /** ADR-106 Ф3: реестр подтверждений (ответ только носитель покрывающего гранта). */
   approvalRegistry?: ApprovalRegistry;
-  /**
-   * ADR-094: реестр метрик (задан только при `metrics.enabled`). Используется для
-   * `synth_http_streams_active`: WS-апгрейд не проходит через Hono-middleware,
-   * поэтому активные соединения учитываются здесь.
-   */
+  /** ADR-094: реестр метрик (WS-апгрейд минует Hono-middleware — streams_active здесь). */
   metrics?: MetricsRegistry;
-  /**
-   * B1: такт таймерной переаутентификации cookie-сессии, мс (по умолчанию
-   * `REAUTH_INTERVAL_MS` = 60 000). Параметр существует для тестов — как
-   * `keepaliveMs` у SSE-хаба (`sse-events.ts`).
-   */
+  /** B1: такт таймерной переаутентификации cookie-сессии, мс (для тестов). */
   reauthIntervalMs?: number;
   /**
-   * Шов **ACL моделей** (`ModelConfig.access`) — тот же объект, что у HTTP-фабрик
-   * и движка (`ModelAccessGate`).
-   *
-   * Зачем WS проверяет сам: `send_message` минует HTTP-приём промпта, и без
-   * проверки ограничение обходилось бы одним кадром (сообщение ставилось бы в
-   * очередь, а отказ приходил бы только с хода). Отказ —
-   * `{type:'error', data:{code:'MODEL_FORBIDDEN', details}}` **до** постановки в
-   * очередь; принципал — тот же (владелец сессии). Не задан — проверки нет.
+   * Шов **ACL моделей** (`ModelAccessGate`): `send_message` минует HTTP-приём,
+   * поэтому проверка — здесь, отказ `MODEL_FORBIDDEN` до постановки в очередь.
    */
   modelAccess?: ModelAccessGate;
-  /**
-   * ADR-157: проверка hard-бюджета на кадре `send_message`. WS минует HTTP-приём
-   * промпта, поэтому без неё лимит обходился бы одним кадром. Отказ — кадр
-   * `{type:'error', data:{code:'BUDGET_EXHAUSTED', details}}` **до** постановки в
-   * очередь. Не задана — проверки нет (герметичные тесты, прежнее поведение).
-   */
+  /** ADR-157: проверка hard-бюджета на кадре `send_message` (отказ до очереди). */
   budgetAdmission?: (sessionId: string, message?: Message) => Promise<Error | null>;
+  /**
+   * ADR-162: видимые пользователю проекты (id) — standalone подписывает клиента
+   * на каналы `project:<id>`, чтобы проектные события приходили без копий по
+   * сессиям. Не задан — подписка только на сессии (прежнее поведение).
+   */
+  listVisibleProjectIds?: (userId: string) => Promise<string[]>;
 }
 
 /** Активный WS-клиент standalone в реестре подписок (ADR-089). */
@@ -132,19 +103,12 @@ export interface EventWsClient {
 }
 
 /**
- * Реестр подписок WS-клиентов standalone (`/ws/events`), ADR-089.
+ * Реестр подписок WS-клиентов standalone (`/ws/events`), ADR-089/ADR-162.
  *
- * Паритет с managed `EventHub`: подписка на сессию ставится персонально клиенту
- * владельца (`subscribeToSession`), когда funnel материализует сессию после
- * подключения. Раньше подписка бралась **снимком** `listSessions` на момент
- * `connect`, поэтому сессии, созданные позже (events-funnel `ephemeral`/`bind`,
- * явный `POST /api/v2/sessions`, тул `task`), оставались без подписчиков —
- * `event.routed`/`session.created`/стрим ответа терялись («0 subscribers —
- * EVENT LOST»), и дерево сессий в UI обновлялось только после перезагрузки.
- *
- * Дополнительно (инвариант «путь, публикующий `session.created`, уведомляет
- * хаб»): дочерние сессии саб-агентов и импортированные сессии подписываются
- * автоматически — см. `subscribeToNewSession` и обработчик в `attachEventWebSocket`.
+ * Паритет с managed `EventHub`: сессии, созданные ПОСЛЕ подключения,
+ * подписываются персонально (`subscribeToSession`); каналы проектов —
+ * `subscribeToProject`. Дочерние/импортированные сессии подписываются
+ * автоматически (`subscribeToNewSession`).
  */
 export class EventWebSocketSubscriptions {
   private _clients = new Set<EventWsClient>();
@@ -153,10 +117,17 @@ export class EventWebSocketSubscriptions {
    * → `local`). По умолчанию — тождество; задаётся `setOwnerNormalizer`.
    */
   private _normalizeOwner: (owner: string) => string = (owner) => owner;
+  /** ADR-162: проект сессии (до-подписка канала проекта при подписке на сессию). */
+  private _sessionProject?: (sessionId: string) => Promise<string | undefined>;
 
   /** Задать нормализацию владельца (standalone: legacy-UUID профиля `local`). */
   setOwnerNormalizer(fn: (owner: string) => string): void {
     this._normalizeOwner = fn;
+  }
+
+  /** ADR-162: задать резолвер проекта сессии (ws-events ставит из `sessionManager`). */
+  setSessionProjectResolver(fn: (sessionId: string) => Promise<string | undefined>): void {
+    this._sessionProject = fn;
   }
 
   /** Зарегистрировать подписку клиента пользователя; возвращает снятие регистрации. */
@@ -170,6 +141,21 @@ export class EventWebSocketSubscriptions {
     const owner = this._normalizeOwner(userId);
     for (const client of this._clients) {
       if (client.userId === owner) client.subscribe(sessionId);
+    }
+    // ADR-162: сессия в проекте — до-подписать клиентов на канал проекта.
+    const resolver = this._sessionProject;
+    if (!resolver) return;
+    void resolver(sessionId)
+      .then((projectId) => { if (projectId) this.subscribeToProject(userId, projectId); })
+      .catch(() => {});
+  }
+
+  /** ADR-162: подписать клиентов пользователя на канал проекта `project:<id>`. */
+  subscribeToProject(userId: string, projectId: string): void {
+    const owner = this._normalizeOwner(userId);
+    const channel = projectEventChannel(projectId);
+    for (const client of this._clients) {
+      if (client.userId === owner) client.subscribe(channel);
     }
   }
 
@@ -214,6 +200,9 @@ export function attachEventWebSocket(deps: EventWebSocketDeps): WebSocketServer 
       localOwnerResolver.isLocalOwnerCached(owner) ? LOCAL_USER_ID : owner,
     );
   }
+  // ADR-162: подписка на сессию до-подписывает канал её проекта.
+  subscriptions.setSessionProjectResolver(async (sessionId) =>
+    (await sessionManager.getSessionMeta(sessionId))?.projectId);
   // WebSocket /ws/events
   const wss = new WebSocketServer({ noServer: true });
 
@@ -398,6 +387,12 @@ export function attachEventWebSocket(deps: EventWebSocketDeps): WebSocketServer 
           // **свой** канал: чужой id канала клиент не подписывает (в managed-хабе
           // то же правило — `EventHub._subscribeClientToUserChannel`).
           subscribe(user.id);
+          // ADR-162: каналы видимых проектов — единственный адрес проектных
+          // событий (без копий по сессиям).
+          const visibleProjects = deps.listVisibleProjectIds
+            ? await deps.listVisibleProjectIds(user.id).catch(() => [])
+            : [];
+          for (const projectId of visibleProjects) subscribe(projectEventChannel(projectId));
           // ADR-089: сессии, материализованные funnel'ом (`RequestSessionService`)
           // ПОСЛЕ этого снимка, доставляются точечной подпиской владельца —
           // `onSessionMaterialized` → `subscribeToSession`.

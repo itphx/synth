@@ -1,13 +1,9 @@
-import { useAgentsStore } from '../../agentsStore'
 import { useChatStore, withServerTime } from '../../chatStore'
 import { useFilesStore } from '../../filesStore'
-import { useGitStore } from '../../gitStore'
 import { useInstructionsStore } from '../../instructionsStore'
 import { useNotificationStore } from '../../notificationStore'
 import { usePipelinesStore } from '../../pipelinesStore'
-import { useProjectLogStore } from '../../projectLogStore'
 import { useProjectsStore } from '../../projectsStore'
-import { useProvidersStore } from '../../providersStore'
 import { mergeSession, useSessionsStore } from '../../sessionsStore'
 import { useUserSettingsStore } from '../../userSettingsStore'
 import { useUIStore } from '../../useUIStore'
@@ -15,7 +11,9 @@ import { useWorktreesStore } from '../../worktreesStore'
 import { applyHistoryPage, mergeServerMessages } from '../history'
 import { forgetLiveRestoreThrottle, restoreLiveTurnFromSession } from '../live-turn'
 import { forgetQueueReconcile } from '../queue'
+import { scheduleProjectPlanRefresh, scheduleProjectSignal } from './project-signals'
 import { closeTurnIfServerIdle, isQueueStoppedByServer, isQueueStoppedCleared, isServerIdleSnapshot, lastTurnOutcomeOfPatch, refreshSessionFromApi, scheduleGitRefresh, scheduleTreeRefresh, serverSaysTurnRunning } from './support'
+import { projectIdOfEventChannel } from '@itphx/synth-shared/types'
 import { MESSAGES_PAGE_LIMIT } from '@/lib/api/messages'
 import { synthApi } from '@/lib/api/synthApi'
 import { forgetChatScroll } from '@/lib/chatScrollMemory'
@@ -232,16 +230,24 @@ export function handleSessionEvents(scope: SessionEventScope): boolean {
         return true
       }
 
-      // План проекта изменён (PROP-054): событие идёт в каналы **всех** сессий
-      // проекта с payload `{ project_id, version }`. Перечитываем **деталь**
-      // проекта (`getProject`), а не список: список — сводки без `plan`, он
-      // затирал бы открытую панель «Проект».
+      // План проекта изменён (PROP-054, ADR-162): событие идёт в **проектный
+      // канал** (`project:<id>`) с payload `{ project_id, version }`; старый
+      // формат — в канал сессии. Перечитываем **деталь** проекта (`getProject`),
+      // а не список: список — сводки без `plan`, он затирал бы панель «Проект».
+      // Для проектного канала — коалесинг и никакого сессионного API с
+      // `project:<id>`; старый формат ведёт себя как раньше.
       case 'plan.updated': {
         const explicitProjectId = payload.project_id as string | null | undefined
+        const channelProjectId = projectIdOfEventChannel(sid)
         const projectId =
           explicitProjectId
+          || channelProjectId
           || useSessionsStore.getState().sessions.find((sess) => sess.id === sid)?.project_id
           || undefined
+        if (channelProjectId) {
+          if (projectId) scheduleProjectPlanRefresh(projectId)
+          return true
+        }
         if (projectId) void useProjectsStore.getState().getProject(projectId)
         refreshSessionFromApi(sid)
         return true
@@ -257,10 +263,12 @@ export function handleSessionEvents(scope: SessionEventScope): boolean {
 
       // fs.changed: ядро опубликовало после успешного мутирующего тула.
       // Обновляем дерево Files (debounce) и реестр Git-вкладки. project_id
-      // берём из payload, с fallback на проект сессии.
+      // берём из payload (ADR-162: он есть у всех проектных fs.changed), с
+      // fallback на проектный канал и проект сессии (старый формат).
       case 'fs.changed': {
         const explicitProjectId = payload.project_id as string | null | undefined
         const projectId = explicitProjectId
+          || projectIdOfEventChannel(sid)
           || useSessionsStore.getState().sessions.find((sess) => sess.id === sid)?.project_id
           || undefined
         if (!projectId) return true
@@ -303,58 +311,29 @@ export function handleSessionEvents(scope: SessionEventScope): boolean {
       }
 
       // Проект изменён тулами (project_update/workspace_set/repo_*) или
-      // журналом/инвариантами (PROP-054, `kind: 'log' | 'invariants'`).
+      // журналом/инвариантами (PROP-054, `kind: 'log' | 'invariants'`), доступом
+      // (`access`) или архивом (`archive`/`unarchive`). Событие идёт одним
+      // кадром в **проектный канал** (ADR-162; старый формат — в канал сессии).
       //
-      // Перечитываем **деталь** проекта (`getProject`), а не список: список —
-      // сводки без `plan`, он затирал бы открытую панель «Проект». Журнал
-      // обновляется отдельно — он вынесен из детали (`GET /projects/:id/log`).
+      // Никаких немедленных перечитываний: сигнал складывается в единый шов
+      // (`scheduleProjectSignal`) — окно 200 мс на проект, минимальная работа по
+      // виду сигнала (журнал — одна страница, `log` не тянет деталь/файлы и т.д.).
       case 'project.updated': {
-        const projectId = payload.project_id as string | undefined
-        const kind = payload.kind as string | undefined
+        const projectId =
+          (payload.project_id as string | undefined) || projectIdOfEventChannel(sid) || undefined
         if (!projectId) return true
-        void useFilesStore.getState().refreshProject(projectId)
-        // п.13: LLM-скоуп проекта (`llm`: дефолтный агент/модель и allowlist)
-        // меняется этим же событием (`kind: 'updated'`). Кеши каталога модели и
-        // реестра агентов в контексте проекта устарели — иначе селекты в чате
-        // предлагали бы роль/пару, которую приём промпта отклонит `403`.
-        // `invalidateProjectCatalog` без аргумента сбрасывает все проектные
-        // каталоги (событие каталога); здесь адресно — только этот проект.
-        useProvidersStore.getState().invalidateProjectCatalog(projectId)
-        useAgentsStore.getState().invalidateProject(projectId)
-        if (kind === 'log') {
-          useProjectLogStore.getState().applyEvent('project.updated', { project_id: projectId, kind })
-        }
-        void useProjectsStore.getState().getProject(projectId).then((project) => {
-          if (!project) return
-          void useGitStore.getState().loadRepos(projectId, project.repos ?? null)
-        }).catch(() => {})
-        if (kind === 'access') {
-          // ADR-140 Ф2: состав доступа изменился — списки проектов и сессий
-          // зависят от него (сессии проекта появляются/исчезают), перечитываем.
-          // Серия таких событий (по участнику/проекту) даёт **одну** пару
-          // запросов — окно `TREE_REFRESH_DEBOUNCE_MS`.
-          scheduleTreeRefresh()
-        }
-        if (kind === 'archive' || kind === 'unarchive') {
-          // PROP-154: архив проекта каскадно меняет `archived_at` у всех его
-          // сессий, но per-session события при каскаде не шлются (решение
-          // владельца — один `project.updated` вместо шторма `session.updated`).
-          // Значит, кроме проекта, изменился и состав списка сессий: без
-          // перечитывания дерево показывало бы живой проект с «замороженными»
-          // строками (или наоборот). Неизвестные `kind` по-прежнему ничего не
-          // трогают — добавление новых видов события списки не ломает.
-          // Каскад даёт серию событий (проект + его сессии) — перечитываем
-          // одним окном `TREE_REFRESH_DEBOUNCE_MS`, а не N парами запросов.
-          scheduleTreeRefresh()
-        }
+        const kind = typeof payload.kind === 'string' ? payload.kind : undefined
+        scheduleProjectSignal(projectId, kind)
         return true
       }
 
-      // Проект удалён (`DELETE /projects/:id`): событие приходит в канал каждой
-      // его сессии до удаления. Локально убираем проект, его сессии, чат-вкладки
-      // и состояние лент (API не вызываем — сервер уже удалил).
+      // Проект удалён (`DELETE /projects/:id`): ADR-162 — один кадр в проектный
+      // канал (старый формат — в канал каждой сессии до удаления). Локально
+      // убираем проект, его сессии, чат-вкладки и состояние лент (API не
+      // вызываем — сервер уже удалил).
       case 'project.deleted': {
-        const projectId = payload.project_id as string | undefined
+        const projectId =
+          (payload.project_id as string | undefined) || projectIdOfEventChannel(sid) || undefined
         if (!projectId) return true
         useProjectsStore.setState((s) => ({
           projects: s.projects.filter((p) => p.id !== projectId),

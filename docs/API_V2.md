@@ -301,9 +301,9 @@ SSE — keepalive-такт 30 с) сервер перепроверяет cookie
 монотонный в пределах **процесса** инстанса (сквозной по всем сессионным
 каналам): клиент передаёт в `since` максимум по всем сессиям, а сервер отдаёт
 журнал по всем журналам, поэтому порядок между сессиями точный и события
-«хвостовой» сессии не теряются. Журнал — кольцевой буфер по сессиям (200 событий
-на сессию, до 100 сессий): сначала воспроизводится журнал, затем живой поток;
-дубли отсекаются по `eventSeq`. SSE-кадр несёт строку `id: <eventSeq>` перед
+«хвостовой» сессии не теряются. Журнал — кольцевой буфер по каналам (200 событий
+на канал, до 100 каналов, включая проектные): сначала воспроизводится журнал, затем живой
+поток; дубли отсекаются по `eventSeq`. SSE-кадр несёт строку `id: <eventSeq>` перед
 `data:` — подписчик возвращает её в `Last-Event-ID`. Инстансный канал
 (`pipeline.run.*`, `agents.updated`, `mcp.updated`, `skills.updated`, `models.updated`,
 `execution.updated`, `credentials.updated`, `memory.updated`, `webhooks.updated`,
@@ -329,6 +329,15 @@ SSE — keepalive-такт 30 с) сервер перепроверяет cookie
 умолчанию к `USER` **не** попадает (fail-closed — расширение списка отдельной
 осознанной правкой). Права на сессии это не меняет: инстансный канал сессий не
 содержит, владельческая изоляция остаётся в каналах сессий.
+
+> **Проектный канал (ADR-162).** Проектно-скоуповые события (`project.updated`,
+> `project.deleted`, `plan.updated`, `worktree.updated`, `pipeline.updated`, `fs.changed` проекта)
+> публикуются один раз в канал проекта `project:<projectId>` (в гибриде — `remote:project:<id>`,
+> id удалённых сущностей не смешиваются, ADR-042), а не копией в канал каждой сессии проекта.
+> Клиент подписывается на каналы **видимых** ему проектов (тот же резолвер видимости, что у
+> списков; пересчёт — при смене доступа, `project.updated { kind:'access' }`), watch-all клиенты
+> (`ADMIN`/`LEAD`, service-key) получают их общей подпиской `subscribeAll` без дублей. Догон
+> (`?since`/`Last-Event-ID`) идёт и по журналу проектных каналов.
 
 > **Рестарт инстанса.** `eventSeq` — счётчик в памяти процесса: после
 > перезапуска инстанса нумерация начинается заново. Клиенты, дедуплицирующие
@@ -479,9 +488,9 @@ SSE — keepalive-такт 30 с) сервер перепроверяет cookie
 | `message.mentioned` | канал сессии | `message_id`, `user_ids`, `session_id` — сообщение адресовано пользователю (`@user`), уведомление и бейдж; **не** создаёт ход (ADR-126 §2); self-mention из `user_ids` исключён |
 | `session.messages.cleared` | канал сессии | `session_id` — `POST /sessions/:id/clear`: история очищена (кроме закреплённых), очередь сброшена (`queue.state {0,0}` следом); клиент перечитывает снимок |
 | `session.messages.merged` | канал сессии | `messages` (добавленные сообщения; может отсутствовать) — `POST /sessions/:id/messages/merge` |
-| `plan.updated` | **каналы всех сессий проекта** | `project_id`, `version` — план проекта изменён (тул `plan_write` или HTTP-операция плана); клиент перечитывает **деталь** проекта |
+| `plan.updated` | **канал проекта** `project:<id>` (ADR-162) | `project_id`, `version` — план проекта изменён (тул `plan_write` или HTTP-операция плана); клиент перечитывает **деталь** проекта |
 | `todos.updated` | канал сессии | `todos` — актуальный список задач сессии (`TodoItem[]`: `id`/`content`/`status`/`priority`/`planItemId?`), `session_id` — сессия-владелец списка; публикуется после каждой мутации ToDo (тул `todo_*` или HTTP-операция `/sessions/:id/todos*`); клиент перечитывает список (у саб-агента список принадлежит **его** сессии) |
-| `project.updated` / `project.deleted` | канал каждой сессии проекта | `project_id` — `PUT`/`DELETE /projects/:id` (удаление — до удаления, пока сессии перечисляются); `project.updated` также несёт `kind` (`updated`\|`access`\|`log`\|`invariants`) — изменились проект, состояние доступа, журнал или инварианты проекта |
+| `project.updated` / `project.deleted` | **канал проекта** `project:<id>` (ADR-162) | `project_id` — `PUT`/`DELETE /projects/:id` (удаление — до удаления, пока канал ещё адресуем); `project.updated` также несёт `kind` (`updated`\|`access`\|`log`\|`invariants`\|`archive`\|`unarchive`) — изменились проект, состояние доступа, журнал, инварианты, архивация проекта |
 | `turn.started` | канал сессии | `turnId`, `messageId` (реплика, начавшая ход); аддитивно `agentRole?`, `provider?`, `model?` — шапка ответа не ждёт `stream.start` (он приходит только на первой попытке, а повтор открывает новый ход) |
 | `turn.finished` | канал сессии | `turnId`, `status` (`completed`\|`cancelled`\|`error`\|`stopped`) |
 | `step.started` | канал сессии | `turnId`, `stepIndex` (0-based), `messageId` — assistant-сообщение шага создаётся здесь |
@@ -561,9 +570,11 @@ SSE — keepalive-такт 30 с) сервер перепроверяет cookie
   пришёл): спиннер и длительность не рисуются, подробности — [MESSAGE_FLOW.md](./MESSAGE_FLOW.md) §8.2.
 - **События синхронизации мутаций.** Любая мутация, видимая другому клиенту, публикует событие:
   `message.deleted`/`message.updated` (сообщения), `session.messages.cleared`/`session.messages.merged`
-  (история), `project.updated`/`project.deleted` (проект — в канал каждой его сессии),
-  `plan.updated`, `fs.changed` (workspace, в т.ч. HTTP-FS с `source: 'http'`),
-  `pipeline.updated` (авторство пайплайна — в канал каждой сессии проекта), а также
+  (история), `project.updated`/`project.deleted`/`plan.updated`/`fs.changed` проекта
+  (`fs.changed` workspace, в т.ч. HTTP-FS с `source: 'http'`), `pipeline.updated` (авторство
+  пайплайна) — **проектно-скоуповые события публикуются один раз в канал проекта
+  `project:<id>`** (ADR-162; у сессии без проекта `fs.changed` идёт в канал сессии с
+  `project_id: null`), а также
   инстансные `agents.updated`, `mcp.updated`, `skills.updated`, `models.updated` (реестры
   инстанса; уровневые операции несут `scope`/`projectId`/`sessionId`), `execution.updated` (каталог профилей
   исполнения и пулы: `action` + `profileId`/`poolName`), `credentials.updated` (слой внешних
@@ -1366,7 +1377,7 @@ sidecar-метаданными). Метрики — `synth_attachment_*`
 > - менять доступ может только `canManage` (автор, участник с ролью `owner`, `LEAD`, `ADMIN`);
 >   `EDITOR`/`viewer` → `403 FORBIDDEN`.
 >
-> Изменение доступа публикует `project.updated` в каналы сессий проекта и пишет
+> Изменение доступа публикует `project.updated` в канал проекта `project:<id>` (ADR-162) и пишет
 > аудит `scope:'projects'` (`action:'update'`, «было/стало» по полям доступа; запись
 > best-effort — её ошибка не ломает мутацию). Журнал — `GET /api/v2/audit/security?scope=projects`
 > (`ADMIN`/`AUDITOR`).
@@ -1421,9 +1432,9 @@ sidecar-метаданными). Метрики — `synth_attachment_*`
 >   неизвестный или отключённый получатель (ищется **по ACL-id** — как в каталоге
 >   `GET /api/v2/users/directory`, §5.14), `remote:`-проект (владение удалённого
 >   проекта передаётся на сервере проекта, локальная копия прав доступа не имеет).
-> - **Событие:** `project.updated { kind:'access' }` в каналы сессий проекта — хаб
->   пересчитывает подписки WS/SSE (новый владелец получает события проекта, прежний
->   теряет право управления).
+> - **Событие:** `project.updated { kind:'access' }` в канал проекта `project:<id>` (ADR-162) —
+>   хаб пересчитывает подписки WS/SSE на каналы видимых проектов (новый владелец
+>   получает события проекта, прежний теряет право управления).
 > - **Аудит:** `scope:'projects'` (`action:'update'`) — снимок «было/стало», включая
 >   `owner_id`; журнал — `GET /api/v2/audit/security?scope=projects` (`ADMIN`/`AUDITOR`).
 
@@ -1533,10 +1544,10 @@ sidecar-метаданными). Метрики — `synth_attachment_*`
 > пункта плана — 16 КиБ, текст записи журнала — 16 КиБ, инварианты — 64 КиБ.
 > Превышение — `400 VALIDATION_ERROR`.
 >
-> **События.** После мутации плана — `plan.updated` в каналы **всех сессий
-> проекта** (`{project_id, version}`); после мутации журнала — `project.updated`
+> **События.** После мутации плана — `plan.updated` в **канал проекта**
+> `project:<id>` (`{project_id, version}`); после мутации журнала — `project.updated`
 > (`kind:'log'`), после мутации инвариантов — `project.updated`
-> (`kind:'invariants'`) — также в каналы всех сессий проекта.
+> (`kind:'invariants'`) — в тот же канал проекта (ADR-162).
 >
 > **Гибрид (ADR-042/ADR-130).** Для удалённого проекта (`remote:<uuid>`)
 > операции **форвардятся** на удалённый backend: метод, путь, тело и query
@@ -4385,7 +4396,7 @@ production-модуль и снимает перечень маршрутов с
 (появился `:id`-маршрут — тест красный).
 
 **Событие.** Изменение инвентаря публикуется событием `worktree.updated` в
-**каналы сессий проекта** (инвентарь — ресурс проекта, а не одной сессии):
+**канал проекта** `project:<id>` (ADR-162; инвентарь — ресурс проекта, а не одной сессии):
 payload — **snake_case** `{ project_id, worktree_id?, action }`, где `action` ∈
 `created | removed | pruned | attached | detached`. Создание и удаление worktree
 меняют файлы на диске — дополнительно публикуется `fs.changed { scope: 'all' }`

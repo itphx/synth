@@ -288,27 +288,22 @@ export interface ProjectRoutesOptions {
    */
   onWorktreeUpdated?: (projectId: string, detail: WorktreeUpdateDetail) => void;
   /**
-   * ADR-118 §4: проект изменён (`PUT /:id`) или удалён (`DELETE /:id`) —
-   * уведомить сессии проекта. Реализация в точке сборки публикует
-   * `project.updated`/`project.deleted` в канал каждой сессии проекта
-   * (инвентарь/контейнер — ресурс проекта, ADR-014). Для `deleted` колбэк
-   * вызывается **до** удаления, пока сессии ещё перечисляются.
-   *
-   * ADR-140 Ф2: вид изменения `access` — изменилось состояние доступа
-   * (`members`/`group_members`/`everyone_role`); подписки клиентов на
-   * сессии проекта надо пересчитать (доступ применяется к уже подключённым).
+   * ADR-118 §4 × ADR-162: проект изменён (`PUT /:id`) или удалён (`DELETE /:id`) —
+   * точка сборки публикует `project.updated`/`project.deleted` один раз в канал
+   * проекта `project:<id>` (ADR-162). Для `deleted` колбэк — **до** удаления.
+   * ADR-140 Ф2: вид `access` — изменилось состояние доступа, подписки клиентов
+   * на сессии/проектные каналы надо пересчитать.
    */
   onProjectChanged?: (projectId: string, kind: ProjectChangeKind) => void | Promise<void>;
   /**
-   * MCP-скоуп проекта изменён (`PUT /:id/mcp`).
-   *
-   * Вызывается **только после успешной записи**; `project.updated` в каналы
-   * сессий проекта публикует соседний хук `onProjectChanged` (та же мутация
-   * видна и в проектной панели, и в вкладке сессии).
-   *
-   * Точка сборки прокидывает сюда `mcpChangedPublisher(eventBus)`
-   * (`events/mcp-events.ts`), payload — `{ action: 'update', scope: 'project',
-   * projectId }`. Не задан — поведение прежнее (тесты, сторонние потребители).
+   * ADR-162: проект создан (`POST /`) — точка сборки подписывает клиентов
+   * создателя на канал проекта. Вызывается после успешной записи.
+   */
+  onProjectCreated?: (projectId: string, userId: string) => void;
+  /**
+   * MCP-скоуп проекта изменён (`PUT /:id/mcp`): после успешной записи
+   * `onProjectChanged` публикует `project.updated` в канал проекта, а сюда
+   * приходит `mcpChangedPublisher(eventBus)` (`action:'update', scope:'project'`).
    */
   onMcpChanged?: McpChangedHook;
   /**
@@ -339,19 +334,11 @@ export interface ProjectRoutesOptions {
 }
 
 /**
- * Вид изменения проекта для `ProjectRoutesOptions.onProjectChanged`.
- *
- * - `updated` — обычная правка (контент/workspace/план/…);
- * - `deleted` — проект удалён (колбэк вызывается **до** удаления);
- * - `access` — изменилось **состояние доступа** (`members`/`group_members`/
- *   `everyone_role`): подписки клиентов на сессии проекта надо пересчитать
- *   (ADR-140 Ф2 — доступ применяется к уже подключённым клиентам).
- * - `archive`/`unarchive` — проект ушёл в архив / вернулся из него. Для
- *   клиентов это значит, что изменилась архивность **сессий** проекта (каскад:
- *   `sessions/project-archive.ts`), поэтому они обязаны перечитать списки
- *   сессий. Per-session событий каскад не шлёт — решение владельца: клиентам
- *   достаточно `project.updated` (`kind`), иначе архив проекта на сотне сессий
- *   завалил бы канал сотней кадров.
+ * Вид изменения проекта для `ProjectRoutesOptions.onProjectChanged`:
+ * `updated` — правка; `deleted` — удаление (колбэк до удаления); `access` —
+ * изменилось состояние доступа (подписки пересчитываются, ADR-140 Ф2);
+ * `archive`/`unarchive` — архив/возврат проекта (каскад меняет архивность
+ * сессий — клиентам достаточно `project.updated` с `kind`, ADR-162).
  */
 export type ProjectChangeKind = 'updated' | 'deleted' | 'access' | 'archive' | 'unarchive';
 
@@ -1107,8 +1094,8 @@ export function createProjectRoutes(
       project.plan = (planResult.data ?? undefined) as Project['plan'] | undefined;
     }
     await store.save(project);
-    // Счётчики — для единой формы DTO у всех ответов с проектом (новый проект:
-    // 0/0, если менеджер сессий подключён).
+    opts.onProjectCreated?.(project.id, ownerId);
+    // Счётчики — единая форма DTO у всех ответов с проектом (новый: 0/0).
     return c.json(await projectDetailWithCounts(project), 201);
   });
 
@@ -1254,10 +1241,8 @@ export function createProjectRoutes(
       project.updatedAt = new Date().toISOString();
       await store.save(project);
 
-      // Мутация видна другому клиенту (инвариант 27): `project.updated` в
-      // канал каждой сессии проекта — тот же путь, что у `PUT /:id`, — плюс
-      // инстансное `mcp.updated` со `scope: 'project'` для панелей MCP.
-      // Имя сервера не передаём: роут меняет набор целиком.
+      // Инвариант 27: `project.updated` в канал проекта (ADR-162) + инстансное
+      // `mcp.updated` со `scope: 'project'`; имя сервера не передаём.
       await opts.onProjectChanged?.(project.id, 'updated');
       // PROP-146: `scopeId` — проектный контекст записи (клиент панели MCP
       // отличает проектную запись от instance-записи того же имени).
@@ -1751,7 +1736,7 @@ export function createProjectRoutes(
     // Сбой каскада (или отсутствие менеджера) **не отменяет** архив: проект уже
     // в архиве, сессии можно погасить повторным вызовом.
     await cascadeProjectSessions(id, 'archive');
-    // Инвариант 27: мутация видна другому клиенту — `project.updated` в каналы сессий проекта.
+    // Инвариант 27: мутация видна другому клиенту — `project.updated` в канал проекта (ADR-162).
     // Вид `archive`: у клиентов поменялась архивность сессий — перечитать списки.
     await opts.onProjectChanged?.(project.id, 'archive');
     // Счётчики — **после** каскада: сессии только что переехали в архивные.

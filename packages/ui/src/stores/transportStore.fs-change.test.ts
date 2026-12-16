@@ -34,6 +34,7 @@ vi.mock('@/stores/gitStore', () => ({
 }))
 
 import { createDispatcher } from './transportStore'
+import { PROJECT_REFRESH_DEBOUNCE_MS, __resetProjectSignalsForTests } from './transport/dispatcher/project-signals'
 import { useFilesStore } from './filesStore'
 import { useUIStore } from './useUIStore'
 import { useSessionsStore } from './sessionsStore'
@@ -52,6 +53,7 @@ describe('transportStore dispatcher: fs.changed / project.updated', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     vi.clearAllMocks()
+    __resetProjectSignalsForTests()
     useSessionsStore.setState({ sessions: [] })
     const state = useFilesStore.getState()
     scheduleSpy = vi.spyOn(state, 'scheduleRefresh').mockImplementation(() => {})
@@ -59,6 +61,7 @@ describe('transportStore dispatcher: fs.changed / project.updated', () => {
   })
 
   afterEach(() => {
+    __resetProjectSignalsForTests()
     vi.useRealTimers()
     vi.restoreAllMocks()
   })
@@ -215,8 +218,11 @@ describe('transportStore dispatcher: fs.changed / project.updated', () => {
     }
   })
 
-  it('project.updated перечитывает дерево Files', () => {
+  it('project.updated перечитывает дерево Files', async () => {
     dispatch(makeEvent('project.updated', 's1', { project_id: 'p1' }))
+    // Немедленных перечитываний нет — работа коалесится окном (ADR-162).
+    expect(refreshSpy).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(PROJECT_REFRESH_DEBOUNCE_MS + 50)
     expect(refreshSpy).toHaveBeenCalledWith('p1')
   })
 

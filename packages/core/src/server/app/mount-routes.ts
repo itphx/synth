@@ -119,6 +119,8 @@ import {
   snippetsChangedPublisher,
   // PROP-145 (шаг 3b): единый резолвер API-ключа провайдера (`POST /models/fetch`).
   resolveProviderApiKey,
+  publishProjectChanged,
+  publishProjectFsChanged,
 } from '../../index.js';
 import type { StorageContext } from '../../index.js';
 import type { MetricsRegistry } from '../../metrics/registry.js';
@@ -214,6 +216,11 @@ export interface StandaloneRoutesContext {
    * подключённого до форка. Роуты вызывают колбэк до `eventBus.publish`.
    */
   subscribeWsSession?: (userId: string, sessionId: string) => void;
+  /**
+   * ADR-162: подписка WS-клиентов пользователя на канал проекта
+   * (`project:<projectId>`): создание проекта/сессии в проекте после connect.
+   */
+  subscribeWsProject?: (userId: string, projectId: string) => void;
 }
 
 /** Действия жизненного цикла плагинов: меняют состав активаций (ADR-160 Ф10). */
@@ -305,6 +312,14 @@ export function mountStandaloneRoutes(
       : null;
   const getEventsSettings = deps.getEventsSettings;
   const setEventsSettings = deps.setEventsSettings;
+  // ADR-162: подписка WS-клиентов на канал проекта при создании сессии в нём
+  // (сессия — часть проекта; проект уже известен только после чтения метаданных).
+  const subscribeWsSessionWithProject = (userId: string, sessionId: string): void => {
+    ctx.subscribeWsSession?.(userId, sessionId);
+    void sessionManager.getSessionMeta(sessionId)
+      .then((meta) => { if (meta?.projectId) ctx.subscribeWsProject?.(userId, meta.projectId); })
+      .catch(() => {});
+  };
 
   // Sessions
   // DTO сессии (`agent_model`): тот же резолвер пары агента, что у приёма
@@ -459,8 +474,8 @@ export function mountStandaloneRoutes(
       // ADR-089: подписка WS-клиентов владельца на созданную/форкнутую сессию
       // (паритет с managed `EventHub.subscribeToSession`). Покрывает fork/import
       // (materialization мимо funnel'а) и fallback-создание без funnel'а.
-      onSessionCreated: (userId, sessionId) => { ctx.subscribeWsSession?.(userId, sessionId); },
-      onSessionForked: (userId, sessionId) => { ctx.subscribeWsSession?.(userId, sessionId); },
+      onSessionCreated: (userId, sessionId) => { subscribeWsSessionWithProject(userId, sessionId); },
+      onSessionForked: (userId, sessionId) => { subscribeWsSessionWithProject(userId, sessionId); },
     },
   ));
 
@@ -490,30 +505,11 @@ export function mountStandaloneRoutes(
   const projectLlmOf = async (projectId: string) =>
     (await projectStore.load(projectId).catch(() => null))?.llm;
 
-  // ADR-118 §4/инвариант 27: изменение проекта видно другому клиенту —
-  // `project.updated` в канал каждой сессии проекта (контейнер — ресурс проекта,
-  // ADR-014). Удаление — до delete, пока сессии ещё перечисляются.
-  // Один помощник на все пути мутации проекта: `PUT /projects/:id` (роуты
-  // проекта) и `PUT /projects/:id/skills` (скоуп скиллов) — иначе один из них
-  // «молчал» бы и панели залипали.
+  // ADR-162: изменение проекта видно другому клиенту — событие публикуется
+  // **один раз** в канал проекта `project:<id>` (один помощник на все пути
+  // мутации: `PUT /projects/:id` и `PUT /projects/:id/skills`).
   const publishProjectChange = async (projectId: string, kind: ProjectChangeKind): Promise<void> => {
-    // `includeArchived: true` — канал события это **каждая** сессия проекта,
-    // включая архивные. Без флага список терял их в двух сценариях:
-    // (1) `archive` — каскад (`sessions/project-archive.ts`) уже погасил сессии,
-    //     поэтому фильтр по умолчанию возвращал пустой список → событие не
-    //     уходило ни в один канал (строки сессий в UI оставались «живыми» до F5);
-    // (2) `unarchive`/`deleted` — сессия, заархивированная вручную, тоже не
-    //     получала событие. Правило одно: мутация проекта видна **всем** его
-    //     сессиям (инвариант 27).
-    const sessions = await sessionManager.listSessions({ projectId }, { includeArchived: true });
-    for (const s of sessions) {
-      eventBus.publish(s.id, kind === 'deleted' ? 'project.deleted' : 'project.updated', {
-        project_id: projectId,
-        // ADR-140 Ф2: вид изменения — UI/подписки видят, что именно изменилось
-        // (в т.ч. состояние доступа — `access`).
-        kind,
-      });
-    }
+    publishProjectChanged(eventBus, projectId, kind);
   };
   app.route('/api/v2/projects', createProjectRoutes(auth, projectStore, () => getClient(), {
     // п.13: каталог агентов/пар моделей и ACL для валидации `project.llm`
@@ -558,7 +554,7 @@ export function mountStandaloneRoutes(
     ...(securityAudit ? { securityAudit } : {}),
     // ADR-114: контур worktree проекта (список/создание/удаление/prune).
     ...(deps.worktreeService ? { worktrees: deps.worktreeService } : {}),
-    // ADR-118 §4: изменение/удаление проекта — событие в канал каждой сессии
+    // ADR-118 §4: изменение/удаление проекта — событие в канал проекта (ADR-162)
     // проекта (контейнер — ресурс проекта, ADR-014). Удаление — до delete,
     // пока сессии ещё перечисляются.
     sessionManager,
@@ -581,6 +577,8 @@ export function mountStandaloneRoutes(
       ...(deps.secretAuthority ? { authority: deps.secretAuthority } : {}),
     }),
     onProjectChanged: publishProjectChange,
+    // ADR-162: новый проект — подписать клиентов создателя на его канал.
+    onProjectCreated: (projectId, userId) => { ctx.subscribeWsProject?.(userId, projectId); },
     // PROP-154 (Ф1): preflight архивации проекта (агрегация по сессиям) +
     // отключение привязок проекта при архивации (таймеры/расписания).
     ...(deps.archiveProjectPreflight ? { archivePreflightProject: deps.archiveProjectPreflight } : {}),
@@ -664,7 +662,7 @@ export function mountStandaloneRoutes(
       canExportSecrets: () => true,
       audit: maintenanceAudit,
       maxUploadBytes: config.maxUploadBytes,
-      onSessionCreated: (sessionId, ownerId) => { ctx.subscribeWsSession?.(ownerId, sessionId); },
+      onSessionCreated: (sessionId, ownerId) => { subscribeWsSessionWithProject(ownerId, sessionId); },
     },
   ));
 
@@ -838,28 +836,10 @@ export function mountStandaloneRoutes(
         outsideRootPolicy: () => effectiveWorkspaceOutsideRootPolicy,
         strict: false,
       }),
-      // ADR-118 §4: HTTP-мутация workspace — `fs.changed` в канал сессий
-      // проекта (тот же payload, что у мутирующих тулов; source аддитивен).
+      // ADR-162: HTTP-мутация workspace — одна публикация `fs.changed` в канал
+      // проекта (payload как у мутирующих тулов, source аддитивен).
       onFsChanged: async (projectId, change) => {
-        // `includeArchived: true` — канал события это **каждая** сессия проекта,
-        // включая архивные: файлы проекта **читаются** и у архивного проекта
-        // (инвариант 37), поэтому панель Files и открытые редакторы архивной
-        // сессии тоже должны перечитать дерево (инвариант 27). Без флага
-        // менеджер скрывал архивные сессии из списка по умолчанию — событие до
-        // них не доходило и дерево залипало до перезагрузки страницы.
-        const sessions = await sessionManager.listSessions({ projectId }, { includeArchived: true });
-        for (const s of sessions) {
-          eventBus.publish(s.id, 'fs.changed', {
-            session_id: s.id,
-            project_id: projectId,
-            scope: change.scope,
-            ...(change.paths ? { paths: change.paths } : {}),
-            ...(change.op ? { op: change.op } : {}),
-            ...(change.from ? { from: change.from } : {}),
-            ...(change.to ? { to: change.to } : {}),
-            source: 'http',
-          });
-        }
+        publishProjectFsChanged(eventBus, projectId, change);
       },
     },
   ));
@@ -1727,9 +1707,9 @@ export function mountStandaloneRoutes(
       // на сервер (managed backend `getRemoteClient` не передаёт).
       getRemoteClient: () => getClient(),
       // ADR-101 (авторство) × ADR-118 (инвариант 27): авторство пайплайна видно
-      // другому клиенту — `pipeline.updated` в канал каждой сессии проекта
+      // другому клиенту — `pipeline.updated` в канал проекта (ADR-162)
       // (пайплайн — ресурс проекта, ADR-014), как `worktree.updated`.
-      events: { eventBus, sessionStore: sessionManager },
+      events: { eventBus },
     },
   ));
 
@@ -2040,7 +2020,7 @@ export function mountStandaloneRoutes(
     // ADR-042: проектный скоуп скиллов удалённого проекта — на сервере.
     // Managed backend опцию не передаёт (remote-ветки выключены).
     getRemoteClient: () => getClient(),
-    // Проектный скоуп изменился → `project.updated` в каналы сессий проекта
+    // Проектный скоуп изменился → `project.updated` в канал проекта (ADR-162)
     // (тот же путь, что у `PUT /projects/:id`) + инстансное `skills.updated`
     // со `scope: 'project'`.
     onProjectChanged: (projectId) => publishProjectChange(projectId, 'updated'),

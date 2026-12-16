@@ -75,7 +75,7 @@ import {
   // каталогов медиа — в `app/telemetry.ts` (ADR-095, шаг B3); медиа-раннер
   // (ffmpeg inline/remote) и серверные миниатюры — `app/event-ingress.ts` (B13).
   // ADR-114: сервис worktree (per-session рабочий каталог) + публикация
-  // `worktree.updated` в каналы сессий проекта.
+  // `worktree.updated` в канал проекта (ADR-162).
   WorktreeService,
   publishWorktreeUpdated,
   startWorktreeSweeper,
@@ -1162,7 +1162,7 @@ export async function createBackendDeps(
   // (`/projects/:id/worktrees*`), тулы `git_worktree_*` и привязка сессии
   // (`PATCH /sessions/:id { worktreeId }`). Порт инвентаря — из контекста
   // хранения (ADR-096); git-команды — через порт исполнения (ADR-077);
-  // `onUpdated` публикует `worktree.updated` в каналы сессий проекта
+  // `onUpdated` публикует `worktree.updated` в канал проекта (ADR-162)
   // (ADR-114 §6, ADR-024). В деградированном режиме хранилища сервиса нет
   // (писать некуда — split-brain).
   const worktreeService = storageDegraded
@@ -1178,7 +1178,7 @@ export async function createBackendDeps(
           return sessions.find((s) => s.worktree?.worktreeId === worktreeId)?.id;
         },
         onUpdated: (projectId: string, detail) => {
-          void publishWorktreeUpdated({ eventBus, sessionStore: sessionManager }, {
+          void publishWorktreeUpdated({ eventBus }, {
             projectId,
             ...(detail.worktreeId !== undefined ? { worktreeId: detail.worktreeId } : {}),
             action: detail.action,

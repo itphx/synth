@@ -684,9 +684,9 @@ export function createSessionUpdateRoutes(deps: SessionUpdateRoutesDeps): Hono {
       });
     }
     // ADR-114 §6: привязка/отвязка worktree — инвентарь проекта изменился
-    // (статус записи attached/detached) → событие в каналы сессий проекта.
+    // (статус записи attached/detached) → событие в канал проекта (ADR-162).
     for (const event of worktreeEvents) {
-      await publishWorktreeUpdated({ eventBus, sessionStore: sessionManager }, event);
+      await publishWorktreeUpdated({ eventBus }, event);
     }
     // PROP-141 (Часть D): перенос сессии снял привязку к worktree (ADR-114 §3.4)
     // — инвентарь **старого** проекта изменился, событие публикует сервис
@@ -695,7 +695,7 @@ export function createSessionUpdateRoutes(deps: SessionUpdateRoutesDeps): Hono {
       for (const effect of moveResult.effects) {
         if (effect.kind !== 'worktree' || effect.action !== 'detached') continue;
         await publishWorktreeUpdated(
-          { eventBus, sessionStore: sessionManager },
+          { eventBus },
           { projectId: prevProjectBeforeMove, worktreeId: effect.id, action: 'detached' },
         );
       }

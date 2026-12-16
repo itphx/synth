@@ -32,6 +32,7 @@ import { handleToolEvents } from './tools'
 import { handleTurnEvents } from './turn'
 import { notifyMessage } from '@/hooks/useNotification'
 import { i18nText } from '@/lib/i18n/text'
+import { isProjectEventChannel, projectIdOfEventChannel } from '@itphx/synth-shared/types'
 import type { WSEvent } from '@/lib/api/transport'
 
 // Диспетчер событий шины (ADR-095, шаг T4): конверт кадра — точка догона
@@ -70,10 +71,18 @@ export function createDispatcher(): EventDispatcher {
     // ADR-118 §6: точка догона обновляется на **каждом** применённом событии —
     // до любых ранних `return` веток ниже. Исключение — инстансный канал
     // (`pipeline.run.*`): у него своя нумерация, смешивать с сессионной нельзя.
+    // Проектный канал (`project:<id>`, ADR-162) точку догона **держит**: по ней
+    // клиент передаёт `maxEventSeq` в `since` при реконнекте.
     if (sid && sid !== INSTANCE_CHANNEL_ID && typeof event.eventSeq === 'number') {
       const prev = lastEventSeqBySession.get(sid) ?? 0
       if (event.eventSeq > prev) lastEventSeqBySession.set(sid, event.eventSeq)
     }
+
+    // Проектный канал (`project:<id>`/`remote:project:<id>`, ADR-162) — не
+    // сессия: метки живости/любого кадра на него не пишем (иначе карты растут
+    // мусорными ключами и `sessionSilenceMs` получает «тишину» несуществующей
+    // сессии).
+    const projectChannel = isProjectEventChannel(sid)
 
     // Метка **любого** события сессии (ADR-118 §5): пишется на каждом кадре,
     // тоже до ранних `return`. Для суждения о живости хода она не годится (см.
@@ -81,13 +90,15 @@ export function createDispatcher(): EventDispatcher {
     // фоновые семейства (`process.*`, `terminal.*`, `timer.*`, `fs.changed`)
     // двигают её постоянно, «тишина» по ней почти нулевая — терминал
     // потерянного хода выглядел бы опоздавшим и ход не закрылся бы никогда.
-    if (sid && sid !== INSTANCE_CHANNEL_ID) lastEventAtBySession.set(sid, Date.now())
+    if (sid && sid !== INSTANCE_CHANNEL_ID && !projectChannel) {
+      lastEventAtBySession.set(sid, Date.now())
+    }
 
     // Предыдущее значение метки **хода** — снимаем строго **до** записи новой
     // (ниже): чужой терминал (`stream.error`/`turn.finished` с чужим id) сам
     // принадлежит семейству событий хода и тоже «освежает» метку, поэтому
     // сравнивать пришлось бы событие с самим собой (тишина всегда 0).
-    const prevTurnEventAt = sid ? lastTurnEventAtBySession.get(sid) : undefined
+    const prevTurnEventAt = sid && !projectChannel ? lastTurnEventAtBySession.get(sid) : undefined
 
     // Метка живости **хода** (ADR-118 §5): источник «тишины» для сторожа, для
     // мигания точки в дереве и для решения по чужому терминалу (см.
@@ -95,7 +106,7 @@ export function createDispatcher(): EventDispatcher {
     // (`process.*`, `child.*`, `terminal.*`, `timer.*`, `fs.changed`) ход не
     // оживляет, иначе индикатор мигал бы после остановки хода вечно, а
     // потерянный собственный терминал маскировался бы фоновыми кадрами.
-    if (sid && sid !== INSTANCE_CHANNEL_ID && isTurnEvent(type, payload, sid)) {
+    if (sid && sid !== INSTANCE_CHANNEL_ID && !projectChannel && isTurnEvent(type, payload, sid)) {
       lastTurnEventAtBySession.set(sid, Date.now())
     }
 
@@ -148,7 +159,7 @@ export function createDispatcher(): EventDispatcher {
           text: i18nText('notify.background.autoDetached', { count }),
           type: 'info',
           category: 'system',
-          ...(sid && sid !== INSTANCE_CHANNEL_ID ? { sessionId: sid } : {}),
+          ...(sid && sid !== INSTANCE_CHANNEL_ID && !projectChannel ? { sessionId: sid } : {}),
           requiresAction: false,
         })
       }
@@ -170,7 +181,7 @@ export function createDispatcher(): EventDispatcher {
         .getState()
         .applyEvent(
           type,
-          sid && sid !== INSTANCE_CHANNEL_ID
+          sid && sid !== INSTANCE_CHANNEL_ID && !projectChannel
             ? { ...payload, session_id: payload.session_id ?? sid }
             : payload,
         )
@@ -188,13 +199,20 @@ export function createDispatcher(): EventDispatcher {
       return
     }
 
-    // ADR-114 §6: инвентарь worktree проекта изменился. Событие идёт в
-    // каналы сессий проекта, поэтому проект берём из payload (не из `sid`).
+    // ADR-114 §6 + ADR-162: инвентарь worktree проекта изменился. Событие
+    // идёт в проектный канал (`project:<id>`; старый формат — в каналы сессий
+    // проекта), поэтому проект берём из payload (фоллбэк — из канала), не из `sid`.
     // Разбираем ДО проверки `sid`: событие — сигнал «перечитай инвентарь».
     if (type === 'worktree.updated') {
-      useWorktreesStore.getState().applyEvent(type, payload)
+      const projectId =
+        (payload.project_id as string | undefined) || projectIdOfEventChannel(sid) || undefined
+      useWorktreesStore
+        .getState()
+        .applyEvent(type, projectId ? { ...payload, project_id: projectId } : payload)
       // Привязка/отвязка меняет рабочий каталог сессии — перечитываем сессию.
-      if (sid && (payload.action === 'attached' || payload.action === 'detached')) {
+      // Только для сессионного канала: `project:<id>` — не id сессии (ADR-162),
+      // привязка приходит своим событием сессии.
+      if (sid && !projectChannel && (payload.action === 'attached' || payload.action === 'detached')) {
         refreshSessionFromApi(sid)
       }
       return
@@ -381,6 +399,14 @@ export function createDispatcher(): EventDispatcher {
     if (!sid) return
 
     const scope = createSessionEventScope(event, { type, payload, sid, prevTurnEventAt })
+    // ADR-162: проектный канал несёт только проектно-скоуповые события — их
+    // разбирает группа сессии/проекта. Сессионные группы (`messages`/`turn`/
+    // `stream`/`approvals`/`tools`) с `sid = 'project:<id>'` не работают, иначе
+    // сессионные API получили бы канал вместо id сессии.
+    if (projectChannel) {
+      handleSessionEvents(scope)
+      return
+    }
     if (handleMessagesEvents(scope)) return
     if (handleTurnEvents(scope)) return
     if (handleStreamEvents(scope)) return

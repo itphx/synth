@@ -17,6 +17,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { projectEventChannel } from '@itphx/synth-shared';
 import type { BusEvent } from '@itphx/synth-shared';
 import { createStandaloneApp } from './app.js';
 import { closeTestServer } from '../test-helpers/close-server.js';
@@ -78,13 +79,12 @@ describe('standalone: fs.changed доходит до архивных сесси
     expect(res.status).toBe(200);
   }
 
-  /** Подписка на каналы сессий — так же, как это делают хабы WS/SSE. */
-  function subscribe(sessionIds: string[]): void {
-    for (const sessionId of sessionIds) {
-      handle.eventBus.subscribe(sessionId, (event) => {
-        received.push({ channel: sessionId, event });
-      });
-    }
+  /** ADR-162: `fs.changed` идёт в канал проекта. */
+  function subscribeProject(projectId: string): void {
+    const channel = projectEventChannel(projectId);
+    handle.eventBus.subscribe(channel, (event) => {
+      received.push({ channel, event });
+    });
   }
 
   function channelsWithFsChanged(projectId: string): string[] {
@@ -96,10 +96,10 @@ describe('standalone: fs.changed доходит до архивных сесси
 
   it('HTTP-запись файла: событие получают и активная, и архивная сессия проекта', async () => {
     const projectId = await makeProject('Файлы');
-    const active = await makeSession(projectId, 'активная');
+    await makeSession(projectId, 'активная');
     const archived = await makeSession(projectId, 'архивная');
     await archiveSessionManually(archived);
-    subscribe([active, archived]);
+    subscribeProject(projectId);
 
     const res = await req('/api/v2/fs/write', {
       method: 'POST',
@@ -107,13 +107,10 @@ describe('standalone: fs.changed доходит до архивных сесси
     });
     expect(res.status).toBe(200);
 
-    expect(channelsWithFsChanged(projectId)).toEqual([active, archived].sort());
+    expect(channelsWithFsChanged(projectId)).toEqual([projectEventChannel(projectId)]);
     // Payload не менялся: путь/операция/источник — как у мутирующих тулов.
-    const toArchived = received.find(
-      (e) => e.channel === archived && e.event.type === 'fs.changed',
-    );
-    expect(toArchived?.event.data).toEqual({
-      session_id: archived,
+    const event = received.find((e) => e.event.type === 'fs.changed');
+    expect(event?.event.data).toEqual({
       project_id: projectId,
       scope: 'file',
       paths: ['notes.txt'],
@@ -125,9 +122,10 @@ describe('standalone: fs.changed доходит до архивных сесси
   it('чужая сессия (другой проект) событие не получает', async () => {
     const mine = await makeProject('Свой');
     const foreignProject = await makeProject('Чужой');
-    const own = await makeSession(mine, 'моя');
-    const foreign = await makeSession(foreignProject, 'чужая');
-    subscribe([own, foreign]);
+    await makeSession(mine, 'моя');
+    await makeSession(foreignProject, 'чужая');
+    subscribeProject(mine);
+    subscribeProject(foreignProject);
 
     const res = await req('/api/v2/fs/write', {
       method: 'POST',
@@ -135,7 +133,7 @@ describe('standalone: fs.changed доходит до архивных сесси
     });
     expect(res.status).toBe(200);
 
-    expect(channelsWithFsChanged(mine)).toEqual([own]);
-    expect(received.filter((e) => e.channel === foreign)).toHaveLength(0);
+    expect(channelsWithFsChanged(mine)).toEqual([projectEventChannel(mine)]);
+    expect(received.filter((e) => e.channel === projectEventChannel(foreignProject))).toHaveLength(0);
   });
 });

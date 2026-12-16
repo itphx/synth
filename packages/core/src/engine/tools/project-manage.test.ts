@@ -8,7 +8,7 @@ import { FileStore } from '../../storage/file-store.js';
 import { ProjectStore } from '../../storage/project-store.js';
 import { EventBus } from '../../events/bus.js';
 import type { Message, ToolContext } from '@itphx/synth-shared';
-import { generateId, makeTextPart, MessageRole, nowISO, ProjectRole, MARKDOWN_LIMITS } from '@itphx/synth-shared';
+import { projectEventChannel, generateId, makeTextPart, MessageRole, nowISO, ProjectRole, MARKDOWN_LIMITS } from '@itphx/synth-shared';
 import { RemoteError } from '../../remote/types.js';
 // PROP-141 (Часть D): сервис переноса сессии между проектами + реестр прогонов.
 import { SessionMoveService } from '../../sessions/move-service.js';
@@ -405,7 +405,7 @@ describe('project_log / project_invariants', () => {
 
   it('project_invariants_add/update/remove ведут список элементов', async () => {
     const events: Array<Record<string, unknown>> = [];
-    eventBus.subscribe(sessionId, (e) => { events.push(e.data); });
+    eventBus.subscribe(projectEventChannel(projectId), (e) => { events.push(e.data); });
 
     const added = await projectInvariantsAddTool.execute({ text: 'Правило 1' }, makeCtx());
     expect(added.isError).toBeUndefined();
@@ -650,7 +650,7 @@ describe('project_update', () => {
 
   it('обновляет переданные поля и публикует project.updated', async () => {
     let updated: Record<string, unknown> | undefined;
-    eventBus.subscribe(sessionId, (e) => {
+    eventBus.subscribe(projectEventChannel(projectId), (e) => {
       if (e.type === 'project.updated') updated = e.data as Record<string, unknown>;
     });
 
@@ -774,7 +774,7 @@ describe('project_workspace_set', () => {
 
   it('относительный путь: создаёт каталог, сохраняет workspace, публикует событие', async () => {
     let updated: Record<string, unknown> | undefined;
-    eventBus.subscribe(sessionId, (e) => {
+    eventBus.subscribe(projectEventChannel(projectId), (e) => {
       if (e.type === 'project.updated') updated = e.data as Record<string, unknown>;
     });
 

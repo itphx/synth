@@ -91,6 +91,7 @@
 | ADR-158 | Пиннинг проверенного адреса исходящих (TOCTOU/DNS-rebinding): `undici` `connect.lookup`, единая точка `fetchWithEgressGuard`, MCP через `fetch`-опцию; прокси без пиннинга | ✅ Реализовано | [adr-158-egress-pinned-address.md](./adr-158-egress-pinned-address.md) |
 | ADR-159 | Документация проверяется гейтами, а не отдельным docs-lint | ✅ Реализовано | [adr-159-docs-gates.md](./adr-159-docs-gates.md) |
 | ADR-161 | Дистрибуция и обновление плагинов — независимая версия, публикация в реестры, образ из реестра, реестр и trust по реестру, `outdated`/`update --all` | ✅ Реализовано | [adr-161-plugin-distribution-updates.md](./adr-161-plugin-distribution-updates.md) |
+| ADR-162 | Проектные события — один раз в канал проекта | ✅ Реализовано | [adr-162-project-event-channel.md](./adr-162-project-event-channel.md) |
 
 ## Частично
 
@@ -215,5 +216,5 @@
 
 ---
 
-Всего документов: 139 (Решения: 78, Частично: 29, Предложения: 19, Vision: 7, Icebox: 2, Legacy: 4).
+Всего документов: 141 (Решения: 80, Частично: 29, Предложения: 19, Vision: 7, Icebox: 2, Legacy: 4).
 Удалено: 35 (принятые и поглощённые предложения; связь — в таблице «Принятые и поглощённые (файлы удалены)»).

@@ -702,12 +702,8 @@ export async function createStandaloneApp(config: StandaloneConfig) {
   ));
 
   // ADR-089: реестр подписок WS-хаба создаётся ДО сборки зависимостей — funnel
-  // (`RequestSessionService.onSessionMaterialized`) должен подписать уже
-  // подключённых клиентов на сессию, материализованную позже (паритет с managed
-  // `EventHub.subscribeToSession`; иначе подписка-снимок при `connect` теряет
-  // события новых сессий).
+  // (`onSessionMaterialized`) подписывает уже подключённых клиентов на новые сессии.
   const wsSubscriptions = new EventWebSocketSubscriptions();
-
   // Зависимости (stores/managers/оркестратор/событийное ядро/шедулер/webhooks).
   // ADR-094: реестр передаётся только при `metrics.enabled` — иначе коллекторы
   // не подключаются и `/metrics` отдаёт 404 (пустой реестр).
@@ -784,6 +780,7 @@ export async function createStandaloneApp(config: StandaloneConfig) {
     // (паритет с managed `EventHub.subscribeToSession`) — тем же реестром, что
     // и `onSessionMaterialized`; fork/import идут мимо funnel'а.
     subscribeWsSession: (userId, sessionId) => { wsSubscriptions.subscribeToSession(userId, sessionId); },
+    subscribeWsProject: (userId, projectId) => { wsSubscriptions.subscribeToProject(userId, projectId); },
   });
 
   // Глобальный SSE-хаб (GET /api/v2/events) — после роутов событий.
@@ -817,6 +814,9 @@ export async function createStandaloneApp(config: StandaloneConfig) {
     // ADR-089 (standalone): нормализация legacy-владельца (UUID профиля `local`)
     // при снимке подписок `connect` — иначе такие сессии не получают подписчиков.
     localOwnerResolver: deps.localOwnerResolver,
+    // ADR-162: каналы видимых проектов при connect (как список `GET /projects`).
+    listVisibleProjectIds: async (userId) =>
+      (await deps.projectStore.list({ userId })).map((project) => project.id),
     // ADR-106 Ф3: реестр подтверждений — ответ принимает только носитель
     // покрывающего гранта (не «кто видит сессию»).
     ...(deps.approvalRegistry ? { approvalRegistry: deps.approvalRegistry } : {}),

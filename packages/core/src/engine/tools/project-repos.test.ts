@@ -17,6 +17,7 @@ import { SessionManager } from '../../sessions/manager.js';
 import { FileStore } from '../../storage/file-store.js';
 import { ProjectStore } from '../../storage/project-store.js';
 import { EventBus } from '../../events/bus.js';
+import { projectEventChannel } from '@itphx/synth-shared';
 import type { ToolContext } from '@itphx/synth-shared';
 import { generateId } from '@itphx/synth-shared';
 import type { SSHKeyRepository } from '../../storage/ports/ssh-key-repository.js';
@@ -189,7 +190,7 @@ describe('project repos tools (ADR-076)', () => {
   it('clone: клонирует, регистрирует запись и публикует project.updated', async () => {
     const bare = await createBareRepo(root);
     let updated: Record<string, unknown> | undefined;
-    eventBus.subscribe(sessionId, (e) => {
+    eventBus.subscribe(projectEventChannel(projectId), (e) => {
       if (e.type === 'project.updated') updated = e.data as Record<string, unknown>;
     });
 

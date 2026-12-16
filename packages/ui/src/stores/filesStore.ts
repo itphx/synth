@@ -1,5 +1,7 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
+import { runSingleFlight } from './single-flight'
+import type { SingleFlightSlot } from './single-flight'
 import type { FileEntry } from '@/lib/api/synthApi'
 import { synthApi } from '@/lib/api/synthApi'
 
@@ -20,6 +22,9 @@ interface PendingFsChange {
 }
 
 const pendingChanges = new Map<string, PendingFsChange>()
+
+/** Слоты single-flight полного перечитывания дерева проекта (ADR-162). */
+const refreshProjectInFlight = new Map<string, SingleFlightSlot<void>>()
 
 /**
  * ADR-114 §9: каталог `.worktrees` (вторичные копии репозитория) в дереве
@@ -486,47 +491,53 @@ export const useFilesStore = create<FilesStore>()(
           })
         },
 
+        // Single-flight (ADR-162): поток `project.updated`/`fs.changed` не плодит
+        // параллельные перечитывания дерева одного проекта. Параллельные
+        // вызовы — один обход; вызов во время in-flight — один повтор после
+        // завершения (latest-wins).
         refreshProject: async (projectId) => {
-          const { treesByProject, showHidden } = get()
-          const projectPrefix = `${projectId}/`
-          // Корень + все уже загруженные (в т.ч. раскрытые) каталоги проекта.
-          const loadedDirs: string[] = []
-          if (treesByProject[projectId]) loadedDirs.push('')
-          for (const key of Object.keys(treesByProject)) {
-            if (key.startsWith(projectPrefix)) loadedDirs.push(key.slice(projectPrefix.length))
-          }
-
-          await Promise.all(loadedDirs.map(async (dir) => {
-            const key = dir ? `${projectId}/${dir}` : projectId
-            try {
-              const result = await synthApi.listDirectory(projectId, dir, showHidden)
-              set((s) => ({
-                treesByProject: {
-                  ...s.treesByProject,
-                  [key]: filterTreeEntries(result.entries),
-                },
-                truncatedDirs: { ...s.truncatedDirs, [key]: result.truncated === true },
-              }))
-            } catch {
-              // Каталог мог исчезнуть (смена workspace/удаление) — убираем только
-              // его ключ, не ломая остальные.
-              set((s) => {
-                if (!(key in s.treesByProject)) return s
-                const trees = { ...s.treesByProject }
-                delete trees[key]
-                return { treesByProject: trees }
-              })
+          return runSingleFlight(refreshProjectInFlight, projectId, async () => {
+            const { treesByProject, showHidden } = get()
+            const projectPrefix = `${projectId}/`
+            // Корень + все уже загруженные (в т.ч. раскрытые) каталоги проекта.
+            const loadedDirs: string[] = []
+            if (treesByProject[projectId]) loadedDirs.push('')
+            for (const key of Object.keys(treesByProject)) {
+              if (key.startsWith(projectPrefix)) loadedDirs.push(key.slice(projectPrefix.length))
             }
-          }))
 
-          // Инвалидация открытых редакторов: даже без загруженного дерева
-          // (файл, открытый напрямую) ревизия должна вырасти.
-          set((s) => ({
-            revisionByProject: {
-              ...s.revisionByProject,
-              [projectId]: (s.revisionByProject[projectId] ?? 0) + 1,
-            },
-          }))
+            await Promise.all(loadedDirs.map(async (dir) => {
+              const key = dir ? `${projectId}/${dir}` : projectId
+              try {
+                const result = await synthApi.listDirectory(projectId, dir, showHidden)
+                set((s) => ({
+                  treesByProject: {
+                    ...s.treesByProject,
+                    [key]: filterTreeEntries(result.entries),
+                  },
+                  truncatedDirs: { ...s.truncatedDirs, [key]: result.truncated === true },
+                }))
+              } catch {
+                // Каталог мог исчезнуть (смена workspace/удаление) — убираем только
+                // его ключ, не ломая остальные.
+                set((s) => {
+                  if (!(key in s.treesByProject)) return s
+                  const trees = { ...s.treesByProject }
+                  delete trees[key]
+                  return { treesByProject: trees }
+                })
+              }
+            }))
+
+            // Инвалидация открытых редакторов: даже без загруженного дерева
+            // (файл, открытый напрямую) ревизия должна вырасти.
+            set((s) => ({
+              revisionByProject: {
+                ...s.revisionByProject,
+                [projectId]: (s.revisionByProject[projectId] ?? 0) + 1,
+              },
+            }))
+          })
         },
 
         refreshDirs: async (projectId, dirs) => {

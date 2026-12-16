@@ -3,6 +3,8 @@ import type { ProjectData, GitRepoConfigData, EntityOrigin, PublishProjectResult
 import { synthApi } from '@/lib/api/synthApi'
 import { useSessionsStore } from './sessionsStore'
 import { useHybridStore } from './hybridStore'
+import { runSingleFlight } from './single-flight'
+import type { SingleFlightSlot } from './single-flight'
 import { i18nText } from '@/lib/i18n/text'
 import { confirm } from '@/lib/confirm'
 
@@ -146,6 +148,9 @@ function mergeProjectSummary(existing: ProjectData | undefined, incoming: Projec
   }
 }
 
+/** Слот single-flight загрузки детали проекта (ADR-162). */
+const projectFetches = new Map<string, SingleFlightSlot<ProjectData | null>>()
+
 export const useProjectsStore = create<ProjectsStore>((set, get) => ({
   projects: [],
   loading: false,
@@ -245,23 +250,30 @@ export const useProjectsStore = create<ProjectsStore>((set, get) => ({
   // Слияние (`mergeProjectSummary`), а не замена записи целиком: деталь может
   // прийти без серверных счётчиков сессий (старый сервер/частичный ответ), а
   // UI считает бейдж группы именно по ним — без слияния счёт терялся.
+  //
+  // Single-flight (ADR-162): параллельные вызовы дают один запрос, все
+  // получают его результат; вызов во время запроса помечает `dirty` — после
+  // завершения выполняется один повторный (latest-wins). Ошибка не залипает в
+  // карте in-flight: слот снимается в `finally`.
   getProject: async (id) => {
-    try {
-      const project = await synthApi.getProject(id)
-      set((s) => {
-        const existing = s.projects.find((p) => p.id === project.id)
-        if (existing) {
-          return {
-            projects: s.projects.map((p) => (p.id === project.id ? mergeProjectSummary(existing, project) : p)),
+    return runSingleFlight(projectFetches, id, async () => {
+      try {
+        const project = await synthApi.getProject(id)
+        set((s) => {
+          const existing = s.projects.find((p) => p.id === project.id)
+          if (existing) {
+            return {
+              projects: s.projects.map((p) => (p.id === project.id ? mergeProjectSummary(existing, project) : p)),
+            }
           }
-        }
-        return { projects: [project, ...s.projects] }
-      })
-      return project
-    } catch (e) {
-      set({ error: (e as Error).message })
-      return null
-    }
+          return { projects: [project, ...s.projects] }
+        })
+        return project as ProjectData | null
+      } catch (e) {
+        set({ error: (e as Error).message })
+        return null
+      }
+    })
   },
 
   // ADR-075: ошибки пробрасываются (как в publishProject/forkRemoteProject) —

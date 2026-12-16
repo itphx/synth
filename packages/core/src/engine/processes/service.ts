@@ -29,7 +29,7 @@
  * 5. **Остановка видна сразу**: успешный `stop` публикует `process.stopped`
  *    (один раз на прогон); терминальный статус приходит позже — `process.exited`.
  */
-import type { BackgroundRunRecord, BackgroundRunStatus } from '@itphx/synth-shared';
+import { projectEventChannel, type BackgroundRunRecord, type BackgroundRunStatus } from '@itphx/synth-shared';
 import {
   EXECUTION_BACKGROUND_UNSUPPORTED_CODE,
   isExecutionError,
@@ -869,7 +869,7 @@ export class ProcessService {
     }
     // Процесс мог изменить файлы workspace — сообщаем UI (как после resume
     // саб-агента): широкий scope, путь процесса заранее неизвестен.
-    this._eventBus.publish(record.sessionId, 'fs.changed', {
+    this._eventBus.publish(record.projectId ? projectEventChannel(record.projectId) : record.sessionId, 'fs.changed', {
       session_id: record.sessionId,
       project_id: record.projectId ?? null,
       scope: 'all',

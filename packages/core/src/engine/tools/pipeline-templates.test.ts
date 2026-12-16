@@ -11,6 +11,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { projectEventChannel } from '@itphx/synth-shared';
 import type { ToolContext } from '@itphx/synth-shared';
 import { generateId, ProjectRole } from '@itphx/synth-shared';
 import type { PipelineSpec } from '@itphx/synth-shared';
@@ -276,7 +277,7 @@ describe('Встроенные тулы шаблонов пайплайнов (A
       return { eventBus, published };
     }
 
-    it('созданный из шаблона пайплайн → action:"instantiate" в канал сессии проекта', async () => {
+    it('созданный из шаблона пайплайн → action:"instantiate" в канал проекта (ADR-162)', async () => {
       await seedInstanceTemplate('tpl_instance', 'Шаблон инстанца');
       const { eventBus, published } = makeEventBus();
 
@@ -288,7 +289,7 @@ describe('Встроенные тулы шаблонов пайплайнов (A
 
       expect(published).toHaveLength(1);
       expect(published[0]).toEqual({
-        sessionId,
+        sessionId: projectEventChannel(projectId),
         type: 'pipeline.updated',
         data: { pipelineId, projectId, action: 'instantiate' },
       });

@@ -23,6 +23,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { projectEventChannel } from '@itphx/synth-shared';
 import type { BusEvent } from '@itphx/synth-shared';
 import { createStandaloneApp } from './app.js';
 import { closeTestServer } from '../test-helpers/close-server.js';
@@ -92,13 +93,12 @@ describe('standalone: project.updated/deleted доходят до архивны
     return ((await res.json()) as { archived_at?: string | null }).archived_at ?? null;
   }
 
-  /** Подписка на каналы сессий — так же, как это делают хабы WS/SSE. */
-  function subscribe(sessionIds: string[]): void {
-    for (const sessionId of sessionIds) {
-      handle.eventBus.subscribe(sessionId, (event) => {
-        received.push({ channel: sessionId, event });
-      });
-    }
+  /** ADR-162: проектные события идут в канал проекта. */
+  function subscribeProject(projectId: string): void {
+    const channel = projectEventChannel(projectId);
+    handle.eventBus.subscribe(channel, (event) => {
+      received.push({ channel, event });
+    });
   }
 
   /** Каналы, получившие событие указанного типа с ожидаемым payload. */
@@ -118,14 +118,14 @@ describe('standalone: project.updated/deleted доходят до архивны
     // Ручной архив — до каскада: каскад её не тронет (маркер не его), но канал
     // обязан получить `project.updated` — правило не зависит от того, кто погасил.
     await archiveSessionManually(manual);
-    subscribe([active, manual]);
+    subscribeProject(projectId);
 
     const res = await req(`/api/v2/projects/${projectId}/archive`, { method: 'POST', body: { force: true } });
     expect(res.status).toBe(200);
 
     // Каскад погасил активную сессию — обе архивные, обе получили событие.
     expect(await archivedAt(active)).toBeTruthy();
-    expect(channelsWith('project.updated', projectId, 'archive')).toEqual([active, manual].sort());
+    expect(channelsWith('project.updated', projectId, 'archive')).toEqual([projectEventChannel(projectId)]);
   });
 
   it('unarchive: сессия, оставшаяся в ручном архиве, тоже получает событие', async () => {
@@ -135,7 +135,7 @@ describe('standalone: project.updated/deleted доходят до архивны
     await archiveSessionManually(manual);
     expect((await req(`/api/v2/projects/${projectId}/archive`, { method: 'POST', body: { force: true } })).status)
       .toBe(200);
-    subscribe([cascaded, manual]);
+    subscribeProject(projectId);
 
     const res = await req(`/api/v2/projects/${projectId}/unarchive`, { method: 'POST' });
     expect(res.status).toBe(200);
@@ -143,19 +143,19 @@ describe('standalone: project.updated/deleted доходят до архивны
     // Каскадная поднялась, ручной архив остался архивным — событие нужно обеим.
     expect(await archivedAt(cascaded)).toBeNull();
     expect(await archivedAt(manual)).toBeTruthy();
-    expect(channelsWith('project.updated', projectId, 'unarchive')).toEqual([cascaded, manual].sort());
+    expect(channelsWith('project.updated', projectId, 'unarchive')).toEqual([projectEventChannel(projectId)]);
   });
 
   it('deleted: архивная сессия проекта тоже получает project.deleted', async () => {
     const projectId = await makeProject('Удаляемый');
-    const active = await makeSession(projectId, 'активная');
+    await makeSession(projectId, 'активная');
     const manual = await makeSession(projectId, 'ручной архив');
     await archiveSessionManually(manual);
-    subscribe([active, manual]);
+    subscribeProject(projectId);
 
     const res = await req(`/api/v2/projects/${projectId}`, { method: 'DELETE' });
     expect(res.status).toBe(204);
 
-    expect(channelsWith('project.deleted', projectId, 'deleted')).toEqual([active, manual].sort());
+    expect(channelsWith('project.deleted', projectId, 'deleted')).toEqual([projectEventChannel(projectId)]);
   });
 });

@@ -6,7 +6,7 @@ import { Hono } from 'hono';
 import type { Context, Next } from 'hono';
 import { ProjectRole } from '@itphx/synth-shared';
 import { attachmentsConfigSchema } from '@itphx/synth-shared';
-import type { PipelineRunTrigger, PipelineSpec, Project, Session } from '@itphx/synth-shared';
+import type { PipelineRunTrigger, PipelineSpec, Project } from '@itphx/synth-shared';
 import { createPipelineProjectRoutes } from './pipeline-project-routes.js';
 import { MemoryProjectPipelineRepository, MemoryPipelineRunRepository } from '../../storage/memory/pipelines.js';
 // Legacy-реестр шаблонов инстанца (ADR-100) — реализация в `memory/content.ts`
@@ -259,13 +259,10 @@ function createHarness(options: {
   /** ADR-115 × ADR-116: порт учёта blob-ссылок (владелец `pipeline-run`). */
   blobRefs?: BlobRefRepository;
   /**
-   * ADR-101 (авторство) × ADR-118 (инвариант 27): записывающая шина — событие
-   * `pipeline.updated` уходит в каналы **сессий проекта**. Не задана — событий
-   * нет (поведение прежнее).
+   * ADR-101 (авторство) × ADR-162: записывающая шина — событие `pipeline.updated`
+   * уходит одним каналом `project:<id>`. Не задана — событий нет.
    */
   eventBus?: PipelineEventDeps['eventBus'];
-  /** Источник сессий проекта для fan-out (обычно `SessionManager`). */
-  sessionStore?: PipelineEventDeps['sessionStore'];
 } = { projects: [] }) {
   const pipelines = new MemoryProjectPipelineRepository();
   const runs = new MemoryPipelineRunRepository();
@@ -307,14 +304,7 @@ function createHarness(options: {
         ...(options.artifacts ? { artifacts: options.artifacts } : {}),
         ...(options.attachments ? { attachments: options.attachments } : {}),
         ...(options.blobRefs ? { blobRefs: options.blobRefs } : {}),
-        ...(options.eventBus || options.sessionStore
-          ? {
-            events: {
-              ...(options.eventBus ? { eventBus: options.eventBus } : {}),
-              ...(options.sessionStore ? { sessionStore: options.sessionStore } : {}),
-            },
-          }
-          : {}),
+        ...(options.eventBus ? { events: { eventBus: options.eventBus } } : {}),
       },
       {
         getCurrentUserId: () => userId,
@@ -1778,33 +1768,7 @@ describe('Pipeline project routes (ADR-101, Э6)', () => {
       return { eventBus, published };
     }
 
-    /**
-     * Сессии инстанса: две в `proj-1`, одна в чужом `proj-2`.
-     *
-     * Пайплайн — ресурс проекта (ADR-014), поэтому событие обязано дойти до
-     * **каждой** сессии проекта и не уйти в канал чужой сессии.
-     */
-    const SESSIONS = [
-      { id: 'sess-1', projectId: 'proj-1' },
-      { id: 'sess-2', projectId: 'proj-1' },
-      { id: 'sess-foreign', projectId: 'proj-2' },
-    ];
-
-    /** Источник сессий проекта (структурно совместим с `SessionManager`). */
-    function makeSessionSource() {
-      const filters: Array<{ projectId?: string } | undefined> = [];
-      const sessionStore = {
-        async listSessions(filter?: { projectId?: string }) {
-          filters.push(filter);
-          return SESSIONS.filter(
-            (s) => !filter?.projectId || s.projectId === filter.projectId,
-          ).map((s) => ({ id: s.id, projectId: s.projectId }) as unknown as Session);
-        },
-      } as unknown as PipelineEventDeps['sessionStore'];
-      return { sessionStore, filters };
-    }
-
-    /** Харнесс с записывающей шиной и источником сессий проекта. */
+    /** Харнесс с записывающей шиной (ADR-162: один канал проекта). */
     function createEventHarness(
       options: {
         canEdit?: (c: Context, p: Project, userId: string) => boolean;
@@ -1812,15 +1776,13 @@ describe('Pipeline project routes (ADR-101, Э6)', () => {
       } = {},
     ) {
       const { eventBus, published } = makeEventBus();
-      const { sessionStore, filters } = makeSessionSource();
       const harness = createHarness({
         projects,
         eventBus,
-        sessionStore,
         ...(options.canEdit ? { canEdit: options.canEdit } : {}),
         ...(options.templates ? { templates: options.templates } : {}),
       });
-      return { ...harness, published, filters };
+      return { ...harness, published };
     }
 
     /** Создать пайплайн проекта через HTTP и вернуть его id. */
@@ -1835,8 +1797,8 @@ describe('Pipeline project routes (ADR-101, Э6)', () => {
       return body.pipeline.id;
     }
 
-    it('POST /projects/:id/pipelines — action `save` в канал каждой сессии проекта', async () => {
-      const { app, published, filters } = createEventHarness();
+    it('POST /projects/:id/pipelines — одно `save` в канал проекта', async () => {
+      const { app, published } = createEventHarness();
 
       const res = await app.request('/api/v2/projects/proj-1/pipelines', {
         method: 'POST',
@@ -1846,21 +1808,14 @@ describe('Pipeline project routes (ADR-101, Э6)', () => {
       expect(res.status).toBe(201);
       const { pipeline } = (await res.json()) as PipelineBody;
 
-      // Две сессии проекта — две доставки, по одному событию на канал.
-      expect(published).toHaveLength(2);
-      expect(published.every((event) => event.type === 'pipeline.updated')).toBe(true);
-      expect(published.map((event) => event.sessionId).sort()).toEqual(['sess-1', 'sess-2']);
-      // Чужая сессия события не получает.
-      expect(published.some((event) => event.sessionId === 'sess-foreign')).toBe(false);
-      for (const event of published) {
-        expect(event.data).toEqual({
-          pipelineId: pipeline.id,
-          projectId: 'proj-1',
-          action: 'save',
-        });
-      }
-      // Источник сессий запрошен по проекту-владельцу пайплайна.
-      expect(filters).toEqual([{ projectId: 'proj-1' }]);
+      expect(published).toHaveLength(1);
+      expect(published[0]!.type).toBe('pipeline.updated');
+      expect(published[0]!.sessionId).toBe('project:proj-1');
+      expect(published[0]!.data).toEqual({
+        pipelineId: pipeline.id,
+        projectId: 'proj-1',
+        action: 'save',
+      });
     });
 
     it('PUT /projects/:id/pipelines/:pid — action `save`', async () => {
@@ -1875,7 +1830,8 @@ describe('Pipeline project routes (ADR-101, Э6)', () => {
       });
 
       expect(res.status).toBe(200);
-      expect(published).toHaveLength(2);
+      expect(published).toHaveLength(1);
+      expect(published[0]?.sessionId).toBe('project:proj-1');
       expect(published[0]?.data).toEqual({
         pipelineId,
         projectId: 'proj-1',
@@ -1893,8 +1849,9 @@ describe('Pipeline project routes (ADR-101, Э6)', () => {
       });
 
       expect(res.status).toBe(200);
-      expect(published).toHaveLength(2);
+      expect(published).toHaveLength(1);
       expect(published.every((event) => event.type === 'pipeline.updated')).toBe(true);
+      expect(published[0]?.sessionId).toBe('project:proj-1');
       expect(published[0]?.data).toEqual({
         pipelineId,
         projectId: 'proj-1',
@@ -1912,8 +1869,8 @@ describe('Pipeline project routes (ADR-101, Э6)', () => {
       });
 
       expect(res.status).toBe(204);
-      expect(published).toHaveLength(2);
-      expect(published.map((event) => event.sessionId).sort()).toEqual(['sess-1', 'sess-2']);
+      expect(published).toHaveLength(1);
+      expect(published[0]?.sessionId).toBe('project:proj-1');
       expect(published[0]?.data).toEqual({
         pipelineId,
         projectId: 'proj-1',
@@ -1939,7 +1896,8 @@ describe('Pipeline project routes (ADR-101, Э6)', () => {
       expect(res.status).toBe(201);
       const body = (await res.json()) as InstantiateBody;
       expect(body.created).toBe(true);
-      expect(published).toHaveLength(2);
+      expect(published).toHaveLength(1);
+      expect(published[0]?.sessionId).toBe('project:proj-1');
       expect(published[0]?.data).toEqual({
         pipelineId: body.pipeline.id,
         projectId: 'proj-1',
@@ -1959,7 +1917,7 @@ describe('Pipeline project routes (ADR-101, Э6)', () => {
         body,
       });
       expect(first.status).toBe(201);
-      expect(published).toHaveLength(2);
+      expect(published).toHaveLength(1);
       published.length = 0;
 
       const second = await app.request('/api/v2/pipeline-templates/publication/instantiate', {
@@ -2044,18 +2002,9 @@ describe('Pipeline project routes (ADR-101, Э6)', () => {
       expect(published).toHaveLength(0);
     });
 
-    it('проект без сессий — операция успешна, публикаций нет', async () => {
+    it('проект без сессий — событие всё равно публикуется в канал проекта (ADR-162)', async () => {
       const { eventBus, published } = makeEventBus();
-      const emptySource: PipelineEventDeps['sessionStore'] = {
-        async listSessions() {
-          return [];
-        },
-      };
-      const { app } = createHarness({
-        projects,
-        eventBus,
-        sessionStore: emptySource,
-      });
+      const { app } = createHarness({ projects, eventBus });
 
       const res = await app.request('/api/v2/projects/proj-1/pipelines', {
         method: 'POST',
@@ -2064,7 +2013,8 @@ describe('Pipeline project routes (ADR-101, Э6)', () => {
       });
 
       expect(res.status).toBe(201);
-      expect(published).toHaveLength(0);
+      expect(published).toHaveLength(1);
+      expect(published[0]?.sessionId).toBe('project:proj-1');
     });
   });
 });

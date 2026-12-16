@@ -9,6 +9,7 @@ import { ProjectStore } from '../../storage/project-store.js';
 import { SessionManager } from '../../sessions/manager.js';
 import { FileStore } from '../../storage/file-store.js';
 import { EventBus } from '../../events/bus.js';
+import { projectEventChannel } from '@itphx/synth-shared';
 import { RemoteError } from '../../remote/types.js';
 import {
   createFakeRemoteClient,
@@ -30,7 +31,6 @@ describe('HTTP журнала и инвариантов проекта (PROP-054
   let sessionManager: SessionManager;
   let eventBus: EventBus;
   let projectId: string;
-  let sessionId: string;
 
   beforeEach(async () => {
     tmpDir = await mkdtemp(join(tmpdir(), 'synth-log-routes-'));
@@ -42,12 +42,6 @@ describe('HTTP журнала и инвариантов проекта (PROP-054
     projectId = project.id;
     await store.save(project);
 
-    const session = await sessionManager.createSession({ title: 'Сессия' });
-    sessionId = session.id;
-    await sessionManager.withLock(session.id, async (s) => {
-      s.projectId = projectId;
-      await sessionManager.saveSession(s);
-    });
   });
 
   afterEach(async () => {
@@ -257,7 +251,7 @@ describe('HTTP журнала и инвариантов проекта (PROP-054
 
   it('инварианты: POST/PATCH/DELETE items — CRUD списка и событие', async () => {
     const events: Array<Record<string, unknown>> = [];
-    eventBus.subscribe(sessionId, (e) => { events.push(e.data); });
+    eventBus.subscribe(projectEventChannel(projectId), (e) => { events.push(e.data); });
     const app = makeApp({ getCurrentUserId: () => 'alice' });
 
     const created = await app.request(`/api/v2/projects/${projectId}/invariants/items`, {
@@ -352,7 +346,7 @@ describe('HTTP журнала и инвариантов проекта (PROP-054
 
   it('правка журнала/инвариантов публикует project.updated с kind', async () => {
     const events: Array<Record<string, unknown>> = [];
-    eventBus.subscribe(sessionId, (e) => { events.push(e.data); });
+    eventBus.subscribe(projectEventChannel(projectId), (e) => { events.push(e.data); });
 
     const app = makeApp();
     await app.request(`/api/v2/projects/${projectId}/log`, {

@@ -502,7 +502,7 @@ describe('synth_mcp_enable (Workstream A2)', () => {
     );
     expect(result.isError).toBeUndefined();
     expect(currentProject.mcp).toEqual({ enabled: ['srv'], defaultOn: ['srv'] });
-    expect(eventBus.publish).toHaveBeenCalledWith('s1', 'project.updated', { project_id: 'p1' });
+    expect(eventBus.publish).toHaveBeenCalledWith('project:p1', 'project.updated', { project_id: 'p1' });
 
     const viewerProject = project({
       ownerId: 'u2',
@@ -820,7 +820,7 @@ describe('событие `mcp.updated` (write-тулы MCP)', () => {
     );
     expect(bus.instanceEvents).toEqual([]);
     expect(bus.publish).toHaveBeenCalledWith('s1', 'session.updated', expect.objectContaining({ session_id: 's1' }));
-    expect(bus.publish).toHaveBeenCalledWith('s1', 'project.updated', { project_id: 'p1' });
+    expect(bus.publish).toHaveBeenCalledWith('project:p1', 'project.updated', { project_id: 'p1' });
   });
 
   it('без шины в extra тулы работают как раньше (событий нет, падений нет)', async () => {

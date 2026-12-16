@@ -5,6 +5,7 @@
  * `ChatOrchestrator` сохраняет делегацию `_publishFsChange`.
  */
 import type { Session } from '@itphx/synth-shared';
+import { projectEventChannel } from '@itphx/synth-shared';
 import type { EventBus } from '../../events/bus.js';
 import { resolveFsChange } from '../fs-change.js';
 
@@ -24,7 +25,10 @@ export function publishFsChange(
   if (toolResult.isError) return;
   const change = resolveFsChange(toolName, toolResult.metadata, workingDir, args);
   if (!change) return;
-  eventBus.publish(session.id, 'fs.changed', {
+  // ADR-162: у сессии с проектом событие идёт в канал проекта (один адрес на
+  // все клиенты проекта); без проекта — канал сессии, как прежде.
+  const channel = session.projectId ? projectEventChannel(session.projectId) : session.id;
+  eventBus.publish(channel, 'fs.changed', {
     session_id: session.id,
     project_id: session.projectId ?? null,
     scope: change.scope,

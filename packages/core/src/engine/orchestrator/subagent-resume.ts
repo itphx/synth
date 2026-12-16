@@ -16,7 +16,7 @@
  * тонкими делегатами с теми же сигнатурами. Тип входа `SubagentResumeRun` переехал
  * вместе с кодом (вне блока его никто не читал).
  */
-import { generateStreamId, nowISO } from '@itphx/synth-shared';
+import { generateStreamId, nowISO, projectEventChannel } from '@itphx/synth-shared';
 import type {
   PermissionConfig,
   ProfileStore,
@@ -455,10 +455,9 @@ export async function beginSubagentResumeRun(
     if (finished) return;
     finished = true;
     // Resume-саб-агент писал файлы/git/shell — сообщаем UI об изменениях
-    // workspace родительской сессии (как свежий `task`). Публикуем всегда,
-    // даже при частичном/ошибочном прогоне: файлы могли измениться, а
-    // лишний refresh безопасен (UI игнорирует `project_id: null`).
-    deps.eventBus.publish(parentSessionId, 'fs.changed', {
+    // workspace родителя (как `task`). Публикуем всегда: лишний refresh безопасен.
+    const fsChannel = parentProjectId ? projectEventChannel(parentProjectId) : parentSessionId;
+    deps.eventBus.publish(fsChannel, 'fs.changed', {
       session_id: parentSessionId,
       project_id: parentProjectId,
       scope: 'all',

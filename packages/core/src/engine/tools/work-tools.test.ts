@@ -8,6 +8,7 @@ import { SessionManager } from '../../sessions/manager.js';
 import { FileStore } from '../../storage/file-store.js';
 import { ProjectStore } from '../../storage/project-store.js';
 import { EventBus } from '../../events/bus.js';
+import { projectEventChannel } from '@itphx/synth-shared';
 import { planWriteTool } from './plan.js';
 import { todoReorderTool, todoClearTool } from './todo.js';
 import { projectLogWriteTool, projectLogUpdateTool, projectLogDeleteTool } from './project-manage.js';
@@ -110,7 +111,7 @@ describe('Инструменты плана/ToDo/журнала (PROP-054)', () 
 
   it('plan_write публикует plan.updated с {project_id, version}', async () => {
     const events: Array<Record<string, unknown>> = [];
-    eventBus.subscribe(sessionId, (e) => { events.push(e.data); });
+    eventBus.subscribe(projectEventChannel(projectId), (e) => { events.push(e.data); });
     await planWriteTool.execute({ action: 'create_item', title: 'A' }, makeCtx());
     expect(events).toHaveLength(1);
     expect(events[0]!.project_id).toBe(projectId);
@@ -143,7 +144,7 @@ describe('Инструменты плана/ToDo/журнала (PROP-054)', () 
 
   it('project_log_write/update/delete публикуют project.updated с kind=log', async () => {
     const events: Array<Record<string, unknown>> = [];
-    eventBus.subscribe(sessionId, (e) => { events.push(e.data); });
+    eventBus.subscribe(projectEventChannel(projectId), (e) => { events.push(e.data); });
 
     const written = await projectLogWriteTool.execute({ text: 'запись' }, makeCtx());
     expect(written.isError).toBeUndefined();
@@ -173,7 +174,7 @@ describe('Инструменты плана/ToDo/журнала (PROP-054)', () 
 
   it('project_invariants_write отклоняет текст длиннее лимита и публикует событие', async () => {
     const events: Array<Record<string, unknown>> = [];
-    eventBus.subscribe(sessionId, (e) => { events.push(e.data); });
+    eventBus.subscribe(projectEventChannel(projectId), (e) => { events.push(e.data); });
 
     const tooLong = await projectInvariantsWriteTool.execute(
       { invariants: 'x'.repeat(MARKDOWN_LIMITS.invariants + 1) },

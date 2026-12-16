@@ -7,6 +7,7 @@ import { SessionManager } from '../../sessions/manager.js';
 import { FileStore } from '../../storage/file-store.js';
 import { ProjectStore } from '../../storage/project-store.js';
 import { EventBus } from '../../events/bus.js';
+import { projectEventChannel } from '@itphx/synth-shared';
 import type { Message, ToolContext } from '@itphx/synth-shared';
 import { generateId, makeTextPart, MessageRole, nowISO, ProjectRole } from '@itphx/synth-shared';
 
@@ -304,9 +305,9 @@ describe('plan_read / plan_list / plan_write', () => {
     expect(result.content).toContain('[high]');
   });
 
-  it('plan_write публикует plan.updated в канал сессии с {project_id, version}', async () => {
+  it('plan_write публикует plan.updated в канал проекта с {project_id, version} (ADR-162)', async () => {
     const events: Array<{ type: string; data: Record<string, unknown> }> = [];
-    eventBus.subscribe(sessionId, (e) => { events.push({ type: e.type, data: e.data }); });
+    eventBus.subscribe(projectEventChannel(projectId), (e) => { events.push({ type: e.type, data: e.data }); });
 
     const result = await planWriteTool.execute({ action: 'create_item', title: 'Шаг 1' }, makeCtx());
     expect(result.isError).toBeUndefined();

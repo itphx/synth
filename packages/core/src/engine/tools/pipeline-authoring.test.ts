@@ -11,6 +11,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { projectEventChannel } from '@itphx/synth-shared';
 import type { ToolContext } from '@itphx/synth-shared';
 import { generateId, ProjectRole } from '@itphx/synth-shared';
 import {
@@ -403,7 +404,7 @@ describe('Встроенные тулы пайплайнов (ADR-101, pipeline-
       return { eventBus, published };
     }
 
-    it('pipeline_save (создание) публикует action:"save" в канал сессии проекта', async () => {
+    it('pipeline_save (создание) публикует action:"save" в канал проекта (ADR-162)', async () => {
       const { eventBus, published } = makeEventBus();
 
       const created = await pipelineSaveTool.execute(
@@ -414,7 +415,7 @@ describe('Встроенные тулы пайплайнов (ADR-101, pipeline-
 
       expect(published).toHaveLength(1);
       expect(published[0]).toEqual({
-        sessionId,
+        sessionId: projectEventChannel(projectId),
         type: 'pipeline.updated',
         data: { pipelineId, projectId, action: 'save' },
       });
@@ -492,23 +493,20 @@ describe('Встроенные тулы пайплайнов (ADR-101, pipeline-
       expect(published).toHaveLength(0);
     });
 
-    it('событие уходит в каналы всех сессий проекта; сессия чужого проекта его не получает', async () => {
-      // Вторая сессия того же проекта и сессия другого проекта.
+    it('событие уходит один раз в канал проекта; сессии/чужой проект не получают копий', async () => {
       const second = await sessionManager.createSession({ title: 'Вторая', projectId });
       const foreignProject = projectStore.create('Чужой проект', 'other');
       await projectStore.save(foreignProject);
-      const foreign = await sessionManager.createSession({
-        title: 'Чужая',
-        projectId: foreignProject.id,
-      });
+      await sessionManager.createSession({ title: 'Чужая', projectId: foreignProject.id });
 
       const { eventBus, published } = makeEventBus();
       const created = await pipelineSaveTool.execute({ spec: validSpec() }, makeCtx({ eventBus }));
       const pipelineId = created.metadata?.pipelineId as string;
 
-      expect(published).toHaveLength(2);
-      expect(published.map((p) => p.sessionId).sort()).toEqual([sessionId, second.id].sort());
-      expect(published.some((p) => p.sessionId === foreign.id)).toBe(false);
+      expect(published).toHaveLength(1);
+      expect(published[0]?.sessionId).toBe(projectEventChannel(projectId));
+      expect(published[0]?.sessionId).not.toBe(sessionId);
+      expect(published[0]?.sessionId).not.toBe(second.id);
       expect(published[0]?.data).toEqual({ pipelineId, projectId, action: 'save' });
     });
   });

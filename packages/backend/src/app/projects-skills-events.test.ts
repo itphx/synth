@@ -15,6 +15,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { projectEventChannel } from '@itphx/synth-shared';
 import type { BusEvent } from '@itphx/synth-shared';
 import { createBackendApp } from '../app.js';
 import type { BackendAppHandle } from '../app.js';
@@ -74,7 +75,7 @@ describe('backend: проектный скоуп скиллов — событи
     expect(archived.status).toBe(200);
 
     const received: BusEvent[] = [];
-    backend.eventBus.subscribe(sessionId, (event) => { received.push(event); });
+    backend.eventBus.subscribe(projectEventChannel(projectId), (event) => { received.push(event); });
 
     const put = await req(`/api/v2/projects/${projectId}/skills`, { method: 'PUT', body: { enabled: [] } });
     expect(put.status).toBe(200);

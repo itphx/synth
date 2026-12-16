@@ -56,6 +56,7 @@ import {
   __resetTreeRefreshForTests,
   TREE_REFRESH_DEBOUNCE_MS,
 } from './transportStore'
+import { PROJECT_REFRESH_DEBOUNCE_MS, __resetProjectSignalsForTests } from './transport/dispatcher/project-signals'
 import { useProjectsStore } from './projectsStore'
 import { useSessionsStore } from './sessionsStore'
 import type { WSEvent } from '@/lib/api/transport'
@@ -66,13 +67,19 @@ function makeEvent(type: string, sessionId: string, data: Record<string, unknown
   return { type, session_id: sessionId, data } as WSEvent
 }
 
-/** Прогон окна коалесинга: +50 мс к нему, чтобы таймер гарантированно сработал. */
-const flushWindow = () => vi.advanceTimersByTimeAsync(TREE_REFRESH_DEBOUNCE_MS + 50)
+/**
+ * Прогон окна коалесинга (+50 мс), чтобы таймер гарантированно сработал.
+ * Для `project.updated` сначала истекает окно проектных сигналов (ADR-162),
+ * которое затем само планирует перечитывание дерева — складываем оба окна.
+ */
+const flushWindow = () =>
+  vi.advanceTimersByTimeAsync(PROJECT_REFRESH_DEBOUNCE_MS + TREE_REFRESH_DEBOUNCE_MS + 50)
 
 beforeEach(() => {
   vi.useFakeTimers()
   vi.clearAllMocks()
   __resetTreeRefreshForTests()
+  __resetProjectSignalsForTests()
   mocks.getSession.mockResolvedValue({ id: 's1', project_id: 'p1', messages: [] })
   mocks.getProject.mockResolvedValue({ id: 'p1', name: 'P' })
   mocks.getProjectsPage.mockResolvedValue({
@@ -103,6 +110,7 @@ beforeEach(() => {
 
 afterEach(() => {
   __resetTreeRefreshForTests()
+  __resetProjectSignalsForTests()
   vi.useRealTimers()
 })
 

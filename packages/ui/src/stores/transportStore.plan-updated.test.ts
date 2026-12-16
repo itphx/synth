@@ -52,15 +52,20 @@ beforeEach(() => {
 })
 
 describe('transportStore: plan.updated (PROP-054)', () => {
-  it('перечитывает деталь проекта, а не список', () => {
+  // Single-flight `getProject` (ADR-162) стартует запрос на микрозадаче.
+  const flush = () => Promise.resolve()
+
+  it('перечитывает деталь проекта, а не список', async () => {
     dispatch(makeEvent('plan.updated', 's1', { project_id: 'p1', version: 3 }))
+    await flush()
 
     expect(mocks.getProject).toHaveBeenCalledWith('p1')
     expect(mocks.getProjectsPage).not.toHaveBeenCalled()
   })
 
-  it('projectId берётся из сессии, если его нет в payload', () => {
+  it('projectId берётся из сессии, если его нет в payload', async () => {
     dispatch(makeEvent('plan.updated', 's1', { version: 3 }))
+    await flush()
 
     expect(mocks.getProject).toHaveBeenCalledWith('p1')
   })

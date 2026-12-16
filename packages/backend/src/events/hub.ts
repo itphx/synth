@@ -1,9 +1,10 @@
 import { extractChildSessionId, INSTANCE_EVENT_CHANNEL } from '@itphx/synth-core';
 import type { EventBus, ProjectRepository } from '@itphx/synth-core';
+import { projectEventChannel } from '@itphx/synth-shared';
 import type { BusEvent } from '@itphx/synth-shared';
 import type { SessionManager } from '@itphx/synth-core';
 import { isUserFacingInstanceEvent } from './instance-events.js';
-import { listVisibleSessions } from './visible-session-ids.js';
+import { listVisibleSessions, resolveVisibleProjectIds } from './visible-session-ids.js';
 
 export interface EventClient {
   userId: string
@@ -49,6 +50,13 @@ export class EventHub {
    * видимости сессий/project'ов здесь нет).
    */
   private userChannelSubs = new WeakMap<EventClient, () => void>();
+  /**
+   * ADR-162: подписки клиента на каналы проектов `project:<id>` (только
+   * видимые проекты — тот же резолвер `resolveVisibleProjectIds`, что у
+   * списка сессий). Хранятся отдельно от `clientSubs`, чтобы не попадать в
+   * пересборку per-session подписок как «сессия».
+   */
+  private projectSubs = new WeakMap<EventClient, Map<string, () => void>>();
 
   constructor(
     private eventBus: EventBus,
@@ -66,6 +74,7 @@ export class EventHub {
     arr.push(client);
     this.clients.set(client.userId, arr);
     this.clientSubs.set(client, new Map());
+    this.projectSubs.set(client, new Map());
 
     // Watch-all (service-key watcher / ADMIN/LEAD): глобальная подписка на все
     // события шины. Per-session подписок нет — владельца сессий у машинного
@@ -92,10 +101,19 @@ export class EventHub {
       userId: client.userId,
       ...(client.groups ? { groups: client.groups } : {}),
     });
-    console.log(`[EventHub] Register client: user=${client.username} clients=${arr.length} sessions=${sessions.length}`);
+    // ADR-162: каналы проектов, видимых пользователю (проектные события —
+    // единственный адрес `project:<id>`, копий по сессиям нет).
+    const projectIds = await resolveVisibleProjectIds(this.projectStore, {
+      userId: client.userId,
+      ...(client.groups ? { groups: client.groups } : {}),
+    });
+    console.log(`[EventHub] Register client: user=${client.username} clients=${arr.length} sessions=${sessions.length} projects=${projectIds.length}`);
 
     for (const s of sessions) {
       this._subscribeClientToSession(client, s.id);
+    }
+    for (const projectId of projectIds) {
+      this._subscribeClientToProject(client, projectId);
     }
   }
 
@@ -109,6 +127,7 @@ export class EventHub {
     this._unsubscribeClientFromAll(client);
     this._unsubscribeClientFromInstance(client);
     this._unsubscribeClientFromUserChannel(client);
+    this._unsubscribeClientFromProjects(client);
     const remaining = arr.length;
     console.log(`[EventHub] Unregister client: user=${client.username} remaining=${remaining}`);
   }
@@ -137,12 +156,23 @@ export class EventHub {
       subs.delete(key);
     }
 
+    // ADR-162: каналы проектов тоже пересобираются — доступ мог измениться.
+    this._unsubscribeClientFromProjects(client);
+    if (!this.projectSubs.has(client)) this.projectSubs.set(client, new Map());
+
     const sessions = await listVisibleSessions(this.sessionManager, this.projectStore, {
       userId: client.userId,
       ...(client.groups ? { groups: client.groups } : {}),
     });
     for (const s of sessions) {
       this._subscribeClientToSession(client, s.id);
+    }
+    const projectIds = await resolveVisibleProjectIds(this.projectStore, {
+      userId: client.userId,
+      ...(client.groups ? { groups: client.groups } : {}),
+    });
+    for (const projectId of projectIds) {
+      this._subscribeClientToProject(client, projectId);
     }
   }
 
@@ -165,6 +195,7 @@ export class EventHub {
         this._unsubscribeClientFromAll(client);
         this._unsubscribeClientFromInstance(client);
         this._unsubscribeClientFromUserChannel(client);
+        this._unsubscribeClientFromProjects(client);
       }
     }
     this.clients.clear();
@@ -181,6 +212,29 @@ export class EventHub {
     console.log(`[EventHub] Subscribe session: session=${sessionId} clients=${arr.length}`);
     for (const client of arr) {
       this._subscribeClientToSession(client, sessionId);
+    }
+    // ADR-162: сессия в проекте — до-подписать канал проекта (сессия создана
+    // после connect клиента). Ошибка чтения метаданных не ломает подписку.
+    try {
+      if (typeof this.sessionManager.getSessionMeta === 'function') {
+        const meta = await this.sessionManager.getSessionMeta(sessionId);
+        if (meta?.projectId) this.subscribeToProject(userId, meta.projectId);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  /**
+   * ADR-162: подписать всех клиентов пользователя на канал проекта
+   * (идемпотентно). Вызывается при создании проекта и сессии в проекте.
+   */
+  subscribeToProject(userId: string, projectId: string): void {
+    if (!projectId) return;
+    const arr = this.clients.get(userId);
+    if (!arr || arr.length === 0) return;
+    for (const client of arr) {
+      this._subscribeClientToProject(client, projectId);
     }
   }
 
@@ -326,6 +380,13 @@ export class EventHub {
     for (const sessionId of subs.keys()) {
       out.push(...this.eventBus.since(sessionId, afterSeq));
     }
+    // ADR-162: журнал подписанных проектных каналов — часть догона клиента.
+    const projectMap = this.projectSubs.get(client);
+    if (projectMap) {
+      for (const projectId of projectMap.keys()) {
+        out.push(...this.eventBus.since(projectEventChannel(projectId), afterSeq));
+      }
+    }
     out.sort((a, b) => (a.eventSeq ?? 0) - (b.eventSeq ?? 0));
     return out;
   }
@@ -357,6 +418,33 @@ export class EventHub {
       // получает событие с `recipient` только при совпадении `userId`.
     }, { userId: client.userId });
     subs.set(sessionId, unsub);
+  }
+
+  /** ADR-162: подписка клиента на канал проекта `project:<id>` (идемпотентно). */
+  private _subscribeClientToProject(client: EventClient, projectId: string): void {
+    // all-клиент покрыт глобальной подпиской — отдельная дала бы дубли.
+    if (client.allSessions) return;
+    if (!projectId) return;
+    let map = this.projectSubs.get(client);
+    if (!map) {
+      map = new Map();
+      this.projectSubs.set(client, map);
+    }
+    if (map.has(projectId)) return;
+    const unsub = this.eventBus.subscribe(
+      projectEventChannel(projectId),
+      (event: BusEvent) => { this._deliver(client, event); },
+      { userId: client.userId },
+    );
+    map.set(projectId, unsub);
+  }
+
+  private _unsubscribeClientFromProjects(client: EventClient): void {
+    const map = this.projectSubs.get(client);
+    if (!map) return;
+    for (const unsub of map.values()) unsub();
+    map.clear();
+    this.projectSubs.delete(client);
   }
 
   private _unsubscribeClientFromAll(client: EventClient): void {

@@ -1,6 +1,6 @@
 import { isAbsolute, normalize, resolve } from 'node:path';
 import { z } from 'zod';
-import { nowISO, ToolCapability, normalizeGitRepoConfig } from '@itphx/synth-shared';
+import { nowISO, ToolCapability, normalizeGitRepoConfig, projectEventChannel } from '@itphx/synth-shared';
 import type {
   ToolDefinition,
   ToolContext,
@@ -14,7 +14,6 @@ import type { SessionManager } from '../../sessions/manager.js';
 import type { ProjectStoreContract } from '../../storage/project-store.js';
 import type { EventBus } from '../../events/bus.js';
 import type { SSHKeyRepository } from '../../storage/ports/ssh-key-repository.js';
-import { parentSessionIdOf } from './session-scope.js';
 import { GitService, deriveRepoName } from '../../git/git-service.js';
 import { findRepoEntry, upsertRepoEntry, type RepoRegistryInput } from '../../git/repo-registry.js';
 import { inspectRepoPath } from '../../git/repo-occupancy.js';
@@ -194,11 +193,9 @@ function repoOpError(tool: string, err: unknown, timeoutMs?: number, repoPath?: 
   return toolExecError(tool, err);
 }
 
-/** Публикует `project.updated` — UI обновляет список проектов/Git-вкладку. */
-function publishUpdated(extra: ProjectReposExtra, ctx: ToolContext, projectId: string): void {
-  // Канал сессии разговора (инвариант 27): у саб-агента — родительская.
-  const sessionId = parentSessionIdOf(ctx);
-  if (sessionId) extra.eventBus?.publish(sessionId, 'project.updated', { project_id: projectId });
+/** Публикует `project.updated` в канал проекта (ADR-162) — UI обновляет Git-вкладку. */
+function publishUpdated(extra: ProjectReposExtra, _ctx: ToolContext, projectId: string): void {
+  extra.eventBus?.publish(projectEventChannel(projectId), 'project.updated', { project_id: projectId });
 }
 
 /** Containment-резолв пути репозитория; traversal → i18n-ошибка. */

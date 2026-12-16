@@ -137,6 +137,8 @@ import {
   setAgentModelResolver,
   // ADR-156: модель-группы (балансиры) — та же core-фабрика, что в standalone.
   createModelGroupRoutes,
+  publishProjectChanged,
+  publishProjectFsChanged,
 } from '@itphx/synth-core';
 import type { AuthKit as CoreAuthKit, MetricsReadiness, MetricsRegistry, StorageContext, ExecutionProfileCatalog, LiveSessionMaxAge, PluginsChangedHook, PluginsChangedInfo } from '@itphx/synth-core';
 import { createProjectRoutes, createProjectAccess } from '../routes/projects.js';
@@ -666,26 +668,9 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
       outsideRootPolicy: () => 'deny',
       strict: true,
     }),
-    // ADR-118 §4: HTTP-мутация workspace — `fs.changed` в канал сессий проекта.
+    // ADR-162: HTTP-мутация workspace — одна публикация `fs.changed` в канал проекта.
     onFsChanged: async (projectId, change) => {
-      // `includeArchived: true` — канал события это **каждая** сессия проекта,
-      // включая архивные: файлы проекта читаются и у архивного проекта
-      // (инвариант 37), поэтому панель Files архивной сессии тоже должна
-      // перечитать дерево (инвариант 27). Без флага сессии, погашенные вручную
-      // или каскадом архива проекта, выпадали из списка каналов.
-      const sessions = await sessionManager.listSessions({ projectId }, { includeArchived: true });
-      for (const s of sessions) {
-        eventBus.publish(s.id, 'fs.changed', {
-          session_id: s.id,
-          project_id: projectId,
-          scope: change.scope,
-          ...(change.paths ? { paths: change.paths } : {}),
-          ...(change.op ? { op: change.op } : {}),
-          ...(change.from ? { from: change.from } : {}),
-          ...(change.to ? { to: change.to } : {}),
-          source: 'http',
-        });
-      }
+      publishProjectFsChanged(eventBus, projectId, change);
     },
   }));
 
@@ -1015,9 +1000,9 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
       attachments: deps.pipelineAttachments,
       blobRefs: deps.storageContext.blobRefs,
       // ADR-101 (авторство) × ADR-118 (инвариант 27): авторство пайплайна
-      // видно другому клиенту — `pipeline.updated` в канал каждой сессии
+      // видно другому клиенту — `pipeline.updated` в канал проекта (ADR-162)
       // проекта (пайплайн — ресурс проекта, ADR-014), как `worktree.updated`.
-      events: { eventBus, sessionStore: sessionManager },
+      events: { eventBus },
     },
     {
       writeGuard: auth.requireAuth,
@@ -2016,18 +2001,10 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
       || auth.hasRole(c as never, 'LEAD')
       || project.ownerId === userId
       || project.members?.[userId] === ProjectRole.OWNER,
-    // Проектный скоуп изменился → `project.updated` в канал каждой сессии
-    // проекта (тот же путь, что у `PUT /projects/:id`) + инстансное
-    // `skills.updated` со `scope: 'project'`.
+    // ADR-162: проектный скоуп изменился → одна публикация `project.updated`
+    // в канал проекта + инстансное `skills.updated` со `scope: 'project'`.
     onProjectChanged: async (projectId: string) => {
-      // `includeArchived: true` — `project.updated` идёт в канал **каждой**
-      // сессии проекта, включая архивные: проектный скоуп скиллов меняет
-      // эффективные списки и у сессий, погашенных вручную или каскадом архива
-      // проекта (инвариант 27). Без флага архивные сессии выпадали из списка.
-      const sessions = await sessionManager.listSessions({ projectId }, { includeArchived: true });
-      for (const s of sessions) {
-        eventBus.publish(s.id, 'project.updated', { project_id: projectId, kind: 'updated' });
-      }
+      publishProjectChanged(eventBus, projectId, 'updated');
     },
     onSkillsChanged: skillsChangedPublisher(eventBus),
   }));

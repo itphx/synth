@@ -554,9 +554,9 @@ reconciliation only refines the panel. `id` is the **queue element** id (`Messag
 | `message.mentioned` | session channel | `message_id`, `user_ids`, `session_id` — the message is addressed to a user (`@user`), notification and badge; **does not** start a turn (ADR-126 §2); self-mention is excluded from `user_ids` |
 | `session.messages.cleared` | session channel | `session_id` — `POST /sessions/:id/clear`: history cleared (pinned kept), queue reset (`queue.state {0,0}` follows); the client refetches the snapshot |
 | `session.messages.merged` | session channel | `messages` (added messages; may be absent) — `POST /sessions/:id/messages/merge` |
-| `plan.updated` | channel of **every session of the project** | `project_id`, `version` — the project plan changed (the `plan_write` tool or an HTTP plan operation); the client refetches the project **detail** |
+| `plan.updated` | **project channel** `project:<id>` (ADR-162) | `project_id`, `version` — the project plan changed (the `plan_write` tool or an HTTP plan operation); the client refetches the project **detail** |
 | `todos.updated` | session channel | `todos` — the current task list of the session (`TodoItem[]`: `id`/`content`/`status`/`priority`/`planItemId?`), `session_id` — the session that owns the list; published after every ToDo mutation (a `todo_*` tool or an HTTP `/sessions/:id/todos*` operation); the client refetches the list (a subagent's list belongs to **its own** session) |
-| `project.updated` / `project.deleted` | channel of every project session | `project_id` — `PUT`/`DELETE /projects/:id` (deletion is published before removal, while sessions are still enumerable); `project.updated` also carries `kind` (`updated`\|`access`\|`log`\|`invariants`) — the project, the access state, the project journal or the invariants changed |
+| `project.updated` / `project.deleted` | **project channel** `project:<id>` (ADR-162) | `project_id` — `PUT`/`DELETE /projects/:id` (deletion is published before removal, while the channel is still addressable); `project.updated` also carries `kind` (`updated`\|`access`\|`log`\|`invariants`\|`archive`\|`unarchive`) — the project, the access state, the project journal, the invariants or the project archive state changed |
 | `turn.started` / `turn.finished` | session channel | `turnId`, terminal status; `turn.started` also carries additive `agentRole?`, `provider?`, `model?` — the answer header does not wait for `stream.start` (published only on the first attempt, while a retry opens a new turn) |
 | `step.started` / `step.finished` | session channel | `turnId`, `stepIndex`, `messageId`, `usage`, `timings`, `attachments`, `discard?` (`true` — the step content **did not** reach the history: the service compression step failed/was cancelled and has no record; additive, ADR-119 — the client drops the live step segment with its parts) |
 | `step.tools.started` / `step.tools.finished` | session channel | `turnId`, `stepIndex`, `messageId`, `callIds` (`string[]`) — additive: `step.finished` means “the LLM call is done”, these events mark the **tool execution** of that step (published once per step with tool calls, before execution and after `metadata.tool_results` is written) |
@@ -586,8 +586,10 @@ the step, the start has not arrived): no spinner and no duration are rendered; d
 
 Any mutation visible to another client publishes an event: `message.deleted`/`message.updated`
 (messages), `session.messages.cleared`/`session.messages.merged` (history),
-`project.updated`/`project.deleted` (project — to the channel of each of its sessions),
-`plan.updated`, and `fs.changed` (workspace, including HTTP FS with `source: 'http'`). Instance
+`project.updated`/`project.deleted`/`plan.updated`/`fs.changed` of a project (workspace, including
+HTTP FS with `source: 'http'`), `pipeline.updated` (pipeline authorship) — **project-scoped events
+are published once to the project channel `project:<id>`** (ADR-162; a session without a project
+publishes its `fs.changed` to the session channel with `project_id: null`). Instance
 registries publish to the instance channel too: `agents.updated`, `mcp.updated`, `skills.updated`,
 `models.updated`, `execution.updated` (the execution profile catalogue and pools: `action` +
 `profileId`/`poolName`), `credentials.updated` (the external credentials layer, ADR-105: `action`
@@ -632,13 +634,23 @@ taken into work (`starting`) is the queue transition at the start of a turn.
 
 Event journal and resume: every event gets a monotonic `eventSeq` that is global for the
 instance (across all session channels); a client resumes
-with `Last-Event-ID` / `?since=` (SSE frames carry `id: <eventSeq>`). The instance channel
+with `Last-Event-ID` / `?since=` (SSE frames carry `id: <eventSeq>`); the journal is a ring buffer
+per channel (200 events per channel, up to 100 channels, project channels included). The instance channel
 (`pipeline.run.*`, `agents.updated`, `mcp.updated`, `skills.updated`, `models.updated`,
 `execution.updated`, `credentials.updated`, `memory.updated`, `webhooks.updated`,
 `dictionaries.updated`, `packs.updated`, `plugins.updated`, `snippets.updated`,
 `events.updated`, `identities.updated`) gets no number
 and is not journaled: there is no
 backfill for it, delivery is live only.
+
+**Project channel (ADR-162).** Project-scoped events (`project.updated`, `project.deleted`,
+`plan.updated`, `worktree.updated`, `pipeline.updated`, `fs.changed` of a project) are published
+**once** to the project channel `project:<projectId>` (in hybrid — `remote:project:<id>`, remote
+ids are not mixed, ADR-042), not copied to the channel of every project session. A client
+subscribes to the channels of the **projects visible** to it (the same visibility resolver as the
+lists; recomputed on an access change, `project.updated { kind:'access' }`); watch-all clients
+(`ADMIN`/`LEAD`, service-key) receive them via the shared `subscribeAll` subscription without
+duplicates. Resume (`?since`/`Last-Event-ID`) covers the project channel journal too.
 
 **`GET /api/v2/meta`** (no authentication, like `/health` — **in both builds**,
 standalone and managed; the shared allowlist lives in
@@ -1157,7 +1169,7 @@ replica can continue an upload — the `blobs` volume must be shared.
 > - only `canManage` may change the access (the author, a member with the `owner` role, `LEAD`, `ADMIN`);
 >   `EDITOR`/`viewer` → `403 FORBIDDEN`.
 >
-> An access change publishes `project.updated` to the channels of the project sessions
+> An access change publishes `project.updated` to the project channel `project:<id>` (ADR-162)
 > and writes an audit record with `scope:'projects'` (`action:'update'`, "before/after"
 > over the access fields; the write is best-effort — its failure does not break the
 > mutation). The journal — `GET /api/v2/audit/security?scope=projects` (`ADMIN`/`AUDITOR`).
@@ -1214,9 +1226,9 @@ replica can continue an upload — the `blobs` volume must be shared.
 >   unknown or disabled recipient (looked up **by the ACL-id** — as in the
 >   `GET /api/v2/users/directory` catalog, §5.14), a `remote:` project (the ownership of a remote project
 >   is transferred on the project server, the local copy has no access rights).
-> - **Event:** `project.updated { kind:'access' }` to the channels of the project sessions —
->   the hub recomputes the WS/SSE subscriptions (the new owner receives the project events,
->   the previous one loses the management right).
+> - **Event:** `project.updated { kind:'access' }` to the project channel `project:<id>`
+>   (ADR-162) — the hub recomputes the WS/SSE subscriptions to the channels of visible projects
+>   (the new owner receives the project events, the previous one loses the management right).
 > - **Audit:** `scope:'projects'` (`action:'update'`) — a "before/after" snapshot, including
 >   `owner_id`; the journal — `GET /api/v2/audit/security?scope=projects` (`ADMIN`/`AUDITOR`).
 
@@ -1375,10 +1387,10 @@ owner/any member, including `VIEWER`, as well as `LEAD`/`ADMIN`); mutations — 
 > 16 KiB, the text of a journal entry — 16 KiB, the invariants — 64 KiB. An overrun —
 > `400 VALIDATION_ERROR`.
 >
-> **Events.** After a plan mutation — `plan.updated` in the channels of **every session of
-> the project** (`{project_id, version}`); after a journal mutation — `project.updated`
+> **Events.** After a plan mutation — `plan.updated` to the **project channel**
+> `project:<id>` (`{project_id, version}`); after a journal mutation — `project.updated`
 > (`kind:'log'`), after an invariants mutation — `project.updated` (`kind:'invariants'`) —
-> also to the channels of every session of the project.
+> to the same project channel (ADR-162).
 >
 > **Hybrid (ADR-042/ADR-130).** For a remote project (`remote:<uuid>`) the operations are
 > **forwarded** to the remote backend: the method, the path, the body and the query

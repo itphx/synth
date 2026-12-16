@@ -253,16 +253,16 @@ summary и id дочерней сессии (её история — в `read_se
   (`columnId`, `moveItemsTo`), `reorder_columns` (`order` — полный список id
   колонок). Ответ — **компактный**: id изменённого объекта и новая версия
   плана; полный markdown — в `plan_read`. После мутации событие `plan.updated`
-  публикуется в каналы **всех сессий проекта** с payload `{project_id, version}`.
+  публикуется один раз в **канал проекта** `project:<id>` (ADR-162) с payload `{project_id, version}`.
 - **`todo_reorder`** (`ids` — желаемый порядок; неизвестные id игнорируются, не
   названные пункты — в конец) и **`todo_clear`** (`statuses?`; по умолчанию
   `completed` + `cancelled`). Оба публикуют `todos.updated` в канал сессии.
 - **`project_log_write`** (append), **`project_log_update`** (`entryId`, `text`),
   **`project_log_delete`** (`entryId`) — журнал проекта; правка ставит
   аддитивные `updatedAt`/`updatedBy`. После мутации событие `project.updated`
-  публикуется в каналы всех сессий проекта с payload `{project_id, kind:'log'}`.
+  публикуется один раз в **канал проекта** `project:<id>` (ADR-162) с payload `{project_id, kind:'log'}`.
 - **`project_invariants_write`** — полная замена текста инвариантов; после
-  мутации — `project.updated` с `kind:'invariants'`.
+  мутации — `project.updated` с `kind:'invariants'` (в тот же канал проекта, ADR-162).
 
 **Лимиты Markdown** (байты; превышение — ошибка валидации, `400 VALIDATION_ERROR`
 в HTTP и отказ тула):

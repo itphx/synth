@@ -226,7 +226,7 @@ export interface PipelineProjectRoutesDeps {
    * `pipeline.updated` — сущность пайплайна проекта изменилась
    * (создан/сохранён черновик, опубликована версия, удалён, инстанцирован).
    *
-   * Событие идёт в каналы **сессий проекта** (пайплайн — ресурс проекта,
+   * Событие идёт в канал проекта (ADR-162) (пайплайн — ресурс проекта,
    * ADR-014), тем же путём, что `worktree.updated`/`project.updated`. Без шины
    * или источника сессий (тесты, сторонние потребители) контур работает как
    * прежде — событие просто не публикуется.
@@ -764,7 +764,7 @@ export function createPipelineProjectRoutes(
    *
    * Вызывается только после успешной записи: 400 (валидация), 403, 404 и 409
    * событие не порождают — один запрос даёт максимум одно событие. Пайплайн —
-   * ресурс проекта (ADR-014), поэтому событие идёт в каналы **сессий проекта**
+   * ресурс проекта (ADR-014), поэтому событие идёт в канал проекта (ADR-162)
    * тем же путём, что `worktreeupdated`/`projectupdated`; инстансный канал
    * здесь не подходит (он не про проект и в managed не доходит до `USER`).
    *
@@ -911,7 +911,7 @@ export function createPipelineProjectRoutes(
             : {}),
           spec: parsed.data.spec,
         });
-        // Черновик создан — событие в каналы сессий проекта.
+        // Черновик создан — событие в канал проекта (ADR-162).
         await notifyPipelineChanged(projectId, record.id, 'save');
         return c.json({ pipeline: record }, 201);
       } catch (err) {
@@ -1022,7 +1022,7 @@ export function createPipelineProjectRoutes(
             ? { description: parsed.data.description }
             : {}),
         });
-        // Черновик сохранён — событие в каналы сессий проекта.
+        // Черновик сохранён — событие в канал проекта (ADR-162).
         await notifyPipelineChanged(projectId, updated.id, 'save');
         return c.json({ pipeline: updated });
       } catch (err) {
@@ -1062,7 +1062,7 @@ export function createPipelineProjectRoutes(
       const record = await loadProjectPipeline(c, projectId, c.req.param('pid'));
       if (!record) return notFoundPipeline(c);
       await deletePipelineRecord({ pipelines: deps.pipelines, pipelineId: record.id });
-      // Удаление состоялось — событие в каналы сессий проекта.
+      // Удаление состоялось — событие в канал проекта (ADR-162).
       await notifyPipelineChanged(projectId, record.id, 'delete');
       return c.body(null, 204);
     },
@@ -1109,7 +1109,7 @@ export function createPipelineProjectRoutes(
           record,
           publishedBy,
         });
-        // Версия опубликована — событие в каналы сессий проекта.
+        // Версия опубликована — событие в канал проекта (ADR-162).
         await notifyPipelineChanged(projectId, result.published.pipelineId, 'publish');
         return c.json({
           pipeline: { ...pipelineSummary(result.pipeline), draft: result.pipeline.draft },
@@ -1661,7 +1661,7 @@ export function createPipelineProjectRoutes(
         409,
       );
     }
-    // Инстанцирование состоялось (новая запись) — событие в каналы сессий
+    // Инстанцирование состоялось (новая запись) — событие в канал проекта (ADR-162)
     // проекта. Идемпотентный ответ (`ensure`, `created: false`) — не мутация.
     if (result.created) {
       await notifyPipelineChanged(projectId, result.pipeline.id, 'instantiate');

@@ -492,10 +492,10 @@ export const planWriteTool: ToolDefinition = {
     }
 
     // ADR-039/ADR-118 §4, PROP-054: план проекта изменён — событие
-    // `plan.updated` идёт в каналы **всех сессий проекта** (не только текущей),
+    // `plan.updated` идёт в канал проекта (ADR-162) (не только текущей),
     // payload — `{project_id, version}`.
     await publishPlanUpdated(
-      { eventBus: extra.eventBus, sessionManager: extra.sessionManager },
+      { eventBus: extra.eventBus },
       project.id,
       savedPlan.version,
     );

@@ -15,6 +15,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { projectEventChannel } from '@itphx/synth-shared';
 import type { BusEvent } from '@itphx/synth-shared';
 import { createBackendApp } from '../app.js';
 import type { BackendAppHandle } from '../app.js';
@@ -67,7 +68,7 @@ describe('backend: fs.changed — событие архивной сессии �
       expect(res.status).toBe(201);
       return ((await res.json()) as { id: string }).id;
     };
-    const active = await makeSession('активная');
+    await makeSession('активная');
     const archived = await makeSession('архивная');
     const archiveRes = await req(`/api/v2/sessions/${archived}/archive`, {
       method: 'POST',
@@ -75,11 +76,11 @@ describe('backend: fs.changed — событие архивной сессии �
     });
     expect(archiveRes.status).toBe(200);
 
-    /** Каналы, получившие `fs.changed` по этому проекту. */
+    /** Канал проекта, получивший `fs.changed`. */
     const received: Array<{ channel: string; event: BusEvent }> = [];
-    for (const sessionId of [active, archived]) {
-      backend.eventBus.subscribe(sessionId, (event) => { received.push({ channel: sessionId, event }); });
-    }
+    backend.eventBus.subscribe(projectEventChannel(projectId), (event) => {
+      received.push({ channel: projectEventChannel(projectId), event });
+    });
 
     const writeRes = await req('/api/v2/fs/write', {
       method: 'POST',
@@ -91,6 +92,6 @@ describe('backend: fs.changed — событие архивной сессии �
       .filter((e) => e.event.type === 'fs.changed' && e.event.data.project_id === projectId)
       .map((e) => e.channel)
       .sort();
-    expect(channels).toEqual([active, archived].sort());
+    expect(channels).toEqual([projectEventChannel(projectId)]);
   });
 });

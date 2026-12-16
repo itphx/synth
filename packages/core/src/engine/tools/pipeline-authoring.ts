@@ -23,7 +23,7 @@
  *   (`server/routes/pipeline-project-routes.ts`) — два разных поведения
  *   авторства невозможны.
  * - **Изменение видно другим клиентам сразу.** После успешной записи тул
- *   публикует `pipeline.updated` в каналы сессий проекта
+ *   публикует `pipeline.updated` в канал проекта (ADR-162)
  *   (`engine/pipelines/events.ts`, инвариант 27): список в левой панели
  *   перечитывается без перезагрузки страницы. Ошибки валидации и 404 событие
  *   не порождают.
@@ -382,7 +382,7 @@ export const pipelinePublishTool: ToolDefinition = {
         record,
         publishedBy: resolveSessionUserId(scope.session),
       });
-      // Версия опубликована — событие в каналы сессий проекта.
+      // Версия опубликована — событие в канал проекта (ADR-162).
       await notifyPipelineChanged(ctx, {
         projectId: scope.project.id,
         pipelineId: result.published.pipelineId,
@@ -448,7 +448,7 @@ export const pipelineDeleteTool: ToolDefinition = {
     const deleted = await deletePipeline({ pipelines: port.pipelines, pipelineId: record.id });
     if (!deleted) return pipelineNotFound(params.pipeline_id);
 
-    // Удаление состоялось — событие в каналы сессий проекта.
+    // Удаление состоялось — событие в канал проекта (ADR-162).
     await notifyPipelineChanged(ctx, {
       projectId: scope.project.id,
       pipelineId: record.id,

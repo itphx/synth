@@ -9,6 +9,7 @@ import { ProjectStore } from '../../storage/project-store.js';
 import { SessionManager } from '../../sessions/manager.js';
 import { FileStore } from '../../storage/file-store.js';
 import { EventBus } from '../../events/bus.js';
+import { projectEventChannel } from '@itphx/synth-shared';
 import { RemoteError } from '../../remote/types.js';
 import {
   createFakeRemoteClient,
@@ -187,11 +188,11 @@ describe('HTTP плана проекта (PROP-054)', () => {
     expect(res.status).toBe(403);
   });
 
-  it('мутация публикует plan.updated в каналы ВСЕХ сессий проекта', async () => {
+  it('мутация публикует одно plan.updated в канал проекта (ADR-162)', async () => {
     const events: Array<{ sessionId: string; data: Record<string, unknown> }> = [];
-    for (const id of sessionIds) {
-      eventBus.subscribe(id, (e) => { events.push({ sessionId: e.sessionId, data: e.data }); });
-    }
+    eventBus.subscribe(projectEventChannel(projectId), (e) => {
+      events.push({ sessionId: e.sessionId, data: e.data });
+    });
     const app = makeApp();
     const res = await app.request(`/api/v2/projects/${projectId}/plan/items`, {
       method: 'POST',
@@ -199,12 +200,10 @@ describe('HTTP плана проекта (PROP-054)', () => {
       body: JSON.stringify({ title: 'Шаг' }),
     });
     expect(res.status).toBe(200);
-    expect(events).toHaveLength(2);
-    expect(events.map((e) => e.sessionId).sort()).toEqual([...sessionIds].sort());
-    for (const event of events) {
-      expect(event.data.project_id).toBe(projectId);
-      expect(typeof event.data.version).toBe('number');
-    }
+    expect(events).toHaveLength(1);
+    expect(events[0]!.sessionId).toBe(projectEventChannel(projectId));
+    expect(events[0]!.data.project_id).toBe(projectId);
+    expect(typeof events[0]!.data.version).toBe('number');
   });
 
   it('DELETE /plan/items/:itemId удаляет пункт; неизвестный — 404', async () => {

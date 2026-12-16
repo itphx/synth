@@ -8,7 +8,7 @@ import { createProjectRoutes } from './projects.js';
 import { ProjectStore } from '@itphx/synth-core';
 import type { EventBus, SessionManager } from '@itphx/synth-core';
 import type { User } from '@itphx/synth-shared';
-import { ProjectRole } from '@itphx/synth-shared';
+import { ProjectRole, projectEventChannel } from '@itphx/synth-shared';
 import type { AuthKit } from '../auth/middleware.js';
 import type { EventHub } from '../events/hub.js';
 
@@ -829,7 +829,7 @@ describe('Project access change event (ADR-140 Ф2, managed backend)', () => {
     });
     expect(res.status).toBe(200);
 
-    expect(publish).toHaveBeenCalledWith('sess-1', 'project.updated', {
+    expect(publish).toHaveBeenCalledWith(projectEventChannel(project.id), 'project.updated', {
       project_id: project.id,
       kind: 'access',
     });
@@ -848,7 +848,7 @@ describe('Project access change event (ADR-140 Ф2, managed backend)', () => {
     });
     expect(res.status).toBe(200);
 
-    expect(publish).toHaveBeenCalledWith('sess-1', 'project.updated', {
+    expect(publish).toHaveBeenCalledWith(projectEventChannel(project.id), 'project.updated', {
       project_id: project.id,
       kind: 'updated',
     });

@@ -147,7 +147,7 @@ export function ensureCanEdit(
  * Вызывается **после успешной записи** и только на успешном пути: ошибки
  * валидации, «пайплайн не найден» и отказы прав событие не порождают (один
  * вызов тула — максимум одно событие). Пайплайн — ресурс проекта (ADR-014),
- * поэтому событие идёт в каналы **сессий проекта** — тем же путём, что
+ * поэтому событие идёт в канал проекта (ADR-162) — тем же путём, что
  * `worktree.updated`/`project.updated` (инвариант 27): в managed инстансный
  * канал не дошёл бы до обычного `USER`.
  *
@@ -160,7 +160,7 @@ export async function notifyPipelineChanged(
 ): Promise<void> {
   const extra = getSessionExtra(ctx);
   await publishPipelineUpdated(
-    { eventBus: extra.eventBus, sessionStore: extra.sessionManager },
+    { eventBus: extra.eventBus },
     info,
   );
 }

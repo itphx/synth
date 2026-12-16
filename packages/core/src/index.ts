@@ -1541,15 +1541,9 @@ export type {
   WorktreeSecondaryInfo,
   WorktreeErrorCode,
 } from './engine/worktree/index.js';
-// ADR-114 §6: публикация `worktree.updated` в каналы сессий проекта.
-export {
-  publishWorktreeUpdated,
-  WORKTREE_EVENT_MAX_SESSIONS,
-} from './engine/worktree/index.js';
-export type {
-  WorktreeEventDeps,
-  WorktreeEventSessionSource,
-} from './engine/worktree/index.js';
+// ADR-114 §6: публикация `worktree.updated` в канал проекта (ADR-162).
+export { publishWorktreeUpdated } from './engine/worktree/index.js';
+export type { WorktreeEventDeps } from './engine/worktree/index.js';
 // ADR-114 §7.4: стартовый sweep осиротевших записей worktree (фоново,
 // без падения старта) — общий хук для core и backend.
 export { startWorktreeSweeper } from './engine/worktree/index.js';
@@ -2193,8 +2187,8 @@ export {
   ProjectInvariantNotFoundError,
 } from './engine/project/invariants-service.js';
 export type { ProjectInvariantsState } from './engine/project/invariants-service.js';
-export { publishProjectUpdated } from './engine/project/events.js';
-export type { ProjectEventDeps, ProjectUpdateKind } from './engine/project/events.js';
+export { publishProjectUpdated, publishProjectChanged, publishProjectFsChanged } from './engine/project/events.js';
+export type { ProjectEventDeps, ProjectUpdateKind, ProjectChangeKindLike, ProjectEventPublisherLike, ProjectFsChangedInput } from './engine/project/events.js';
 // ADR-089: единый хелпер видимости сессии (списки/доступ по id).
 export { isSessionVisible } from './server/session-visibility.js';
 export type { SessionOwnerCtx } from './server/session-visibility.js';
@@ -3473,13 +3467,12 @@ export type {
   PipelineTemplateSummary,
 } from './engine/pipelines/index.js';
 // ADR-101 (авторство) × ADR-118 (инвариант 27): `pipeline.updated` — сущность
-// пайплайна проекта изменилась; событие идёт в каналы **сессий проекта**
+// пайплайна проекта изменилась; событие идёт в канал проекта (ADR-162)
 // (общий шов HTTP-роутов и тулов авторства, как `worktree.updated`).
-export { publishPipelineUpdated, PIPELINE_EVENT_MAX_SESSIONS } from './engine/pipelines/index.js';
+export { publishPipelineUpdated } from './engine/pipelines/index.js';
 export type {
   PipelineEventDeps,
   PipelineEventPublisherLike,
-  PipelineEventSessionSource,
   PipelineUpdatedInput,
 } from './engine/pipelines/index.js';
 // ADR-160 (Ф10): шаблоны пайплайнов плагинов инстанса (синхронизация с активациями).

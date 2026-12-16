@@ -508,6 +508,22 @@
   `EventHub`, движок исходящих webhooks), а per-session подписки — нет. Новых транспортных
   каналов не заводим (инвариант 6); предупреждение «EVENT LOST» для инстансных событий не
   печатается.
+- **Проектный канал событий (ADR-162).** Проектно-скоуповые события (`project.updated`,
+  `project.deleted`, `plan.updated`, `worktree.updated`, `pipeline.updated`, `fs.changed`
+  проекта) публикуются **ровно один раз** в канал проекта `project:<projectId>`
+  (`projectEventChannel`, `isProjectEventChannel`, `projectIdOfEventChannel` —
+  `packages/shared/src/types/event-channels.ts`; в гибриде канал приходит как
+  `remote:project:<id>`), а **не** копией в канал каждой сессии проекта: на проекте с
+  сотнями сессий цикл по сессиям давал сотни кадров на мутацию и вешал UI (инцидент
+  `project_log_write`); потолки `WORKTREE_EVENT_MAX_SESSIONS`/`PIPELINE_EVENT_MAX_SESSIONS`
+  удалены. Сессия без проекта свой `fs.changed` публикует в канал сессии
+  (`project_id: null`). Клиенты подписываются на каналы **видимых** проектов: standalone WS
+  (`server/app/ws-events.ts`: `listVisibleProjectIds` → `EventWebSocketSubscriptions.
+  subscribeToProject`, до-подписка в `subscribeToSession`), managed `EventHub`
+  (`resolveVisibleProjectIds`, `resyncClient` при смене доступа, replay по проектным каналам;
+  watch-all — через `subscribeAll` без дублей). Гейт — `events/project-channel-census.test.ts`
+  (публикация в шину в цикле по сессиям запрещена, проектные события — только через
+  `projectEventChannel(...)`); тесты — `server/app.ws-project-channel.test.ts`.
 - Машинный доступ внешних сервисов — через **service-key** (ADR-052 этап I): `ServiceApiKeyStore`
   + синтетический пользователь + `scopes`/`allowedProjects`; enforcement — `requireScope`/
   `checkServiceProjectProjection` (`server/service-scope.ts`), **не** через permission-слой тулов (тот
@@ -698,8 +714,8 @@ O4a): в `_processMessage` один `const st = ...`, обращения — `st
   (`{message_id, pinned?|disabled?}`) — toggle/pin/batch/retry; `session.messages.cleared`
   (`{session_id}`) — `POST /sessions/:id/clear` (+ `queue.state{0,0}`); `plan.updated` — тул
   `plan_write`; `project.updated`/`project.deleted` (`{project_id}`) — `PUT`/`DELETE /projects/:id`
-  в канал **каждой** сессии проекта (удаление — до удаления); `fs.changed` — HTTP-FS
-  (`source:'http'`). Подробности — ADR-118 §4/§7.
+  один раз в **канал проекта** `project:<id>` (ADR-162; удаление — до удаления); `fs.changed` —
+  HTTP-FS (`source:'http'`). Подробности — ADR-118 §4/§7, ADR-162.
 - **Удалены без dual-emit:** `stream.chunk`, `stream.usage`, `stream.done`, `stream.interrupted`,
   `message.injected`, `message.queued`. Остаются `stream.start`, `stream.cancelled`, `stream.error`,
   `stream.retry`, `stream.ended`, `queue.stalled`, `steer.dropped`, `permission.*`, `tool_call.*`,
@@ -1307,9 +1323,9 @@ O4a): в `_processMessage` один `const st = ...`, обращения — `st
   `engine/project/log-service.ts`, `engine/project/invariants-service.ts`) — их зовут
   **и** инструменты, **и** HTTP-роуты, поэтому лимиты/нормализация/версия не
   расходятся. План — под `ProjectRepository.mutate` (атомарно), ToDo — под
-  `SessionManager.withLock`. События: `plan.updated` — в каналы **всех** сессий
-  проекта (`{project_id, version}`), `project.updated` — `kind:'log'|'invariants'`,
-  `todos.updated` — в канал сессии (`engine/plan/events.ts`,
+  `SessionManager.withLock`. События: `plan.updated` — в **канал проекта** `project:<id>`
+  (`{project_id, version}`, ADR-162), `project.updated` — `kind:'log'|'invariants'` (тоже канал
+  проекта), `todos.updated` — в канал сессии (`engine/plan/events.ts`,
   `engine/project/events.ts`).
   HTTP-фабрики: `server/routes/project-plan.ts` (`createProjectPlanRoutes` —
   `/api/v2/projects/:id/plan*`, версия плана как оптимистичная блокировка:
@@ -3671,8 +3687,9 @@ O4a): в `_processMessage` один `const st = ...`, обращения — `st
   (`engine/worktree/service.ts` — git-операции **только** через порт `ExecutionPort` (ADR-077),
   корень `{workspacesRoot}/.worktrees/<projectId>`, создание/удаление/prune/sweep, детект secondary
   worktree, startup-скрипт проекта), `errors.ts` (типизированные ошибки с машинными кодами
-  `WORKTREE_*` — HTTP-статус по коду), `events.ts` (`worktree.updated` + `fs.changed` в каналы
-  сессий проекта, лимит 200), `sweep.ts` (`startWorktreeSweeper` — стартовый sweep осиротевших
+  `WORKTREE_*` — HTTP-статус по коду), `events.ts` (`worktree.updated` + `fs.changed` один раз
+  в канал проекта `project:<id>`, ADR-162; потолок по сессиям снят), `sweep.ts`
+  (`startWorktreeSweeper` — стартовый sweep осиротевших
   записей: **фоново**, старт не блокируется, ошибка — в лог; вызывается из `server/app/deps.ts`
   и `backend/app/deps.ts`); тулы `git_worktree_list|create|remove|prune`
   (`engine/tools/worktree.ts` — проект только из сессии, в plan-режиме мутации запрещены,
@@ -3796,7 +3813,7 @@ O4a): в `_processMessage` один `const st = ...`, обращения — `st
   терминала (`delete()`, HTTP `DELETE /:id`) снимок **удаляет** — удалённый
   терминал не воскреснет. `restart(id)` поднимает новый PTY с теми же
   `cwd`/`shell`/`cols`/`rows`, чистит буфер, снимает `restored`.
-- `engine/fs-change.ts` — `resolveFsChange`: классификация мутирующих тулов → событие `fs.changed` (scope `file`/`all`, `workspaceChanged`, `op: 'write'|'delete'|'mkdir'|'move'` для файловых тулов; `move` (`from`/`to`) выделяется из простой `mv`/`git mv` в `execute_shell`, вне workspace/непростая команда → `{scope:'all'}`); **мультифайловая правка `patch`** — пути из `metadata.files[]` (`resolvePatchChange`): все пути внутри workspace → `scope:'file'` + `op:'write'`, любой путь вне workspace или неизвестный состав → `{scope:'all'}` (дерево Files, открытые редакторы и Git-вкладка обновляются после правки); read-only → `null` (событие не публикуется).
+- `engine/fs-change.ts` — `resolveFsChange`: классификация мутирующих тулов → событие `fs.changed` (scope `file`/`all`, `workspaceChanged`, `op: 'write'|'delete'|'mkdir'|'move'` для файловых тулов; `move` (`from`/`to`) выделяется из простой `mv`/`git mv` в `execute_shell`, вне workspace/непростая команда → `{scope:'all'}`); **мультифайловая правка `patch`** — пути из `metadata.files[]` (`resolvePatchChange`): все пути внутри workspace → `scope:'file'` + `op:'write'`, любой путь вне workspace или неизвестный состав → `{scope:'all'}` (дерево Files, открытые редакторы и Git-вкладка обновляются после правки); read-only → `null` (событие не публикуется). Канал — `project:<projectId>` у сессии проекта, иначе канал сессии (`project_id: null`) — ADR-162.
 - `git/*` — `git-service.ts` (clone/init/fetch/remove/log; публичный API не меняется,
   исполнение — через `ExecutionPort`; **клон атомарный**: git получает соседний временный
   каталог `<path>.tmp-<uuid>`, целевой путь появляется только после успеха (`rename`), а любая
@@ -4312,7 +4329,7 @@ O4a): в `_processMessage` один `const st = ...`, обращения — `st
   | Профили исполнения | `execution.updated` — инстансный | `events/execution-events.ts`: `server/routes/settings.ts` (`PUT|DELETE /execution` — каталог профилей), `server/routes/execution.ts` (пулы: `POST /pools/:key/drain`, `DELETE /pools/:key`) | `executionProfilesStore.applyEvent()` — раздел «Исполнение», селекторы профиля агента/проекта/сессии |
   | Внешние доступы | `credentials.updated` — инстансный | `events/credentials-events.ts`: `server/routes/oauth.ts` (`POST /credentials` — выдача, `POST /credentials/:id/refresh`, `DELETE /credentials/:id`, `POST /credentials/:id/bind`) | `credentialsStore.applyEvent()` — раздел «Внешние доступы» |
   | Память | `memory.updated` — инстансный (админский: в `USER_FACING_INSTANCE_EVENTS` его нет) | `events/memory-events.ts`: **chokepoint записи** `engine/plugins/scoped-memory.ts` (факты и индексы провайдера — тулы `write`/`forget`/`consolidate`/`index` (`plugin_synth_memory_*`), а через них и мутации портала, которые исполняет тул плагина, плюс `PATCH /facts/:id`) и сам `server/routes/memory.ts` (`PATCH /indexes/:id` — переключатель `enabled`, `DELETE /providers/:name/data` — очистка; пути, пишущие порты мимо фасада) | `memoryStore.applyEvent()` — портал памяти (раздел «Память»: статус, факты и индексы перечитываются) |
-  | Пайплайны проекта | `pipeline.updated` — каналы **сессий проекта** | `engine/pipelines/events.ts`: `server/routes/pipeline-project-routes.ts` (`POST/PUT/DELETE /projects/:id/pipelines*`, `POST .../publish`, `POST /pipeline-templates/:tid/instantiate`), `engine/tools/pipeline-authoring.ts`, `pipeline-templates.ts` (через `notifyPipelineChanged`) | `pipelinesStore.invalidateProject(projectId)` — вкладка «Пайплайны» левой панели |
+  | Пайплайны проекта | `pipeline.updated` — канал проекта `project:<id>` (ADR-162) | `engine/pipelines/events.ts`: `server/routes/pipeline-project-routes.ts` (`POST/PUT/DELETE /projects/:id/pipelines*`, `POST .../publish`, `POST /pipeline-templates/:tid/instantiate`), `engine/tools/pipeline-authoring.ts`, `pipeline-templates.ts` (через `notifyPipelineChanged`) | `pipelinesStore.invalidateProject(projectId)` — вкладка «Пайплайны» левой панели |
   | Webhooks | `webhooks.updated` — инстансный (админский: в `USER_FACING_INSTANCE_EVENTS` его нет) | `events/webhooks-events.ts`: `server/routes/webhooks.ts` (`POST /`, `PATCH /:id`, `DELETE /:id`, `POST /:id/regenerate`, `POST /:id/revoke`, `POST /:id/test` — тест пишет в подписку `lastStatus`/`lastDeliveryAt`, видимые в списке); payload — только `{action, subscriptionId?}`, signing-секрета и целевого URL в нём нет | `webhooksStore.applyEvent()` — раздел «Webhooks» (список подписок и статусы последней доставки перечитываются) |
   | Словари классификации | `dictionaries.updated` — инстансный (write-путь под write-guard: managed — ADMIN, поэтому в `USER_FACING_INSTANCE_EVENTS` его нет) | `events/dictionaries-events.ts`: `server/routes/dictionaries.ts` (`PUT /:category/:lang` — `action: 'save'` для обоих форматов тела, `DELETE /:category/:lang` — `action: 'reset'`); содержимого словаря (YAML, `keywords`/`tools`) в payload нет | `dictionariesStore.applyEvent()` — секция «Словари» в настройках маршрутизации (`DictionarySection`) |
   | Пакеты расширений (аддоны) | `packs.updated` — инстансный (админский: в `USER_FACING_INSTANCE_EVENTS` его нет) | `events/packs-events.ts`: `server/routes/packs.ts` (`POST /` — `action: 'install'` в обеих ветках, включая карантин `pending_approval`/202: запись реестра уже создана; `POST /:name/approve` — `action: 'approve'`; `DELETE /:name` — `action: 'uninstall'`); payload — только `{action, packName?}`, манифеста и карты файлов в нём нет | `addonsStore.applyEvent()` — раздел «Аддоны» в настройках (список установок перечитывается) |

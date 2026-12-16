@@ -5,7 +5,7 @@ import type {
   SettingsRepository, McpRegistryRepository, EventBus, SecurityAuditRepository,
   ProjectChangeKind,
 } from '@itphx/synth-core';
-import { createProjectRoutes as createCoreProjectRoutes, resolveProjectSkillSeed } from '@itphx/synth-core';
+import { createProjectRoutes as createCoreProjectRoutes, resolveProjectSkillSeed, publishProjectChanged } from '@itphx/synth-core';
 import type { ExecutionProfileCatalog, ProjectRoutesOptions } from '@itphx/synth-core';
 // ADR-052: шов проектной проекции service-key (`allowedProjects`).
 // ADR-071 §2.4: хук «MCP-скоуп проекта изменился» — тот же шов, что у роутов реестра.
@@ -113,7 +113,7 @@ export function createProjectRoutes(
   worktreeService?: WorktreeService,
   /**
    * ADR-118 §4: шина событий — `PUT /:id`/`DELETE /:id` публикуют
-   * `project.updated`/`project.deleted` в канал каждой сессии проекта.
+   * `project.updated`/`project.deleted` в канал проекта (ADR-162).
    * Не задана — публикации нет (поведение прежнее).
    */
   eventBus?: EventBus,
@@ -151,7 +151,7 @@ export function createProjectRoutes(
   /**
    * ADR-071 §2.4: MCP-скоуп проекта изменился (`PUT /:id/mcp`) —
    * `mcp.updated` в инстансный канал шины (`events/mcp-events.ts`).
-   * `project.updated` в каналы сессий проекта публикует `eventBus` выше.
+   * `project.updated` в канал проекта (ADR-162) публикует `eventBus` выше.
    * Не задан — поведение прежнее.
    */
   onMcpChanged?: McpChangedHook,
@@ -287,32 +287,18 @@ export function createProjectRoutes(
       // не виден).
       getCurrentUserId: getCurrentUserId ?? (async (c) => (await kit.getCurrentUser(c))?.id ?? ''),
       ...(userSettingsEventBus ? { userSettingsEventBus } : {}),
-      // ADR-118 §4: изменение/удаление проекта — в канал каждой сессии проекта.
+      // ADR-162: изменение/удаление проекта — одна публикация в канал
+      // проекта (`project:<id>`), без цикла по сессиям.
       ...(eventBus
         ? {
             sessionManager,
+            onProjectCreated: (projectId: string, userId: string) => {
+              eventHub?.subscribeToProject(userId, projectId);
+            },
             onProjectChanged: async (projectId: string, kind: ProjectChangeKind) => {
-              // `includeArchived: true` — канал события это **каждая** сессия
-              // проекта, включая архивные: при `archive` каскад
-              // (`sessions/project-archive.ts`) гасит сессии **до** публикации,
-              // и фильтр по умолчанию давал пустой список → событие не уходило
-              // ни в один канал (строки сессий в UI оставались «живыми» до F5);
-              // при `unarchive`/`deleted` вручную заархивированная сессия тоже
-              // оставалась без события (инвариант 27: мутация проекта видна
-              // всем его сессиям).
-              const sessions = await sessionManager.listSessions({ projectId }, { includeArchived: true });
-              for (const s of sessions) {
-                eventBus.publish(s.id, kind === 'deleted' ? 'project.deleted' : 'project.updated', {
-                  project_id: projectId,
-                  // ADR-140 Ф2: вид изменения — UI/подписки видят, что именно
-                  // изменилось (в т.ч. состояние доступа — `access`).
-                  kind,
-                });
-              }
+              publishProjectChanged(eventBus, projectId, kind);
               // ADR-140 Ф2: изменилось состояние доступа — пересчитать
-              // подписки уже подключённых клиентов (иначе новый участник не
-              // получит события сессий проекта, а потерявший — продолжит
-              // получать).
+              // подписки уже подключённых клиентов (сессии и каналы проектов).
               if (kind === 'access') {
                 await eventHub?.resyncAllClients();
               }

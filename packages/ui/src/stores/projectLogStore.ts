@@ -15,6 +15,8 @@
 
 import { create } from 'zustand'
 
+import { runSingleFlight } from './single-flight'
+import type { SingleFlightSlot } from './single-flight'
 import { synthApi, type ProjectLogEntryDto } from '@/lib/api/synthApi'
 
 /** Размер страницы журнала (сервер по умолчанию — 50, максимум 200). */
@@ -75,49 +77,58 @@ function emptyPage(): ProjectLogPageState {
   }
 }
 
+/** Слоты single-flight запроса страницы журнала (ADR-162). */
+const refreshInFlight = new Map<string, SingleFlightSlot<void>>()
+
 export const useProjectLogStore = create<ProjectLogState>()((set, get) => ({
   byProject: {},
 
+  // Single-flight (ADR-162): поток `project.updated { kind: 'log' }` (вызовы
+  // инструментов пачкой) не должен плодить параллельные запросы страницы.
+  // Параллельные вызовы — один запрос; вызов во время in-flight — один повтор
+  // после завершения (latest-wins).
   refresh: async (projectId) => {
-    set((s) => ({
-      byProject: {
-        ...s.byProject,
-        [projectId]: { ...(s.byProject[projectId] ?? emptyPage()), loading: true, error: null },
-      },
-    }))
-    try {
-      const page = await synthApi.getProjectLogPage(projectId, {
-        limit: PROJECT_LOG_PAGE_LIMIT,
-        offset: 0,
-      })
-      const entries = page.entries ?? []
+    return runSingleFlight(refreshInFlight, projectId, async () => {
       set((s) => ({
         byProject: {
           ...s.byProject,
-          [projectId]: {
-            entries,
-            total: page.total ?? entries.length,
-            offset: 0,
-            limit: page.limit ?? PROJECT_LOG_PAGE_LIMIT,
-            nextOffset: typeof page.next_offset === 'number' ? page.next_offset : null,
-            loading: false,
-            loadingMore: false,
-            error: null,
-          },
+          [projectId]: { ...(s.byProject[projectId] ?? emptyPage()), loading: true, error: null },
         },
       }))
-    } catch (err) {
-      set((s) => ({
-        byProject: {
-          ...s.byProject,
-          [projectId]: {
-            ...(s.byProject[projectId] ?? emptyPage()),
-            loading: false,
-            error: err instanceof Error ? err.message : String(err),
+      try {
+        const page = await synthApi.getProjectLogPage(projectId, {
+          limit: PROJECT_LOG_PAGE_LIMIT,
+          offset: 0,
+        })
+        const entries = page.entries ?? []
+        set((s) => ({
+          byProject: {
+            ...s.byProject,
+            [projectId]: {
+              entries,
+              total: page.total ?? entries.length,
+              offset: 0,
+              limit: page.limit ?? PROJECT_LOG_PAGE_LIMIT,
+              nextOffset: typeof page.next_offset === 'number' ? page.next_offset : null,
+              loading: false,
+              loadingMore: false,
+              error: null,
+            },
           },
-        },
-      }))
-    }
+        }))
+      } catch (err) {
+        set((s) => ({
+          byProject: {
+            ...s.byProject,
+            [projectId]: {
+              ...(s.byProject[projectId] ?? emptyPage()),
+              loading: false,
+              error: err instanceof Error ? err.message : String(err),
+            },
+          },
+        }))
+      }
+    })
   },
 
   loadMore: async (projectId) => {

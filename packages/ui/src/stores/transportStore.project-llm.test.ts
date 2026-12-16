@@ -44,6 +44,7 @@ vi.mock('@/lib/api/synthApi', () => ({ synthApi: mocks }))
 vi.mock('@/hooks/useNotification', () => ({ notifyMessage: vi.fn() }))
 
 import { createDispatcher, __resetTreeRefreshForTests } from './transportStore'
+import { PROJECT_REFRESH_DEBOUNCE_MS, __resetProjectSignalsForTests } from './transport/dispatcher/project-signals'
 import { useProvidersStore } from './providersStore'
 import { useAgentsStore } from './agentsStore'
 import { useProjectsStore } from './projectsStore'
@@ -61,7 +62,9 @@ function makeEvent(type: string, sessionId: string | undefined, data: Record<str
 }
 
 beforeEach(() => {
+  vi.useFakeTimers()
   vi.clearAllMocks()
+  __resetProjectSignalsForTests()
   mocks.getProject.mockResolvedValue({ id: 'p1', name: 'P' })
   mocks.getSession.mockResolvedValue({ id: 's1', project_id: 'p1', messages: [] })
   mocks.getProjectsPage.mockResolvedValue({
@@ -102,13 +105,20 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  __resetProjectSignalsForTests()
+  __resetTreeRefreshForTests()
+  vi.useRealTimers()
   vi.clearAllMocks()
 })
+
+/** Прогон окна коалесинга проектных сигналов (ADR-162). */
+const flushProject = () => vi.advanceTimersByTimeAsync(PROJECT_REFRESH_DEBOUNCE_MS + 50)
 
 describe('project.updated — инвалидация LLM-кешей проекта (п.13)', () => {
   it('снимает кеш каталога проекта: guard сброшен, revision поднят, повторная загрузка идёт с проектом', async () => {
     const revisionBefore = useProvidersStore.getState().revision
     dispatch(makeEvent('project.updated', 's1', { project_id: 'p1' }))
+    await flushProject()
 
     // Guard снят — следующий показ списка перечитает каталог (инвалидация не
     // ходит в сеть сама: перечитывают потребители по `revision`, как у
@@ -132,10 +142,9 @@ describe('project.updated — инвалидация LLM-кешей проект
     mocks.getAgents.mockResolvedValue({ agents: [], default_agent: null })
 
     dispatch(makeEvent('project.updated', 's1', { project_id: 'p1' }))
+    await flushProject()
 
-    await vi.waitFor(() => {
-      expect(mocks.getAgents).toHaveBeenCalledWith('s1', { projectId: 'p1' })
-    })
+    expect(mocks.getAgents).toHaveBeenCalledWith('s1', { projectId: 'p1' })
     expect(useAgentsStore.getState().revision).toBe(1)
   })
 
@@ -144,6 +153,7 @@ describe('project.updated — инвалидация LLM-кешей проект
     useAgentsStore.setState({ lastQuery: { sessionId: 's1', projectId: 'p2' } })
 
     dispatch(makeEvent('project.updated', 's1', { project_id: 'p1' }))
+    await flushProject()
 
     expect(mocks.getAgents).not.toHaveBeenCalled()
   })

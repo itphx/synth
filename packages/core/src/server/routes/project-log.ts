@@ -198,7 +198,7 @@ export function createProjectLogRoutes(
         author: guard.userId,
       });
       await publishProjectUpdated(
-        { eventBus: opts.eventBus, sessionManager: opts.sessionManager },
+        { eventBus: opts.eventBus },
         projectId,
         'log',
       );
@@ -229,7 +229,7 @@ export function createProjectLogRoutes(
         updatedBy: guard.userId,
       });
       await publishProjectUpdated(
-        { eventBus: opts.eventBus, sessionManager: opts.sessionManager },
+        { eventBus: opts.eventBus },
         projectId,
         'log',
       );
@@ -254,7 +254,7 @@ export function createProjectLogRoutes(
     try {
       await log.remove(projectId, entryId);
       await publishProjectUpdated(
-        { eventBus: opts.eventBus, sessionManager: opts.sessionManager },
+        { eventBus: opts.eventBus },
         projectId,
         'log',
       );
@@ -298,7 +298,7 @@ export function createProjectLogRoutes(
         actor: guard.userId,
       });
       await publishProjectUpdated(
-        { eventBus: opts.eventBus, sessionManager: opts.sessionManager },
+        { eventBus: opts.eventBus },
         projectId,
         'invariants',
       );
@@ -325,7 +325,7 @@ export function createProjectLogRoutes(
         actor: guard.userId,
       });
       await publishProjectUpdated(
-        { eventBus: opts.eventBus, sessionManager: opts.sessionManager },
+        { eventBus: opts.eventBus },
         projectId,
         'invariants',
       );
@@ -355,7 +355,7 @@ export function createProjectLogRoutes(
         actor: guard.userId,
       });
       await publishProjectUpdated(
-        { eventBus: opts.eventBus, sessionManager: opts.sessionManager },
+        { eventBus: opts.eventBus },
         projectId,
         'invariants',
       );
@@ -382,7 +382,7 @@ export function createProjectLogRoutes(
         actor: guard.userId,
       });
       await publishProjectUpdated(
-        { eventBus: opts.eventBus, sessionManager: opts.sessionManager },
+        { eventBus: opts.eventBus },
         projectId,
         'invariants',
       );

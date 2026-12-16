@@ -203,7 +203,7 @@ const RESOURCES: Readonly<Record<Resource, ResourceSpec>> = {
       'engine/tools/automation-helpers.ts',
       'index.ts',
     ],
-    wiring: { snippet: 'events: { eventBus, sessionStore: sessionManager }', count: 1 },
+    wiring: { snippet: 'events: { eventBus }', count: 1 },
   },
   webhooks: {
     event: 'webhooks.updated',
