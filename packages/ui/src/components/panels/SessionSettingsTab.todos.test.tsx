@@ -351,12 +351,50 @@ describe('SessionSettingsTab — ToDo (PROP-054)', () => {
     })
   })
 
-  it('«очистить выполненные» вызывает clearSessionTodos', async () => {
+  it('«очистить выполненные» — иконочная кнопка в заголовке секции (как «+»)', async () => {
     const container = await renderTab()
 
-    await clickEl(container.querySelector('[data-testid="session-todos-clear"]'))
+    const clear = container.querySelector('[data-testid="session-todos-clear"]') as HTMLButtonElement
+    expect(clear).toBeTruthy()
+    // Иконка, а не текст: подпись уходит в aria-label/title.
+    expect(clear.textContent).toBe('')
+    expect(clear.getAttribute('aria-label')).toBe(enDict['work.todo.clearCompleted'])
+    expect(clear.getAttribute('title')).toBe(enDict['work.todo.clearCompleted'])
+    // Тот же компактный размер, что у «+» (24px + тач-зона).
+    const add = container.querySelector('[data-testid="session-todos-add"]') as HTMLButtonElement
+    expect(clear.className).toContain('size-6')
+    expect(clear.className).toContain('panel-compact-hit')
+    expect(add.className).toContain('size-6')
+    // Обе кнопки — в шапке секции, рядом с заголовком.
+    const header = container.querySelector('[data-testid="session-todos-section-title"]')!.parentElement!.parentElement
+    expect(header!.contains(clear)).toBe(true)
+    expect(header!.contains(add)).toBe(true)
+
+    await clickEl(clear)
 
     expect(mocks.clearSessionTodos).toHaveBeenCalledWith('s1', { statuses: ['completed', 'cancelled'] })
+  })
+
+  it('без выполненных пунктов кнопки «очистить выполненные» нет', async () => {
+    const activeOnly = TODOS.filter(
+      (todo) => todo.status === 'pending' || todo.status === 'in_progress',
+    )
+    useSessionsStore.setState({
+      sessions: [
+        {
+          id: 's1',
+          name: 'S',
+          project_id: 'p1',
+          owner_id: 'u1',
+          settings: { model: 'm' },
+          todos: activeOnly,
+        },
+      ],
+    } as never)
+
+    const container = await renderTab()
+
+    expect(container.querySelector('[data-testid="session-todos-clear"]')).toBeNull()
   })
 
   it('удаление пункта вызывает deleteSessionTodo', async () => {

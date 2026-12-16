@@ -2080,6 +2080,10 @@ function SessionTodosSection({
   const canEdit = canEditSessionContent(session, user, project, {
     standalone: deployment === 'standalone',
   })
+  /** Есть что очищать — «Очистить выполненные» показывается только тогда. */
+  const hasCompletedTodos = todos.some(
+    (todo) => todo.status === 'completed' || todo.status === 'cancelled',
+  )
 
   /** Названия пунктов плана проекта — по `planItemId`. */
   const planItemTitles = useMemo(() => {
@@ -2173,6 +2177,17 @@ function SessionTodosSection({
               onClick={() => setWorkTab('todos')}
               testId="session-todos-board"
             />
+            {/* «Очистить выполненные» — иконочная кнопка в заголовке секции,
+                того же размера, что и «+» (компактные 24px). */}
+            {canEdit && hasCompletedTodos && (
+              <PanelIconButton
+                compact
+                icon="delete-bin"
+                label={t('work.todo.clearCompleted')}
+                onClick={() => void handleClear()}
+                testId="session-todos-clear"
+              />
+            )}
             {canEdit && (
               <PanelAddButton
                 label={t('work.todo.addAction')}

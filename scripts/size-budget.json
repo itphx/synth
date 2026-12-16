@@ -156,7 +156,7 @@
     "packages/ui/src/components/chat/ModelSelector.tsx": 1276,
     "packages/ui/src/components/panels/ProcessesTab.tsx": 926,
     "packages/ui/src/components/panels/ProjectTab.tsx": 3030,
-    "packages/ui/src/components/panels/SessionSettingsTab.tsx": 2214,
+    "packages/ui/src/components/panels/SessionSettingsTab.tsx": 2233,
     "packages/ui/src/components/panels/StatsTab.tsx": 1398,
     "packages/ui/src/components/panels/automation/AutomationTab.tsx": 896,
     "packages/ui/src/components/panels/left-panel/GitTab.tsx": 1124,

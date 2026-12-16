@@ -13,7 +13,7 @@ import {
   type PanelCardField,
   type PanelCardTone,
 } from '@/components/ui/PanelCard'
-import { PanelField, PanelSelect, PanelTextarea } from '@/components/ui/PanelControls'
+import { PanelField, PanelIconButton, PanelSelect, PanelTextarea } from '@/components/ui/PanelControls'
 import { PanelEditor } from '@/components/ui/PanelEditor'
 import { PanelSectionEmpty } from '../PanelSection'
 import { TaskGroup } from './TaskGroup'
@@ -197,26 +197,24 @@ export function TodoSummary({
 
   return (
     <div className="flex min-w-0 flex-col gap-2" data-testid={testId}>
-      {(!externalAdd || (canEdit && onClearCompleted && hasCompleted)) && (
-      <div
-        className={`flex min-w-0 items-center ${externalAdd ? 'justify-end' : 'justify-between'} gap-2`}
-      >
-        {!externalAdd && (
+      {/* Своя строка заголовка — только когда секцию не оборачивает панель
+          (`externalAdd`): в правой панели «+» и «Очистить выполненные» живут
+          в заголовке `PanelSection`, дублировать их здесь нельзя. */}
+      {!externalAdd && (
+        <div className="flex min-w-0 items-center justify-between gap-2">
           <span className="text-[0.625rem] font-medium text-foreground">
             {t('sessionTab.todos.title')}
           </span>
-        )}
-        {canEdit && onClearCompleted && hasCompleted && (
-          <button
-            type="button"
-            onClick={onClearCompleted}
-            data-testid={`${testId}-clear`}
-            className="min-h-6 shrink-0 rounded border border-border px-2 py-1 text-[0.625rem] text-muted-foreground transition-colors hover:bg-interactive-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            {t('work.todo.clearCompleted')}
-          </button>
-        )}
-      </div>
+          {canEdit && onClearCompleted && hasCompleted && (
+            <PanelIconButton
+              compact
+              icon="delete-bin"
+              label={t('work.todo.clearCompleted')}
+              onClick={onClearCompleted}
+              testId={`${testId}-clear`}
+            />
+          )}
+        </div>
       )}
 
       {items.length === 0 && !adding && (
