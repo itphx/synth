@@ -1,13 +1,13 @@
 import { useEffect, useState } from 'react'
 import { useI18n } from '@/lib/i18n'
-import { Icon } from '@/components/icon/Icon'
 import { synthApi } from '@/lib/api/synthApi'
 import { confirm } from '@/lib/confirm'
 import { MESSAGES_PAGE_LIMIT } from '@/lib/api/messages'
 import { applyHistoryPage } from '@/stores/transportStore'
 import { useUIStore } from '@/stores/useUIStore'
+import { PanelCard, type PanelCardAction, type PanelCardField } from '@/components/ui/PanelCard'
 import { PanelTab } from './PanelTab'
-import { PanelSectionEmpty } from './PanelSection'
+import { PanelSection, PanelSectionEmpty } from './PanelSection'
 
 interface Reference {
   sessionId: string
@@ -80,8 +80,7 @@ export function ReferencesTab({ sessionId }: ReferencesTabProps) {
     })
   }
 
-  const handleRemove = async (e: React.MouseEvent, refSessionId: string, name: string) => {
-    e.stopPropagation()
+  const handleRemove = async (refSessionId: string, name: string) => {
     const ok = await confirm({
       title: t('reference.deleteConfirmTitle'),
       message: t('reference.deleteConfirmMessage', { name }),
@@ -114,45 +113,57 @@ export function ReferencesTab({ sessionId }: ReferencesTabProps) {
 
   return (
     <PanelTab>
-      <div className="space-y-2">
-      {refs.map((ref) => {
-        const name =
-          ref.label || sessionNames[ref.sessionId] || shortId(ref.sessionId)
-        return (
-          <div
-            key={ref.sessionId}
-            onClick={() => handleOpen(ref.sessionId)}
-            className="flex items-start gap-2 p-2 rounded-lg border border-border/50 bg-card text-xs group cursor-pointer hover:border-status-info/30 hover:bg-accent/50 transition-colors"
-          >
-            <Icon
-              name="link"
-              className="h-3.5 w-3.5 text-status-info mt-0.5 shrink-0"
-            />
-            <div className="min-w-0 flex-1">
-              <div className="font-medium truncate">{name}</div>
-              <div className="text-muted-foreground">
-                {t('reference.range')}: {ref.messageRange?.[0]}–{ref.messageRange?.[1]}
-              </div>
-              {ref.autoSummary && (
-                <p className="text-muted-foreground mt-0.5 line-clamp-2 italic">
-                  «{ref.autoSummary}»
-                </p>
-              )}
-              <div className="text-muted-foreground text-[0.625rem] mt-1">
-                {t('reference.attached')}: {formatDate(ref.createdAt)}
-              </div>
-            </div>
-            <button
-              onClick={(e) => handleRemove(e, ref.sessionId, name)}
-              title={t('reference.remove')}
-              className="opacity-0 group-hover:opacity-100 text-muted-foreground hover:text-destructive p-0.5 transition-all shrink-0"
-            >
-              <Icon name="close" className="h-3 w-3" />
-            </button>
-          </div>
-        )
-      })}
-      </div>
+      <PanelSection
+        title={t('reference.section')}
+        count={String(refs.length)}
+        testId="references-section"
+      >
+        <ul className="space-y-2">
+          {refs.map((ref) => {
+            const name =
+              ref.label || sessionNames[ref.sessionId] || shortId(ref.sessionId)
+            const fields: PanelCardField[] = [
+              {
+                label: t('reference.range'),
+                value: `${ref.messageRange?.[0]}–${ref.messageRange?.[1]}`,
+              },
+              { label: t('reference.attached'), value: formatDate(ref.createdAt) },
+            ]
+            const actions: PanelCardAction[] = [
+              {
+                key: 'open',
+                icon: 'external-link',
+                label: t('reference.open'),
+                onClick: () => handleOpen(ref.sessionId),
+                testId: `reference-open-${ref.sessionId}`,
+              },
+              {
+                key: 'remove',
+                icon: 'trash-2',
+                label: t('reference.remove'),
+                onClick: () => void handleRemove(ref.sessionId, name),
+                destructive: true,
+                testId: `reference-remove-${ref.sessionId}`,
+              },
+            ]
+            return (
+              <PanelCard
+                key={ref.sessionId}
+                testId={`reference-${ref.sessionId}`}
+                icon="link"
+                title={name}
+                body={
+                  ref.autoSummary ? (
+                    <p className="text-xs italic text-muted-foreground">«{ref.autoSummary}»</p>
+                  ) : undefined
+                }
+                details={{ fields, testId: `reference-details-${ref.sessionId}` }}
+                actions={actions}
+              />
+            )
+          })}
+        </ul>
+      </PanelSection>
     </PanelTab>
   )
 }

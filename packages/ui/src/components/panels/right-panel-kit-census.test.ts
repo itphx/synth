@@ -136,6 +136,8 @@ const PAGINATION_ALLOWLIST: Readonly<Record<string, string>> = {
     'инварианты проекта — полный инвентарь (по одной карточке на элемент), постраничного API нет',
   'src/components/panels/project/ProjectJournalPreview.tsx':
     'превью журнала (5 записей → полный журнал в WorkModal)',
+  'src/components/panels/ReferencesTab.tsx':
+    'ссылки на сессии — сервер отдаёт весь набор (`GET /sessions/:id/references`), постраничного API нет',
   'src/components/panels/ProjectInstructions.tsx':
     'фиксированный набор файлов инструкций (AGENTS.md и подключённые URL)',
   'src/components/panels/work/TodoSummary.tsx':

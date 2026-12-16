@@ -4811,6 +4811,8 @@ export const dict = {
   'reference.autoSummarize': 'Auto-summarize',
   'reference.add': 'Add Reference',
   'reference.empty': 'No references attached',
+  'reference.section': 'Session references',
+  'reference.open': 'Open',
   'reference.deleteConfirmTitle': 'Remove the reference?',
   'reference.deleteConfirmMessage': 'Reference “{name}” to the session will be detached.',
   'reference.remove': 'Remove reference',

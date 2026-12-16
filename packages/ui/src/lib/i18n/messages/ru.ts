@@ -4831,6 +4831,8 @@ export const dict = {
   'reference.autoSummarize': 'Авто-саммари',
   'reference.add': 'Прикрепить',
   'reference.empty': 'Нет прикреплённых ссылок',
+  'reference.section': 'Ссылки на сессии',
+  'reference.open': 'Открыть',
   'reference.deleteConfirmTitle': 'Удалить ссылку?',
   'reference.deleteConfirmMessage': 'Ссылка «{name}» на сессию будет откреплена.',
   'reference.remove': 'Удалить ссылку',
