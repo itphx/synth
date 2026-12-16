@@ -231,7 +231,41 @@ describe('ProjectTab — журнал проекта страницей (PROP-05
     expect(row.textContent).toContain('Первая запись')
   })
 
-  it('показываются не больше 5 последних записей', async () => {
+  it('порция по умолчанию — 20 записей: «ещё N» добирает остаток, «Свернуть» возвращает порцию', async () => {
+    mocks.getProjectLogPage.mockResolvedValue({
+      entries: Array.from({ length: 30 }, (_, i) => entry(`e${i + 1}`, `Запись ${i + 1}`)),
+      total: 30,
+      offset: 0,
+      limit: 50,
+      next_offset: null,
+    })
+
+    const container = await renderTab()
+
+    // Показывается первая порция кита (20), а не весь массив страницы.
+    expect(container.querySelector('[data-testid="project-journal-entry-e20"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="project-journal-entry-e21"]')).toBeNull()
+
+    // Футер пагинации — китовый (testId `project-journal-list`, не `project-journal`).
+    expect(container.querySelector('[data-testid="project-journal-list-footer"]')).not.toBeNull()
+    expect(
+      container.querySelector('[data-testid="project-journal-list-more"]')!.textContent,
+    ).toContain('10 more')
+    expect(
+      container.querySelector('[data-testid="project-journal-list-all"]')!.textContent,
+    ).toContain('all 30')
+
+    await clickResponse(container.querySelector('[data-testid="project-journal-list-more"]'))
+    await act(async () => {})
+    expect(container.querySelector('[data-testid="project-journal-entry-e30"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="project-journal-list-more"]')).toBeNull()
+    expect(container.querySelector('[data-testid="project-journal-list-collapse"]')).not.toBeNull()
+
+    await clickResponse(container.querySelector('[data-testid="project-journal-list-collapse"]'))
+    expect(container.querySelector('[data-testid="project-journal-entry-e21"]')).toBeNull()
+  })
+
+  it('≤20 записей: видны все, футера пагинации нет', async () => {
     mocks.getProjectLogPage.mockResolvedValue({
       entries: Array.from({ length: 9 }, (_, i) => entry(`e${i + 1}`, `Запись ${i + 1}`)),
       total: 9,
@@ -242,8 +276,84 @@ describe('ProjectTab — журнал проекта страницей (PROP-05
 
     const container = await renderTab()
 
-    expect(container.querySelector('[data-testid="project-journal-entry-e5"]')).not.toBeNull()
-    expect(container.querySelector('[data-testid="project-journal-entry-e6"]')).toBeNull()
+    expect(container.querySelector('[data-testid="project-journal-entry-e9"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="project-journal-list-footer"]')).toBeNull()
+  })
+
+  it('«ещё» догружает следующую страницу журнала (offset) и не дублирует записи', async () => {
+    const all = Array.from({ length: 60 }, (_, i) => entry(`e${i + 1}`, `Запись ${i + 1}`))
+    mocks.getProjectLogPage.mockImplementation(
+      async (_projectId: string, opts?: { limit?: number; offset?: number }) => {
+        const offset = opts?.offset ?? 0
+        const limit = opts?.limit ?? 50
+        const slice = all.slice(offset, offset + limit)
+        return {
+          entries: slice,
+          total: all.length,
+          offset,
+          limit,
+          next_offset: offset + slice.length < all.length ? offset + slice.length : null,
+        }
+      },
+    )
+
+    const container = await renderTab()
+
+    // Первая страница сервера — 50 записей, порция кита — 20.
+    expect(container.querySelector('[data-testid="project-journal-entry-e20"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="project-journal-entry-e21"]')).toBeNull()
+
+    // Вторая порция (40) укладывается в загруженную страницу — сети нет.
+    await clickResponse(container.querySelector('[data-testid="project-journal-list-more"]'))
+    await act(async () => {})
+    expect(container.querySelector('[data-testid="project-journal-entry-e40"]')).not.toBeNull()
+    expect(
+      mocks.getProjectLogPage.mock.calls.some(([, opts]) => (opts as { offset?: number })?.offset === 50),
+    ).toBe(false)
+
+    // Третья порция (60) выходит за 50 загруженных — догружается страница.
+    await clickResponse(container.querySelector('[data-testid="project-journal-list-more"]'))
+    await act(async () => {})
+    expect(
+      mocks.getProjectLogPage.mock.calls.some(([, opts]) => (opts as { offset?: number })?.offset === 50),
+    ).toBe(true)
+    expect(container.querySelector('[data-testid="project-journal-entry-e60"]')).not.toBeNull()
+    // Счётчик секции — серверный total, а не число загруженного.
+    expect(container.querySelector('[data-testid="project-journal-section"]')!.textContent).toContain('60')
+  })
+
+  it('«все TOTAL» догружает все страницы журнала и раскрывает список', async () => {
+    const all = Array.from({ length: 130 }, (_, i) => entry(`e${i + 1}`, `Запись ${i + 1}`))
+    mocks.getProjectLogPage.mockImplementation(
+      async (_projectId: string, opts?: { limit?: number; offset?: number }) => {
+        const offset = opts?.offset ?? 0
+        const limit = opts?.limit ?? 50
+        const slice = all.slice(offset, offset + limit)
+        return {
+          entries: slice,
+          total: all.length,
+          offset,
+          limit,
+          next_offset: offset + slice.length < all.length ? offset + slice.length : null,
+        }
+      },
+    )
+
+    const container = await renderTab()
+    expect(container.querySelector('[data-testid="project-journal-entry-e20"]')).not.toBeNull()
+    expect(
+      container.querySelector('[data-testid="project-journal-list-all"]')!.textContent,
+    ).toContain('all 130')
+
+    await clickResponse(container.querySelector('[data-testid="project-journal-list-all"]'))
+    await act(async () => {})
+
+    const offsets = mocks.getProjectLogPage.mock.calls
+      .map(([, opts]) => (opts as { offset?: number } | undefined)?.offset)
+      .filter((offset): offset is number => offset !== undefined)
+    expect(offsets).toEqual([0, 50, 100])
+    expect(container.querySelector('[data-testid="project-journal-entry-e130"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="project-journal-list-collapse"]')).not.toBeNull()
   })
 
   it('кнопка «все записи» открывает модальное окно на вкладке журнала', async () => {

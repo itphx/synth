@@ -6,19 +6,19 @@ import { synthApi, type ProjectLogEntryDto } from '@/lib/api/synthApi'
 import { PanelAddButton, PanelField, PanelIconButton, PanelTextarea } from '@/components/ui/PanelControls'
 import { PanelEditor } from '@/components/ui/PanelEditor'
 import { PanelSection, PanelSectionEmpty } from '@/components/panels/PanelSection'
+import { PanelListFooter } from '@/components/panels/PanelListFooter'
 import { PanelCard, type PanelCardField } from '@/components/ui/PanelCard'
+import { usePanelPagination } from '@/hooks/usePanelPagination'
 import { markdownToPlain } from '@/lib/markdown/plain'
 import { MARKDOWN_LIMITS } from '@/lib/markdown/limits'
 import { utf8ByteLength } from '@/lib/providerAdvanced'
 import { usePanelTabLoading } from '@/components/panels/PanelTab'
 import { errorText } from '@/components/panels/project/helpers'
 
-/** Сколько последних записей журнала показывает панель. */
-const JOURNAL_PREVIEW_ENTRIES = 5
-
 /**
- * PROP-054: журнал проекта — последние записи страницы
- * (`GET /projects/:id/log`), полный список — в модальном окне.
+ * PROP-054: журнал проекта — страница журнала (`GET /projects/:id/log`),
+ * листается китовым футером пагинации (порция 20, как у остальных списков
+ * правой панели), полный журнал с фильтрами — в модальном окне.
  *
  * Журнал вынесен из детали проекта: источник — страница журнала (стор
  * `stores/projectLogStore.ts`), live-обновление — событие `project.updated`
@@ -50,6 +50,17 @@ export function ProjectJournalPreview({
 
   // Загрузка журнала — общей полосой вкладки, без строки в потоке.
   usePanelTabLoading(!!projectId && !!page?.loading && (page?.entries?.length ?? 0) === 0)
+
+  const entries = page?.entries ?? []
+  // Китовая пагинация списка: первая порция, «ещё N» и «все TOTAL» догружают
+  // следующие страницы журнала тем же `loadMore` стора.
+  const pagination = usePanelPagination({
+    total: page?.total ?? entries.length,
+    loaded: entries.length,
+    hasMorePages: page?.nextOffset !== null && page?.nextOffset !== undefined,
+    loadPage: projectId ? () => useProjectLogStore.getState().loadMore(projectId) : undefined,
+    resetKey: projectId,
+  })
 
   if (!projectId) {
     return (
@@ -124,7 +135,7 @@ export function ProjectJournalPreview({
     return fields
   }
 
-  const entries = (page?.entries ?? []).slice(0, JOURNAL_PREVIEW_ENTRIES)
+  const visibleEntries = entries.slice(0, pagination.shown)
 
   return (
     <PanelSection
@@ -186,7 +197,7 @@ export function ProjectJournalPreview({
 
         {entries.length > 0 && (
           <ul className="space-y-2">
-            {entries.map((entry) => {
+            {visibleEntries.map((entry) => {
               const entryTestId = `project-journal-entry-${entry.id}`
               return (
                 <PanelCard
@@ -212,6 +223,10 @@ export function ProjectJournalPreview({
             })}
           </ul>
         )}
+
+        {/* `project-journal-list`, а не `project-journal`: `project-journal-all` занят
+            кнопкой-иконкой в шапке секции (открывает модалку журнала). */}
+        <PanelListFooter pagination={pagination} testId="project-journal-list" />
       </div>
     </PanelSection>
   )

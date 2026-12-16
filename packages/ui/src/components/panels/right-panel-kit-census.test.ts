@@ -124,8 +124,6 @@ const LIST_FILES = [
  * запись роняет обратная проверка.
  */
 const PAGINATION_ALLOWLIST: Readonly<Record<string, string>> = {
-  'src/components/panels/project/ProjectJournalPreview.tsx':
-    'превью журнала в панели (короткая выборка) → полный журнал открывается в WorkModal',
   'src/components/panels/ProjectInstructions.tsx':
     'фиксированный набор файлов инструкций (AGENTS.md и подключённые URL), не растущий список',
   'src/components/snippets/SnippetScopeEditor.tsx':

@@ -680,7 +680,7 @@ export function ProjectTab() {
         />
       )}
 
-      {/* PROP-054: журнал — последние записи страницы; полный список — в модальном окне. */}
+      {/* PROP-054: журнал — пагинируемый список страницы (китовый футер); полный — в модальном окне. */}
       <ProjectJournalPreview
         projectId={projectId}
         canEdit={canEditProject}
