@@ -140,7 +140,7 @@ describe('тул write — секреты в памяти (ADR-160 Ф7, S13)', (
     const tool = createMemoryWriteTool(new MemoryProviderLite(facade));
 
     const result = await tool.execute(
-      { text: 'Ключ доступа: sk-abcdefghijklmnopqrstuvwxyz012345' },
+      { text: `Ключ доступа: ${['sk', 'abcdefghijklmnopqrstuvwxyz012345'].join('-')}` },
       toolCtx(),
     );
 

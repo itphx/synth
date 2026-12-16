@@ -151,7 +151,7 @@
     "packages/ui/src/components/auth/LoginForm.tsx": 811,
     "packages/ui/src/components/chat/ChatInput.tsx": 1998,
     "packages/ui/src/components/chat/ChatMessage.tsx": 2351,
-    "packages/ui/src/components/chat/ChatTab.tsx": 1386,
+    "packages/ui/src/components/chat/ChatTab.tsx": 1391,
     "packages/ui/src/components/chat/MessageList.tsx": 1377,
     "packages/ui/src/components/chat/ModelSelector.tsx": 1276,
     "packages/ui/src/components/panels/ProcessesTab.tsx": 1044,
@@ -192,7 +192,7 @@
     "scripts/security-gate.mjs": 927
   },
   "tests": {
-    "packages/backend/src/app/route-access-census.test.ts": 1030,
+    "packages/backend/src/app/route-access-census.test.ts": 1035,
     "packages/backend/src/routes/llm.test.ts": 1129,
     "packages/backend/src/routes/mcp-registry.test.ts": 1026,
     "packages/backend/src/routes/projects.test.ts": 857,
@@ -294,7 +294,7 @@
     "packages/shared/src/config/types.test.ts": 890,
     "packages/shared/src/schemas/index.test.ts": 868,
     "packages/shared/src/types/pack.test.ts": 831,
-    "packages/storage-postgres/src/migrations/migrations.test.ts": 1361,
+    "packages/storage-postgres/src/migrations/migrations.test.ts": 1359,
     "packages/storage-postgres/src/ports/sessions-mapping.test.ts": 824,
     "packages/ui/src/components/admin/AgentsPanel.test.tsx": 1075,
     "packages/ui/src/components/admin/ModelsPanel.test.tsx": 1998,

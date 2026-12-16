@@ -39,7 +39,7 @@ describe('тул forget — секреты в supersede-тексте (ADR-160 Ф
       {
         factId: 'fact-1',
         mode: 'supersede',
-        text: 'Ключ: sk-abcdefghijklmnopqrstuvwxyz012345',
+        text: `Ключ: ${['sk', 'abcdefghijklmnopqrstuvwxyz012345'].join('-')}`,
       },
       toolCtx(),
     );

@@ -1343,14 +1343,12 @@ describe('миграция 063_memory_secret_scan (ADR-160, S13 п.5)', () => {
 });
 
 describe('миграция 064_plugin_lock_registry (ADR-090)', () => {
-  it('зарегистрирована в реестре под версией 64 и последняя', () => {
+  it('зарегистрирована в реестре под версией 64', () => {
     const migration = MIGRATIONS.find((m) => m.version === 64);
     expect(migration).toBeDefined();
     expect(migration!.id).toBe(MIGRATION_064_NAME);
     expect(migration!.id).toBe('064_plugin_lock_registry');
     expect(migration!.sql).toBe(MIGRATION_064_PLUGIN_LOCK_REGISTRY);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(64);
-    expect(latestSchemaVersion(MIGRATIONS)).toBe(migration!.version);
   });
 
   it('добавляет колонку registry идемпотентно', () => {

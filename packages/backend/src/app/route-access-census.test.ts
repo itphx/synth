@@ -267,6 +267,11 @@ const DECLARED_PARAM_ROUTES: readonly ParamRoute[] = [
   r('PUT', '/api/v2/projects/:id/mcp', G_PROJECT, [404], { body: {} }),
   r('PUT', '/api/v2/projects/:id/skills', G_PROJECT, [404], { body: {} }),
   r('PUT', '/api/v2/projects/:id/invariants', G_PROJECT, [404], { body: { invariants: '' } }),
+  // Список инвариантов проекта (cde49dea): те же правила проекта (write-уровень);
+  // валидация тела идёт до проверки доступа — тело валидное, чтобы дойти до границы.
+  r('POST', '/api/v2/projects/:id/invariants/items', G_PROJECT, [404], { body: { text: 'x' } }),
+  r('PATCH', '/api/v2/projects/:id/invariants/items/:itemId', G_PROJECT, [404], { body: { text: 'x' } }),
+  r('DELETE', '/api/v2/projects/:id/invariants/items/:itemId', G_PROJECT, [404]),
   r('PUT', '/api/v2/projects/:id/pipelines/:pid', G_PROJECT, [404], { body: {} }),
   r('PUT', '/api/v2/projects/:id/plan/columns/order', G_PROJECT, [404], { body: { order: [], version: 1 } }),
   // Валидация тела у plan/log идёт до проверки доступа; даём валидное тело,

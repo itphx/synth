@@ -82,8 +82,12 @@ in-tree плагином, но:
   `SYNTH_PLUGINS_REGISTRY`, runtime-override в «Настройки → Плагины»); нормализуется (trim, без
   завершающего слэша, хост в нижнем регистре).
 - `plugins.trustedRegistries` — список URL реестров, плагины из которых получают trust-уровень
-  `trusted` (эффективное доверие поднимается до `trusted`, не понижается); дефолт `[]`, env
+  `trusted` (эффективное доверие поднимается до `trusted`, не понижается); дефолт — наш
+  npm-реестр Gitea `['https://git.itphx.ru/api/packages/itphx/npm']`
+  (`DEFAULT_PLUGIN_TRUSTED_REGISTRIES`, нормализованный адрес без завершающего слэша), env
   `SYNTH_PLUGINS_TRUSTED_REGISTRIES` (JSON-массив или csv).
+  Модель угрозы: пакеты, опубликованные в этот реестр, получают trust `trusted` по умолчанию —
+  писатели в реестр считаются доверенными.
 - В `plugins.lock.json` для npm-источника пишется `registry`; ступень отката `previous` хранит
   `ref`/`scan_verdict`/`registry`, и `rollback` их восстанавливает (откат возвращает плагин в его
   реестр).
