@@ -16,9 +16,10 @@
  * каскадом `buildStorageContext` (`file`/`memory`/`postgres`, ADR-096/098),
  * поэтому порты `pluginAudit`/`pluginLock` и runtime-настройки (`plugins.json`)
  * читаются так же, как у сервера. Раскладка (`<home>/plugin` или
- * `{dataDir}/plugin`) — `resolvePluginLayout`; её `plugins.lock.json`
- * передаётся в контекст хранения явно (`pluginLockPath`), иначе при `--home`
- * порт смотрел бы не туда. Реестры вкладов (`promptBlocks`/`llmFilters`/`tools`)
+ * `{dataDir}/plugin`) — `preparePluginLayout` (при `--home` переносит legacy
+ * `{dataDir}/plugin` в `<home>/plugin`, затем — `resolvePluginLayout`); её
+ * `plugins.lock.json` передаётся в контекст хранения явно (`pluginLockPath`),
+ * иначе при `--home` порт смотрел бы не туда. Реестры вкладов (`promptBlocks`/`llmFilters`/`tools`)
  * в CLI-процессе свои: команда проверяет активацию (гейты + аудит), но не
  * обслуживает сессии.
  *
@@ -69,7 +70,7 @@ import {
   parseNpmSpec,
 } from '../engine/plugins/sources.js';
 import type { PluginLayout } from '../engine/plugins/layout.js';
-import { resolvePluginLayout } from '../engine/plugins/layout.js';
+import { preparePluginLayout } from '../engine/plugins/layout.js';
 import type { PluginRuntimeEntry } from '../engine/plugins/runtime.js';
 import { PluginRuntime } from '../engine/plugins/runtime.js';
 import { scanPluginDirectory } from '../engine/plugins/scan/scanner.js';
@@ -140,7 +141,7 @@ export async function createPluginCliContext(
   const dataDir = resolve(opts.dataDir || resolveDataDir(synth, env, home));
   await ensureDataDir(dataDir);
 
-  const layout = resolvePluginLayout({ home, dataDir, env });
+  const layout = await preparePluginLayout({ home, dataDir, env });
 
   let storage: StorageContext;
   try {

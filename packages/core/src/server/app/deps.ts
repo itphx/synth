@@ -54,7 +54,7 @@ import {
   // плагинов) — **тот же** экземпляр получает контур плагинов
   // (`app/plugin-services.ts`, шаг 13).
   PromptBlockRegistry,
-  resolvePluginLayout,
+  preparePluginLayout,
   type AutomationRuntime,
   type StorageContext,
 } from '../../index.js';
@@ -233,6 +233,15 @@ export async function createStandaloneStorage(config: StandaloneConfig): Promise
   if (kind !== 'memory') {
     await assertDataDirWritable(config.dataDir);
   }
+  // ADR-090/ADR-079: раскладка слоя плагинов готовится **до** сборки хранилища —
+  // при home-модели legacy-раскладка `{dataDir}/plugin` переносится в `<home>/plugin`
+  // (до фикса `--home` сервер её игнорировал), чтобы и lock-файл порта, и каталоги
+  // `installed/`/`quarantine/` указывали на одну и ту же раскладку.
+  const pluginLayout = await preparePluginLayout({
+    dataDir: config.dataDir,
+    home: config.home,
+    env: process.env,
+  });
   return createStorageContextAsync(kind, {
     dataDir: config.dataDir,
     secretKey: config.secretKey,
@@ -254,10 +263,11 @@ export async function createStandaloneStorage(config: StandaloneConfig): Promise
     bundlesPath: config.commandsConfig?.bundlesPath,
     // ADR-090: путь lock-файла плагинов задаёт раскладка (композиционный
     // корень) — `<home>/plugin/plugins.lock.json` либо `{dataDir}/plugin/…`.
-    // Логику home не дублируем: единственный резолвер — `resolvePluginLayout`,
-    // его же использует `PluginRuntime` (раскладка `installed/`/`quarantine/`),
-    // поэтому порт и каталоги установки всегда согласованы.
-    pluginLockPath: resolvePluginLayout({ dataDir: config.dataDir, home: config.home, env: process.env }).lockPath,
+    // Логику home не дублируем: единственный резолвер — `resolvePluginLayout`
+    // (через `preparePluginLayout`), его же использует `PluginRuntime` (раскладка
+    // `installed/`/`quarantine/`), поэтому порт и каталоги установки всегда
+    // согласованы.
+    pluginLockPath: pluginLayout.lockPath,
   });
 }
 

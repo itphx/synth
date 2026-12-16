@@ -390,6 +390,7 @@ export {
   pluginBundleDirName,
   pluginInstalledDir,
   pluginQuarantineDir,
+  preparePluginLayout,
   releaseFromQuarantine,
   resolvePluginLayout,
   stagePluginBundle,
@@ -399,6 +400,7 @@ export type {
   PluginBundleStageResult,
   PluginIntegrityFile,
   PluginLayout,
+  PreparePluginLayoutOptions,
 } from './engine/plugins/layout.js';
 export { QueueProcessor, QueueProcessorManager, enqueueUserMessage, enqueueSteerMessage, requeueMessages, reorderPendingMessages } from './queue/processor.js';
 export type { ProcessMessageFn, SteerEnqueueResult, EnqueueOptions, ReorderPendingResult, RequeueMessagesOptions } from './queue/processor.js';

@@ -226,6 +226,7 @@ export {
   pluginBundleDirName,
   pluginInstalledDir,
   pluginQuarantineDir,
+  preparePluginLayout,
   releaseFromQuarantine,
   resolvePluginLayout,
   stagePluginBundle,
@@ -235,6 +236,7 @@ export type {
   PluginBundleStageResult,
   PluginIntegrityFile,
   PluginLayout,
+  PreparePluginLayoutOptions,
 } from './layout.js';
 
 // Ф3в — контрактный suite расширений («паспорт» плагина) **внутрь не

@@ -8,7 +8,7 @@
     "packages/backend/src/app/orchestrator-services.ts": 937,
     "packages/backend/src/routes/sessions.ts": 1215,
     "packages/core/src/cli/memory-commands.ts": 944,
-    "packages/core/src/cli/plugin-commands.ts": 1032,
+    "packages/core/src/cli/plugin-commands.ts": 1033,
     "packages/core/src/cli/service-commands.ts": 1346,
     "packages/core/src/engine/attachments/hydrate.ts": 847,
     "packages/core/src/engine/attachments/service.ts": 957,
@@ -71,7 +71,7 @@
     "packages/core/src/execution/router.ts": 954,
     "packages/core/src/git/git-service.ts": 874,
     "packages/core/src/git/ssh-env.ts": 813,
-    "packages/core/src/index.ts": 4228,
+    "packages/core/src/index.ts": 4230,
     "packages/core/src/main.ts": 1959,
     "packages/core/src/maintenance/doctor.ts": 1819,
     "packages/core/src/maintenance/storage-migrate.ts": 1218,
@@ -85,7 +85,7 @@
     "packages/core/src/remote/transfer.ts": 958,
     "packages/core/src/security/tls.ts": 839,
     "packages/core/src/server/app.ts": 972,
-    "packages/core/src/server/app/deps.ts": 1869,
+    "packages/core/src/server/app/deps.ts": 1879,
     "packages/core/src/server/app/mount-routes.ts": 2141,
     "packages/core/src/server/app/orchestrator-services.ts": 932,
     "packages/core/src/server/app/ws-events.ts": 966,
@@ -340,7 +340,7 @@
     },
     "packages/core/src/index.ts": {
       "reason": "Barrel публичного API пакета: список реэкспортов без логики. Делить на несколько barrel'ов — менять публичную точку входа @itphx/synth-core (ломающее изменение для потребителей).",
-      "ceiling": 4228
+      "ceiling": 4230
     },
     "packages/core/src/storage/runtime-settings.ts": {
       "reason": "Слой runtime-настроек: доменные секции + Zod-схемы + live-резолверы в одном модуле намеренно (единый источник приоритета env > runtime > config). Делится по секциям, но это отдельная волна по слою хранения.",

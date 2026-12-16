@@ -25,7 +25,7 @@
  * попадает** (ADR-090). Сам путь скачивания/доставки — Ф5; здесь только
  * раскладка и запись lock.
  */
-import { copyFile, mkdir, rename, rm, writeFile } from 'node:fs/promises';
+import { copyFile, cp, mkdir, readdir, rename, rmdir, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
 
 import type { CatalogTrustLevel, InstallPolicyAction } from '@itphx/synth-shared';
@@ -80,6 +80,213 @@ export function resolvePluginLayout(opts: {
     settingsPath: join(root, 'plugins.json'),
     approvalsPath: join(root, 'plugin-approvals.json'),
   };
+}
+
+/** Опции подготовки раскладки (миграция legacy `{dataDir}/plugin` → `<home>/plugin`). */
+export interface PreparePluginLayoutOptions {
+  /** Явный home-каталог (CLI `--home`); `null`/`undefined` — берётся env `SYNTH_HOME` (ADR-079). */
+  home?: string | null;
+  /** Каталог данных инстанса (до home-модели раскладка жила в `{dataDir}/plugin`). */
+  dataDir: string;
+  /** Источник env (`SYNTH_HOME`); по умолчанию — `process.env`. */
+  env?: NodeJS.ProcessEnv;
+  /** Логгер информационных сообщений (по умолчанию `console.log`). */
+  log?: (message: string) => void;
+  /** Логгер предупреждений (по умолчанию `console.warn`). */
+  warn?: (message: string) => void;
+}
+
+/** Подкаталоги, пустое существование которых не мешает переносу legacy-раскладки. */
+const MIGRATABLE_EMPTY_SUBDIRS: ReadonlySet<string> = new Set(['installed', 'quarantine']);
+
+/**
+ * Коды `rmdir`, означающие, что «пустая» цель изменилась между проверкой и
+ * удалением (её успели наполнить или убрать). Перенос в этом случае не делается.
+ */
+const TARGET_CHANGED_CODES: ReadonlySet<string> = new Set(['ENOTEMPTY', 'EEXIST', 'ENOENT']);
+
+/** Текст ошибки для лога (не бросаем наружу). */
+function layoutErrorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** `stat` с `null` на отсутствующем пути (остальные ошибки пробрасываются). */
+async function statOrNull(path: string): Promise<Awaited<ReturnType<typeof stat>> | null> {
+  try {
+    return await stat(path);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
+/**
+ * Цель считается «пустой», если в ней нет файлов, а из подкаталогов допустимы
+ * только пустые `installed/`/`quarantine/` (их мог создать прошлый старт).
+ */
+async function isMigratableEmptyTarget(root: string): Promise<boolean> {
+  const entries = await readdir(root, { withFileTypes: true });
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !MIGRATABLE_EMPTY_SUBDIRS.has(entry.name)) return false;
+    const nested = await readdir(join(root, entry.name));
+    if (nested.length > 0) return false;
+  }
+  return true;
+}
+
+/**
+ * Неразрушающе убрать «пустую» цель: только `rmdir` разрешённых пустых
+ * подкаталогов (`installed/`, `quarantine/`) и затем `rmdir` корня цели.
+ *
+ * Рекурсивного `rm` здесь быть не должно: между проверкой `isMigratableEmptyTarget`
+ * и удалением параллельный процесс (например, сервер и CLI) мог уже перенести
+ * legacy-раскладку в цель — рекурсивное удаление стёрло бы чужие данные.
+ * Если цель изменилась (`ENOTEMPTY`/`EEXIST`/`ENOENT`) или содержит недопустимые
+ * записи — возвращается `'changed'`, ничего не удаляется.
+ *
+ * @returns `'removed'` — цель была пуста и удалена; `'changed'` — цель изменилась.
+ */
+export async function removeEmptyTarget(root: string): Promise<'removed' | 'changed'> {
+  try {
+    const entries = await readdir(root, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !MIGRATABLE_EMPTY_SUBDIRS.has(entry.name)) return 'changed';
+      // Проверяем вложенность до любого удаления: иначе при гонке успели бы
+      // удалить пустой `installed/`, а потом упасть на непустом `quarantine/`.
+      if ((await readdir(join(root, entry.name))).length > 0) return 'changed';
+    }
+    for (const entry of entries) {
+      await rmdir(join(root, entry.name));
+    }
+    await rmdir(root);
+    return 'removed';
+  } catch (err) {
+    if (TARGET_CHANGED_CODES.has((err as NodeJS.ErrnoException).code ?? '')) return 'changed';
+    throw err;
+  }
+}
+
+/**
+ * Подготовить раскладку слоя плагинов: при home-модели перенести legacy-раскладку
+ * `{dataDir}/plugin` в `<home>/plugin` (до фикса `--home` игнорировался и сервер
+ * держал плагины в `{dataDir}/plugin` — после включения home-раскладки установленные
+ * плагины «терялись»).
+ *
+ * Правила (идемпотентно):
+ * - home не задан (корень = `{dataDir}/plugin`) или корни совпадают — no-op;
+ * - `<home>/plugin` отсутствует → перенос целиком (`rename`, при `EXDEV` — копия
+ *   во временный сосед `*.migrating-<pid>-<ts>` + атомарный `rename` в цель, затем
+ *   удаление legacy);
+ * - `<home>/plugin` пуста (без файлов; допустимы пустые `installed/`/`quarantine/`) →
+ *   неразрушающе убрать пустую цель (`rmdir`, без рекурсивного `rm`) и перенести legacy;
+ * - цель изменилась между проверкой и переносом (стала непустой/исчезла или в ней
+ *   появились недопустимые записи) → ничего не удалять, предупреждение;
+ * - в цели есть данные → ничего не трогать, только предупреждение (деструктивный
+ *   merge не делается);
+ * - ошибка миграции не роняет старт: предупреждение и возврат целевой раскладки.
+ *
+ * @returns целевая раскладка (`resolvePluginLayout`) после миграции.
+ */
+export async function preparePluginLayout(opts: PreparePluginLayoutOptions): Promise<PluginLayout> {
+  const layout = resolvePluginLayout({ home: opts.home, dataDir: opts.dataDir, env: opts.env });
+  const log = opts.log ?? ((message: string) => console.log(message));
+  const warn = opts.warn ?? ((message: string) => console.warn(message));
+  const home = resolveHome(opts.home, opts.env);
+  if (!home) return layout;
+
+  const legacyRoot = join(opts.dataDir, 'plugin');
+  if (resolve(layout.root) === resolve(legacyRoot)) return layout;
+
+  let targetExists = false;
+  try {
+    const legacyStat = await statOrNull(legacyRoot);
+    if (!legacyStat) return layout;
+    if (!legacyStat.isDirectory()) {
+      warn(
+        `[plugins] старая раскладка плагинов «${legacyRoot}» не является каталогом — ` +
+          `перенос в «${layout.root}» не выполняется.`,
+      );
+      return layout;
+    }
+    const targetStat = await statOrNull(layout.root);
+    if (targetStat) {
+      if (!targetStat.isDirectory()) {
+        warn(
+          `[plugins] цель раскладки плагинов «${layout.root}» существует и не является каталогом — ` +
+            `перенос из «${legacyRoot}» не выполняется.`,
+        );
+        return layout;
+      }
+      if (!(await isMigratableEmptyTarget(layout.root))) {
+        warn(
+          `[plugins] раскладка плагинов не перенесена: есть и старая «${legacyRoot}», и новая ` +
+            `«${layout.root}» с данными — автоматическое слияние не выполняется. Перенесите нужные файлы ` +
+            `(installed/, plugins.lock.json, plugins.json, plugin-approvals.json) в «${layout.root}» ` +
+            `вручную и удалите «${legacyRoot}».`,
+        );
+        return layout;
+      }
+      targetExists = true;
+    }
+  } catch (err) {
+    warn(
+      `[plugins] не удалось проверить раскладку плагинов «${legacyRoot}» → «${layout.root}»: ` +
+        `${layoutErrorText(err)}. Используется «${layout.root}».`,
+    );
+    return layout;
+  }
+
+  try {
+    await mkdir(home, { recursive: true });
+    if (targetExists) {
+      // Неразрушающе: только `rmdir` пустых разрешённых подкаталогов и корня.
+      // Если цель успели наполнить/убрать — перенос не делаем, ничего не удаляем.
+      const removal = await removeEmptyTarget(layout.root);
+      if (removal === 'changed') {
+        warn(
+          `[plugins] раскладка плагинов не перенесена: цель «${layout.root}» изменилась во время ` +
+            `переноса (уже не пуста или удалена). Старая раскладка «${legacyRoot}» оставлена как есть.`,
+        );
+        return layout;
+      }
+    }
+    await rename(legacyRoot, layout.root);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EXDEV') {
+      warn(
+        `[plugins] не удалось перенести раскладку плагинов из «${legacyRoot}» в «${layout.root}»: ` +
+          `${layoutErrorText(err)}. Используется «${layout.root}».`,
+      );
+      return layout;
+    }
+    // Другая файловая система: `rename` невозможен — копируем во временный
+    // соседний каталог, публикуем атомарным `rename(tmp, layout.root)` (никакого
+    // `rm(layout.root)`), и только после успеха удаляем legacy.
+    const tmpRoot = `${layout.root}.migrating-${process.pid}-${Date.now()}`;
+    try {
+      await cp(legacyRoot, tmpRoot, { recursive: true });
+      await rename(tmpRoot, layout.root);
+    } catch (copyErr) {
+      // Убираем только собственный временный каталог: цель и legacy не тронуты.
+      await rm(tmpRoot, { recursive: true, force: true }).catch(() => undefined);
+      warn(
+        `[plugins] не удалось перенести раскладку плагинов из «${legacyRoot}» в «${layout.root}»: ` +
+          `${layoutErrorText(copyErr)}. Используется «${layout.root}».`,
+      );
+      return layout;
+    }
+    try {
+      await rm(legacyRoot, { recursive: true, force: true });
+    } catch (legacyErr) {
+      warn(
+        `[plugins] раскладка плагинов перенесена в «${layout.root}», но старую «${legacyRoot}» ` +
+          `удалить не удалось: ${layoutErrorText(legacyErr)}.`,
+      );
+      return layout;
+    }
+  }
+  log(`[plugins] раскладка плагинов перенесена из ${legacyRoot} в ${layout.root}`);
+  return layout;
 }
 
 /** Имя каталога бандла — `<name>@<version>`. */

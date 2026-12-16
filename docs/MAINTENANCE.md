@@ -2072,6 +2072,13 @@ runtime-install (не применяется, `installKind: 'deploy'`) → insta
 └── plugins.json                  # runtime-override включения/настроек
 ```
 
+**Перенос legacy-раскладки.** При запуске с home (`--home` или `SYNTH_HOME`) сервер и
+CLI-команды `synth plugin` автоматически переносят старую раскладку `{dataDir}/plugin` в
+`<home>/plugin` (цели нет или она пуста — допустимы пустые `installed/`/`quarantine/`). Если в
+`<home>/plugin` уже есть данные, перенос **не выполняется** (слияние не делается) — в лог
+пишется предупреждение с обоими путями; перенесите нужные файлы вручную и удалите
+`{dataDir}/plugin`.
+
 Журнал решений и операций — `{dataDir}/audit/plugins.jsonl` (действия `install`/`activate`/
 `deactivate`/`uninstall`/`scan`/`filter`, исход и код причины; **без** текстов промптов/ответов).
 
