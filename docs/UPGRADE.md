@@ -212,19 +212,9 @@
 - Правила подтверждений — только runtime (конфиг игнорируется).
 - `llm.maxTokens` по умолчанию 32768; при `finish_reason=length` ответ продолжается (до 2 раз).
 
-## 0.14.0 — в разработке
+## 0.14.3 (2026-12-15)
 
-Версия **ещё не выпущена**: запись появится здесь при выпуске (источник — заметки
-[0.14.0.md](./releases/0.14.0.md) / [0.14.0.en.md](./releases/0.14.0.en.md), сейчас в состоянии
-подготовки). До выпуска ориентир — эти заметки; переносить черновик в этот файл заранее не нужно:
-страница отвечает на вопрос «что уже сломается при обновлении», а не «что планируется».
-
-## 0.15.0 — в разработке
-
-Мультипровайдерная память ([ADR-160](./arch_decisions/adr-160-memory-multi-provider.md), Ф1–Ф12):
-один провайдер памяти на проект, оси видимости факта (`audience` × `scope` × `tags`), настройки
-плагинов, секреты в памяти. Версия **ещё не выпущена**; запись фиксирует, что сломается и что
-произойдёт само.
+Мультипровайдерная память ([ADR-160](./arch_decisions/adr-160-memory-multi-provider.md), Ф1–Ф12): один провайдер памяти на проект, оси видимости факта (`audience` × `scope` × `tags`), настройки плагинов, секреты в памяти. Отдельного файла заметок у версии нет.
 
 ### Требуется действие
 
@@ -257,40 +247,8 @@
 - После обновления: `synth doctor` (в т.ч. проверка `memory-secrets` — скан существующих фактов на
   секреты), `GET /health`, `GET /ready`, `synth memory providers`.
 
-### Плагин памяти 0.2.0 — доставка из реестра (ADR-161)
-
-- `[!]` **Плагин памяти теперь публикуется как обычный npm-пакет на независимой версии (0.2.0).**
-  Сборка образа `docker/Dockerfile.backend` тянет `@itphx/synth-plugin-memory@<версия из
-  packages/plugin-memory/package.json>` из npm-реестра Gitea (`ARG PLUGIN_REGISTRY`, по умолчанию
-  `https://git.itphx.ru/api/packages/itphx/npm/`; переопределение — `ARG PLUGIN_MEMORY_VERSION`,
-  `none|off|skip` — не тянуть). **От эксплуатации требуется доступ к Gitea npm на этапе сборки
-  образа** (чтение; если реестр начнёт требовать токен — смонтировать `$HOME/.npmrc` BuildKit-секретом,
-  в слои он не попадёт). Прежний локальный стейджинг deploy-плагинов (раскладка `docker/plugins/` и
-  скрипт стейджинга) удалён — старые раскладки в контексте сборки больше не копируются в образ.
-- `[!]` **Доверие к реестру:** если плагин ставится/обновляется из внутреннего реестра и должен
-  ставиться без `--trust trusted`, добавьте адрес реестра в `plugins.trustedRegistries` (env
-  `SYNTH_PLUGINS_TRUSTED_REGISTRIES`, JSON-массив или csv; runtime-override в «Настройки →
-  Плагины»). Реестр самих плагинов — `plugins.registry` (env `SYNTH_PLUGINS_REGISTRY`; дефолт
-  остаётся `https://registry.npmjs.org` — для внутренней установки задайте реестр Gitea явно).
-  Оба ключа применяются после перезапуска инстанса.
-- `[!]` **Пересборка/перезапуск:** новый образ с плагином 0.2.0 подхватывается при переразвёртывании
-  (deploy-плагин `managedReadonly` меняется только новым образом); после обновления конфигурации
-  реестров — перезапуск инстанса. Для ручной установки/обновления из реестра:
-  `synth plugin outdated` → `synth plugin update synth-memory` (CLI — с рестартом) либо
-  `POST /api/v2/plugins/update` на живом standalone при `plugins.runtimeInstall: allow` (на лету).
-- `[!]` **Версия плагина независима от версии Synth:** `scripts/version-bump.sh` её не трогает
-  (подъём — `scripts/version-bump-plugin.sh <X.Y.Z>`), публикация — `scripts/publish-plugin.sh`
-  (идемпотентно) или общий `scripts/publish-packages.sh`. `synth.pack.host` у 0.2.0 — `">=0.14.3"`:
-  на более старом инстансе установка/обновление отклоняются fail-closed уже на установке
-  (`plugin.host_mismatch`), а не только при активации.
-- Флаг `enabled`/`disabled` плагина сохраняется между рестартами (`plugins.json`); `rollback`
-  восстанавливает провенанс версии (`ref`/`scan_verdict`/`registry`) из ступени `previous`.
-
 ### Автоматически / миграции
 
-- **Раскладка плагинов:** при запуске с `--home` (или `SYNTH_HOME`) legacy-раскладка
-  `{dataDir}/plugin` автоматически переносится в `<home>/plugin` (сервер и `synth plugin`); если
-  в целевой раскладке уже есть данные — перенос не выполняется, в лог пишется предупреждение.
 - **PostgreSQL:** миграции `059`–`063` применяются при старте (или `synth migrate --dry-run` →
   `--yes`): переименование namespace/`provider_id`/имён тулов (`059`), `project.memory.enabled` →
   `provider` (`060`), удаление шаблонов `builtin:memory-*` (`061`), оси факта
@@ -328,3 +286,100 @@
 - **Аудит:** новый scope `memory` с действиями `clear` (проект) и `purge` (инстанс).
 - **Метрика `synth_memory_facts`:** новые лейблы `provider` и `audience` (кардинальность ограничена).
 - **Пайплайны-шаблоны:** id `builtin:memory-*` больше не существуют (`plugin:synth-memory:*`).
+
+## 0.14.5 (2026-12-16)
+
+Заметки: [0.14.5.md](./releases/0.14.5.md) · [0.14.5.en.md](./releases/0.14.5.en.md)
+
+### Требуется действие
+
+- `[!]` **PG-миграции `064`–`065` — до старта новой версии на PostgreSQL.**
+  `064_plugin_lock_registry` (колонка `plugin_lock.registry`) и `065_project_invariants_list`
+  (колонка `projects.invariants_list jsonb`) аддитивны и идемпотентны.
+  `npm i -g @itphx/synth@0.14.5` (или обновить образы и чарт) → `synth migrate`; для PostgreSQL —
+  **до** старта новой версии.
+- `[!]` **Сборка образа backend требует доступа к Gitea npm на этапе `build`.**
+  `docker/Dockerfile.backend` тянет `@itphx/synth-plugin-memory@<версия из
+  packages/plugin-memory/package.json>` через `npm pack` из `ARG PLUGIN_REGISTRY` (дефолт
+  `https://git.itphx.ru/api/packages/itphx/npm/`; переопределение — `ARG PLUGIN_MEMORY_VERSION`,
+  `none|off|skip` — не тянуть плагин). Если реестр требует токен — смонтируйте `$HOME/.npmrc`
+  BuildKit-секретом (в слои не попадает). Прежний локальный стейджинг deploy-плагинов
+  (`docker/plugins/`, `scripts/stage-deploy-plugins.sh`) удалён — старые раскладки в контексте
+  сборки больше не копируются в образ.
+- `[!]` **Реестр и доверенные реестры — после перезапуска.** `plugins.registry` (дефолт —
+  `https://registry.npmjs.org`; для внутренней установки задайте реестр Gitea явно) и
+  `plugins.trustedRegistries` (дефолт — наш Gitea npm `https://git.itphx.ru/api/packages/itphx/npm`)
+  задаются в `config.yaml`, env `SYNTH_PLUGINS_REGISTRY` / `SYNTH_PLUGINS_TRUSTED_REGISTRIES` или в
+  UI «Настройки → Плагины»; оба ключа применяются **после перезапуска** инстанса. Env и
+  runtime-override заменяют список `trustedRegistries` целиком. После настройки — перезапуск.
+- `[!]` **Раскладка плагинов `<home>/plugin` и миграция legacy `{dataDir}/plugin`.** При запуске с
+  `--home`/`SYNTH_HOME` сервер и `synth plugin` используют `<home>/plugin`; legacy-раскладка
+  `{dataDir}/plugin` переносится туда автоматически, только если целевая отсутствует или пуста.
+  Если в `<home>/plugin` уже есть данные — переноса нет (в лог пишется предупреждение,
+  деструктивного слияния нет): проверьте обе раскладки и перенесите при необходимости вручную.
+  После обновления проверьте с тем же `--home`: `synth plugin list`, `synth doctor`.
+- `[!]` **Обновление плагинов.** `synth plugin outdated [--json]` → `synth plugin update <name>` /
+  `synth plugin update --all` — CLI-операции офлайн и вступают в силу **после рестарта**
+  (`installKind: deploy`, политика `runtimeInstall` не применяется). Живое применение —
+  `POST /api/v2/plugins/update` в standalone при `plugins.runtimeInstall: allow`. В managed и для
+  `plugins.managedReadonly: true` плагин меняется только новым образом или переразвёртыванием
+  каталога. `synth.pack.host` у плагина памяти — `">=0.14.3"`: на более старом инстансе
+  установка/обновление отклоняются fail-closed (`plugin.host_mismatch`) уже на установке.
+- `[!]` **Контракты API — проверить клиентов и скрипты.** `GET /api/v2/processes` теперь страница
+  `{runs, total, offset, limit, next_offset}` и принимает `offset` (дефолт 0; нечисловой или
+  отрицательный → `400 VALIDATION_ERROR`; `total` — число видимых записей; `include=blocking`
+  добавляет `blocking` без пагинации). `GET /api/v2/projects/:id/pipelines/:pid/runs` отдаёт
+  аддитивное `total`. `GET /api/v2/projects/:id/invariants` отдаёт `items` и `invariants_meta`
+  (legacy-текст — один элемент `legacy`); текстовая запись (`PUT`,
+  `PATCH /projects/:id {invariants}`, `project_invariants_write`) заменяет список одним элементом;
+  у модели новые поштучные тулы `project_invariants_add`/`project_invariants_update`/
+  `project_invariants_remove`.
+- `[!]` **Плагин памяти — отдельная версия (0.2.x) и независимый bump.** `scripts/version-bump.sh`
+  версию плагина не трогает: подъём — `scripts/version-bump-plugin.sh <X.Y.Z>`, публикация —
+  `scripts/publish-plugin.sh` (идемпотентно) или общий `scripts/publish-packages.sh`.
+- `[!]` **Плагин памяти 0.2.1: теги факта — строгая схема.** Аргументы `write`/`search` с тегами вне
+  схемы (`^[a-z0-9][a-z0-9._-]*$`, до 32 символов, до 8 тегов; кириллица не принимается)
+  отклоняются валидатором — обновите внешние скрипты, правила и подсказки с кириллическими тегами.
+- После старта проверить: `synth doctor`, `GET /health`, `GET /ready`, `synth plugin list`,
+  `synth plugin outdated`; в UI — «Проект» → инварианты и журнал, «Сессия», мобильные панели,
+  баннеры связи/хранилища.
+
+### Автоматически / миграции
+
+- Миграции `064`–`065` применяются при старте (для PostgreSQL — до старта новой версии): колонка
+  `plugin_lock.registry` и колонка `projects.invariants_list jsonb` — аддитивны и идемпотентны.
+- **Раскладка плагинов:** при запуске с `--home`/`SYNTH_HOME` legacy-раскладка `{dataDir}/plugin`
+  автоматически переносится в `<home>/plugin`, если целевая отсутствует или пуста (rename; при
+  `EXDEV` — копия во временный сосед + атомарный rename + удаление legacy); если в цели уже есть
+  данные — переноса нет, в лог пишется предупреждение (деструктивного слияния нет).
+- **Плагины:** при расхождении записи `plugin_lock` и каталога установки deploy-плагин
+  переустанавливается из `deployDir`; публичный `synth serve` выполняет стартовый цикл плагинов
+  (`installDeployPlugins → activateInstalled → syncPluginPipelines`) и освобождает рантайм плагинов
+  при остановке; флаг `enabled`/`disabled` сохраняется между рестартами (`plugins.json`);
+  `rollback` восстанавливает провенанс версии (`ref`/`scan_verdict`/`registry`) из ступени `previous`.
+- **Инварианты и авторство:** legacy-текст инвариантов читается как один элемент `legacy`; проектные
+  сниппеты без даты получают время модификации файла; MCP-серверы получают `createdAt`/`connectedAt`
+  в `McpServerEffective`, ToDo-пункты — `createdBy`/`createdAt`.
+- **Настройки плагинов:** `plugins.registry`/`plugins.trustedRegistries` из `config.yaml`/env
+  применяются при старте, runtime-override из UI — после перезапуска инстанса (`restartRequired`).
+
+### Ломающие изменения API и поведения
+
+- `GET /api/v2/processes` — страница `{runs, total, offset, limit, next_offset}` и параметр `offset`
+  (дефолт 0; нечисловой/отрицательный → `400 VALIDATION_ERROR`; `total` — число видимых записей;
+  `include=blocking` добавляет `blocking` без пагинации).
+- `GET /api/v2/projects/:id/pipelines/:pid/runs` — аддитивное `total` (число записей, доступных
+  порту, потолок выборки 1000).
+- Инварианты проекта: `GET /api/v2/projects/:id/invariants` отдаёт `items` и `invariants_meta`;
+  текстовая запись заменяет список одним элементом; новые поштучные тулы
+  `project_invariants_add`/`project_invariants_update`/`project_invariants_remove`; лимиты —
+  элемент 8 КиБ, суммарно 64 КиБ, до 200 элементов.
+- Плагин памяти 0.2.1: теги факта — `^[a-z0-9][a-z0-9._-]*$`, до 32 символов, до 8 тегов
+  (кириллица отклоняется).
+- Раскладка плагинов с `--home`/`SYNTH_HOME` — `<home>/plugin`; обновление плагина через CLI
+  (`synth plugin update`) требует рестарта, живое применение — только `POST /api/v2/plugins/update`
+  в standalone при `plugins.runtimeInstall: allow`.
+- `plugins.trustedRegistries` по умолчанию — `["https://git.itphx.ru/api/packages/itphx/npm"]`;
+  env и runtime-override заменяют список целиком.
+- `GET /api/v2/plugins` отдаёт поле `serverPolicy` (`allowed`/`denied`/`unverified`) только в
+  гибриде; вне гибрида оно отсутствует.

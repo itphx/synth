@@ -178,8 +178,8 @@
     "packages/ui/src/lib/api/projects.ts": 967,
     "packages/ui/src/lib/api/sessions.ts": 1200,
     "packages/ui/src/lib/api/synthApi.ts": 881,
-    "packages/ui/src/lib/i18n/messages/en.ts": 7394,
-    "packages/ui/src/lib/i18n/messages/ru.ts": 8279,
+    "packages/ui/src/lib/i18n/messages/en.ts": 7395,
+    "packages/ui/src/lib/i18n/messages/ru.ts": 8281,
     "packages/ui/src/lib/settings-catalog.ts": 3391,
     "packages/ui/src/lib/theme/cssGenerator.ts": 801,
     "packages/ui/src/stores/chatStore.ts": 1852,
@@ -306,8 +306,8 @@
     "packages/ui/src/components/chat/QuestionDock.test.tsx": 928,
     "packages/ui/src/components/panels/MemoryTab.test.tsx": 1854,
     "packages/ui/src/components/panels/ProcessesTab.test.tsx": 1262,
-    "packages/ui/src/components/panels/ProjectTab.test.tsx": 1252,
-    "packages/ui/src/components/panels/SessionSettingsTab.test.tsx": 1327,
+    "packages/ui/src/components/panels/ProjectTab.test.tsx": 1293,
+    "packages/ui/src/components/panels/SessionSettingsTab.test.tsx": 1365,
     "packages/ui/src/stores/processesStore.test.ts": 898,
     "packages/ui/src/components/panels/StatsTab.test.tsx": 1026,
     "packages/ui/src/components/settings/EventsAdminSettings.test.tsx": 1041,
@@ -327,11 +327,11 @@
   "exceptions": {
     "packages/ui/src/lib/i18n/messages/ru.ts": {
       "reason": "Декларативный каталог переводов (плоская таблица ключ→строка), не логика. Делить по секциям можно, но тогда ключи перестанут быть видны одним поиском, а рост каталога и так виден в диффе.",
-      "ceiling": 8279
+      "ceiling": 8281
     },
     "packages/ui/src/lib/i18n/messages/en.ts": {
       "reason": "EN-пара каталога переводов: та же плоская таблица, что ru.ts, и должна оставаться с ним структурно симметричной (иначе расхождения переводов не видны при ревью).",
-      "ceiling": 7394
+      "ceiling": 7395
     },
     "packages/core/src/index.ts": {
       "reason": "Barrel публичного API пакета: список реэкспортов без логики. Делить на несколько barrel'ов — менять публичную точку входа @itphx/synth-core (ломающее изменение для потребителей).",
