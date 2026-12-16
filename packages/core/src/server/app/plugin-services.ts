@@ -121,6 +121,11 @@ export interface CreatePluginServicesInput {
   /** Каталог данных инстанса: раскладка слоя плагинов и каталог секретов. */
   dataDir: string;
   /**
+   * ADR-079: home-каталог инстанса — корень раскладки слоя плагинов
+   * (`<home>/plugin`); без него — `{dataDir}/plugin`.
+   */
+  home?: string | null;
+  /**
    * **Эффективный** конфиг слоя плагинов: `config.yaml` (+env) поверх
    * runtime-настроек (`settings.json`/PG). Слияние сделано выше по `deps.ts` —
    * бюджеты слоя нужны оркестратору (ADR-090 Ф5б-2), при этом рантайм
@@ -183,6 +188,7 @@ export interface CreatePluginServicesInput {
 export function createPluginServices(input: CreatePluginServicesInput) {
   const {
     dataDir,
+    home,
     pluginsConfig,
     storage,
     orchestrator,
@@ -281,7 +287,7 @@ export function createPluginServices(input: CreatePluginServicesInput) {
   };
 
   const pluginRuntime = new PluginRuntime({
-    layout: resolvePluginLayout({ dataDir, env: process.env }),
+    layout: resolvePluginLayout({ dataDir, home, env: process.env }),
     config: pluginsConfig,
     hostVersion: SYNTH_VERSION,
     audit: pluginAudit,

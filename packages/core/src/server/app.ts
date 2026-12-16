@@ -78,6 +78,8 @@ export function createServerPluginPolicyResolver(
 export interface StandaloneConfig {
   port: number;
   dataDir: string;
+  /** ADR-079: home-каталог инстанса — корень раскладки плагинов `<home>/plugin` (иначе `{dataDir}/plugin`). */
+  home?: string | null;
   apiKey: string;
   /**
    * ADR-096: физический backend хранения (`storage.backend`; env

@@ -6,7 +6,7 @@ import type { SynthConfig } from '@itphx/synth-shared';
 import { createStandaloneApp } from '@itphx/synth-core/server/app.js';
 import { runSingleChat } from '@itphx/synth-core/server/chat.js';
 import { JsonStore } from '@itphx/synth-core/storage/json-store.js';
-import { getLastProfile, ensureProfile, resolveOrCreateLocalApiKey, initTlsTrust, egressFetch, setSynthReady, buildStandaloneOptions, resolveExecutionForStartup, configureRestart, resolveRestartMode, RESTART_EXIT_CODE, startUpdateScheduler } from '@itphx/synth-core';
+import { getLastProfile, ensureProfile, resolveOrCreateLocalApiKey, initTlsTrust, egressFetch, setSynthReady, buildStandaloneOptions, resolveExecutionForStartup, configureRestart, resolveRestartMode, RESTART_EXIT_CODE, startUpdateScheduler, startupPlugins } from '@itphx/synth-core';
 import { createPluginCliContext, createPluginCommand } from '@itphx/synth-core/cli/plugin-commands.js';
 import { createMemoryCommand } from '@itphx/synth-core/cli/memory-commands.js';
 import { createMemoryConnectionResolver } from '@itphx/synth-core/cli/memory-connection.js';
@@ -239,6 +239,13 @@ program
       remoteCredentialsPath: credentialsPath,
       profilesPath,
     });
+    // ADR-090 (Ф5б-1): старт-активация установленных плагинов — тот же общий шов,
+    // что в core `main.ts` и managed backend (раньше npm-поставка его не выполняла).
+    await startupPlugins({
+      pluginRuntime: appHandle.pluginRuntime,
+      syncPluginPipelines: appHandle.syncPluginPipelines,
+      actor: 'startup',
+    });
     const { server, wss } = appHandle;
 
     let shuttingDown = false;
@@ -258,6 +265,13 @@ program
       setSynthReady(appHandle.metrics, 0);
       // ADR-094: остановить процессные метрики и фоновые доменные коллекторы.
       appHandle.stopMetrics?.();
+
+      // ADR-090 (Ф5б-1): снять вклады плагинов (обратный порядок) — ошибка не ломает shutdown.
+      try {
+        await appHandle.pluginRuntime?.dispose();
+      } catch {
+        // Деактивация плагинов не должна ломать shutdown.
+      }
 
       server.close((err: Error | undefined) => {
         if (err) console.error('[Shutdown] Server close error:', err);

@@ -4068,6 +4068,10 @@ export type { PublicApiRoute } from './server/app/public-routes.js';
 // standalone: core-`main.ts` и публичный CLI `@itphx/synth`).
 export { buildStandaloneOptions } from './server/app/standalone-options.js';
 export type { StandaloneOptionsInput } from './server/app/standalone-options.js';
+// ADR-090 (Ф5б-1): единый шов старт-активации плагинов (core `main.ts`,
+// managed backend и публичный CLI `@itphx/synth`).
+export { startupPlugins } from './server/app/plugin-startup.js';
+export type { PluginStartupRuntime, StartupPluginsInput } from './server/app/plugin-startup.js';
 export {
   serializeSession,
   // Сводка без истории — для событий `session.updated` (см. `serialize.ts`).

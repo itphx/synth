@@ -257,7 +257,7 @@ export async function createStandaloneStorage(config: StandaloneConfig): Promise
     // Логику home не дублируем: единственный резолвер — `resolvePluginLayout`,
     // его же использует `PluginRuntime` (раскладка `installed/`/`quarantine/`),
     // поэтому порт и каталоги установки всегда согласованы.
-    pluginLockPath: resolvePluginLayout({ dataDir: config.dataDir, env: process.env }).lockPath,
+    pluginLockPath: resolvePluginLayout({ dataDir: config.dataDir, home: config.home, env: process.env }).lockPath,
   });
 }
 
@@ -1331,6 +1331,7 @@ export async function createStandaloneDeps(
   // — Ф7) и комментарии — прежние (поведение не меняется).
   const { pluginRuntime } = createPluginServices({
     dataDir,
+    home: config.home, // ADR-079: та же home-раскладка (`<home>/plugin`), что у CLI и lock-файла порта.
     // ADR-090 (Ф5б-2): эффективный конфиг слоя = config.yaml (+env) поверх
     // runtime-настроек (`settings.json`/PG): админка `/api/v2/settings/plugins`
     // пишет runtime, рантайм собирается при старте (применение — рестартом,

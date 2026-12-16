@@ -278,6 +278,27 @@ describe('buildStandaloneOptions', () => {
     expect(auto.authCookieSecure).toBeUndefined();
   });
 
+  it('home из входа попадает в options.home (раскладка плагинов сервера)', () => {
+    const synth = filledConfig();
+    const withHome = buildStandaloneOptions({
+      synth,
+      dataDir: synth.storage.dataDir,
+      home: '/tmp/synth-so-home',
+      execution: EXECUTION,
+      env: {},
+    });
+    expect(withHome.home).toBe('/tmp/synth-so-home');
+
+    // Без home — undefined (сервер остаётся на `{dataDir}/plugin`).
+    const withoutHome = buildStandaloneOptions({
+      synth,
+      dataDir: synth.storage.dataDir,
+      execution: EXECUTION,
+      env: {},
+    });
+    expect(withoutHome.home).toBeUndefined();
+  });
+
   it('без политики workspace вне root подставляет confirm (standalone-дефолт)', () => {
     const synth: SynthConfig = {
       ...defaultConfig,

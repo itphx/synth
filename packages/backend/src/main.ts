@@ -12,6 +12,7 @@ import {
   resolveRestartMode,
   RESTART_EXIT_CODE,
   setSynthReady,
+  startupPlugins,
   STORAGE_UNAVAILABLE_EXIT_CODE,
 } from '@itphx/synth-core';
 
@@ -50,49 +51,18 @@ try {
 }
 const { app, dataDir, port, config, auth, eventHub, queueManager, sessionManager, stopEphemeralSweeper, stopEventJournalPruner, stopAnalyticsRollupPruner, stopScheduler, stopTimerService, stopLeader, stopWebhookService, stopWebhookDeliveryPruner, stopMetrics, stopQuestionPruner, stopBackgroundRunPruner, stopProcessLogPruner, stopAttachmentPruner, stopMediaTempPruner, stopTerminalService, stopStorageRuntime } = handle;
 
-// ADR-090 (Ф5б-1): старт-активация установленных плагинов.
-// `plugins.lock.json` — источник истины; `plugins.executionEnabled=false`
-// (дефолт) → no-op. Ошибка плагина/рантайма **не роняет старт** (только
-// предупреждение); тексты плагинов в лог не попадают (инвариант 13).
-//
-// Ф5в: **сначала** установка deploy-плагинов (образ/PVC, `plugins.deployDir`),
-// затем активация — иначе поставленный образом плагин не попал бы в
-// `plugins.lock.json` и не активировался при первом старте.
-try {
-  const deploy = await handle.pluginRuntime.installDeployPlugins({ actor: 'startup' });
-  if (deploy.installed.length > 0 || deploy.failed.length > 0) {
-    console.log(
-      `[plugins] deploy: установлено ${deploy.installed.length}, ` +
-        `пропущено ${deploy.skipped.length}, ошибок ${deploy.failed.length}`,
-    );
-  }
-} catch (err) {
-  console.warn(
-    `[plugins] установка deploy-плагинов не выполнена: ${err instanceof Error ? err.message : String(err)}`,
-  );
-}
-try {
-  const results = await handle.pluginRuntime.activateInstalled({ actor: 'startup' });
-  if (results.length > 0) {
-    const activated = results.filter((item) => item.outcome === 'activated').length;
-    console.log(`[plugins] активировано: ${activated}, отклонено: ${results.length - activated}`);
-  }
-} catch (err) {
-  console.warn(
-    `[plugins] старт-активация не выполнена: ${err instanceof Error ? err.message : String(err)}`,
-  );
-}
-// ADR-160 (Ф10): состав активаций после старта — синхронизировать шаблоны
-// пайплайнов плагинов (идемпотентно, ошибка не роняет старт).
-try {
-  await handle.syncPluginPipelines();
-} catch (err) {
-  console.warn(
-    `[pipelines] синхронизация шаблонов плагинов не выполнена: ${
-      err instanceof Error ? err.message : String(err)
-    }`,
-  );
-}
+// ADR-090 (Ф5б-1): старт-активация установленных плагинов — общий шов
+// (`@itphx/synth-core`, `server/app/plugin-startup.ts`), тот же у standalone
+// и публичного CLI. `plugins.lock.json` — источник истины;
+// `plugins.executionEnabled=false` (дефолт) → no-op. Ошибка плагина/рантайма
+// **не роняет старт** (только предупреждение); тексты плагинов в лог не
+// попадают (инвариант 13). Порядок: deploy-установка → активация →
+// синхронизация шаблонов пайплайнов плагинов (ADR-160 Ф10).
+await startupPlugins({
+  pluginRuntime: handle.pluginRuntime,
+  syncPluginPipelines: handle.syncPluginPipelines,
+  actor: 'startup',
+});
 
 let shuttingDown = false;
 

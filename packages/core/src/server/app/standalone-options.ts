@@ -73,6 +73,10 @@ export function buildStandaloneOptions(input: StandaloneOptionsInput): Partial<S
   const ignoreRules = input.ignoreRules ?? false;
 
   return {
+    // ADR-079: home-каталог инстанса — корень раскладки слоя плагинов
+    // (`<home>/plugin`); без него сервер читал бы `{dataDir}/plugin` и
+    // расходился с CLI при запуске с `--home`.
+    home: home ?? undefined,
     // ADR-096: физический backend хранения (env > config.yaml > file).
     storageBackend: resolveStorageBackend(synth, env),
     postgresConfig: resolvePostgresConfig(synth, env),

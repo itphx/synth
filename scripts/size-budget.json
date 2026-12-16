@@ -71,8 +71,8 @@
     "packages/core/src/execution/router.ts": 954,
     "packages/core/src/git/git-service.ts": 874,
     "packages/core/src/git/ssh-env.ts": 813,
-    "packages/core/src/index.ts": 4224,
-    "packages/core/src/main.ts": 1995,
+    "packages/core/src/index.ts": 4228,
+    "packages/core/src/main.ts": 1959,
     "packages/core/src/maintenance/doctor.ts": 1819,
     "packages/core/src/maintenance/storage-migrate.ts": 1218,
     "packages/core/src/projects/portable.ts": 1170,
@@ -84,8 +84,8 @@
     "packages/core/src/remote/client.ts": 1377,
     "packages/core/src/remote/transfer.ts": 958,
     "packages/core/src/security/tls.ts": 839,
-    "packages/core/src/server/app.ts": 970,
-    "packages/core/src/server/app/deps.ts": 1868,
+    "packages/core/src/server/app.ts": 972,
+    "packages/core/src/server/app/deps.ts": 1869,
     "packages/core/src/server/app/mount-routes.ts": 2141,
     "packages/core/src/server/app/orchestrator-services.ts": 932,
     "packages/core/src/server/app/ws-events.ts": 966,
@@ -141,7 +141,7 @@
     "packages/storage-postgres/src/ports/sessions-mapping.ts": 937,
     "packages/storage-postgres/src/ports/sessions.ts": 1551,
     "packages/storage-postgres/src/ports/vault-secrets.ts": 811,
-    "packages/synth/src/cli.ts": 1460,
+    "packages/synth/src/cli.ts": 1474,
     "packages/ui/src/components/admin/AgentsPanel.tsx": 1213,
     "packages/ui/src/components/admin/ModelGroupsPanel.tsx": 862,
     "packages/ui/src/components/admin/ModelsPanel.tsx": 2444,
@@ -340,7 +340,7 @@
     },
     "packages/core/src/index.ts": {
       "reason": "Barrel публичного API пакета: список реэкспортов без логики. Делить на несколько barrel'ов — менять публичную точку входа @itphx/synth-core (ломающее изменение для потребителей).",
-      "ceiling": 4224
+      "ceiling": 4228
     },
     "packages/core/src/storage/runtime-settings.ts": {
       "reason": "Слой runtime-настроек: доменные секции + Zod-схемы + live-резолверы в одном модуле намеренно (единый источник приоритета env > runtime > config). Делится по секциям, но это отдельная волна по слою хранения.",

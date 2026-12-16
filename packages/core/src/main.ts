@@ -20,6 +20,7 @@ import {
 import { isStorageUnavailableError } from './storage/storage-context.js';
 import { resolveExecutionForStartup } from './execution/startup.js';
 import { buildStandaloneOptions } from './server/app/standalone-options.js';
+import { startupPlugins } from './server/app/plugin-startup.js';
 import { setSynthReady } from './metrics/collectors/ready.js';
 import { createPluginCliContext, createPluginCommand } from './cli/plugin-commands.js';
 import { createMemoryCommand } from './cli/memory-commands.js';
@@ -308,54 +309,17 @@ program
     }));
     const { server, wss } = appHandle;
 
-    // ADR-090 (Ф5б-1): старт-активация установленных плагинов.
-    // `plugins.lock.json` — источник истины; `executionEnabled=false` (дефолт) →
-    // no-op. Ошибка плагина (или самого рантайма) **не роняет старт** — только
-    // предупреждение; тексты плагинов в лог не попадают (инвариант 13), только
-    // счётчики исходов.
-    //
-    // Ф5в: **сначала** установка deploy-плагинов (образ/PVC, `plugins.deployDir`),
-    // затем активация. Каталог не задан (или пуст) → no-op: поведение standalone
-    // не расходится с managed.
-    if (appHandle.pluginRuntime) {
-      try {
-        const deploy = await appHandle.pluginRuntime.installDeployPlugins({ actor: 'startup' });
-        if (deploy.installed.length > 0 || deploy.failed.length > 0) {
-          console.log(
-            `[plugins] deploy: установлено ${deploy.installed.length}, ` +
-              `пропущено ${deploy.skipped.length}, ошибок ${deploy.failed.length}`,
-          );
-        }
-      } catch (err) {
-        console.warn(
-          `[plugins] установка deploy-плагинов не выполнена: ${
-            err instanceof Error ? err.message : String(err)
-          }`,
-        );
-      }
-      try {
-        const results = await appHandle.pluginRuntime.activateInstalled({ actor: 'startup' });
-        if (results.length > 0) {
-          const activated = results.filter((item) => item.outcome === 'activated').length;
-          console.log(`[plugins] активировано: ${activated}, отклонено: ${results.length - activated}`);
-        }
-      } catch (err) {
-        console.warn(
-          `[plugins] старт-активация не выполнена: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
-      // ADR-160 (Ф10): состав активаций после старта — синхронизировать шаблоны
-      // пайплайнов плагинов (идемпотентно, ошибка не роняет старт).
-      try {
-        await appHandle.syncPluginPipelines();
-      } catch (err) {
-        console.warn(
-          `[pipelines] синхронизация шаблонов плагинов не выполнена: ${
-            err instanceof Error ? err.message : String(err)
-          }`,
-        );
-      }
-    }
+    // ADR-090 (Ф5б-1): старт-активация установленных плагинов — общий шов
+    // (`server/app/plugin-startup.ts`), тот же у managed backend и публичного
+    // CLI. `plugins.lock.json` — источник истины; `executionEnabled=false`
+    // (дефолт) → no-op. Ошибка плагина (или самого рантайма) **не роняет
+    // старт** — только предупреждение; тексты плагинов в лог не попадают
+    // (инвариант 13), только счётчики исходов.
+    await startupPlugins({
+      pluginRuntime: appHandle.pluginRuntime,
+      syncPluginPipelines: appHandle.syncPluginPipelines,
+      actor: 'startup',
+    });
 
     let shuttingDown = false;
 
