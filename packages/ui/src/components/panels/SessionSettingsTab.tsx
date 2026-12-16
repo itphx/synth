@@ -1,5 +1,9 @@
 import { useState, useEffect, useCallback, useMemo, useRef, type ReactNode } from 'react'
-import { findPermissionRuleMeta, type PermissionRuleMeta, type TodoItem, type TodoPriority, type TodoStatus, type McpServerEffective } from '@itphx/synth-shared'
+// Значение (`findPermissionRuleMeta`) — только через subpath: корень пакета
+// реэкспортирует `config/` (`node:fs`/`node:os`) и ломает браузерный бандл
+// (гейт — `lib/shared-root-imports.test.ts`).
+import { findPermissionRuleMeta } from '@itphx/synth-shared/types'
+import type { PermissionRuleMeta, TodoItem, TodoPriority, TodoStatus, McpServerEffective } from '@itphx/synth-shared'
 import { useI18n } from '@/lib/i18n'
 import { useUIStore } from '@/stores/useUIStore'
 import { useSessionsStore } from '@/stores/sessionsStore'
