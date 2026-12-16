@@ -1,6 +1,6 @@
 {
   "name": "@itphx/synth-sdk",
-  "version": "0.14.4",
+  "version": "0.14.5",
   "description": "Типизированный клиент публичного API Synth (ADR-052)",
   "license": "MIT",
   "type": "module",

@@ -106,7 +106,7 @@ corresponding tag range.
   mismatch is a usage error); `POST /install` still accepts the strict `name` + `version` contract
   and parses the spec in `name` for backward compatibility.
 
-## [0.14.4] — 2026-12-15
+## [0.14.5] — 2026-12-16
 
 ### Added
 

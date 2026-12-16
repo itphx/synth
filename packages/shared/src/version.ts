@@ -1,1 +1,1 @@
-export const SYNTH_VERSION = '0.14.4';
+export const SYNTH_VERSION = '0.14.5';
