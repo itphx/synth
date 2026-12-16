@@ -8,7 +8,7 @@ import type {
 import { BACKGROUND_RUN_TERMINAL_STATUSES } from '@itphx/synth-shared';
 import type { BackgroundRunRepository } from './ports/background-run-repository.js';
 import { readCollectionFile, writeCollectionFile } from './json-collection-file.js';
-import { resolveCollectionLimit } from './ports/collection-limit.js';
+import { resolveCollectionLimit, resolveCollectionOffset } from './ports/collection-limit.js';
 import { isOlderThan, parseCutoffMs } from './retention.js';
 
 export interface FileBackgroundRunStoreConfig {
@@ -74,7 +74,8 @@ export class FileBackgroundRunStore implements BackgroundRunRepository {
     const filtered = records.filter((r) => matches(r, filter));
     // Свежие первыми (`startedAt` убыв.), тайбрейкер — `id`.
     const sorted = [...filtered].sort(byStartedAtDesc);
-    return sorted.slice(0, resolveCollectionLimit(filter?.limit));
+    const offset = resolveCollectionOffset(filter?.offset);
+    return sorted.slice(offset, offset + resolveCollectionLimit(filter?.limit));
   }
 
   async remove(id: string): Promise<boolean> {

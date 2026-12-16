@@ -1,14 +1,19 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import {
-  VAULT_SECRET_KINDS,
-  type VaultSecretMeta,
-} from '@itphx/synth-shared/types'
+// `flushSync` — чтобы цикл догрузки кита пагинации увидел новую длину списка в
+// props (стор обновляется вне React; см. `loadNextProjectPage`).
+import { flushSync } from 'react-dom'
+import { VAULT_SECRET_KINDS } from '@itphx/synth-shared/types'
 import { useI18n } from '@/lib/i18n'
 import { useActiveProject } from '@/hooks/useActiveProject'
+import { usePanelPagination } from '@/hooks/usePanelPagination'
 import { canEditProjectContent } from '@/lib/projectAccess'
 import { useAuthStore } from '@/stores/authStore'
 import { useProjectsStore } from '@/stores/projectsStore'
-import { SECRETS_INSTANCE_KEY, useSecretsStore } from '@/stores/secretsStore'
+import {
+  SECRETS_INSTANCE_KEY,
+  useSecretsStore,
+  type SecretsPageMeta,
+} from '@/stores/secretsStore'
 import {
   PanelAddButton,
   PanelChip,
@@ -21,10 +26,10 @@ import {
 } from '@/components/ui/PanelControls'
 import {
   SecretsList,
-  matchesSecretKind,
-  matchesSecretQuery,
+  filterSecrets,
   type SecretsKindFilter,
 } from '@/components/vault/SecretsList'
+import { PanelListFooter } from './PanelListFooter'
 import { PanelSection, PanelSectionEmpty } from './PanelSection'
 import { PanelTab } from './PanelTab'
 import { SessionSecretsSection } from './SessionSecretsSection'
@@ -80,7 +85,9 @@ export function SecretsTab() {
   const instanceItems = useSecretsStore((s) => s.items[SECRETS_INSTANCE_KEY] ?? null)
   const instanceLoading = useSecretsStore((s) => s.loading[SECRETS_INSTANCE_KEY] ?? false)
   const instanceError = useSecretsStore((s) => s.error[SECRETS_INSTANCE_KEY] ?? null)
+  const pageMeta = useSecretsStore((s) => s.pageMeta)
   const fetchSecrets = useSecretsStore((s) => s.fetchSecrets)
+  const loadMoreSecrets = useSecretsStore((s) => s.loadMoreSecrets)
   // `revision` — инвалидация после мутаций: списки перечитываются, а не «залипают».
   const revision = useSecretsStore((s) => s.revision)
 
@@ -121,15 +128,81 @@ export function SecretsTab() {
     standalone: deployment === 'standalone',
   })
 
-  const filteredCount = useCallback(
-    (list: VaultSecretMeta[] | null) =>
-      (list ?? []).filter(
-        (item) => matchesSecretQuery(item, query) && matchesSecretKind(item, kind),
-      ).length,
-    [query, kind],
+  // Фильтры списка (поиск по имени/описанию и вид) — клиентские: список
+  // фильтрует через `filterSecrets`, вкладка той же функцией считает длину
+  // отфильтрованного (для пагинации и счётчиков). Условия не дублируются.
+  const filtersActive = query.trim() !== '' || kind !== 'all'
+  const projectFiltered = useMemo(
+    () => filterSecrets(items ?? [], query, kind),
+    [items, query, kind],
   )
-  const projectCount = useMemo(() => filteredCount(items), [filteredCount, items])
-  const instanceCount = useMemo(() => filteredCount(instanceItems), [filteredCount, instanceItems])
+  const instanceFiltered = useMemo(
+    () => filterSecrets(instanceItems ?? [], query, kind),
+    [instanceItems, query, kind],
+  )
+
+  const projectPage: SecretsPageMeta | undefined = projectId ? pageMeta?.[projectId] : undefined
+  const instancePage: SecretsPageMeta | undefined = pageMeta?.[SECRETS_INSTANCE_KEY]
+
+  /** Догрузка страницы списка проекта для кита пагинации. */
+  const loadNextProjectPage = useCallback(async () => {
+    if (!projectId) return
+    await loadMoreSecrets({ scope: 'project', projectId })
+    // `flushSync` — чтобы `loaded` в props обновился до резолва промиса
+    // (цикл догрузки хука читает props, а не состояние изнутри).
+    flushSync(() => undefined)
+  }, [loadMoreSecrets, projectId])
+
+  /** Догрузка страницы списка инстанса для кита пагинации. */
+  const loadNextInstancePage = useCallback(async () => {
+    await loadMoreSecrets(INSTANCE_SCOPE)
+    flushSync(() => undefined)
+  }, [loadMoreSecrets])
+
+  /**
+   * Итог для кита пагинации.
+   *
+   * Фильтр клиентский (сервер умеет только точное `name`/`kind`), поэтому при
+   * активном фильтре итог отфильтрованного списка неизвестен — передаём `null`
+   * (кит рисует «все» без числа). Когда страницы исчерпаны, длина загруженного
+   * и есть итог.
+   */
+  const paginationTotal = (
+    page: SecretsPageMeta | undefined,
+    filteredLen: number,
+  ): number | null => {
+    if (filtersActive) return page && page.nextOffset !== null ? null : filteredLen
+    return page ? Math.max(page.total, filteredLen) : filteredLen
+  }
+
+  const projectResetKey = `${projectId ?? ''}|${query}|${kind}`
+  const instanceResetKey = `${query}|${kind}`
+
+  const projectPagination = usePanelPagination({
+    total: paginationTotal(projectPage, projectFiltered.length),
+    loaded: projectFiltered.length,
+    hasMorePages: projectPage !== undefined && projectPage.nextOffset !== null,
+    loadPage: loadNextProjectPage,
+    resetKey: projectResetKey,
+  })
+  const instancePagination = usePanelPagination({
+    total: paginationTotal(instancePage, instanceFiltered.length),
+    loaded: instanceFiltered.length,
+    hasMorePages: instancePage !== undefined && instancePage.nextOffset !== null,
+    loadPage: loadNextInstancePage,
+    resetKey: instanceResetKey,
+  })
+
+  /**
+   * Счётчики секций: серверный итог скоупа (без клиентского фильтра); при
+   * активном фильтре — длина отфильтрованного загруженного (как было ранее).
+   */
+  const projectCount = filtersActive
+    ? projectFiltered.length
+    : Math.max(projectPage?.total ?? 0, projectFiltered.length)
+  const instanceCount = filtersActive
+    ? instanceFiltered.length
+    : Math.max(instancePage?.total ?? 0, instanceFiltered.length)
 
   const scopeOptions: Array<{ key: ScopeFilter; label: string }> = [
     { key: 'all', label: t('secrets.filter.scope.all') },
@@ -246,6 +319,7 @@ export function SecretsTab() {
                   testIdPrefix="secrets-panel"
                   query={query}
                   kind={kind}
+                  visibleLimit={projectPagination.shown}
                   creating={projectCreating}
                   onCreatingChange={setProjectCreating}
                 />
@@ -259,6 +333,7 @@ export function SecretsTab() {
                   </p>
                 )}
 
+                <PanelListFooter pagination={projectPagination} testId="secrets-project" />
               </>
             ) : (
               // Сессия без проекта: проектного скоупа нет — подсказываем, где
@@ -299,9 +374,11 @@ export function SecretsTab() {
               testIdPrefix="secrets-panel-instance"
               query={query}
               kind={kind}
+              visibleLimit={instancePagination.shown}
               creating={instanceCreating}
               onCreatingChange={setInstanceCreating}
             />
+            <PanelListFooter pagination={instancePagination} testId="secrets-instance" />
           </PanelSection>
         )}
       </div>

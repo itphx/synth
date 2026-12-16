@@ -389,3 +389,78 @@ describe('TerminalsSection: средний клик по терминалу', ()
     expect(event.defaultPrevented).toBe(true)
   })
 })
+
+describe('TerminalsSection: пагинация списка', () => {
+  /** 25 терминалов в одной странице (больше порции кита 20). */
+  function manyTerminals(count: number, prefix = 't'): TerminalDto[] {
+    return Array.from({ length: count }, (_, i) =>
+      makeTerminal(`${prefix}${i}`, { lastActivityAt: 1_700_000_000_000 + i }),
+    )
+  }
+
+  it('длинный список показывает порцию 20 и футер «ещё» с «все TOTAL»', async () => {
+    const list = manyTerminals(25)
+    mocks.list.mockResolvedValue({
+      terminals: list,
+      total: 25,
+      offset: 0,
+      limit: 50,
+      nextOffset: null,
+    })
+    const container = await renderSection()
+
+    // Видна только первая порция — 20 карточек — хотя загружено 25.
+    expect(container.querySelectorAll('[data-testid^="terminals-item-"]')).toHaveLength(20)
+    const section = container.querySelector('[data-testid="terminals-section"]')!
+    expect(container.querySelector('[data-testid="terminals-section-count"]')?.textContent).toBe('25')
+    expect(section.querySelector('[data-testid="terminals-footer"]')).not.toBeNull()
+
+    await click(container, 'terminals-more')
+    expect(container.querySelectorAll('[data-testid^="terminals-item-"]')).toHaveLength(25)
+    // Остаток исчерпан — осталась только «Свернуть».
+    expect(container.querySelector('[data-testid="terminals-more"]')).toBeNull()
+    expect(container.querySelector('[data-testid="terminals-collapse"]')).not.toBeNull()
+
+    await click(container, 'terminals-collapse')
+    expect(container.querySelectorAll('[data-testid^="terminals-item-"]')).toHaveLength(20)
+  })
+
+  it('«ещё» догружает следующую страницу с сервера и дописывает карточки', async () => {
+    const first = manyTerminals(20, 'a')
+    const second = manyTerminals(20, 'b')
+    mocks.list.mockImplementation(async (options?: { offset?: number }) => {
+      if (options?.offset) {
+        return { terminals: second, total: 40, offset: 20, limit: 20, nextOffset: null }
+      }
+      return { terminals: first, total: 40, offset: 0, limit: 20, nextOffset: 20 }
+    })
+    const container = await renderSection()
+
+    expect(container.querySelectorAll('[data-testid^="terminals-item-"]')).toHaveLength(20)
+    // Счётчик секции — серверный итог, а не длина загруженной страницы.
+    expect(container.querySelector('[data-testid="terminals-section-count"]')?.textContent).toBe('40')
+    expect(container.querySelector('[data-testid="terminals-all"]')?.textContent).toContain('40')
+
+    await click(container, 'terminals-more')
+
+    expect(mocks.list).toHaveBeenCalledWith(
+      expect.objectContaining({ projectId: 'p1', offset: 20 }),
+    )
+    expect(container.querySelectorAll('[data-testid^="terminals-item-"]')).toHaveLength(40)
+    expect(container.querySelector('[data-testid="terminals-item-b0"]')).not.toBeNull()
+  })
+
+  it('короткий список футера не рисует', async () => {
+    mocks.list.mockResolvedValue({
+      terminals: manyTerminals(3),
+      total: 3,
+      offset: 0,
+      limit: 50,
+      nextOffset: null,
+    })
+    const container = await renderSection()
+
+    expect(container.querySelector('[data-testid="terminals-footer"]')).toBeNull()
+    expect(container.querySelectorAll('[data-testid^="terminals-item-"]')).toHaveLength(3)
+  })
+})

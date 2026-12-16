@@ -126,9 +126,10 @@ interface RunDetailBody {
   events_next_before: number | null;
 }
 
-/** Страница прогонов пайплайна (`{runs, offset, limit, next_offset}`). */
+/** Страница прогонов пайплайна (`{runs, total, offset, limit, next_offset}`). */
 interface RunListPage {
   runs: PipelineRunRecord[];
+  total: number;
   offset: number;
   limit: number;
   next_offset: number | null;
@@ -832,18 +833,21 @@ describe('Pipeline project routes (ADR-101, Э6)', () => {
       expect(list.status).toBe(200);
       const listBody = (await list.json()) as RunListPage;
       expect(listBody.runs).toHaveLength(1);
+      expect(listBody.total).toBe(1);
 
       const filtered = await app.request(
         `/api/v2/projects/proj-1/pipelines/${pipelineId}/runs?status=awaiting_human`,
       );
       const filteredBody = (await filtered.json()) as RunListPage;
       expect(filteredBody.runs).toHaveLength(1);
+      expect(filteredBody.total).toBe(1);
 
       const empty = await app.request(
         `/api/v2/projects/proj-1/pipelines/${pipelineId}/runs?status=done`,
       );
       const emptyBody = (await empty.json()) as RunListPage;
       expect(emptyBody.runs).toHaveLength(0);
+      expect(emptyBody.total).toBe(0);
 
       // Неизвестный статус — 400 (fail-closed).
       const bad = await app.request(
@@ -1606,7 +1610,7 @@ describe('Pipeline project routes (ADR-101, Э6)', () => {
       expect(badOffset.status).toBe(400);
     });
 
-    it('GET /projects/:id/pipelines/:pid/runs — offset/next_offset', async () => {
+    it('GET /projects/:id/pipelines/:pid/runs — offset/next_offset/total', async () => {
       const { app } = createHarness({ projects });
       const pipelineId = await createPublished(app);
       for (let i = 0; i < 3; i += 1) {
@@ -1620,6 +1624,7 @@ describe('Pipeline project routes (ADR-101, Э6)', () => {
       const first = await app.request(`/api/v2/projects/proj-1/pipelines/${pipelineId}/runs?limit=2`);
       const firstBody = (await first.json()) as RunListPage;
       expect(firstBody.runs).toHaveLength(2);
+      expect(firstBody.total).toBe(3);
       expect(firstBody.offset).toBe(0);
       expect(firstBody.limit).toBe(2);
       expect(firstBody.next_offset).toBe(2);
@@ -1629,6 +1634,7 @@ describe('Pipeline project routes (ADR-101, Э6)', () => {
       );
       const secondBody = (await second.json()) as RunListPage;
       expect(secondBody.runs).toHaveLength(1);
+      expect(secondBody.total).toBe(3);
       expect(secondBody.offset).toBe(2);
       expect(secondBody.next_offset).toBeNull();
     });

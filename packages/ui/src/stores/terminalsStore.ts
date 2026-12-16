@@ -21,6 +21,26 @@ import {
   type TerminalPatch,
 } from '@/lib/api/terminals'
 
+/**
+ * Размер страницы списка терминалов по умолчанию (`DEFAULT_LIST_LIMIT` сервера).
+ *
+ * Им же меряется «развёрнутое окно» панели: пока пользователь не догрузил
+ * страницы, поллинг просит ровно одну страницу (см. `load`).
+ */
+const LIST_PAGE_DEFAULT = 50
+/** Потолок страницы списка терминалов (`MAX_LIST_LIMIT` сервера). */
+const LIST_PAGE_MAX = 200
+
+/** Страничные метаданные выборки терминалов (по ключу выборки). */
+export interface TerminalsPageMeta {
+  /** Всего терминалов в выборке (серверный `total`). */
+  total: number
+  /** Смещение следующей страницы (`null` — страниц больше нет). */
+  nextOffset: number | null
+  /** Идёт ли догрузка следующей страницы. */
+  loadingMore: boolean
+}
+
 export interface TerminalsState {
   /** Терминалы по id. */
   terminalsById: Record<string, TerminalDto>
@@ -36,6 +56,12 @@ export interface TerminalsState {
    * больше сервер не отдаёт.
    */
   queryIds: Record<string, string[]>
+  /**
+   * Страничные метаданные по ключу выборки: `total`, `nextOffset` и признак
+   * идущей догрузки. Нужны панели, чтобы перевести список на кит пагинации
+   * (`usePanelPagination`/`PanelListFooter`), а не показывать первую страницу.
+   */
+  pageMeta: Record<string, TerminalsPageMeta>
   /** Идёт ли загрузка реестра. */
   loading: boolean
   /** Последняя ошибка чтения/мутации. */
@@ -46,8 +72,20 @@ export interface TerminalsState {
    *
    * `options.includeExited` — вместе с завершёнными (восстановленными после
    * рестарта ядра): без него сервер отдаёт **только живые** терминалы.
+   *
+   * Если выборка уже развёрнута (догружены страницы), запрос просит то же
+   * окно — иначе поллинг сузил бы окно до первой страницы и «Показать ещё»
+   * сбрасывалось бы каждые 5 с.
    */
   load: (options?: TerminalListOptions) => Promise<void>
+  /**
+   * Догрузить следующую страницу выборки (`offset = nextOffset`).
+   *
+   * Записи дописываются в общий реестр и в срез выборки (`queryIds[key]`),
+   * метаданные выборки обновляются. Промис резолвится **после** обновления
+   * стора (этого ждёт цикл догрузки `usePanelPagination`).
+   */
+  loadMore: (options?: TerminalListOptions) => Promise<void>
   /** Создать терминал (вернёт DTO или `null` при ошибке). */
   create: (input: CreateTerminalInput) => Promise<TerminalDto | null>
   /** Закрыть терминал (сервер убивает PTY). `true` — терминал закрыт. */
@@ -89,7 +127,7 @@ function sortOrder(byId: Record<string, TerminalDto>): string[] {
 }
 
 /** Ключ выборки списка терминалов (по проекту / по сессии / по всему). */
-function queryKey(options?: TerminalListOptions): string {
+export function terminalsQueryKey(options?: TerminalListOptions): string {
   if (options?.sessionId) return `session:${options.sessionId}`
   if (options?.projectId) return `project:${options.projectId}`
   return 'all'
@@ -105,36 +143,63 @@ export const useTerminalsStore = create<TerminalsState>()((set, get) => ({
   terminalsById: {},
   order: [],
   queryIds: {},
+  pageMeta: {},
   loading: false,
   error: null,
 
   load: async (options) => {
     set({ loading: true, error: null })
     try {
-      const page = await terminalsApi.list(options)
-      const key = queryKey(options)
+      const key = terminalsQueryKey(options)
+      const loadedIds = get().queryIds[key]?.length ?? 0
+      // Развёрнутое окно: пользователь уже догружал страницы — перечитываем
+      // столько же, чтобы поллинг не сбрасывал «Показать ещё». Срез длиннее
+      // потолка страницы сервера — берём потолок (хвост не вычищаем ниже).
+      const request =
+        loadedIds > LIST_PAGE_DEFAULT
+          ? { ...options, limit: Math.min(loadedIds, LIST_PAGE_MAX) }
+          : options
+      const page = await terminalsApi.list(request)
+      const fetchedIds = page.terminals.map((terminal) => terminal.id)
       set((state) => {
         const terminalsById = { ...state.terminalsById }
-        const fetched = new Set<string>()
+        const fetched = new Set(fetchedIds)
         for (const terminal of page.terminals) {
           terminalsById[terminal.id] = terminal
-          fetched.add(terminal.id)
         }
-        // Вычищаем только записи **этой** выборки: чужой срез (другой проект
-        // или другая сессия) не трогаем — он ещё нужен другому потребителю.
-        for (const id of state.queryIds[key] ?? []) {
-          if (fetched.has(id)) continue
-          const record = terminalsById[id]
-          // Завершённый терминал по «живой» выборке не удаляем: он мог
-          // прийти в другой срез (`include_exited` — восстановленные после
-          // рестарта ядра) — иначе он «мигает» между списками.
-          if (!options?.includeExited && record?.status === 'exited') continue
-          delete terminalsById[id]
+        const prevIds = state.queryIds[key] ?? []
+        // Окно покрывает весь загруженный срез → записи среза, которых сервер
+        // больше не отдаёт, убираем. Окно меньше среза (срез длиннее потолка
+        // страницы) → не вычищаем: догруженные страницы не должны пропадать на
+        // поллинге (об исчезновении сообщают live-события `terminal.*`).
+        const windowEnd = (page.offset ?? 0) + (page.limit ?? 0)
+        const prune = windowEnd >= prevIds.length
+        if (prune) {
+          // Вычищаем только записи **этой** выборки: чужой срез (другой проект
+          // или другая сессия) не трогаем — он ещё нужен другому потребителю.
+          for (const id of prevIds) {
+            if (fetched.has(id)) continue
+            const record = terminalsById[id]
+            // Завершённый терминал по «живой» выборке не удаляем: он мог
+            // прийти в другой срез (`include_exited` — восстановленные после
+            // рестарта ядра) — иначе он «мигает» между списками.
+            if (!options?.includeExited && record?.status === 'exited') continue
+            delete terminalsById[id]
+          }
         }
+        const nextIds = prune
+          ? fetchedIds
+          : [...prevIds, ...fetchedIds.filter((id) => !prevIds.includes(id))]
+        const nextOffset =
+          page.nextOffset === null ? null : Math.max(page.nextOffset, nextIds.length)
         return {
           terminalsById,
           order: sortOrder(terminalsById),
-          queryIds: { ...state.queryIds, [key]: [...fetched] },
+          queryIds: { ...state.queryIds, [key]: nextIds },
+          pageMeta: {
+            ...(state.pageMeta ?? {}),
+            [key]: { total: page.total, nextOffset, loadingMore: false },
+          },
           loading: false,
         }
       })
@@ -143,6 +208,55 @@ export const useTerminalsStore = create<TerminalsState>()((set, get) => ({
         loading: false,
         error: err instanceof Error ? err.message : String(err),
       })
+    }
+  },
+
+  loadMore: async (options) => {
+    const key = terminalsQueryKey(options)
+    const meta = get().pageMeta?.[key]
+    const offset = meta?.nextOffset
+    // Страниц больше нет (или выборку ещё не читали) — догружать нечего.
+    if (offset === null || offset === undefined) return
+    set((state) => ({
+      pageMeta: {
+        ...(state.pageMeta ?? {}),
+        [key]: { total: meta.total, nextOffset: offset, loadingMore: true },
+      },
+      error: null,
+    }))
+    try {
+      const page = await terminalsApi.list({ ...options, offset })
+      const fetchedIds = page.terminals.map((terminal) => terminal.id)
+      set((state) => {
+        const terminalsById = { ...state.terminalsById }
+        for (const terminal of page.terminals) {
+          terminalsById[terminal.id] = terminal
+        }
+        const prevIds = state.queryIds[key] ?? []
+        const seen = new Set(prevIds)
+        // Догруженная страница дописывается в конец среза: порядок среза —
+        // серверный (страницы идут одна за другой), по нему считается окно.
+        const nextIds = [...prevIds, ...fetchedIds.filter((id) => !seen.has(id))]
+        const nextOffset =
+          page.nextOffset === null ? null : Math.max(page.nextOffset, nextIds.length)
+        return {
+          terminalsById,
+          order: sortOrder(terminalsById),
+          queryIds: { ...state.queryIds, [key]: nextIds },
+          pageMeta: {
+            ...(state.pageMeta ?? {}),
+            [key]: { total: page.total, nextOffset, loadingMore: false },
+          },
+        }
+      })
+    } catch (err) {
+      set((state) => ({
+        error: err instanceof Error ? err.message : String(err),
+        pageMeta: {
+          ...(state.pageMeta ?? {}),
+          [key]: { total: meta.total, nextOffset: meta.nextOffset, loadingMore: false },
+        },
+      }))
     }
   },
 
@@ -277,7 +391,7 @@ export const useTerminalsStore = create<TerminalsState>()((set, get) => ({
   },
 
   clear: () => {
-    set({ terminalsById: {}, order: [], queryIds: {}, error: null })
+    set({ terminalsById: {}, order: [], queryIds: {}, pageMeta: {}, error: null })
   },
 }))
 

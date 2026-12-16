@@ -17,9 +17,13 @@
 // (тост), факт неизвестен → спрашиваем человека.
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
+// `flushSync` — чтобы цикл догрузки кита пагинации увидел новую длину списка в
+// props: стор обновляется вне React, а без синхронного коммита хук читает
+// старую длину и клик «ещё» не добавил бы строк (см. `loadNextPage`).
+import { flushSync } from 'react-dom'
 
 import { synthApi } from '@/lib/api/synthApi'
-import type { TerminalForeground } from '@/lib/api/synthApi'
+import type { TerminalForeground, TerminalListOptions } from '@/lib/api/synthApi'
 import { confirm } from '@/lib/confirm'
 import { useI18n } from '@/lib/i18n'
 import { formatDateTime } from '@/lib/formatDate'
@@ -35,9 +39,11 @@ import {
 } from '@/components/ui/PanelCard'
 import { PanelAddButton } from '@/components/ui/PanelControls'
 import { useNotification } from '@/hooks/useNotification'
+import { usePanelPagination } from '@/hooks/usePanelPagination'
 import { useSessionsStore } from '@/stores/sessionsStore'
-import { useTerminalsStore } from '@/stores/terminalsStore'
+import { terminalsQueryKey, useTerminalsStore } from '@/stores/terminalsStore'
 import { useUIStore } from '@/stores/useUIStore'
+import { PanelListFooter } from './PanelListFooter'
 import { PanelSection, PanelSectionEmpty } from './PanelSection'
 
 /** Период перечитывания списка терминалов, мс (секция открыта). */
@@ -88,6 +94,7 @@ export const TerminalsSection: React.FC<TerminalsSectionProps> = ({
   const terminalsById = useTerminalsStore((s) => s.terminalsById)
   const order = useTerminalsStore((s) => s.order)
   const loadTerminals = useTerminalsStore((s) => s.load)
+  const loadMoreTerminals = useTerminalsStore((s) => s.loadMore)
   const closeTerminal = useTerminalsStore((s) => s.close)
   const createTerminal = useTerminalsStore((s) => s.create)
   const loadError = useTerminalsStore((s) => s.error)
@@ -103,20 +110,25 @@ export const TerminalsSection: React.FC<TerminalsSectionProps> = ({
   const [creating, setCreating] = useState(false)
   const [now, setNow] = useState(() => Date.now())
 
+  // Параметры выборки терминалов: проект (весь) или одна сессия.
+  // `includeExited` — вместе с завершёнными: терминал, восстановленный после
+  // рестарта ядра, иначе в списке не виден.
+  const queryOptions = useMemo<TerminalListOptions | null>(() => {
+    if (projectId) return { projectId, includeExited: true }
+    if (sessionId) return { sessionId, includeExited: true }
+    return null
+  }, [projectId, sessionId])
+
   // Список терминалов проекта: первичная загрузка + перечитывание раз в 5 с,
-  // пока секция открыта. `includeExited` — вместе с завершёнными: терминал,
-  // восстановленный после рестарта ядра, иначе в списке не виден.
+  // пока секция открыта.
   useEffect(() => {
-    if (!projectId && !sessionId) return
-    const options = projectId
-      ? { projectId, includeExited: true }
-      : { sessionId: sessionId!, includeExited: true }
-    void loadTerminals(options)
+    if (!queryOptions) return
+    void loadTerminals(queryOptions)
     const timer = setInterval(() => {
-      void loadTerminals(options)
+      void loadTerminals(queryOptions)
     }, LIST_REFRESH_MS)
     return () => clearInterval(timer)
-  }, [projectId, sessionId, loadTerminals])
+  }, [queryOptions, loadTerminals])
 
   // Тикер «время работы» живых терминалов.
   useEffect(() => {
@@ -134,6 +146,39 @@ export const TerminalsSection: React.FC<TerminalsSectionProps> = ({
         sessionOnly && sessionId ? terminal.sessionId === sessionId : true,
       )
   }, [sessionId, sessionOnly, order, projectId, terminalsById])
+
+  /** Ключ выборки в сторе — по нему лежат страничные метаданные. */
+  const pageKey = queryOptions ? terminalsQueryKey(queryOptions) : null
+  const pageMeta = useTerminalsStore((s) => (pageKey ? (s.pageMeta ?? {})[pageKey] : undefined))
+
+  /**
+   * Догрузка следующей страницы для кита пагинации.
+   *
+   * `flushSync` — чтобы `loaded` в props обновился до резолва промиса: цикл
+   * догрузки хука читает именно props (а не стор).
+   */
+  const loadNextPage = useCallback(async () => {
+    if (!queryOptions) return
+    await loadMoreTerminals(queryOptions)
+    flushSync(() => undefined)
+  }, [loadMoreTerminals, queryOptions])
+
+  const pagination = usePanelPagination({
+    // Серверный итог относится к своей выборке: при фильтре «только эта
+    // сессия» видимый список — подмножество проекта, поэтому итог неизвестен
+    // (`null` — кит рисует «все» без числа).
+    total: sessionOnly ? null : (pageMeta?.total ?? null),
+    loaded: terminals.length,
+    hasMorePages: pageMeta !== undefined && pageMeta.nextOffset !== null,
+    loadPage: loadNextPage,
+    resetKey: `${projectId ?? ''}|${sessionId ?? ''}|${sessionOnly}`,
+  })
+
+  /**
+   * Счётчик секции: серверный `total` выборки. При фильтре «только эта
+   * сессия» он к показанному списку не относится — показываем загруженное.
+   */
+  const sectionCount = !sessionOnly && pageMeta ? pageMeta.total : terminals.length
 
   /** Открытие терминала в центральной вкладке. */
   const handleOpen = useCallback((terminalId: string) => {
@@ -290,7 +335,7 @@ export const TerminalsSection: React.FC<TerminalsSectionProps> = ({
   return (
     <PanelSection
       title={t('terminals.title')}
-      count={String(terminals.length)}
+      count={String(sectionCount)}
       testId="terminals-section"
       actions={
         // Создание доступно всегда (не только в пустом состоянии): у проекта
@@ -326,7 +371,7 @@ export const TerminalsSection: React.FC<TerminalsSectionProps> = ({
         />
       ) : (
         <ul className="space-y-2 min-w-0" data-testid="terminals-list">
-          {terminals.map((terminal) => {
+          {terminals.slice(0, pagination.shown).map((terminal) => {
             const uptimeMs = terminalUptimeMs(terminal, now)
             const title = terminal.title || terminal.shell || terminal.id
             const fields: PanelCardField[] = [
@@ -407,6 +452,9 @@ export const TerminalsSection: React.FC<TerminalsSectionProps> = ({
           })}
         </ul>
       )}
+
+      {/* Футер пагинации: список длиннее порции — «ещё N» / «все TOTAL» / «Свернуть». */}
+      <PanelListFooter pagination={pagination} testId="terminals" />
     </PanelSection>
   )
 }

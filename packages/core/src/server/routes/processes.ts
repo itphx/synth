@@ -48,6 +48,7 @@ import type { ActiveRunHandle } from '../../engine/background/active-runs.js';
 import type { ProcessService } from '../../engine/processes/service.js';
 import type { ProcessLogStream } from '../../engine/processes/types.js';
 import type { SessionManager } from '../../sessions/manager.js';
+import { paginate, parseBoundedInt as parsePaginationInt } from '../pagination.js';
 import { accessKindOf, createSessionAccessPredicate } from '../session-access-guard.js';
 import type { SessionAccessKind, SessionAccessPredicate } from '../session-access-guard.js';
 import type { LocalOwnerResolver } from '../local-owner.js';
@@ -237,6 +238,14 @@ const LOG_STREAMS: readonly ProcessLogStream[] = ['combined', 'stdout', 'stderr'
 
 /** Потолок выборки списка прогонов. */
 const MAX_LIST_LIMIT = 200;
+/**
+ * Размер страницы при переборе порога реестра (для фильтра доступа).
+ *
+ * Фильтр видимости применяется после порта, поэтому `offset` порта и видимая
+ * страница не совпадают: видимую выборку собираем целиком, затем режем её
+ * общим `paginate`. Потолок порта — 1000 записей, 200 — в пределах потолка.
+ */
+const PORT_LIST_PAGE_SIZE = 200;
 /** Потолок выдачи лога за один запрос, байт. */
 const MAX_LOG_LIMIT = 262_144;
 
@@ -257,9 +266,11 @@ function parseBoundedInt(raw: string | undefined, fallback: number, max: number)
  * HTTP-фабрика единого реестра фоновых прогонов (core + backend).
  *
  * Маршруты (все под `auth.requireAuth`):
- * - `GET /` — список прогонов (фильтры `sessionId`/`projectId`/`kind`/
- *   `status`/`limit`; выдача фильтруется по доступу к сессии-владельцу;
- *   `include=blocking` добавляет блокирующие прогоны — ADR-111 §detach);
+ * - `GET /` — страница прогонов `{runs,total,offset,limit,next_offset}`
+ *   (фильтры `sessionId`/`projectId`/`kind`/`status`, пагинация `limit`/
+ *   `offset`; выдача фильтруется по доступу к сессии-владельцу;
+ *   `include=blocking` добавляет блокирующие прогоны — ADR-111 §detach,
+ *   блокирующие не пагинируются);
  * - `GET /:id` — деталь прогона;
  * - `GET /:id/logs` — отрезок лога фонового процесса;
  * - `POST /:id/stop` — остановить прогон;
@@ -471,13 +482,38 @@ export function createProcessRoutes(
     }
 
     const limit = parseBoundedInt(c.req.query('limit'), 50, MAX_LIST_LIMIT);
-    const records = await deps.backgroundRuns.list({
-      ...(kind ? { kind } : {}),
-      ...(status ? { status } : {}),
-      ...(sessionId ? { sessionId } : {}),
-      ...(projectId ? { projectId } : {}),
-      limit,
-    });
+    // `offset` — общий контракт пагинации (ADR-118 §4): нечисловой/отрицательный
+    // → 400 (как у соседних списков), а не тихий дефолт.
+    const offset = parsePaginationInt(c.req.query('offset'), 0, Number.MAX_SAFE_INTEGER);
+    if (offset === null) return invalidQuery(c);
+
+    // Собираем все записи фильтра страницами порта: фильтр доступа
+    // применяется после порта, поэтому страница порта ≠ видимая страница.
+    // Защита от репозитория, игнорирующего `offset`: повтор id или отсутствие
+    // новых записей прекращают перебор.
+    const records: BackgroundRunRecord[] = [];
+    const seenIds = new Set<string>();
+    let cursor = 0;
+    for (;;) {
+      const batch = await deps.backgroundRuns.list({
+        ...(kind ? { kind } : {}),
+        ...(status ? { status } : {}),
+        ...(sessionId ? { sessionId } : {}),
+        ...(projectId ? { projectId } : {}),
+        limit: PORT_LIST_PAGE_SIZE,
+        offset: cursor,
+      });
+      if (batch.length === 0) break;
+      let fresh = 0;
+      for (const record of batch) {
+        if (seenIds.has(record.id)) continue;
+        seenIds.add(record.id);
+        records.push(record);
+        fresh += 1;
+      }
+      if (fresh === 0 || batch.length < PORT_LIST_PAGE_SIZE) break;
+      cursor += batch.length;
+    }
 
     // Фильтрация по доступу к сессии-владельцу (инвариант 16): запись, чью
     // сессию не видно, в выдаче не появляется. Кэш сессий — на один запрос.
@@ -497,13 +533,24 @@ export function createProcessRoutes(
       if (!(await isAllowed(session, c, userId, 'read'))) continue;
       visible.push(record);
     }
-    if (!includeBlocking) return c.json({ runs: visible });
+    // Страница режется по **видимой** выборке: `total` — число видимых записей,
+    // `next_offset` — курсор следующей страницы видимых.
+    const page = paginate(visible, offset, limit);
+    const body = {
+      runs: page.page,
+      total: page.total,
+      offset,
+      limit,
+      next_offset: page.next_offset,
+    };
+    if (!includeBlocking) return c.json(body);
     // Блокирующие прогоны — видимые сессии по тем же правилам доступа.
     // Фильтр `kind` применяется и к ним (статус у блокирующих всегда
     // `running`, поэтому `status` их не отсекает — как и раньше).
+    // Блокирующие не пагинируются: они живые и небольшие.
     const blocking = await listBlocking(c, userId);
     return c.json({
-      runs: visible,
+      ...body,
       blocking: kind ? blocking.filter((run) => run.kind === kind) : blocking,
     });
   });

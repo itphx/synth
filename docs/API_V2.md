@@ -711,7 +711,8 @@ RBAC-колонка: `—` — без auth, `auth` — любой аутенти
 > | `GET /api/v2/projects` | массив проектов | `{projects, total, offset, limit, next_offset}` |
 > | `GET /api/v2/projects/:id/log` | журнал внутри DTO проекта (`project.log`) | `{entries, total, offset, limit, next_offset}` |
 > | `GET /api/v2/projects/:id/pipelines` | `{pipelines}` | `{pipelines, total, offset, limit, next_offset}` |
-> | `GET /api/v2/projects/:id/pipelines/:pid/runs` | `{runs}` | `{runs, offset, limit, next_offset}` |
+> | `GET /api/v2/projects/:id/pipelines/:pid/runs` | `{runs}` | `{runs, total, offset, limit, next_offset}` |
+> | `GET /api/v2/processes` | `{runs}` | `{runs, total, offset, limit, next_offset}` (`include=blocking` добавляет `blocking`) |
 > | `GET /api/v2/pipelines/instances` | `{instances}` | `{instances, offset, limit, next_offset}` |
 > | `GET /api/v2/models` | `{groups:[…]}` | `{models, total, offset, limit, next_offset}` |
 >
@@ -721,7 +722,10 @@ RBAC-колонка: `—` — без auth, `auth` — любой аутенти
 > последняя. Пустая страница (смещение за концом) тоже даёт `next_offset: null` — иначе курсор не
 > двигался бы. Списки **сводок**: тяжёлые поля (`messages` у сессии, `log`/`plan` у проекта, `draft` у
 > пайплайна) в списке не отдаются — они в детали. `total` не отдаётся там, где порт отдаёт ограниченную
-> выборку (прогоны, экземпляры) — там курсором служит `next_offset`.
+> выборку (экземпляры пайплайнов — как было): прогоны пайплайна теперь **с** `total` — это число
+> прогонов, доступных порту (потолок выборки порта — 1000 записей, не точный счёт из БД), курсор
+> следующей страницы — `next_offset`. У `GET /api/v2/processes` `total` — число **видимых**
+> записей (после фильтра доступа; блокирующие прогоны `include=blocking` не пагинируются).
 > **Исключение: `GET /api/v2/models` — жёсткая граница.** Каталог моделей разбирает параметры сам
 > (не общим хелпером) и **отвергает** выход за границы: `limit` вне `1…500` (включая `0`) или
 > нецелое число → `400 VALIDATION_ERROR` (значение выше 500 **не обрезается**, а отвергается);
@@ -3657,7 +3661,7 @@ legacy-реестр `PipelineRepository` (ADR-100) **плюс** записи `sc
 | PUT | `/api/v2/projects/:id/pipelines/:pid` | оба | право изменения проекта | Сохранить черновик: тело `{name?, description?, spec}` → 200 `{pipeline}`; версия при этом **не** меняется (публикация — отдельный шаг) |
 | DELETE | `/api/v2/projects/:id/pipelines/:pid` | оба | право изменения проекта | Удалить пайплайн и его версии → **204**; прогоны **остаются** (прогон самодостаточен) |
 | POST | `/api/v2/projects/:id/pipelines/:pid/publish` | оба | право изменения проекта | Опубликовать черновик: неизменяемая версия `publishedVersion`, черновик переезжает на следующую версию → 200 `{pipeline, published}`; повторная публикация без изменений идемпотентна (версии не плодит); черновика нет → 409 `CONFLICT` |
-| GET | `/api/v2/projects/:id/pipelines/:pid/runs` | оба | право чтения проекта | Страница прогонов пайплайна `{runs, offset, limit, next_offset}`; фильтры `status` (`pending`/`running`/`awaiting_human`/`done`/`failed`/`cancelled`), `limit` (дефолт 100, максимум 1000), `offset` (дефолт 0); неизвестный `status` → 400 `VALIDATION_ERROR`. `total` не отдаётся: порт отдаёт ограниченную выборку (потолок 1000) — курсором служит `next_offset` |
+| GET | `/api/v2/projects/:id/pipelines/:pid/runs` | оба | право чтения проекта | Страница прогонов пайплайна `{runs, total, offset, limit, next_offset}`; фильтры `status` (`pending`/`running`/`awaiting_human`/`done`/`failed`/`cancelled`), `limit` (дефолт 100, максимум 1000), `offset` (дефолт 0); неизвестный `status` → 400 `VALIDATION_ERROR`. `total` — число прогонов, доступных порту (порт отдаёт не более 1000 записей — это потолок выборки, а не точный счёт из БД); курсор следующей страницы — `next_offset` |
 | POST | `/api/v2/projects/:id/pipelines/:pid/runs` | оба | право изменения проекта | Запуск прогона: тело `{trigger?, version?, attachments?}` (по умолчанию — последняя опубликованная версия, триггер `manual`) → **201** `{run}`; прогон идёт **в фоне** — клиент следит по событиям `pipeline.run.*`; опубликованной версии нет → 409 `pipeline.not_published`; `attachments[]` не прошли проверку → 400 `VALIDATION_ERROR` |
 | GET | `/api/v2/pipeline-runs/:runId` | оба | право чтения проекта прогона | Прогон и **страница журнала**: `{run, events, events_has_more, events_next_before}` (события: `run.started`/`node.started`/`node.finished`/`edge.taken`/`gate.awaiting`/`run.finished`/`run.failed`); `events_limit` — размер страницы (дефолт 200, максимум 500), `events_before` — **исключающий курсор**: канонически — порядковый номер события в журнале прогона (число, нумерация с нуля, по порядку добавления — журнал append-only, а метки `ts` не уникальны); для совместимости принимается и метка времени `ts` (ISO-8601) — тогда отбираются события строго старше по времени. Без параметров — последняя (самая новая) страница. `events_has_more` — есть ли события старше первого события страницы; `events_next_before` — курсор следующей (более старой) страницы (`null`, если её нет). Невалидный `events_limit`/`events_before` → 400 `VALIDATION_ERROR`. ⚠️ **Ломающее изменение:** параметр `limit` заменён на `events_limit`, а в ответе добавлены `events_has_more`/`events_next_before` |
 | GET | `/api/v2/pipeline-runs/:runId/artifacts/:name` | оба | право чтения проекта прогона | Байты артефакта-объекта прогона (`kind: 'blob'`): `Content-Type`, `Content-Disposition: attachment`, `Content-Length`, `ETag`, `Cache-Control: private, max-age=86400`; `If-None-Match` → `304`; нет артефакта или blob-контур не подключён → `404 NOT_FOUND` |
@@ -4250,7 +4254,7 @@ background_run_id, title?}`). `POST /:id/stop` работает для них к
 
 | Метод | Путь | Сборка | RBAC (managed) | Назначение / req-resp |
 |---|---|---|---|---|
-| GET | `/api/v2/processes` | оба | auth | Список прогонов `{runs}`; фильтры `sessionId`/`projectId`/`kind` (`subagent`/`process`)/`status` (`running`/`completed`/`failed`/`cancelled`/`orphaned`)/`limit` (по умолчанию 50, максимум 200); неверный `kind`/`status` → 400 `VALIDATION_ERROR`. `include=blocking` добавляет к `{runs}` массив `blocking` (см. ниже); иное значение `include` → 400 `VALIDATION_ERROR`, без `include` форма ответа прежняя. Выдаются только прогоны сессий, доступных пользователю (владелец/участник проекта; `ADMIN`/`LEAD` — все) |
+| GET | `/api/v2/processes` | оба | auth | Список прогонов — страница `{runs, total, offset, limit, next_offset}`; фильтры `sessionId`/`projectId`/`kind` (`subagent`/`process`)/`status` (`running`/`completed`/`failed`/`cancelled`/`orphaned`), пагинация `limit` (по умолчанию 50, максимум 200) и `offset` (по умолчанию 0; нечисловой/отрицательный → 400 `VALIDATION_ERROR`); неверный `kind`/`status` → 400 `VALIDATION_ERROR`. `total` — число **видимых** записей (после фильтра доступа), страница режется по видимой выборке; `include=blocking` добавляет к ответу массив `blocking` (см. ниже; блокирующие прогоны не пагинируются); иное значение `include` → 400 `VALIDATION_ERROR`. Выдаются только прогоны сессий, доступных пользователю (владелец/участник проекта; `ADMIN`/`LEAD` — все) |
 | GET | `/api/v2/processes/:id` | оба | auth | Прогон `{run}` (запись реестра целиком); прогона нет → 404 `NOT_FOUND`, сессии-владельца нет → 404, нет прав → 403 `FORBIDDEN` |
 | GET | `/api/v2/processes/blocking/:id/logs` | оба | auth | Отрезок **живого** лога блокирующего (foreground) прогона — до `adopt`/записи в реестр; форма ответа **та же**, что у `/:id/logs` (`{content, offset, nextOffset, totalBytes, truncated}`), `offset`/`limit` — байты, `limit` по умолчанию и максимум — 256 КиБ. Лога нет (прогон-саб-агент, файл ещё не создан) → 404 `NOT_FOUND`; чужой прогон неотличим от отсутствующего (404) |
 | POST | `/api/v2/processes/blocking/:id/stop` | оба | auth (**write**) | Остановить блокирующий прогон → 200 `{stopped:true}`; нет живого хэндла/уже завершён → 409 `CONFLICT`; нет прав `write` на сессию-владельца → 403 `FORBIDDEN`, прогон не виден → 404 |
@@ -4276,7 +4280,8 @@ guard резолвит запись реестра и её сессию-влад
 **Блокирующие прогоны (`include=blocking`).** Записи в реестре у прогона,
 идущего внутри хода, ещё нет — он не фоновый. Чтобы вкладка «Процессы» видела и
 его, `GET /api/v2/processes?include=blocking` добавляет независимый массив
-`blocking` (без `include` ответ прежний — `{runs}`; иное значение `include` →
+`blocking` к странице прогонов (без `include` — только страница
+`{runs, total, offset, limit, next_offset}`, блокирующие не пагинируются; иное значение `include` →
 400 `VALIDATION_ERROR`). DTO: `{id, kind: 'process'|'subagent', sessionId,
 title?, processId?, childSessionId?, logPath?, startedAt}` — `startedAt` в
 ISO-8601, `id` совпадает с `id` прогона в реестре активных хэндлов
@@ -4714,7 +4719,7 @@ core и backend). Таймер — **персистентная** автомат
 | POST | `/api/v2/timers/:id/pause` | по проекту таймера (write) | Пауза → 200 `{timer}` (статус `paused`); терминальный статус (`fired`/`cancelled`) → 409 `CONFLICT` |
 | POST | `/api/v2/timers/:id/resume` | по проекту таймера (write) | Снятие с паузы → 200 `{timer}` (статус `active`); повторяющиеся пересчитывают ближайшее срабатывание от текущего времени; терминальный статус → 409 `CONFLICT` |
 | DELETE | `/api/v2/timers/:id` | по проекту таймера (write) | Удаление → 204 (история срабатываний остаётся); нет записи → 404 `NOT_FOUND` |
-| GET | `/api/v2/timers/:id/firings` | по проекту таймера (read) | История срабатываний — **страница-сводка** `{firings,total,offset,limit,next_offset}`; `?limit=` (дефолт 20, max 200), `?offset=`; нет таймера → 404 `NOT_FOUND` |
+| GET | `/api/v2/timers/:id/firings` | по проекту таймера (read) | История срабатываний — **страница-сводка** `{firings,total,offset,limit,next_offset}`; `?limit=` (дефолт 20, max 200), `?offset=` — клиент (вкладка «Автоматизация», блок истории) передаёт обе границы страницы: первую — `offset=0&limit=20` (`HISTORY_PAGE_SIZE` = порция кита пагинации), следующую — по `next_offset`; нет таймера → 404 `NOT_FOUND` |
 
 **DTO `Timer`** (`shared/src/types/timers.ts`): `id` (`tmr_<uuid>` для таймера, `alm_<uuid>` для будильника), `kind`
 (`timer`/`alarm`), `name?`, `comment` (1…500 символов), `projectId`, `sessionId`,

@@ -63,6 +63,14 @@ export interface TimerFiringsListResponse {
   next_offset: number | null
 }
 
+/** Параметры страницы истории срабатываний (`GET /timers/:id/firings`). */
+export interface TimerFiringsListParams {
+  /** Смещение страницы (ADR-118 °4). */
+  offset?: number
+  /** Размер страницы (сервер: дефолт 20, максимум 200). */
+  limit?: number
+}
+
 /**
  * Тело создания таймера/будильника.
  *
@@ -171,14 +179,27 @@ export const timersApi = {
     })
   },
 
-  /** GET /timers/:id/firings — история срабатываний (страница-сводка). */
-  async firings(id: string, limit?: number): Promise<TimerFiring[]> {
-    const params = new URLSearchParams()
-    if (limit !== undefined) params.set('limit', String(limit))
-    const query = params.toString()
+  /**
+   * GET /timers/:id/firings — история срабатываний (страница-сводка).
+   *
+   * `params.offset`/`limit` — страницы (ADR-118 §4); без них сервер отдаёт
+   * первую страницу своего дефолтного размера.
+   */
+  async firings(id: string, params: TimerFiringsListParams = {}): Promise<TimerFiringsListResponse> {
+    const query = new URLSearchParams()
+    if (params.offset !== undefined) query.set('offset', String(params.offset))
+    if (params.limit !== undefined) query.set('limit', String(params.limit))
+    const search = query.toString()
     const res = await fetchJSON<TimerFiringsListResponse>(
-      `${BASE_URL}/timers/${encodeURIComponent(id)}/firings${query ? `?${query}` : ''}`,
+      `${BASE_URL}/timers/${encodeURIComponent(id)}/firings${search ? `?${search}` : ''}`,
     )
-    return res.firings ?? []
+    const firings = res.firings ?? []
+    return {
+      firings,
+      total: typeof res.total === 'number' ? res.total : firings.length,
+      offset: typeof res.offset === 'number' ? res.offset : (params.offset ?? 0),
+      limit: typeof res.limit === 'number' ? res.limit : firings.length,
+      next_offset: typeof res.next_offset === 'number' ? res.next_offset : null,
+    }
   },
 }

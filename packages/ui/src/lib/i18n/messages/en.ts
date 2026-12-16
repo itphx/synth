@@ -1474,6 +1474,13 @@ export const dict = {
   // PROP-145: the Secrets tab took the name from the obfuscation dictionary (ADR-036).
   // Сессионная вкладка в режиме выделенного проекта — сессии нет.
   'rightPanel.tab.requiresSession': 'Requires a session',
+  // Right-panel list pagination: chunk 20, same button row as the project group footer.
+  'rightPanel.list.showLabel': 'Show',
+  'rightPanel.list.showMore': '{count} more',
+  'rightPanel.list.showAll': 'all {count}',
+  'rightPanel.list.showAllNoCount': 'all',
+  'rightPanel.list.collapse': 'Show fewer',
+  'rightPanel.list.loading': 'Loading…',
   'rightPanel.stats.projectStats': 'Project stats',
   'rightPanel.stats.sessions': 'Sessions',
   'rightPanel.stats.inputTokens': 'Input',

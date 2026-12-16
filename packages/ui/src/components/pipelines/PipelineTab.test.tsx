@@ -222,8 +222,24 @@ const RUN_WAITING = {
 }
 
 /** Страница прогонов — ответ `GET .../pipelines/:pid/runs`. */
-function runsPage(runs: PipelineRunRecord[], nextOffset: number | null = null) {
-  return { runs, offset: 0, limit: 100, next_offset: nextOffset }
+function runsPage(
+  runs: PipelineRunRecord[],
+  nextOffset: number | null = null,
+  total = runs.length,
+) {
+  return { runs, total, offset: 0, limit: 100, next_offset: nextOffset }
+}
+
+/** Запись прогона с указанным id (для страниц по 20 штук). */
+function runWithId(id: string): PipelineRunRecord {
+  return {
+    id,
+    pipelineId: 'pl1',
+    version: 1,
+    status: 'done',
+    currentNode: 'step-1',
+    startedAt: '2026-10-20T12:00:00.000Z',
+  }
 }
 
 async function renderTab(): Promise<HTMLElement> {
@@ -469,14 +485,16 @@ describe('PipelineTab — список прогонов и фильтр по с�
     })
   })
 
-  it('при next_offset кнопка «Показать ещё» догружает следующую страницу прогонов', async () => {
-    mocks.listPipelineRunsPage.mockResolvedValueOnce(runsPage([RUN_DONE], 1))
-    mocks.listPipelineRunsPage.mockResolvedValueOnce(runsPage([RUN_WAITING], null))
+  it('при next_offset «ещё» догружает следующую страницу прогонов', async () => {
+    const firstPage = Array.from({ length: 20 }, (_, i) => runWithId(`run${i + 1}`))
+    const secondPage = Array.from({ length: 20 }, (_, i) => runWithId(`run${i + 21}`))
+    mocks.listPipelineRunsPage.mockResolvedValueOnce(runsPage(firstPage, 20, 40))
+    mocks.listPipelineRunsPage.mockResolvedValueOnce(runsPage(secondPage, null, 40))
     const container = await renderTab()
 
-    const button = container.querySelector('[data-testid="pipeline-load-more-runs"]') as HTMLButtonElement
+    const button = container.querySelector('[data-testid="pipeline-runs-more"]') as HTMLButtonElement
     expect(button).toBeTruthy()
-    expect(button.textContent ?? '').toContain('Show more')
+    expect(button.textContent ?? '').toContain('20 more')
 
     await act(async () => {
       button.click()
@@ -486,19 +504,22 @@ describe('PipelineTab — список прогонов и фильтр по с�
 
     expect(mocks.listPipelineRunsPage).toHaveBeenLastCalledWith('p1', 'pl1', {
       limit: 100,
-      offset: 1,
+      offset: 20,
     })
     const state = usePipelinesStore.getState()
-    expect(state.runsByPipeline.pl1?.runs.map((r) => r.id)).toEqual(['run1', 'run2'])
-    // Последняя страница — кнопки больше нет.
-    expect(container.querySelector('[data-testid="pipeline-load-more-runs"]')).toBeNull()
+    expect(state.runsByPipeline.pl1?.runs).toHaveLength(40)
+    expect(state.runsByPipeline.pl1?.next_offset).toBeNull()
+    expect(state.runsByPipeline.pl1?.total).toBe(40)
+    // Последняя страница — кнопки «ещё» больше нет.
+    expect(container.querySelector('[data-testid="pipeline-runs-more"]')).toBeNull()
   })
 
-  it('без next_offset кнопки «Показать ещё» нет', async () => {
+  it('без next_offset кнопок пагинации нет', async () => {
     mocks.listPipelineRunsPage.mockResolvedValue(runsPage([RUN_DONE], null))
     const container = await renderTab()
 
-    expect(container.querySelector('[data-testid="pipeline-load-more-runs"]')).toBeNull()
+    expect(container.querySelector('[data-testid="pipeline-runs-more"]')).toBeNull()
+    expect(container.querySelector('[data-testid="pipeline-runs-footer"]')).toBeNull()
   })
 })
 

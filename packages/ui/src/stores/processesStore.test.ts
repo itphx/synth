@@ -62,6 +62,8 @@ describe('processesStore', () => {
       blockingKnownIds: [],
       logs: {},
       pendingIds: [],
+      queryIds: {},
+      pageMeta: {},
       listScope: null,
       listLoaded: false,
       error: null,
@@ -686,5 +688,211 @@ describe('processesStore', () => {
 
     const run = useProcessesStore.getState().byId['bgr_1']
     expect(run).toMatchObject({ kind: 'subagent', childSessionId: 'child-1', status: 'running' })
+  })
+})
+
+describe('processesStore — страницы списка', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    useProcessesStore.setState({
+      byId: {},
+      order: [],
+      blocking: [],
+      blockingLoaded: false,
+      blockingScope: null,
+      blockingScopeKey: null,
+      blockingKnownIds: [],
+      logs: {},
+      pendingIds: [],
+      queryIds: {},
+      pageMeta: {},
+      listScope: null,
+      listLoaded: false,
+      error: null,
+      stalledAt: null,
+    })
+  })
+
+  it('load сохраняет total/nextOffset выборки по ключу скоупа и вида', async () => {
+    mocks.listProcessesWithBlocking.mockResolvedValueOnce({
+      runs: [makeRun('run')],
+      blocking: [],
+      total: 120,
+      nextOffset: 50,
+    })
+
+    await useProcessesStore.getState().load({ sessionId: 's1', kind: 'process' })
+
+    expect(mocks.listProcessesWithBlocking).toHaveBeenLastCalledWith({
+      sessionId: 's1',
+      kind: 'process',
+    })
+    const state = useProcessesStore.getState()
+    expect(state.pageMeta['session:s1|kind:process']).toEqual({
+      total: 120,
+      nextOffset: 50,
+      loadingMore: false,
+    })
+    expect(state.queryIds['session:s1|kind:process']).toEqual(['run'])
+  })
+
+  it('load без total/nextOffset (старый сервер/мок) — фоллбек на длину и null', async () => {
+    mocks.listProcessesWithBlocking.mockResolvedValueOnce({
+      runs: [makeRun('a'), makeRun('b')],
+      blocking: [],
+    })
+
+    await useProcessesStore.getState().load({ sessionId: 's1', kind: 'process' })
+
+    expect(useProcessesStore.getState().pageMeta['session:s1|kind:process']).toEqual({
+      total: 2,
+      nextOffset: null,
+      loadingMore: false,
+    })
+  })
+
+  it('loadMore просит offset = nextOffset и дописывает записи в реестр и срез', async () => {
+    mocks.listProcessesWithBlocking.mockResolvedValueOnce({
+      runs: [makeRun('a')],
+      blocking: [],
+      total: 2,
+      nextOffset: 1,
+    })
+    await useProcessesStore.getState().load({ sessionId: 's1', kind: 'process' })
+
+    mocks.listProcessesWithBlocking.mockResolvedValueOnce({
+      runs: [makeRun('b')],
+      blocking: [],
+      total: 2,
+      nextOffset: null,
+    })
+    await useProcessesStore.getState().loadMore({ sessionId: 's1', kind: 'process' })
+
+    expect(mocks.listProcessesWithBlocking).toHaveBeenLastCalledWith({
+      sessionId: 's1',
+      kind: 'process',
+      offset: 1,
+    })
+    const state = useProcessesStore.getState()
+    expect(state.queryIds['session:s1|kind:process']).toEqual(['a', 'b'])
+    expect(state.byId['b']).toBeDefined()
+    expect(state.pageMeta['session:s1|kind:process']).toEqual({
+      total: 2,
+      nextOffset: null,
+      loadingMore: false,
+    })
+  })
+
+  it('loadMore дедуплицирует пересевшиеся записи', async () => {
+    mocks.listProcessesWithBlocking.mockResolvedValueOnce({
+      runs: [makeRun('a')],
+      blocking: [],
+      total: 3,
+      nextOffset: 1,
+    })
+    await useProcessesStore.getState().load({ sessionId: 's1', kind: 'process' })
+
+    mocks.listProcessesWithBlocking.mockResolvedValueOnce({
+      runs: [makeRun('a'), makeRun('b')],
+      blocking: [],
+      total: 3,
+      nextOffset: null,
+    })
+    await useProcessesStore.getState().loadMore({ sessionId: 's1', kind: 'process' })
+
+    expect(useProcessesStore.getState().queryIds['session:s1|kind:process']).toEqual(['a', 'b'])
+  })
+
+  it('loadMore без следующей страницы не шлёт запрос', async () => {
+    mocks.listProcessesWithBlocking.mockResolvedValueOnce({
+      runs: [makeRun('a')],
+      blocking: [],
+      total: 1,
+      nextOffset: null,
+    })
+    await useProcessesStore.getState().load({ sessionId: 's1', kind: 'process' })
+    mocks.listProcessesWithBlocking.mockClear()
+
+    await useProcessesStore.getState().loadMore({ sessionId: 's1', kind: 'process' })
+
+    expect(mocks.listProcessesWithBlocking).not.toHaveBeenCalled()
+  })
+
+  it('поллинг (load) не вычищает догруженные страницы и просит то же окно', async () => {
+    const first = Array.from({ length: 50 }, (_, i) => makeRun(`a${i}`))
+    const second = Array.from({ length: 10 }, (_, i) => makeRun(`b${i}`))
+    mocks.listProcessesWithBlocking.mockResolvedValueOnce({
+      runs: first,
+      blocking: [],
+      total: 120,
+      nextOffset: 50,
+    })
+    await useProcessesStore.getState().load({ sessionId: 's1', kind: 'process' })
+    mocks.listProcessesWithBlocking.mockResolvedValueOnce({
+      runs: second,
+      blocking: [],
+      total: 120,
+      nextOffset: 60,
+    })
+    await useProcessesStore.getState().loadMore({ sessionId: 's1', kind: 'process' })
+    expect(useProcessesStore.getState().queryIds['session:s1|kind:process']).toHaveLength(60)
+
+    // Поллинг: сервер отдаёт то же окно в 60 записей.
+    mocks.listProcessesWithBlocking.mockResolvedValueOnce({
+      runs: [...first, ...second],
+      blocking: [],
+      total: 120,
+      nextOffset: 60,
+    })
+    await useProcessesStore.getState().load({ sessionId: 's1', kind: 'process' })
+
+    expect(mocks.listProcessesWithBlocking).toHaveBeenLastCalledWith({
+      sessionId: 's1',
+      kind: 'process',
+      limit: 60,
+    })
+    const state = useProcessesStore.getState()
+    expect(state.queryIds['session:s1|kind:process']).toHaveLength(60)
+    expect(Object.keys(state.byId)).toHaveLength(60)
+    expect(state.pageMeta['session:s1|kind:process']?.nextOffset).toBe(60)
+  })
+
+  it('чистка по kind не трогает записи другого вида', async () => {
+    mocks.listProcessesWithBlocking.mockResolvedValueOnce({
+      runs: [makeRun('proc-1', { kind: 'process' })],
+      blocking: [],
+      total: 1,
+      nextOffset: null,
+    })
+    useProcessesStore.getState().upsert(makeRun('sub-1', { kind: 'subagent' }))
+    useProcessesStore.getState().upsert(makeRun('proc-stale', { kind: 'process' }))
+
+    await useProcessesStore.getState().load({ sessionId: 's1', kind: 'process' })
+
+    const state = useProcessesStore.getState()
+    expect(state.byId['sub-1']).toBeDefined()
+    expect(state.byId['proc-1']).toBeDefined()
+    expect(state.byId['proc-stale']).toBeUndefined()
+  })
+
+  it('load kind-выборки не чистит блокирующие другого вида', async () => {
+    useProcessesStore.setState({
+      blocking: [{ id: 'blk-sub', kind: 'subagent', sessionId: 's1' }],
+      blockingLoaded: true,
+      blockingScopeKey: 'session:s1|kind:subagent',
+      blockingKnownIds: ['blk-sub'],
+    })
+    mocks.listProcessesWithBlocking.mockResolvedValueOnce({
+      runs: [],
+      blocking: [{ id: 'blk-proc', kind: 'process', sessionId: 's1' }],
+      total: 0,
+      nextOffset: null,
+    })
+
+    await useProcessesStore.getState().load({ sessionId: 's1', kind: 'process' })
+
+    const ids = useProcessesStore.getState().blocking.map((run) => run.id)
+    expect(ids).toContain('blk-proc')
+    expect(ids).toContain('blk-sub')
   })
 })

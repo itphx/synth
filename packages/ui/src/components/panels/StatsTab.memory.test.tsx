@@ -385,6 +385,46 @@ describe('StatsTab — секции памяти (ADR-160)', () => {
     expect(mocks.getProviderStats).not.toHaveBeenCalled()
   })
 
+  it('провайдер неактивен (provider.active=false) → блока статистики памяти нет и статистика не запрашивается', async () => {
+    mocks.getSessionMemory.mockResolvedValue(
+      memoryPayload({
+        provider: { name: 'synth-memory', active: false },
+        lastContext: null,
+      }),
+    )
+    const container = await renderStats()
+
+    expect(container.querySelector('[data-testid="memory-stats"]')).toBeNull()
+    expect(headingIndex(container, 'Memory statistics')).toBe(-1)
+    expect(mocks.getProviderStats).not.toHaveBeenCalled()
+  })
+
+  it('провайдер помечен missing → блока статистики памяти нет и статистика не запрашивается', async () => {
+    mocks.getSessionMemory.mockResolvedValue(
+      memoryPayload({
+        provider: { name: 'synth-memory', active: true, missing: true },
+        lastContext: null,
+      }),
+    )
+    const container = await renderStats()
+
+    expect(container.querySelector('[data-testid="memory-stats"]')).toBeNull()
+    expect(headingIndex(container, 'Memory statistics')).toBe(-1)
+    expect(mocks.getProviderStats).not.toHaveBeenCalled()
+  })
+
+  it('активный провайдер (active=true, без missing) → блок статистики есть', async () => {
+    mocks.getSessionMemory.mockResolvedValue(
+      memoryPayload({
+        provider: { name: 'synth-memory', active: true, readiness: 'ready' },
+      }),
+    )
+    const container = await renderStats()
+
+    expect(container.querySelector('[data-testid="memory-stats"]')).not.toBeNull()
+    expect(mocks.getProviderStats).toHaveBeenCalledWith('synth-memory', 'p1')
+  })
+
   it('ошибка загрузки среза (503) → блоков памяти нет, статистика не запрашивается', async () => {
     mocks.getSessionMemory.mockRejectedValue(new Error('503'))
     const container = await renderStats()

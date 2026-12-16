@@ -47,6 +47,24 @@ export function matchesSecretKind(secret: VaultSecretMeta, kind: SecretsKindFilt
   return kind === 'all' || secret.kind === kind
 }
 
+/**
+ * Фильтр списка секретов — **одно место** для поиска и вида.
+ *
+ * Экспортируется, чтобы вкладка могла посчитать длину отфильтрованного
+ * списка (для пагинации), не повторяя условия: сам список фильтрует через ту же
+ * функцию. Поиск клиентский (по имени И описанию) — сервер умеет только точное
+ * `name`/`kind`.
+ */
+export function filterSecrets(
+  items: VaultSecretMeta[],
+  query: string,
+  kind: SecretsKindFilter,
+): VaultSecretMeta[] {
+  return items.filter(
+    (item) => matchesSecretQuery(item, query) && matchesSecretKind(item, kind),
+  )
+}
+
 export interface SecretsListProps {
   /** Адрес скоупа: `instance` либо проект (мутации адресуются им же). */
   scope: VaultSecretScopeRef
@@ -69,6 +87,12 @@ export interface SecretsListProps {
   query?: string
   /** Внешний фильтр вида — в паре с `query`. */
   kind?: SecretsKindFilter
+  /**
+   * Сколько отфильтрованных карточек показывать (порция кита пагинации).
+   * Не задано — все; тогда листает сам вызывающий (вкладка «Секреты» рисует
+   * футер под списком и передаёт `pagination.shown`).
+   */
+  visibleLimit?: number
   /**
    * Управляемое состояние формы создания (кнопка «+» в заголовке секции).
    * Если не задано — прежняя внутренняя кнопка «Создать».
@@ -103,6 +127,7 @@ export function SecretsList({
   testIdPrefix,
   query,
   kind,
+  visibleLimit,
   creating,
   onCreatingChange,
 }: SecretsListProps) {
@@ -209,13 +234,12 @@ export function SecretsList({
 
   const allItems = useMemo(() => items ?? [], [items])
   const visibleItems = useMemo(
-    () =>
-      allItems.filter(
-        (item) =>
-          matchesSecretQuery(item, effectiveQuery) && matchesSecretKind(item, effectiveKind),
-      ),
+    () => filterSecrets(allItems, effectiveQuery, effectiveKind),
     [allItems, effectiveQuery, effectiveKind],
   )
+  /** Видимая порция (без `visibleLimit` — весь отфильтрованный список). */
+  const shownItems =
+    visibleLimit === undefined ? visibleItems : visibleItems.slice(0, visibleLimit)
   const filtersActive = effectiveQuery.trim() !== '' || effectiveKind !== 'all'
 
   return (
@@ -327,7 +351,7 @@ export function SecretsList({
 
       {items !== null && visibleItems.length > 0 && (
         <ul className="space-y-2 min-w-0" data-testid={`${testIdPrefix}-items`}>
-          {visibleItems.map((item) => (
+          {shownItems.map((item) => (
             <SecretCard
               key={item.id}
               secret={item}

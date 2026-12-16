@@ -698,11 +698,8 @@ export function WorkModal({
                 total={journalTotal}
                 hasMore={journal?.nextOffset !== null && journal?.nextOffset !== undefined}
                 loading={loading}
-                loadingMore={journal?.loadingMore ?? false}
                 error={journal?.error ?? null}
-                onLoadMore={() => {
-                  if (projectId) void loadMoreJournal(projectId)
-                }}
+                onLoadMore={projectId ? () => loadMoreJournal(projectId) : undefined}
                 onAdd={canEdit ? (text) => void addJournalEntry(text) : undefined}
                 onEdit={canEdit ? (entryId, text) => void editJournalEntry(entryId, text) : undefined}
                 onDelete={canEdit ? (entryId) => void deleteJournalEntry(entryId) : undefined}

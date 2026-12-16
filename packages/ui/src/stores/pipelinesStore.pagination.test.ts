@@ -74,8 +74,12 @@ function pipelinesPage(pipelines: ProjectPipeline[], nextOffset: number | null =
 }
 
 /** Страница прогонов — ответ `GET .../pipelines/:pid/runs`. */
-function runsPage(runs: PipelineRunRecord[], nextOffset: number | null = null) {
-  return { runs, offset: 0, limit: 100, next_offset: nextOffset }
+function runsPage(
+  runs: PipelineRunRecord[],
+  nextOffset: number | null = null,
+  total = runs.length,
+) {
+  return { runs, total, offset: 0, limit: 100, next_offset: nextOffset }
 }
 
 beforeEach(() => {
@@ -139,7 +143,7 @@ describe('pipelinesStore — страница пайплайнов проект�
 
 describe('pipelinesStore — страница прогонов пайплайна', () => {
   it('loadPipelineRuns берёт первую страницу и помнит фильтр', async () => {
-    mocks.listPipelineRunsPage.mockResolvedValue(runsPage([run('run1')], 1))
+    mocks.listPipelineRunsPage.mockResolvedValue(runsPage([run('run1')], 1, 2))
 
     await usePipelinesStore.getState().loadPipelineRuns('p1', 'pl1', { status: 'done' })
 
@@ -149,12 +153,13 @@ describe('pipelinesStore — страница прогонов пайплайн�
     })
     const state = usePipelinesStore.getState()
     expect(state.runsByPipeline.pl1?.runs.map((r) => r.id)).toEqual(['run1'])
+    expect(state.runsByPipeline.pl1?.total).toBe(2)
     expect(state.runsFilterByPipeline.pl1).toEqual({ status: 'done' })
   })
 
   it('loadMorePipelineRuns дописывает страницу с тем же фильтром', async () => {
-    mocks.listPipelineRunsPage.mockResolvedValueOnce(runsPage([run('run1')], 1))
-    mocks.listPipelineRunsPage.mockResolvedValueOnce(runsPage([run('run2')], null))
+    mocks.listPipelineRunsPage.mockResolvedValueOnce(runsPage([run('run1')], 1, 2))
+    mocks.listPipelineRunsPage.mockResolvedValueOnce(runsPage([run('run2')], null, 2))
 
     await usePipelinesStore.getState().loadPipelineRuns('p1', 'pl1', { status: 'done' })
     await usePipelinesStore.getState().loadMorePipelineRuns('p1', 'pl1')
@@ -167,6 +172,8 @@ describe('pipelinesStore — страница прогонов пайплайн�
     const state = usePipelinesStore.getState()
     expect(state.runsByPipeline.pl1?.runs.map((r) => r.id)).toEqual(['run1', 'run2'])
     expect(state.runsByPipeline.pl1?.next_offset).toBeNull()
+    // `total` сохраняется после догрузки страницы.
+    expect(state.runsByPipeline.pl1?.total).toBe(2)
   })
 })
 

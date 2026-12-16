@@ -21,7 +21,7 @@ import type {
 } from '@itphx/synth-shared';
 import { BACKGROUND_RUN_TERMINAL_STATUSES } from '@itphx/synth-shared';
 import type { BackgroundRunRepository } from '../ports/background-run-repository.js';
-import { resolveCollectionLimit } from '../ports/collection-limit.js';
+import { resolveCollectionLimit, resolveCollectionOffset } from '../ports/collection-limit.js';
 import { isOlderThan, parseCutoffMs } from '../retention.js';
 
 /**
@@ -50,8 +50,9 @@ export class MemoryBackgroundRunRepository implements BackgroundRunRepository {
     const filtered = [...this._runs.values()].filter((r) => matches(r, filter));
     // Свежие первыми (`startedAt` убыв.), тайбрейкер — `id`.
     const sorted = [...filtered].sort(byStartedAtDesc);
+    const offset = resolveCollectionOffset(filter?.offset);
     return sorted
-      .slice(0, resolveCollectionLimit(filter?.limit))
+      .slice(offset, offset + resolveCollectionLimit(filter?.limit))
       .map((r) => structuredClone(r));
   }
 

@@ -27,3 +27,12 @@ export function resolveCollectionLimit(limit: number | undefined): number {
   }
   return Math.min(Math.floor(limit), COLLECTION_LIMIT_MAX);
 }
+
+/**
+ * Привести `offset` к допустимому виду: нечисловое/неположительное — 0,
+ * дробное — вниз до целого.
+ */
+export function resolveCollectionOffset(offset: number | undefined): number {
+  if (offset === undefined || !Number.isFinite(offset) || offset <= 0) return 0;
+  return Math.floor(offset);
+}

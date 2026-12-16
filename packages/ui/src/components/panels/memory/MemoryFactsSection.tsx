@@ -10,6 +10,7 @@ import {
   type MemoryFactStatus,
 } from '@/lib/api/synthApi'
 import { useI18n } from '@/lib/i18n'
+import { usePanelPagination } from '@/hooks/usePanelPagination'
 import { useAgentsStore } from '@/stores/agentsStore'
 import { formatDateTime } from '@/lib/formatDate'
 import { Button } from '@/components/ui/button'
@@ -25,6 +26,7 @@ import {
   PanelSelect,
   PanelToggleRow,
 } from '@/components/ui/PanelControls'
+import { PanelListFooter } from '../PanelListFooter'
 import { PanelSection, PanelSectionEmpty } from '../PanelSection'
 import { usePanelTabLoading } from '../PanelTab'
 import { errorMessageOf } from './shared'
@@ -209,21 +211,8 @@ export const MemoryFactsSection: React.FC<{
     }
   }, [remote, inPrompt, promptIdsKey, buildParams, reloadKey, tick, t])
 
-  if (remote) {
-    return null
-  }
-
-  const resetFilters = (): void => {
-    setIncludeInstance(false)
-    setInPrompt(true)
-    setStatusFilter('active')
-    setAudience('')
-    setTagsInput('')
-    setAgentRole('')
-  }
-
   /** Догрузка следующей страницы по offset (limit 50). */
-  const loadMore = async (): Promise<void> => {
+  const loadMoreFacts = async (): Promise<void> => {
     if (!facts || loadingMore || promptEmpty) return
     setLoadingMore(true)
     setError(null)
@@ -241,6 +230,36 @@ export const MemoryFactsSection: React.FC<{
     } finally {
       setLoadingMore(false)
     }
+  }
+
+  const pagination = usePanelPagination({
+    total: facts?.total ?? null,
+    loaded: facts?.items.length ?? 0,
+    hasMorePages: facts ? facts.items.length < facts.total : false,
+    loadPage: loadMoreFacts,
+    resetKey: [
+      statusFilter,
+      audience,
+      agentRole,
+      tagsInput,
+      String(includeInstance),
+      String(inPrompt),
+      providerName,
+      projectId ?? '',
+    ].join('|'),
+  })
+
+  if (remote) {
+    return null
+  }
+
+  const resetFilters = (): void => {
+    setIncludeInstance(false)
+    setInPrompt(true)
+    setStatusFilter('active')
+    setAudience('')
+    setTagsInput('')
+    setAgentRole('')
   }
 
   /** Можно ли показать форму правки (права проверяет сервер; 403 показывается). */
@@ -384,26 +403,7 @@ export const MemoryFactsSection: React.FC<{
 
       {facts && (
         <>
-          {facts.total > facts.items.length && (
-            <div className="flex flex-wrap items-center gap-2 text-[0.6875rem] text-muted-foreground">
-              <span data-testid="memory-facts-shown">
-                {t('rightPanel.memory.facts.shown', {
-                  shown: String(facts.items.length),
-                  total: String(facts.total),
-                })}
-              </span>
-              <Button
-                variant="outline"
-                size="sm"
-                className="ml-auto"
-                onClick={() => void loadMore()}
-                disabled={loadingMore}
-                data-testid="memory-facts-load-more"
-              >
-                {t('rightPanel.memory.facts.loadMore')}
-              </Button>
-            </div>
-          )}
+          <PanelListFooter pagination={pagination} testId="memory-facts" />
           {facts.items.length === 0 ? (
             promptEmpty ? (
               <PanelSectionEmpty
@@ -422,7 +422,7 @@ export const MemoryFactsSection: React.FC<{
             )
           ) : (
             <ul className="space-y-2" data-testid="memory-facts-list">
-              {facts.items.map((fact) => {
+              {facts.items.slice(0, pagination.shown).map((fact) => {
                 const factAudience = factAudienceOf(fact)
                 const factScope = factScopeOf(fact)
                 const fields: PanelCardField[] = [

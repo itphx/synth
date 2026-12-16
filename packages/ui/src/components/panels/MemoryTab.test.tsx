@@ -1630,36 +1630,39 @@ describe('MemoryTab — факты: скоупы, теги и фильтры (AD
     expect(section.className).not.toContain('mt-2')
   })
 
-  it('«Показать ещё» дозагружает по offset текущей страницы', async () => {
+  it('«ещё» дозагружает по offset текущей страницы', async () => {
+    const firstPage = Array.from({ length: 20 }, (_, i) => memoryFact({ id: `f${i + 1}` }))
+    const secondPage = Array.from({ length: 20 }, (_, i) => memoryFact({ id: `f${i + 21}` }))
     mocks.getMemoryFacts
       .mockResolvedValueOnce({
-        items: [memoryFact({ id: 'f1' })],
-        total: 2,
+        items: firstPage,
+        total: 40,
         limit: 50,
         offset: 0,
       })
       .mockResolvedValue({
-        items: [memoryFact({ id: 'f2' })],
-        total: 2,
+        items: secondPage,
+        total: 40,
         limit: 50,
-        offset: 1,
+        offset: 20,
       })
 
     const container = await renderMemory()
-    expect(container.querySelector('[data-testid="memory-facts-shown"]')?.textContent).toContain(
-      'showing 1 of 2',
-    )
+    // По умолчанию видна первая порция кита — 20 строк.
+    expect(container.querySelector('[data-testid="memory-fact-f20"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="memory-fact-f21"]')).toBeNull()
 
-    const loadMore = container.querySelector(
-      '[data-testid="memory-facts-load-more"]',
-    ) as HTMLButtonElement
-    expect(loadMore).not.toBeNull()
+    const more = container.querySelector('[data-testid="memory-facts-more"]') as HTMLButtonElement
+    expect(more).not.toBeNull()
+    expect(more.textContent).toContain('20 more')
     await act(async () => {
-      loadMore.click()
+      more.click()
     })
     await act(async () => {})
+    await act(async () => {})
 
-    expect(memoryFilterParams().offset).toBe(1)
+    expect(memoryFilterParams().offset).toBe(20)
+    expect(container.querySelector('[data-testid="memory-fact-f21"]')).not.toBeNull()
   })
 
   it('секция «Статус» рендерится ниже остальных', async () => {

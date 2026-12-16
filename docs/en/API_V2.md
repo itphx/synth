@@ -2,6 +2,15 @@
 
 > 🌐 **English** · [Russian](../API_V2.md)
 
+> ⚠️ RU-версия обновлена 2026-12-16 (пагинация списков правой панели): **переведено** — §5 (блок
+> «List pagination — a single contract»: `GET /projects/:id/pipelines/:pid/runs` и
+> `GET /api/v2/processes` теперь страницы с `total`; у прогонов пайплайна `total` — число прогонов,
+> доступных порту, в пределах потолка порта 1000, у процессов — число видимых записей), §5.35
+> (строка `GET /projects/:id/pipelines/:pid/runs`), §5.39 (строка `GET /api/v2/processes` —
+> `offset` и страница `{runs, total, offset, limit, next_offset}`, `include=blocking` добавляет
+> `blocking` без пагинации); **перевод отстаёт** — уточнение страничных параметров
+> `GET /api/v2/timers/:id/firings` в RU §5.45 (раздела в EN-файле нет).
+
 > ⚠️ RU-версия обновлена 2026-12-15 (ADR-160, мультипровайдерная память): **переведено** — §5.38
 > (новые эндпоинты `GET /memory/providers`, `GET /memory/providers/:name/stats`,
 > `DELETE /memory/providers/:name/data`, фильтры `audience`/`scope`/`agentRole`/`tags`,
@@ -689,7 +698,8 @@ In core the `ADMIN` column degenerates to `auth` (there are no role checks).
 > | `GET /api/v2/projects` | an array of projects | `{projects, total, offset, limit, next_offset}` |
 > | `GET /api/v2/projects/:id/log` | the journal inside the project DTO (`project.log`) | `{entries, total, offset, limit, next_offset}` |
 > | `GET /api/v2/projects/:id/pipelines` | `{pipelines}` | `{pipelines, total, offset, limit, next_offset}` |
-> | `GET /api/v2/projects/:id/pipelines/:pid/runs` | `{runs}` | `{runs, offset, limit, next_offset}` |
+> | `GET /api/v2/projects/:id/pipelines/:pid/runs` | `{runs}` | `{runs, total, offset, limit, next_offset}` |
+> | `GET /api/v2/processes` | `{runs}` | `{runs, total, offset, limit, next_offset}` (`include=blocking` adds `blocking`) |
 > | `GET /api/v2/pipelines/instances` | `{instances}` | `{instances, offset, limit, next_offset}` |
 > | `GET /api/v2/models` | `{groups:[…]}` | `{models, total, offset, limit, next_offset}` |
 >
@@ -699,8 +709,12 @@ In core the `ADMIN` column degenerates to `auth` (there are no role checks).
 > `null` — the last page. An empty page (an offset past the end) also yields `next_offset: null` —
 > otherwise the cursor would not move. The lists are **summaries**: the heavy fields (`messages` of a
 > session, `log`/`plan` of a project, `draft` of a pipeline) are not returned in the list — they are in
-> the detail. `total` is not returned where the port returns a limited selection (runs, instances) —
-> there `next_offset` serves as the cursor.
+> the detail. `total` is not returned where the port returns a limited selection (pipeline
+> instances — as before): the pipeline runs now **do** carry `total` — the number of runs the port
+> makes available (the port selection cap is 1000 records, not an exact count from the database),
+> and `next_offset` is the cursor of the next page. For `GET /api/v2/processes` `total` is the
+> number of **visible** records (after the access filter; blocking runs added by
+> `include=blocking` are not paginated).
 > **Exception: `GET /api/v2/models` — a hard boundary.** The model catalog parses the parameters itself
 > (not with the common helper) and **rejects** an out-of-range value: `limit` outside `1…500`
 > (including `0`) or a non-integer → `400 VALIDATION_ERROR` (a value above 500 is **not clamped** but
@@ -3098,7 +3112,7 @@ handlers. No project → `404`; no rights → `403`; a pipeline of a foreign pro
 | PUT | `/api/v2/projects/:id/pipelines/:pid` | both | the project change right | Save the draft: the body `{name?, description?, spec}` → 200 `{pipeline}`; the version is **not** changed (the publication is a separate step) |
 | DELETE | `/api/v2/projects/:id/pipelines/:pid` | both | the project change right | Delete the pipeline and its versions → **204**; the runs **stay** (a run is self-contained) |
 | POST | `/api/v2/projects/:id/pipelines/:pid/publish` | both | the project change right | Publish the draft: the immutable version `publishedVersion`, the draft moves to the next version → 200 `{pipeline, published}`; a repeated publication without changes is idempotent (it does not multiply the versions); no draft → 409 `CONFLICT` |
-| GET | `/api/v2/projects/:id/pipelines/:pid/runs` | both | the project read right | A page of the pipeline runs `{runs, offset, limit, next_offset}`; the filters `status` (`pending`/`running`/`awaiting_human`/`done`/`failed`/`cancelled`), `limit` (default 100, maximum 1000), `offset` (default 0); an unknown `status` → 400 `VALIDATION_ERROR`. `total` is not returned: the port returns a limited selection (the cap is 1000) — `next_offset` serves as the cursor |
+| GET | `/api/v2/projects/:id/pipelines/:pid/runs` | both | the project read right | A page of the pipeline runs `{runs, total, offset, limit, next_offset}`; the filters `status` (`pending`/`running`/`awaiting_human`/`done`/`failed`/`cancelled`), `limit` (default 100, maximum 1000), `offset` (default 0); an unknown `status` → 400 `VALIDATION_ERROR`. `total` is the number of runs the port makes available (the port returns at most 1000 records — that is the selection cap, not an exact count from the database); `next_offset` is the cursor of the next page |
 | POST | `/api/v2/projects/:id/pipelines/:pid/runs` | both | the project change right | Start a run: the body `{trigger?, version?, attachments?}` (by default — the last published version, the trigger `manual`) → **201** `{run}`; the run goes **in the background** — the client watches the `pipeline.run.*` events; no published version → 409 `pipeline.not_published`; the `attachments[]` did not pass the check → 400 `VALIDATION_ERROR` |
 | GET | `/api/v2/pipeline-runs/:runId` | both | the read right of the run's project | The run and a **page of the log**: `{run, events, events_has_more, events_next_before}` (the events: `run.started`/`node.started`/`node.finished`/`edge.taken`/`gate.awaiting`/`run.finished`/`run.failed`); `events_limit` — the page size (default 200, maximum 500), `events_before` — an **exclusive cursor**: canonically — the ordinal number of the event in the run log (a number, numbered from zero, in the order of adding — the log is append-only, and the `ts` marks are not unique); for compatibility the time mark `ts` (ISO-8601) is accepted too — then the events strictly older by time are selected. Without the parameters — the last (newest) page. `events_has_more` — whether there are events older than the first event of the page; `events_next_before` — the cursor of the next (older) page (`null` if there is none). An invalid `events_limit`/`events_before` → 400 `VALIDATION_ERROR`. ⚠️ **Breaking change:** the `limit` parameter is replaced by `events_limit`, and the response gains `events_has_more`/`events_next_before` |
 | GET | `/api/v2/pipeline-runs/:runId/artifacts/:name` | both | the read right of the run's project | The bytes of the run artifact object (`kind: 'blob'`): `Content-Type`, `Content-Disposition: attachment`, `Content-Length`, `ETag`, `Cache-Control: private, max-age=86400`; `If-None-Match` → `304`; no artifact or the blob contour is not wired → `404 NOT_FOUND` |
@@ -3618,7 +3632,7 @@ error, the turn does not fail; in detach — the `BACKGROUND_LIMIT` code in `fai
 
 | Method | Path | Build | RBAC (managed) | Purpose / req-resp |
 |---|---|---|---|---|
-| GET | `/api/v2/processes` | both | auth | The run list `{runs}`; filters `sessionId`/`projectId`/`kind` (`subagent`/`process`)/`status` (`running`/`completed`/`failed`/`cancelled`/`orphaned`)/`limit` (default 50, maximum 200); an invalid `kind`/`status` → 400 `VALIDATION_ERROR`. Only the runs of the sessions available to the user are returned (the owner/a project member; `ADMIN`/`LEAD` — all) |
+| GET | `/api/v2/processes` | both | auth | The run list — a page `{runs, total, offset, limit, next_offset}`; filters `sessionId`/`projectId`/`kind` (`subagent`/`process`)/`status` (`running`/`completed`/`failed`/`cancelled`/`orphaned`), pagination `limit` (default 50, maximum 200) and `offset` (default 0; a non-numeric/negative value → 400 `VALIDATION_ERROR`); an invalid `kind`/`status` → 400 `VALIDATION_ERROR`. `total` is the number of **visible** records (after the access filter) and the page is cut from the visible selection; `include=blocking` adds a `blocking` array to the response (blocking runs are not paginated); any other `include` value → 400 `VALIDATION_ERROR`. Only the runs of the sessions available to the user are returned (the owner/a project member; `ADMIN`/`LEAD` — all) |
 | GET | `/api/v2/processes/:id` | both | auth | The run `{run}` (the whole registry record); no run → 404 `NOT_FOUND`, no owner session → 404, no rights → 403 `FORBIDDEN` |
 | GET | `/api/v2/processes/:id/logs` | both | auth | A segment of the background process log `{content, offset, nextOffset, totalBytes, truncated}`; only `kind:'process'` (for `subagent` → 400 `VALIDATION_ERROR`), no log file → 404 `NOT_FOUND`. `offset` — the offset in bytes from the beginning of the log, `limit` — the size of the output (default and maximum — 256 KiB). `stream` — the output stream: `combined` (default) — the combined run log (`processes/<id>.log`, stdout and stderr in arrival order), `stdout`/`stderr` — the per-stream file (`processes/<id>.stdout.log` / `.stderr.log`); any other value → 400 `VALIDATION_ERROR`, no per-stream file (a run older than the stream split) → 404 `NOT_FOUND` |
 | POST | `/api/v2/processes/:id/stop` | both | auth (**write**) | Stop the run → 200 `{status:'stopping'}` (the stop is asynchronous: the stop request arrives with the `process.stopped` event, the final status — with the `process.exited` event); the run is not `running` anymore or it runs in another process (it cannot be stopped from here) → 409 `CONFLICT` |

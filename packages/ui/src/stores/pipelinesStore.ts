@@ -324,7 +324,12 @@ export const usePipelinesStore = create<PipelinesState>()((set, get) => ({
         return {
           runsByPipeline: {
             ...s.runsByPipeline,
-            [pipelineId]: { ...next, runs: [...current.runs, ...incoming] },
+            [pipelineId]: {
+              ...next,
+              // Итог — общий для всех страниц; старый сервер может его не прислать.
+              total: next.total ?? current.total,
+              runs: [...current.runs, ...incoming],
+            },
           },
         }
       })

@@ -52,6 +52,24 @@ export interface ProcessesLoadOptions extends ProcessesListOptions {
  */
 const ACTIVE_LIST_LIMIT = 200
 
+/** Размер страницы списка фоновых прогонов по умолчанию (`DEFAULT_LIST_LIMIT` сервера). */
+const LIST_PAGE_DEFAULT = 50
+/** Потолок страницы списка фоновых прогонов (`MAX_LIST_LIMIT` сервера). */
+const LIST_PAGE_MAX = 200
+
+/** Страничные метаданные выборки фоновых прогонов (по ключу выборки). */
+export interface ProcessesPageMeta {
+  /** Всего прогонов в видимой выборке (серверный `total`). */
+  total: number
+  /** Смещение следующей страницы (`null` — страниц больше нет). */
+  nextOffset: number | null
+  /** Идёт ли догрузка следующей страницы. */
+  loadingMore: boolean
+}
+
+/** Запросы страниц списка в полёте (single-flight по ключу выборки). */
+const loadMoreInFlight = new Map<string, Promise<void>>()
+
 /**
  * Запросы реестра в полёте — основа single-flight (`load`), ключ — скоуп.
  *
@@ -135,6 +153,16 @@ interface ProcessesState {
   logs: Record<string, ProcessLogState>
   /** id прогонов, пришедших из live-событий и ещё не подтверждённых списком сервера. */
   pendingIds: string[]
+  /**
+   * id записей по ключу выборки (`session:<id>|kind:<вид>` и т.п.).
+   *
+   * Нужны пагинации: по срезу видно, сколько записей выборки уже загружено
+   * (окно поллинга), и какие страницы догружены. Общий реестр (`byId`/`order`)
+   * при этом остаётся общим для дерева/активности.
+   */
+  queryIds: Record<string, string[]>
+  /** Страничные метаданные выборок (`total`/`nextOffset`/`loadingMore`). */
+  pageMeta: Record<string, ProcessesPageMeta>
   /** Скоуп последнего успешного списка (для событийного перечитывания). */
   listScope: ProcessesLoadOptions | null
   /** Был ли хоть один успешный список (панель уже открывалась). */
@@ -165,6 +193,14 @@ interface ProcessesState {
    * тем же ответом, что и фоновые.
    */
   load: (options?: ProcessesLoadOptions) => Promise<void>
+  /**
+   * Догрузить следующую страницу выборки (`offset = nextOffset`).
+   *
+   * Записи дописываются в общий реестр и в срез выборки (`queryIds[key]`),
+   * метаданные выборки обновляются. Промис резолвится **после** обновления
+   * стора (этого ждёт цикл догрузки `usePanelPagination`).
+   */
+  loadMore: (options?: ProcessesLoadOptions) => Promise<void>
   /**
    * Перечитать список в последнем запрошенном скоупе.
    *
@@ -224,15 +260,47 @@ function sortOrder(byId: Record<string, BackgroundRunRecord>): string[] {
 }
 
 /**
+ * Ключ выборки списка фоновых прогонов: скоуп (`session`/`project`/`all`) +
+ * вид/статус, если они заданы.
+ *
+ * По этому ключу лежат страничные метаданные (`pageMeta`) и срез загруженных
+ * id (`queryIds`), как у терминалов/таймеров. `scopeSessionIds` — клиентский
+ * набор чистки, на ключ не влияет.
+ */
+export function processesQueryKey(options?: ProcessesListOptions): string {
+  const scope = options?.sessionId
+    ? `session:${options.sessionId}`
+    : options?.projectId
+      ? `project:${options.projectId}`
+      : 'all'
+  const parts = [scope]
+  if (options?.kind) parts.push(`kind:${options.kind}`)
+  if (options?.status) parts.push(`status:${options.status}`)
+  return parts.join('|')
+}
+
+/** Селектор: страничные метаданные выборки прогонов по ключу опций. */
+export function processesPageMeta(
+  state: { pageMeta: Record<string, ProcessesPageMeta> },
+  options?: ProcessesListOptions,
+): ProcessesPageMeta | undefined {
+  return state.pageMeta?.[processesQueryKey(options)]
+}
+
+/**
  * Ключ скоупа запроса блокирующих прогонов.
  *
- * Чистка идёт только внутри **того же** скоупа: записи другого скоупа не
- * удаляются (как и у фонового реестра — от них зависят значки активности).
+ * Чистка идёт только внутри **того же** скоупа и вида: строки `kind`-выборок
+ * (секции «Процессы» и «Саб-агенты» панели) сливаются независимо — иначе
+ * ответ по одному виду вычищал бы блокирующие другого вида.
  */
 function blockingScopeKey(options?: ProcessesListOptions): string {
-  if (options?.sessionId) return `session:${options.sessionId}`
-  if (options?.projectId) return `project:${options.projectId}`
-  return 'all'
+  const scope = options?.sessionId
+    ? `session:${options.sessionId}`
+    : options?.projectId
+      ? `project:${options.projectId}`
+      : 'all'
+  return options?.kind ? `${scope}|kind:${options.kind}` : scope
 }
 
 /**
@@ -246,6 +314,7 @@ function blockingScopeKey(options?: ProcessesListOptions): string {
  * `mergeBlocking`.
  */
 function blockingInScope(run: BlockingRun, options?: ProcessesLoadOptions): boolean {
+  if (options?.kind && run.kind !== options.kind) return false
   if (options?.sessionId) return run.sessionId === options.sessionId
   if (options?.projectId) {
     return !!run.sessionId && (options.scopeSessionIds?.includes(run.sessionId) ?? false)
@@ -279,6 +348,12 @@ function mergeBlocking(
   const next: BlockingRun[] = incoming.map((run) => ({ ...run }))
   for (const run of state.blocking) {
     if (incomingIds.has(run.id)) continue
+    // Ответ `kind`-выборки содержит блокирующие только этого вида — записи
+    // другого вида сохраняем (их ведёт своя секция/выборка).
+    if (options?.kind && run.kind !== options.kind) {
+      next.push(run)
+      continue
+    }
     // Запись принадлежит запрошенному скоупу — сервер её больше не отдаёт,
     // значит прогон завершился.
     if (blockingInScope(run, options)) continue
@@ -307,6 +382,9 @@ function inRequestedScope(
   run: BackgroundRunRecord,
   options?: ProcessesLoadOptions,
 ): boolean {
+  // `kind`-выборка не должна вычищать записи другого вида: секции панели
+  // грузятся отдельными запросами (`kind:'process'`/`kind:'subagent'`).
+  if (options?.kind && run.kind !== options.kind) return false
   if (options?.sessionId) return run.sessionId === options.sessionId
   if (options?.projectId) {
     if (run.projectId === options.projectId) return true
@@ -324,6 +402,19 @@ function listRequestOptions(options?: ProcessesLoadOptions): ProcessesListOption
   if (!options) return undefined
   const { scopeSessionIds: _scopeSessionIds, ...rest } = options
   return rest
+}
+
+/**
+ * Курсор следующей страницы из ответа: каноническое `nextOffset` (форма
+ * `ProcessesWithBlockingResponse`) плюс legacy-поле сервера `next_offset`
+ * (моки/старые обёртки могут отдавать сырую форму ответа).
+ */
+function nextOffsetOf(response: {
+  nextOffset?: number | null
+  next_offset?: number | null
+}): number | null {
+  const value = response.nextOffset ?? response.next_offset
+  return value === undefined ? null : value
 }
 
 /** Статус прогона из поля `state` события (неизвестное — `running`). */
@@ -419,7 +510,7 @@ function loadFailurePatch(
   }
 }
 
-export const useProcessesStore = create<ProcessesState>()((set) => ({
+export const useProcessesStore = create<ProcessesState>()((set, get) => ({
   byId: {},
   order: [],
   blocking: [],
@@ -429,6 +520,8 @@ export const useProcessesStore = create<ProcessesState>()((set) => ({
   blockingKnownIds: [],
   logs: {},
   pendingIds: [],
+  queryIds: {},
+  pageMeta: {},
   listScope: null,
   listLoaded: false,
   error: null,
@@ -443,35 +536,71 @@ export const useProcessesStore = create<ProcessesState>()((set) => ({
     if (inFlight) return inFlight
     const request = (async () => {
       try {
-        const response = await synthApi.listProcessesWithBlocking(requestOptions)
-        const runs = response.runs
+        const queryKey = processesQueryKey(requestOptions)
+        const loadedIds = get().queryIds?.[queryKey]?.length ?? 0
+        // Развёрнутое окно: пользователь уже догружал страницы — поллинг
+        // перечитывает то же окно (в пределах потолка страницы сервера),
+        // иначе «Показать ещё» сбрасывалось бы каждые 5 с (см.
+        // `terminalsStore.load`/`timersStore.load`).
+        const windowRequest =
+          loadedIds > LIST_PAGE_DEFAULT
+            ? { ...requestOptions, limit: Math.min(loadedIds, LIST_PAGE_MAX) }
+            : requestOptions
+        const response = await synthApi.listProcessesWithBlocking(windowRequest)
+        const runs = response.runs ?? []
+        const fetchedIds = runs.map((run) => run.id)
+        const total = response.total ?? runs.length
+        const responseNextOffset = nextOffsetOf(response)
+        const requestLimit = windowRequest?.limit ?? LIST_PAGE_DEFAULT
+        const requestOffset = windowRequest?.offset ?? 0
         set((s) => {
           const byId: Record<string, BackgroundRunRecord> = { ...s.byId }
-          const fetched = new Set(runs.map((run) => run.id))
+          const fetched = new Set(fetchedIds)
           for (const run of runs) {
             byId[run.id] = { ...byId[run.id], ...run }
           }
-          // Записи, которых больше нет в ответе сервера, убираем — но только
-          // **в том скоупе, который запросили**: ответ отфильтрован сервером,
-          // и записи других сессий/проектов в нём не приходят вовсе. Иначе
-          // открытая панель «Процессы» вычищала бы из общего реестра чужие
-          // записи (от них зависят значки активности в дереве сессий).
-          // Кроме тех, что пришли из live-событий и ещё не видны в списке
-          // (событие могло прийти раньше ответа сервера).
-          for (const [id, run] of Object.entries(byId)) {
-            if (fetched.has(id)) continue
-            if (s.pendingIds.includes(id)) continue
-            if (!inRequestedScope(run, options)) continue
-            delete byId[id]
+          const prevIds = s.queryIds?.[queryKey] ?? []
+          // Окно покрывает весь загруженный срез → записи среза, которых
+          // сервер больше не отдаёт, убираем. Окно меньше среза (срез длиннее
+          // потолка страницы) → не чистим: догруженные страницы не должны
+          // пропадать на поллинге.
+          const windowEnd = requestOffset + requestLimit
+          const prune = windowEnd >= prevIds.length
+          if (prune) {
+            // Записи, которых больше нет в ответе сервера, убираем — но только
+            // **в том скоупе и виде, которые запросили**: ответ отфильтрован
+            // сервером, и записи других сессий/проектов/видов в нём не
+            // приходят вовсе. Иначе открытая панель «Процессы» вычищала бы из
+            // общего реестра чужие записи (от них зависят значки активности в
+            // дереве сессий). Записи из live-событий (ещё не подтверждённые
+            // сервером) не трогаем: ответ мог уйти до их появления.
+            for (const [id, run] of Object.entries(byId)) {
+              if (fetched.has(id)) continue
+              if (s.pendingIds.includes(id)) continue
+              if (!inRequestedScope(run, options)) continue
+              delete byId[id]
+            }
           }
+          // Догруженная страница дописывается в конец среза: порядок среза —
+          // серверный (страницы идут одна за другой), по нему считается окно.
+          const nextIds = prune
+            ? fetchedIds
+            : [...prevIds, ...fetchedIds.filter((id) => !prevIds.includes(id))]
+          const nextOffset =
+            responseNextOffset === null ? null : Math.max(responseNextOffset, nextIds.length)
           return {
             byId,
             order: sortOrder(byId),
-            ...mergeBlocking(s, options, response.blocking),
+            ...mergeBlocking(s, options, response.blocking ?? []),
             blockingLoaded: true,
             blockingScope: options ?? null,
             listScope: options ?? null,
             listLoaded: true,
+            queryIds: { ...(s.queryIds ?? {}), [queryKey]: nextIds },
+            pageMeta: {
+              ...(s.pageMeta ?? {}),
+              [queryKey]: { total, nextOffset, loadingMore: false },
+            },
             pendingIds: s.pendingIds.filter((id) => !fetched.has(id)),
             error: null,
             stalledAt: null,
@@ -487,6 +616,72 @@ export const useProcessesStore = create<ProcessesState>()((set) => ({
     return request
   },
 
+  loadMore: (options) => {
+    const requestOptions = listRequestOptions(options)
+    const queryKey = processesQueryKey(requestOptions)
+    const existing = loadMoreInFlight.get(queryKey)
+    if (existing) return existing
+    const meta = get().pageMeta?.[queryKey]
+    const offset = meta?.nextOffset
+    // Страниц больше нет (или выборку ещё не читали) — догружать нечего.
+    if (meta === undefined || offset === null || offset === undefined) {
+      return Promise.resolve()
+    }
+    const request = (async () => {
+      set((s) => ({
+        pageMeta: {
+          ...(s.pageMeta ?? {}),
+          [queryKey]: { total: meta.total, nextOffset: offset, loadingMore: true },
+        },
+        error: null,
+      }))
+      try {
+        const response = await synthApi.listProcessesWithBlocking({ ...requestOptions, offset })
+        const runs = response.runs ?? []
+        const fetchedIds = runs.map((run) => run.id)
+        set((s) => {
+          const byId: Record<string, BackgroundRunRecord> = { ...s.byId }
+          for (const run of runs) {
+            byId[run.id] = { ...byId[run.id], ...run }
+          }
+          const prevIds = s.queryIds?.[queryKey] ?? []
+          const seen = new Set(prevIds)
+          const nextIds = [...prevIds, ...fetchedIds.filter((id) => !seen.has(id))]
+          const total = response.total ?? meta.total
+          const rawNext = nextOffsetOf(response)
+          const nextOffset = rawNext === null ? null : Math.max(rawNext, nextIds.length)
+          return {
+            byId,
+            order: sortOrder(byId),
+            queryIds: { ...(s.queryIds ?? {}), [queryKey]: nextIds },
+            pageMeta: {
+              ...(s.pageMeta ?? {}),
+              [queryKey]: { total, nextOffset, loadingMore: false },
+            },
+            pendingIds: s.pendingIds.filter((id) => !fetchedIds.includes(id)),
+            error: null,
+          }
+        })
+      } catch (err) {
+        set((s) => ({
+          error: err instanceof Error ? err.message : String(err),
+          pageMeta: {
+            ...(s.pageMeta ?? {}),
+            [queryKey]: {
+              total: meta.total,
+              nextOffset: meta.nextOffset,
+              loadingMore: false,
+            },
+          },
+        }))
+      } finally {
+        loadMoreInFlight.delete(queryKey)
+      }
+    })()
+    loadMoreInFlight.set(queryKey, request)
+    return request
+  },
+
   refreshList: async () => {
     const state = useProcessesStore.getState()
     if (!state.listLoaded) return
@@ -495,11 +690,18 @@ export const useProcessesStore = create<ProcessesState>()((set) => ({
 
   refreshBlocking: async (options) => {
     const state = useProcessesStore.getState()
-    const scope = options ?? state.blockingScope ?? undefined
+    let scope = options ?? state.blockingScope ?? undefined
+    // Неявный рефреш (без явных опций) после `kind`-выборок панели идёт по
+    // всему последнему скоупу, без `kind`: иначе ответ одной секции не снял
+    // бы завершившийся блокирующий прогон другой до следующего поллинга.
+    if (!options && scope?.kind) {
+      const { kind: _kind, ...rest } = scope
+      scope = Object.keys(rest).length > 0 ? rest : undefined
+    }
     try {
       const response = await synthApi.listProcessesWithBlocking(scope)
       set((s) => ({
-        ...mergeBlocking(s, scope, response.blocking),
+        ...mergeBlocking(s, scope, response.blocking ?? []),
         blockingLoaded: true,
         blockingScope: scope ?? null,
       }))
@@ -655,6 +857,8 @@ export const useProcessesStore = create<ProcessesState>()((set) => ({
       blockingKnownIds: [],
       logs: {},
       pendingIds: [],
+      queryIds: {},
+      pageMeta: {},
       listScope: null,
       listLoaded: false,
       error: null,

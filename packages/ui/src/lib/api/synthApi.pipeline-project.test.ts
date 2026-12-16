@@ -255,14 +255,15 @@ describe('pipelineProjectApi — страницы пайплайнов, прог
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
-  it('listPipelineRunsPage: GET .../runs — страница прогонов с курсором', async () => {
+  it('listPipelineRunsPage: GET .../runs — страница прогонов с total и курсором', async () => {
     fetchMock.mockResolvedValue(
-      jsonResponse({ runs: [RUN], offset: 0, limit: 100, next_offset: 1 }),
+      jsonResponse({ runs: [RUN], total: 3, offset: 0, limit: 100, next_offset: 1 }),
     )
 
     const page = await synthApi.listPipelineRunsPage('p1', 'pl1', { limit: 100, offset: 0 })
 
     expect(page.runs).toHaveLength(1)
+    expect(page.total).toBe(3)
     expect(page.next_offset).toBe(1)
   })
 

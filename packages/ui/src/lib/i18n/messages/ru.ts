@@ -1447,6 +1447,13 @@ export const dict = {
   // PROP-145: вкладка «Секреты» заняла имя у словаря обфускации (ADR-036).
   // Сессионная вкладка в режиме выделенного проекта — сессии нет.
   'rightPanel.tab.requiresSession': 'Нужна сессия',
+  // Пагинация списков правой панели: порция 20, ряд кнопок как в футере группы проекта.
+  'rightPanel.list.showLabel': 'Показать',
+  'rightPanel.list.showMore': 'ещё {count}',
+  'rightPanel.list.showAll': 'все {count}',
+  'rightPanel.list.showAllNoCount': 'все',
+  'rightPanel.list.collapse': 'Свернуть',
+  'rightPanel.list.loading': 'Загрузка…',
   'rightPanel.stats.projectStats': 'Статистика проекта',
   'rightPanel.stats.sessions': 'Сессий',
   'rightPanel.stats.inputTokens': 'Входные',

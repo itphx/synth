@@ -4,8 +4,10 @@ import type { ProjectLogEntryDto } from '@/lib/api/synthApi'
 import { useI18n } from '@/lib/i18n'
 import { formatDateTime } from '@/lib/formatDate'
 import { MARKDOWN_LIMITS } from '@/lib/markdown/limits'
+import { usePanelPagination } from '@/hooks/usePanelPagination'
 import { cn } from '@/lib/utils'
 import { Icon } from '@/components/icon/Icon'
+import { PanelListFooter } from '../PanelListFooter'
 import { MarkdownEditor } from './MarkdownEditor'
 import { MarkdownText } from './MarkdownText'
 import type { JournalFilters } from './types'
@@ -17,14 +19,12 @@ export interface JournalListProps {
   total?: number
   /** Есть следующая страница. */
   hasMore?: boolean
-  /** Идёт догрузка следующей страницы. */
-  loadingMore?: boolean
   /** Загрузка первой страницы. */
   loading?: boolean
   /** Ошибка загрузки (текст). */
   error?: string | null
-  /** Догрузить следующую страницу. */
-  onLoadMore?: () => void
+  /** Догрузить следующую страницу (промис резолвится после обновления записей). */
+  onLoadMore?: () => void | Promise<void>
   /** Добавить запись (текст). */
   onAdd?: (text: string) => void
   /** Изменить запись (id + текст). */
@@ -57,7 +57,6 @@ export function JournalList({
   entries,
   total,
   hasMore = false,
-  loadingMore = false,
   loading = false,
   error,
   onLoadMore,
@@ -77,6 +76,14 @@ export function JournalList({
   const [draft, setDraft] = useState('')
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editDraft, setEditDraft] = useState('')
+
+  const pagination = usePanelPagination({
+    total: total ?? entries.length,
+    loaded: entries.length,
+    hasMorePages: hasMore,
+    loadPage: onLoadMore ? async () => { await onLoadMore() } : undefined,
+    resetKey: `${filters?.author ?? ''}|${filters?.sessionId ?? ''}|${filters?.date ?? ''}`,
+  })
 
   const submitAdd = () => {
     const text = draft.trim()
@@ -204,7 +211,7 @@ export function JournalList({
 
       {entries.length > 0 && (
         <ul className="flex min-w-0 flex-col gap-1.5" data-testid="journal-entries">
-          {entries.map((entry) => (
+          {entries.slice(0, pagination.shown).map((entry) => (
             <li
               key={entry.id}
               className="flex min-w-0 flex-col gap-1 rounded-md border border-border/60 bg-input px-2 py-1.5"
@@ -276,17 +283,7 @@ export function JournalList({
         </ul>
       )}
 
-      {hasMore && onLoadMore && (
-        <button
-          type="button"
-          onClick={onLoadMore}
-          disabled={loadingMore}
-          data-testid="journal-load-more"
-          className="self-start rounded-lg border border-border px-2 py-1 text-xs font-medium text-foreground transition-colors hover:bg-interactive-hover disabled:opacity-50"
-        >
-          {loadingMore ? t('common.loading') : t('work.journal.loadMore')}
-        </button>
-      )}
+      <PanelListFooter pagination={pagination} testId="journal" />
 
       {total !== undefined && entries.length > 0 && (
         <div className="text-[0.625rem] text-muted-foreground/60" data-testid="journal-total">

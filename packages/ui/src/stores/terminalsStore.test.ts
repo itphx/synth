@@ -212,3 +212,113 @@ describe('стор терминалов (PROP-132)', () => {
     expect(useTerminalsStore.getState().error).toBe('boom')
   })
 })
+
+describe('стор терминалов — страницы списка', () => {
+  beforeEach(() => {
+    useTerminalsStore.setState({
+      terminalsById: {},
+      order: [],
+      queryIds: {},
+      pageMeta: {},
+      loading: false,
+      error: null,
+    })
+    vi.clearAllMocks()
+  })
+
+  it('load сохраняет total и nextOffset выборки', async () => {
+    apiMock.list.mockResolvedValue({
+      terminals: [terminal({ id: 'a' })],
+      total: 120,
+      offset: 0,
+      limit: 50,
+      nextOffset: 50,
+    })
+
+    await useTerminalsStore.getState().load({ projectId: 'p1' })
+
+    const meta = useTerminalsStore.getState().pageMeta['project:p1']
+    expect(meta).toEqual({ total: 120, nextOffset: 50, loadingMore: false })
+  })
+
+  it('loadMore просит offset = nextOffset и дописывает записи в реестр и срез', async () => {
+    apiMock.list.mockResolvedValueOnce({
+      terminals: [terminal({ id: 'a' })],
+      total: 2,
+      offset: 0,
+      limit: 50,
+      nextOffset: 1,
+    })
+    await useTerminalsStore.getState().load({ projectId: 'p1' })
+
+    apiMock.list.mockResolvedValueOnce({
+      terminals: [terminal({ id: 'b', lastActivityAt: 1_700_000_009_000 })],
+      total: 2,
+      offset: 1,
+      limit: 50,
+      nextOffset: null,
+    })
+    await useTerminalsStore.getState().loadMore({ projectId: 'p1' })
+
+    expect(apiMock.list).toHaveBeenLastCalledWith({ projectId: 'p1', offset: 1 })
+    const state = useTerminalsStore.getState()
+    expect(state.queryIds['project:p1']).toEqual(['a', 'b'])
+    expect(Object.keys(state.terminalsById).sort()).toEqual(['a', 'b'])
+    expect(state.pageMeta['project:p1']).toEqual({ total: 2, nextOffset: null, loadingMore: false })
+  })
+
+  it('loadMore без следующей страницы не шлёт запрос', async () => {
+    apiMock.list.mockResolvedValueOnce({
+      terminals: [terminal({ id: 'a' })],
+      total: 1,
+      offset: 0,
+      limit: 50,
+      nextOffset: null,
+    })
+    await useTerminalsStore.getState().load({ projectId: 'p1' })
+    apiMock.list.mockClear()
+
+    await useTerminalsStore.getState().loadMore({ projectId: 'p1' })
+
+    expect(apiMock.list).not.toHaveBeenCalled()
+  })
+
+  it('поллинг (load) не вычищает догруженные страницы и просит то же окно', async () => {
+    // Срез развёрнут до 60 записей (больше дефолтной страницы 50).
+    const first = Array.from({ length: 50 }, (_, i) => terminal({ id: `a${i}` }))
+    const second = Array.from({ length: 10 }, (_, i) => terminal({ id: `b${i}` }))
+    apiMock.list.mockResolvedValueOnce({
+      terminals: first,
+      total: 120,
+      offset: 0,
+      limit: 50,
+      nextOffset: 50,
+    })
+    await useTerminalsStore.getState().load({ projectId: 'p1' })
+    apiMock.list.mockResolvedValueOnce({
+      terminals: second,
+      total: 120,
+      offset: 50,
+      limit: 50,
+      nextOffset: 60,
+    })
+    await useTerminalsStore.getState().loadMore({ projectId: 'p1' })
+    expect(useTerminalsStore.getState().queryIds['project:p1']).toHaveLength(60)
+
+    // Поллинг: сервер отдаёт то же окно в 60 записей.
+    apiMock.list.mockResolvedValueOnce({
+      terminals: [...first, ...second],
+      total: 120,
+      offset: 0,
+      limit: 60,
+      nextOffset: 60,
+    })
+    await useTerminalsStore.getState().load({ projectId: 'p1' })
+
+    expect(apiMock.list).toHaveBeenLastCalledWith({ projectId: 'p1', limit: 60 })
+    const state = useTerminalsStore.getState()
+    expect(state.queryIds['project:p1']).toHaveLength(60)
+    expect(Object.keys(state.terminalsById)).toHaveLength(60)
+    expect(state.pageMeta['project:p1']?.nextOffset).toBe(60)
+  })
+})

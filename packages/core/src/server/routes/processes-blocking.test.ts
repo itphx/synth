@@ -181,7 +181,7 @@ describe('HTTP: блокирующие прогоны (ADR-111 §detach)', () =>
       expect(body.blocking.map((run) => run.id)).toEqual(['blk-1']);
     });
 
-    it('без include ответ не меняется (только runs)', async () => {
+    it('без include ответ не содержит blocking (runs + пагинация)', async () => {
       const { app, sessionManager, setSnapshot } = createHarness();
       await createSession(sessionManager, 'session-1');
       setSnapshot([blockingRun()]);
@@ -189,7 +189,7 @@ describe('HTTP: блокирующие прогоны (ADR-111 §detach)', () =>
       const res = await app.request('/api/v2/processes');
       expect(res.status).toBe(200);
       const body = (await res.json()) as Record<string, unknown>;
-      expect(Object.keys(body)).toEqual(['runs']);
+      expect(Object.keys(body).sort()).toEqual(['limit', 'next_offset', 'offset', 'runs', 'total']);
       expect(body.blocking).toBeUndefined();
     });
 

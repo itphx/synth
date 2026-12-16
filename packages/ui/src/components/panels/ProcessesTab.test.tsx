@@ -198,10 +198,20 @@ beforeEach(() => {
   vi.clearAllMocks()
   mocks.listProcesses.mockResolvedValue([])
   mocks.blocking = []
-  mocks.listProcessesWithBlocking.mockImplementation(async (opts?: unknown) => ({
-    runs: await mocks.listProcesses(opts),
-    blocking: mocks.blocking,
-  }))
+  mocks.listProcessesWithBlocking.mockImplementation(
+    async (opts?: { kind?: string } | undefined) => {
+      // Сервер фильтрует и прогоны, и блокирующие по `kind` (секции панели
+      // грузятся отдельными выборками).
+      const allRuns = await mocks.listProcesses(opts)
+      const runs = opts?.kind
+        ? allRuns.filter((run: Record<string, unknown>) => run.kind === opts.kind)
+        : allRuns
+      const blocking = opts?.kind
+        ? mocks.blocking.filter((run) => run.kind === opts.kind)
+        : mocks.blocking
+      return { runs, blocking }
+    },
+  )
   mocks.listTerminals.mockResolvedValue({
     terminals: [],
     total: 0,
@@ -240,6 +250,8 @@ beforeEach(() => {
     blockingKnownIds: [],
     logs: {},
     pendingIds: [],
+    queryIds: {},
+    pageMeta: {},
     listScope: null,
     listLoaded: false,
     error: null,
@@ -707,19 +719,21 @@ describe('ProcessesTab — повтор восстановления прого�
 })
 
 describe('ProcessesTab — скоуп показа (сессия / проект)', () => {
-  it('список грузится с серверным фильтром сессии', async () => {
+  it('список грузится с серверным фильтром сессии (выборки по видам)', async () => {
     await renderProcesses()
 
-    expect(mocks.listProcesses).toHaveBeenCalledWith({ sessionId: 's1' })
+    expect(mocks.listProcesses).toHaveBeenCalledWith({ sessionId: 's1', kind: 'process' })
+    expect(mocks.listProcesses).toHaveBeenCalledWith({ sessionId: 's1', kind: 'subagent' })
   })
 
   it('после «Весь проект» список перечитывается с фильтром проекта', async () => {
     const container = await renderProcesses()
-    expect(mocks.listProcesses).toHaveBeenLastCalledWith({ sessionId: 's1' })
+    expect(mocks.listProcesses).toHaveBeenCalledWith({ sessionId: 's1', kind: 'process' })
 
     await toggleWholeProject(container)
 
-    expect(mocks.listProcesses).toHaveBeenLastCalledWith({ projectId: 'p1' })
+    expect(mocks.listProcesses).toHaveBeenCalledWith({ projectId: 'p1', kind: 'process' })
+    expect(mocks.listProcesses).toHaveBeenCalledWith({ projectId: 'p1', kind: 'subagent' })
   })
 
   it('в режиме выделенного проекта список грузится с фильтром проекта', async () => {
@@ -732,7 +746,8 @@ describe('ProcessesTab — скоуп показа (сессия / проект)
     await renderProcesses()
 
     // Набор id сессий скоупа — клиентский (на провод не уходит).
-    expect(mocks.listProcesses).toHaveBeenCalledWith({ projectId: 'p1' })
+    expect(mocks.listProcesses).toHaveBeenCalledWith({ projectId: 'p1', kind: 'process' })
+    expect(mocks.listProcesses).toHaveBeenCalledWith({ projectId: 'p1', kind: 'subagent' })
   })
 
   it('карточка прогона дочерней сессии без projectId исчезает, когда сервер её не отдаёт', async () => {
@@ -1060,5 +1075,188 @@ describe('ProcessesTab — терминалы при активной вклад
     await click(container, 'processes-filter-terminal')
     expect(container.querySelector('[data-testid="processes-section-blocking-process"]')).toBeNull()
     expect(container.querySelector('[data-testid="processes-section-blocking-subagent"]')).toBeNull()
+  })
+})
+
+describe('ProcessesTab — пагинация секций (кит правой панели)', () => {
+  /** Свежие первыми: `kind_0` — самый свежий (порядок стора стабилен). */
+  function makeRuns(count: number, kind: 'process' | 'subagent' = 'process') {
+    return Array.from({ length: count }, (_, i) =>
+      makeRun(`${kind}_${i}`, {
+        kind,
+        ...(kind === 'process' ? { command: `cmd ${i}` } : { childSessionId: `child-${i}` }),
+        startedAt: new Date(Date.UTC(2026, 9, 1) + (1000 - i) * 60_000).toISOString(),
+      }),
+    )
+  }
+
+  /**
+   * Серверная пагинация по `offset`/`limit`: страница `pageSize` (дефолт — 50,
+   * как дефолт сервера), `total` выборки и `nextOffset` следующей страницы.
+   */
+  function installPagedMock(allRuns: Array<Record<string, unknown>>, pageSize = 50): void {
+    mocks.listProcessesWithBlocking.mockImplementation(
+      async (opts?: { kind?: string; offset?: number; limit?: number } | undefined) => {
+        const inKind = opts?.kind
+          ? allRuns.filter((run) => run.kind === opts.kind)
+          : allRuns
+        const offset = opts?.offset ?? 0
+        const limit = opts?.limit ?? pageSize
+        const page = inKind.slice(offset, offset + limit)
+        const next = offset + page.length < inKind.length ? offset + page.length : null
+        const blocking = opts?.kind
+          ? mocks.blocking.filter((run) => run.kind === opts.kind)
+          : mocks.blocking
+        return { runs: page, blocking, total: inKind.length, nextOffset: next }
+      },
+    )
+  }
+
+  const items = (container: HTMLElement, kind: 'process' | 'subagent'): Element[] =>
+    Array.from(
+      container.querySelectorAll(`[data-testid="processes-list-${kind}"] > li`),
+    )
+
+  it('порция 20: «ещё N» показывает остаток, «Свернуть» возвращает порцию', async () => {
+    installPagedMock(makeRuns(25, 'process'))
+    const container = await renderProcesses()
+
+    // Все 25 загружены одной страницей (дефолт 50), но показывается порция 20.
+    expect(items(container, 'process')).toHaveLength(20)
+    expect(
+      container.querySelector('[data-testid="processes-section-process-count"]')?.textContent,
+    ).toBe('25')
+    expect(
+      container.querySelector('[data-testid="processes-process-more"]')?.textContent,
+    ).toBe('5 more')
+
+    await click(container, 'processes-process-more')
+    expect(items(container, 'process')).toHaveLength(25)
+    expect(container.querySelector('[data-testid="processes-process-more"]')).toBeNull()
+    expect(container.querySelector('[data-testid="processes-process-collapse"]')).not.toBeNull()
+
+    await click(container, 'processes-process-collapse')
+    expect(items(container, 'process')).toHaveLength(20)
+  })
+
+  it('«ещё» догружает следующую страницу с offset и не дублирует записи', async () => {
+    installPagedMock(makeRuns(70, 'process'))
+    const container = await renderProcesses()
+
+    // Первая страница сервера — 50 записей; первая порция кита — 20.
+    expect(
+      container.querySelector('[data-testid="processes-section-process-count"]')?.textContent,
+    ).toBe('70')
+    expect(items(container, 'process')).toHaveLength(20)
+
+    // Вторая порция (40) укладывается в загруженную страницу — сети нет.
+    await click(container, 'processes-process-more')
+    expect(items(container, 'process')).toHaveLength(40)
+    expect(
+      mocks.listProcessesWithBlocking.mock.calls.some(
+        ([opts]) => opts?.kind === 'process' && opts?.offset !== undefined,
+      ),
+    ).toBe(false)
+
+    // Третья порция (60) выходит за 50 загруженных — догружается страница.
+    await click(container, 'processes-process-more')
+    expect(
+      mocks.listProcessesWithBlocking.mock.calls.some(
+        ([opts]) => opts?.kind === 'process' && opts?.offset === 50,
+      ),
+    ).toBe(true)
+    expect(items(container, 'process')).toHaveLength(60)
+    const ids = items(container, 'process').map((el) => el.getAttribute('data-testid'))
+    expect(new Set(ids).size).toBe(60)
+    // Счётчик секции — серверный total, а не число загруженного.
+    expect(
+      container.querySelector('[data-testid="processes-section-process-count"]')?.textContent,
+    ).toBe('70')
+  })
+
+  it('«все TOTAL» догружает все страницы и раскрывает список', async () => {
+    installPagedMock(makeRuns(130, 'process'))
+    const container = await renderProcesses()
+
+    expect(
+      container.querySelector('[data-testid="processes-section-process-count"]')?.textContent,
+    ).toBe('130')
+    expect(items(container, 'process')).toHaveLength(20)
+
+    await click(container, 'processes-process-all')
+
+    const offsets = mocks.listProcessesWithBlocking.mock.calls
+      .filter(([opts]) => opts?.kind === 'process' && opts?.offset !== undefined)
+      .map(([opts]) => opts.offset)
+    expect(offsets).toEqual([50, 100])
+    expect(items(container, 'process')).toHaveLength(130)
+    expect(container.querySelector('[data-testid="processes-process-collapse"]')).not.toBeNull()
+  })
+
+  it('поллинг не сбрасывает догруженное (окно и показанная порция сохраняются)', async () => {
+    installPagedMock(makeRuns(130, 'process'))
+    const container = await renderProcesses()
+    await click(container, 'processes-process-all')
+    expect(items(container, 'process')).toHaveLength(130)
+
+    // Поллинг панели — тот же `load({ sessionId, kind: 'process' })`.
+    await act(async () => {
+      await useProcessesStore.getState().load({ sessionId: 's1', kind: 'process' })
+    })
+    await flush()
+
+    const lastProcessCall = [...mocks.listProcessesWithBlocking.mock.calls]
+      .reverse()
+      .find(([opts]) => opts?.kind === 'process')
+    expect(lastProcessCall?.[0]).toMatchObject({ sessionId: 's1', kind: 'process', limit: 130 })
+    expect(items(container, 'process')).toHaveLength(130)
+    expect(container.querySelector('[data-testid="processes-process-collapse"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="processes-process-more"]')).toBeNull()
+  })
+
+  it('секции «Процессы» и «Саб-агенты» пагинируются независимо', async () => {
+    installPagedMock([...makeRuns(25, 'process'), ...makeRuns(25, 'subagent')])
+    const container = await renderProcesses()
+
+    expect(items(container, 'process')).toHaveLength(20)
+    expect(items(container, 'subagent')).toHaveLength(20)
+    expect(container.querySelector('[data-testid="processes-process-more"]')?.textContent).toBe(
+      '5 more',
+    )
+    expect(container.querySelector('[data-testid="processes-subagent-more"]')?.textContent).toBe(
+      '5 more',
+    )
+
+    await click(container, 'processes-subagent-more')
+    expect(items(container, 'subagent')).toHaveLength(25)
+    expect(items(container, 'process')).toHaveLength(20)
+  })
+
+  it('блокирующие секции: порция 20 и футеры кита без серверных страниц', async () => {
+    mocks.blocking = Array.from({ length: 25 }, (_, i) => ({
+      id: `blk_p${i}`,
+      kind: 'process',
+      sessionId: 's1',
+      title: `blk ${i}`,
+    }))
+
+    const container = await renderProcesses()
+
+    expect(
+      container.querySelector('[data-testid="processes-section-blocking-process-count"]')
+        ?.textContent,
+    ).toBe('25')
+    const blockingItems = () =>
+      container.querySelectorAll('[data-testid^="processes-blocking-item-"]')
+    expect(blockingItems()).toHaveLength(20)
+    expect(
+      container.querySelector('[data-testid="processes-blocking-process-more"]')?.textContent,
+    ).toBe('5 more')
+
+    await click(container, 'processes-blocking-process-more')
+    expect(blockingItems()).toHaveLength(25)
+    expect(
+      container.querySelector('[data-testid="processes-blocking-process-collapse"]'),
+    ).not.toBeNull()
   })
 })

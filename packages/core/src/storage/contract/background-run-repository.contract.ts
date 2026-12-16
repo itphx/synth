@@ -9,8 +9,8 @@ import type { BackgroundRunRepository } from '../ports/index.js';
  * Проверяется общий для всех backend'ов контракт:
  * - upsert по `id` (полная перезапись записи; `startedAt` иммутабельно,
  *   `updatedAt` — метка вызывающего), чтение, отсутствующая запись — `null`;
- * - список — «свежие первыми» (`startedAt` убыв.), фильтры по «И», потолок
- *   `limit`;
+ * - список — «свежие первыми» (`startedAt` убыв.), фильтры по «И», пагинация
+ *   `limit`/`offset` без пропусков и пересечений;
  * - `remove` — существующая запись удаляется, повтор — `false` (не ошибка);
  * - `prune` — **только терминальные** статусы, метка строго старше отсечки
  *   (граница `before` — равная метка сохраняется), нетерминальный `running`
@@ -81,6 +81,46 @@ export function describeBackgroundRunRepository(
 
       expect((await repo.list({ limit: 2 })).map((r) => r.id)).toEqual(['bgr-3', 'bgr-2']);
       expect((await repo.list({ limit: 1 })).map((r) => r.id)).toEqual(['bgr-3']);
+    });
+
+    it('список: offset/limit — страницы без пропусков и пересечений', async () => {
+      const { repo } = await make();
+      for (let i = 0; i < 5; i += 1) {
+        await repo.save(
+          run(`bgr-${i + 1}`, { startedAt: `2026-01-0${i + 1}T00:00:00.000Z` }),
+        );
+      }
+      const all = (await repo.list()).map((r) => r.id);
+      // Свежие первыми.
+      expect(all).toEqual(['bgr-5', 'bgr-4', 'bgr-3', 'bgr-2', 'bgr-1']);
+
+      const page1 = await repo.list({ limit: 2, offset: 0 });
+      const page2 = await repo.list({ limit: 2, offset: 2 });
+      const page3 = await repo.list({ limit: 2, offset: 4 });
+      const page4 = await repo.list({ limit: 2, offset: 6 });
+      expect(page1.map((r) => r.id)).toEqual(['bgr-5', 'bgr-4']);
+      expect(page2.map((r) => r.id)).toEqual(['bgr-3', 'bgr-2']);
+      expect(page3.map((r) => r.id)).toEqual(['bgr-1']);
+      expect(page4).toEqual([]);
+
+      // Страницы не пересекаются и не теряют записи — вместе дают всю выборку.
+      const collected = [...page1, ...page2, ...page3].map((r) => r.id);
+      expect(new Set(collected).size).toBe(all.length);
+      expect(collected).toEqual(all);
+
+      // Смещение без лимита — хвост выборки от смещения.
+      expect((await repo.list({ offset: 3 })).map((r) => r.id)).toEqual(['bgr-2', 'bgr-1']);
+      // Смещение применяется к отфильтрованной выборке (AND-фильтр).
+      await repo.save(
+        run('bgr-proc', {
+          kind: 'process',
+          startedAt: '2026-02-01T00:00:00.000Z',
+        }),
+      );
+      expect((await repo.list({ kind: 'process', limit: 1, offset: 0 })).map((r) => r.id)).toEqual([
+        'bgr-proc',
+      ]);
+      expect(await repo.list({ kind: 'process', offset: 1 })).toEqual([]);
     });
 
     it('processId и projectId/agentRole/description сохраняются и читаются', async () => {

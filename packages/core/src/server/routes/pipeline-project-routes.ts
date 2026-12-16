@@ -1134,9 +1134,10 @@ export function createPipelineProjectRoutes(
 
   // GET /api/v2/projects/:id/pipelines/:pid/runs — страница прогонов пайплайна.
   //
-  // Ответ — `{runs, offset, limit, next_offset}`. `total` **не отдаётся**: порт
-  // прогонов отдаёт ограниченную выборку (потолок 1000) и не знает точного
-  // числа записей — курсором служит `next_offset`.
+  // Ответ — `{runs, total, offset, limit, next_offset}`. `total` — число
+  // прогонов, доступных порту (порт отдаёт не более 1000 записей — это
+  // потолок выборки, а не точный счёт из БД); курсор следующей страницы —
+  // `next_offset`.
   app.get(
     '/projects/:id/pipelines/:pid/runs',
     auth.requireAuth,
@@ -1183,15 +1184,16 @@ export function createPipelineProjectRoutes(
       const offset = Number.isFinite(parsedOffset) && parsedOffset > 0 ? parsedOffset : 0;
 
       // Порт отдаёт «последние N» без смещения — добираем страницу сами:
-      // забираем `offset + limit + 1` записей (потолок порта — 1000) и режем.
+      // при потолке порта 1000 записей читаем всё доступное и режем по offset.
+      // `total` — сколько прогонов доступно порту (не более 1000).
       const runs = await deps.runs.listRuns({
         pipelineId: record.id,
         ...(status ? { status } : {}),
-        limit: Math.min(offset + limit + 1, 1000),
+        limit: 1000,
       });
       const page = runs.slice(offset, offset + limit);
       const nextOffset = runs.length > offset + limit ? offset + limit : null;
-      return c.json({ runs: page, offset, limit, next_offset: nextOffset });
+      return c.json({ runs: page, total: runs.length, offset, limit, next_offset: nextOffset });
     },
   );
 

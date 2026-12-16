@@ -51,6 +51,12 @@ function resolveLimit(limit: number | undefined): number {
   return Math.min(Math.floor(limit), LIST_MAX_LIMIT);
 }
 
+/** Привести `offset` к допустимому виду: нечисловое/неположительное — 0. */
+function resolveOffset(offset: number | undefined): number {
+  if (offset === undefined || !Number.isFinite(offset) || offset <= 0) return 0;
+  return Math.floor(offset);
+}
+
 /**
  * Статусы, которые можно чистить: только терминальные. Нетерминальные статусы
  * из аргумента игнорируются — `running` не удаляется никогда.
@@ -198,11 +204,14 @@ export class PgBackgroundRunRepository implements BackgroundRunRepository {
       where.push(`project_id = $${params.length}`);
     }
     params.push(resolveLimit(filter?.limit));
+    const limitParam = params.length;
+    params.push(resolveOffset(filter?.offset));
+    const offsetParam = params.length;
     const sql =
       'SELECT * FROM background_runs' +
       (where.length ? ` WHERE ${where.join(' AND ')}` : '') +
       ' ORDER BY started_at DESC, id ASC' +
-      ` LIMIT $${params.length}`;
+      ` LIMIT $${limitParam} OFFSET $${offsetParam}`;
     const rows = await this._deps.connection.query<BackgroundRunRow>(sql, params);
     return rows.map(toBackgroundRun);
   }

@@ -132,6 +132,15 @@ function timersPage(timers: Timer[]) {
   return { timers, total: timers.length, offset: 0, limit: 50, next_offset: null }
 }
 
+/**
+ * Страница `GET /timers/:id/firings` (серверная форма ответа).
+ *
+ * `AutomationTab` читает `firings`/`total`/`next_offset` страницы (ADR-118 §4).
+ */
+function firingsPage(firings: unknown[], total = firings.length, nextOffset: number | null = null) {
+  return { firings, total, offset: 0, limit: 20, next_offset: nextOffset }
+}
+
 /** Установить значение контролируемого input/textarea так, как это делает React. */
 function setInputValue(el: HTMLInputElement | HTMLTextAreaElement, value: string): void {
   const proto =
@@ -198,7 +207,7 @@ beforeEach(() => {
   mocks.stopTimer.mockResolvedValue(timer({ status: 'cancelled' }))
   mocks.resumeTimer.mockResolvedValue(timer({ status: 'active' }))
   mocks.removeTimer.mockResolvedValue(undefined)
-  mocks.getTimerFirings.mockResolvedValue([])
+  mocks.getTimerFirings.mockResolvedValue(firingsPage([]))
   mocks.getSessions.mockResolvedValue([SESSION, SESSION_TWO])
   mocks.getProjects.mockResolvedValue([PROJECT])
   mocks.getProjectsPage.mockResolvedValue({
@@ -277,7 +286,12 @@ describe('AutomationTab — секции и счётчики', () => {
   })
 
   it('счётчики секций — просто число записей', async () => {
-    mocks.listTimers.mockResolvedValue(timersPage([timer(), timer({ id: 'tmr_2', kind: 'alarm' })]))
+    // Сервер фильтрует выборку по `kind` — как настоящий (секции пагинируются
+    // независимо, у каждой своя выборка).
+    const all = [timer(), timer({ id: 'tmr_2', kind: 'alarm' })]
+    mocks.listTimers.mockImplementation(async (options?: { kind?: string }) =>
+      timersPage(options?.kind ? all.filter((item) => item.kind === options.kind) : all),
+    )
 
     const container = await renderTab()
 
@@ -543,13 +557,93 @@ describe('AutomationTab — история', () => {
     await click(query(container, 'automation-history-tmr_1-toggle'))
 
     await waitFor(() => {
-      expect(mocks.getTimerFirings).toHaveBeenCalledWith('tmr_1')
+      expect(mocks.getTimerFirings).toHaveBeenCalledWith('tmr_1', { offset: 0, limit: 20 })
     })
   })
 })
 
-describe('AutomationTab — редакторы', () => {
-  it('кнопка «+» в секции расписаний открывает модалку', async () => {
+describe('AutomationTab — пагинация списков', () => {
+  /** Срабатывание таймера (серверная форма). */
+  function firing(id: string) {
+    return {
+      id,
+      timerId: 'tmr_1',
+      firedAt: '2026-10-09T03:15:00.000Z',
+      scheduledFor: '2026-10-09T03:15:00.000Z',
+      lagMs: 0,
+      outcome: 'delivered',
+      sessionId: 's1',
+    }
+  }
+
+  it('секция «Таймеры» показывает порцию 20 и догружает следующую страницу', async () => {
+    const first = Array.from({ length: 20 }, (_, i) => timer({ id: `tmr_a${i}` }))
+    const second = Array.from({ length: 5 }, (_, i) => timer({ id: `tmr_b${i}` }))
+    mocks.listTimers.mockImplementation(
+      async (options?: { kind?: string; offset?: number }) => {
+        if (options?.kind !== 'timer') return timersPage([])
+        if (options?.offset) {
+          return { timers: second, total: 25, offset: 20, limit: 20, next_offset: null }
+        }
+        return { timers: first, total: 25, offset: 0, limit: 20, next_offset: 20 }
+      },
+    )
+
+    const container = await renderTab()
+    const cards = (): number =>
+      container.querySelectorAll('[data-testid="automation-list-timer"] > li').length
+
+    // Показана первая порция (20), хотя на сервере 25 — остальное за «ещё».
+    expect(cards()).toBe(20)
+    expect(query(container, 'automation-section-timer-count')?.textContent).toBe('25')
+    expect(query(container, 'automation-timers-footer')).not.toBeNull()
+    // Секция будильников пуста — футера у неё нет.
+    expect(query(container, 'automation-alarms-footer')).toBeNull()
+
+    await click(query(container, 'automation-timers-more'))
+    await waitFor(() => {
+      expect(mocks.listTimers).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: 'timer', offset: 20 }),
+      )
+    })
+    expect(cards()).toBe(25)
+    expect(query(container, 'automation-item-tmr_b0')).not.toBeNull()
+    expect(query(container, 'automation-timers-more')).toBeNull()
+    expect(query(container, 'automation-timers-collapse')).not.toBeNull()
+  })
+
+  it('история срабатываний таймера пагинируется по страницам сервера', async () => {
+    mocks.listTimers.mockImplementation(async (options?: { kind?: string }) =>
+      options?.kind === 'timer' ? timersPage([timer()]) : timersPage([]),
+    )
+    const firstPage = Array.from({ length: 20 }, (_, i) => firing(`tmf_a${i}`))
+    const secondPage = Array.from({ length: 5 }, (_, i) => firing(`tmf_b${i}`))
+    mocks.getTimerFirings.mockImplementation(
+      async (_id: string, params?: { offset?: number }) =>
+        params?.offset
+          ? firingsPage(secondPage, 25, null)
+          : firingsPage(firstPage, 25, 20),
+    )
+
+    const container = await renderTab()
+    await click(query(container, 'automation-history-tmr_1-toggle'))
+
+    await waitFor(() => {
+      expect(container.querySelectorAll('[data-testid^="automation-history-tmr_1-entry-"]')).toHaveLength(20)
+    })
+    expect(query(container, 'automation-firings-footer')).not.toBeNull()
+
+    await click(query(container, 'automation-firings-more'))
+
+    await waitFor(() => {
+      expect(mocks.getTimerFirings).toHaveBeenCalledWith('tmr_1', { offset: 20, limit: 20 })
+    })
+    expect(query(container, 'automation-history-tmr_1-entry-tmf_b0')).not.toBeNull()
+    expect(container.querySelectorAll('[data-testid^="automation-history-tmr_1-entry-"]')).toHaveLength(25)
+  })
+})
+
+describe('AutomationTab — редакторы', () => {  it('кнопка «+» в секции расписаний открывает модалку', async () => {
     const container = await renderTab()
 
     await click(query(container, 'automation-add-schedule'))

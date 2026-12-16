@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react'
 import { synthApi, type MemoryProviderStats as MemoryProviderStatsDto } from '@/lib/api/synthApi'
 import { useI18n } from '@/lib/i18n'
 import { Icon } from '@/components/icon/Icon'
-import { Row, errorMessageOf } from './shared'
+import { Row, codeOf, errorMessageOf } from './shared'
 import { PanelBlock } from '../PanelSection'
 import { usePanelTabLoading } from '../PanelTab'
 
@@ -24,6 +24,7 @@ export const MemoryProviderStatsSection: React.FC<{
   const [stats, setStats] = useState<MemoryProviderStatsDto | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [providerNotFound, setProviderNotFound] = useState(false)
   const [expanded, setExpanded] = useState(false)
 
   // Загрузка статистики — общей полосой вкладки, без строки в потоке.
@@ -33,6 +34,7 @@ export const MemoryProviderStatsSection: React.FC<{
     let cancelled = false
     setLoading(true)
     setError(null)
+    setProviderNotFound(false)
     synthApi
       .getProviderStats(providerName, projectId)
       .then((result) => {
@@ -41,6 +43,12 @@ export const MemoryProviderStatsSection: React.FC<{
       .catch((err) => {
         if (!cancelled) {
           setStats(null)
+          // Провайдер мог исчезнуть между срезом памяти и запросом статистики —
+          // это не сбой загрузки: блок не показываем и ошибку не рисуем.
+          if (codeOf(err) === 'MEMORY_PROVIDER_NOT_FOUND') {
+            setProviderNotFound(true)
+            return
+          }
           setError(
             t('rightPanel.memory.stats.error', {
               error: errorMessageOf(err, t('common.error')),
@@ -55,6 +63,8 @@ export const MemoryProviderStatsSection: React.FC<{
       cancelled = true
     }
   }, [providerName, projectId, reloadKey, t])
+
+  if (!stats && providerNotFound) return null
 
   return (
     <PanelBlock title={t('rightPanel.memory.stats.title')}>

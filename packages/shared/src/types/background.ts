@@ -112,4 +112,6 @@ export interface BackgroundRunFilter {
   projectId?: string;
   /** Потолок выборки (свежие первыми). */
   limit?: number;
+  /** Смещение выборки (сколько записей пропустить; по умолчанию 0). */
+  offset?: number;
 }

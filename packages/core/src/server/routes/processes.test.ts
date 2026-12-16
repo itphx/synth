@@ -202,6 +202,128 @@ describe('HTTP: реестр фоновых прогонов (PROP-096/097)', ()
       const body = (await res.json()) as { runs: BackgroundRunRecord[] };
       expect(body.runs.map((r) => r.id)).toEqual(['bgr_1']);
     });
+
+    it('GET / — страницы offset/limit: без дублей и пропусков, total и next_offset', async () => {
+      const { app, backgroundRuns, sessionManager } = createHarness();
+      await createSession(sessionManager, 'session-1');
+      for (let i = 0; i < 7; i += 1) {
+        await backgroundRuns.save(
+          run(`bgr_${i}`, { startedAt: `2026-01-0${i + 1}T00:00:00.000Z` }),
+        );
+      }
+      type PageBody = {
+        runs: BackgroundRunRecord[];
+        total: number;
+        offset: number;
+        limit: number;
+        next_offset: number | null;
+      };
+
+      const first = await app.request('/api/v2/processes?limit=3&offset=0');
+      expect(first.status).toBe(200);
+      const firstBody = (await first.json()) as PageBody;
+      expect(firstBody.total).toBe(7);
+      expect(firstBody.offset).toBe(0);
+      expect(firstBody.limit).toBe(3);
+      expect(firstBody.next_offset).toBe(3);
+      expect(firstBody.runs.map((r) => r.id)).toEqual(['bgr_6', 'bgr_5', 'bgr_4']);
+
+      const second = await app.request('/api/v2/processes?limit=3&offset=3');
+      const secondBody = (await second.json()) as PageBody;
+      expect(secondBody.total).toBe(7);
+      expect(secondBody.offset).toBe(3);
+      expect(secondBody.next_offset).toBe(6);
+      expect(secondBody.runs.map((r) => r.id)).toEqual(['bgr_3', 'bgr_2', 'bgr_1']);
+
+      const last = await app.request('/api/v2/processes?limit=3&offset=6');
+      const lastBody = (await last.json()) as PageBody;
+      expect(lastBody.total).toBe(7);
+      expect(lastBody.next_offset).toBeNull();
+      expect(lastBody.runs.map((r) => r.id)).toEqual(['bgr_0']);
+
+      // Склейка страниц даёт полную выборку: ни дублей, ни пропусков.
+      const collected = [...firstBody.runs, ...secondBody.runs, ...lastBody.runs].map((r) => r.id);
+      expect(new Set(collected).size).toBe(7);
+      expect(collected).toEqual(['bgr_6', 'bgr_5', 'bgr_4', 'bgr_3', 'bgr_2', 'bgr_1', 'bgr_0']);
+    });
+
+    it('GET / — total = число видимых; скрытые чужие сессии не входят', async () => {
+      const { app, backgroundRuns, sessionManager } = createHarness({
+        isAllowed: (sessionId) => sessionId === 'session-1',
+      });
+      await createSession(sessionManager, 'session-1');
+      await createSession(sessionManager, 'session-2');
+      for (let i = 0; i < 3; i += 1) {
+        await backgroundRuns.save(
+          run(`bgr_vis_${i}`, {
+            sessionId: 'session-1',
+            startedAt: `2026-01-0${i + 1}T00:00:00.000Z`,
+          }),
+        );
+      }
+      for (let i = 0; i < 2; i += 1) {
+        await backgroundRuns.save(
+          run(`bgr_hidden_${i}`, {
+            sessionId: 'session-2',
+            startedAt: `2026-02-0${i + 1}T00:00:00.000Z`,
+          }),
+        );
+      }
+
+      const page1 = await app.request('/api/v2/processes?limit=1&offset=0');
+      const body1 = (await page1.json()) as {
+        runs: BackgroundRunRecord[];
+        total: number;
+        next_offset: number | null;
+      };
+      expect(body1.total).toBe(3);
+      expect(body1.runs.map((r) => r.id)).toEqual(['bgr_vis_2']);
+      expect(body1.next_offset).toBe(1);
+
+      const page2 = await app.request('/api/v2/processes?limit=2&offset=1');
+      const body2 = (await page2.json()) as {
+        runs: BackgroundRunRecord[];
+        total: number;
+        next_offset: number | null;
+      };
+      expect(body2.total).toBe(3);
+      expect(body2.runs.map((r) => r.id)).toEqual(['bgr_vis_1', 'bgr_vis_0']);
+      expect(body2.next_offset).toBeNull();
+    });
+
+    it('GET / — offset за пределами выборки: пустой runs и next_offset=null', async () => {
+      const { app, backgroundRuns, sessionManager } = createHarness();
+      await createSession(sessionManager, 'session-1');
+      await backgroundRuns.save(run('bgr_1'));
+      await backgroundRuns.save(run('bgr_2'));
+
+      const res = await app.request('/api/v2/processes?offset=10&limit=2');
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as {
+        runs: BackgroundRunRecord[];
+        total: number;
+        offset: number;
+        limit: number;
+        next_offset: number | null;
+      };
+      expect(body.runs).toEqual([]);
+      expect(body.total).toBe(2);
+      expect(body.offset).toBe(10);
+      expect(body.limit).toBe(2);
+      expect(body.next_offset).toBeNull();
+    });
+
+    it('GET / — нечисловой/отрицательный/дробный offset → 400 VALIDATION_ERROR', async () => {
+      const { app } = createHarness();
+      for (const bad of ['abc', '-1', '1.5']) {
+        const res = await app.request(`/api/v2/processes?offset=${bad}`);
+        expect(res.status, `offset=${bad}`).toBe(400);
+        expect(
+          ((await res.json()) as { error: { code: string } }).error.code,
+          `offset=${bad}`,
+        ).toBe('VALIDATION_ERROR');
+      }
+    });
   });
 
   describe('деталь прогона', () => {

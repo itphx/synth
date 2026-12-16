@@ -47,6 +47,36 @@ describe('processesApi — дедлайны чтений', () => {
     expect(callOptions(0).timeoutMs).toBeGreaterThanOrEqual(LONG_TIMEOUT_MS)
   })
 
+  it('list ставит offset в query-строку', async () => {
+    await processesApi.list({ sessionId: 's1', limit: 20, offset: 40 })
+
+    expect(mocks.fetchJSON.mock.calls[0]?.[0]).toBe(
+      '/api/v2/processes?sessionId=s1&limit=20&offset=40',
+    )
+  })
+
+  it('listWithBlocking отдаёт total/nextOffset и фоллбеки старого сервера', async () => {
+    mocks.fetchJSON.mockResolvedValue({
+      runs: [{ id: 'r1' }, { id: 'r2' }],
+      blocking: [],
+      total: 5,
+      offset: 2,
+      limit: 2,
+      next_offset: 4,
+    })
+    const paged = await processesApi.listWithBlocking({ offset: 2 })
+    expect(paged.total).toBe(5)
+    expect(paged.nextOffset).toBe(4)
+    expect(mocks.fetchJSON.mock.calls[0]?.[0]).toBe(
+      '/api/v2/processes?offset=2&include=blocking',
+    )
+
+    mocks.fetchJSON.mockResolvedValue({ runs: [{ id: 'r1' }], blocking: [] })
+    const legacy = await processesApi.listWithBlocking()
+    expect(legacy.total).toBe(1)
+    expect(legacy.nextOffset).toBeNull()
+  })
+
   it('logs и blockingLogs читаются с запасом по времени (лог бывает большим)', async () => {
     await processesApi.logs('bgr_1', { offset: 0, limit: 1024 })
     await processesApi.blockingLogs('blk_1', { sessionId: 's1' })

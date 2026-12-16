@@ -213,3 +213,71 @@ describe('secretsStore — мутации и инвалидация', () => {
     expect(api.getSecretsStatus).toHaveBeenCalled()
   })
 })
+
+describe('secretsStore — страницы списка', () => {
+  it('fetchSecrets сохраняет total и next_offset скоупа', async () => {
+    api.listSecrets.mockResolvedValueOnce({
+      secrets: [meta()],
+      total: 120,
+      offset: 0,
+      limit: 100,
+      next_offset: 100,
+    })
+
+    await useSecretsStore.getState().fetchSecrets({ scope: 'instance', projectId: null })
+
+    expect(useSecretsStore.getState().pageMeta[SECRETS_INSTANCE_KEY]).toEqual({
+      total: 120,
+      nextOffset: 100,
+      loadingMore: false,
+    })
+  })
+
+  it('loadMoreSecrets просит offset = nextOffset и дописывает записи без дубликатов', async () => {
+    api.listSecrets.mockResolvedValueOnce({
+      secrets: [meta({ id: 'sec_1', name: 'alpha' })],
+      total: 2,
+      offset: 0,
+      limit: 1,
+      next_offset: 1,
+    })
+    await useSecretsStore.getState().fetchSecrets({ scope: 'instance', projectId: null })
+
+    api.listSecrets.mockResolvedValueOnce({
+      secrets: [meta({ id: 'sec_2', name: 'beta' })],
+      total: 2,
+      offset: 1,
+      limit: 1,
+      next_offset: null,
+    })
+    await useSecretsStore.getState().loadMoreSecrets({ scope: 'instance', projectId: null })
+
+    expect(api.listSecrets).toHaveBeenLastCalledWith(
+      { scope: 'instance', projectId: null },
+      { offset: 1 },
+    )
+    const state = useSecretsStore.getState()
+    expect(state.items[SECRETS_INSTANCE_KEY]?.map((s) => s.name)).toEqual(['alpha', 'beta'])
+    expect(state.pageMeta[SECRETS_INSTANCE_KEY]).toEqual({
+      total: 2,
+      nextOffset: null,
+      loadingMore: false,
+    })
+  })
+
+  it('loadMoreSecrets без следующей страницы не шлёт запрос', async () => {
+    api.listSecrets.mockResolvedValueOnce({
+      secrets: [meta()],
+      total: 1,
+      offset: 0,
+      limit: 100,
+      next_offset: null,
+    })
+    await useSecretsStore.getState().fetchSecrets({ scope: 'instance', projectId: null })
+    api.listSecrets.mockClear()
+
+    await useSecretsStore.getState().loadMoreSecrets({ scope: 'instance', projectId: null })
+
+    expect(api.listSecrets).not.toHaveBeenCalled()
+  })
+})

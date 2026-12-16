@@ -26,14 +26,38 @@ import type { Timer, TimerStatus } from '@/lib/api/synthApi'
  */
 const ACTIVE_LIST_LIMIT = 200
 
+/** Размер страницы списка таймеров по умолчанию (`DEFAULT_LIST_LIMIT` сервера). */
+const LIST_PAGE_DEFAULT = 50
+/** Потолок страницы списка таймеров (`MAX_LIST_LIMIT` сервера). */
+const LIST_PAGE_MAX = 200
+
 /** Статус, при котором таймер ещё ждёт срабатывания. */
 const ACTIVE_STATUS: TimerStatus = 'active'
+
+/** Страничные метаданные выборки таймеров (по ключу выборки). */
+export interface TimersPageMeta {
+  /** Всего записей в выборке (серверный `total`). */
+  total: number
+  /** Смещение следующей страницы (`null` — страниц больше нет). */
+  nextOffset: number | null
+  /** Идёт ли догрузка следующей страницы. */
+  loadingMore: boolean
+}
 
 export interface TimersState {
   /** Записи реестра по id. */
   byId: Record<string, Timer>
   /** id записей в порядке «свежие первыми» (`firesAt` убыв.). */
   order: string[]
+  /**
+   * id записей по ключу выборки (`session:<id>|kind:<вид>` и т.п.).
+   *
+   * Нужны пагинации: по срезу видно, сколько записей выборки уже загружено
+   * (окно поллинга) и какие страницы догружены.
+   */
+  queryIds: Record<string, string[]>
+  /** Страничные метаданные по ключу выборки (`total`/`nextOffset`). */
+  pageMeta: Record<string, TimersPageMeta>
   /**
    * id записей, пришедших из live-событий и ещё не подтверждённых списком
    * сервера.
@@ -51,11 +75,21 @@ export interface TimersState {
   /**
    * Загрузить реестр и слить его с текущим состоянием.
    *
-   * Чистка — **по скоупу запроса**: при `sessionId`/`projectId` убираются
-   * только записи этого скоупа, которых больше нет в ответе; без фильтров —
-   * весь реестр (прежнее поведение).
+   * Чистка — **по скоупу запроса** (`sessionId`/`projectId` + `kind`):
+   * убираются только записи этого скоупа, которых больше нет в ответе.
+   *
+   * Если выборка уже развёрнута (догружены страницы), запрос просит то же окно —
+   * иначе поллинг сузил бы окно до первой страницы и «Показать ещё» сбрасывалось бы.
    */
   load: (options?: TimersLoadOptions) => Promise<void>
+  /**
+   * Догрузить следующую страницу выборки (`offset = nextOffset`).
+   *
+   * Записи дописываются в реестр и в срез выборки, метаданные обновляются.
+   * Промис резолвится **после** обновления стора (этого ждёт цикл догрузки
+   * `usePanelPagination`).
+   */
+  loadMore: (options?: TimersLoadOptions) => Promise<void>
   /**
    * Загрузить **только активные** таймеры инстанса (`status=active`).
    *
@@ -115,9 +149,20 @@ function sortOrder(byId: Record<string, Timer>): string[] {
  * Без фильтра запроса скоуп — весь реестр (прежнее поведение).
  */
 function inRequestedScope(timer: Timer, options?: TimersLoadOptions): boolean {
+  if (options?.kind && timer.kind !== options.kind) return false
   if (options?.sessionId) return timer.sessionId === options.sessionId
   if (options?.projectId) return timer.projectId === options.projectId
   return true
+}
+
+/** Ключ выборки таймеров: скоуп (`session`/`project`/`all`) + вид. */
+export function timersQueryKey(options?: TimersLoadOptions): string {
+  const scope = options?.sessionId
+    ? `session:${options.sessionId}`
+    : options?.projectId
+      ? `project:${options.projectId}`
+      : 'all'
+  return options?.kind ? `${scope}|kind:${options.kind}` : scope
 }
 
 /** Читает строковое поле payload. */
@@ -164,39 +209,68 @@ function statusFromEvent(
   return statusFromPayload(payload)
 }
 
-export const useTimersStore = create<TimersState>()((set) => ({
+export const useTimersStore = create<TimersState>()((set, get) => ({
   byId: {},
   order: [],
   pendingIds: [],
+  queryIds: {},
+  pageMeta: {},
   loading: false,
   error: null,
 
   load: async (options) => {
     set({ loading: true, error: null })
     try {
-      const page = await synthApi.listTimers(options)
+      const key = timersQueryKey(options)
+      const loadedIds = get().queryIds?.[key]?.length ?? 0
+      // Развёрнутое окно: догруженные страницы перечитываем целиком, чтобы
+      // поллинг не отрезал их (см. `terminalsStore.load` — та же схема).
+      const request =
+        loadedIds > LIST_PAGE_DEFAULT
+          ? { ...options, limit: Math.min(loadedIds, LIST_PAGE_MAX) }
+          : options
+      const page = await synthApi.listTimers(request)
+      const fetchedIds = page.timers.map((timer) => timer.id)
       set((s) => {
         const byId: Record<string, Timer> = { ...s.byId }
-        const fetched = new Set(page.timers.map((timer) => timer.id))
+        const fetched = new Set(fetchedIds)
         for (const timer of page.timers) {
           byId[timer.id] = { ...byId[timer.id], ...timer }
         }
-        // Записи, которых больше нет в ответе сервера, убираем — но только
-        // **в том скоупе, который запросили**: ответ отфильтрован сервером,
-        // и записи других сессий/проектов в нём не приходят вовсе. Иначе
-        // открытая панель «Автоматизация» вычищала бы из общего реестра чужие
-        // записи (от них зависят значки активности в дереве сессий).
-        // Записи из live-событий (ещё не подтверждённые сервером) не трогаем:
-        // ответ мог уйти до их появления.
-        for (const [id, timer] of Object.entries(byId)) {
-          if (fetched.has(id)) continue
-          if (s.pendingIds.includes(id)) continue
-          if (!inRequestedScope(timer, options)) continue
-          delete byId[id]
+        const prevIds = s.queryIds?.[key] ?? []
+        // Окно покрывает весь загруженный срез → вычищаем пропавшие записи
+        // скоупа. Окно меньше среза (срез длиннее потолка страницы) — не
+        // трогаем: догруженные страницы не должны пропадать на поллинге.
+        const windowEnd = (page.offset ?? 0) + (page.limit ?? 0)
+        const prune = windowEnd >= prevIds.length
+        if (prune) {
+          // Записи, которых больше нет в ответе сервера, убираем — но только
+          // **в том скоупе, который запросили**: ответ отфильтрован сервером,
+          // и записи других сессий/проектов/видов в нём не приходят вовсе.
+          // Иначе открытая панель «Автоматизация» вычищала бы из общего
+          // реестра чужие записи (от них зависят значки активности в дереве).
+          // Записи из live-событий (ещё не подтверждённые сервером) не трогаем:
+          // ответ мог уйти до их появления.
+          for (const [id, timer] of Object.entries(byId)) {
+            if (fetched.has(id)) continue
+            if (s.pendingIds.includes(id)) continue
+            if (!inRequestedScope(timer, options)) continue
+            delete byId[id]
+          }
         }
+        const nextIds = prune
+          ? fetchedIds
+          : [...prevIds, ...fetchedIds.filter((id) => !prevIds.includes(id))]
+        const nextOffset =
+          page.next_offset === null ? null : Math.max(page.next_offset, nextIds.length)
         return {
           byId,
           order: sortOrder(byId),
+          queryIds: { ...(s.queryIds ?? {}), [key]: nextIds },
+          pageMeta: {
+            ...(s.pageMeta ?? {}),
+            [key]: { total: page.total, nextOffset, loadingMore: false },
+          },
           pendingIds: s.pendingIds.filter((id) => !fetched.has(id)),
           loading: false,
           error: null,
@@ -207,6 +281,54 @@ export const useTimersStore = create<TimersState>()((set) => ({
         loading: false,
         error: err instanceof Error ? err.message : String(err),
       })
+    }
+  },
+
+  loadMore: async (options) => {
+    const key = timersQueryKey(options)
+    const meta = get().pageMeta?.[key]
+    const offset = meta?.nextOffset
+    // Страниц больше нет (или выборку ещё не читали) — догружать нечего.
+    if (offset === null || offset === undefined) return
+    set((s) => ({
+      pageMeta: {
+        ...(s.pageMeta ?? {}),
+        [key]: { total: meta.total, nextOffset: offset, loadingMore: true },
+      },
+      error: null,
+    }))
+    try {
+      const page = await synthApi.listTimers({ ...options, offset })
+      const fetchedIds = page.timers.map((timer) => timer.id)
+      set((s) => {
+        const byId: Record<string, Timer> = { ...s.byId }
+        for (const timer of page.timers) {
+          byId[timer.id] = { ...byId[timer.id], ...timer }
+        }
+        const prevIds = s.queryIds?.[key] ?? []
+        const seen = new Set(prevIds)
+        const nextIds = [...prevIds, ...fetchedIds.filter((id) => !seen.has(id))]
+        const nextOffset =
+          page.next_offset === null ? null : Math.max(page.next_offset, nextIds.length)
+        return {
+          byId,
+          order: sortOrder(byId),
+          queryIds: { ...(s.queryIds ?? {}), [key]: nextIds },
+          pageMeta: {
+            ...(s.pageMeta ?? {}),
+            [key]: { total: page.total, nextOffset, loadingMore: false },
+          },
+          pendingIds: s.pendingIds.filter((id) => !fetchedIds.includes(id)),
+        }
+      })
+    } catch (err) {
+      set((s) => ({
+        error: err instanceof Error ? err.message : String(err),
+        pageMeta: {
+          ...(s.pageMeta ?? {}),
+          [key]: { total: meta.total, nextOffset: meta.nextOffset, loadingMore: false },
+        },
+      }))
     }
   },
 
@@ -316,7 +438,7 @@ export const useTimersStore = create<TimersState>()((set) => ({
   },
 
   clear: () => {
-    set({ byId: {}, order: [], pendingIds: [], loading: false, error: null })
+    set({ byId: {}, order: [], pendingIds: [], queryIds: {}, pageMeta: {}, loading: false, error: null })
   },
 }))
 

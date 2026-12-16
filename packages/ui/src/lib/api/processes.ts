@@ -1,10 +1,10 @@
 // processes: домен API v2 — единый реестр фоновых прогонов (PROP-096/097).
 //
 // Серверный контракт (core, `server/routes/processes.ts`):
-//   GET    /api/v2/processes?sessionId&projectId&kind&status&limit
-//            → { runs: BackgroundRunRecord[] }
+//   GET    /api/v2/processes?sessionId&projectId&kind&status&limit&offset
+//            → { runs: BackgroundRunRecord[], total, offset, limit, next_offset }
 //   GET    /api/v2/processes?…&include=blocking
-//            → { runs: BackgroundRunRecord[], blocking: BlockingRunDto[] }
+//            → { runs: BackgroundRunRecord[], blocking: BlockingRunDto[], total, offset, limit, next_offset }
 //   POST   /api/v2/processes/blocking/:id/stop   → { stopped: true }
 //   GET    /api/v2/processes/blocking/:id/logs?offset&limit
 //            → { content, offset, nextOffset, totalBytes, truncated }
@@ -78,6 +78,8 @@ export interface ProcessesListOptions {
   status?: BackgroundRunStatus
   /** Предел выборки (сервер: дефолт 50, максимум 200). */
   limit?: number
+  /** Смещение выборки (сколько записей пропустить; сервер: с 0). */
+  offset?: number
   /**
    * `blocking` — добавить в ответ блокирующие прогоны (ADR-111 §detach).
    * Другое значение сервер отклоняет (400).
@@ -111,17 +113,29 @@ export interface BlockingRun {
   startedAt?: string
 }
 
-/** Ответ `GET /processes` — реестр фоновых прогонов. */
+/** Ответ `GET /processes` — страница реестра фоновых прогонов (ADR-118 §4). */
 export interface ProcessesListResponse {
   runs: BackgroundRunRecord[]
   /** Аддитивно (`include=blocking`): блокирующие прогоны видимых сессий. */
   blocking?: BlockingRun[]
+  /** Всего записей в видимой выборке (опционально — старые серверы/моки). */
+  total?: number
+  /** Смещение запрошенной страницы. */
+  offset?: number
+  /** Размер запрошенной страницы. */
+  limit?: number
+  /** Курсор следующей страницы (`null` — страниц больше нет). */
+  next_offset?: number | null
 }
 
-/** Ответ `GET /processes?include=blocking` — реестр + блокирующие прогоны. */
+/** Ответ `GET /processes?include=blocking` — страница реестра + блокирующие прогоны. */
 export interface ProcessesWithBlockingResponse {
   runs: BackgroundRunRecord[]
   blocking: BlockingRun[]
+  /** Всего записей в выборке (фоллбек — длина пришедшей страницы). */
+  total?: number
+  /** Курсор следующей страницы (`null` — страниц больше нет). */
+  nextOffset?: number | null
 }
 
 /** Ответ `POST /processes/blocking/:id/stop`. */
@@ -173,6 +187,7 @@ function buildListQuery(options?: ProcessesListOptions): string {
   if (options?.kind) params.set('kind', options.kind)
   if (options?.status) params.set('status', options.status)
   if (options?.limit !== undefined) params.set('limit', String(options.limit))
+  if (options?.offset !== undefined) params.set('offset', String(options.offset))
   if (options?.include) params.set('include', options.include)
   const query = params.toString()
   return query ? `?${query}` : ''
@@ -201,7 +216,13 @@ export const processesApi = {
       `${BASE_URL}/processes${buildListQuery({ ...options, include: 'blocking' })}`,
       { timeoutMs: PROCESSES_READ_TIMEOUT_MS },
     )
-    return { runs: response.runs ?? [], blocking: response.blocking ?? [] }
+    const runs = response.runs ?? []
+    return {
+      runs,
+      blocking: response.blocking ?? [],
+      total: response.total ?? runs.length,
+      nextOffset: response.next_offset ?? null,
+    }
   },
 
   /** GET /processes/:id — деталь фонового прогона. */

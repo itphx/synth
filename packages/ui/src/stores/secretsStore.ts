@@ -74,9 +74,21 @@ export function secretsErrorMessage(err: unknown, fallbackKey = 'secrets.error.g
 /** Список метаданных секретов скоупа — по ключу скоупа. */
 type SecretsByScope = Record<string, VaultSecretMeta[]>
 
+/** Страничные метаданные списка секретов (по ключу скоупа). */
+export interface SecretsPageMeta {
+  /** Всего записей в скоупе (серверный `total`). */
+  total: number
+  /** Смещение следующей страницы (`null` — страниц больше нет). */
+  nextOffset: number | null
+  /** Идёт ли догрузка следующей страницы. */
+  loadingMore: boolean
+}
+
 interface SecretsStore {
   /** Списки по скоупам: `instance` либо `projectId` (значений в них нет). */
   items: SecretsByScope
+  /** Страничные метаданные списков — по ключу скоупа (`total`/`nextOffset`). */
+  pageMeta: Record<string, SecretsPageMeta>
   /** Ссылки потребителей по id секрета (`GET /secrets/:id/refs`). */
   refs: Record<string, VaultSecretRef[]>
   /** Идёт ли чтение списка скоупа. */
@@ -96,6 +108,14 @@ interface SecretsStore {
   revision: number
 
   fetchSecrets: (ref: VaultSecretScopeRef) => Promise<void>
+  /**
+   * Догрузить следующую страницу списка скоупа (`offset = nextOffset`).
+   *
+   * Записи дописываются в `items[key]` (с дедупликацией по id), метаданные
+   * страницы обновляются. Промис резолвится **после** обновления стора —
+   * этого ждёт цикл догрузки `usePanelPagination`.
+   */
+  loadMoreSecrets: (ref: VaultSecretScopeRef) => Promise<void>
   fetchStatus: () => Promise<void>
   /** Ссылки секрета; результат кладётся в `refs[id]` и возвращается. */
   fetchRefs: (ref: VaultSecretScopeRef, id: string) => Promise<VaultSecretRef[]>
@@ -133,6 +153,7 @@ function sortByName(items: VaultSecretMeta[]): VaultSecretMeta[] {
 
 export const useSecretsStore = create<SecretsStore>((set, get) => ({
   items: {},
+  pageMeta: {},
   refs: {},
   loading: {},
   error: {},
@@ -150,6 +171,14 @@ export const useSecretsStore = create<SecretsStore>((set, get) => ({
       const page = await synthApi.listSecrets(ref)
       set((s) => ({
         items: { ...s.items, [key]: sortByName(page.secrets) },
+        pageMeta: {
+          ...(s.pageMeta ?? {}),
+          [key]: {
+            total: page.total ?? page.secrets.length,
+            nextOffset: page.next_offset ?? null,
+            loadingMore: false,
+          },
+        },
         loading: { ...s.loading, [key]: false },
       }))
     } catch (err) {
@@ -158,6 +187,48 @@ export const useSecretsStore = create<SecretsStore>((set, get) => ({
         // показанные метаданные (у значений тут ничего не теряется).
         error: { ...s.error, [key]: secretsErrorMessage(err, 'secrets.error.load') },
         loading: { ...s.loading, [key]: false },
+      }))
+    }
+  },
+
+  loadMoreSecrets: async (ref) => {
+    const key = secretsScopeKey(ref)
+    const meta = get().pageMeta?.[key]
+    const offset = meta?.nextOffset
+    // Страниц больше нет (или список ещё не читали) — догружать нечего.
+    if (offset === null || offset === undefined) return
+    set((s) => ({
+      pageMeta: {
+        ...(s.pageMeta ?? {}),
+        [key]: { total: meta.total, nextOffset: offset, loadingMore: true },
+      },
+      error: { ...s.error, [key]: null },
+    }))
+    try {
+      const page = await synthApi.listSecrets(ref, { offset })
+      set((s) => {
+        const existing = s.items[key] ?? []
+        const seen = new Set(existing.map((item) => item.id))
+        const added = page.secrets.filter((item) => !seen.has(item.id))
+        return {
+          items: { ...s.items, [key]: sortByName([...existing, ...added]) },
+          pageMeta: {
+            ...(s.pageMeta ?? {}),
+            [key]: {
+              total: page.total ?? existing.length + added.length,
+              nextOffset: page.next_offset ?? null,
+              loadingMore: false,
+            },
+          },
+        }
+      })
+    } catch (err) {
+      set((s) => ({
+        error: { ...s.error, [key]: secretsErrorMessage(err, 'secrets.error.load') },
+        pageMeta: {
+          ...(s.pageMeta ?? {}),
+          [key]: { total: meta.total, nextOffset: meta.nextOffset, loadingMore: false },
+        },
       }))
     }
   },
@@ -280,5 +351,5 @@ export const useSecretsStore = create<SecretsStore>((set, get) => ({
   },
 
   reset: () =>
-    set({ items: {}, refs: {}, loading: {}, error: {}, status: null, statusError: null }),
+    set({ items: {}, pageMeta: {}, refs: {}, loading: {}, error: {}, status: null, statusError: null }),
 }))

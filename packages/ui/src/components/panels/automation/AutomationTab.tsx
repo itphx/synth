@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+// `flushSync` — чтобы цикл догрузки кита пагинации увидел новую длину списка в
+// props (стор обновляется вне React; см. `loadNextTimerPage`).
+import { flushSync } from 'react-dom'
 
 import type { Schedule, Timer } from '@itphx/synth-shared/types'
 import { synthApi } from '@/lib/api/synthApi'
 import { useI18n, type I18nKey } from '@/lib/i18n'
 import { useNotification } from '@/hooks/useNotification'
+import { usePanelPagination } from '@/hooks/usePanelPagination'
 import { confirm } from '@/lib/confirm'
 import { formatDateTime } from '@/lib/formatDate'
 import { formatDuration } from '@/lib/formatStats'
@@ -18,13 +22,24 @@ import {
 } from '@/components/ui/PanelControls'
 import { useActiveProject } from '@/hooks/useActiveProject'
 import { useSessionsStore } from '@/stores/sessionsStore'
-import { useTimersStore } from '@/stores/timersStore'
+import {
+  timersQueryKey,
+  useTimersStore,
+  type TimersLoadOptions,
+  type TimersPageMeta,
+} from '@/stores/timersStore'
 import { useUIStore } from '@/stores/useUIStore'
 import { PanelTab } from '../PanelTab'
 import { usePanelTabActive } from '../panelTabActive'
+import { PanelListFooter } from '../PanelListFooter'
 import { PanelSection, PanelSectionEmpty } from '../PanelSection'
 import { AutomationCard, type AutomationCardAction, type AutomationCardField } from './AutomationCard'
-import { AutomationHistory, type AutomationHistoryEntry } from './AutomationHistory'
+import {
+  AutomationHistory,
+  type AutomationHistoryEntry,
+  type AutomationHistoryPage,
+  type AutomationHistoryPageRequest,
+} from './AutomationHistory'
 import { ScheduleEditorDialog, type ScheduleEditorDraft } from './ScheduleEditorDialog'
 import { TimerEditorDialog } from './TimerEditorDialog'
 import { scheduleToInput } from './scheduleForm'
@@ -131,7 +146,9 @@ export const AutomationTab: React.FC = () => {
 
   const timersById = useTimersStore((s) => s.byId)
   const timersOrder = useTimersStore((s) => s.order)
+  const timersPageMeta = useTimersStore((s) => s.pageMeta)
   const loadTimers = useTimersStore((s) => s.load)
+  const loadMoreTimers = useTimersStore((s) => s.loadMore)
   const upsertTimer = useTimersStore((s) => s.upsert)
   const removeTimer = useTimersStore((s) => s.remove)
 
@@ -172,19 +189,24 @@ export const AutomationTab: React.FC = () => {
     }
   }, [projectId, scope, sessionId, t])
 
-  /** Загрузка таймеров/будильников — фильтр скоупа уходит на сервер. */
+  /** Параметры выборки таймеров скоупа (без вида — его добавляет каждая секция). */
+  const timerScopeOptions = useMemo<TimersLoadOptions | null>(() => {
+    if (scope === 'session' && sessionId) return { sessionId }
+    if (scope === 'project' && projectId) return { projectId }
+    return null
+  }, [projectId, scope, sessionId])
+
+  /** Загрузка таймеров/будильников — фильтр скоупа и вид уходят на сервер. */
   const refreshTimers = useCallback(async () => {
-    if (scope === 'none') return
-    if (scope === 'session' && sessionId) {
-      await loadTimers({ sessionId })
-      return
-    }
-    if (scope === 'project' && projectId) {
-      await loadTimers({ projectId })
-      return
-    }
-    await loadTimers()
-  }, [loadTimers, projectId, scope, sessionId])
+    if (!timerScopeOptions) return
+    // Вид уходит на сервер: секции «Таймеры» и «Будильники» пагинируются
+    // независимо — страницы каждой идут по своей выборке (иначе одна секция
+    // «съедала» бы страницы другой и список обрезался бы молча).
+    await Promise.all([
+      loadTimers({ ...timerScopeOptions, kind: 'timer' }),
+      loadTimers({ ...timerScopeOptions, kind: 'alarm' }),
+    ])
+  }, [loadTimers, timerScopeOptions])
 
   // Списки: первичная загрузка + перечитывание раз в 5 с, пока вкладка активна.
   // Скрытая вкладка не опрашивает сервер; при возврате опрос возобновляется.
@@ -472,9 +494,15 @@ export const AutomationTab: React.FC = () => {
 
   /** История запусков расписания (Job-история, ADR-051). */
   const loadScheduleHistory = useCallback(
-    async (scheduleId: string): Promise<AutomationHistoryEntry[]> => {
+    async (
+      scheduleId: string,
+      _page: AutomationHistoryPageRequest,
+    ): Promise<AutomationHistoryPage> => {
+      // `GET /schedules/:id/jobs` страниц не отдаёт (ни `total`, ни
+      // `next_offset`) — история расписания целиком в одном ответе, поэтому
+      // пагинации у неё нет (`nextOffset: null`).
       const { jobs } = await synthApi.getScheduleJobs(scheduleId)
-      return jobs.map((job) => ({
+      const entries: AutomationHistoryEntry[] = jobs.map((job) => ({
         id: job.id,
         statusKey: job.status,
         statusLabel: t(`rightPanel.scheduler.status.${job.status}`),
@@ -482,24 +510,87 @@ export const AutomationTab: React.FC = () => {
         detail: `${t(`automation.history.trigger.${job.trigger}`)} · ${formatDuration(job.durationMs)}`,
         ...(job.error ? { error: job.error } : {}),
       }))
+      return { entries, total: entries.length, nextOffset: null }
     },
     [locale, t],
   )
 
-  /** История срабатываний таймера/будильника. */
+  /** История срабатываний таймера/будильника (постранично, ADR-118 §4). */
   const loadTimerHistory = useCallback(
-    async (timerId: string): Promise<AutomationHistoryEntry[]> => {
-      const firings = await synthApi.getTimerFirings(timerId)
-      return firings.map((firing) => ({
+    async (timerId: string, page: AutomationHistoryPageRequest): Promise<AutomationHistoryPage> => {
+      const response = await synthApi.getTimerFirings(timerId, {
+        offset: page.offset,
+        limit: page.limit,
+      })
+      const entries: AutomationHistoryEntry[] = (response.firings ?? []).map((firing) => ({
         id: firing.id,
         statusKey: firing.outcome,
         statusLabel: t(`automation.history.outcome.${firing.outcome}`),
         time: formatDateTime(firing.firedAt, locale),
         detail: formatDateTime(firing.scheduledFor, locale),
       }))
+      return {
+        entries,
+        total: response.total,
+        nextOffset: response.next_offset,
+      }
     },
     [locale, t],
   )
+
+  /**
+   * Догрузка страницы секции для кита пагинации.
+   *
+   * `flushSync` — чтобы `loaded` в props обновился до резолва промиса: цикл
+   * догрузки хука читает props, а не состояние изнутри.
+   */
+  const loadNextTimerPage = useCallback(async () => {
+    if (!timerScopeOptions) return
+    await loadMoreTimers({ ...timerScopeOptions, kind: 'timer' })
+    flushSync(() => undefined)
+  }, [loadMoreTimers, timerScopeOptions])
+  const loadNextAlarmPage = useCallback(async () => {
+    if (!timerScopeOptions) return
+    await loadMoreTimers({ ...timerScopeOptions, kind: 'alarm' })
+    flushSync(() => undefined)
+  }, [loadMoreTimers, timerScopeOptions])
+
+  /** Страничные метаданные выборок таймеров и будильников скоупа. */
+  const timerPage: TimersPageMeta | undefined = timerScopeOptions
+    ? timersPageMeta?.[timersQueryKey({ ...timerScopeOptions, kind: 'timer' })]
+    : undefined
+  const alarmPage: TimersPageMeta | undefined = timerScopeOptions
+    ? timersPageMeta?.[timersQueryKey({ ...timerScopeOptions, kind: 'alarm' })]
+    : undefined
+
+  const sectionResetKey = `${scope}|${sessionId ?? ''}|${projectId ?? ''}|${statusFilter}|${kindFilter}`
+
+  // Секции пагинируются независимо: у каждой своя выборка (вид уходит на
+  // сервер) и, значит, свой `total`/`nextOffset`. Пока включён клиентский
+  // фильтр состояния, итог сервера к видимому списку не относится — передаём
+  // `total: null` (кит рисует «все» без числа).
+  const timersPagination = usePanelPagination({
+    total: statusFilter === 'all' ? (timerPage?.total ?? null) : null,
+    loaded: visibleTimers.length,
+    hasMorePages: timerPage !== undefined && timerPage.nextOffset !== null,
+    loadPage: loadNextTimerPage,
+    resetKey: sectionResetKey,
+  })
+  const alarmsPagination = usePanelPagination({
+    total: statusFilter === 'all' ? (alarmPage?.total ?? null) : null,
+    loaded: visibleAlarms.length,
+    hasMorePages: alarmPage !== undefined && alarmPage.nextOffset !== null,
+    loadPage: loadNextAlarmPage,
+    resetKey: sectionResetKey,
+  })
+
+  /**
+   * Счётчик секции: серверный итог выборки — но не меньше уже показанного
+   * (живое событие могло добавить запись до ближайшего опроса). При клиентском
+   * фильтре состояния итог сервера не про этот список — считаем видимые.
+   */
+  const sectionCount = (page: TimersPageMeta | undefined, loaded: number): string =>
+    String(statusFilter === 'all' && page ? Math.max(page.total, loaded) : loaded)
 
   // Без сессии и проекта показывать нечего.
   if (scope === 'none') {
@@ -647,7 +738,7 @@ export const AutomationTab: React.FC = () => {
                   testId={`automation-history-${schedule.id}`}
                   open={openHistory.includes(schedule.id)}
                   onToggle={() => toggleHistory(schedule.id)}
-                  load={() => loadScheduleHistory(schedule.id)}
+                  load={(page) => loadScheduleHistory(schedule.id, page)}
                 />
               </AutomationCard>
             )
@@ -661,7 +752,7 @@ export const AutomationTab: React.FC = () => {
   const timersSection = (kindFilter === 'all' || kindFilter === 'timer') && (
     <PanelSection
       title={t('automation.section.timers')}
-      count={String(visibleTimers.length)}
+      count={sectionCount(timerPage, visibleTimers.length)}
       testId="automation-section-timer"
       actions={
         <PanelAddButton
@@ -680,7 +771,7 @@ export const AutomationTab: React.FC = () => {
         />
       ) : (
         <ul className="space-y-2 min-w-0" data-testid="automation-list-timer">
-          {visibleTimers.map((timer) => {
+          {visibleTimers.slice(0, timersPagination.shown).map((timer) => {
             const fields: AutomationCardField[] = [
               {
                 label: t('automation.row.target'),
@@ -717,15 +808,17 @@ export const AutomationTab: React.FC = () => {
               >
                 <AutomationHistory
                   testId={`automation-history-${timer.id}`}
+                  paginationTestId="automation-firings"
                   open={openHistory.includes(timer.id)}
                   onToggle={() => toggleHistory(timer.id)}
-                  load={() => loadTimerHistory(timer.id)}
+                  load={(page) => loadTimerHistory(timer.id, page)}
                 />
               </AutomationCard>
             )
           })}
         </ul>
       )}
+      <PanelListFooter pagination={timersPagination} testId="automation-timers" />
     </PanelSection>
   )
 
@@ -733,7 +826,7 @@ export const AutomationTab: React.FC = () => {
   const alarmsSection = (kindFilter === 'all' || kindFilter === 'alarm') && (
     <PanelSection
       title={t('automation.section.alarms')}
-      count={String(visibleAlarms.length)}
+      count={sectionCount(alarmPage, visibleAlarms.length)}
       testId="automation-section-alarm"
       actions={
         <PanelAddButton
@@ -752,7 +845,7 @@ export const AutomationTab: React.FC = () => {
         />
       ) : (
         <ul className="space-y-2 min-w-0" data-testid="automation-list-alarm">
-          {visibleAlarms.map((timer) => {
+          {visibleAlarms.slice(0, alarmsPagination.shown).map((timer) => {
             const fields: AutomationCardField[] = [
               {
                 label: t('automation.row.target'),
@@ -789,15 +882,17 @@ export const AutomationTab: React.FC = () => {
               >
                 <AutomationHistory
                   testId={`automation-history-${timer.id}`}
+                  paginationTestId="automation-firings"
                   open={openHistory.includes(timer.id)}
                   onToggle={() => toggleHistory(timer.id)}
-                  load={() => loadTimerHistory(timer.id)}
+                  load={(page) => loadTimerHistory(timer.id, page)}
                 />
               </AutomationCard>
             )
           })}
         </ul>
       )}
+      <PanelListFooter pagination={alarmsPagination} testId="automation-alarms" />
     </PanelSection>
   )
 

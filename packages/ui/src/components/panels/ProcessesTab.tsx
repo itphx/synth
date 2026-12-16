@@ -1,9 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
+// `flushSync` — чтобы цикл догрузки кита пагинации увидел новую длину списка в
+// props (стор обновляется вне React, см. `loadNextProcessPage`).
+import { flushSync } from 'react-dom'
 
 import { synthApi } from '@/lib/api/synthApi'
-import type { BackgroundRunRecord, BlockingRun } from '@/lib/api/synthApi'
+import type { BackgroundRunKind, BackgroundRunRecord, BlockingRun } from '@/lib/api/synthApi'
 import { useI18n } from '@/lib/i18n'
 import { useNotification } from '@/hooks/useNotification'
+import { usePanelPagination } from '@/hooks/usePanelPagination'
 import { confirm } from '@/lib/confirm'
 import { moveSessionToBackground } from '@/lib/backgroundDetach'
 import { cn } from '@/lib/utils'
@@ -28,10 +32,16 @@ import {
 } from '@/components/ui/PanelControls'
 import { useUIStore } from '@/stores/useUIStore'
 import { useSessionsStore } from '@/stores/sessionsStore'
-import { useProcessesStore } from '@/stores/processesStore'
+import {
+  processesQueryKey,
+  useProcessesStore,
+  type ProcessesLoadOptions,
+  type ProcessesPageMeta,
+} from '@/stores/processesStore'
 import { useActiveProject } from '@/hooks/useActiveProject'
 import { PanelTab } from './PanelTab'
 import { usePanelTabActive } from './panelTabActive'
+import { PanelListFooter } from './PanelListFooter'
 import { PanelSection, PanelSectionEmpty } from './PanelSection'
 import { TerminalsSection } from './TerminalsSection'
 import { BlockingRunCard } from './BlockingRunCard'
@@ -194,6 +204,7 @@ export const ProcessesTab: React.FC = () => {
   /** Сервер не ответил (дедлайн/обрыв) — данные на экране, плашку не рисуем. */
   const stalled = useProcessesStore((s) => s.stalledAt !== null)
   const load = useProcessesStore((s) => s.load)
+  const loadMore = useProcessesStore((s) => s.loadMore)
   const removeRun = useProcessesStore((s) => s.remove)
 
   const [loading, setLoading] = useState(true)
@@ -213,23 +224,57 @@ export const ProcessesTab: React.FC = () => {
   }, [projectId, sessionId, wholeProject])
 
   /**
-   * Загрузка списка **в текущем скоупе** — фильтр задаётся серверу.
+   * Параметры выборки одной секции фоновых прогонов: скоуп + `kind`.
    *
-   * Раньше список грузился без фильтров (50 свежих по всему инстансу), а
-   * скоуп фильтровался на клиенте: при большом числе прогонов записи нужного
-   * скоупа в выборку просто не попадали. Теперь сервер отдаёт ровно скоуп.
+   * Вид уходит на сервер: секции «Фоновые процессы» и «Фоновые саб-агенты»
+   * пагинируются независимо — у каждой свой `total`/`nextOffset`.
+   * `scopeSessionIds` — клиентский набор чистки, на провод не уходит.
    */
-  const loadScope = useCallback(() => {
-    if (scope === 'session' && sessionId) return load({ sessionId })
-    if (scope === 'project' && projectId) {
-      // Кроме фильтра по проекту серверу отправляется набор сессий скоупа
-      // (`scopeSessionIds` — только для клиентской чистки, на провод не уходит):
-      // запись прогона из дочерней сессии может прийти live-событием без
-      // `projectId`, и без набора такая запись никогда не удалялась бы.
-      return load({ projectId, scopeSessionIds: projectSessionIdsOf(projectId) })
-    }
-    return load()
-  }, [load, projectId, scope, sessionId])
+  const sectionOptions = useCallback(
+    (kind: BackgroundRunKind): ProcessesLoadOptions | null => {
+      if (scope === 'session' && sessionId) return { sessionId, kind }
+      if (scope === 'project' && projectId) {
+        return { projectId, kind, scopeSessionIds: projectSessionIdsOf(projectId) }
+      }
+      return null
+    },
+    [projectId, scope, sessionId],
+  )
+
+  /**
+   * Загрузка **видимых секций** в текущем скоупе — фильтры задаются серверу.
+   *
+   * При «Все» грузятся обе выборки (`process` и `subagent` — два запроса),
+   * при конкретном виде — одна. Поллинг обновляет те же видимые срезы.
+   */
+  const loadScope = useCallback(async () => {
+    const kinds: BackgroundRunKind[] = []
+    if (kindFilter === 'all' || kindFilter === 'process') kinds.push('process')
+    if (kindFilter === 'all' || kindFilter === 'subagent') kinds.push('subagent')
+    await Promise.all(
+      kinds.flatMap((kind) => {
+        const options = sectionOptions(kind)
+        return options ? [load(options)] : []
+      }),
+    )
+  }, [kindFilter, load, sectionOptions])
+
+  /** Догрузка следующей страницы секции для кита пагинации. */
+  const loadNextProcessPage = useCallback(async () => {
+    const options = sectionOptions('process')
+    if (!options) return
+    await loadMore(options)
+    // После `await` стор уже обновлён; синхронный коммит — чтобы `loaded` в
+    // props хука увидел новую длину до резолва промиса.
+    flushSync(() => undefined)
+  }, [loadMore, sectionOptions])
+
+  const loadNextSubagentPage = useCallback(async () => {
+    const options = sectionOptions('subagent')
+    if (!options) return
+    await loadMore(options)
+    flushSync(() => undefined)
+  }, [loadMore, sectionOptions])
 
   // Список: первичная загрузка + перечитывание, пока вкладка активна.
   // Тики не накладываются друг на друга (следующий ставится после завершения
@@ -309,6 +354,69 @@ export const ProcessesTab: React.FC = () => {
     () => blockingRuns.filter((run) => run.kind === 'process'),
     [blockingRuns],
   )
+
+  /** Ключи выборок секций в сторе — по ним лежат страничные метаданные. */
+  const processPageKey = useMemo(
+    () =>
+      scope === 'session' && sessionId
+        ? processesQueryKey({ sessionId, kind: 'process' })
+        : scope === 'project' && projectId
+          ? processesQueryKey({ projectId, kind: 'process' })
+          : null,
+    [projectId, scope, sessionId],
+  )
+  const subagentPageKey = useMemo(
+    () =>
+      scope === 'session' && sessionId
+        ? processesQueryKey({ sessionId, kind: 'subagent' })
+        : scope === 'project' && projectId
+          ? processesQueryKey({ projectId, kind: 'subagent' })
+          : null,
+    [projectId, scope, sessionId],
+  )
+  const processPage = useProcessesStore((s) =>
+    processPageKey ? (s.pageMeta ?? {})[processPageKey] : undefined,
+  )
+  const subagentPage = useProcessesStore((s) =>
+    subagentPageKey ? (s.pageMeta ?? {})[subagentPageKey] : undefined,
+  )
+
+  const sectionResetKey = `${scope}|${sessionId ?? ''}|${projectId ?? ''}|${kindFilter}`
+
+  // Секции пагинируются независимо: у каждой своя `kind`-выборка и свой
+  // `total`/`nextOffset`. Фоллбек на длину загруженного — чужие/старые серверы
+  // могут не прислать `total`.
+  const processPagination = usePanelPagination({
+    total: processPage ? Math.max(processPage.total, processRuns.length) : processRuns.length,
+    loaded: processRuns.length,
+    hasMorePages: processPage !== undefined && processPage.nextOffset !== null,
+    loadPage: loadNextProcessPage,
+    resetKey: sectionResetKey,
+  })
+  const subagentPagination = usePanelPagination({
+    total: subagentPage ? Math.max(subagentPage.total, subagentRuns.length) : subagentRuns.length,
+    loaded: subagentRuns.length,
+    hasMorePages: subagentPage !== undefined && subagentPage.nextOffset !== null,
+    loadPage: loadNextSubagentPage,
+    resetKey: sectionResetKey,
+  })
+
+  // Блокирующие прогоны живые и небольшие: серверных страниц нет, порция
+  // кита применяется к загруженному снимку (`total = length`).
+  const blockingProcessPagination = usePanelPagination({
+    total: blockingProcessRuns.length,
+    loaded: blockingProcessRuns.length,
+    resetKey: sectionResetKey,
+  })
+  const blockingSubagentPagination = usePanelPagination({
+    total: blockingSubagentRuns.length,
+    loaded: blockingSubagentRuns.length,
+    resetKey: sectionResetKey,
+  })
+
+  /** Счётчик секции: серверный `total` с фоллбеком на длину загруженного. */
+  const pageCount = (page: ProcessesPageMeta | undefined, loaded: number): string =>
+    String(page ? Math.max(page.total, loaded) : loaded)
 
   /** Открытие дочерней сессии саб-агента в центральной вкладке. */
   const handleOpenSession = useCallback((run: BackgroundRunRecord) => {
@@ -589,7 +697,7 @@ export const ProcessesTab: React.FC = () => {
             />
           ) : (
             <ul className="space-y-2 min-w-0" data-testid="processes-list-blocking-subagent">
-              {blockingSubagentRuns.map((run) => (
+              {blockingSubagentRuns.slice(0, blockingSubagentPagination.shown).map((run) => (
                 <BlockingRunCard
                   key={run.id}
                   run={run}
@@ -603,6 +711,10 @@ export const ProcessesTab: React.FC = () => {
               ))}
             </ul>
           )}
+          <PanelListFooter
+            pagination={blockingSubagentPagination}
+            testId="processes-blocking-subagent"
+          />
         </PanelSection>
       )}
 
@@ -622,7 +734,7 @@ export const ProcessesTab: React.FC = () => {
             />
           ) : (
             <ul className="space-y-2 min-w-0" data-testid="processes-list-blocking-process">
-              {blockingProcessRuns.map((run) => (
+              {blockingProcessRuns.slice(0, blockingProcessPagination.shown).map((run) => (
                 <BlockingRunCard
                   key={run.id}
                   run={run}
@@ -636,6 +748,10 @@ export const ProcessesTab: React.FC = () => {
               ))}
             </ul>
           )}
+          <PanelListFooter
+            pagination={blockingProcessPagination}
+            testId="processes-blocking-process"
+          />
         </PanelSection>
       )}
 
@@ -652,7 +768,7 @@ export const ProcessesTab: React.FC = () => {
       {(kindFilter === 'process' || kindFilter === 'all') && (
         <PanelSection
           title={t('processes.title')}
-          count={String(processRuns.length)}
+          count={pageCount(processPage, processRuns.length)}
           testId="processes-section-process"
         >
           {processRuns.length === 0 ? (
@@ -664,7 +780,7 @@ export const ProcessesTab: React.FC = () => {
             />
           ) : (
             <ul className="space-y-2 min-w-0" data-testid="processes-list-process">
-              {processRuns.map((run) => (
+              {processRuns.slice(0, processPagination.shown).map((run) => (
                 <RunCard
                   key={run.id}
                   run={run}
@@ -679,6 +795,7 @@ export const ProcessesTab: React.FC = () => {
               ))}
             </ul>
           )}
+          <PanelListFooter pagination={processPagination} testId="processes-process" />
         </PanelSection>
       )}
 
@@ -686,7 +803,7 @@ export const ProcessesTab: React.FC = () => {
       {(kindFilter === 'subagent' || kindFilter === 'all') && (
         <PanelSection
           title={t('processes.section.subagent')}
-          count={String(subagentRuns.length)}
+          count={pageCount(subagentPage, subagentRuns.length)}
           testId="processes-section-subagent"
         >
           {subagentRuns.length === 0 ? (
@@ -698,7 +815,7 @@ export const ProcessesTab: React.FC = () => {
             />
           ) : (
             <ul className="space-y-2 min-w-0" data-testid="processes-list-subagent">
-              {subagentRuns.map((run) => (
+              {subagentRuns.slice(0, subagentPagination.shown).map((run) => (
                 <RunCard
                   key={run.id}
                   run={run}
@@ -719,6 +836,7 @@ export const ProcessesTab: React.FC = () => {
               ))}
             </ul>
           )}
+          <PanelListFooter pagination={subagentPagination} testId="processes-subagent" />
         </PanelSection>
       )}
     </PanelTab>

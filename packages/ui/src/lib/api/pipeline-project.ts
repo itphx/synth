@@ -160,11 +160,13 @@ export interface ProjectPipelinesPage {
 /**
  * Страница прогонов пайплайна (`GET .../pipelines/:pid/runs`).
  *
- * `total` сервер **не отдаёт** (порт отдаёт ограниченную выборку) — курсором
- * служит `next_offset`.
+ * `total` — сколько прогонов доступно порту (потолок выборки порта — 1000);
+ * локальный сервер отдаёт поле всегда, remote-сервер старой версии может не
+ * прислать — тогда итог считается по загруженному. Курсор — `next_offset`.
  */
 export interface PipelineRunsPage {
   runs: PipelineRunRecord[]
+  total?: number
   offset: number
   limit: number
   next_offset: number | null
@@ -365,7 +367,7 @@ export const pipelineProjectApi = {
   /**
    * GET /projects/:id/pipelines/:pid/runs — **страница** прогонов пайплайна.
    *
-   * Ответ — `{runs, offset, limit, next_offset}` (`total` сервер не отдаёт).
+   * Ответ — `{runs, total, offset, limit, next_offset}`.
    */
   async listPipelineRunsPage(
     projectId: string,

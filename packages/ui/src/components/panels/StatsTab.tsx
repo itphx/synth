@@ -875,9 +875,13 @@ export const StatsTab: React.FC = () => {
         )}
       </PanelBlock>
 
-      {/* ADR-160: «Статистика памяти» — после «Состава промпта»; у remote-проекта
-          статистики провайдера нет (нет проектного скоупа на сервере). */}
-      {memoryInfo?.provider?.name && !isRemoteMemory ? (
+      {/* ADR-160: «Статистика памяти» — после «Состава промпта»; без активного
+          провайдера (неактивен/отсутствует) и у remote-проекта (нет проектного
+          скоупа на сервере) блока нет вовсе. */}
+      {memoryInfo?.provider?.name &&
+      memoryInfo.provider.active !== false &&
+      !memoryInfo.provider.missing &&
+      !isRemoteMemory ? (
         <MemoryProviderStatsSection
           providerName={memoryInfo.provider.name}
           projectId={memoryProjectId}

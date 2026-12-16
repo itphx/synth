@@ -57,24 +57,49 @@ describe('JournalList: журнал проекта', () => {
     expect(container.querySelector('[data-testid="journal-entry-e1-text"]')!.textContent).toContain('Первая запись')
   })
 
-  it('пагинация: кнопка «Показать ещё» зовёт onLoadMore', async () => {
+  it('пагинация: кнопка «ещё» кита зовёт onLoadMore', async () => {
     const onLoadMore = vi.fn()
     const container = await render(
       <JournalList entries={[ENTRY]} total={120} hasMore onLoadMore={onLoadMore} testId="jl" />,
     )
-    const button = container.querySelector('[data-testid="journal-load-more"]') as HTMLButtonElement
+    const button = container.querySelector('[data-testid="journal-more"]') as HTMLButtonElement
     expect(button).not.toBeNull()
+    expect(button.textContent).toContain('20 more')
     await act(async () => {
       button.click()
     })
+    await act(async () => {})
     expect(onLoadMore).toHaveBeenCalledTimes(1)
   })
 
-  it('без hasMore кнопки пагинации нет', async () => {
+  it('без hasMore кнопок пагинации нет', async () => {
     const container = await render(
       <JournalList entries={[ENTRY]} total={1} hasMore={false} onLoadMore={() => {}} testId="jl" />,
     )
-    expect(container.querySelector('[data-testid="journal-load-more"]')).toBeNull()
+    expect(container.querySelector('[data-testid="journal-more"]')).toBeNull()
+    expect(container.querySelector('[data-testid="journal-footer"]')).toBeNull()
+  })
+
+  it('по умолчанию видно 20 строк, «ещё» добавляет остаток', async () => {
+    const entries: ProjectLogEntryDto[] = Array.from({ length: 25 }, (_, i) => ({
+      ...ENTRY,
+      id: `e${i + 1}`,
+      text: `Запись ${i + 1}`,
+    }))
+    const container = await render(<JournalList entries={entries} total={25} testId="jl" />)
+
+    expect(container.querySelector('[data-testid="journal-entry-e20"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="journal-entry-e21"]')).toBeNull()
+
+    const button = container.querySelector('[data-testid="journal-more"]') as HTMLButtonElement
+    expect(button.textContent).toContain('5 more')
+    await act(async () => {
+      button.click()
+    })
+    await act(async () => {})
+
+    expect(container.querySelector('[data-testid="journal-entry-e21"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="journal-collapse"]')).not.toBeNull()
   })
 
   it('добавление: форма → текст → onAdd', async () => {

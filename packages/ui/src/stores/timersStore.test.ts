@@ -299,3 +299,136 @@ describe('timersStore', () => {
     expect(counts.get('s2')).toEqual({ timers: 1, alarms: 0 })
   })
 })
+
+describe('timersStore — страницы списка', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    useTimersStore.setState({
+      byId: {},
+      order: [],
+      pendingIds: [],
+      queryIds: {},
+      pageMeta: {},
+      loading: false,
+      error: null,
+    })
+  })
+
+  it('load сохраняет total/nextOffset выборки по ключу скоупа и вида', async () => {
+    mocks.listTimers.mockResolvedValue({
+      timers: [makeTimer('tmr_1')],
+      total: 120,
+      offset: 0,
+      limit: 50,
+      next_offset: 50,
+    })
+
+    await useTimersStore.getState().load({ sessionId: 's1', kind: 'timer' })
+
+    expect(mocks.listTimers).toHaveBeenCalledWith({ sessionId: 's1', kind: 'timer' })
+    const meta = useTimersStore.getState().pageMeta['session:s1|kind:timer']
+    expect(meta).toEqual({ total: 120, nextOffset: 50, loadingMore: false })
+  })
+
+  it('loadMore просит offset = nextOffset и дописывает записи в реестр и срез', async () => {
+    mocks.listTimers.mockResolvedValueOnce({
+      timers: [makeTimer('a', { firesAt: '2026-10-01T00:00:00.000Z' })],
+      total: 2,
+      offset: 0,
+      limit: 50,
+      next_offset: 1,
+    })
+    await useTimersStore.getState().load({ sessionId: 's1', kind: 'timer' })
+
+    mocks.listTimers.mockResolvedValueOnce({
+      timers: [makeTimer('b', { firesAt: '2026-10-02T00:00:00.000Z' })],
+      total: 2,
+      offset: 1,
+      limit: 50,
+      next_offset: null,
+    })
+    await useTimersStore.getState().loadMore({ sessionId: 's1', kind: 'timer' })
+
+    expect(mocks.listTimers).toHaveBeenLastCalledWith({
+      sessionId: 's1',
+      kind: 'timer',
+      offset: 1,
+    })
+    const state = useTimersStore.getState()
+    expect(state.queryIds['session:s1|kind:timer']).toEqual(['a', 'b'])
+    expect(state.byId['b']).toBeDefined()
+    expect(state.pageMeta['session:s1|kind:timer']).toEqual({
+      total: 2,
+      nextOffset: null,
+      loadingMore: false,
+    })
+  })
+
+  it('loadMore без следующей страницы не шлёт запрос', async () => {
+    mocks.listTimers.mockResolvedValueOnce({
+      timers: [makeTimer('a')],
+      total: 1,
+      offset: 0,
+      limit: 50,
+      next_offset: null,
+    })
+    await useTimersStore.getState().load({ sessionId: 's1' })
+    mocks.listTimers.mockClear()
+
+    await useTimersStore.getState().loadMore({ sessionId: 's1' })
+
+    expect(mocks.listTimers).not.toHaveBeenCalled()
+  })
+
+  it('поллинг (load) не вычищает догруженные страницы и просит то же окно', async () => {
+    const first = Array.from({ length: 50 }, (_, i) => makeTimer(`a${i}`))
+    const second = Array.from({ length: 10 }, (_, i) => makeTimer(`b${i}`))
+    mocks.listTimers.mockResolvedValueOnce({
+      timers: first,
+      total: 120,
+      offset: 0,
+      limit: 50,
+      next_offset: 50,
+    })
+    await useTimersStore.getState().load({ sessionId: 's1', kind: 'timer' })
+    mocks.listTimers.mockResolvedValueOnce({
+      timers: second,
+      total: 120,
+      offset: 50,
+      limit: 50,
+      next_offset: 60,
+    })
+    await useTimersStore.getState().loadMore({ sessionId: 's1', kind: 'timer' })
+    expect(useTimersStore.getState().queryIds['session:s1|kind:timer']).toHaveLength(60)
+
+    mocks.listTimers.mockResolvedValueOnce({
+      timers: [...first, ...second],
+      total: 120,
+      offset: 0,
+      limit: 60,
+      next_offset: 60,
+    })
+    await useTimersStore.getState().load({ sessionId: 's1', kind: 'timer' })
+
+    expect(mocks.listTimers).toHaveBeenLastCalledWith({
+      sessionId: 's1',
+      kind: 'timer',
+      limit: 60,
+    })
+    const state = useTimersStore.getState()
+    expect(state.queryIds['session:s1|kind:timer']).toHaveLength(60)
+    expect(Object.keys(state.byId)).toHaveLength(60)
+    expect(state.pageMeta['session:s1|kind:timer']?.nextOffset).toBe(60)
+  })
+
+  it('чистка по скоупу не трогает записи другого вида', async () => {
+    useTimersStore.getState().upsert(makeTimer('alarm-1', { kind: 'alarm' }))
+    mocks.listTimers.mockResolvedValue(page([makeTimer('timer-1', { kind: 'timer' })]))
+
+    await useTimersStore.getState().load({ sessionId: 's1', kind: 'timer' })
+
+    const state = useTimersStore.getState()
+    expect(state.byId['alarm-1']).toBeDefined()
+    expect(state.byId['timer-1']).toBeDefined()
+  })
+})

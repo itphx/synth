@@ -11,7 +11,17 @@
  * разнобой вёрстки; удалённые `ExpandableListRow`/`RowBadge` в списках панели
  * заменены на `PanelCard`/`PANEL_BADGE`, поэтому ловятся этой переписью.
  *
- * Осознанные исключения — только через `RAW_CONTROL_ALLOWLIST` с причиной.
+ * Пагинация списков — часть кита: список карточек из массива листается китовым
+ * футером (`PanelListFooter` + `usePanelPagination`, порция 20 строк, «ещё N» /
+ * «все TOTAL» / «Свернуть»), а не своими кнопками «Показать ещё». Файлы списков
+ * (`LIST_FILES`) проверяются эвристикой: `.map(` + JSX-карточка списка
+ * (`PanelCard`/`AutomationCard`/`RunCard`/`SecretCard`/`TerminalCard`) без
+ * импорта `PanelListFooter` — нарушение, кроме осознанных исключений
+ * `PAGINATION_ALLOWLIST` (полные списки без серверных страниц, превью,
+ * фиксированные наборы) с причиной.
+ *
+ * Осознанные исключения — только через `RAW_CONTROL_ALLOWLIST` (контролы) и
+ * `PAGINATION_ALLOWLIST` (списки) с причиной.
  * Новый файл правой панели без записи в списке не проверяется, поэтому список
  * ниже — единая точка входа для вкладок; расширяй её вместе с новой вкладкой.
  */
@@ -65,6 +75,48 @@ const RAW_CONTROL_ALLOWLIST: Readonly<Record<string, string>> = {
     'чекбоксы allowlist профилей исполнения/браузера (type="checkbox") — список флагов, не поле панели',
 }
 
+/**
+ * Файлы со списками правой панели: те же файлы панели плюс выделенные компоненты
+ * списков (полный журнал в модальном окне, превью плана, прогоны пайплайна).
+ * `TodoSummary` уже в `PANEL_FILES`; левая панель (`components/panels/left-panel/*`)
+ * сюда не входит — у её дерева своя пагинация (`load-more-*`).
+ */
+const LIST_FILES = [
+  ...PANEL_FILES,
+  'src/components/panels/work/JournalList.tsx',
+  'src/components/panels/work/PlanSummary.tsx',
+  'src/components/pipelines/PipelineTab.tsx',
+] as const
+
+/**
+ * Осознанные исключения для пагинации: файл → причина, почему его список не
+ * листается китовым футером (полный список без серверных страниц, превью,
+ * фиксированный набор). Файл, который уже импортирует `PanelListFooter`, в
+ * allowlist не попадает — устаревшую/лишнюю запись роняет обратная проверка.
+ */
+const PAGINATION_ALLOWLIST: Readonly<Record<string, string>> = {
+  'src/components/panels/memory/MemoryIndexesSection.tsx':
+    'индексы памяти проекта/инстанса — единицы записей, порт отдаёт полный список без страниц',
+  'src/components/panels/automation/AutomationCard.tsx':
+    'не список: карточка автоматизации, `.map` собирает её действия для PanelCard',
+  'src/components/panels/SessionSettingsTab.tsx':
+    'полные наборы сессии (сессионные allow-правила, MCP, скиллы, worktrees) — постраничного API нет',
+  'src/components/panels/ProjectTab.tsx':
+    'превью журнала (5 записей → полный журнал в WorkModal), worktrees/MCP/скиллы/инварианты — полные инвентари проекта',
+  'src/components/panels/ProjectInstructions.tsx':
+    'фиксированный набор файлов инструкций (AGENTS.md и подключённые URL)',
+  'src/components/panels/work/TodoSummary.tsx':
+    'ToDo — полный список сессии (группы по статусам), серверных страниц нет',
+  'src/components/snippets/SnippetScopeEditor.tsx':
+    'сниппеты скоупа — небольшой полный набор (общий компонент настроек и панели)',
+  'src/components/vault/SecretsList.tsx':
+    'порцию режет вызывающая вкладка (`visibleLimit`) — футер пагинации у SecretsTab',
+  'src/components/vault/SecretCard.tsx':
+    'не список: карточка секрета, `.map` — строки её тела и потребителей',
+  'src/components/panels/work/PlanSummary.tsx':
+    'превью плана: первые пункты группы + «показать ещё» → полный PlanBoard в модальном окне',
+}
+
 /** Снять комментарии, сохранив номера строк. */
 function stripComments(text: string): string {
   return text
@@ -92,6 +144,39 @@ const POINTER_COARSE_TEN = /pointer-coarse:size-10/g
 const BLOCK_MARGIN = /\b(?:mt|mb)-(?:[2-9]|\d{2,})\b/g
 /** Удалённый примитив строки списка: карточки списков — только `PanelCard`/`PANEL_BADGE`. */
 const LEGACY_LIST_ROW = /\b(?:ExpandableListRow|RowBadge)\b/g
+
+/**
+ * Список карточек из массива: есть `.map(` (комментарии сняты) и JSX-карточка
+ * списка. Импорт `@/components/ui/PanelCard` и упоминания в JSDoc не считаются —
+ * поэтому карточка ищется именно как JSX-элемент.
+ */
+const LIST_MAP = /\.map\(/
+const LIST_CARD_JSX = /<\s*(?:PanelCard|AutomationCard|RunCard|SecretCard|TerminalCard)\b/
+/** Импорт китового футера пагинации (список пагинирован). */
+const PAGINATION_FOOTER = /\bPanelListFooter\b/
+
+/** Похож ли файл на список карточек, рисуемый из массива. */
+function rendersCardList(text: string): boolean {
+  return LIST_MAP.test(text) && LIST_CARD_JSX.test(text)
+}
+
+/** Список карточек без китового футера пагинации (кроме осознанных исключений). */
+function checkPagination(file: string, rawText: string): CensusViolation[] {
+  const text = stripComments(rawText)
+  if (!rendersCardList(text)) return []
+  if (PAGINATION_FOOTER.test(text)) return []
+  if (file in PAGINATION_ALLOWLIST) return []
+  const index = text.search(LIST_MAP)
+  const line = lineOf(text, index)
+  return [
+    {
+      file,
+      line,
+      rule: 'список карточек из массива без китовой пагинации (PanelListFooter + usePanelPagination)',
+      snippet: (text.split('\n')[line - 1] ?? '').trim().slice(0, 120),
+    },
+  ]
+}
 
 function checkFile(file: string, rawText: string): CensusViolation[] {
   const text = stripComments(rawText)
@@ -148,6 +233,38 @@ describe('Перепись кита правой панели', () => {
     for (const [file, reason] of Object.entries(RAW_CONTROL_ALLOWLIST)) {
       expect(PANEL_FILES, `allowlist: ${file}`).toContain(file)
       expect(reason.trim().length, `причина allowlist для ${file}`).toBeGreaterThan(10)
+    }
+  })
+
+  it('списки карточек правой панели пагинируются китовым PanelListFooter', () => {
+    const violations: CensusViolation[] = []
+    for (const file of LIST_FILES) {
+      const text = readFileSync(join(UI_ROOT, file), 'utf8')
+      violations.push(...checkPagination(file, text))
+    }
+
+    const report = violations
+      .map((v) => `${v.file}:${v.line} — ${v.rule}\n    ${v.snippet}`)
+      .join('\n')
+
+    expect(violations, `Нарушения пагинации списков правой панели:\n${report}`).toEqual([])
+  })
+
+  it('allowlist пагинации — только файлы списков, с причиной, без PanelListFooter и без устаревших записей', () => {
+    for (const [file, reason] of Object.entries(PAGINATION_ALLOWLIST)) {
+      expect(LIST_FILES, `allowlist пагинации: ${file}`).toContain(file)
+      expect(reason.trim().length, `причина allowlist пагинации для ${file}`).toBeGreaterThan(10)
+      const text = stripComments(readFileSync(join(UI_ROOT, file), 'utf8'))
+      // Файл уже пагинирован китовым футером — запись лишняя.
+      expect(
+        PAGINATION_FOOTER.test(text),
+        `allowlist пагинации: ${file} уже импортирует PanelListFooter — запись устарела`,
+      ).toBe(false)
+      // Файл больше не похож на список карточек — запись устарела.
+      expect(
+        rendersCardList(text),
+        `allowlist пагинации: ${file} не похож на список карточек — запись устарела`,
+      ).toBe(true)
     }
   })
 })
