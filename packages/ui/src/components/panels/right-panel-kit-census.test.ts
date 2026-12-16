@@ -56,6 +56,14 @@ const PANEL_FILES = [
   'src/components/panels/StatsTab.tsx',
   'src/components/panels/SessionSettingsTab.tsx',
   'src/components/panels/ProjectTab.tsx',
+  'src/components/panels/project/WorktreesBlock.tsx',
+  'src/components/panels/project/ProjectExecutorBlock.tsx',
+  'src/components/panels/project/ProjectMcpBlock.tsx',
+  'src/components/panels/project/ProjectSkillsBlock.tsx',
+  'src/components/panels/project/ProjectAccessBlock.tsx',
+  'src/components/panels/project/ProjectOwnershipBlock.tsx',
+  'src/components/panels/project/InvariantsSection.tsx',
+  'src/components/panels/project/ProjectJournalPreview.tsx',
   'src/components/panels/ProjectInstructions.tsx',
   'src/components/panels/work/TodoSummary.tsx',
   'src/components/snippets/SnippetScopeEditor.tsx',
@@ -71,7 +79,7 @@ const PANEL_FILES = [
  * через эту карту с объяснением, почему контрол не панельный.
  */
 const RAW_CONTROL_ALLOWLIST: Readonly<Record<string, string>> = {
-  'src/components/panels/ProjectTab.tsx':
+  'src/components/panels/project/ProjectExecutorBlock.tsx':
     'чекбоксы allowlist профилей исполнения/браузера (type="checkbox") — список флагов, не поле панели',
 }
 
@@ -101,8 +109,18 @@ const PAGINATION_ALLOWLIST: Readonly<Record<string, string>> = {
     'не список: карточка автоматизации, `.map` собирает её действия для PanelCard',
   'src/components/panels/SessionSettingsTab.tsx':
     'полные наборы сессии (сессионные allow-правила, MCP, скиллы, worktrees) — постраничного API нет',
-  'src/components/panels/ProjectTab.tsx':
-    'превью журнала (5 записей → полный журнал в WorkModal), worktrees/MCP/скиллы/инварианты — полные инвентари проекта',
+  'src/components/panels/project/WorktreesBlock.tsx':
+    'инвентарь worktree проекта — полный список из стора, постраничного API нет',
+  'src/components/panels/project/ProjectMcpBlock.tsx':
+    'проектный MCP-скоуп — полный набор известных серверов проекта, постраничного API нет',
+  'src/components/panels/project/ProjectSkillsBlock.tsx':
+    'проектный скоуп скиллов — полный набор, постраничного API нет',
+  'src/components/panels/project/ProjectAccessBlock.tsx':
+    'карточки блока «Доступ» — участники и группы выбранной проекции (полный набор формы), серверных страниц нет',
+  'src/components/panels/project/InvariantsSection.tsx':
+    'инварианты проекта — полный инвентарь (по одной карточке на элемент), постраничного API нет',
+  'src/components/panels/project/ProjectJournalPreview.tsx':
+    'превью журнала (5 записей → полный журнал в WorkModal)',
   'src/components/panels/ProjectInstructions.tsx':
     'фиксированный набор файлов инструкций (AGENTS.md и подключённые URL)',
   'src/components/panels/work/TodoSummary.tsx':

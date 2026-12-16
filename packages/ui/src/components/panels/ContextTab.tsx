@@ -196,16 +196,28 @@ export function ContextTab() {
                 {note.content}
               </span>
               <button
+                type="button"
                 onClick={() => handleNoteToggle(note.id, !note.disabled)}
                 className="shrink-0 rounded p-0.5 text-muted-foreground hover:text-foreground"
-                title={note.disabled ? 'Включить' : 'Отключить'}
+                title={
+                  note.disabled
+                    ? t('rightPanel.context.stickyNotes.enable')
+                    : t('rightPanel.context.stickyNotes.disable')
+                }
+                aria-label={
+                  note.disabled
+                    ? t('rightPanel.context.stickyNotes.enable')
+                    : t('rightPanel.context.stickyNotes.disable')
+                }
               >
                 <Icon name={note.disabled ? 'eye-off' : 'eye'} className="size-3" />
               </button>
               <button
+                type="button"
                 onClick={() => handleNoteDelete(note.id)}
                 className="shrink-0 rounded p-0.5 text-muted-foreground hover:text-destructive"
-                title="Удалить"
+                title={t('common.delete')}
+                aria-label={t('common.delete')}
               >
                 <Icon name="close" className="size-3" />
               </button>

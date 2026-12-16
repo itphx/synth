@@ -126,7 +126,9 @@ describe('ContextTab — удаление заметки', () => {
     })
     const container = await renderContext()
     const buttons = [...container.querySelectorAll('button')]
-    const del = buttons.find((b) => b.getAttribute('title') === 'Удалить') as HTMLButtonElement
+    const del = buttons.find(
+      (b) => b.getAttribute('title') === enDict['common.delete'],
+    ) as HTMLButtonElement
     expect(del).toBeTruthy()
 
     mocks.confirm.mockResolvedValueOnce(false)

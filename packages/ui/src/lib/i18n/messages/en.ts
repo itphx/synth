@@ -1900,6 +1900,8 @@ export const dict = {
   'rightPanel.context.optimization.summarization': 'Summarization',
   'rightPanel.context.optimization.compaction': 'Compaction',
   'rightPanel.context.stickyNotes': 'Sticky notes',
+  'rightPanel.context.stickyNotes.enable': 'Enable',
+  'rightPanel.context.stickyNotes.disable': 'Disable',
   'rightPanel.context.sectionSlidingWindow': 'Sliding window',
   'rightPanel.context.sectionWindowSize': 'WINDOW SIZE',
   'rightPanel.context.windowType': 'Window type',

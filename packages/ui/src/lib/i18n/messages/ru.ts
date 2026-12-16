@@ -1873,6 +1873,8 @@ export const dict = {
   'rightPanel.context.optimization.summarization': 'Суммаризация',
   'rightPanel.context.optimization.compaction': 'Компактизация',
   'rightPanel.context.stickyNotes': 'Заметки',
+  'rightPanel.context.stickyNotes.enable': 'Включить',
+  'rightPanel.context.stickyNotes.disable': 'Отключить',
   'rightPanel.context.sectionSlidingWindow': 'Скользящее окно',
   'rightPanel.context.sectionWindowSize': 'РАЗМЕР ОКНА',
   'rightPanel.context.windowType': 'Тип окна',
