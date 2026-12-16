@@ -9,7 +9,7 @@
  * которых он написан. Порты хранения — in-memory.
  */
 import { afterEach, describe, expect, it } from 'vitest';
-import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -98,8 +98,9 @@ async function makeDeployDir(bundles: Array<{ sub: string; dir: string }>): Prom
 async function makeRuntime(over: Partial<PluginsConfig> = {}) {
   const dataDir = await makeTempDir('synth-plugin-deploy-data-');
   const lock = new MemoryPluginLockRepository();
+  const layout = resolvePluginLayout({ dataDir, env: {} });
   const runtime = new PluginRuntime({
-    layout: resolvePluginLayout({ dataDir, env: {} }),
+    layout,
     lock,
     audit: new MemoryPluginAuditRepository(),
     config: config(over),
@@ -109,7 +110,7 @@ async function makeRuntime(over: Partial<PluginsConfig> = {}) {
     tools: createToolRegistry(),
     logger: { warn: () => undefined },
   });
-  return { runtime, lock };
+  return { runtime, lock, layout };
 }
 
 // ── Разбор каталога ──────────────────────────────────────────────────────
@@ -180,6 +181,31 @@ describe('PluginRuntime.installDeployPlugins (Ф5в)', () => {
     const second = await runtime.installDeployPlugins({ actor: 'startup' });
     expect(second.installed).toEqual([]);
     expect(second.skipped.sort()).toEqual(['alpha', 'beta']);
+  });
+
+  it('запись lock есть, а каталога установки нет (том/раскладка потеряны) → переустанавливает, не skipped', async () => {
+    const alpha = await makeBundle({ manifest: manifest({ name: 'alpha' }) });
+    const root = await makeDeployDir([{ sub: 'alpha', dir: alpha }]);
+    const { runtime, lock, layout } = await makeRuntime({ deployDir: root });
+
+    const first = await runtime.installDeployPlugins({ actor: 'startup' });
+    expect(first.installed).toEqual(['alpha']);
+    expect((await lock.list()).map((entry) => entry.version)).toEqual(['1.0.0']);
+
+    // Расхождение: запись lock осталась, а каталог установки исчез (как после
+    // потери тома данных). Активация упала бы `plugin.manifest_invalid` —
+    // deploy-установка обязана переложить бандл из deployDir.
+    await rm(join(layout.installedDir, 'alpha@1.0.0'), { recursive: true, force: true });
+
+    const again = await runtime.installDeployPlugins({ actor: 'startup' });
+    expect(again.skipped).toEqual([]);
+    expect(again.installed).toEqual(['alpha']);
+    expect(again.failed).toEqual([]);
+    const manifestOnDisk = await readFile(
+      join(layout.installedDir, 'alpha@1.0.0', 'synth.pack'),
+      'utf-8',
+    );
+    expect(JSON.parse(manifestOnDisk).name).toBe('alpha');
   });
 
   it('ошибка одного бандла не ломает остальные: dangerous → failed, соседний ставится', async () => {

@@ -474,16 +474,29 @@ export class PluginRuntime {
     for (const entry of entries) {
       try {
         // Сверка с lock до установки: тот же бандл не переустанавливаем.
+        // Лок — запись БД, раскладка бандла — файлы на томе данных: расхождение
+        // (запись есть, каталога установки нет) обязано лечиться переустановкой,
+        // иначе активация падает `plugin.manifest_invalid` и плагина в инстансе
+        // нет (каталог потерян/том пересоздан/данные восстановлены из бэкапа).
         const existing = await this._lock.get(entry.name);
         if (existing) {
           const { files } = await collectBundleFiles(entry.dir);
           const contentHash = computePluginContentHash(files);
-          if (
-            existing.version === entry.version &&
-            existing.content_hash === contentHash
-          ) {
+          const installedManifest =
+            existing.version === entry.version && existing.content_hash === contentHash
+              ? await this._readManifest(
+                  pluginInstalledDir(this.layout, entry.name, entry.version),
+                )
+              : null;
+          if (installedManifest) {
             result.skipped.push(entry.name);
             continue;
+          }
+          if (existing.version === entry.version && existing.content_hash === contentHash) {
+            this._logger.warn(
+              `deploy-плагин «${entry.name}@${entry.version}»: запись lock есть, но каталога ` +
+                'установки (synth.pack) нет — бандл переустанавливается из deployDir.',
+            );
           }
         }
 
