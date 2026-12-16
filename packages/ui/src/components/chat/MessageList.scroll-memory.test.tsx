@@ -286,6 +286,11 @@ afterEach(async () => {
     const harness = harnesses.pop()!
     await harness.unmount()
   }
+  // Дождаться debounce прокрутки `@tanstack/react-virtual` (`isScrollingResetDelay`,
+  // 150 мс): его таймер не отменяется при unmount. Если дать ему сработать уже после
+  // закрытия jsdom, React (`resolveUpdatePriority`) падает с `window is not defined`
+  // и Vitest засчитывает это unhandled-ошибкой всему прогону.
+  await new Promise((resolve) => setTimeout(resolve, 200))
   document.body.innerHTML = ''
   env.resetFrames()
   clearChatScrollMemory()
