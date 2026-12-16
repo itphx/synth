@@ -61,9 +61,19 @@ function Probe({ sessionId }: { sessionId?: string }) {
   return null
 }
 
-function WarningProbe({ sessionId, percent, active }: { sessionId?: string; percent: number; active?: boolean }) {
+function WarningProbe({
+  sessionId,
+  percent,
+  active,
+  ready = true,
+}: {
+  sessionId?: string
+  percent: number
+  active?: boolean
+  ready?: boolean
+}) {
   warnPercent = percent
-  useContextWindowWarning(sessionId, percent, active)
+  useContextWindowWarning(sessionId, percent, active, ready)
   return null
 }
 
@@ -256,6 +266,31 @@ describe('useContextWindowUsage — токены и окно', () => {
     expect(usage.inputTokens).toBe(0)
     expect(usage.percent).toBe(0)
     expect(usage.level).toBe('ok')
+    // Без сессии готовности нет (и тост на 80% при sessionId === undefined молчит).
+    expect(usage.ready).toBe(false)
+  })
+
+  it('ready: false без загруженных сообщений/серверной оценки; true после истории или serverUsage', async () => {
+    // Без сообщений и без serverUsage (сессия есть, данных ещё нет).
+    useChatStore.setState({ messagesBySession: {}, contextUsageBySession: {} } as never)
+    await render(<Probe sessionId="s1" />)
+    expect(usage.ready).toBe(false)
+
+    await act(async () => {
+      setMessages([withUsage('m1', 10_000)])
+    })
+    expect(usage.ready).toBe(true)
+
+    // Серверная оценка делает сессию ready и без загруженной истории.
+    await act(async () => {
+      useChatStore.setState({ messagesBySession: {}, contextUsageBySession: {} } as never)
+    })
+    expect(usage.ready).toBe(false)
+
+    await act(async () => {
+      setContextUsage('s1', { tokens: 20_000, limit: 200_000, estimated: false })
+    })
+    expect(usage.ready).toBe(true)
   })
 
   it('реагирует на новое сообщение без пересоздания компонента', async () => {
@@ -507,34 +542,15 @@ describe('useContextWindowWarning — тост на 80%', () => {
     expect(mocks.notify).not.toHaveBeenCalled()
   })
 
-  it('показывает тост на переходе <80 → ≥80, а не на «уже полном» первом наблюдении', async () => {
+  it('показывает тост при первом реальном наблюдении ≥80 (открытие полной сессии) и не дублирует', async () => {
+    // Решение владельца: «При открытии сессии ≥80% тост показываем».
     const { root } = await render(<WarningProbe sessionId="s1" percent={80} />)
-    // Первый рендер сразу на 80 — перехода не было (сессия была полной до
-    // того, как хук её увидел): тоста нет (репорт: тост после сохранения
-    // параметров провайдера — оценка доехала пересчётом к уже полной сессии).
-    expect(mocks.notify).not.toHaveBeenCalled()
-
-    // Ниже порога — разоружаем, затем реальный переход: тост один.
-    await act(async () => {
-      root!.render(
-        <I18nProvider>
-          <WarningProbe sessionId="s1" percent={70} />
-        </I18nProvider>,
-      )
-    })
-    await act(async () => {})
-    expect(mocks.notify).not.toHaveBeenCalled()
-
-    await act(async () => {
-      root!.render(
-        <I18nProvider>
-          <WarningProbe sessionId="s1" percent={80} />
-        </I18nProvider>,
-      )
-    })
-    await act(async () => {})
     expect(mocks.notify).toHaveBeenCalledTimes(1)
-    expect(mocks.notify.mock.calls[0]![0]).toMatchObject({ type: 'warning', category: 'queue' })
+    expect(mocks.notify.mock.calls[0]![0]).toMatchObject({
+      type: 'warning',
+      category: 'queue',
+      sessionId: 's1',
+    })
 
     // Повторный рендер/рост процента — не дублирует (edge: prev ≥ 80).
     await act(async () => {
@@ -547,6 +563,92 @@ describe('useContextWindowWarning — тост на 80%', () => {
     await act(async () => {})
     expect(mocks.notify).toHaveBeenCalledTimes(1)
     expect(warnPercent).toBe(95)
+
+    // Ниже порога — разоружаем, затем реальный переход: второй тост.
+    await act(async () => {
+      root!.render(
+        <I18nProvider>
+          <WarningProbe sessionId="s1" percent={70} />
+        </I18nProvider>,
+      )
+    })
+    await act(async () => {})
+    expect(mocks.notify).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      root!.render(
+        <I18nProvider>
+          <WarningProbe sessionId="s1" percent={80} />
+        </I18nProvider>,
+      )
+    })
+    await act(async () => {})
+    expect(mocks.notify).toHaveBeenCalledTimes(2)
+    expect(mocks.notify.mock.calls[1]![0]).toMatchObject({ type: 'warning', category: 'queue', sessionId: 's1' })
+  })
+
+  it('ready=false (данные грузятся) не тостит и не фиксирует prev; затем ready=true, 85 — один тост', async () => {
+    const { root } = await render(<WarningProbe sessionId="s1" percent={0} ready={false} />)
+    expect(mocks.notify).not.toHaveBeenCalled()
+
+    await act(async () => {
+      root!.render(
+        <I18nProvider>
+          <WarningProbe sessionId="s1" percent={85} ready />
+        </I18nProvider>,
+      )
+    })
+    await act(async () => {})
+    expect(mocks.notify).toHaveBeenCalledTimes(1)
+    expect(mocks.notify.mock.calls[0]![0]).toMatchObject({
+      type: 'warning',
+      category: 'queue',
+      sessionId: 's1',
+    })
+  })
+
+  it('не-загруженный ноль не сбрасывает ключ дедупликации (перезагрузка/переоткрытие вкладки)', async () => {
+    const { root } = await render(<WarningProbe sessionId="s1" percent={85} />)
+    expect(mocks.notify).toHaveBeenCalledTimes(1)
+    expect(window.sessionStorage.getItem('ctx-warn:s1:80')).not.toBeNull()
+
+    // Монтирование/перезагрузка: сообщения ещё не загружены → percent = 0.
+    await act(async () => {
+      root!.render(
+        <I18nProvider>
+          <WarningProbe sessionId="s1" percent={0} ready={false} />
+        </I18nProvider>,
+      )
+    })
+    await act(async () => {})
+    expect(window.sessionStorage.getItem('ctx-warn:s1:80')).not.toBeNull()
+
+    // Загрузка истории: тот же эпизод ≥80% — второго тоста нет.
+    await act(async () => {
+      root!.render(
+        <I18nProvider>
+          <WarningProbe sessionId="s1" percent={93} ready />
+        </I18nProvider>,
+      )
+    })
+    await act(async () => {})
+    expect(mocks.notify).toHaveBeenCalledTimes(1)
+  })
+
+  it('ready=false с процентом ≥80 не тостит; ready=true с тем же ≥80 — один тост', async () => {
+    const { root } = await render(<WarningProbe sessionId="s1" percent={90} ready={false} active />)
+    expect(mocks.notify).not.toHaveBeenCalled()
+
+    await act(async () => {
+      root!.render(
+        <I18nProvider>
+          <WarningProbe sessionId="s1" percent={90} ready active />
+        </I18nProvider>,
+      )
+    })
+    await act(async () => {})
+    expect(mocks.notify).toHaveBeenCalledTimes(1)
+    expect(mocks.notify.mock.calls[0]![0]).toMatchObject({ sessionId: 's1' })
   })
 
   it('пересчёт без изменения процента (событие каталога после сохранения провайдера) не тостит', async () => {

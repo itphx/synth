@@ -212,7 +212,12 @@ export function ChatTab({ tab }: ChatTabProps) {
   // Заполнение контекстного окна: тост на 80% (один раз на сессию/порог) и
   // жёлтый блок над композером на 90% (оба выключаются политикой `off`).
   const contextUsage = useContextWindowUsage(sessionId)
-  useContextWindowWarning(sessionId, contextUsage.percent, activeCenterTabId === `chat-${sessionId}`)
+  useContextWindowWarning(
+    sessionId,
+    contextUsage.percent,
+    activeCenterTabId === `chat-${sessionId}`,
+    contextUsage.ready,
+  )
   const messages = messagesBySession[sessionId] || EMPTY_MESSAGES
   const stickyNotes = stickyNotesBySession[sessionId] || EMPTY_STICKY
   const summarizationPending = summarizationPendingBySession[sessionId] || false

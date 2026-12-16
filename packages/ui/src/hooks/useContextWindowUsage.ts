@@ -110,6 +110,13 @@ export interface ContextWindowUsage {
   /** Окно — фолбэк-оценка: у модели не задан `context_window`. */
   isEstimated: boolean
   level: ContextLevel
+  /**
+   * Данные сессии реально загружены: `percent` — не стартовый 0 до прихода
+   * истории (`messagesBySession[sessionId] !== undefined`) и/или серверной
+   * оценки (`contextUsageBySession`). До загрузки любое значение процента —
+   * «ещё не наблюдение»: тост на 80% не должен считать стартовый 0 переходом.
+   */
+  ready: boolean
 }
 
 /** Модель сессии: явная настройка сессии, иначе выбранная модель инстанса. */
@@ -310,6 +317,20 @@ export function useContextWindowUsage(sessionId?: string): ContextWindowUsage {
   const serverUsage = useChatStore((s) =>
     sessionId ? s.contextUsageBySession[sessionId] : undefined,
   )
+  /**
+   * История сессии загружена (пустой массив `[]` — это тоже «загружено»:
+   * `applyHistoryPage` кладёт ключ; до ответа `GET /sessions/:id/messages`
+   * ключа нет). Примитивный селектор — не перерисовывает на каждую правку
+   * сообщений.
+   */
+  const messagesLoaded = useChatStore((s) =>
+    sessionId ? s.messagesBySession[sessionId] !== undefined : false,
+  )
+  /**
+   * Readiness для потребителей процента (в частности тоста на 80%): до загрузки
+   * истории/серверной оценки `percent` — стартовый 0, а не наблюдение.
+   */
+  const ready = !!sessionId && (messagesLoaded || !!serverUsage)
 
   const serverTokens = serverUsage?.tokens ?? 0
   /**
@@ -372,6 +393,7 @@ export function useContextWindowUsage(sessionId?: string): ContextWindowUsage {
     percent,
     isEstimated,
     level: contextLevel(percent),
+    ready,
   }
 }
 
@@ -400,28 +422,36 @@ function writeWarningFlag(key: string): void {
 }
 
 /**
- * Тост «контекст заполняется» при переходе через порог 80%.
+ * Тост «контекст заполняется» при достижении порога 80%.
  *
- * Срабатывает **на переходе** (<80 → ≥80), а не на «уже полный при первом
- * наблюдении»: серверная оценка `context_usage` может доехать пересчётом
- * (рефреш сессии, перезагрузка каталога по `models.updated` — например, сразу
- * после сохранения параметров провайдера) для сессии, которая была полной ещё
- * до того, как хук её увидел. Тост в этот момент — шум, а не предупреждение
- * о росте (репорт: тост «Контекст заполнен на 100%» при правке таймаута
- * ollama относился к фоновой вкладке, а не к редактируемой сессии).
+ * Readiness-гейт (`ready`): до загрузки данных сессии (`percent` — стартовый 0
+ * до прихода истории/серверной оценки) эффект ничего не делает — не фиксирует
+ * `prev` и не трогает ключ дедупликации. Иначе монтаж вкладки (`percent = 0`) →
+ * загрузка истории (`percent = 93`) выглядел бы «переходом <80 → ≥80» на каждом
+ * открытии/переключении сессии, а снятый на нуле ключ давал бы тост заново при
+ * каждом входе, хотя контекст не рос.
  *
- * - Фоновые вкладки не тостят (`active: false`): у неактивной сессии свой
- *   баннер в шапке/вкладке, глобальный тост без названия сессии сбивает с толку.
- * - Порог 80% один на сессию (ключ в sessionStorage + модульный набор), но
- *   разоружается при падении ниже порога: после компактизации предупреждение
- *   может сработать на следующем реальном росте.
- * - Политика `off` выключает предупреждение целиком; порог `enforce` не меняет
+ * После загрузки реального значения:
+ * - первое наблюдение ≥80 — триггер: при открытии сессии с полным контекстом
+ *   тост показывается (решение владельца);
+ * - переход <80 → ≥80 при росте в открытой активной вкладке — тост;
+ * - падение ниже порога (компактизация) — разоружаем и снимаем ключ: следующий
+ *   реальный рост предупреждает снова;
+ * - неактивная вкладка (`active: false`) не тостит: у неактивной сессии свой
+ *   баннер в шапке/вкладке, глобальный тост без названия сессии сбивает с толку;
+ * - дедупликация: один тост на сессию в пределах эпизода ≥80% (ключ в
+ *   sessionStorage + модульный набор; пишется при тосте и НЕ сбрасывается
+ *   не-загруженным нулём);
+ * - тост несёт `sessionId`: `ToastContent` показывает id сессии, поэтому
+ *   предупреждение атрибутировано, а не безымянно-глобально;
+ * - политика `off` выключает предупреждение целиком; порог `enforce` не меняет
  *   текста (сервер ужесточает ход сам).
  */
 export function useContextWindowWarning(
   sessionId: string | undefined,
   percent: number,
   active?: boolean,
+  ready = true,
 ): void {
   const { notify } = useNotification()
   const { t } = useI18n()
@@ -430,11 +460,14 @@ export function useContextWindowWarning(
 
   useEffect(() => {
     if (!sessionId || policy === 'off') return
+    // Данные сессии ещё не загружены: `percent` — стартовый 0, а не наблюдение.
+    // Ничего не пишем (prev не меняется, ключ дедупликации не трогаем).
+    if (!ready) return
     const key = warningKey(sessionId, CONTEXT_WARN_PERCENT)
     // Ниже порога — разоружаем: после компактизации повторный рост снова
     // предупреждает (ключ в sessionStorage тоже снимаем). Наблюдение
     // сохраняем (prev = процент ниже порога), чтобы следующий рендер ≥80
-    // был настоящим переходом, а не «первым наблюдением».
+    // был настоящим переходом.
     if (percent < CONTEXT_WARN_PERCENT) {
       prevPercentRef.current = percent
       try {
@@ -445,22 +478,26 @@ export function useContextWindowWarning(
       warnedKeys.delete(key)
       return
     }
-    // Первый прогон: фиксируем наблюдение без тоста (сессия могла быть
-    // полной задолго до этого рендера — переход уже произошёл, предупреждать
-    // не о чем).
+    // Первое реальное наблюдение ≥80 (prev === null) — триггер: сессия уже
+    // полная при открытии, тост показываем.
     const prev = prevPercentRef.current
     prevPercentRef.current = percent
-    if (prev === null || prev >= CONTEXT_WARN_PERCENT) return
+    const crossed = prev === null || prev < CONTEXT_WARN_PERCENT
+    if (!crossed) return
     // Неактивная вкладка: тост только для сессии, в которой пользователь
     // сейчас работает (иначе любая фоновая вкладка с полным контекстом
-    // выстреливает глобальный тост при любом пересчёте — например, после
-    // сохранения параметров провайдера).
+    // выстреливает глобальный тост при любом пересчёте).
     if (active === false) return
     if (warnedKeys.has(key) || readWarningFlag(key)) return
     warnedKeys.add(key)
     writeWarningFlag(key)
-    notify({ text: t('chat.context.warning80', { percent }), type: 'warning', category: 'queue' })
-  }, [sessionId, percent, policy, active, notify, t])
+    notify({
+      text: t('chat.context.warning80', { percent }),
+      type: 'warning',
+      category: 'queue',
+      sessionId: sessionId!,
+    })
+  }, [sessionId, percent, policy, active, ready, notify, t])
 }
 
 /** Сброс дедупликации тостов — только для тестов. */
