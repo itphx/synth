@@ -55,6 +55,15 @@ const PANEL_FILES = [
   'src/components/panels/ContextTab.tsx',
   'src/components/panels/StatsTab.tsx',
   'src/components/panels/SessionSettingsTab.tsx',
+  'src/components/panels/session/SessionSettingsBlock.tsx',
+  'src/components/panels/session/SettingGroup.tsx',
+  'src/components/panels/session/SessionExecutorProfileField.tsx',
+  'src/components/panels/session/SessionBrowserProfileField.tsx',
+  'src/components/panels/session/SessionAllowSection.tsx',
+  'src/components/panels/session/SessionMcpSection.tsx',
+  'src/components/panels/session/SessionSkillsSection.tsx',
+  'src/components/panels/session/SessionTodosSection.tsx',
+  'src/components/panels/session/WorktreeSelector.tsx',
   'src/components/panels/ProjectTab.tsx',
   'src/components/panels/project/WorktreesBlock.tsx',
   'src/components/panels/project/ProjectExecutorBlock.tsx',
@@ -107,8 +116,14 @@ const PAGINATION_ALLOWLIST: Readonly<Record<string, string>> = {
     'индексы памяти проекта/инстанса — единицы записей, порт отдаёт полный список без страниц',
   'src/components/panels/automation/AutomationCard.tsx':
     'не список: карточка автоматизации, `.map` собирает её действия для PanelCard',
-  'src/components/panels/SessionSettingsTab.tsx':
-    'полные наборы сессии (сессионные allow-правила, MCP, скиллы, worktrees) — постраничного API нет',
+  'src/components/panels/session/SessionAllowSection.tsx':
+    'сессионные allow-правила — полный набор сессии, постраничного API нет',
+  'src/components/panels/session/SessionMcpSection.tsx':
+    'MCP-скоуп сессии — полный набор эффективных серверов, постраничного API нет',
+  'src/components/panels/session/SessionSkillsSection.tsx':
+    'скоуп скиллов сессии — полный набор эффективных скиллов, постраничного API нет',
+  'src/components/panels/session/WorktreeSelector.tsx':
+    'рабочий каталог сессии — инвентарь worktree проекта (полный список из стора), постраничного API нет',
   'src/components/panels/project/WorktreesBlock.tsx':
     'инвентарь worktree проекта — полный список из стора, постраничного API нет',
   'src/components/panels/project/ProjectMcpBlock.tsx':
