@@ -474,6 +474,9 @@ export async function resolveProjectInstructionsUncached(
     instructions: { content: result.content, provenance, status },
     content: result.content,
     files: result.files,
+    ...(result.totalChars !== undefined ? { totalChars: result.totalChars } : {}),
+    ...(result.totalRawChars !== undefined ? { totalRawChars: result.totalRawChars } : {}),
+    ...(result.totalLimited !== undefined ? { totalLimited: result.totalLimited } : {}),
   };
 }
 

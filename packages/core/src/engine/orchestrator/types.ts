@@ -74,6 +74,12 @@ export interface ResolvedProjectInstructions {
   instructions: ComposerInstructions;
   content: string;
   files: InstructionsFileInfo[];
+  /** Суммарный объём контента файлов после обрезки (символы). */
+  totalChars?: number;
+  /** Суммарный объём до обрезки — больше `totalMaxChars` ⇒ сработал жёсткий лимит. */
+  totalRawChars?: number;
+  /** Жёсткий лимит суммарного объёма (`totalMaxChars`) сработал. */
+  totalLimited?: boolean;
 }
 
 /**

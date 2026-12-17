@@ -61,8 +61,11 @@ async function renderPanel(sessionId = 's1'): Promise<HTMLElement> {
   return container
 }
 
-function setTotal(sessionId: string, total: number): void {
-  useInstructionsStore.setState({ totalBySession: { [sessionId]: total } })
+function setTotal(sessionId: string, total: number, limited = false): void {
+  useInstructionsStore.setState({
+    totalBySession: { [sessionId]: total },
+    totalLimitedBySession: { [sessionId]: limited },
+  })
 }
 
 beforeEach(() => {
@@ -78,14 +81,14 @@ afterEach(async () => {
     })
     container.remove()
   }
-  useInstructionsStore.setState({ usedBySession: {}, totalBySession: {} })
+  useInstructionsStore.setState({ usedBySession: {}, totalBySession: {}, totalLimitedBySession: {} })
   resetInstructionsLimitsCache(null)
   vi.unstubAllGlobals()
   document.body.innerHTML = ''
 })
 
 describe('InstructionsWarningPanel — баннер над композером', () => {
-  it('молчит, пока суммарный объём не превышает порог', async () => {
+  it('молчит, пока жёсткий лимит не сработал', async () => {
     setTotal('s1', DEFAULT_INSTRUCTIONS_LIMITS.totalMaxChars)
     const container = await renderPanel()
     expect(byTestId(container, 'instructions-warning-panel')).toBeNull()
@@ -96,9 +99,9 @@ describe('InstructionsWarningPanel — баннер над композером'
     expect(byTestId(container, 'instructions-warning-panel')).toBeNull()
   })
 
-  it('показывает объём и лимит при превышении жёсткого порога', async () => {
+  it('показывает объём и лимит, когда жёсткий лимит сработал', async () => {
     const total = DEFAULT_INSTRUCTIONS_LIMITS.totalMaxChars + 1_000
-    setTotal('s1', total)
+    setTotal('s1', total, true)
     const container = await renderPanel()
 
     const banner = byTestId(container, 'instructions-warning-panel')
@@ -112,9 +115,9 @@ describe('InstructionsWarningPanel — баннер над композером'
     expect(banner!.textContent).toContain(enDict['chat.instructionsWarning.hint'])
   })
 
-  it('берёт порог из настройки инстанса, а не только дефолт', async () => {
+  it('берёт лимит из настройки инстанса, а не только дефолт', async () => {
     resetInstructionsLimitsCache({ ...DEFAULT_INSTRUCTIONS_LIMITS, totalMaxChars: 1_000 })
-    setTotal('s1', 1_500)
+    setTotal('s1', 1_500, true)
     const container = await renderPanel()
 
     const banner = byTestId(container, 'instructions-warning-panel')

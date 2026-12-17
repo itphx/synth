@@ -217,6 +217,12 @@ export interface SetupResolvedProjectInstructions {
   instructions: ComposerInstructions;
   content: string;
   files: InstructionsFileInfo[];
+  /** Суммарный объём контента файлов после обрезки (символы). */
+  totalChars?: number;
+  /** Суммарный объём до обрезки — больше `totalMaxChars` ⇒ сработал жёсткий лимит. */
+  totalRawChars?: number;
+  /** Жёсткий лимит суммарного объёма (`totalMaxChars`) сработал. */
+  totalLimited?: boolean;
 }
 
 /** Аргументы подготовки запроса. */
@@ -916,6 +922,17 @@ export async function runProcessSetup(
         scanned: file.scanned,
         blocked: file.blocked,
       })),
+      // Суммарный объём (после обрезки) и признак срабатывания жёсткого
+      // лимита `totalMaxChars` — для таблицы и баннера в UI.
+      ...(projectInstructions.totalChars !== undefined
+        ? { total_chars: projectInstructions.totalChars }
+        : {}),
+      ...(projectInstructions.totalRawChars !== undefined
+        ? { total_raw_chars: projectInstructions.totalRawChars }
+        : {}),
+      ...(projectInstructions.totalLimited !== undefined
+        ? { total_limited: projectInstructions.totalLimited }
+        : {}),
     });
     // ADR-069 §4.3.5: merged-chain в system prompt — seed lazy-реестра (`workingDir` → canonical realpath).
     await deps.lazyInstructions?.seed(

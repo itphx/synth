@@ -1828,7 +1828,7 @@ export const DEFAULT_INSTRUCTIONS_LIMITS: InstructionsLimits = {
  * пользуются и резолвер проектных инструкций (движок), и роут
  * `/projects/:id/instructions`, поэтому приоритет не может разъехаться.
  *
- * `totalMaxChars` — **только инстансная** настройка (порог предупреждения о
+ * `totalMaxChars` — **только инстансная** настройка (жёсткий лимит суммарного
  * суммарном объёме инструкций): проектный слой его не перекрывает, поэтому
  * тип проектного слоя — `ProjectInstructionsSettings` (без этого поля).
  */
@@ -1847,7 +1847,7 @@ export function resolveEffectiveInstructionsLimits(
     maxChars: project?.maxChars ?? runtime?.maxChars ?? config?.maxChars ?? DEFAULT_INSTRUCTIONS_LIMITS.maxChars,
     lazyMaxChars:
       project?.lazyMaxChars ?? runtime?.lazyMaxChars ?? config?.lazyMaxChars ?? DEFAULT_INSTRUCTIONS_LIMITS.lazyMaxChars,
-    // Проектного слоя нет: порог предупреждения — настройка инстанса.
+    // Проектного слоя нет: жёсткий лимит суммарного объёма — настройка инстанса.
     totalMaxChars: runtime?.totalMaxChars ?? config?.totalMaxChars ?? DEFAULT_INSTRUCTIONS_LIMITS.totalMaxChars,
   };
   return {

@@ -5926,7 +5926,7 @@ export const dict = {
   'settings.instructionsLimits.field.lazyMaxChars': 'Subdirectory limit',
   'settings.instructionsLimits.field.lazyMaxChars.hint': 'How many subdirectory instruction characters are loaded into the tool result (3,000 by default).',
   'settings.instructionsLimits.field.totalMaxChars': 'Warning threshold',
-  'settings.instructionsLimits.field.totalMaxChars.hint': 'The banner above the composer appears when the total size of instructions exceeds this value (524,288 by default).',
+  'settings.instructionsLimits.field.totalMaxChars.hint': 'Hard limit on the total instruction volume: above it the content is truncated and a banner appears above the composer (524,288 by default).',
   'settings.instructionsLimits.field.range': 'Enter an integer from {min} to {max}',
   'settings.help.contextManagement.section.context-instructions':
     'Instance-wide limits on project instructions (AGENTS.md): how much of the root file enters the context and how much of the subdirectory instructions is loaded into the tool result. Limits apply to all sessions and projects.',

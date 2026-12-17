@@ -44,6 +44,10 @@ export interface InstructionsLoadedPayload {
     blocked?: boolean
   }>
   total_chars?: number
+  /** Суммарный объём до обрезки (символы). */
+  total_raw_chars?: number
+  /** Жёсткий лимит `totalMaxChars` сработал (обрезка по суммарному объёму). */
+  total_limited?: boolean
 }
 
 export interface InstructionsStore {
@@ -54,6 +58,8 @@ export interface InstructionsStore {
   usedBySession: Record<string, UsedInstructionFile[]>
   /** Суммарный объём использованных инструкций по сессиям (символы). */
   totalBySession: Record<string, number>
+  /** Сработал жёсткий лимит `totalMaxChars` (баннер над композером). */
+  totalLimitedBySession: Record<string, boolean>
 
   load: (sessionId: string) => Promise<void>
   /** Применить событие `context.instructions_loaded` к срезу «использовано». */
@@ -86,6 +92,7 @@ export const useInstructionsStore = create<InstructionsStore>((set) => ({
   errorBySession: {},
   usedBySession: {},
   totalBySession: {},
+  totalLimitedBySession: {},
 
   load: async (sessionId) => {
     if (!sessionId) return
@@ -138,9 +145,15 @@ export const useInstructionsStore = create<InstructionsStore>((set) => ({
         typeof payload?.total_chars === 'number' && Number.isFinite(payload.total_chars)
           ? payload.total_chars
           : merged.reduce((sum, file) => sum + file.chars, 0)
+      // Баннер — только по merged-цепочке (`initial`): lazy-блок — временный
+      // (один на assistant-сообщение) и не отражает объём системного промпта.
+      const limited = source === 'initial' ? payload?.total_limited === true : undefined
       return {
         usedBySession: { ...s.usedBySession, [sessionId]: merged },
         totalBySession: { ...s.totalBySession, [sessionId]: total },
+        ...(limited === undefined
+          ? {}
+          : { totalLimitedBySession: { ...s.totalLimitedBySession, [sessionId]: limited } }),
       }
     })
   },
@@ -152,11 +165,20 @@ export const useInstructionsStore = create<InstructionsStore>((set) => ({
       const errorBySession = { ...s.errorBySession }
       const usedBySession = { ...s.usedBySession }
       const totalBySession = { ...s.totalBySession }
+      const totalLimitedBySession = { ...s.totalLimitedBySession }
       delete infoBySession[sessionId]
       delete loadingBySession[sessionId]
       delete errorBySession[sessionId]
       delete usedBySession[sessionId]
       delete totalBySession[sessionId]
-      return { infoBySession, loadingBySession, errorBySession, usedBySession, totalBySession }
+      delete totalLimitedBySession[sessionId]
+      return {
+        infoBySession,
+        loadingBySession,
+        errorBySession,
+        usedBySession,
+        totalBySession,
+        totalLimitedBySession,
+      }
     }),
 }))

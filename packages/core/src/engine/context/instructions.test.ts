@@ -226,6 +226,36 @@ describe('ProjectInstructionsResolver (ADR-069 Фаза 1)', () => {
     expect(sumChars).toBeLessThan(big('root').length + big('pkg').length);
   });
 
+  it('totalMaxChars — жёсткий лимит суммарного объёма: обрезает и помечает totalLimited', async () => {
+    const big = (tag: string) => Array.from({ length: 120 }, (_, i) => `${tag}-${i} ${'y'.repeat(30)}`).join('\n');
+    await write('AGENTS.md', big('root'));
+    await write('packages/AGENTS.md', big('pkg'));
+    const workspace = join(base, 'packages');
+    // Кап цепочки большой, а суммарный лимит — узкое место.
+    const config = makeConfig({ maxChars: 100_000, totalMaxChars: 800 });
+
+    const result = await makeResolver(config, undefined, {
+      trustedProjectDirs: [workspace],
+    }).resolve({ workspace });
+
+    expect(result.content.length).toBeLessThanOrEqual(800);
+    expect(result.totalLimited).toBe(true);
+    expect(result.totalRawChars).toBeGreaterThan(800);
+    expect(result.totalChars).toBeLessThanOrEqual(800);
+    expect(result.files.some((f) => f.truncated)).toBe(true);
+  });
+
+  it('totalMaxChars не срабатывает, когда объём меньше лимита', async () => {
+    await write('AGENTS.md', 'SHORT-RULES');
+    const config = makeConfig({ maxChars: 100_000, totalMaxChars: 800 });
+
+    const result = await makeResolver(config).resolve({ workspace: base });
+
+    expect(result.totalLimited).toBe(false);
+    expect(result.totalChars).toBe('SHORT-RULES'.length);
+    expect(result.files[0]!.truncated).toBe(false);
+  });
+
   it('threat-scan flag: контент грузится с WARN-строкой и диагностикой', async () => {
     await write('AGENTS.md', INJECTION_TEXT);
     const workspace = base;

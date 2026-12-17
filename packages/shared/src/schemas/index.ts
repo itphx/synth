@@ -196,7 +196,7 @@ export const stickyNotesLimitsSchema = z.object({
 
 /**
  * Дефолтные лимиты проектных инструкций инстанса: кап chain-файла,
- * lazy-подкаталогов и порог предупреждения о суммарном объёме.
+ * lazy-подкаталогов и жёсткий лимит суммарного объёма (он же порог баннера).
  */
 export const instructionsLimitsSchema = z.object({
   maxChars: z.number().int().min(1000).max(500000).default(10000),
@@ -210,7 +210,7 @@ export const instructionsLimitsSchema = z.object({
  * Все поля optional: отсутствующее поле значение не меняет; `null` — сброс
  * поля к дефолту инстанса (проектный слой для этого поля снимается).
  *
- * `totalMaxChars` здесь **нет**: это порог предупреждения о суммарном объёме
+ * `totalMaxChars` здесь **нет**: это жёсткий лимит суммарного объёма
  * инструкций — настройка инстанса, проект его не перекрывает.
  */
 export const projectInstructionsUpdateSchema = z.object({

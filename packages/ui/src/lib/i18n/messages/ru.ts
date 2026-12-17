@@ -6857,7 +6857,7 @@ export const dict = {
   'settings.instructionsLimits.field.lazyMaxChars': 'Лимит подкаталогов',
   'settings.instructionsLimits.field.lazyMaxChars.hint': 'Сколько символов инструкций подкаталога подгружается в результат тула (по умолчанию 3 000).',
   'settings.instructionsLimits.field.totalMaxChars': 'Порог предупреждения',
-  'settings.instructionsLimits.field.totalMaxChars.hint': 'Баннер над композером, когда суммарный объём инструкций превышает это значение (по умолчанию 524 288).',
+  'settings.instructionsLimits.field.totalMaxChars.hint': 'Жёсткий лимит суммарного объёма инструкций: при превышении часть обрезается, а над композером появляется баннер (по умолчанию 524 288).',
   'settings.instructionsLimits.field.range': 'Укажите целое число от {min} до {max}',
   'settings.help.contextManagement.section.context-instructions':
     'Ограничения уровня инстанса на проектные инструкции (AGENTS.md): длина корневого файла, попадающая в контекст, и длина инструкций подкаталога, подгружаемая в результат тула. Применяются ко всем сессиям и проектам.',

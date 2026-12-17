@@ -403,7 +403,8 @@ synth/
   `minChars`/`maxCharsCeiling` — deprecated (динамика от окна модели, только без явного
   `maxChars`). Лимиты настраиваются runtime: `GET/PUT/DELETE /api/v2/settings/instructions`
   (применяется сразу, аудит `scope:'instructions'`); `totalMaxChars` (дефолт **524 288**) —
-  порог предупреждения о суммарном объёме, проект его не перекрывает.
+  **жёсткий лимит** суммарного объёма (при превышении контент обрезается, и это же
+  порог баннера), проект его не перекрывает.
 - **Уведомление об обрезке:** composer добавляет блок `instructions.truncated` (тир `context`,
   order 14) перед блоком `instructions` (order 15) при `status:'truncated'` и без
   `systemPrompt`-override — ассеты `prompts/system/INSTRUCTIONS_TRUNCATED.{ru,en}.md`

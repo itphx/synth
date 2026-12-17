@@ -8,23 +8,22 @@ interface InstructionsWarningPanelProps {
 }
 
 /**
- * Жёлтая плашка над композером, когда суммарный объём проектных инструкций
- * превысил **жёсткий** порог инстанса (`totalMaxChars`, дефолт 524 288).
+ * Жёлтая плашка над композером, когда сработал **жёсткий лимит** суммарного
+ * объёма проектных инструкций (`totalMaxChars`, дефолт 524 288).
  *
- * Числа — из события `context.instructions_loaded` (`totalBySession`): это
- * фактически загруженный объём, а не скан каталога. Порог — инстансная настройка
- * (`GET /settings/instructions`), кэшируется на модуль: пока не загрузился,
- * действует дефолт, и плашка не «прыгает».
- *
- * Порог — предупреждение, а не запрет: инструкции продолжают грузиться, но
- * человеку важно знать, что часть из них обрезана и контекст раздут.
+ * Лимит — не только порог: сервер обрезает инструкции по нему, поэтому
+ * признак берётся из события (`total_limited`), а не из сравнения суммы с
+ * порогом (после обрезки сумма уже не превышает лимит). Числа — из того же
+ * события (`totalBySession`/`total_raw_chars`): фактически загруженный объём,
+ * а не скан каталога. Порог — инстансная настройка (`GET /settings/instructions`).
  */
 export function InstructionsWarningPanel({ sessionId }: InstructionsWarningPanelProps) {
   const { t, locale } = useI18n()
   const total = useInstructionsStore((s) => s.totalBySession[sessionId] ?? 0)
+  const limited = useInstructionsStore((s) => s.totalLimitedBySession[sessionId] === true)
   const limit = useInstructionsTotalLimit()
 
-  if (total <= limit) return null
+  if (!limited) return null
 
   const fmt = (value: number): string => value.toLocaleString(locale)
 

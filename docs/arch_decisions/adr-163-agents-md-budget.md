@@ -24,8 +24,8 @@
 
 1. **Лимиты — два уровня.** Инстансные значения — **дефолты**: `instructions.maxChars` (кап
    merged-цепочки `AGENTS.md`) **10 000** символов, `instructions.lazy.maxChars` (кап
-   lazy-подкаталогов) **3 000**, `instructions.totalMaxChars` (порог предупреждения о суммарном
-   объёме, **не кап**) **524 288** (512 KiB — как `MAX_BYTES` в opencode). Проект перекрывает
+   lazy-подкаталогов) **3 000**, `instructions.totalMaxChars` (**жёсткий лимит** суммарного
+   объёма — при превышении контент обрезается, и это же порог баннера) **524 288** (512 KiB — как `MAX_BYTES` в opencode). Проект перекрывает
    **только** `maxChars`/`lazyMaxChars` (`Project.instructions`); `totalMaxChars` — инстансный.
    `windowRatio`/`minChars`/`maxCharsCeiling` помечены deprecated — применяются только если
    `maxChars` не задан, а он задан по умолчанию.

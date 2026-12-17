@@ -98,6 +98,15 @@ export interface ProjectInstructionsResult {
   content: string;
   files: InstructionsFileInfo[];
   diagnostics: InstructionsDiagnostic[];
+  /** Суммарный объём контента файлов **после** обрезки (символы). */
+  totalChars?: number;
+  /** Суммарный объём **до** обрезки — больше `totalMaxChars` ⇒ сработал жёсткий лимит. */
+  totalRawChars?: number;
+  /**
+   * Жёсткий лимит суммарного объёма (`totalMaxChars`) сработал: часть контента
+   * вырезана именно из-за него (а не из-за капа отдельного файла).
+   */
+  totalLimited?: boolean;
 }
 
 /** ADR-069 §9.3: уровень диагностики прозрачности (аналогично `SkillDiagnostic`). */
@@ -724,11 +733,18 @@ export class ProjectInstructionsResolver {
     const wrapperOverhead = INSTRUCTIONS_BLOCK_START.length + INSTRUCTIONS_BLOCK_END.length + 8;
     const headerReserve =
       scanned.reduce((sum, entry) => sum + entry.displayPath.length + 48, 0) + scanned.length * 3;
-    const contentBudget = Math.max(0, cap - wrapperOverhead - headerReserve);
+    // `totalMaxChars` — **жёсткий лимит** суммарного объёма инструкций (не только
+    // порог предупреждения): бюджет контента — минимум из капа цепочки и лимита.
+    const totalLimit = Math.max(1, effective.value.totalMaxChars);
+    const rawTotal = scanned.reduce((sum, entry) => sum + entry.content.length, 0);
+    const contentBudget = Math.max(0, Math.min(cap, totalLimit) - wrapperOverhead - headerReserve);
     const allocations = waterFillAllocate(
       scanned.map((entry) => entry.content.length),
       contentBudget,
     );
+    // Лимит сработал, если сырой объём больше лимита (или кап цепочки его уже
+    // урезал — тогда тоже считаем, что суммарный лимит — узкое место).
+    const totalLimited = rawTotal > totalLimit;
 
     const blocks: string[] = [];
     for (let i = 0; i < scanned.length; i++) {
@@ -770,12 +786,21 @@ export class ProjectInstructionsResolver {
     }
 
     let content = [INSTRUCTIONS_BLOCK_START, ...blocks, INSTRUCTIONS_BLOCK_END].join('\n');
-    // Жёсткая страховка: assembled не должен превышать кап.
-    if (content.length > cap && cap > INSTRUCTIONS_BLOCK_START.length + INSTRUCTIONS_BLOCK_END.length + 2) {
-      content = `${content.slice(0, cap - INSTRUCTIONS_BLOCK_END.length - 1)}\n${INSTRUCTIONS_BLOCK_END}`;
+    // Жёсткая страховка: assembled не должен превышать ни кап цепочки, ни
+    // суммарный лимит (`totalMaxChars`).
+    const hardCap = Math.min(cap, totalLimit);
+    if (content.length > hardCap && hardCap > INSTRUCTIONS_BLOCK_START.length + INSTRUCTIONS_BLOCK_END.length + 2) {
+      content = `${content.slice(0, hardCap - INSTRUCTIONS_BLOCK_END.length - 1)}\n${INSTRUCTIONS_BLOCK_END}`;
     }
 
-    return { content, files, diagnostics };
+    return {
+      content,
+      files,
+      diagnostics,
+      totalChars: files.reduce((sum, file) => sum + file.chars, 0),
+      totalRawChars: rawTotal,
+      totalLimited,
+    };
   }
 
   /** Cross-cutting поля диагностики/файла для кандидата. */

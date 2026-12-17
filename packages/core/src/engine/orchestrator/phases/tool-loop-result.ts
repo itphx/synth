@@ -434,6 +434,9 @@ export function createToolCallRuntime(
             tool: toolName,
             agent: agentRole,
             files: lazy.files,
+            // Суммарный объём lazy-блока (после обрезки) — для таблицы в UI;
+            // баннер считает только `initial` (merged-цепочка).
+            total_chars: lazy.files.reduce((sum, file) => sum + file.chars, 0),
           });
         }
       } catch (e) {
