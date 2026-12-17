@@ -1568,7 +1568,7 @@ export const dict = {
   'rightPanel.stats.instructionsColSource': 'Source',
   'rightPanel.stats.instructionsColChars': 'Chars',
   'rightPanel.stats.instructionsColStatus': 'Status',
-  'rightPanel.stats.instructionsSource.chain': 'system prompt',
+  'rightPanel.stats.instructionsSource.chain': 'root',
   'rightPanel.stats.instructionsSource.lazy': 'subdirectory',
   'rightPanel.stats.instructionsStatus.ok': 'ok',
   'rightPanel.stats.instructionsStatus.truncated': 'truncated',

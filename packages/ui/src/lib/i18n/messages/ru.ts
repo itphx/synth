@@ -1541,7 +1541,7 @@ export const dict = {
   'rightPanel.stats.instructionsColSource': 'Источник',
   'rightPanel.stats.instructionsColChars': 'Символов',
   'rightPanel.stats.instructionsColStatus': 'Статус',
-  'rightPanel.stats.instructionsSource.chain': 'системный промпт',
+  'rightPanel.stats.instructionsSource.chain': 'корень',
   'rightPanel.stats.instructionsSource.lazy': 'подкаталог',
   'rightPanel.stats.instructionsStatus.ok': 'ок',
   'rightPanel.stats.instructionsStatus.truncated': 'обрезан',
