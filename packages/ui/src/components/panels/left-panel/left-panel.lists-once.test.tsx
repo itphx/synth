@@ -240,12 +240,18 @@ describe('LeftPanel: списки дерева грузятся один раз'
   it('стор уже наполнен → переключения не делают ни одного запроса', async () => {
     useProjectsStore.setState({ projects: [P1], loading: false, error: null })
     // Scope группы «Без проекта» уже загружен (панель открывали раньше) —
-    // адресная страница повторно не запрашивается.
+    // адресная страница повторно не запрашивается. Страница группы проекта тоже
+    // уже грузилась: раскрытая группа догружает её сама при маунте
+    // (`GroupNode`, автодогрузка), и здесь проверяется именно отсутствие
+    // повторных запросов при переключении вкладок.
     useSessionsStore.setState({
       sessions: [S1],
       loading: false,
       error: null,
-      scopes: { __none__: { nextOffset: null, total: 0, mainTotal: 0, loading: false } },
+      scopes: {
+        __none__: { nextOffset: null, total: 0, mainTotal: 0, loading: false },
+        p1: { nextOffset: null, total: 1, mainTotal: 1, loading: false },
+      },
     })
 
     const container = await renderPanel('files')

@@ -257,6 +257,20 @@ describe('ProjectsTab — адресная догрузка групп (scope)',
 
   it('«Показать ещё» в группе старого проекта грузит его страницу, а не глобальную', async () => {
     mockScopedSessions()
+    // Раскрытая группа сама догружает свою страницу при маунте (см.
+    // `ProjectsTab.group-autoload.test.tsx`). Здесь проверяется именно **клик**,
+    // поэтому курсор группы помечен как уже начатый: автодогрузка не срабатывает,
+    // а «Показать ещё» тянет страницу с того же места.
+    useSessionsStore.setState({
+      scopes: {
+        [OLD_PROJECT]: {
+          nextOffset: 0,
+          total: OLD_MAIN_TOTAL,
+          mainTotal: OLD_MAIN_TOTAL,
+          loading: false,
+        },
+      },
+    })
 
     const container = await renderTree()
     // Старого проекта в первой глобальной странице нет вовсе.

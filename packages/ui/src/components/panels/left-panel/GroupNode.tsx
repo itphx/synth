@@ -1,4 +1,4 @@
-import React, { useCallback, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { TreeNode, TreeChildren } from '@/components/tree'
 import type { TreeNodeBase, TreeAction, ContextMenuEntry } from '@/components/tree'
 import { OriginBadge } from '@/components/ui/OriginBadge'
@@ -129,6 +129,46 @@ export function GroupNode<T extends GroupSessionLike>({
   const canShowAll = remaining > 0 && (remaining > SESSIONS_SHOW_MORE_CHUNK || unloaded > 0 || expandedOnce)
   // Ожидание: своё (догрузка порции) или чужое (та же группа в другой секции).
   const busy = scopeLoading === true || loadingOwn
+
+  /**
+   * Автодогрузка своей страницы **раскрытой** группой.
+   *
+   * Зачем: дерево строит группы из **глобальной** первой страницы
+   * (`GET /sessions?limit=100`), а сессии старого проекта лежат дальше по списку.
+   * Группа такого проекта выглядела пустой — только футер «Показать ещё N», ни
+   * одной строки, пока человек не нажмёт кнопку. Раскрытая группа сама тянет
+   * **свою** адресную страницу (`loadSessionScope(projectId)`), и первые строки
+   * появляются сразу.
+   *
+   * Почему один раз: `scopeNextOffset` — признак «страница группы уже грузилась»
+   * (`undefined` — ни разу, число — загружена и есть следующая, `null` — страниц
+   * больше нет). После первого запроса условие перестаёт выполняться само, так
+   * что повторных запросов нет; ref-гард страхует от гонки — эффект может
+   * перезапуститься раньше, чем стор обновит курсор.
+   *
+   * Почему только раскрытая: свёрнутая группа ничего не показывает — грузить ей
+   * страницу незачем, запрос уйдёт при раскрытии.
+   */
+  const autoScopeLoadedRef = useRef(false)
+  // Колбэк — в ref: в `ProjectsTab` он создаётся инлайном на каждый рендер, и
+  // зависимость от него перезапускала бы эффект без нужды.
+  const onLoadScopePageRef = useRef(onLoadScopePage)
+  onLoadScopePageRef.current = onLoadScopePage
+
+  useEffect(() => {
+    if (isCollapsed) return
+    if (!onLoadScopePageRef.current) return
+    // Страница группы уже грузилась (число — есть следующая, `null` — нет).
+    if (scopeNextOffset !== undefined) return
+    if (busy) return
+    // Первая порция уже набрана — догружать нечего.
+    if (rootSessions.length >= MAX_VISIBLE_SESSIONS) return
+    // Серверный счёт говорит, что строк не больше загруженного.
+    if (mainCount !== undefined && mainCount <= rootSessions.length) return
+    if (autoScopeLoadedRef.current) return
+    autoScopeLoadedRef.current = true
+    void onLoadScopePageRef.current()
+  }, [isCollapsed, busy, scopeNextOffset, rootSessions.length, mainCount])
 
   // ADR-140 Ф2: состав грантов для бейджа доступа — из проекта в сторе
   // (по группам и по пользователям: подпись бейджа зависит от обеих осей).
