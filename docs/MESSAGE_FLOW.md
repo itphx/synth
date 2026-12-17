@@ -2297,3 +2297,285 @@ overflow) или mid-turn на границе шага (§5.3, ADR-128). Его 
   [MAINTENANCE.md](./MAINTENANCE.md)
 - [ADR-005: JSON-хранилище и атомарная запись](./arch_decisions/adr-005-json-storage.md)
 - [ADR-155: Целостность истории как протокол](./arch_decisions/adr-155-history-protocol-integrity.md)
+
+# Поток сообщений v2 (ADR-118) — core-специфика
+
+Полная спецификация цикла обработки сообщений (приём → очередь → ход/шаги → финал, события, индикаторы, сценарии, карта файлов) — [../../docs/MESSAGE_FLOW.md](./MESSAGE_FLOW.md).
+
+**Где живёт ход в коде (ADR-095, волна декомпозиции):** фазы вынесены из
+`engine/orchestrator.ts` в `engine/orchestrator/phases/` — `process-setup` (подготовка/проверки
+пары и прав), `process-early` (ранний пролог), `process-finalize` (финал), `tool-loop-start`
+(пролог хода: принципал/проект/разрешённые агенты, каталог-worktree и периметр, режимы, хук
+`message_received`, права, профили исполнения/браузера, `refreshRuntimeDeps`, ранние выходы),
+`tool-loop-prepare`
+(начало шага цикла Tool Use: отмена/сжатие/steering/бюджет/медиа-шов), `tool-loop-call`
+(вызов провайдера и стрим шага: ресурсы шага, предохранитель контекстного окна,
+`provider.chatAsync` и чанки, `part.delta`/`part.updated`, usage/стоимость шага, блоки
+reasoning; исход — union `ok`/`cancelled`/`interrupted`/`error`), `tool-loop-outcome`
+(исход шага: прерывание/«Стоп»/сбой/лимит вывода/финал — решением, а не `break`), `tool-loop-result`
+(типы `ToolCall*`, события `tool_call.*`, IPI-фильтр), `tool-loop-permission`
+(deny/doom-трек/карточка подтверждения), `tool-loop-plan` (разбор аргументов, права, журнал
+решений, `ask`, план вызова), `tool-loop-commit` (персист результата, режим/проект,
+`fs.changed`, сверка сегмента подтверждений и авто-грант) и `tool-loop-execute` (драйвер
+батча: `step.tools.*`, сегменты, `runToolBatch`, `metadata.tool_results`). Состояние хода
+(43 накопителя прогона/шага: usage/стоимость, аккумуляторы шага, флаги исхода, счётчики) —
+`engine/orchestrator/tool-loop/cycle-state.ts` (`ToolLoopState`/`createToolLoopState`, ADR-095 шаг
+O4a): в `_processMessage` один `const st = ...`, обращения — `st.foo`. Сборка
+`ToolContext` — `engine/orchestrator/tool-context.ts` (единственная точка, 86 зависимостей
+явно). Ранний путь ввода (кроме системных сообщений и micro-first) —
+`engine/orchestrator/command-handlers.ts` (`handleCommand`/`handleDollarSkills`/`handleScriptRun`:
+`/`-команды`, `$name`-скиллы, `!name args`-скрипты + их константы/хелперы, ADR-126), а
+восстановление открытых tool-вызовов (ADR-155) — `engine/orchestrator/resume-open-calls.ts`
+(`repairOpenCalls`).
+Правило одно: в `orchestrator.ts` остаётся класс и скелет цикла, а шаг/фаза —
+модуль с явным объектом депсов, без замыканий на `this` (замыкания разрешены только в
+сборщике депсов на стороне фасада).
+
+Модель хода: `Turn` (ход) → `Step` (один вызов LLM = **одно assistant-сообщение**) → `Part`.
+Контракты — `shared/types/message-stream.ts` (`PromptAcceptedResponse`, `MessageStatus`,
+`TurnStatus`, payload'ы событий, `InstanceCapabilities`, `supportsMessageModel`,
+`MESSAGE_MODEL_QUERY_PARAM`). Приём и наблюдение разведены: приём — HTTP, наблюдение — шина событий.
+
+- **Приём — всегда `202`.** `POST /api/v2/sessions/:id/prompt` отвечает
+  `202 {messageId, mode, position}` и **не** отдаёт `text/event-stream`
+  (`server/routes/sessions.ts`); обрыв соединения клиентом ход не прерывает. `messageId` — id
+  принятого сообщения (клиентский `messageId` либо выданный сервером), он же уходит в
+  `message.accepted`/`message.delivered`. В гибриде проксируется **только** `202`; ответ старой
+  версии сервера → мягкая деградация `202 {messageId, mode:'queue', position:null}`.
+- **Ввод в дочернюю сессию саб-агента запрещён (ADR-149, решение владельца).**
+  Дочерняя сессия (`parentId` + `sessionOrigin: 'subagent'`) — ребёнок агента: её ведёт цикл
+  саб-агента, а человек в неё не пишет. `POST /api/v2/sessions/:id/prompt` → **403
+  `SUBAGENT_INPUT_BLOCKED`** (`SUBAGENT_INPUT_BLOCKED_CODE` в `@itphx/synth-shared`); любой
+  `mode` (`queue`/`steer`/`interrupt`) — тот же отказ. Порядок проверок: пустой `content` →
+  `400 VALIDATION_ERROR` (валидация тела — раньше запрета по типу сессии), непустой → 403;
+  отказ срабатывает **до** любой записи (ни история, ни `pendingMessages`, ни `steerInbox`
+  ребёнка не меняются) и **до** гибридного форвардинга — запрет решает локальная сторона.
+  Тот же запрет — в WS-кадре `send_message` (`server/app/ws-events.ts`: кадр `error` с кодом,
+  проверка **до** ack'а `queued` и постановки в очередь; managed-backend дублирует проверку в
+  `backend/src/app/listen.ts`) и в `POST /api/v2/queue/:sessionId/steer`
+  (`server/routes/queue.ts`: 403 до снятия сообщения из очереди). Единый предикат —
+  `isSubagentChildSession` (`@itphx/synth-shared`), чтобы правило не разъезжалось между
+  точками ввода. **Разрешённое:** доставка указаний **родительским агентом** (тул `task`,
+  `delivery: steer|queue` — идёт мимо HTTP-роута, через `sessionManager` напрямую) и
+  служебные пути восстановления — `POST /:id/resume-subagent` и `POST /:id/recovery/retry`
+  (202, как прежде), авто-восстановление после рестарта (`startSubagentResume`) и дренаж
+  очереди ребёнка в `engine/tools/task/run-cycle.ts`. Тексты ошибок — через
+  `SessionRouteMessages.subagentInputBlocked`/`QueueRouteMessages.subagentInputBlocked`
+  (managed — `errors.chat.subagentInputBlocked`, ru/en).
+- **Контекст терминала в промпте (ADR-132).** Необязательное поле `context` тела
+  `POST /api/v2/sessions/:id/prompt` — блок вывода терминала, который клиент шлёт
+  **вместе с вопросом**: контекст — служебное user-сообщение (`engine/terminal/context-message.ts`),
+  доставляется **перед** вопросом (`queue` — в историю, `steer` — первым в `steerInbox`);
+  `mode:'interrupt'` + контекст → 400, отказ постановки вопроса → откат контекста.
+- **Новые события.** Публикация — `engine/orchestrator/turn-events.ts` (единая точка
+  `turn.*`/`step.*`/`part.*` и детерминированных `partId`: `msg:text:N`, `msg:reasoning:N`,
+  `callId`), очередь — `queue/processor.ts`:
+  `message.accepted` (адресное, `BusEvent.recipient = userId` отправителя),
+  `message.enqueued` (адресное, **только владельцу/отправителю**: адресат — отправитель сообщения,
+  иначе владелец сессии `ownerId ?? userId`; владельца нет — событие **не публикуется**
+  (fail-closed, снимок с текстом в общий канал утекать не должен); со **снимком** сообщения:
+  `messageId`, `delivery` `queue`/`steer`, `position`, `message` — id/role/author/content/parts/
+  metadata/created_at, **без `ord`**, уже обфусцирован (ADR-036); публикуется один раз на сообщение —
+  при отказе постановки события нет; `enqueueUserMessage` — `delivery:'queue'`,
+  `enqueueSteerMessage` — `delivery:'steer'`; только для `role: user`),
+  `queue.state` (`{pendingCount, steerCount}` — **без текста и автора**),
+  `message.delivered` (`{messageId, ord, role, author?, principal?, turnId?}` — `turnId`
+  аддитивный: ход сообщения, где сервер его знает: вмешательство на границе шага; у цикла
+  сабагента ход ребёнка = id дочерней сессии),
+  `turn.started`/`turn.finished`, `step.started`/`step.finished` (usage, стоимость, `attachments`,
+  `debugInfo`, `timings`), аддитивные `step.tools.started`/`step.tools.finished` (исполнение
+  инструментов шага: `callIds`, один раз на шаг с вызовами — до исполнения и после записи
+  `metadata.tool_results`; `turn.finished` — после), `part.delta`/`part.updated` (upsert по
+  `{messageId, partId}`).
+- **Синхронизация мутаций (2026-11-02).** Роуты публикуют в канал сессии: `message.deleted`
+  (`{message_id}`) — `DELETE /messages/:sessionId/:messageId`, batch `action:'delete'` и возврат
+  сообщений из очереди (`POST /queue/:sessionId/return`); `message.updated`
+  (`{message_id, pinned?|disabled?}`) — toggle/pin/batch/retry; `session.messages.cleared`
+  (`{session_id}`) — `POST /sessions/:id/clear` (+ `queue.state{0,0}`); `plan.updated` — тул
+  `plan_write`; `project.updated`/`project.deleted` (`{project_id}`) — `PUT`/`DELETE /projects/:id`
+  один раз в **канал проекта** `project:<id>` (ADR-162; удаление — до удаления); `fs.changed` —
+  HTTP-FS (`source:'http'`). Подробности — ADR-118 §4/§7, ADR-162.
+- **Удалены без dual-emit:** `stream.chunk`, `stream.usage`, `stream.done`, `stream.interrupted`,
+  `message.injected`, `message.queued`. Остаются `stream.start`, `stream.cancelled`, `stream.error`,
+  `stream.retry`, `stream.ended`, `queue.stalled`, `steer.dropped`, `permission.*`, `tool_call.*`,
+  `child.*`. ⚠️ **Остаток:** `message.added` (финальный assistant с усечённым текстом, вставки
+  вложений тулов, дочерние сессии) пока публикуется — см. «Статус в коде» ADR-118.
+- **Шаг = сообщение, «финал» = смена статуса.** Сообщение шага создаётся на `step.started` со
+  `status: 'streaming'`, персистится инкрементально (`engine/orchestrator/stream-persistence.ts`),
+  терминальный статус ставится на `step.finished`.
+- **Терминальная ошибка основной сессии — без assistant-сообщения (решение владельца 2026-11-06).**
+  `handleLlmFailure` (`engine/orchestrator/errors.ts`) **не создаёт assistant-сообщение**: шаг
+  закрывается событиями (`step.finished error` → `turn.finished error`), пользователю — временная
+  плашка `stream.error`/`StreamErrorPanel`. Фиксируются `metadata.last_error` на user-реплике,
+  расход неудавшегося вызова как aux-вызов `source: 'llm-error'` (`engine/usage-accounting.ts`:
+  счётчики сессии + роллап `usage` без `messages`) — один раз, когда повтора уже не будет, и
+  **durable-запись причины остановки** (ADR-150, модули `engine/stop-reason.ts`/`stop-record.ts`). Частичный ответ до
+  сбоя остаётся обычным ответом (draft `abort`, `metadata.interrupted`, бейдж «Прервано»).
+  **Дочерние сессии пишут ту же durable-запись** (`run-cycle.ts`), а не сообщение `role: 'error'`:
+  роль `error` больше не создаётся (legacy-записи рендерятся по-старому).
+- **Снимок живого шага (ADR-118 §5).** `engine/live-stream-snapshot.ts` — in-memory снимок
+  стримящегося шага (текст, reasoning, части), обновляется на каждом чанке и снимается на
+  `step.finished`; отдаётся в DTO сессии как `current_stream.live` (аддитивно). Нужен, чтобы
+  клиент открыл сессию посреди хода и увидел всё до текущего момента без ожидания дельты
+  (переключение вкладок/reload/второй клиент). Не персистится: после рестарта источник — история. Вложения ответа (ADR-115) — в
+  `step.finished.attachments` (`stream.done.attachments` больше нет).
+- **Финал хода = последний шаг (ADR-118 §1).** Финальное assistant-сообщение несёт текст и
+  reasoning **только последнего шага** (тексты прошлых шагов — в их сообщениях, дублей нет);
+  tool-вызовы и результаты — в сообщении **своего** шага (`metadata.tool_results` → DTO
+  `tool_calls`), в финале их нет; `metadata.intermediate_text_blocks` для сообщений хода
+  (`step.turnId` задан) **не пишется** (legacy — только старые сообщения). DTO сессии несёт
+  `current_stream.turn_id` (`turn_…` — id активного хода, `null` — хода нет): по нему клиент
+  восстанавливает ход после reload (`stream_id` — не id хода); поле персистится в file-store
+  (`current_stream.turn_id`) и PostgreSQL (тот же JSONB-документ).
+- **`ord` — монотонный порядок.** Выдаётся при материализации записи в историю
+  (`storage/message-write.ts`, `nextOrd`), **не перенумеровывается**; `seq` остаётся позиционным.
+  DTO (`server/serialize.ts`) несёт `ord`/`turn_id`/`step_index`/`status`.
+- **Временное состояние хода в сессии** (`Session`) — персистится в документе сессии
+  (файловое хранилище и PostgreSQL — один и тот же JSONB-документ), чтобы переживало
+  перезапуск инстанса и перезагрузку страницы: `session.retry` (ретрай хода),
+  `session.current_stream` (снимок живого шага/активный ход) и
+  **`session.pendingApprovals`** (ожидания подтверждения прав, ADR-029 — список
+  `SessionPendingApproval`; появляется при публикации `permission.asked`, снимается при
+  ответе/таймауте/отмене хода/каскадном отказе; после рестарта инстанса живой реестр
+  ожиданий пуст, а этот список — источник восстановления: `GET /:id/permissions` отдаёт
+  такие ожидания с `restored: true`, а ответ на них фиксируется **durable-решением** и
+  исполняется резолвером начала хода (ADR-155, аддендум B2) — подробности в разделе
+  «engine/permission/*»).
+- **Шина** (`events/bus.ts`): адресная доставка по `BusEvent.recipient` (подписчик с чужим
+  `recipient` событие не получает; широковещание — только для гибридного моста), **глобальный**
+  монотонный `eventSeq` (сквозной по всем сессионным каналам инстанса — точка догона одна на
+  инстанс, иначе события «хвостовой» сессии терялись) и кольцевой журнал для догона
+  (`journalSince`; 200 событий на сессию, до 100 сессий). Инстансный канал (`pipeline.run.*`)
+  номера не получает и в журнал не попадает; `latestEventSeq(sessionId)` — номер последнего
+  события **этой** сессии; явный `opts.eventSeq` (удалённый источник) не ломает монотонность —
+  `seq = max(глобальный счётчик + 1, явный)`.
+- **Heartbeat'ы живости хода** (ADR-118 §5 addendum «живость хода», `engine/turn-heartbeat.ts`):
+  `tool_call.progress` (такт `TOOL_PROGRESS_INTERVAL_MS` = 20 с, пока вызов исполняется) и
+  `turnheartbeat` (`TURN_HEARTBEAT_INTERVAL_MS` = 20 с, предел `TURN_HEARTBEAT_MAX_MS` = 60 мин,
+  публикация **только при тишине** — `EventBus.lastPublishAt(sessionId)`) — сигналы для индикатора
+  UI на легальных паузах (foreground-инструмент до 10 минут, молчащий вызов модели). В историю они
+  **не** пишутся, персиста/терминальных последствий нет; таймеры гасятся в `finally` (успех,
+  ошибка, отмена, сбой) и `unref`-нуты. Порог тишины в UI (120 с) при этом **не** менялся.
+- **`GET /api/v2/meta`** (`server/routes/meta.ts`, **без аутентификации**; монтируется и в core, и
+  в backend; в обеих сборках публичен — общий allowlist `server/app/public-routes.ts`):
+  `{messageModel: 2, eventSeq: true, replay: true, version}`; аддитивное `attachments`
+  (ADR-115) — эффективные лимиты вложений (`enabled`/`modalities`/лимиты; `MetaRoutesDeps.getAttachments`
+  читается на каждый запрос).
+- **Признаки возможностей (`features`, PROP-125).** `MetaRoutesDeps.getFeatures` — резолвер
+  `{remoteMcp?: boolean; users?: boolean}`; отсутствие поля/признака = «фичи нет» (fail-closed).
+  **`features.users`** — признак, что инстанс обслуживает `/api/v2/users*` (управление
+  пользователями): **managed backend — всегда `true`** (маршрут смонтирован в
+  `packages/backend/src/routes/users.ts`); **core standalone (чистый) — `false`** (маршрута нет,
+  проксировать нечего); **core в гибриде — `true` ровно тогда, когда удалённый backend
+  подключён** — в `server/app/mount-routes.ts` это `getFeatures: () => ({ users: Boolean(getClient()) })`
+  (`ctx.remote.getClient()` → `connection.client`; `null`, пока нет сессии), т.е. ровно то же
+  условие, при котором работает прокси `/api/v2/users` (`REMOTE_PROXY_PREFIXES` в
+  `server/proxy.ts`). Клиент не догадывается о наличии эндпоинта — читает признак из `/meta`.
+- **Гейт версии клиента:** WS `/ws/events` без `messageModel=2` закрывается кодом `1008`
+  (`messageModel=2 required`), SSE `GET /api/v2/events` отвечает `426 UPGRADE_REQUIRED`; догон —
+  `?since=`/`Last-Event-ID`, SSE-кадр несёт `id: <eventSeq>`. Сессионного SSE нет —
+  канал наблюдения один (глобальный `GET /api/v2/events`, ADR-118).
+- **Истечение cookie-сессии закрывает долгоживущие каналы (B1).** Cookie standalone
+  `synth_session` — формат **v3** (`{v:3, kind:'local'|'server', user?, iat}`, `iat` — секунды
+  epoch, `auth/local.ts`): `getCurrentUser` проверяет подпись, затем возраст `now - iat`
+  против **текущего** TTL (`LocalAuthConfig.sessionMaxAgeSeconds`, живой геттер runtime-настройки)
+  и отклоняет v1/v2 (однократный `warn` — после обновления нужен перелогин); `iat` из
+  будущего допускается ≤ 60 с (clock skew). Managed `user_session` — серверная, но в записи
+  сессии тоже есть `iat`: сокращение TTL действует и на уже созданные сессии. WS
+  (`server/app/ws-events.ts`, `backend/app/listen.ts`) перепроверяет сессию на каждом входящем
+  кадре (клиент шлёт `ping` раз в 30 с) **и по таймеру** (`REAUTH_INTERVAL_MS` = 60 с,
+  `ws-events.ts`; параметр `reauthIntervalMs` — для тестов): проверки «на кадре» недостаточно —
+  при живом потоке событий (активный ход, фоновая работа) входящих кадров нет вовсе, и `4401`
+  не приходил никогда (инцидент 2026-12-07: cookie истекла, UI не разлогинило). Таймер снимается
+  в `cleanup()` и `unref()`-нут; SSE (`server/app/sse-events.ts`,
+  `backend/app/sse-events.ts`) — на keepalive-такте (30 с, не зависит от трафика); истекло → WS
+  `close(SESSION_EXPIRED_CLOSE_CODE = 4401, 'session expired')` (`events/bus.ts`), SSE —
+  `controller.close()`. Истёкший кадр **не** обрабатывается (`send_message`/`permission_reply`
+  не исполняются), подписки снимаются. `1008` остаётся несовместимостью модели сообщений;
+  Bearer-креды (api-key/service-key) срока не имеют и по TTL не закрываются. Флаг `Secure` у
+  cookie ставится **по схеме запроса** (`c.req.url` https либо `X-Forwarded-Proto` как фоллбек —
+  заголовок может только ужесточить, но не снять защиту; `http-server.ts` берёт схему из
+  `socket.encrypted`); управление — `auth.cookieSecure` (env `SYNTH_COOKIE_SECURE` приоритетнее,
+  резолвер `resolveCookieSecure`), `false` — осознанный opt-out с однократным `warn`. Флаг
+  ставится и на выдачу, и на удаление cookie (разные ключи cookie-jar).
+- **Ограничитель частоты парольного входа (`server/rate-limit.ts`).** Свой in-memory лимитер
+  (фиксированное окно, инъекция часов, ленивый TTL + `unref`-таймер, fail-open на пустом ключе,
+  `max <= 0` — выключен) на `POST /auth/login`: настройка `auth.loginRateLimit {max, windowSeconds}`
+  (дефолт 10/мин), превышение → `429 RATE_LIMITED` + `Retry-After`. Ключ — **socket-адрес пира**
+  (`c.env.incoming.socket.remoteAddress` из `server/app/http-server.ts`), `X-Forwarded-For` — только
+  когда peer-адреса нет: клиент-контролируемый заголовок иначе обходил бы лимит ротацией. За
+  TLS-прокси без доверенного проброса адреса все клиенты делят бакет — лимит на периметре обязателен
+  (`docs/KEYCLOAK.md` §6.5).
+- **Миграция данных** — `storage/migrations.ts` (`migrateMessageStreamV2`, маркер
+  `message-stream-v2`, запуск из `storage/instance-meta.ts`): построчно через `updateMessage`,
+  идемпотентна, старые ответы разбиваются по итерациям; PostgreSQL — миграция `029`.
+- **Миграция содержимого старых ходов** (`schemaVersion` 3) — `storage/migrations.ts`
+  (`planMessageStepPartsCleanup` — чистая функция плана, `migrateMessageStreamV2StepParts`,
+  маркер `migrations.message-stream-v2-step-parts`): reasoning/tool_results финала старого
+  вида переносятся в сообщения своих шагов (слияние по `id` вызова), удаляется
+  `intermediate_text_blocks`, у видимых шагов снимается `tool_chain`; миграция касается только
+  основных сессий (`parentId == null`) — **старые** записи дочерних остаются монолитными,
+  новые прогоны саб-агента пишут шаговую модель (см. следующий пункт), построчно и идемпотентно.
+  **Видимость шагов с карточками** (`schemaVersion` 4) — `planVisibleStepCleanup` /
+  `migrateMessageStreamV2VisibleSteps`, маркер `migrations.message-stream-v2-visible-steps`:
+  `tool_chain` снимается у **любого** assistant-сообщения с непустым `metadata.tool_results`
+  (независимо от `turnId`/`stepIndex`; `role: 'tool'` не трогается). Отдельный маркер нужен,
+  потому что предыдущая миграция на существующих инстансах уже закрыта.
+- **Шаговая модель дочерней сессии (новые прогоны).** Цикл саб-агента
+  (`engine/tools/task/run-cycle.ts`) на каждой итерации собирает **свой** аккумулятор
+  результатов (`stepToolResults`) и после исполнения батча точечно пишет
+  `metadata.tool_results` в сообщение **своего** шага ребёнка (`persistChildStepToolResults`:
+  `withLock` + `updateMessage`, идемпотентно, best-effort — ошибка записи прогон не роняет) —
+  по образцу `_persistStepToolResults` основной сессии (ADR-144). Форма записи та же, что у
+  элемента `allSubagentToolCalls` (`name`/`args`/`id`/`result`/`started_at`/`completed_at`/
+  `iteration`); ветка `plan.kind === 'doom'` по-прежнему не попадает ни в сводку, ни в шаг.
+  Финальный отчёт ребёнка **не агрегат**: в нём текст и reasoning только последней итерации,
+  без `tool_results` и `intermediate_text_blocks`. `result.metadata` тула `task` сводку
+  сохраняет (`tool_calls`/`reasoning`/`reasoning_blocks`/`intermediate_text_blocks`/
+  `subagent_usage`) — на ней живёт карточка саб-агента в родителе. Миграция/бэкфилл старых
+  записей дочерних сессий **не выполняется** (решение: чинятся только новые прогоны).
+- **Отмена не теряет карточки инструментов.** В ветке отмены **между шагами**
+  (`phases/process-finalize.ts`, `cancelledBeforeFinal`) результаты вызовов последнего шага
+  точечно пишутся в его сообщение (`persistStepToolResults` → та же
+  `_persistStepToolResults`), а не только передаются в финальное сообщение (там
+  `metadata.tool_results` для сообщений хода не пишется). Иначе `question`, снятый «Стопом»,
+  и другие вызовы исчезали из истории.
+- **Адресация мутаций — только по `id` (ADR-118 §7)** (`server/routes/messages.ts`):
+  `PATCH /:sessionId/:messageId/{toggle,pin}`, `DELETE /:sessionId/:messageId`,
+  `POST /:sessionId/:messageId/retry`, `GET /:sessionId/:messageId/debug` и
+  `POST /:sessionId/batch {messageIds[]}`; сообщение ищется по `id` под per-session
+  локом, не найдено → `404 NOT_FOUND` (в `batch` — `{messageId, success:false}`),
+  фоллбека на позицию/число в истории нет.
+- **Перестановка очереди и точечная выдача сообщения (ADR-118 §4).**
+  `POST /api/v2/queue/:sessionId/reorder {ids}` (`server/routes/queue.ts` →
+  `queue/processor.ts` `reorderPendingMessages`): состав `ids` должен **точно** совпадать с
+  `pendingMessages` под per-session локом, иначе `409 QUEUE_CHANGED` (клиент перечитывает),
+  невалидный список — `400 VALIDATION_ERROR`; `steerInbox` не трогается (ADR-104),
+  публикуется `queue.state`. `GET /api/v2/sessions/:id/messages/:messageId`
+  (`server/routes/sessions.ts`) отдаёт одно сообщение тем же `serializeMessage`/
+  `redactSecrets`; нет сообщения → `404 MESSAGE_NOT_FOUND`.
+- **Возврат в поле ввода и атомарный захват сообщения (аддендум ADR-118 2026-12-02).**
+  `POST /api/v2/queue/:sessionId/return` (`server/routes/queue.ts`) без параметров возвращает
+  **только `queued`**; in-flight (`starting` — его `stream_id` совпадает с живым
+  `current_stream.stream_id`) остаётся в очереди, а адресный возврат по `?id=` по нему →
+  **`409 MESSAGE_RUNNING`** (`QUEUE_ERROR_CODES.messageRunning` из `shared/types/message-stream.ts`;
+  проверка дважды — до мутации и внутри неё, иначе гонка возвращала выполняющееся сообщение).
+  **Возвращать нечего — no-op:** `200 {texts: [], messages: []}`, при этом `blocked`/`currentStream`/
+  `retry` **не снимаются**, `queueManager.stop` не зовётся, событий и аудита нет; снятие маркеров и
+  остановка процессора — только когда хода нет (нет живого стрима **и** `isRunning() === false`).
+  `404` в id-режиме — свой текст (`messageNotFoundId`), не «по индексу». Захват сообщения при
+  старте хода — **только** `claimPending` (`queue/processor.ts`, единственный способ начать ход из
+  очереди): проверка `status.queueStopped` + наличие элемента в `pendingMessages` + запись
+  `blocked`/`currentStream` — **одна мутация** под локом порта; нет захвата — хода нет (без
+  `stream.start` и материализации), иначе возврат в момент старта давал «призрачный ход».
+  Исключение — recovery: сообщение с `metadata.resumed: true` захватывается, даже если его уже нет
+  в очереди (его снял сам recovery).
+- **События мутаций очереди и аудит `scope:'queue'` (2026-12-02).** `queue.state` остаётся
+  **счётчиком**; факт мутации несут аддитивные события в **канал сессии**, без текста и вложений:
+  `queue.returned` (`{count, ids[], mode: 'all'|'id'}` — `ids` — id элементов очереди),
+  `queue.cleared` (`{count}`), `queue.steered` (`{id}`); типы — `shared/types/bus-events.ts`
+  (`EventType`), payload'ы — `shared/types/message-stream.ts`. Те же мутации пишутся в журнал
+  безопасности `scope:'queue'` (опция фабрики роутов `securityAudit`; нет записи — тихий пропуск,
+  ошибка журнала не ломает ответ): действия `return`/`clear`/`steer`, `source:'runtime'`,
+  `before:null`, `actor` — запросивший; `after` — `{sessionId, mode, ids, count}` /
+  `{sessionId, count}` / `{sessionId, id, mode}`. Ни текста сообщений, ни вложений в журнале нет.

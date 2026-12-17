@@ -395,3 +395,116 @@ ADMIN): service-key с привязкой к `plugin_id`. Такой ключ с
 | 2 | Переносятся ли сессии при publish/fork (или только проект + файлы)? | **Переносятся** (проект + файлы + сессии) |
 | 3 | Механика заливки/скачивания workspace-файлов при publish/fork | **Прямая синхронизация файлов** (не git) |
 | 4 | Нужен ли exec/shell API на backend для удалённых сессий | **Не требуется** (Модель A: сервер исполняет сам in-process) |
+
+# Гибрид — core-специфика
+
+- Флаги `serve`: `--connect <url>` (адрес backend), `--token <api-key>`,
+  `--oidc-issuer`/`--oidc-client-id` (fallback дискавери) — `src/main.ts`.
+- **LLM-шлюз — включён по умолчанию (ADR-147):** профильного дефолта больше нет,
+  действует общий `enabled: true` из `defaultConfig`/схемы (для всех профилей, включая
+  standalone и гибрид). Загрузка конфига — по ADR-023: env
+  (`SYNTH_LLM_GATEWAY_ENABLED`) > `config.yaml` > дефолт; runtime-тумблер UI применяется
+  **поверх конфига** (выше `config.yaml` и env). Явное
+  отключение работает, при выключенном шлюзе `/health`/`/ready` показывают предупреждение.
+  Второго прохода загрузки конфига в публичном CLI нет.
+- `RemoteBackendClient` (`remote/client.ts`) — HTTP-клиент к backend;
+  `RemoteEventBridge` (`remote/event-bridge.ts`) — мост SSE `/api/v2/events` →
+  локальный `EventBus`.
+- Идентификация: id удалённых сущностей — `remote:<uuid>`, маршрутизация по полю
+  `origin`; id не смешивать (`remote/aggregate.ts`).
+- **Панельные `:id`-маршруты сессии origin-aware**: для `remote:`-сессии
+  core-фабрика форвардит `status`/`prompt`/`stats`/`notes*`/`references*`/
+  `questions*`/`children`/`tree`/`fork`/`messages/:messageId`/`clear`/
+  `resume-subagent` (и ранее — `optimization*`/`mcp`/`secrets`/`memory`/`messages`/
+  `abort`/`permissions`/`summarize`/`background`) через `forwardRemoteSession`
+  (`server/routes/sessions.ts`): ответы нормализуются в `remote:`, вложенные id —
+  `toLocalId`. Список задач сессии (`todos*`) форвардится отдельно — своей
+  фабрикой `createSessionTodoRoutes` (см. «План/ToDo/журнал/инварианты»).
+  Вопросы сессии (`questions*`) вынесены под-фабрикой
+  `routes/sessions-questions.ts` (`createSessionQuestionsRoutes`, ADR-095 шаг S1),
+  заметки (`notes*`) — `routes/sessions-notes.ts` (`createSessionNotesRoutes`,
+  шаг S2), ссылки и merge (`references*`, `messages/merge`) —
+  `routes/sessions-references.ts` (`createSessionReferencesRoutes`, шаг S3;
+  проверка доступа к **источнику** — `ensureSourceSessionAccess` — остаётся в
+  фабрике сессий и передаётся модулю явно, инвариант 32), жизненный цикл
+  (`fork`/`archive`/`unarchive`/`complete`/`pin`) — `routes/sessions-lifecycle.ts`
+  (`createSessionLifecycleRoutes`, шаг S4; вместе с роутами уехали их швы
+  `requireSessionManage` и `ensureSessionProjectNotArchived` — ADR-154),
+  оптимизация контекста (`optimization*`) — `routes/sessions-optimization.ts`
+  (`createSessionOptimizationRoutes`, шаг S5; гибрид у неё свой: `getRemoteClient`
+  напрямую, а не `SessionRemoteForward`), подтверждения прав (`permissions*`) —
+  `routes/sessions-permissions.ts` (`createSessionPermissionsRoutes`, шаг S6;
+  ответ пользователя принимает только реестр — `ApprovalRegistry.claim`, ADR-106 Ф3;
+  шаг реестра и публикации `permission.replied`/`permission.hold` уехали с роутами),
+  сжатие контекста (`summarize`, `context/compact`) — `routes/sessions-compact.ts`
+  (`createSessionCompactRoutes`, шаг S7; суммаризация — служебное сообщение в очередь,
+  компактизация — `compactSessionContext` без хода, у обоих — шов бюджета ADR-157),
+  detach/восстановление (`background`, `resume-subagent`, `recovery/retry`) —
+  `routes/sessions-recovery.ts` (`createSessionRecoveryRoutes`, шаг S8; правила
+  продолжания/восстановления — только в шве `sessions/continue-work.ts`),
+  история сообщений (`messages`, `messages/:messageId`, `clear`) и durable-метки
+  просмотра (`view`, `dismiss-error`) — `routes/sessions-messages.ts`
+  (`createSessionMessagesRoutes` и `createSessionViewStateRoutes`, шаг S9; две
+  под-фабрики в одном модуле — между группами стоит `POST /:id/abort`, поэтому
+  два монтирования сохраняют порядок регистрации; пагинация — порт
+  `getMessagesPage` ADR-148, view-state-метки — `touchUpdatedAt:false`, PROP-154),
+  приём сообщения (`prompt`) — `routes/sessions-prompt.ts`
+  (`createSessionPromptRoutes`, шаг S10; цепочка
+  `chainMiddleware([requireAuth, scope('sessions:prompt'), ...promptMiddleware])`
+  не менялась; уехали его единственные хелперы — `@user`/`@file`-разбор,
+  идемпотентность по `messageId`, нормализация `attachments` и откат контекста
+  терминала, `dropTerminalContextFromHistory` реэкспортируется), CRUD сессии
+  (`GET /`, `POST /`, `GET/PATCH/DELETE /:id`) — `routes/sessions-list.ts`,
+  `routes/sessions-create.ts`, `routes/sessions-item.ts` (сводка + удаление) и
+  `routes/sessions-update.ts` (шаги S11/S14: пять монтирований **подряд**
+  сохраняют прежний порядок «метод + путь»; общий контракт зависимостей группы и
+  счётчики подтверждений — `routes/sessions-common.ts`, шаги `PATCH` (архив,
+  проект-цель, профили, кэш контекста, журнал правил, перенос/worktree) —
+  `routes/sessions-update-steps.ts`, таблицы allow-правил —
+  `routes/sessions-permission-rules.ts`), сводки (`status`/`prompt`/`memory`) и
+  статистика (`stats`) — `routes/sessions-summary.ts`, «Стоп» (`abort`) —
+  `routes/sessions-abort.ts` (шаг S13):
+  монтируются **внутрь** `createSessionRoutes` на прежних местах, шов форварда
+  передаётся им явно — тип один (`SessionRemoteForward` в `routes/remote-forward.ts`).
+- LLM локальных сессий в гибриде — через `RemoteProvider` →
+  `POST /api/v2/llm/chat/completions` (`providers/remote.ts`); режим — `remote.llm`
+  (`server` | `local` | `auto`). Токен берётся у `RemoteSession.getToken()`
+  (`remote/session.ts`): access-token OIDC, по истечении — refresh **single-flight**
+  (параллельные вызовы ждут один refresh; иначе гонка на token-endpoint при ротации
+  refresh-token давала `invalid_grant` → `null`).
+  **Offline-токен при входе:** `passwordGrant`/`startDeviceFlow` запрашивают
+  `offline_access` (ROPC `openid offline_access`, device `openid profile offline_access`;
+  при `invalid_scope` — повтор без offline). Иначе refresh умирает по
+  `ssoSessionIdleTimeout`/`ssoSessionMaxLifespan` (на test 30 мин/10 ч) посреди
+  длинного хода/саб-агента; offline-токен живёт по `offlineSession*` realm (30/60 дней).
+  **Refresh с запасом 60 с** (`isTokenExpired(expiresAt, 60_000)`); если refresh упал,
+  а токен ещё не истёк (сработал только запас) — возвращается текущий, шаг не валится.
+  **OFFLINE ≠ AUTH:** сетевой сбой refresh пробрасывается как `RemoteError('OFFLINE')`
+  (recoverable, `network_error` — `classifyLlmErrorFor`/`isLlmErrorRecoverable`), а
+  `invalid_grant`/`AUTH` → `null` → `RemoteAuthExpiredError` + i18n-ключ
+  `router.remote_auth_expired` («Сессия на сервере истекла — войдите в гибрид заново»),
+  `error_type: 'remote_auth_expired'` (невосстановимая, без ретраев; UI показывает
+  действие повторного входа); общий `auth_error` остаётся для прочих auth-ошибок
+  провайдера. Текст
+  `RemoteError(OFFLINE)` в сообщении об ошибке локализуется как `router.network_error`
+  (`formatLlmError`).
+  **issuer/clientId хранятся в `RemoteCredentials`** (аддитивно): `ensureAuthenticated`
+  берёт `opts.* ?? existing.*`; при валидном access-token без обоих — fail-closed
+  `RemoteError('AUTH')` (полусессия без refresh умерла бы через 5 минут), а
+  `connectFromSaved` в этом случае возвращает `null` + warning, а не сессию;
+  после рестарта refresh идёт по сохранённым параметрам, даже если дискавери недоступен.
+  В логе различаются «нет зарегистрированного поставщика токена» (провайдер не зеркало /
+  гибрид отключён) и «поставщик вернул null» (истекла сессия).
+- **Проектные инструкции origin-aware.** `GET /api/v2/context/instructions` — точный путь
+  в `REMOTE_PROXY_EXCLUDED_PATHS` (`server/proxy.ts`), поэтому слепой прокси
+  `/api/v2/context` его не перехватывает: локальную сессию/проект резолвит локальный core
+  (для сессии — каталог worktree, иначе workspace проекта), `remote:`-сущность роут
+  форвардит на сервер (`toLocalId`, ответ с `remote:`-id, ошибки — `remoteErrorToHttp`;
+  без клиента — 502 `REMOTE_UNAVAILABLE`). Остальной `/api/v2/context/*` (напр.
+  `/context/files`) проксируется как раньше (ADR-069).
+- Runtime-подключение: `connectRemote*`/`disconnectRemote` на хэндле
+  `createStandaloneApp`; профили серверов — `profiles.ts` (`getProfilesPath(home)` →
+  `<home>/profiles.json`; без home — XDG `~/.config/synth/profiles.json`),
+  credentials — `remote/credentials.ts` (`defaultCredentialsPath(home)`); в
+  `createStandaloneApp` путь задаётся опцией `profilesPath` рядом с
+  `remoteCredentialsPath` (ADR-042/045/079).

@@ -97,11 +97,19 @@ jobs:
       - name: Бюджет размера файлов
         run: node scripts/size-budget.mjs
 
+      # Бюджет AGENTS.md (ADR-163): пороги chain 60 000 / lazy 20 000 символов,
+      # без исключений. Файл сверх порога обязан иметь маркер
+      # `<!-- agents-md:critical-end -->`, а критическая часть до маркера —
+      # влезать в порог. Гейт переиспользуемый (`--root`/`--budget`).
+      - name: Бюджет AGENTS.md
+        run: node scripts/agents-md-budget.mjs
+
       # Тесты самих гейтов (node:test, фикстуры в os.tmpdir()) — рядом со своими гейтами,
       # чтобы правка гейта не могла молча ослабить проверку.
       - name: Тесты гейтов скриптов
         run: |
           node --test scripts/size-budget.test.mjs
+          node --test scripts/agents-md-budget.test.mjs
           node --test scripts/plugin-host-check.test.mjs
 
       # Метрики кода в ADR (adr-check): заявленные в решении цифры сверяются с фактом
