@@ -54,6 +54,9 @@ vi.mock('../admin/ContextWindowSettings', () => ({
 vi.mock('../admin/StickyNotesLimitsSettings', () => ({
   StickyNotesLimitsSettings: () => <div>context-sticky-notes-page</div>,
 }))
+vi.mock('../admin/InstructionsLimitsSettings', () => ({
+  InstructionsLimitsSettings: () => <div>context-instructions-limits-page</div>,
+}))
 vi.mock('../admin/DashboardPanel', () => ({ DashboardPanel: () => <div>dashboard-page</div> }))
 vi.mock('../admin/SessionsPanel', () => ({ SessionsPanel: () => <div>sessions-page</div> }))
 vi.mock('../admin/ProjectsPanel', () => ({ ProjectsPanel: () => <div>projects-page</div> }))
