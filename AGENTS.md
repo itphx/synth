@@ -174,58 +174,31 @@ synth project import <archive> [--name <name>] [--merge-into <projectId>] \
 
 ### Запуск
 
-`./scripts/dev.sh [backend|ui|core|all]` из `synth/` (или `./synth/scripts/dev.sh` из корня проекта). Скрипт ставит: `SYNTH_AUTH_DEBUG=true` (debug-аутентификация), `SYNTH_DATA_DIR` (по умолчанию `<repo>/../data`; переопределяется env), `SYNTH_PORT`/`SYNTH_CORE_PORT`/`VITE_PORT`, `SYNTH_RESTART_MODE=supervisor` (перезапуск из UI: процесс выходит с кодом 75, скрипт поднимает его заново), а также `SYNTH_CONFIG=packages/backend/config.yaml` (только если файл существует) — поэтому `mcp.servers` из backend-конфига подхватываются в dev; `loadConfig` учитывает `SYNTH_CONFIG` (ADR-023). Подробности — [docs/DEVELOPMENT.md](./docs/DEVELOPMENT.md).
-
-**Локальные контейнерные сценарии** (`docker-compose.yml`): профиль **`all-in-one`** — `docker compose --profile all-in-one up -d` (backend с toolchain'ом + UI + Postgres; режим исполнения `inline`, команды идут в процесс control plane); профиль **`split`** — `docker compose --profile split up -d` (backend **slim** в режиме `remote` + `synth-executor` + UI + Postgres + общий том workspace `synth-workspace`). В split-режиме backend получает `SYNTH_EXECUTION_MODE=remote` и адрес исполнителя, а токен доверия — **из файла** `.executor-token`, смонтированного как `/etc/synth/executor/token` (значение в env/config не хранится — инвариант 13); то же значение исполнитель получает в env `SYNTH_EXECUTOR_TOKEN`.
-
-### Наблюдаемость
-
-`GET /metrics` выключен по умолчанию (`metrics.enabled` / `SYNTH_METRICS_ENABLED`), опциональный bearer — `SYNTH_METRICS_TOKEN` либо `{dataDir}/secrets/metrics-token`; `GET /ready` доступен всегда. Отдельные серии `synth_pipeline_*` и `synth_executor_*` (каталоги — в [docs/OBSERVABILITY.md](./docs/OBSERVABILITY.md)), конфиг — [docs/CONFIGURATION.md](./docs/CONFIGURATION.md) §«Наблюдаемость».
+`./scripts/dev.sh [backend|ui|core|all]` из `synth/` — ставит `SYNTH_AUTH_DEBUG=true`, `SYNTH_DATA_DIR` (дефолт `<repo>/../data`), порты, `SYNTH_RESTART_MODE=supervisor`, `SYNTH_CONFIG=packages/backend/config.yaml` (если есть). Контейнерные сценарии (`docker-compose.yml`, профили `all-in-one`/`split`) — [docs/DEVELOPMENT.md](./docs/DEVELOPMENT.md).
 
 ### Данные
 
-Runtime-данные — в `$SYNTH_DATA_DIR` (env `SYNTH_DATA_DIR` или `storage.dataDir`, дефолт `/var/synth/data`); провайдеры/модели — JSON-файлы (или API), запись атомарная `.tmp.{uuid}` → `rename()`.
+`$SYNTH_DATA_DIR` (env `SYNTH_DATA_DIR` или `storage.dataDir`, дефолт `/var/synth/data`); запись атомарная `.tmp.{uuid}` → `rename()`.
 
 ```text
 $SYNTH_DATA_DIR/ → sessions/ projects/ providers/ models/ agents/ context/ blobs/(attachments/, artifacts/, skills/, processes/) auth/(sessions,states,profiles) secrets/(master.key, api-key, ssh-keys/, oauth/)
 ```
 
-Локальный home — `--home`/`SYNTH_HOME` (ADR-079; приоритет: явные флаги > `--home` > env > XDG), разные home — независимые инстансы. Ротация мастер-ключа — `synth secrets rotate` (preflight → перешифровка → `master.key`; без `--yes`/`--dry-run` — отказ) — [docs/CONFIGURATION.md](./docs/CONFIGURATION.md) §«Секреты», [docs/MAINTENANCE.md](./docs/MAINTENANCE.md).
-
-### Списки: пагинация и сводные DTO (ADR-118 §4)
-
-**Списки отдаются постранично** — объект `{<items>, total, offset, limit, next_offset}` (общие `parseBoundedInt`/`paginate` в `packages/core/src/server/pagination.ts`); `limit` — целое (иначе `400 VALIDATION_ERROR`), выше потолка **обрезается**; `next_offset: null` — последняя страница. Исключение — `GET /api/v2/models`: границы **жёсткие** (`limit` 1…500, иначе `400`).
-
-**Списки — сводки:** `SessionManager.listSessions` без истории (полная — только `listSessionsWithMessages` для экспорта/публикации), сводка проекта — без `log`/`plan`, пайплайна — без `draft`, `projects/:id/stats` — без `total_messages`. Гибрид сквозной пагинации не даёт: при удалённых записях `next_offset: null`, `total` = локальные + удалённые. Контракт, DTO и исключения — [docs/API_V2.md](./docs/API_V2.md) §5 (блок «Пагинация списков»); детали — [packages/core/AGENTS.md](./packages/core/AGENTS.md), [packages/ui/AGENTS.md](./packages/ui/AGENTS.md).
-
-### Капы чтения файлов и diff (решение владельца, 2026-11-03)
-
-- `GET /api/v2/fs/read` — cap `storage.maxReadBytes` (5 МиБ): размер известен из `stat` **до** чтения; больше лимита **или** бинарь → `413 FILE_TOO_LARGE` + `details`.
-- `GET /api/v2/fs/raw` — cap `storage.maxPreviewBytes` (100 МиБ); **inline только** `image`/`video`/`audio`/`pdf`, остальное — `attachment` (XSS), SVG — CSP; `Range`/`206`, `ETag`/`304`.
-- `GET /api/v2/fs` — `maxDepth` ≤ 3, бюджет **10 000** записей → `truncated: true`; `GET /api/v2/git/commit` — diff ≤ **1 МиБ** → `diff_truncated: true`.
-- `GET /api/v2/git/status` — лимит **2000** записей на репозиторий → `truncated: true`; in-process кэш статуса **2 с** (`GitRoutesOptions.statusCacheTtlMs`, `0` — без кэша). `GET /api/v2/git/diff` — тот же предел diff (1 МиБ) → `diff_truncated: true`.
-
-Конфиг и коды — [docs/CONFIGURATION.md](./docs/CONFIGURATION.md) §«Хранилище и рабочий каталог», [docs/API_V2.md](./docs/API_V2.md) §5.12/§5.15.
-
-### Память (ADR-107, ADR-122)
-
-Память — плагин (продукт и портал — [ADR-122](./docs/arch_decisions/adr-122-memory-product.md), мультипровайдерная модель — [ADR-160](./docs/arch_decisions/adr-160-memory-multi-provider.md)): провайдер — активный `inline`-плагин с `provides.memory` (реестр `engine/memory/providers.ts`), на проект — один (`project.memory.provider` → `plugins.memory.defaultProvider`, env `SYNTH_PLUGINS_MEMORY_DEFAULT_PROVIDER`), сессии без проекта видят только `instance`-факты. Ядро даёт порты (`MemoryFactRepository`/`MemoryIndexRepository`), портал `/api/v2/memory/*`, сервисы фасада (`facade.memory`/`embed`/`security`/`secrets`/`getSettings`) и оси факта (`audience`×`scope`×`tags`). Область индекса — `project`/`instance` (инстансный создаёт только портал/ADMIN и **не отключается** — 409); мутации индексов, консолидация и граф — тулами провайдера (`plugin_synth_memory_*`). Обфускации при индексации **нет** (рекомендуются локальные эмбеддинги), политика исключений — `engine/security/secret-files.ts` через `facade.security`; на записи факт обфусцируется, секрет в тексте → `MEMORY_SECRET_REJECTED`. Устройство, UI, CLI и метрики — [docs/MEMORY.md](./docs/MEMORY.md).
+Локальный home — `--home`/`SYNTH_HOME` (ADR-079): разные home — независимые инстансы. Ротация мастер-ключа — `synth secrets rotate` ([docs/MAINTENANCE.md](./docs/MAINTENANCE.md)).
 
 ### Аутентификация
 
-Все API (кроме `GET /health`) требуют аутентификации, иначе 401. Роли: `ADMIN`, `USER`, `LEAD`, `AUDITOR`; middleware `requireAuth`, `requirePermission` (первый в цепочке после CORS/logging).
+Все API (кроме `GET /health`) требуют аутентификации, иначе 401. Роли: `ADMIN`, `USER`, `LEAD`, `AUDITOR`.
 
 | Режим | Где | Когда | Механизм |
 |-------|-----|-------|----------|
 | Debug | backend | `SYNTH_AUTH_DEBUG=true` | тестовые ключи (ниже) |
-| API Key | backend | прод без OIDC | `SYNTH_API_KEY` → роли из `auth.apiKeyRoles` (env `SYNTH_API_KEY_ROLES`, csv), **по умолчанию `USER`**; ADMIN — только явной настройкой; сравнение ключа — постоянное по времени |
+| API Key | backend | прод без OIDC | `SYNTH_API_KEY` → роли из `auth.apiKeyRoles`, по умолчанию `USER` |
 | OIDC | backend | прод с Keycloak | JWT + cookie `user_session` |
-| Local | core | `synth serve` (`--api-key`/`SYNTH_API_KEY`/`core.apiKey`; иначе авто-ключ в `{dataDir}/secrets/api-key`; host `127.0.0.1`) | один ключ → ADMIN (в гибриде — роли с сервера) |
-| Service-key | оба | машинный доступ (ADR-052) | `Authorization: Bearer synth_svc_…` → синтетический пользователь `{id:'service:<keyId>', roles}` + `scopes`/`allowedProjects`; revoked/expired/unknown → 401 |
+| Local | core | `synth serve` | один ключ → ADMIN (в гибриде — роли с сервера) |
+| Service-key | оба | машинный доступ (ADR-052) | `Bearer synth_svc_…` → `{id:'service:<keyId>', roles}` + `scopes`/`allowedProjects` |
 
-**Парольный вход (ROPC) и cookie-сессии.** Оба контура входят логином и паролем (`grant_type=password`), поэтому ограничитель частоты стоит на самих входах: managed — `POST /auth/login` и `POST /auth/spa-login` (5/мин, `authRateLimitKey`), core — `POST /auth/login` (`auth.loginRateLimit {max, windowSeconds}`, дефолт 10/мин; `packages/core/src/server/rate-limit.ts`), превышение → `429 RATE_LIMITED` + `Retry-After`. Ключ auth-роутов — **не** `Authorization` (на входе аутентификации ещё нет — заголовок клиент-контролируем и обходил бы лимит ротацией), а адрес пира + последний хоп `X-Forwarded-For`. Cookie: standalone `synth_session` — HMAC-подпись v3 с `iat`, флаг `Secure` ставится по схеме запроса (`X-Forwarded-Proto` — только фоллбек и только в сторону ужесточения; управление — `auth.cookieSecure`/`SYNTH_COOKIE_SECURE`); managed `user_session` — `HttpOnly`/`Secure`/`SameSite=Lax`, **сессии в памяти процесса** (рестарт = разлогин всех, нужна одна реплика или sticky-session), `POST /auth/logout` отзывает refresh-токен IdP (RFC 7009, best-effort). CSRF-токена нет — барьер только `SameSite=Lax`. Ограничения и модель безопасности — [docs/KEYCLOAK.md](./docs/KEYCLOAK.md) §6.
-
-**Service-key (ADR-052).** Scoped-ключ инстанса, независимый от binding-key (ADR-089): `roles` + `scopes` (точечный гейт `requireScope`, wildcard-семейства, глобального `*` нет) + `allowedProjects` (иначе 403 `PROJECT_FORBIDDEN`); CRUD — `/api/v2/service-keys`, store `{dataDir}/service-keys.json`, секрет `synth_svc_…` — at-rest sha256, plaintext один раз. Провижининг — `security.bootstrapServiceKeys` (`SYNTH_BOOTSTRAP_SERVICE_KEYS`), идемпотентно, секрет не логируется. Детали — [docs/API_V2.md](./docs/API_V2.md) §5.28, [docs/CONFIGURATION.md](./docs/CONFIGURATION.md).
+Парольный вход (ROPC) ограничен по частоте (managed 5/мин, core 10/мин → `429 RATE_LIMITED`); cookie standalone `synth_session` — HMAC v3 с `iat`, managed `user_session` — сессии в памяти процесса. Детали — [docs/KEYCLOAK.md](./docs/KEYCLOAK.md) §6, [docs/API_V2.md](./docs/API_V2.md) §5.28.
 
 ### Тестовые пользователи (debug)
 
@@ -238,13 +211,13 @@ $SYNTH_DATA_DIR/ → sessions/ projects/ providers/ models/ agents/ context/ blo
 | lead | lead-key-789 | LEAD |
 | auditor | auditor-key-012 | AUDITOR |
 
-### Runtime-настройки (API)
+### Остальное — в docs/
 
-Полный справочник эндпоинтов, RBAC и кодов — [docs/API_V2.md](./docs/API_V2.md) §5; конфиг и приоритеты — [docs/CONFIGURATION.md](./docs/CONFIGURATION.md). Здесь только то, что нельзя пропустить:
-
-- **Списки** — всегда страницы-сводки (см. «Списки: пагинация и сводные DTO»); auth-режимы — таблица «Аутентификация»; service-key — §5.28.
-- **Особые контракты:** `/metrics` и `/ready` — вне `/api/v2`, `/api/v2/meta` — без auth (ADR-094/ADR-118 §8).
-- **Runtime-настройки** — через `GET/PUT/DELETE /api/v2/settings/*` (live, где возможно; иначе `restartRequired`), не правкой файлов; секция фоновой работы — `settings/background` (`enabled`/лимиты/`logMaxBytes`/`retentionDays`, live, приоритет env > runtime > config, 409 `ENV_LOCKED` по полю) — [docs/CONFIGURATION.md](./docs/CONFIGURATION.md) §«Фоновые прогоны».
+- **Наблюдаемость** (`/metrics` off by default, `/ready` всегда) — [docs/OBSERVABILITY.md](./docs/OBSERVABILITY.md).
+- **Списки: пагинация и сводные DTO** (ADR-118 §4) — [docs/API_V2.md](./docs/API_V2.md) §5.
+- **Капы чтения файлов и diff** (`storage.maxReadBytes`/`maxPreviewBytes`, лимиты FS/git) — [docs/CONFIGURATION.md](./docs/CONFIGURATION.md) §«Хранилище и рабочий каталог», [docs/API_V2.md](./docs/API_V2.md) §5.12/§5.15.
+- **Память** (плагин, провайдеры, индексы) — [docs/MEMORY.md](./docs/MEMORY.md).
+- **Runtime-настройки** (`GET/PUT/DELETE /api/v2/settings/*`, live/`restartRequired`) — [docs/CONFIGURATION.md](./docs/CONFIGURATION.md).
 
 ## Процесс разработки
 
@@ -342,44 +315,15 @@ git commit -m "test: добавлены тесты для SessionStore"
 
 ## Рабочий каталог и инструменты
 
-Рабочий каталог для file/shell/git-тулов по умолчанию:
+Рабочий каталог file/shell/git-тулов: `env SYNTH_DEFAULT_WORKSPACE` > `config storage.defaultWorkspace` > `{DATA}/workspaces/default`; runtime — `PUT /api/v2/settings/workspace`. Резолвинг: `session.worktree.directory` (ADR-114) → `project.workspace` → default.
 
-```text
-env SYNTH_DEFAULT_WORKSPACE > config storage.defaultWorkspace > {DATA}/workspaces/default
-```
+- **Периметр.** Файловые/поисковые/shell/git-тулы работают внутри рабочего каталога сессии **или** корня проекта (`project.workspace`); относительный путь — норма, абсолютный вне периметра → `permission ask` (`external_directory`). Технически — `ToolContext.allowedRoots` + `toolRoots`/`isSymlinkEscapeInRoots` (`engine/tools/path-utils.ts`). Служебные каталоги инстанса (`$SYNTH_DATA_DIR`) — не файлы проекта.
+- **Гейт workspace** (ADR-075): без `project.workspace` file/shell/git-тулы отклоняются permission-слоем с причиной `workspace`; после `project_create`/`project_attach`/`project_workspace_set` готовность перечитывается в том же ходе.
+- **Проектные тулы** (`project_*`, `project_log_*`, `project_invariants_*`, `plan_*`, `todo_*`, `get_project_info`, `list_repos`) привязаны к проекту сессии — id/path другого проекта подставить нельзя.
+- **Git/SSH** (ADR-076): `repo_path` — относительный внутри workspace; SSH-ключи per-agent зашифрованы (`secrets/ssh-keys/`).
+- **Вложения в workspace** (ADR-115): `attachments/` — материализованные отброшенные вложения и `save_attachment`; оригиналы — в `{dataDir}/blobs` (ADR-116).
 
-- Runtime override: `PUT /api/v2/settings/workspace` → `{dataDir}/settings.json` (атомарно, переживает рестарт).
-- Резолвинг `_resolveWorkingDir`: `session.worktree.directory` (привязка к worktree, ADR-114) → `project.workspace` → defaultWorkingDir; каталог проектного workspace создаётся автоматически (`mkdir -p`).
-- Каталог `project.workspace` (ADR-075): managed — авто-имя `slugify(name)`+суффикс под `workspacesRoot`, смена workspace — владелец/LEAD/ADMIN; standalone — нормализация/создание + ручной выбор через FS-диалог. Путь вне `workspacesRoot` — по политике `storage.workspaceOutsideRoot` / `/api/v2/settings/workspace-policy` (`confirm` в standalone, `deny` в managed — read-only).
-- Доступ к workspace по HTTP (ADR-075, `createFsRoutes`): ручной выбор корня — только standalone; в managed (`requireProjectId`) `/api/v2/fs/workspace-root*` отдают **403 `FORBIDDEN`** всем ролям (каталог проекта авто-провижнится, перечень управляемых workspace не раскрывается). `POST /api/v2/fs/upload` — лимит размера (по умолчанию 100 МиБ, `DEFAULT_MAX_UPLOAD_BYTES`, переопределяется опцией `FsRoutesOptions.maxUploadBytes`), превышение → `413 PAYLOAD_TOO_LARGE`.
-- Тулы `plan_enter`, `plan_exit`, `get_project_info`, `list_repos` жёстко привязаны к `project.workspace`/сессии — path-параметры не принимают.
-- Тулы `project_update`/`project_workspace_set`/`project_repo_clone|init|add|fetch|remove` работают с проектом сессии (подставить id/path другого проекта агент не может); смена workspace идёт через общий provisioning (`engine/workspace-provision.ts`) с политикой `workspaceOutsideRoot` — той же, что у HTTP-роута.
-- Гейт `workspace` (ADR-075): file/shell/git-тулы доступны только при заданном `project.workspace`; иначе остаются в промпте, но permission-слой отклоняет их с причиной `workspace` (`engine/permission/availability.ts`, `isWorkspaceDependentTool`), а модели уходит схлопнутая подсказка. Относительные пути — только внутри `project.workspace`. После `project_create`/`project_attach`/`project_workspace_set` оркестратор перечитывает готовность workspace в том же ходе и разблокирует тулы.
-- **Периметр инструментов.** Файловые, поисковые, shell- и git-инструменты работают внутри **рабочего каталога сессии ИЛИ корня проекта** (`project.workspace`): у сессии, привязанной к git-worktree (ADR-114), рабочий каталог — каталог worktree, но основной checkout проекта «внешним» не считается (как в opencode: `FileAccess.resolve` — internal = `location.directory` ИЛИ project worktree). Технически это `ToolContext.allowedRoots` (`workingDir` — база для **относительных** путей и каталог исполнения; containment — по `workingDir` + `allowedRoots`, `toolRoots`/`isSymlinkEscapeInRoots` в `engine/tools/path-utils.ts`). Относительный путь — норма; абсолютный путь вне периметра даёт `permission ask` (`external_directory`) и, как правило, отклоняется; путь внутри `allowedRoots` внешним не считается. Правило сказано модели трижды — в промпте (`prompts/system/MODE_POLICY.{ru,en}.md`, блок `[ГРАНИЦЫ РАБОЧЕГО КАТАЛОГА]` / `[WORKSPACE BOUNDARY]`), в блоке `session.info` (фактический рабочий каталог сессии + корень проекта, если отличается, и те же границы) и в описаниях тулов (`fs-read.ts`/`fs-write.ts`/`search.ts`: «Path is resolved against the project working directory…»). Служебные каталоги инстанса (`$SYNTH_DATA_DIR`: данные, роли, определения агентов) — **не** файлы проекта: не читать их файловыми тулами, сведения о проекте/инстансе/моделях брать `get_project_info`, `list_models`, `skill`; нужен файл вне периметра — попросить пользователя.
-- Git-тулы (ADR-076) принимают необязательный `repo_path` — относительный путь внутри `project.workspace` (containment; абсолютный/`..` → `git.repo_path_invalid`); `list_repos` отдаёт записи реестра `project.repos` (`destination`/`name`/`url`/`type`/`sshKeyId`/`lastFetch` + git-детект). SSH-ключи per-agent хранятся зашифрованными (`secrets/ssh-keys/`), мастер-ключ — `SYNTH_SECRET_KEY`/`security.secretKey`/`secrets/master.key`.
-- `attachments/` в workspace (ADR-115): сюда материализуются **отброшенные** вложения (`modality`/`limit`/`unavailable`, `engine/attachments/materialize.ts`) и сюда же выгружает доставленное вложение тул `save_attachment`. Имя санитайзится, публикация атомарная и **без перезаписи**, одинаковое содержимое дедуплицируется, иначе суффикс `-2`, `-3`, …; модели сообщается путь **относительно** workspace (`attachments/<name>`). Каталог живёт как обычные файлы проекта — автоматической уборки нет (удаляется вместе с проектом). Оригиналы вложений лежат **не здесь**: в сообщении только ссылка `blobPath` (`{dataDir}/blobs/attachments/<sha2>/<sha256>`, `blob_refs` — ADR-116).
-
-Каталог групп и тулов (параметры, ограничения, capability, plan-режим, `deny`) — [docs/TOOLS.md](./docs/TOOLS.md).
-
-- **Файлы/поиск** — `read_file`, `list_directory`, `glob`, `grep_files`, `write_file`, `edit_file`, `create_directory`, `delete_file`, `patch`.
-- **Вложения (ADR-115)** — `attach_workspace_file`, `save_attachment`, `send_attachment`.
-- **Shell/git** — `execute_shell`, `git_status|diff|log|commit|push|pull|checkout|branch_list|show|blame|stash`.
-- **SSH-ключи/worktrees (ADR-076/114)** — `ssh_keys_list`, `git_worktree_list|create|remove|prune`.
-- **План/ToDo** — `plan_enter|exit|read|list|write`, `todo_write|list|add|update|delete`.
-- **Пайплайны/расписания/автоматизация (ADR-101/051/141)** — `pipeline_*`, `schedule_*`, `timer`, `alarm`.
-- **Процессы/задачи/вопрос (ADR-111/112/113)** — `process_list|logs|stop|delete`, `task`, `classify_conversation`, `read_session_reference`, `question`.
-- **Скрипты проекта (ADR-126 §5)** — `script_list`, `script_run`; реестр `.synth/scripts/<name>.md` (project > `{dataDir}/scripts` > `config.scripts.paths`, trust как у скиллов). Запуск — **только** через реестр фоновых процессов (ADR-113), отдельного exec-пути нет; `permission.rules.script` (`deny` скрывает скрипт, `ask` человеческий запуск не блокирует). `!name args` в композере — первый непробельный токен сообщения, исполняется в ядре **без хода LLM** (локальный эфемерный ответ); из внешних каналов (`metadata.principal_id`/`chat_key`) не исполняется.
-- **Проект/лог/инварианты** — `get_project_info`, `list_repos`, `project_*`, `project_log_*`, `project_invariants_*`.
-- **Инстанс/MCP (self-help)** — `synth_info`, `synth_mcp_list|test|add|update|remove|enable|reconnect` (capability `instance`, in-process, без секретов) — ADR-131.
-- **Проекты/сессии** — `list_projects`, `get_project`, `list_sessions`, `get_session_info`, `session_rename`; `project_attach` принимает id или точное имя (кандидаты при неоднозначности). В гибриде discovery read-only сливает оба мира (`origin`, `remote:` id, `cross_instance`), `project_attach` **не** делает cross-world move (`project.cross_instance`/`project.hybrid_ambiguous`).
-- **Веб/модели** — `web_fetch`, `web_search`, `list_models`.
-- **Профиль/скиллы** — `profile_update`, `skill`.
-
-Встроенные скиллы `synth-pipelines`/`synth-schedules`/`synth-instance` (вызов `$synth-instance` — self-help инстанса/MCP/проектов/сессий, ADR-131)/`synth-service` (вызов `$synth-service` — регистрация userspace-сервиса systemd, ADR-134)/`synth-html-report` (вызов `$synth-html-report` — аналитический отчёт в self-contained HTML; поставляется каталогом `prompts/skills/` с ассетами, читаются тулом `skill`), доступность групп (`ToolCapability`), MCP-слои и правило «deny не останавливает ход» — [docs/TOOLS.md](./docs/TOOLS.md).
-
-**Роли агентов: прежний набор и миграция.** Набор ролей заменён: `pm`/`developer`/`qa`/`analyst`/`auditor` → `leader`/`fixer`/`tester`/`researcher`/`security-auditor`; каноническая карта — `LEGACY_AGENT_ROLE_ALIASES` (`engine/agents/migrations.ts`). Два шва, оба обязательны: (1) **миграция stored-агентов** при старте (`migrateLegacyStoredAgents` в `server/app/deps.ts` и `backend/app/deps.ts` до `registerStoredAgents`) — запись прежнего id переносит только пользовательские настройки (`enabled`, `provider`, `model`, `temperature`, `topP`, `topK`, `reasoningLevel`, `groups`) в **встроенное** определение целевого агента (идентичность, права, промпт, лимиты — из поставки), существующую целевую запись не перетирает, устаревшую удаляет, идемпотентна; (2) **runtime-алиас** (`ChatOrchestrator._resolveEffectiveAgentRole`) — у старых сессий `settings.agentRole` остаётся исторической меткой (`pm`), но промпт/capabilities/лимиты берутся у `leader`; фоллбек на `assistant` — только для роли, которой нет ни в реестре, ни в алиасах. Полнота ролевых файлов (RU+EN у каждого `contextFile`) закреплена тестом `engine/agents/definitions.test.ts`.
-
-**Онбординг-интервью.** Блок `[INTERVIEW]` (`prompts/system/INTERVIEW.{lang}.md`) включается только в **первое сообщение сессии от пользователя** и при **незаполненном** профиле: флаг `interviewEligible` вычисляет оркестратор (`_interviewEligible` — первое «разговорное» сообщение, не `Scheduler`/системное, **и** `profile_update` доступен текущему агенту — capability `user` и тул не отключён админом; иначе fail-closed), `ContextBuilder` дополнительно проверяет `ProfileData.interviewCompleted`; `session.settings.showInterview` — мастер-выключатель. «Разговорными» считаются ответ агента и **реплика человека**: служебные user-сообщения (`isServiceUserMessage` — контекст терминала ADR-132, фон, steer, шедулер, вложение тула) разговорными не считаются, поэтому контекст, доставленный **перед** вопросом, не отнимает право на интервью у первого настоящего вопроса. Агент проводит интервью и сохраняет ответы тулом `profile_update`. Статус — отдельное поле `ProfileData.interviewCompleted` (legacy-метка `[ИНТЕРВЬЮ]` в `notes` бэкфиллится в `FileProfileStore` при чтении).
+Каталог тулов (группы, capability, plan-режим, `deny`), встроенные скиллы, MCP-слои — [docs/TOOLS.md](./docs/TOOLS.md). Роли агентов и миграция прежнего набора, онбординг-интервью — [docs/AGENT-ROLES.md](./docs/AGENT-ROLES.md).
 
 ## Вложения и мультимодальность (ADR-115)
 
@@ -402,24 +346,9 @@ env SYNTH_DEFAULT_WORKSPACE > config storage.defaultWorkspace > {DATA}/workspace
 
 ## Среды и деплой
 
-| Среда | Что это | Как разворачивается |
-|---|---|---|
-| **dev** | локальная отладка | `./scripts/dev.sh` |
-| **test** | внутренний тестовый, `https://synth.k3s.itphx.loc` | Fleet (`synth-deploy`): бандлы `synth-test`, `synth-gateway-telegram`, `synth-media`; `gateway-email` — в `paths` закомментирован (чарт не опубликован); `synth-test-allinone` (all-in-one) — **выключен с 2026-11-08** (путь убран из `paths`, инстанс удалён, данные на PVC); образы и чарты — в Gitea |
-| **preprod** | `https://synth-release.k3s.itphx.loc` | Helm-чарт из публичного реестра Gitea (`git.itphx.ru/api/packages/itphx/helm`), релизные образы `git.itphx.ru/itphx/*` (реестр публичный, pull анонимный) |
-| **prod** | у нас отсутствует — разворачивают клиенты | публикуемый Helm-чарт (self-host) |
-
-Правило: текущие изменения — **dev**; проверка перед релизом — **test** (Fleet); релиз — push master → сборка пакетов → **preprod**.
-
-**K3s (test).** Namespace `synth`, код деплоя — отдельный репозиторий `synth-deploy`; Keycloak issuer `https://keycloak.itphx.loc/realms/synth` (клиент `synth`); доступ — `kubectl -n synth get pods|logs deploy/synth-backend`; учётки — [docs/KEYCLOAK.md](./docs/KEYCLOAK.md), процедуры — скилл `synth-k3s-deploy`, `synth-deploy/AGENTS.md`.
-
-**Исполнитель (split-режим, ADR-077).** `@itphx/synth-executor`; при `execution.mode=remote` backend — тонкий control plane, команды уходят по HTTP (fail-closed). В чарте — пул `executor.*`: общий **RWX**-том workspace, токен из Secret, опциональный `NetworkPolicy`; альтернатива — `executor.workspace.existingClaim`. Протокол исполнителя — **10** (перестановка таймаута фонового процесса + `features.backgroundRetime`, ADR-145), совместимость по `protocol`; спецификация — [docs/EXECUTION.md](./docs/EXECUTION.md), значения — `charts/synth/README.md`.
-
-**Сетевая изоляция backend/UI.** Секция чарта `networkPolicy.*` (аудит S6/F19): при `enabled: false` (дефолт) политик нет; включённая закрывает **ingress** default-deny с точечными разрешениями (поды UI → backend, ingress-контроллер/LB, скрейп `/metrics`, `extraRules`), egress backend'а по умолчанию **не** ограничивается (адреса LLM/IdP/MCP/SMTP/прокси селекторами не выражаются) и сужается `networkPolicy.backend.egress.mode: restricted` (DNS + поды своего namespace + PostgreSQL только при `storage.backend: postgres` + 443/80). Неизвестный `mode` валит рендер (fail-closed). Значения и ограничения — `charts/synth/README.md`, [docs/CONFIGURATION.md](./docs/CONFIGURATION.md).
-
-**CI и релиз.** Джобы — self-hosted раннер `synth-ci`; порядок сборки, особенности GitVerse, секреты, реестры, `security-gate` и публикация — [docs/PUBLISHING.md](./docs/PUBLISHING.md) §«CI/CD (GitVerse)»; внутренний аудит — [docs/security/README.md](./docs/security/README.md), скилл `synth-security-audit`. Перед тегом — обязательная пара `docs/releases/<version>.md` + `.en.md` (гейт `release-notes`); без неё релиз не собирается. Версия в шапке `README.md`/`README.en.md` — часть релизного контракта: её правит bump-джоба, а сверяет гейт `readme-version` (плюс `image-pin` — базовые образы только с digest). Реестры: **образы** (`synth`, `synth-backend` slim и flavor'ы, `synth-ui`, `synth-executor`, `synth-provisioner`) и **Helm-чарт** — только публичный Gitea `git.itphx.ru/itphx` (версионные теги, без `latest`; `docker pull` анонимный, `imagePullSecret` не обязателен, авторизация `GT_TOKEN` — только на push/публикацию); gitverse.ru и ghcr.io для образов не используются. **npm** — три реестра из CI: GitVerse (`GV_TOKEN`), GitHub Packages `https://npm.pkg.github.com` (`GH_TOKEN` со scope `write:packages`) и npm-реестр **Gitea** (`GT_TOKEN`; джоба `publish-gitea-npm`) — **основной для инстанса**: оттуда ставят `synth` (scoped `@itphx:registry`) и обновляются в закрытом контуре; бета-пакеты — в тот же npm-реестр Gitea. Публичный **npmjs — вручную** после зелёного прогона (npm требует 2FA, CI-токен не публикует) — `docs/PUBLISHING.md` §«Порядок выкатки релиза».
-
-**Бета-канал.** `./scripts/publish-beta.sh` публикует все 8 пакетов в npm-реестр Gitea (`X.Y.Z-beta.<ts>.<sha>`, dist-tag `beta`/`next`, `latest` не двигается; CI — workflow `Beta packages`), `./scripts/beta-prune.sh --keep N` — ретеншн бет (по умолчанию только план, удаление — `--yes`); беты не проходят релизные гейты. Реестр читается **без токена** (проверка обновлений и `npm i -g @itphx/synth@beta --@itphx:registry=…`), токен нужен только публикации; переход beta → stable — понижение (`synth update --channel stable --apply`, подтверждается) — [docs/PUBLISHING.md](./docs/PUBLISHING.md) §«Бета-версии (Gitea)».
+- **dev** — `./scripts/dev.sh`; **test** — Fleet (`synth-deploy`); **preprod** — Helm-чарт из Gitea; **prod** — у клиентов (self-host).
+- Правило: изменения — dev, проверка — test, релиз — push master → сборка пакетов → preprod.
+- **Деплой, K3s, чарт, сетевые политики, CI, бета-канал — скилл `synth-k3s-deploy`** и `synth-deploy/AGENTS.md`; публикация — [docs/PUBLISHING.md](./docs/PUBLISHING.md).
 
 ## Индекс решений и предложений (ADR / PROP)
 
@@ -435,67 +364,21 @@ env SYNTH_DEFAULT_WORKSPACE > config storage.defaultWorkspace > {DATA}/workspace
 
 ## Куда смотреть (триггеры)
 
-| Трогаешь | Читай |
-|---|---|
-| пользовательская документация / портал | https://docs.synth.itphx.ru/ |
-| документация (портал и dev-доки) | скилл `synth-docs` |
-| storage / JSON / FileStore / порты / деградация | [ADR-005](./docs/arch_decisions/adr-005-json-storage.md), [ADR-096](./docs/arch_decisions/adr-096-storage-layer.md), [ADR-097](./docs/arch_decisions/adr-097-storage-provider-class.md), [ADR-116](./docs/arch_decisions/adr-116-instance-state-and-blob-ports.md), [ADR-098](./docs/arch_decisions/adr-098-storage-degraded-recovery.md), [ADR-144](./docs/arch_decisions/adr-144-atomic-session-writes.md) (точечные записи сессии), скилл `synth-storage-recovery` |
-| события / WS / SSE / хуки / роутинг сессий | [ADR-008](./docs/arch_decisions/adr-008-websocket-events.md), [ADR-009](./docs/arch_decisions/adr-009-session-event-bus.md), [ADR-024](./docs/arch_decisions/adr-024-eventhub-transport.md), [ADR-030](./docs/arch_decisions/adr-030-hooks-agent-events.md), [ADR-089](./docs/arch_decisions/adr-089-external-events-automation.md) |
-| связь / переподключение / офлайн / PWA-возврат из фона | [ADR-123](./docs/arch_decisions/adr-123-connection-state-and-offline-ux.md), [packages/ui/AGENTS.md](./packages/ui/AGENTS.md) |
-| проект / сессии / ветвление / merge | [ADR-014](./docs/arch_decisions/adr-014-project-container.md), [ADR-033](./docs/arch_decisions/adr-033-session-branching-merge.md), [ADR-040](./docs/arch_decisions/adr-040-sessions-without-project.md), [ADR-140](./docs/arch_decisions/adr-140-project-access-sharing.md) (доступ к проекту) |
-| API v2 / Hono / пагинация / сводные DTO | [ADR-017](./docs/arch_decisions/adr-017-api-v2-hono.md), [docs/API_V2.md](./docs/API_V2.md) §5 (в т.ч. «Пагинация списков»), [packages/core/AGENTS.md](./packages/core/AGENTS.md), [packages/ui/AGENTS.md](./packages/ui/AGENTS.md) |
-| капы чтения / предпросмотр / листинг FS / diff коммита | [docs/CONFIGURATION.md](./docs/CONFIGURATION.md) §«Хранилище и рабочий каталог», [docs/API_V2.md](./docs/API_V2.md) §5.12/§5.15 |
-| движки / engine | [ADR-018](./docs/arch_decisions/adr-018-session-engine-selection.md), [ADR-022](./docs/arch_decisions/adr-022-typescript-stack-runner.md), [PROP-050](./docs/arch_decisions/prop-050-external-engines-runner.md) (поле `Session.engine` удалено из контракта) |
-| UI / React / PWA / иконки и цвета | [ADR-019](./docs/arch_decisions/adr-019-react-spa.md), [ADR-044](./docs/arch_decisions/adr-044-mobile-adaptive-ui-pwa.md), [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md), [packages/ui/AGENTS.md](./packages/ui/AGENTS.md), [packages/shared/AGENTS.md](./packages/shared/AGENTS.md) |
-| саб-агенты / фоновые прогоны / процессы / вопрос | [ADR-026](./docs/arch_decisions/adr-026-subagent-context-modes.md), [ADR-111](./docs/arch_decisions/adr-111-background-subagent-sessions.md) (§detach), [ADR-113](./docs/arch_decisions/adr-113-background-processes.md), [ADR-145](./docs/arch_decisions/adr-145-background-timeout-output-detach.md) (таймаут, вывод и detach фоновой работы), [ADR-112](./docs/arch_decisions/adr-112-user-questions-mid-turn.md), [ADR-149](./docs/arch_decisions/adr-149-subagent-control-auto-recovery.md) (управление сабагентом, автовосстановление), [ADR-150](./docs/arch_decisions/adr-150-stop-reason-history.md) (durable причина остановки), [docs/TOOLS.md](./docs/TOOLS.md) (`task`), [docs/API_V2.md](./docs/API_V2.md) §5.5 |
-| секреты / vault / обфускация / карта плейсхолдеров / ссылки `⟦SYNTH_SECRET:…⟧` и `&` | [ADR-151](./docs/arch_decisions/adr-151-vault-secrets-layer.md), [ADR-153](./docs/arch_decisions/adr-153-secret-references.md) (адрес секрета, поверхность `&`, fail-closed, переименование/перенос), [docs/SECRETS.md](./docs/SECRETS.md), [docs/CONFIGURATION.md](./docs/CONFIGURATION.md) §«Секреты at-rest»/«Где живут секреты», [docs/AUTHORITY.md](./docs/AUTHORITY.md) (вид `secret`), [docs/API_V2.md](./docs/API_V2.md) §5.46, скилл `synth-instance` (doctor/rotate) |
-| permissions / plan-act / полномочия / locked settings | [ADR-025](./docs/arch_decisions/adr-025-plan-act-toggle.md), [ADR-028](./docs/arch_decisions/adr-028-plan-build-strictness.md), [ADR-029](./docs/arch_decisions/adr-029-granular-permissions.md), [ADR-106](./docs/arch_decisions/adr-106-authority-layer.md), [docs/AUTHORITY.md](./docs/AUTHORITY.md), [PROP-083](./docs/arch_decisions/prop-083-instance-customization-branding.md) |
-| внешние доступы / OAuth-коннекторы | [ADR-105](./docs/arch_decisions/adr-105-external-credentials.md), [docs/EXTERNAL_ACCESS.md](./docs/EXTERNAL_ACCESS.md) |
-| steering / поток хода / `messageModel` / догон / meta | [ADR-104](./docs/arch_decisions/adr-104-mid-turn-steering.md), [ADR-118](./docs/arch_decisions/adr-118-message-stream-v2.md), [docs/MESSAGE_FLOW.md](./docs/MESSAGE_FLOW.md), [docs/API_V2.md](./docs/API_V2.md) §3.3/§5.4 |
-| проектные события / `project:<id>` / коалесинг проектных сигналов / single-flight | [ADR-162](./docs/arch_decisions/adr-162-project-event-channel.md), [ADR-024](./docs/arch_decisions/adr-024-eventhub-transport.md), [ADR-118](./docs/arch_decisions/adr-118-message-stream-v2.md) §3.3, [docs/API_V2.md](./docs/API_V2.md) §3 |
-| сжатие контекста / суммаризация / компактизация / overflow | [ADR-119](./docs/arch_decisions/adr-119-context-compaction.md), [ADR-128](./docs/arch_decisions/adr-128-step-boundary-compaction.md) (сжатие на границе шага — mid-turn), [ADR-070](./docs/arch_decisions/adr-070-system-prompt-composer.md), [docs/CONFIGURATION.md](./docs/CONFIGURATION.md) §«Дефолты оптимизации контекста для новых сессий» |
-| конфиг / локальный home / пути | [ADR-023](./docs/arch_decisions/adr-023-configuration.md), [docs/CONFIGURATION.md](./docs/CONFIGURATION.md), [ADR-079](./docs/arch_decisions/adr-079-local-home-independent-instances.md), [ADR-045](./docs/arch_decisions/adr-045-hybrid-server-profiles.md) |
-| routing / микро-слой / провайдеры / модели | [ADR-034](./docs/arch_decisions/adr-034-model-routing.md), [ADR-035](./docs/arch_decisions/adr-035-micro-model-first.md), [ADR-084](./docs/arch_decisions/adr-084-decision-models-clef.md), [ADR-117](./docs/arch_decisions/adr-117-provider-compatibility.md), [docs/ROUTING.md](./docs/ROUTING.md), [docs/PROVIDERS.md](./docs/PROVIDERS.md), [docs/LLM_PROVIDERS.md](./docs/LLM_PROVIDERS.md) |
-| безопасность / gateway / целостность клиента / soft-delete | [ADR-036](./docs/arch_decisions/adr-036-llm-gateway.md), [ADR-147](./docs/arch_decisions/adr-147-llm-gateway-default-on.md) (шлюз включён по умолчанию), [PROP-073](./docs/arch_decisions/prop-073-client-integrity-hybrid.md), [PROP-074](./docs/arch_decisions/prop-074-soft-delete-retention.md) |
-| фильтрация контента инструментов / prompt injection / `content.rules` / `/settings/security` | [ADR-146](./docs/arch_decisions/adr-146-tool-content-filtering.md) (единый слой на все циклы, правила в системном блоке, экранирование маркеров, advisory-скан MCP), [ADR-036](./docs/arch_decisions/adr-036-llm-gateway.md) (Gateway/guard), [docs/CONFIGURATION.md](./docs/CONFIGURATION.md) §`security.promptInjection`, [docs/API_V2.md](./docs/API_V2.md) §5 |
-| workspace / worktrees / git-репозитории / SSH-ключи | [ADR-075](./docs/arch_decisions/adr-075-project-workspace-provisioning.md), [ADR-114](./docs/arch_decisions/adr-114-git-worktrees.md), [docs/WORKTREES.md](./docs/WORKTREES.md), [ADR-076](./docs/arch_decisions/adr-076-git-repo-registry-ssh.md) |
-| инструменты / образы / тулчейн / executor | [ADR-135](./docs/arch_decisions/adr-135-execution-contour.md), [ADR-136](./docs/arch_decisions/adr-136-shell-trust.md) (доверие shell), [ADR-137](./docs/arch_decisions/adr-137-executor-isolation.md) (изоляция исполнителя), [ADR-138](./docs/arch_decisions/adr-138-plugin-execution-contour.md) (исполнение плагинов), [ADR-077](./docs/arch_decisions/legacy/adr-077-runtime-toolchain.md), [ADR-078](./docs/arch_decisions/adr-078-runtime-dependency-availability.md), [ADR-132](./docs/arch_decisions/adr-132-ui-terminal.md) (интерактивный терминал), [docs/EXECUTION.md](./docs/EXECUTION.md), [docs/TOOLS.md](./docs/TOOLS.md) |
-| self-help инстанса / MCP из чата / проект-сессия | скилл `synth-instance`, [ADR-131](./docs/arch_decisions/adr-131-self-management-tools.md), [docs/TOOLS.md](./docs/TOOLS.md) |
-| план / todo | [ADR-039](./docs/arch_decisions/adr-039-plan-in-project.md) |
-| god-объекты / размер файлов / декомпозиция / протухший статус ADR | [ADR-095](./docs/arch_decisions/adr-095-god-object-decomposition.md), `scripts/size-budget.json` + гейт `pnpm size`, метрики кода в ADR — `scripts/adr-check.mjs` ([docs/ARCH_DECISIONS.md](./docs/ARCH_DECISIONS.md) §«Метрики кода») |
-| раздача байтов (вложения, артефакты, ФС-превью) / `nosniff` / `Content-Disposition` | `attachmentPresentationHeaders` (`packages/core/src/server/routes/attachments.ts`), `GET /api/v2/fs/raw` (`routes/fs.ts`), инвариант 40, [ADR-115](./docs/arch_decisions/adr-115-multimodal-input.md) |
-| обновление по версиям / «что требует действия» | [docs/UPGRADE.md](./docs/UPGRADE.md) (append-only), гейт `release-notes` (`scripts/release-notes-check.mjs`), [docs/PUBLISHING.md](./docs/PUBLISHING.md) §«Описания релизов» |
-| ошибки LLM / i18n | [ADR-041](./docs/arch_decisions/adr-041-llm-error-taxonomy.md) |
-| гибрид | [ADR-042](./docs/arch_decisions/adr-042-hybrid-mode.md), [ADR-043](./docs/arch_decisions/adr-043-unified-identity-login.md), [ADR-045](./docs/arch_decisions/adr-045-hybrid-server-profiles.md), [PROP-080](./docs/arch_decisions/prop-080-managed-hybrid-modes.md), [PROP-081](./docs/arch_decisions/prop-081-hybrid-policy-leak-protection.md), [docs/HYBRID.md](./docs/HYBRID.md), скилл `synth-hybrid` |
-| OIDC / Keycloak / RBAC | [docs/KEYCLOAK.md](./docs/KEYCLOAK.md), [docs/API_V2.md](./docs/API_V2.md) §5.28 |
-| npm / Docker / Helm / релиз / CI / аудит | [ADR-038](./docs/arch_decisions/adr-038-npm-packages.md), [docs/PUBLISHING.md](./docs/PUBLISHING.md), [docs/security/README.md](./docs/security/README.md), [docs/security/AUDIT-CHECKLIST.md](./docs/security/AUDIT-CHECKLIST.md), скиллы `synth-build-publish`, `synth-release`, `synth-security-audit` |
-| бета-пакеты / быстрая сборка для local/hybrid | скилл `synth-beta-publish`, [docs/PUBLISHING.md](./docs/PUBLISHING.md) §«Бета-версии (Gitea)» |
-| K3s / dev-окружение / MCP GitVerse / API-тесты | скиллы `synth-k3s-deploy`, `synth-dev`, `synth-gitverse-mcp`, `synth-api-testing`, `synth-deploy/AGENTS.md`, [docs/DEVELOPMENT.md](./docs/DEVELOPMENT.md) |
-| скиллы / команды / реестр скиллов и агентов | [ADR-126](./docs/arch_decisions/adr-126-input-surface-commands-mentions-snippets.md), [PROP-068](./docs/arch_decisions/prop-068-skills-agents-registry.md) |
-| инструкции AGENTS.md | [ADR-069](./docs/arch_decisions/adr-069-project-instructions-agents-md.md), скилл `synth-agents-md` |
-| промпт / prompt-cache / MCP в промпте | [ADR-070](./docs/arch_decisions/adr-070-system-prompt-composer.md), [ADR-071](./docs/arch_decisions/adr-071-mcp-servers-prompt.md), [ADR-029](./docs/arch_decisions/adr-029-granular-permissions.md), [ADR-036](./docs/arch_decisions/adr-036-llm-gateway.md) |
-| настройки / settings UI kit / кастомизация / брендинг | [ADR-072](./docs/arch_decisions/adr-072-settings-ui-kit.md), [PROP-083](./docs/arch_decisions/prop-083-instance-customization-branding.md), [packages/ui/AGENTS.md](./packages/ui/AGENTS.md) |
-| мессенджеры / шлюзы | [ADR-087](./docs/arch_decisions/adr-087-gateways.md), [ADR-103](./docs/arch_decisions/adr-103-gateway-core-channel-contract.md) |
-| архив сессий/проектов, «Избранное» per-user, отметка «сессия завершена» (PROP-154 → ADR-154) | [ADR-154](./docs/arch_decisions/adr-154-archive-favorites-completed.md); руты `sessions/{archive,unarchive,complete}`, `sessions/:id/pin`, `projects/{archive,unarchive,favorite}`, `GET/PUT user-settings` (`server/routes/{sessions,projects,user-settings}.ts`), read-only guard (`server/session-access-guard.ts` + prefix-guard проектов), preflight (`sessions/archive-preflight.ts`), единая публикация сводки (`sessions/session-events.ts`), шов тул'ов (`engine/tools/project-manage.ts`, `loadWritableSessionProject`), `include_archived` в списках, per-user стор (`sessions/user-settings-service.ts` + `storage/ports/user-settings-repository.ts`, wire-форма snake_case), UI-секции «Избранное»/«Архив» + сортировка дерева (`ui/src/components/panels/left-panel/ProjectsTab.tsx`, `stores/userSettingsStore.ts`) |
-| шедулер / пайплайны / таймеры | [ADR-051](./docs/arch_decisions/adr-051-scheduler-pipelines.md), [ADR-100](./docs/arch_decisions/adr-100-extension-packs-pipelines.md), [ADR-101](./docs/arch_decisions/adr-101-pipeline-engine.md), [ADR-141](./docs/arch_decisions/adr-141-timers-alarms.md), [docs/PIPELINES.md](./docs/PIPELINES.md), [docs/TOOLS.md](./docs/TOOLS.md), [PROP-057](./docs/arch_decisions/prop-057-loop-engine.md) |
-| перенос сессии между проектами | [ADR-142](./docs/arch_decisions/adr-142-session-move-effects.md), [ADR-040](./docs/arch_decisions/adr-040-sessions-without-project.md), [ADR-113](./docs/arch_decisions/adr-113-background-processes.md), [ADR-132](./docs/arch_decisions/adr-132-ui-terminal.md) |
-| таймауты инструментов / длительные операции | [ADR-143](./docs/arch_decisions/adr-143-tool-timeouts.md), [ADR-135](./docs/arch_decisions/adr-135-execution-contour.md), [ADR-126](./docs/arch_decisions/adr-126-input-surface-commands-mentions-snippets.md) |
-| MCP-реестр / проектный скоуп | [ADR-071](./docs/arch_decisions/adr-071-mcp-servers-prompt.md), [ADR-152](./docs/arch_decisions/adr-152-mcp-project-scope-isolation.md), [ADR-125](./docs/arch_decisions/adr-125-hybrid-remote-mcp.md), [docs/API_V2.md](./docs/API_V2.md) §5.16 |
-| плагины / add-on / editions / MCP-сервер Synth | [ADR-086](./docs/arch_decisions/adr-086-extensibility-plugins-editions.md), [ADR-090](./docs/arch_decisions/adr-090-extension-api.md), [docs/PLUGINS.md](./docs/PLUGINS.md), [PROP-068](./docs/arch_decisions/prop-068-skills-agents-registry.md), [PROP-056](./docs/arch_decisions/prop-056-synth-mcp-server.md), [ADR-131](./docs/arch_decisions/adr-131-self-management-tools.md) (self-help: инстанс/MCP/сессии) |
-| публикации о Synth / новый AD / версионирование документации | скилл `media-hub` + агент `publisher` (пакет `synth-media`), [PROP-093](./docs/arch_decisions/prop-093-docs-versioning.md), скилл `synth-docs` |
-| прокси / egress / TLS / CA / адресная политика / пиннинг адреса | [ADR-099](./docs/arch_decisions/adr-099-egress-tls-trust.md), [ADR-158](./docs/arch_decisions/adr-158-egress-pinned-address.md) (пиннинг проверенного адреса, TOCTOU/DNS-rebinding), [ADR-071](./docs/arch_decisions/adr-071-mcp-servers-prompt.md) §2.3.1, [docs/CONFIGURATION.md](./docs/CONFIGURATION.md) |
-| бэкап / восстановление / экспорт / импорт / миграции / перезапуск | [ADR-091](./docs/arch_decisions/adr-091-backup-restore-transfer.md), [ADR-092](./docs/arch_decisions/adr-092-instance-lifecycle-maintenance.md), [ADR-005](./docs/arch_decisions/adr-005-json-storage.md), [docs/MAINTENANCE.md](./docs/MAINTENANCE.md), автовосстановление — [ADR-149](./docs/arch_decisions/adr-149-subagent-control-auto-recovery.md) |
-| аналитика / отчёты / роллапы стоимости | [ADR-102](./docs/arch_decisions/adr-102-analytics-reports.md), [docs/API_V2.md](./docs/API_V2.md) §5.32, [docs/CONFIGURATION.md](./docs/CONFIGURATION.md) §«Аналитика и отчётность» |
-| наблюдаемость / метрики / health / ready / SLO | [ADR-094](./docs/arch_decisions/adr-094-observability-metrics.md), [docs/OBSERVABILITY.md](./docs/OBSERVABILITY.md) |
-| мультимодальный ввод / вложения / загрузка / доставка медиа в запрос / миниатюры / сжатие | [ADR-115](./docs/arch_decisions/adr-115-multimodal-input.md), [packages/core/src/engine/attachments/media-refs.ts](./packages/core/src/engine/attachments/media-refs.ts), [packages/core/src/engine/attachments/prepare.ts](./packages/core/src/engine/attachments/prepare.ts), [ADR-116](./docs/arch_decisions/adr-116-instance-state-and-blob-ports.md), [docs/API_V2.md](./docs/API_V2.md) §5.6.1 |
-| память / факты / индексы / recall | [docs/MEMORY.md](./docs/MEMORY.md), [ADR-107](./docs/arch_decisions/adr-107-plugin-facade-services.md), [ADR-122](./docs/arch_decisions/adr-122-memory-product.md) |
-| CLI / TUI / Kanban / backlog | [PROP-053](./docs/arch_decisions/prop-053-cli-tui.md), [ADR-130](./docs/arch_decisions/adr-130-plan-journal-work-panel.md) |
+Полная таблица «трогаешь → читай» — [docs/TRIGGERS.md](./docs/TRIGGERS.md). Самые частые:
+
+- storage / порты / деградация → ADR-096, ADR-098, ADR-144
+- события / WS / SSE / хуки → ADR-008, ADR-009, ADR-024, ADR-030
+- permissions / plan-act / Authority → ADR-025, ADR-028, ADR-029, ADR-106
+- промпт / инструкции / MCP в промпте → ADR-069, ADR-070, ADR-071
+- инструменты / executor / тулчейн → ADR-135, ADR-136, ADR-137, [docs/EXECUTION.md](./docs/EXECUTION.md)
+- релиз / публикация / аудит → [docs/PUBLISHING.md](./docs/PUBLISHING.md), [docs/security/](./docs/security/)
 
 ## Документация
 
 Разделение аудиторий: **пользовательская документация** — портал [docs.synth.itphx.ru](https://docs.synth.itphx.ru/) (только на русском), в репозитории не дублируется; **для разработчиков** — `docs/` и `AGENTS.md`. Полный список — каталог `docs/` и [README.md](./README.md).
 
 - [docs/API_V2.md](./docs/API_V2.md) — API v2: эндпоинты, RBAC, коды, пагинация, транспорт; [docs/CONFIGURATION.md](./docs/CONFIGURATION.md) — конфигурация и runtime-настройки.
+- [docs/TRIGGERS.md](./docs/TRIGGERS.md) — таблица «трогаешь → читай» (подсистема → ADR/док/скилл); [docs/AGENT-ROLES.md](./docs/AGENT-ROLES.md) — роли агентов, миграция прежнего набора, онбординг-интервью.
 - [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md), [docs/ARCH_DECISIONS.md](./docs/ARCH_DECISIONS.md), [docs/roadmap.md](./docs/roadmap.md), [docs/arch_decisions/README.md](./docs/arch_decisions/README.md) — архитектура, правила ADR/PROP, индекс и сроки.
 - [docs/MESSAGE_FLOW.md](./docs/MESSAGE_FLOW.md), [docs/OBSERVABILITY.md](./docs/OBSERVABILITY.md), [docs/MEMORY.md](./docs/MEMORY.md), [docs/PIPELINES.md](./docs/PIPELINES.md), [docs/WORKTREES.md](./docs/WORKTREES.md), [docs/SECRETS.md](./docs/SECRETS.md) — подсистемы.
 - [docs/PUBLISHING.md](./docs/PUBLISHING.md), [docs/UPGRADE.md](./docs/UPGRADE.md), [docs/DEVELOPMENT.md](./docs/DEVELOPMENT.md), [docs/MAINTENANCE.md](./docs/MAINTENANCE.md), [docs/TROUBLESHOOTING.md](./docs/TROUBLESHOOTING.md) — сборка/релиз, переходы между версиями, dev-окружение, эксплуатация.
