@@ -222,6 +222,14 @@ const DECLARED: Record<string, DeclaredRoute> = {
       + 'до порта: инварианты — правила, которые читает модель, запись в чужой '
       + 'проект = канал инъекции (волна 4).',
   },
+  'projects-instructions.ts': {
+    projection: 'applied',
+    reason:
+      'ADR-052 / ADR-163: лимиты проектных инструкций (`/:id/instructions`) — '
+      + 'prefix-guard проекции (`projectionGuard` на `/:id/instructions`) до '
+      + '`access.authorize` и до порта: проектный слой лимитов — настройка проекта, '
+      + 'ключ с `allowedProjects` не читает и не меняет чужой проект.',
+  },
 
   // --- волна 5: каталог моделей/группы, бюджеты, память, прогоны ----------
   'models.ts': {
