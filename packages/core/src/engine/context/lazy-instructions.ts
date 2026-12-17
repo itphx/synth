@@ -16,7 +16,8 @@
  *   (`AGENTS.override.md` > `AGENTS.md` > `agents.md`; `CLAUDE.md` при
  *   `claudeCompat`);
  * - дедуп: реестр `loaded` (пути, уже загруженные в system prompt и прошлые
- *   lazy-догрузки) + sha256 по содержимому;
+ *   lazy-догрузки) + canonical `realpath` (симлинк на тот же файл не грузится
+ *   дважды) + sha256 по содержимому;
  * - один раз на assistant-сообщение (`claims` по сообщению);
  * - кап блока `lazy.maxChars` (8000), head/tail-обрезка с маркером пути;
  * - threat-scan (ADR-036) до вставки; `block` — файл не грузится.
@@ -25,7 +26,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readFile, realpath } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, normalize, resolve } from 'node:path';
 import type { InstructionsLazyConfig } from '@itphx/synth-shared';
 import {
@@ -179,11 +180,25 @@ interface LazyCandidate {
   warnLine: string;
   shaKey: string;
   pathKey: string;
+  realKey: string;
 }
 
 /** Реестр/дедуп-ключ пути (нормализуем разделители). */
 function pathKeyFor(displayPath: string): string {
   return `path:${displayPath.replace(/\\/g, '/')}`;
+}
+
+/**
+ * Canonical-ключ файла: `realpath(abs)` — симлинк-независимый дедуп
+ * (симлинк и его цель — один и тот же файл). Если файла нет/недоступен —
+ * fallback на нормализованный путь.
+ */
+async function canonicalKeyFor(abs: string): Promise<string> {
+  try {
+    return `real:${normalize(await realpath(abs))}`;
+  } catch {
+    return `real:${normalize(abs)}`;
+  }
 }
 
 /**
@@ -203,12 +218,21 @@ export class LazyInstructionsLoader {
   /**
    * Помечает пути, уже попавшие в system prompt (merged chain), как
    * загруженные — чтобы lazy не дублировал их в tool result.
+   *
+   * С `workspace` регистрируется ещё и canonical-ключ (`realpath`) — тогда
+   * тот же файл, найденный lazy по другому пути (например через симлинк),
+   * дедуплицируется. Без `workspace` — только path-ключ (как раньше).
    */
-  seed(sessionId: string, filePaths: readonly string[]): void {
+  async seed(sessionId: string, filePaths: readonly string[], workspace?: string): Promise<void> {
     if (filePaths.length === 0) return;
     const loaded = this._loadedSet(sessionId);
     for (const path of filePaths) {
-      if (path) loaded.add(pathKeyFor(path));
+      if (!path) continue;
+      loaded.add(pathKeyFor(path));
+      if (workspace) {
+        const abs = isAbsolute(path) ? normalize(path) : resolve(workspace, path);
+        loaded.add(await canonicalKeyFor(abs));
+      }
     }
   }
 
@@ -282,8 +306,16 @@ export class LazyInstructionsLoader {
       const abs = join(dir, selected.fileName);
       const displayPath = displayPathFor(workspace, abs);
       const pathKey = pathKeyFor(displayPath);
+      // Canonical-ключ: симлинк и его цель — один и тот же файл (ADR-069 §4.3.5:
+      // `./AGENTS.md` в system prompt = `synth/AGENTS.md` за симлинком).
+      const realKey = await canonicalKeyFor(abs);
       // Дедуп: уже загружен (system prompt / прошлая lazy-догрузка / этот вызов).
-      if (loaded.has(pathKey) || claimedInCall.has(pathKey)) {
+      if (
+        loaded.has(realKey) ||
+        claimedInCall.has(realKey) ||
+        loaded.has(pathKey) ||
+        claimedInCall.has(pathKey)
+      ) {
         diagnostics.push({ path: displayPath, status: 'dedup', reason: 'already-loaded' });
         continue;
       }
@@ -316,6 +348,7 @@ export class LazyInstructionsLoader {
 
       claimedInCall.add(pathKey);
       claimedInCall.add(shaKey);
+      claimedInCall.add(realKey);
       candidates.push({
         displayPath,
         content: scan.content,
@@ -323,6 +356,7 @@ export class LazyInstructionsLoader {
         warnLine: scan.warnLine,
         shaKey,
         pathKey,
+        realKey,
       });
     }
 
@@ -371,6 +405,7 @@ export class LazyInstructionsLoader {
       });
       loaded.add(candidate.pathKey);
       loaded.add(candidate.shaKey);
+      loaded.add(candidate.realKey);
     }
 
     blocks.reverse();

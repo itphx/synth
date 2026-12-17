@@ -5,7 +5,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { InstructionsLazyConfig } from '@itphx/synth-shared';
@@ -217,7 +217,7 @@ describe('LazyInstructionsLoader (ADR-069 Фаза 2b)', () => {
   it('дедуп: seed (chain в system prompt) исключает повторную загрузку', async () => {
     await write('AGENTS.md', 'ROOT-RULES');
     const loader = makeLoader();
-    loader.seed('s1', ['./AGENTS.md']);
+    await loader.seed('s1', ['./AGENTS.md']);
 
     const result = await loader.resolve({
       ...readArgs(),
@@ -226,6 +226,56 @@ describe('LazyInstructionsLoader (ADR-069 Фаза 2b)', () => {
     });
     expect(result.block).toBe('');
     expect(loader.isLoaded('s1', './AGENTS.md')).toBe(true);
+  });
+
+  it('seed с workspace: отсутствующий файл не роняет (fallback на normalize)', async () => {
+    const loader = makeLoader();
+    await expect(loader.seed('s1', ['./NOPE.md'], base)).resolves.toBeUndefined();
+  });
+
+  it('дедуп по canonical realpath: seed симлинка в корне исключает загрузку того же файла по реальному пути', async () => {
+    await write('real/AGENTS.md', 'REAL-RULES');
+    // корневой AGENTS.md — симлинк на real/AGENTS.md (тот же файл, другой путь)
+    await symlink('real/AGENTS.md', join(base, 'AGENTS.md'));
+    const loader = makeLoader();
+    await loader.seed('s1', ['./AGENTS.md'], base);
+
+    const result = await loader.resolve({
+      ...readArgs(),
+      toolName: 'read_file',
+      toolArgs: { file_path: 'real/sub/index.ts' },
+    });
+    expect(result.block).toBe('');
+    expect(result.diagnostics).toContainEqual({
+      path: './real/AGENTS.md',
+      status: 'dedup',
+      reason: 'already-loaded',
+    });
+  });
+
+  it('дедуп по canonical realpath: lazy-загрузка исключает повтор по тому же файлу через симлинк-каталог', async () => {
+    await write('real/AGENTS.md', 'REAL-RULES');
+    // каталог-симлинк link → real
+    await symlink('real', join(base, 'link'), 'dir');
+    const loader = makeLoader();
+
+    const first = await loader.resolve({
+      ...readArgs('m1'),
+      toolName: 'read_file',
+      toolArgs: { file_path: 'real/sub/index.ts' },
+    });
+    expect(first.block).toContain('REAL-RULES');
+
+    // Меняем содержимое файла: sha256-дедуп уже не сработает — остаётся только canonical.
+    await writeFile(join(base, 'real', 'AGENTS.md'), 'NEW-CONTENT', 'utf-8');
+
+    const second = await loader.resolve({
+      ...readArgs('m2'),
+      toolName: 'read_file',
+      toolArgs: { file_path: 'link/sub/index.ts' },
+    });
+    expect(second.block).toBe('');
+    expect(second.diagnostics.some((d) => d.status === 'dedup')).toBe(true);
   });
 
   it('sha256-дедуп: идентичный контент в двух каталогах грузится один раз', async () => {

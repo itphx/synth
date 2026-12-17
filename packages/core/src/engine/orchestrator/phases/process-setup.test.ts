@@ -931,8 +931,8 @@ describe('runProcessSetup', () => {
     const event = events.find((e) => e.type === 'context.instructions_loaded')!;
     expect(event.data).toMatchObject({ session_id: id, source: 'initial', agent: 'fixer' });
     expect(event.data.files).toHaveLength(2);
-    // lazy-реестр сидируется только merged-chain файлами
-    expect(seed).toHaveBeenCalledWith(id, ['/ws/AGENTS.md']);
+    // lazy-реестр сидируется только merged-chain файлами (+ workspace для canonical-ключа)
+    expect(seed).toHaveBeenCalledWith(id, ['/ws/AGENTS.md'], tmpDir);
   });
 
   it('нет проектных инструкций → события и seed нет', async () => {

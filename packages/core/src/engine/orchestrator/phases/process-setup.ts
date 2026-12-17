@@ -917,11 +917,11 @@ export async function runProcessSetup(
         blocked: file.blocked,
       })),
     });
-    // ADR-069 §4.3.5: merged-chain уже в system prompt — seed lazy-реестра,
-    // чтобы lazy не дублировал эти файлы в tool result.
-    deps.lazyInstructions?.seed(
+    // ADR-069 §4.3.5: merged-chain в system prompt — seed lazy-реестра (`workingDir` → canonical realpath).
+    await deps.lazyInstructions?.seed(
       session.id,
       projectInstructions.files.filter((file) => file.kind === 'chain').map((file) => file.path),
+      workingDir,
     );
   }
   const schedulerActive = await deps.resolveSchedulerActive(session);
