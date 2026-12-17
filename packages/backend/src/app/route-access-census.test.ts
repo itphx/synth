@@ -254,6 +254,7 @@ const DECLARED_PARAM_ROUTES: readonly ParamRoute[] = [
   r('GET', '/api/v2/projects/:id', G_PROJECT, [404]),
   r('GET', '/api/v2/projects/:id/export', G_PROJECT, [404]),
   r('GET', '/api/v2/projects/:id/invariants', G_PROJECT, [404]),
+  r('GET', '/api/v2/projects/:id/instructions', G_PROJECT, [404]),
   r('GET', '/api/v2/projects/:id/log', G_PROJECT, [404]),
   r('GET', '/api/v2/projects/:id/mcp', G_PROJECT, [404]),
   r('GET', '/api/v2/projects/:id/plan', G_PROJECT, [404]),
@@ -267,6 +268,10 @@ const DECLARED_PARAM_ROUTES: readonly ParamRoute[] = [
   r('PUT', '/api/v2/projects/:id/mcp', G_PROJECT, [404], { body: {} }),
   r('PUT', '/api/v2/projects/:id/skills', G_PROJECT, [404], { body: {} }),
   r('PUT', '/api/v2/projects/:id/invariants', G_PROJECT, [404], { body: { invariants: '' } }),
+  // Лимиты инструкций проекта (ADR-163): чтение — read-уровень, запись/сброс — write;
+  // валидация тела идёт до проверки доступа — тело валидное, чтобы дойти до границы.
+  r('PUT', '/api/v2/projects/:id/instructions', G_PROJECT, [404], { body: { limits: {} } }),
+  r('DELETE', '/api/v2/projects/:id/instructions', G_PROJECT, [404]),
   // Список инвариантов проекта (cde49dea): те же правила проекта (write-уровень);
   // валидация тела идёт до проверки доступа — тело валидное, чтобы дойти до границы.
   r('POST', '/api/v2/projects/:id/invariants/items', G_PROJECT, [404], { body: { text: 'x' } }),

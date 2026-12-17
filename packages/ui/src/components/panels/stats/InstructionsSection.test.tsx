@@ -27,7 +27,16 @@ vi.hoisted(() => {
 import { I18nProvider, useI18nStore } from '@/lib/i18n'
 import { dict as enDict } from '@/lib/i18n/messages/en'
 import { useInstructionsStore, type UsedInstructionFile } from '@/stores/instructionsStore'
+import { fetchUsedInstructions } from '@/lib/api/instructions'
 import { InstructionsSection } from './InstructionsSection'
+
+// Секция на монтировании тянет последний снимок из реестра движка
+// (`GET /context/instructions/used`) — в тестах сеть не нужна. Остальной
+// модуль (`instructionsApi`) остаётся настоящим: его спредит `synthApi`.
+vi.mock('@/lib/api/instructions', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/api/instructions')>()
+  return { ...actual, fetchUsedInstructions: vi.fn().mockResolvedValue(null) }
+})
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -185,5 +194,30 @@ describe('InstructionsSection — таблица фактически испол
     )
     const container = await renderSection('s1')
     expect(container.textContent).toContain(enDict['rightPanel.stats.noData'])
+  })
+
+  it('после перезагрузки страницы тянет снимок из реестра движка', async () => {
+    vi.mocked(fetchUsedInstructions).mockResolvedValueOnce({
+      session_id: 's1',
+      files: [
+        { path: './AGENTS.md', chars: 53_982, truncated: true, scanned: true, blocked: false },
+      ],
+      total_chars: 53_982,
+      total_raw_chars: 91_269,
+      total_limited: false,
+      updated_at: '2026-12-17T10:00:00.000Z',
+    })
+
+    const container = await renderSection('s1')
+    await flush()
+
+    expect(fetchUsedInstructions).toHaveBeenCalledWith('s1')
+    // Стор засеян — таблица не пуста без событий.
+    expect(useInstructionsStore.getState().usedBySession['s1']).toHaveLength(1)
+    expect(useInstructionsStore.getState().totalBySession['s1']).toBe(53_982)
+    await expand(container)
+    const row = byTestId(container, 'stats-instruction-./AGENTS.md')
+    expect(row).not.toBeNull()
+    expect(row!.getAttribute('data-status')).toBe('truncated')
   })
 })

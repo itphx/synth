@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { InstructionsConfig, InstructionsLazyConfig, Project, Session } from '@itphx/synth-shared';
 import { createContextRoutes, type ContextRoutesOptions } from './context.js';
+import { InstructionsUsageRegistry } from '../../engine/context/instructions-usage.js';
 import { SessionManager } from '../../sessions/manager.js';
 import { FileStore } from '../../storage/file-store.js';
 import { ProjectStore } from '../../storage/project-store.js';
@@ -197,9 +198,10 @@ describe('GET /api/v2/context/instructions (ADR-069 §9.3)', () => {
     expect(body.enabled).toBe(true);
     // UI показывает точный путь trust-подсказки — workspace в ответе.
     expect(body.workspace).toBe(ws);
-    // windowRatio 0.06 * 128_000 = 7 680, но floor minChars 20 000.
-    expect(body.cap.chars).toBe(20_000);
-    expect(body.cap.source).toBe('dynamic');
+    // windowRatio 0.06 * 128_000 = 7 680, но floor minChars 20 000; в тесте
+    // `maxChars` задан явно (60 000) — он и побеждает динамику.
+    expect(body.cap.chars).toBe(60_000);
+    expect(body.cap.source).toBe('override');
     expect(body.files.map((f) => f.path)).toContain('./AGENTS.md');
     expect(body.files[0]).toMatchObject({ kind: 'chain', chars: 17, truncated: false, status: 'loaded' });
     expect(body.diagnostics.some((d) => d.code === 'loaded')).toBe(true);
@@ -513,5 +515,82 @@ describe('GET /api/v2/context/instructions — контроль доступа (
 
     user = 'admin';
     expect((await app.request('/api/v2/context/instructions?project_id=p1')).status).toBe(200);
+  });
+});
+
+describe('GET /api/v2/context/instructions/used (реестр движка)', () => {
+  it('отдаёт последний фактически использованный набор (не скан)', async () => {
+    const ws = projectWs();
+    await saveProject('p1', ws);
+    const session = await sessionManager.createSession({ projectId: 'p1' });
+    const usage = new InstructionsUsageRegistry();
+    usage.record(session.id, {
+      files: [
+        { path: './AGENTS.md', chars: 53_982, truncated: true, scanned: true, blocked: false },
+        { path: './packages/core/AGENTS.md', chars: 20_000, truncated: true, scanned: true, blocked: false },
+      ],
+      totalChars: 73_982,
+      totalRawChars: 500_000,
+      totalLimited: false,
+    });
+    const app = makeApp({
+      workspace: ws,
+      routes: { getInstructionsUsage: (id) => usage.get(id) },
+    });
+
+    const res = await app.request(`/api/v2/context/instructions/used?session_id=${session.id}`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      session_id: string;
+      files: Array<{ path: string; chars: number; truncated: boolean }>;
+      total_chars: number;
+      total_raw_chars: number;
+      total_limited: boolean;
+      updated_at: string | null;
+    };
+    expect(body.session_id).toBe(session.id);
+    expect(body.files.map((f) => f.path)).toEqual(['./AGENTS.md', './packages/core/AGENTS.md']);
+    expect(body.files[0]).toMatchObject({ chars: 53_982, truncated: true });
+    expect(body.total_chars).toBe(73_982);
+    expect(body.total_raw_chars).toBe(500_000);
+    expect(body.total_limited).toBe(false);
+    expect(typeof body.updated_at).toBe('string');
+  });
+
+  it('без снимка — пустой ответ (сессия ещё не ходила)', async () => {
+    const ws = projectWs();
+    await saveProject('p1', ws);
+    const session = await sessionManager.createSession({ projectId: 'p1' });
+    const app = makeApp({ workspace: ws });
+
+    const res = await app.request(`/api/v2/context/instructions/used?session_id=${session.id}`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { files: unknown[]; total_chars: number; updated_at: null };
+    expect(body.files).toEqual([]);
+    expect(body.total_chars).toBe(0);
+    expect(body.updated_at).toBeNull();
+  });
+
+  it('без session_id → 400; чужая сессия → 403', async () => {
+    const ws = projectWs();
+    await saveProject('p1', ws);
+    const session = await sessionManager.createSession({
+      projectId: 'p1', ownerId: 'alice', userId: 'alice',
+    });
+    let user = 'bob';
+    const app = makeApp({
+      workspace: ws,
+      routes: { ...accessOpts(() => user) },
+    });
+
+    expect((await app.request('/api/v2/context/instructions/used')).status).toBe(400);
+    expect(
+      (await app.request(`/api/v2/context/instructions/used?session_id=${session.id}`)).status,
+    ).toBe(403);
+
+    user = 'alice';
+    expect(
+      (await app.request(`/api/v2/context/instructions/used?session_id=${session.id}`)).status,
+    ).toBe(200);
   });
 });

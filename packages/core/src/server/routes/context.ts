@@ -4,6 +4,7 @@ import type { Project, Session } from '@itphx/synth-shared';
 import type { AuthKit } from '../../auth/local.js';
 import type { SessionManager } from '../../sessions/manager.js';
 import type { InstructionsInfo, InstructionsInfoResolver } from '../../engine/context/instructions.js';
+import type { InstructionsUsageSnapshot } from '../../engine/context/instructions-usage.js';
 import type { LocalOwnerResolver } from '../local-owner.js';
 import type { RemoteBackendClient } from '../../remote/client.js';
 import { isRemoteRef, toLocalId, toRemoteRef, remoteErrorToHttp } from '../../remote/aggregate.js';
@@ -43,6 +44,12 @@ export interface ContextRoutesOptions {
    * Для сессии без проекта вызывается с `workspace: undefined`.
    */
   resolveInstructions: InstructionsInfoResolver;
+  /**
+   * Реестр **фактически использованных** инструкций (движок пишет его там же,
+   * где публикует `context.instructions_loaded`). Не задан — `/instructions/used`
+   * отдаёт пустой снимок.
+   */
+  getInstructionsUsage?: (sessionId: string) => InstructionsUsageSnapshot | null;
   sessionManager?: SessionManager;
   projectStore?: ContextProjectStore;
   /** Резолв абсолютного рабочего каталога проекта по id (как в skills-роутах). */
@@ -234,6 +241,79 @@ export function createContextRoutes(auth: AuthKit, opts: ContextRoutesOptions): 
     }
 
     return fail(c, 400, 'VALIDATION_ERROR', messages(c).missingScope);
+  });
+
+  /**
+   * `GET /instructions/used?session_id=<id>` — **фактически использованные**
+   * инструкции последнего хода (реестр движка), а не скан каталога.
+   *
+   * Зачем: таблица «Статистика → Проектные инструкции» живёт на событиях
+   * `context.instructions_loaded`, а события не воспроизводятся после
+   * перезагрузки страницы — без этого роута стор пуст до следующего хода.
+   * Скан (`/instructions`) отвечает на другой вопрос («что будет загружено»),
+   * поэтому его для таблицы не используем.
+   */
+  app.get('/instructions/used', auth.requireAuth, async (c) => {
+    const sessionId = c.req.query('session_id');
+    if (!sessionId) return fail(c, 400, 'VALIDATION_ERROR', messages(c).missingScope);
+
+    // Гибрид (ADR-042): `remote:`-сессия живёт на сервере — форвардим.
+    if (isRemoteRef(sessionId)) {
+      const deniedRemote = checkServiceProjectProjection(c, sessionId);
+      if (deniedRemote) return deniedRemote;
+      let client: RemoteBackendClient | null;
+      try {
+        client = opts.getRemoteClient?.() ?? null;
+      } catch {
+        client = null;
+      }
+      if (!client) {
+        return c.json(
+          { error: { code: 'REMOTE_UNAVAILABLE', message: messages(c).remoteUnavailable } },
+          502,
+        );
+      }
+      const localId = toLocalId(sessionId);
+      try {
+        const data = await client.request<Record<string, unknown>>(
+          'GET',
+          `/api/v2/context/instructions/used?session_id=${encodeURIComponent(localId)}`,
+        );
+        const remoteId = typeof data.session_id === 'string' ? data.session_id : localId;
+        data.session_id = toRemoteRef(remoteId);
+        return c.json(data);
+      } catch (err) {
+        const http = remoteErrorToHttp(err);
+        if (http) {
+          return c.json(
+            { error: { code: http.code, message: err instanceof Error ? err.message : String(err) } },
+            http.status as 400 | 401 | 403 | 404 | 409 | 500 | 502,
+          );
+        }
+        throw err;
+      }
+    }
+
+    const userId = await resolveUserId(c);
+    if (!opts.sessionManager) return fail(c, 500, 'INTERNAL_ERROR', messages(c).internal);
+    const session = await opts.sessionManager.getSessionMeta(sessionId);
+    if (!session) return fail(c, 404, 'NOT_FOUND', messages(c).sessionNotFound);
+    // ADR-052: проекция — по проекту сессии, до RBAC.
+    const denied = checkServiceProjectProjection(c, session.projectId);
+    if (denied) return denied;
+    if (!(await canAccess(session, c, userId))) {
+      return fail(c, 403, 'FORBIDDEN', messages(c).forbiddenSession);
+    }
+
+    const snapshot = opts.getInstructionsUsage?.(sessionId) ?? null;
+    return c.json({
+      session_id: sessionId,
+      files: snapshot?.files ?? [],
+      total_chars: snapshot?.totalChars ?? 0,
+      total_raw_chars: snapshot?.totalRawChars ?? 0,
+      total_limited: snapshot?.totalLimited ?? false,
+      updated_at: snapshot?.updatedAt ?? null,
+    });
   });
 
   return app;

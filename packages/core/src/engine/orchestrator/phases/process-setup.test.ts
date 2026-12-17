@@ -211,6 +211,7 @@ describe('runProcessSetup', () => {
       } as unknown as McpManager,
       toolRegistry: {} as ToolRegistry,
       lazyInstructions: { seed: vi.fn() } as never,
+      instructionsUsage: null,
       eventBus,
       sessionManager,
       loadTokenRatio: vi.fn(async () => undefined) as never,
@@ -915,6 +916,7 @@ describe('runProcessSetup', () => {
     const seed = vi.fn();
     const deps = makeDeps({
       lazyInstructions: { seed } as never,
+      instructionsUsage: null,
       resolveProjectInstructions: vi.fn(async () => ({
         instructions: { files: [] } as never,
         content: 'INSTRUCTIONS',

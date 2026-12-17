@@ -123,7 +123,7 @@
 
 Метрики-гейт этих файлов (потолки — в `scripts/size-budget.json`, сверка — `scripts/adr-check.mjs`):
 
-<!-- code-metrics: packages/core/src/engine/orchestrator.ts = 2766 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator.ts = 2780 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/workspace.ts = 146 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/gateway.ts = 128 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/security.ts = 242 -->
@@ -136,15 +136,15 @@
 <!-- code-metrics: packages/core/src/engine/orchestrator/prompt.ts = 686 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/persistence-turn.ts = 506 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/media.ts = 630 -->
-<!-- code-metrics: packages/core/src/engine/orchestrator/deps-wiring.ts = 890 -->
-<!-- code-metrics: packages/core/src/engine/orchestrator/deps-wiring-turn.ts = 742 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator/deps-wiring.ts = 893 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator/deps-wiring-turn.ts = 744 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/types.ts = 223 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/options.ts = 585 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/options-runtime.ts = 319 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-plan.ts = 796 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-commit.ts = 692 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-execute.ts = 504 -->
-<!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-result.ts = 508 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-result.ts = 521 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-permission.ts = 390 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/tool-loop/cycle-state.ts = 298 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-start.ts = 484 -->

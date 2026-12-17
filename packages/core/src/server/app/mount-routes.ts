@@ -2148,6 +2148,9 @@ export function mountStandaloneRoutes(
     );
     app.route('/api/v2/context', createContextRoutes(auth, {
       resolveInstructions: instructionsInfoResolver,
+      // Фактически использованные инструкции (реестр движка) — для таблицы
+      // «Статистики» после перезагрузки страницы (события не воспроизводятся).
+      getInstructionsUsage: (sessionId) => orchestrator.getInstructionsUsage(sessionId),
       sessionManager,
       projectStore,
       resolveProjectWorkspace: resolveSkillWorkspace,

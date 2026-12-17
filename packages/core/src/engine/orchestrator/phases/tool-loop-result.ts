@@ -36,6 +36,7 @@ import type { EventType } from '@itphx/synth-shared';
 import type { DictionaryRepository } from '../../../storage/ports/dictionary-repository.js';
 import type { LiveInstructionsLimits } from '../../../storage/runtime-settings.js';
 import type { LazyInstructionsLoader } from '../../context/lazy-instructions.js';
+import type { InstructionsUsageRegistry } from '../../context/instructions-usage.js';
 import type { InjectionPolicy } from '../../security/prompt-injection.js';
 import type { ApprovalRequest, ApprovalWaiter } from '../../permission/approval.js';
 import type { PermissionCheckInput } from '../../permission/evaluator.js';
@@ -230,6 +231,8 @@ export interface ToolCallRuntimeDeps {
   dictionaryStore: DictionaryRepository;
   /** ADR-069 §4: догрузка вложенных проектных инструкций в результат тула. */
   lazyInstructions: LazyInstructionsLoader | null;
+  /** Реестр фактически использованных инструкций (для `GET /context/instructions/used`). */
+  instructionsUsage: InstructionsUsageRegistry | null;
   /** ADR-069: live-резолвер instance-wide лимитов проектных инструкций. */
   instructionsLimits: LiveInstructionsLimits | null;
   /** Политика вставки инструкций (`instructions.*`). */
@@ -274,7 +277,7 @@ export function createToolCallRuntime(
   deps: ToolCallRuntimeDeps,
 ): ToolCallRuntime {
   const { st, session, streamId, publishChunk, agentRole, language, workingDir, allowedRoots, project } = args;
-  const { promptInjection, dictionaryStore, lazyInstructions, instructionsLimits, instructionsInjectionPolicy, publish } = deps;
+  const { promptInjection, dictionaryStore, lazyInstructions, instructionsUsage, instructionsLimits, instructionsInjectionPolicy, publish } = deps;
 
   /**
    * ADR-118: `tool_call.started` — вызов **реально стартовал**.
@@ -437,6 +440,16 @@ export function createToolCallRuntime(
             // Суммарный объём lazy-блока (после обрезки) — для таблицы в UI;
             // баннер считает только `initial` (merged-цепочка).
             total_chars: lazy.files.reduce((sum, file) => sum + file.chars, 0),
+          });
+          // Реестр использования — для `GET /context/instructions/used`.
+          instructionsUsage?.record(session.id, {
+            files: lazy.files.map((file) => ({
+              path: file.path,
+              chars: file.chars,
+              truncated: file.truncated,
+              scanned: file.scanned,
+              blocked: file.blocked,
+            })),
           });
         }
       } catch (e) {

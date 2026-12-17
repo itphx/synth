@@ -1,7 +1,8 @@
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import { cn } from '@/lib/utils'
 import { useI18n } from '@/lib/i18n'
 import { useInstructionsStore, type UsedInstructionFile } from '@/stores/instructionsStore'
+import { fetchUsedInstructions } from '@/lib/api/instructions'
 import { PanelBlock } from '@/components/panels/PanelSection'
 import { ExpandToggle } from '@/components/panels/stats/StatsBits'
 
@@ -51,6 +52,30 @@ export const InstructionsSection: React.FC<InstructionsSectionProps> = ({ sessio
   const [expanded, setExpanded] = useState(false)
   const files = useInstructionsStore((s) => (sessionId ? s.usedBySession[sessionId] : undefined))
   const rows = files ?? []
+
+  // После перезагрузки страницы события прошлого хода не воспроизводятся —
+  // берём последний снимок из реестра движка (`GET /context/instructions/used`).
+  // Дальше стор живёт на событиях `context.instructions_loaded`.
+  useEffect(() => {
+    if (!sessionId) return
+    let cancelled = false
+    void fetchUsedInstructions(sessionId)
+      .then((snapshot) => {
+        if (cancelled || !snapshot) return
+        useInstructionsStore.getState().applyLoaded(sessionId, {
+          source: 'initial',
+          files: snapshot.files,
+          total_chars: snapshot.total_chars,
+          total_limited: snapshot.total_limited,
+        })
+      })
+      .catch(() => {
+        // Нет снимка (сессия ещё не ходила / рестарт) — таблица покажет пусто.
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [sessionId])
 
   return (
     <PanelBlock title={t('rightPanel.stats.instructions')}>

@@ -2122,6 +2122,7 @@ Read-only прозрачность загруженных проектных и�
 |---|---|---|---|
 | GET | `/api/v2/context/instructions?session_id=<id>` | owner/ADMIN | Снимок для workspace проекта сессии; сессия без проекта → пустой результат, `diagnostics[].code='no-project'` |
 | GET | `/api/v2/context/instructions?project_id=<id>` | owner/LEAD/ADMIN | Снимок для проекта |
+| GET | `/api/v2/context/instructions/used?session_id=<id>` | owner/ADMIN | **Фактически использованные** инструкции последнего хода (реестр движка, не скан): `{session_id, files:[{path,chars,truncated,scanned,blocked}], total_chars, total_raw_chars, total_limited, updated_at}`; без снимка — пустой `files` и `updated_at:null`. Нужен после перезагрузки страницы: события `context.instructions_loaded` не воспроизводятся |
 
 Ответ: `{ session_id?\|project_id?, enabled, cap: { chars, source: 'dynamic'\|'override', contextWindow }, files: [{ path, kind, label?, url?, chars, truncated, status, scan? }], diagnostics: [{ level, code, message, path?, kind? }] }` — структура из резолвера
 ADR-069 Ф2a (`engine/context/instructions.ts`); `status` — `loaded`/`truncated`/`blocked`/`dedup`/`skipped`/`untrusted`/`skipped-install-tree`/`excluded`/`fetch-error`. Без `session_id`/`project_id` → 400; неизвестный id → 404; чужой доступ → 403. Запись в хранилище не выполняется.

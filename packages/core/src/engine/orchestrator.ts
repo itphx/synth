@@ -17,6 +17,8 @@ import type { ContextFileRepository } from '../storage/ports/context-file-reposi
 import { SystemPromptComposer } from './context/composer.js';
 import { ProjectInstructionsResolver } from './context/instructions.js';
 import { LazyInstructionsLoader } from './context/lazy-instructions.js';
+import { InstructionsUsageRegistry } from './context/instructions-usage.js';
+import type { InstructionsUsageSnapshot } from './context/instructions-usage.js';
 import type { SkillRuntime } from './skills/types.js';
 import type { CommandRuntime } from '@itphx/synth-shared';
 import { estimateTokens } from './context/token-ratio.js';
@@ -835,6 +837,17 @@ export class ChatOrchestrator {
   private readonly _instructionsTurnMemo = new Map<string, InstructionsTurnMemoEntry>();
   /** ADR-069 Фаза 2b: lazy-догрузка вложенных инструкций в tool result. */
   private readonly _lazyInstructions: LazyInstructionsLoader | null;
+  /** Реестр фактически использованных инструкций (для `GET /context/instructions/used`). */
+  private readonly _instructionsUsage = new InstructionsUsageRegistry();
+
+  /**
+   * Снимок **фактически использованных** инструкций сессии (реестр движка) —
+   * для `GET /api/v2/context/instructions/used` (таблица «Статистики» после
+   * перезагрузки страницы: события не воспроизводятся).
+   */
+  getInstructionsUsage(sessionId: string): InstructionsUsageSnapshot | null {
+    return this._instructionsUsage.get(sessionId);
+  }
   /** ADR-069: live-резолвер instance-wide лимитов проектных инструкций. */
   private readonly _instructionsLimits: LiveInstructionsLimits | null;
   private _providerPool: ProviderPool | null;
@@ -973,6 +986,7 @@ export class ChatOrchestrator {
       isCancelRequested: this._isCancelRequested,
       isSchedulerActive: this._isSchedulerActive,
       lazyInstructions: this._lazyInstructions,
+      instructionsUsage: this._instructionsUsage,
       listModels: this._listModels,
       llmFilters: this._llmFilters,
       llmMaxRetries: this._llmMaxRetries,

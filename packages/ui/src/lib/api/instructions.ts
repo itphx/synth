@@ -74,3 +74,36 @@ export const instructionsApi = {
     )
   },
 }
+
+/** Файл в снимке **фактически использованных** инструкций (реестр движка). */
+export interface UsedInstructionFileDto {
+  path: string
+  chars: number
+  truncated: boolean
+  scanned: boolean
+  blocked: boolean
+}
+
+/** Ответ `GET /context/instructions/used` — последний снимок движка. */
+export interface UsedInstructionsResponse {
+  session_id: string
+  files: UsedInstructionFileDto[]
+  total_chars: number
+  total_raw_chars: number
+  total_limited: boolean
+  updated_at: string | null
+}
+
+/**
+ * Последний **фактически использованный** набор инструкций сессии (реестр
+ * движка, не скан каталога). Нужен после перезагрузки страницы: события
+ * `context.instructions_loaded` не воспроизводятся, и без этого запроса
+ * таблица «Статистики» пуста до следующего хода.
+ */
+export async function fetchUsedInstructions(
+  sessionId: string,
+): Promise<UsedInstructionsResponse | null> {
+  return fetchJSON<UsedInstructionsResponse>(
+    `${BASE_URL}/context/instructions/used?session_id=${encodeURIComponent(sessionId)}`,
+  )
+}

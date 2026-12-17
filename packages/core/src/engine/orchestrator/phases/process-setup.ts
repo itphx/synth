@@ -42,6 +42,7 @@ import type { InstructionsFileInfo } from '../../context/instructions.js';
 import type { UnavailableTool } from '../../context/state-messages.js';
 import type { ComposerSkillsCatalog } from '../../skills/catalog.js';
 import type { LazyInstructionsLoader } from '../../context/lazy-instructions.js';
+import type { InstructionsUsageRegistry } from '../../context/instructions-usage.js';
 import type { RoutingDecision } from '../../router/router.js';
 import { agentModelPairFailureText } from '../routing.js';
 import type {
@@ -448,6 +449,8 @@ export interface ProcessSetupDeps {
   mcpManager: McpManager | null;
   toolRegistry: ToolRegistry | null;
   lazyInstructions: LazyInstructionsLoader | null;
+  /** Реестр фактически использованных инструкций (для `GET /context/instructions/used`). */
+  instructionsUsage: InstructionsUsageRegistry | null;
   eventBus: EventBus;
   sessionManager: SessionManager;
   loadTokenRatio: (model: string | undefined) => Promise<number | undefined>;
@@ -932,6 +935,27 @@ export async function runProcessSetup(
         : {}),
       ...(projectInstructions.totalLimited !== undefined
         ? { total_limited: projectInstructions.totalLimited }
+        : {}),
+    });
+    // Реестр использования — для `GET /context/instructions/used`: после
+    // перезагрузки страницы таблица «Статистики» не пуста (события не
+    // воспроизводятся).
+    deps.instructionsUsage?.record(session.id, {
+      files: projectInstructions.files.map((file) => ({
+        path: file.path,
+        chars: file.chars,
+        truncated: file.truncated,
+        scanned: file.scanned,
+        blocked: file.blocked,
+      })),
+      ...(projectInstructions.totalChars !== undefined
+        ? { totalChars: projectInstructions.totalChars }
+        : {}),
+      ...(projectInstructions.totalRawChars !== undefined
+        ? { totalRawChars: projectInstructions.totalRawChars }
+        : {}),
+      ...(projectInstructions.totalLimited !== undefined
+        ? { totalLimited: projectInstructions.totalLimited }
         : {}),
     });
     // ADR-069 §4.3.5: merged-chain в system prompt — seed lazy-реестра (`workingDir` → canonical realpath).

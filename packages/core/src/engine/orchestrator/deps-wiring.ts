@@ -67,6 +67,7 @@ import type { ComposerContext, ComposerInstructions, ComposerMcpServer } from '.
 import type { ProjectInstructionsResolver } from '../context/instructions.js';
 import type { ExecutionEnvironmentKind } from '../context/environment.js';
 import { LazyInstructionsLoader } from '../context/lazy-instructions.js';
+import type { InstructionsUsageRegistry } from '../context/instructions-usage.js';
 import { ContextOptimizer } from '../context/optimizer.js';
 import type { UnavailableTool } from '../context/state-messages.js';
 import type { RequestSessionService } from '../events/request-session.js';
@@ -378,6 +379,8 @@ export interface OrchestratorDepsSource {
   /** ADR-051: включённое расписание с целью-сессией (late-bound резолвер). */
   readonly isSchedulerActive: ((sessionId: string) => Promise<boolean>) | null;
   readonly lazyInstructions: LazyInstructionsLoader | null;
+  /** Реестр фактически использованных инструкций (для `GET /context/instructions/used`). */
+  readonly instructionsUsage: InstructionsUsageRegistry | null;
   readonly listModels: (() => Promise<ModelConfig[]>) | undefined;
   readonly llmFilters: LlmFilterRegistry;
   readonly llmMaxRetries: number | undefined;
