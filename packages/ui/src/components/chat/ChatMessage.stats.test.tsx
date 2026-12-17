@@ -90,16 +90,6 @@ afterEach(async () => {
   useChatStore.setState({ debugModalSessionId: null, debugModalMessageId: null, messagesBySession: {} })
 })
 
-/**
- * Триггер статистики, который живёт **в теле** сегмента (live-кнопка стрима),
- * а не в ряду действий: ряд действий — это `.message-actions`.
- */
-function liveStatsTrigger(container: HTMLElement): HTMLButtonElement | undefined {
-  return Array.from(container.querySelectorAll<HTMLButtonElement>('button[title="Response stats"]')).find(
-    (btn) => !btn.closest('.message-actions'),
-  )
-}
-
 describe('ChatMessage: статистика (единый поповер)', () => {
   useI18nStore.setState({ locale: 'en', dictionary: enDict, loadingLocale: null })
 
@@ -180,9 +170,9 @@ describe('ChatMessage: статистика (единый поповер)', () =
     expect(stats!.textContent).toContain('Stopped')
   })
 
-  it('во время стрима кнопка статистики одна — live-кнопка в теле сегмента', async () => {
-    // Предыдущий завершённый шаг даёт статистику (иначе `showStats` = false),
-    // а у стримящегося сегмента есть usage — значит live-кнопка тоже рисуется.
+  it('во время стрима кнопка статистики одна — в общем ряду действий', async () => {
+    // Предыдущий завершённый шаг даёт статистику, а у стримящегося сегмента
+    // есть usage — кнопка должна быть ровно одна и в ряду действий.
     const previous = makeMessage({ id: 'm0', index: 0, content: 'Прошлый ответ' })
     const streaming = makeMessage({
       id: 'm1',
@@ -198,13 +188,13 @@ describe('ChatMessage: статистика (единый поповер)', () =
     // Регресс: кнопка рисовалась дважды — в теле сегмента и в ряду действий.
     const triggers = container.querySelectorAll('button[title="Response stats"]')
     expect(triggers.length).toBe(1)
-    // Оставшаяся — именно live-кнопка в теле, а не кнопка ряда действий.
-    expect(triggers[0]!.closest('.message-actions')).toBeNull()
+    // ADR-070 §2.6: статистика живого сегмента — в общем ряду действий, не в теле.
+    expect(triggers[0]!.closest('.message-actions')).not.toBeNull()
   })
 
-  it('первый ход: у стрима без предыдущей статистики кнопка тоже одна', async () => {
-    // В первом ходу `statsSourceMessage` ещё нет (`showStats` = false), но
-    // live-кнопка в теле рисуется по `usage` — дубля быть не должно.
+  it('первый ход: у стрима без предыдущей статистики кнопка тоже одна и в ряду', async () => {
+    // В первом ходу `statsSourceMessage` ещё нет, но live-usage уже есть —
+    // кнопка должна быть одна и в ряду действий.
     const streaming = makeMessage({
       id: 'm1',
       index: 0,
@@ -218,10 +208,10 @@ describe('ChatMessage: статистика (единый поповер)', () =
 
     const triggers = container.querySelectorAll('button[title="Response stats"]')
     expect(triggers.length).toBe(1)
-    expect(triggers[0]!.closest('.message-actions')).toBeNull()
+    expect(triggers[0]!.closest('.message-actions')).not.toBeNull()
   })
 
-  it('поповер live-кнопки наследует тот же размер шрифта, что и стандартный', async () => {
+  it('поповер кнопки в ряду во время стрима показывает живые сегменты', async () => {
     const previous = makeMessage({ id: 'm0', index: 0, content: 'Прошлый ответ' })
     const streaming = makeMessage({
       id: 'm1',
@@ -233,18 +223,34 @@ describe('ChatMessage: статистика (единый поповер)', () =
     useChatStore.setState({ messagesBySession: { s1: [previous, streaming] } })
 
     const container = await renderChat(streaming, 's1')
-    const trigger = liveStatsTrigger(container)
-    expect(trigger).not.toBeUndefined()
+    const trigger = container.querySelector('button[title="Response stats"]') as HTMLButtonElement
+    expect(trigger).not.toBeNull()
     await act(async () => {
-      trigger!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      trigger.dispatchEvent(new MouseEvent('click', { bubbles: true }))
     })
 
+    // Во время стрима содержимое — живые сегменты (тот же span с `·`).
     const liveStats = document.querySelector('[data-testid="live-stats"]')
     expect(liveStats).not.toBeNull()
+    expect(liveStats!.querySelectorAll('[aria-hidden="true"]').length).toBeGreaterThan(0)
+    expect(document.querySelector('[data-testid="message-stats"]')).toBeNull()
     // Поповер рендерится в портал на `document.body` и не наследует размер
     // шрифта из чата — размер задаёт сам шов (`StatsPopoverButton`).
     const content = liveStats!.parentElement as HTMLElement
     expect(content.className).toContain('text-[0.6875rem]')
+  })
+
+  it('после завершения сегмента кнопка в ряду показывает обычную статистику', async () => {
+    const container = await renderChat(makeMessage({ status: 'completed' }))
+    const trigger = container.querySelector('button[title="Response stats"]') as HTMLButtonElement
+    expect(trigger).not.toBeNull()
+    expect(trigger.closest('.message-actions')).not.toBeNull()
+    await act(async () => {
+      trigger.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+
+    expect(document.querySelector('[data-testid="message-stats"]')).not.toBeNull()
+    expect(document.querySelector('[data-testid="live-stats"]')).toBeNull()
   })
 
   it('«Отладка» не подсвечивается для другой сессии', async () => {

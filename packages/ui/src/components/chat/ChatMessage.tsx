@@ -33,7 +33,6 @@ import { isExcludedFromContext } from './messageVisibility'
 import { normalizeStopReason, stopReasonInfo, type StopSeverity } from '@/lib/stopReason'
 import { isSupersededStopRecord } from '@/lib/stopRecord'
 import { moveSessionToBackground } from '@/lib/backgroundDetach'
-import { StatsPopoverButton } from './StatsPopoverButton'
 import { synthApi } from '@/lib/api/synthApi'
 import { confirm } from '@/lib/confirm'
 import { MESSAGES_PAGE_LIMIT } from '@/lib/api/messages'
@@ -650,6 +649,18 @@ function ChatMessageInner({
     costCurrency: typeof message.metadata?.cost_currency === 'string' ? message.metadata.cost_currency : undefined,
     tokenPrefix: message.metadata?.usage_estimated === true ? '~' : '',
   }, t), [message.usage, message.metadata, t])
+
+  /** ADR-070 §2.6: содержимое поповера статистики живого сегмента (кнопка — в ряду действий). */
+  const liveStatsEl = liveSegments.length > 0 ? (
+    <span className="flex flex-nowrap items-center gap-1 whitespace-nowrap" data-testid="live-stats">
+      {liveSegments.map((segment, i) => (
+        <Fragment key={segment}>
+          {i > 0 && <span aria-hidden="true">·</span>}
+          <span>{segment}</span>
+        </Fragment>
+      ))}
+    </span>
+  ) : null
 
   // ADR-126 §14: локальный ответ системной (builtin) команды — нейтральный
   // system-блок без шапки агента/статистики; команда и вывод объединены
@@ -2177,37 +2188,23 @@ function ChatMessageInner({
           {serviceSummaryEl}
 
           {/*
-            ADR-118 §1/§5: live-статистика и «В фон» (ADR-111 §detach) — в
-            **конце** содержимого сегмента. Точек-индикатора в теле больше нет:
-            «идёт» показывают точки в шапке последнего сегмента хода.
+            ADR-111 §detach: «В фон» — в конце содержимого сегмента.
+            ADR-070 §2.6: статистика живого сегмента — в ряду действий, в теле её нет.
+            Точек-индикатора в теле тоже нет: «идёт» — точки в шапке последнего сегмента.
           */}
-          {isLive && (
+          {isLive && canDetach && (
             <div className="mt-1 flex flex-wrap items-center gap-1 self-start text-[11px] text-muted-foreground">
-              {liveSegments.length > 0 && (
-                <StatsPopoverButton>
-                  <span className="flex flex-nowrap items-center gap-1 whitespace-nowrap" data-testid="live-stats">
-                    {liveSegments.map((segment, i) => (
-                      <Fragment key={segment}>
-                        {i > 0 && <span aria-hidden="true">·</span>}
-                        <span>{segment}</span>
-                      </Fragment>
-                    ))}
-                  </span>
-                </StatsPopoverButton>
-              )}
-              {canDetach && (
-                <button
-                  type="button"
-                  onClick={handleBackground}
-                  disabled={detaching}
-                  title={t('chat.background.hint')}
-                  aria-label={t('chat.background.move')}
-                  className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 transition-colors hover:bg-interactive-hover disabled:cursor-default disabled:opacity-50 disabled:hover:bg-transparent"
-                >
-                  <Icon name="download" className="size-3" />
-                  {t('chat.background.move')}
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={handleBackground}
+                disabled={detaching}
+                title={t('chat.background.hint')}
+                aria-label={t('chat.background.move')}
+                className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 transition-colors hover:bg-interactive-hover disabled:cursor-default disabled:opacity-50 disabled:hover:bg-transparent"
+              >
+                <Icon name="download" className="size-3" />
+                {t('chat.background.move')}
+              </button>
             </div>
           )}
 
@@ -2221,9 +2218,10 @@ function ChatMessageInner({
               hasDebug={hasDebug}
               debugActive={debugActive}
               readOnly={readOnly}
-              hasStats={showStats && !isLive}
-              // ADR-070 §2.6 + ADR-118 §5: статистика — в поповере; у живого сегмента кнопка в теле.
-              statsContent={<MessageStats message={statsSourceMessage ?? message} />}
+              // ADR-070 §2.6: статистика — кнопка в ряду действий с поповером;
+              // у живого сегмента содержимое — live-сегменты, после — статистика шага.
+              hasStats={showStats || (isLive && liveSegments.length > 0)}
+              statsContent={isLive && liveSegments.length > 0 ? liveStatsEl : <MessageStats message={statsSourceMessage ?? message} />}
               onCopy={handleCopy}
               onToggle={handleToggle}
               onPin={handlePin}

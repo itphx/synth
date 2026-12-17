@@ -149,7 +149,7 @@
     "packages/ui/src/components/analytics/AnalyticsModal.tsx": 841,
     "packages/ui/src/components/auth/LoginForm.tsx": 811,
     "packages/ui/src/components/chat/ChatInput.tsx": 1998,
-    "packages/ui/src/components/chat/ChatMessage.tsx": 2351,
+    "packages/ui/src/components/chat/ChatMessage.tsx": 2349,
     "packages/ui/src/components/chat/ChatTab.tsx": 1391,
     "packages/ui/src/components/chat/MessageList.tsx": 1377,
     "packages/ui/src/components/chat/ModelSelector.tsx": 1276,
