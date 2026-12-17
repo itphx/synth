@@ -310,6 +310,8 @@ export interface CreateOrchestratorInput {
   egressResolver: RuntimePolicyServices['egressResolver'];
   /** PROP-124: режим инстанса для SSH-ключей (`ssh.mode`) — live-геттер. */
   sshModeSettings: RuntimePolicyServices['sshModeSettings'];
+  /** Instance-wide лимиты проектных инструкций (`instructions`) — live-резолвер. */
+  instructionsLimitsSettings: RuntimePolicyServices['instructionsLimitsSettings'];
   /** Этап 1 (блок 4): живое состояние секции `background` (тумблер без рестарта). */
   backgroundSettings: RuntimePolicyServices['backgroundSettings'];
   /** PROP-141 (Часть D): ссылка на сервис переноса (заполняется ниже по файлу). */
@@ -414,6 +416,7 @@ export async function createOrchestratorServices(input: CreateOrchestratorInput)
     analytics,
     egressResolver,
     sshModeSettings,
+    instructionsLimitsSettings,
     backgroundSettings,
     moveServiceRef,
     timerServiceRef,
@@ -821,6 +824,9 @@ export async function createOrchestratorServices(input: CreateOrchestratorInput)
     instructionsConfig: config.instructionsConfig,
     // ADR-069 Фаза 2a: project-trust гейт инструкций (config.skills.trustedProjectDirs).
     instructionsTrustedProjectDirs: effectiveSkillsTrustedProjectDirs,
+    // Instance-wide лимиты проектных инструкций — live-резолвер (runtime-настройка
+    // из админки применяется на следующий ход, без рестарта).
+    instructionsLimits: instructionsLimitsSettings,
     // ADR-084: decision-слой микро-каскада (config.decision). Runtime-обновление —
     // через `setDecisionConfig` (Ф5).
     decisionConfig: effectiveDecisionSettings,

@@ -308,3 +308,17 @@ export interface SessionStats {
   /** Суммарная статистика дочерних сессий сабагентов (отдельно от ответа). */
   subagents: SessionSubagentStats;
 }
+
+/**
+ * Instance-wide лимиты проектных инструкций (`instructions`, ADR-069 §5.1).
+ *
+ * Это **ограничения инстанса**, а не дефолты сессии: кап применяется при каждой
+ * сборке блока инструкций (system chain и lazy-подкаталоги), поэтому
+ * runtime-изменение из админки действует без рестарта.
+ */
+export interface InstructionsLimits {
+  /** Кап merged-цепочки `AGENTS.md` (1000..500000, дефолт 60000 символов). */
+  maxChars: number;
+  /** Кап блока lazy-подкаталогов (1000..200000, дефолт 20000 символов). */
+  lazyMaxChars: number;
+}

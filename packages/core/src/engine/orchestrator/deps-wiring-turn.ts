@@ -489,6 +489,7 @@ export function buildToolLoopExecuteDeps(
         promptInjection: source.securityConfig.promptInjection,
         dictionaryStore: source.dictionaryStore,
         lazyInstructions: source.lazyInstructions,
+        instructionsLimits: source.instructionsLimits,
         instructionsInjectionPolicy: () => source.instructionsInjectionPolicy(),
         publish,
       }),

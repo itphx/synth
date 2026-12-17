@@ -285,14 +285,15 @@ describe('skillsConfigSchema (ADR-126)', () => {
 });
 
 describe('instructionsConfigSchema (ADR-069)', () => {
-  it('дефолты: enabled/claudeCompat, кап от окна, пустые sources/excludeProjects', () => {
+  it('дефолты: enabled/claudeCompat, кап 60 000, пустые sources/excludeProjects', () => {
     const parsed = instructionsConfigSchema.parse({});
     expect(parsed.enabled).toBe(true);
     expect(parsed.claudeCompat).toBe(true);
     expect(parsed.contextCompat).toBe(false);
     expect(parsed.headRatio).toBe(0.7);
     expect(parsed.tailRatio).toBe(0.2);
-    expect(parsed.maxChars).toBeUndefined();
+    // Кап задан по умолчанию (60 000); legacy-динамика от окна — только без него.
+    expect(parsed.maxChars).toBe(60_000);
     expect(parsed.windowRatio).toBe(0.06);
     expect(parsed.minChars).toBe(20_000);
     expect(parsed.maxCharsCeiling).toBe(500_000);
@@ -306,7 +307,7 @@ describe('instructionsConfigSchema (ADR-069)', () => {
     expect(parsed.lazy).toEqual({
       enabled: true,
       maxAncestors: 5,
-      maxChars: 8_000,
+      maxChars: 20_000,
       excludeDirs: ['node_modules', '.git', 'vendor', 'dist', 'build', '.next', 'coverage', 'tmp', '.cache'],
     });
     expect(parsed.fetch).toEqual({ timeoutMs: 5_000, cacheTtlSec: 3_600, maxBytes: 262_144 });

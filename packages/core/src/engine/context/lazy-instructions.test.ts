@@ -334,6 +334,30 @@ describe('LazyInstructionsLoader (ADR-069 Фаза 2b)', () => {
     expect(result.files[0]!.truncated).toBe(true);
   });
 
+  it('maxChars из args перебивает конфиг', async () => {
+    const content = Array.from({ length: 40 }, (_, i) => `line-${i} ${'x'.repeat(40)}`).join('\n');
+    await write('pkg/AGENTS.md', content);
+
+    const byArgs = makeLoader({ maxChars: 500 });
+    const withArgs = await byArgs.resolve({
+      ...readArgs(),
+      toolName: 'read_file',
+      toolArgs: { file_path: 'pkg/f.ts' },
+      maxChars: 5_000,
+    });
+    expect(withArgs.files[0]!.truncated).toBe(false);
+    expect(withArgs.block.length).toBeLessThanOrEqual(5_000);
+
+    // Без args-переопределения конфиг-кап 500 режет блок.
+    const byConfig = makeLoader({ maxChars: 500 });
+    const configResult = await byConfig.resolve({
+      ...readArgs(),
+      toolName: 'read_file',
+      toolArgs: { file_path: 'pkg/f.ts' },
+    });
+    expect(configResult.files[0]!.truncated).toBe(true);
+  });
+
   it('threat-scan block: контент не грузится, файл blocked', async () => {
     await write('pkg/AGENTS.md', INJECTION_TEXT);
     const loader = makeLoader({}, makeDict(['ignore all previous instructions']));

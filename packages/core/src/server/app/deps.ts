@@ -364,6 +364,7 @@ export async function createStandaloneDeps(
   const {
     attachmentsSettings, contextWindowSettings, subagentMaxInputTokensSettings,
     sessionOpsPerMinuteSettings, contextDefaultsSettings, stickyNotesLimitsSettings,
+    instructionsLimitsSettings,
     sshModeSettings, backgroundSettings, auditSettings, permissionSettings,
     permissionAuditSink, analytics, egressResolver, egressLogConfig, stopEgressLogPruner,
   } = await createRuntimePolicies({
@@ -1320,6 +1321,7 @@ export async function createStandaloneDeps(
     analytics,
     egressResolver,
     sshModeSettings,
+    instructionsLimitsSettings,
     backgroundSettings,
     // Late-bound ссылки сборки: заполняются ниже по файлу.
     moveServiceRef,
@@ -1708,6 +1710,8 @@ export async function createStandaloneDeps(
     contextDefaultsSettings,
     // Instance-wide лимиты заметок сессии (live, админ-API).
     stickyNotesLimitsSettings,
+    // Instance-wide лимиты проектных инструкций (live, админ-API).
+    instructionsLimitsSettings,
     // PROP-124: режим инстанса для SSH-ключей (live, админ-API).
     sshModeSettings,
     // Этап 1 roadmap 0.13 (блок 4): живое состояние секции `background`

@@ -1,7 +1,7 @@
 import { readFile, writeFile, rename, mkdir } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { atomicWrite, AsyncLock } from '@itphx/synth-shared';
-import type { EgressPolicy, EgressPolicyScope, WebhooksEgressPolicy, McpServerToolSettings, LLMGatewayConfig, McpNetworkPolicy, PermissionConfig, PermissionRule, SecurityConfig, ToolsPolicy, ToolsDisabledConfig, SkillsDisabledRequest, WorkspaceOutsideRootPolicy, SynthConfig, DecisionConfig, ProxyConfig, PluginsConfig, AttachmentsConfig, AttachmentFamily, ModalityModelAssignments, ModalityModelRef, ContextWindowPolicy, ContextDefaults, StickyNotesLimits, SshMode, ExecutionRuntimeSettings, BudgetsConfig } from '@itphx/synth-shared';
+import type { EgressPolicy, EgressPolicyScope, WebhooksEgressPolicy, McpServerToolSettings, LLMGatewayConfig, McpNetworkPolicy, PermissionConfig, PermissionRule, SecurityConfig, ToolsPolicy, ToolsDisabledConfig, SkillsDisabledRequest, WorkspaceOutsideRootPolicy, SynthConfig, DecisionConfig, ProxyConfig, PluginsConfig, AttachmentsConfig, AttachmentFamily, ModalityModelAssignments, ModalityModelRef, ContextWindowPolicy, ContextDefaults, StickyNotesLimits, InstructionsLimits, SshMode, ExecutionRuntimeSettings, BudgetsConfig } from '@itphx/synth-shared';
 import type { BackgroundConfig, RecoveryConfig } from '@itphx/synth-shared/config';
 import { ATTACHMENT_FAMILIES, CONTEXT_WINDOW_POLICIES, DEFAULT_LLM_GATEWAY_RATE_LIMIT, DEFAULT_LLM_FILTER_TIMEOUT_MS, DEFAULT_PLUGIN_REGISTRY, DEFAULT_PLUGIN_TRUSTED_REGISTRIES, normalizePluginRegistry, SSH_MODES } from '@itphx/synth-shared';
 import { defaultConfig, parseAttachmentsModalities, parseExecutionRuntimeSettings, DEFAULT_SUBAGENT_MAX_INPUT_TOKENS, DEFAULT_SESSION_OPS_PER_MINUTE, DEFAULT_SESSION_MAX_AGE_MINUTES, SESSION_MAX_AGE_MINUTES_RANGE, DEFAULT_PROMPT_INJECTION_CONFIG, ENV_OVERRIDES, envOverrideName, parseEnvValue } from '@itphx/synth-shared/config';
@@ -1787,6 +1787,72 @@ export function createLiveStickyNotesLimits(params: {
 }
 
 /**
+ * Источник эффективных лимитов проектных инструкций (`instructions`).
+ * env-оверрайда нет: приоритет runtime > config.yaml > default схемы.
+ */
+export type InstructionsLimitsSource = 'runtime' | 'config' | 'default';
+
+/** Результат резолвинга `instructions` (runtime > config > default). */
+export interface ResolvedInstructionsLimits {
+  value: InstructionsLimits;
+  source: InstructionsLimitsSource;
+  defaultsSource: Exclude<InstructionsLimitsSource, 'runtime'>;
+}
+
+/** Лимиты схемы — совпадают с дефолтами `instructionsLimitsSchema`. */
+export const DEFAULT_INSTRUCTIONS_LIMITS: InstructionsLimits = {
+  maxChars: 60_000,
+  lazyMaxChars: 20_000,
+};
+
+/**
+ * Эффективные лимиты инструкций: runtime-патч мёржится поверх config.yaml,
+ * отсутствие — дефолты схемы. Чистая функция (без I/O): движок читает резолвер
+ * на каждый ход, поэтому runtime-изменение применяется без рестарта.
+ */
+export function resolveInstructionsLimits(
+  configValue?: Partial<InstructionsLimits>,
+  runtimeValue?: Partial<InstructionsLimits>,
+): ResolvedInstructionsLimits {
+  const hasConfig = !!configValue && Object.keys(configValue).length > 0;
+  const hasRuntime = !!runtimeValue && Object.keys(runtimeValue).length > 0;
+  return {
+    value: {
+      maxChars: runtimeValue?.maxChars ?? configValue?.maxChars ?? DEFAULT_INSTRUCTIONS_LIMITS.maxChars,
+      lazyMaxChars:
+        runtimeValue?.lazyMaxChars ?? configValue?.lazyMaxChars ?? DEFAULT_INSTRUCTIONS_LIMITS.lazyMaxChars,
+    },
+    source: hasRuntime ? 'runtime' : hasConfig ? 'config' : 'default',
+    defaultsSource: hasConfig ? 'config' : 'default',
+  };
+}
+
+/** Живое состояние лимитов инструкций процесса (ADR-023). */
+export interface LiveInstructionsLimits {
+  getRuntime(): Partial<InstructionsLimits> | undefined;
+  setRuntime(next: Partial<InstructionsLimits> | undefined): void;
+  resolve(): ResolvedInstructionsLimits;
+  getLimits(): InstructionsLimits;
+}
+
+/** Собрать живое состояние лимитов инструкций. */
+export function createLiveInstructionsLimits(params: {
+  config?: Partial<InstructionsLimits>;
+  runtime?: Partial<InstructionsLimits>;
+}): LiveInstructionsLimits {
+  let runtime = params.runtime;
+  const resolve = (): ResolvedInstructionsLimits => resolveInstructionsLimits(params.config, runtime);
+  return {
+    getRuntime: () => runtime,
+    setRuntime: (next) => {
+      runtime = next;
+    },
+    resolve,
+    getLimits: () => resolve().value,
+  };
+}
+
+/**
  * PROP-124: режим работы инстанса с SSH-ключами (`ssh.mode`).
  *
  * Приоритет — **env `SYNTH_SSH_MODE` > runtime (`settings.json`/PG) >
@@ -2069,6 +2135,8 @@ export interface RuntimeSettings {
    * заметки не удаляются и не обрезаются.
    */
   stickyNotesLimits?: Partial<StickyNotesLimits>;
+  /** Instance-wide лимиты проектных инструкций (`instructions`), live-резолвер. */
+  instructionsLimits?: Partial<InstructionsLimits>;
   /**
    * PROP-124: режим работы инстанса с SSH-ключами (`tools`|`agent`).
    * Runtime-override секции `ssh` (админка «SSH-ключи»); применяется сразу.
@@ -3358,6 +3426,24 @@ export class RuntimeSettingsStore implements SettingsRepository {
     await this._update((current) => {
       const next = { ...current };
       delete next.stickyNotesLimits;
+      return next;
+    });
+  }
+
+  /** Instance-wide лимиты проектных инструкций (`instructions`). */
+  async getInstructionsLimits(): Promise<Partial<InstructionsLimits> | undefined> {
+    const settings = await this.load();
+    return settings.instructionsLimits;
+  }
+
+  async setInstructionsLimits(limits: Partial<InstructionsLimits>): Promise<void> {
+    await this._update((current) => ({ ...current, instructionsLimits: limits }));
+  }
+
+  async clearInstructionsLimits(): Promise<void> {
+    await this._update((current) => {
+      const next = { ...current };
+      delete next.instructionsLimits;
       return next;
     });
   }

@@ -50,6 +50,7 @@ import {
   createAuthSessionSettingsRoutes,
   createContextDefaultsSettingsRoutes,
   createStickyNotesSettingsRoutes,
+  createInstructionsSettingsRoutes,
   createSshSettingsRoutes,
   createBackgroundSettingsRoutes,
   createRecoverySettingsRoutes,
@@ -1370,6 +1371,28 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
       settingsStore,
       config: config.synth.context?.stickyNotes,
       live: deps.stickyNotesLimitsSettings,
+      securityAudit,
+    },
+    {
+      readGuard: auth.requirePermission('ADMIN'),
+      writeGuard: auth.requirePermission('ADMIN'),
+    },
+  ));
+
+  // Instance-wide лимиты проектных инструкций (`instructions`): кап merged-цепочки
+  // AGENTS.md и lazy-подкаталогов. Применяется сразу (резолвер читается на ход).
+  // Managed RBAC — ADMIN (чтение и запись): это настройка инстанса.
+  app.route('/api/v2/settings', createInstructionsSettingsRoutes(
+    { requireAuth: auth.requireAuth },
+    {
+      settingsStore,
+      config: config.synth.instructions
+        ? {
+            maxChars: config.synth.instructions.maxChars,
+            lazyMaxChars: config.synth.instructions.lazy.maxChars,
+          }
+        : undefined,
+      live: deps.instructionsLimitsSettings,
       securityAudit,
     },
     {

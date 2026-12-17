@@ -313,6 +313,7 @@ describe('applyToolContentFilter: результат плагинного тул
         promptInjection: config(),
         dictionaryStore: makeDict(),
         lazyInstructions: null,
+        instructionsLimits: null,
         instructionsInjectionPolicy: () => ({ enabled: false, mode: 'flag' }),
         publish: () => undefined,
       },

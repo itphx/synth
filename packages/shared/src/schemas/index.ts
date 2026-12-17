@@ -163,10 +163,7 @@ export function patchObjectSchema<S extends z.ZodRawShape>(
 /**
  * Instance-wide дефолты оптимизации контекста для новых сессий
  * (`context.defaults`, runtime-override — `/api/v2/settings/context-defaults`).
- *
- * Значения по умолчанию совпадают с прежними литералами
- * `SessionManager.createSession`: новая сессия без явных `settings` получает
- * ровно те же настройки, что и до появления настройки инстанса.
+ * Дефолты совпадают с прежними литералами `SessionManager.createSession`.
  */
 export const contextDefaultsSchema = z.object({
   // `sticky_notes` — legacy-значение сессий, в дефолтах и UI не предлагается:
@@ -189,17 +186,18 @@ export const contextDefaultsSchema = z.object({
 });
 
 /**
- * Instance-wide лимиты заметок сессии (`context.stickyNotes`).
- *
- * Не дефолты сессии, а **ограничения инстанса**: применяются ко всем сессиям
- * при создании/изменении заметки. Runtime-override —
- * `/api/v2/settings/sticky-notes`. Значения по умолчанию совпадают с прежним
- * поведением (заметки не ограничивались) и задают разумный верхний предел,
- * чтобы заметки не превращались в бездонный канал контекста.
+ * Instance-wide лимиты заметок сессии (`context.stickyNotes`): ограничения
+ * инстанса (не дефолты сессии), runtime-override — `/api/v2/settings/sticky-notes`.
  */
 export const stickyNotesLimitsSchema = z.object({
   maxCount: z.number().int().min(1).max(1000).default(50),
   maxChars: z.number().int().min(1).max(100000).default(2000),
+});
+
+/** Instance-wide лимиты проектных инструкций: кап chain-файла и lazy-подкаталогов. */
+export const instructionsLimitsSchema = z.object({
+  maxChars: z.number().int().min(1000).max(500000).default(60000),
+  lazyMaxChars: z.number().int().min(1000).max(200000).default(20000),
 });
 
 export const sessionSettingsSchema = z.object({

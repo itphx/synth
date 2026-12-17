@@ -352,6 +352,7 @@ export async function createBackendDeps(
   const {
     contextDefaultsSettings,
     stickyNotesLimitsSettings,
+    instructionsLimitsSettings,
     sshModeSettings,
     backgroundSettings,
     auditSettings,
@@ -1323,6 +1324,7 @@ export async function createBackendDeps(
     analytics,
     egressResolver,
     sshModeSettings,
+    instructionsLimitsSettings,
     backgroundSettings,
     moveServiceRef,
     timerServiceRef,
@@ -1795,6 +1797,8 @@ export async function createBackendDeps(
     contextDefaultsSettings,
     // Instance-wide лимиты заметок сессии (live, админ-API).
     stickyNotesLimitsSettings,
+    // Instance-wide лимиты проектных инструкций (live, админ-API).
+    instructionsLimitsSettings,
     // PROP-124: режим инстанса для SSH-ключей (live, админ-API).
     sshModeSettings,
     // Этап 1 roadmap 0.13 (блок 4): живое состояние секции `background`

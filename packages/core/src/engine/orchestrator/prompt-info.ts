@@ -480,6 +480,7 @@ export function instructionsMemoKey(input: {
   language: string;
   projectId?: string;
   injection: { enabled: boolean; mode: InjectionPolicy };
+  maxChars?: number;
 }): string {
   return JSON.stringify([
     input.workingDir,
@@ -488,5 +489,6 @@ export function instructionsMemoKey(input: {
     input.language,
     input.projectId ?? '',
     `${input.injection.enabled ? 1 : 0}:${input.injection.mode}`,
+    input.maxChars ?? 0,
   ]);
 }

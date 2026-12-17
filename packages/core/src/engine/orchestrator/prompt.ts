@@ -383,6 +383,7 @@ export async function resolveProjectInstructions(
     projectId: args.session.projectId ?? args.project.id,
     injection: instructionsInjectionPolicy(source),
     signal: args.signal,
+    maxChars: source.instructionsLimits?.getLimits().maxChars,
   };
 
   if (!args.turnId) return resolveProjectInstructionsUncached(source, resolver, input);
@@ -411,6 +412,7 @@ export function instructionsMemoKey(input: {
   language: string;
   projectId?: string;
   injection: { enabled: boolean; mode: InjectionPolicy };
+  maxChars?: number;
 }): string {
   return instructionsMemoKeyFn(input);
 }
@@ -426,6 +428,7 @@ export async function resolveProjectInstructionsUncached(
     projectId?: string;
     injection: { enabled: boolean; mode: InjectionPolicy };
     signal?: AbortSignal;
+    maxChars?: number;
   },
 ): Promise<ResolvedProjectInstructions | undefined> {
   let result;
@@ -437,6 +440,7 @@ export async function resolveProjectInstructionsUncached(
       projectId: input.projectId,
       signal: input.signal,
       injection: input.injection,
+      maxChars: input.maxChars,
     });
   } catch (e) {
     warning('ORCHESTRATOR', `Не удалось загрузить проектные инструкции: ${e instanceof Error ? e.message : String(e)}`);

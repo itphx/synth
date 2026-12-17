@@ -42,6 +42,7 @@ import {
   createLiveSessionOpsPerMinute,
   createLiveSshMode,
   createLiveStickyNotesLimits,
+  createLiveInstructionsLimits,
   createLiveSubagentMaxInputTokens,
 } from '../../storage/runtime-settings.js';
 import { AnalyticsRecorder } from '../../analytics/recorder.js';
@@ -127,6 +128,20 @@ export async function createRuntimePolicies(input: CreateRuntimePoliciesInput) {
   const stickyNotesLimitsSettings = createLiveStickyNotesLimits({
     config: config.contextConfig?.stickyNotes,
     runtime: await settingsStore.getStickyNotesLimits(),
+  });
+
+  // Instance-wide лимиты проектных инструкций (`instructions`): runtime-патч
+  // поверх config.yaml; оркестратор читает резолвер при каждой сборке блока —
+  // применяется без рестарта (следующий ход видит новый кап). Конфиг-база
+  // мапится из `instructions.maxChars` и `instructions.lazy.maxChars`.
+  const instructionsLimitsSettings = createLiveInstructionsLimits({
+    config: config.instructionsConfig
+      ? {
+          maxChars: config.instructionsConfig.maxChars,
+          lazyMaxChars: config.instructionsConfig.lazy.maxChars,
+        }
+      : undefined,
+    runtime: await settingsStore.getInstructionsLimits(),
   });
 
   // PROP-124: режим инстанса для SSH-ключей (`ssh.mode`): приоритет
@@ -226,6 +241,7 @@ export async function createRuntimePolicies(input: CreateRuntimePoliciesInput) {
     sessionOpsPerMinuteSettings,
     contextDefaultsSettings,
     stickyNotesLimitsSettings,
+    instructionsLimitsSettings,
     sshModeSettings,
     backgroundSettings,
     auditSettings,

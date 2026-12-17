@@ -67,6 +67,7 @@ import type { PermissionAuditSink } from './permission/permission-audit.js';
 import type { PendingApprovalRepository } from '../storage/ports/pending-approval-repository.js';
 import { emptyPermissionConfig } from './permission/derive.js';
 import { createFileStorage } from '../storage/storage-context.js';
+import type { LiveInstructionsLimits } from '../storage/runtime-settings.js';
 import type { SSHKeyRepository } from '../storage/ports/ssh-key-repository.js';
 import type { ProjectStoreLike } from '../storage/project-store.js';
 import { GitService } from '../git/git-service.js';
@@ -834,6 +835,8 @@ export class ChatOrchestrator {
   private readonly _instructionsTurnMemo = new Map<string, InstructionsTurnMemoEntry>();
   /** ADR-069 Фаза 2b: lazy-догрузка вложенных инструкций в tool result. */
   private readonly _lazyInstructions: LazyInstructionsLoader | null;
+  /** ADR-069: live-резолвер instance-wide лимитов проектных инструкций. */
+  private readonly _instructionsLimits: LiveInstructionsLimits | null;
   private _providerPool: ProviderPool | null;
   /**
    * Политика защищённых путей (СКВОЗНАЯ проверка файловых тулов + shell) —
@@ -964,6 +967,7 @@ export class ChatOrchestrator {
       instructionsInjectionPolicy: bindSource(instructionsInjectionPolicy, () => this._depsSource()),
       instructionsResolver: this._instructionsResolver,
       instructionsTurnMemo: this._instructionsTurnMemo,
+      instructionsLimits: this._instructionsLimits,
       interviewEligible: bindSource(interviewEligible, () => this._depsSource()),
       isBackgroundEnabled: this.isBackgroundEnabled.bind(this),
       isCancelRequested: this._isCancelRequested,
@@ -1449,6 +1453,9 @@ export class ChatOrchestrator {
             workspacesRoot: this._workspacesRoot,
           })
         : null;
+    // ADR-069: live-резолвер instance-wide лимитов инструкций (runtime-настройка
+    // из админки применяется на следующий ход, без рестарта).
+    this._instructionsLimits = options.instructionsLimits ?? null;
     // Фабрика обёртки для пула: у пула нет сессии, поэтому оборачиваем с пустой
     // картой обфускации (защита от утечки секретов работает, карта не персистится).
     const pool = new ProviderPool(

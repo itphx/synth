@@ -157,7 +157,7 @@ export interface EgressRequestLogEntry {
  * id элементов, режим и счётчики: **текста сообщений и вложений нет**
  * (очередь — пользовательский ввод, а не политика).
  */
-export const SECURITY_AUDIT_SCOPES = ['tools', 'webhooks', 'mcp', 'proxy', 'tls', 'attachments', 'context-window', 'context-defaults', 'sticky-notes', 'agents', 'projects', 'limits', 'permission', 'ssh', 'timer', 'session', 'background', 'vault', 'models', 'recovery', 'auth', 'queue', 'memory'] as const;
+export const SECURITY_AUDIT_SCOPES = ['tools', 'webhooks', 'mcp', 'proxy', 'tls', 'attachments', 'context-window', 'context-defaults', 'sticky-notes', 'instructions', 'agents', 'projects', 'limits', 'permission', 'ssh', 'timer', 'session', 'background', 'vault', 'models', 'recovery', 'auth', 'queue', 'memory'] as const;
 export type SecurityAuditScope = (typeof SECURITY_AUDIT_SCOPES)[number];
 
 /**

@@ -488,6 +488,16 @@ export function createPrincipalSettingsPort(conn: PostgresConnection): SettingsP
       await deleteSetting(conn, 'stickyNotesLimits');
     },
 
+    async getInstructionsLimits(): Promise<RuntimeSettingsValue<'instructionsLimits'> | undefined> {
+      return readSetting<RuntimeSettingsValue<'instructionsLimits'>>(conn, 'instructionsLimits');
+    },
+    async setInstructionsLimits(limits: RuntimeSettingsValue<'instructionsLimits'>): Promise<void> {
+      await writeSetting(conn, 'instructionsLimits', limits);
+    },
+    async clearInstructionsLimits(): Promise<void> {
+      await deleteSetting(conn, 'instructionsLimits');
+    },
+
     // PROP-124: режим инстанса для SSH-ключей (`ssh.mode`).
     async getSshMode(): Promise<RuntimeSettingsValue<'sshMode'> | undefined> {
       return readSetting<RuntimeSettingsValue<'sshMode'>>(conn, 'sshMode');

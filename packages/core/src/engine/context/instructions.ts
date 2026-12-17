@@ -163,6 +163,8 @@ export interface ProjectInstructionsResolveArgs {
   signal?: AbortSignal;
   /** Политика threat-scan (как у tool-контента, ADR-036). */
   injection?: { enabled: boolean; mode: InjectionPolicy };
+  /** Live-лимит инстанса (`instructions.maxChars`) — перебивает config.yaml. */
+  maxChars?: number;
 }
 
 export interface ProjectInstructionsDeps {
@@ -354,10 +356,18 @@ async function walkFiles(root: string, skipDirs: readonly string[]): Promise<str
 }
 
 /**
- * Динамический кап на merged-цепочку (ADR-069 §5.1):
- * `maxChars` override либо `clamp(windowRatio * window, minChars, maxCharsCeiling)`.
+ * Динамический кап на merged-цепочку (ADR-069 §5.1).
+ *
+ * Приоритет: `overrideMaxChars` (live-лимит инстанса из
+ * `/api/v2/settings/instructions`) → `config.maxChars` → legacy-динамика
+ * `clamp(windowRatio * window, minChars, maxCharsCeiling)`.
  */
-export function resolveInstructionsCap(config: InstructionsConfig, contextWindow?: number): number {
+export function resolveInstructionsCap(
+  config: InstructionsConfig,
+  contextWindow?: number,
+  overrideMaxChars?: number,
+): number {
+  if (typeof overrideMaxChars === 'number' && overrideMaxChars > 0) return overrideMaxChars;
   if (typeof config.maxChars === 'number' && config.maxChars > 0) return config.maxChars;
   const window =
     typeof contextWindow === 'number' && contextWindow > 0
@@ -690,7 +700,7 @@ export class ProjectInstructionsResolver {
     }
 
     // Общий кап на merged-цепочку: head/tail-обрезка с water-filling.
-    const cap = resolveInstructionsCap(config, args.contextWindow);
+    const cap = resolveInstructionsCap(config, args.contextWindow, args.maxChars);
     const wrapperOverhead = INSTRUCTIONS_BLOCK_START.length + INSTRUCTIONS_BLOCK_END.length + 8;
     const headerReserve =
       scanned.reduce((sum, entry) => sum + entry.displayPath.length + 48, 0) + scanned.length * 3;

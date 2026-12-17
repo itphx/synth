@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { RuntimeSettingsStore, mergeMcpNetworkPolicy, mergeEventsConfig, mergeDecisionConfig, mergePluginsConfig, mergeSecurityConfig, resolveAttachmentsSettings, createLiveAttachmentsSettings, mergeModalityModels, resolveContextWindowPolicy, createLiveContextWindowPolicy, resolveContextDefaults, createLiveContextDefaults, DEFAULT_CONTEXT_DEFAULTS, resolveStickyNotesLimits, createLiveStickyNotesLimits, DEFAULT_STICKY_NOTES_LIMITS, resolveSshMode, createLiveSshMode, SSH_MODE_ENV, resolveSessionOpsPerMinute, createLiveSessionOpsPerMinute, SESSION_OPS_PER_MINUTE_ENV, resolveSessionMaxAge, createLiveSessionMaxAge, SESSION_MAX_AGE_MINUTES_ENV, resolveBackgroundConfig, createLiveBackgroundSettings, DEFAULT_BACKGROUND_CONFIG, readExecutionRuntimeSettings } from './runtime-settings.js';
+import { RuntimeSettingsStore, mergeMcpNetworkPolicy, mergeEventsConfig, mergeDecisionConfig, mergePluginsConfig, mergeSecurityConfig, resolveAttachmentsSettings, createLiveAttachmentsSettings, mergeModalityModels, resolveContextWindowPolicy, createLiveContextWindowPolicy, resolveContextDefaults, createLiveContextDefaults, DEFAULT_CONTEXT_DEFAULTS, resolveStickyNotesLimits, createLiveStickyNotesLimits, DEFAULT_STICKY_NOTES_LIMITS, resolveInstructionsLimits, createLiveInstructionsLimits, DEFAULT_INSTRUCTIONS_LIMITS, resolveSshMode, createLiveSshMode, SSH_MODE_ENV, resolveSessionOpsPerMinute, createLiveSessionOpsPerMinute, SESSION_OPS_PER_MINUTE_ENV, resolveSessionMaxAge, createLiveSessionMaxAge, SESSION_MAX_AGE_MINUTES_ENV, resolveBackgroundConfig, createLiveBackgroundSettings, DEFAULT_BACKGROUND_CONFIG, readExecutionRuntimeSettings } from './runtime-settings.js';
 import { resolveExecutionMode, DEFAULT_SESSION_OPS_PER_MINUTE, DEFAULT_SESSION_MAX_AGE_MINUTES } from '@itphx/synth-shared/config';
 import type { SecurityConfig, SynthConfig } from '@itphx/synth-shared/config';
 
@@ -1269,6 +1269,66 @@ describe('resolveStickyNotesLimits (context.stickyNotes)', () => {
       expect(await store.getStickyNotesLimits()).toEqual({ maxChars: 100 });
       await store.clearStickyNotesLimits();
       expect(await store.getStickyNotesLimits()).toBeUndefined();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('resolveInstructionsLimits (instructions)', () => {
+  it('отсутствует → дефолты схемы 60000/20000', () => {
+    const resolved = resolveInstructionsLimits(undefined, undefined);
+    expect(resolved.source).toBe('default');
+    expect(resolved.defaultsSource).toBe('default');
+    expect(resolved.value).toEqual({ maxChars: 60_000, lazyMaxChars: 20_000 });
+    expect(DEFAULT_INSTRUCTIONS_LIMITS).toEqual(resolved.value);
+  });
+
+  it('приоритет: runtime > config > default, runtime-патч мёржится поверх config', () => {
+    const config = { maxChars: 80_000, lazyMaxChars: 30_000 };
+
+    const fromConfig = resolveInstructionsLimits(config, undefined);
+    expect(fromConfig.source).toBe('config');
+    expect(fromConfig.defaultsSource).toBe('config');
+    expect(fromConfig.value).toEqual({ maxChars: 80_000, lazyMaxChars: 30_000 });
+
+    const fromRuntime = resolveInstructionsLimits(config, { maxChars: 90_000 });
+    expect(fromRuntime.source).toBe('runtime');
+    expect(fromRuntime.defaultsSource).toBe('config');
+    // runtime перекрыл только своё поле, config остальное сохранил.
+    expect(fromRuntime.value).toEqual({ maxChars: 90_000, lazyMaxChars: 30_000 });
+  });
+
+  it('пустые объекты трактуются как «не задано»', () => {
+    const resolved = resolveInstructionsLimits({}, {});
+    expect(resolved.source).toBe('default');
+    expect(resolved.value).toEqual({ maxChars: 60_000, lazyMaxChars: 20_000 });
+  });
+
+  it('живое состояние: setRuntime применяется сразу, сброс возвращает config/default', () => {
+    const live = createLiveInstructionsLimits({ config: { lazyMaxChars: 30_000 } });
+    expect(live.getLimits()).toEqual({ maxChars: 60_000, lazyMaxChars: 30_000 });
+    expect(live.resolve().source).toBe('config');
+
+    live.setRuntime({ maxChars: 90_000 });
+    expect(live.getLimits()).toEqual({ maxChars: 90_000, lazyMaxChars: 30_000 });
+    expect(live.resolve().source).toBe('runtime');
+    expect(live.getRuntime()).toEqual({ maxChars: 90_000 });
+
+    live.setRuntime(undefined);
+    expect(live.getLimits()).toEqual({ maxChars: 60_000, lazyMaxChars: 30_000 });
+    expect(live.resolve().source).toBe('config');
+  });
+
+  it('runtime-хранилище: get/set/clear instructionsLimits', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'synth-instructions-store-'));
+    try {
+      const store = new RuntimeSettingsStore({ dataDir: dir });
+      expect(await store.getInstructionsLimits()).toBeUndefined();
+      await store.setInstructionsLimits({ lazyMaxChars: 25_000 });
+      expect(await store.getInstructionsLimits()).toEqual({ lazyMaxChars: 25_000 });
+      await store.clearInstructionsLimits();
+      expect(await store.getInstructionsLimits()).toBeUndefined();
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

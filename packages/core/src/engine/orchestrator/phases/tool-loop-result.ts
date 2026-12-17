@@ -33,6 +33,7 @@ import type {
 } from '@itphx/synth-shared';
 import type { EventType } from '@itphx/synth-shared';
 import type { DictionaryRepository } from '../../../storage/ports/dictionary-repository.js';
+import type { LiveInstructionsLimits } from '../../../storage/runtime-settings.js';
 import type { LazyInstructionsLoader } from '../../context/lazy-instructions.js';
 import type { InjectionPolicy } from '../../security/prompt-injection.js';
 import type { ApprovalRequest, ApprovalWaiter } from '../../permission/approval.js';
@@ -226,6 +227,8 @@ export interface ToolCallRuntimeDeps {
   dictionaryStore: DictionaryRepository;
   /** ADR-069 §4: догрузка вложенных проектных инструкций в результат тула. */
   lazyInstructions: LazyInstructionsLoader | null;
+  /** ADR-069: live-резолвер instance-wide лимитов проектных инструкций. */
+  instructionsLimits: LiveInstructionsLimits | null;
   /** Политика вставки инструкций (`instructions.*`). */
   instructionsInjectionPolicy: () => { enabled: boolean; mode: InjectionPolicy };
   /** Событие в канал сессии (`context.instructions_loaded`). */
@@ -268,7 +271,7 @@ export function createToolCallRuntime(
   deps: ToolCallRuntimeDeps,
 ): ToolCallRuntime {
   const { st, session, streamId, publishChunk, agentRole, language, workingDir, allowedRoots } = args;
-  const { promptInjection, dictionaryStore, lazyInstructions, instructionsInjectionPolicy, publish } = deps;
+  const { promptInjection, dictionaryStore, lazyInstructions, instructionsLimits, instructionsInjectionPolicy, publish } = deps;
 
   /**
    * ADR-118: `tool_call.started` — вызов **реально стартовал**.
@@ -409,6 +412,7 @@ export function createToolCallRuntime(
           workspace: workingDir(),
           language,
           injection: instructionsInjectionPolicy(),
+          maxChars: instructionsLimits?.getLimits().lazyMaxChars,
         });
         if (lazy.block) {
           toolResult = {

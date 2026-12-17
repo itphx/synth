@@ -42,6 +42,7 @@ function makeConfig(overrides: Partial<InstructionsConfig> = {}): InstructionsCo
     windowRatio: 0.06,
     minChars: 20_000,
     maxCharsCeiling: 500_000,
+    maxChars: 60_000,
     lazy: makeLazy(),
     fetch: { timeoutMs: 5_000, cacheTtlSec: 3_600, maxBytes: 262_144 },
     sources: [],
@@ -688,23 +689,36 @@ describe('resolveInstructionsTrusted (ADR-069 R1/R3)', () => {
 });
 
 describe('resolveInstructionsCap (ADR-069 §5.1)', () => {
-  it('maxChars override перебивает расчёт от окна', () => {
+  it('config.maxChars перебивает расчёт от окна', () => {
     expect(resolveInstructionsCap(makeConfig({ maxChars: 40_000 }), 1_000_000)).toBe(40_000);
   });
 
-  it('clamp(windowRatio * window, minChars, maxCharsCeiling)', () => {
-    // 0.06 * 1_000_000 = 60_000 → в диапазоне.
+  it('дефолт конфига — 60_000 (динамика от окна не применяется)', () => {
     expect(resolveInstructionsCap(makeConfig(), 1_000_000)).toBe(60_000);
-    // 0.06 * 100_000 = 6_000 → floor 20_000.
-    expect(resolveInstructionsCap(makeConfig(), 100_000)).toBe(20_000);
-    // 0.06 * 20_000_000 = 1_200_000 → ceiling 500_000.
-    expect(resolveInstructionsCap(makeConfig(), 20_000_000)).toBe(500_000);
+    expect(resolveInstructionsCap(makeConfig(), 100_000)).toBe(60_000);
   });
 
-  it('неизвестное окно → fallback 128k', () => {
+  it('overrideMaxChars (live-лимит инстанса) перебивает config.maxChars', () => {
+    expect(resolveInstructionsCap(makeConfig({ maxChars: 40_000 }), 1_000_000, 120_000)).toBe(120_000);
+    // 0 — «не задано»: возвращается к config.maxChars.
+    expect(resolveInstructionsCap(makeConfig({ maxChars: 40_000 }), 1_000_000, 0)).toBe(40_000);
+  });
+
+  it('legacy: clamp(windowRatio * window, minChars, maxCharsCeiling)', () => {
+    const legacy = makeConfig({ maxChars: 0 });
+    // 0.06 * 1_000_000 = 60_000 → в диапазоне.
+    expect(resolveInstructionsCap(legacy, 1_000_000)).toBe(60_000);
+    // 0.06 * 100_000 = 6_000 → floor 20_000.
+    expect(resolveInstructionsCap(legacy, 100_000)).toBe(20_000);
+    // 0.06 * 20_000_000 = 1_200_000 → ceiling 500_000.
+    expect(resolveInstructionsCap(legacy, 20_000_000)).toBe(500_000);
+  });
+
+  it('legacy: неизвестное окно → fallback 128k', () => {
+    const legacy = makeConfig({ maxChars: 0 });
     // 0.06 * 128_000 = 7_680 → floor 20_000.
-    expect(resolveInstructionsCap(makeConfig(), 0)).toBe(20_000);
-    expect(resolveInstructionsCap(makeConfig(), undefined)).toBe(20_000);
+    expect(resolveInstructionsCap(legacy, 0)).toBe(20_000);
+    expect(resolveInstructionsCap(legacy, undefined)).toBe(20_000);
   });
 });
 

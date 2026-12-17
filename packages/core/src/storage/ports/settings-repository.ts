@@ -13,6 +13,7 @@ import type {
   ContextWindowPolicy,
   ContextDefaults,
   StickyNotesLimits,
+  InstructionsLimits,
   SshMode,
   ExecutionRuntimeSettings,
   BudgetsConfig,
@@ -286,6 +287,15 @@ export interface SettingsRepository {
   getStickyNotesLimits(): Promise<Partial<StickyNotesLimits> | undefined>;
   setStickyNotesLimits(limits: Partial<StickyNotesLimits>): Promise<void>;
   clearStickyNotesLimits(): Promise<void>;
+
+  /**
+   * Instance-wide лимиты проектных инструкций (`instructions`): кап merged-цепочки
+   * `AGENTS.md` и кап lazy-подкаталогов. Применяются при каждой сборке блока
+   * инструкций (резолвер читается на ход) — `restartRequired: false` в API.
+   */
+  getInstructionsLimits(): Promise<Partial<InstructionsLimits> | undefined>;
+  setInstructionsLimits(limits: Partial<InstructionsLimits>): Promise<void>;
+  clearInstructionsLimits(): Promise<void>;
 
   /**
    * PROP-124: режим работы инстанса с SSH-ключами (`ssh.mode`).

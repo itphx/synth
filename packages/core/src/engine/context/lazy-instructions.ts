@@ -124,6 +124,8 @@ export interface LazyResolveArgs {
   language?: string;
   /** Политика threat-scan (как у tool-контента, ADR-036). */
   injection?: { enabled: boolean; mode: InjectionPolicy };
+  /** Live-лимит инстанса (`instructions.lazyMaxChars`) — перебивает config.yaml. */
+  maxChars?: number;
 }
 
 /**
@@ -366,7 +368,7 @@ export class LazyInstructionsLoader {
 
     // Обрезка + сборка блока. Собираем от ближайшего предка (dirs — ближе к
     // цели вперёд), затем разворачиваем: дальний предок раньше (как в chain).
-    const maxChars = Math.max(1, cfg.maxChars);
+    const maxChars = Math.max(1, args.maxChars ?? cfg.maxChars);
     const overhead = candidates.reduce(
       (sum, c) => sum + LAZY_INSTRUCTIONS_PREFIX.length + c.displayPath.length + 8,
       0,

@@ -29,9 +29,10 @@ import {
   eventRouteTargetSchema,
   contextDefaultsSchema,
   stickyNotesLimitsSchema,
+  instructionsLimitsSchema,
 } from './index.js';
 import { PROJECT_ICON_KEYS, PROJECT_COLOR_KEYS } from '../types/index.js';
-import type { ContextDefaults, StickyNotesLimits } from '../types/index.js';
+import type { ContextDefaults, StickyNotesLimits, InstructionsLimits } from '../types/index.js';
 
 describe('contextDefaultsSchema (дефолты оптимизации контекста)', () => {
   it('схема и контракт типа ContextDefaults совпадают', () => {
@@ -111,6 +112,34 @@ describe('stickyNotesLimitsSchema (лимиты заметок инстанса)
     const patch = patchObjectSchema(stickyNotesLimitsSchema);
     expect(patch.parse({})).toEqual({});
     expect(patch.parse({ maxChars: 500 })).toEqual({ maxChars: 500 });
+  });
+});
+
+describe('instructionsLimitsSchema (лимиты проектных инструкций)', () => {
+  it('схема и контракт типа InstructionsLimits совпадают', () => {
+    expectTypeOf(instructionsLimitsSchema.parse({})).toEqualTypeOf<InstructionsLimits>();
+  });
+
+  it('parse({}) даёт 60 000 символов chain и 20 000 lazy', () => {
+    expect(instructionsLimitsSchema.parse({})).toEqual({ maxChars: 60_000, lazyMaxChars: 20_000 });
+  });
+
+  it('границы: maxChars 1000..500000, lazyMaxChars 1000..200000', () => {
+    expect(instructionsLimitsSchema.safeParse({ maxChars: 1000 }).success).toBe(true);
+    expect(instructionsLimitsSchema.safeParse({ maxChars: 500000 }).success).toBe(true);
+    expect(instructionsLimitsSchema.safeParse({ maxChars: 999 }).success).toBe(false);
+    expect(instructionsLimitsSchema.safeParse({ maxChars: 500001 }).success).toBe(false);
+    expect(instructionsLimitsSchema.safeParse({ lazyMaxChars: 1000 }).success).toBe(true);
+    expect(instructionsLimitsSchema.safeParse({ lazyMaxChars: 200000 }).success).toBe(true);
+    expect(instructionsLimitsSchema.safeParse({ lazyMaxChars: 999 }).success).toBe(false);
+    expect(instructionsLimitsSchema.safeParse({ lazyMaxChars: 200001 }).success).toBe(false);
+    expect(instructionsLimitsSchema.safeParse({ maxChars: 1000.5 }).success).toBe(false);
+  });
+
+  it('частичный патч через patchObjectSchema не подставляет дефолты', () => {
+    const patch = patchObjectSchema(instructionsLimitsSchema);
+    expect(patch.parse({})).toEqual({});
+    expect(patch.parse({ lazyMaxChars: 5000 })).toEqual({ lazyMaxChars: 5000 });
   });
 });
 

@@ -46,6 +46,7 @@ import type { SecretPatternRepository } from '../../storage/ports/secret-pattern
 import type { SecurityAuditRepository } from '../../storage/ports/security-audit-repository.js';
 import type { SSHKeyRepository } from '../../storage/ports/ssh-key-repository.js';
 import type { TimerRepository } from '../../storage/ports/timer-repository.js';
+import type { LiveInstructionsLimits } from '../../storage/runtime-settings.js';
 import type { VaultSecretRepository } from '../../storage/ports/vault-secret-repository.js';
 import type { ProjectStoreLike } from '../../storage/project-store.js';
 import type { AgentRegistry } from '../agents/registry.js';
@@ -363,6 +364,8 @@ export interface OrchestratorDepsSource {
    */
   readonly instructionsResolver: ProjectInstructionsResolver | null;
   readonly instructionsTurnMemo: Map<string, InstructionsTurnMemoEntry>;
+  /** ADR-069: live-резолвер instance-wide лимитов проектных инструкций. */
+  readonly instructionsLimits: LiveInstructionsLimits | null;
   readonly interviewEligible: (session: Session, message: Message | undefined, toolAccess: {
       agentDef: AgentDefinition | undefined;
       sessionMode: SessionMode;

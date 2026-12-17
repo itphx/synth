@@ -33,6 +33,7 @@ import type {
   ContextWindowPolicy,
   ContextDefaults,
   StickyNotesLimits,
+  InstructionsLimits,
   SshMode,
   ExecutionRuntimeSettings,
   BudgetsConfig,
@@ -538,6 +539,21 @@ export class MemorySettingsRepository implements SettingsRepository {
 
   async clearStickyNotesLimits(): Promise<void> {
     this._clear('stickyNotesLimits');
+  }
+
+  /** Instance-wide лимиты проектных инструкций (`instructions`). */
+  async getInstructionsLimits(): Promise<Partial<InstructionsLimits> | undefined> {
+    return this._settings.instructionsLimits
+      ? structuredClone(this._settings.instructionsLimits)
+      : undefined;
+  }
+
+  async setInstructionsLimits(limits: Partial<InstructionsLimits>): Promise<void> {
+    this._patch({ instructionsLimits: structuredClone(limits) });
+  }
+
+  async clearInstructionsLimits(): Promise<void> {
+    this._clear('instructionsLimits');
   }
 
   /** PROP-124: режим инстанса для SSH-ключей (`ssh.mode`). */

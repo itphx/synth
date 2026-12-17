@@ -1989,14 +1989,12 @@ export const instructionSourceConfigSchema = z.object({
   ttlSec: z.number().int().min(0).optional(),
 });
 
-/**
- * ADR-069 §4: параметры lazy-догрузки подкаталогов (реализация — Фаза 2;
- * схема заводится в Фазе 1).
- */
+/** ADR-069 §4: параметры lazy-догрузки подкаталогов (реализация — Фаза 2). */
 export const instructionsLazyConfigSchema = z.object({
   enabled: z.boolean().default(true),
   maxAncestors: z.number().int().min(0).default(5),
-  maxChars: z.number().int().min(1).default(8_000),
+  /** Кап блока lazy-подкаталогов (runtime-override — `/api/v2/settings/instructions`). */
+  maxChars: z.number().int().min(1).default(20_000),
   excludeDirs: z
     .array(z.string())
     .default(['node_modules', '.git', 'vendor', 'dist', 'build', '.next', 'coverage', 'tmp', '.cache']),
@@ -2014,8 +2012,8 @@ export const instructionsFetchConfigSchema = z.object({
 
 /**
  * ADR-069 §5.1/§9.1: конфигурация проектных инструкций (`AGENTS.md` и совместимые).
- * Порядок: `sources` с `position: before` → merged chain (`git root → … → cwd`) →
- * `sources` с `position: after`. Кап — динамический от окна модели.
+ * Порядок: `sources` `before` → merged chain (`git root → … → cwd`) → `sources` `after`.
+ * Кап — `maxChars` (по умолчанию задан: 60 000); динамика от окна модели — legacy.
  */
 export const instructionsConfigSchema = z.object({
   /** Глобальный тумблер автоматической загрузки проектных инструкций. */
@@ -2028,13 +2026,13 @@ export const instructionsConfigSchema = z.object({
   headRatio: z.number().min(0).max(1).default(0.7),
   /** Доля tail при обрезке. */
   tailRatio: z.number().min(0).max(1).default(0.2),
-  /** Явный cap-override (перебивает расчёт от окна модели). */
-  maxChars: z.number().int().min(1).optional(),
-  /** Доля окна модели для динамического капа. */
+  /** Кап merged-цепочки в символах (runtime-override — `/api/v2/settings/instructions`). */
+  maxChars: z.number().int().min(1).default(60_000),
+  /** @deprecated Применяется только если `maxChars` не задан; по умолчанию задан. */
   windowRatio: z.number().min(0).max(1).default(0.06),
-  /** Нижняя граница динамического капа (floor). */
+  /** @deprecated Применяется только если `maxChars` не задан; по умолчанию задан. */
   minChars: z.number().int().min(1).default(20_000),
-  /** Верхняя граница динамического капа (ceiling). */
+  /** @deprecated Применяется только если `maxChars` не задан; по умолчанию задан. */
   maxCharsCeiling: z.number().int().min(1).default(500_000),
   lazy: instructionsLazyConfigSchema.prefault({}),
   fetch: instructionsFetchConfigSchema.prefault({}),

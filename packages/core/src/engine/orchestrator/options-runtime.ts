@@ -10,6 +10,7 @@ import type { ExecutionPort } from '../../execution/ports/index.js';
 import type { ExecutionRouter } from '../../execution/router.js';
 import type { SessionMoveService } from '../../sessions/move-service.js';
 import type { RecoveryBudgetConfig } from '../../sessions/recovery.js';
+import type { LiveInstructionsLimits } from '../../storage/runtime-settings.js';
 import type { BlobRefRepository } from '../../storage/ports/blob-ref-repository.js';
 import type { TimerRepository } from '../../storage/ports/timer-repository.js';
 import type { BackgroundRunService } from '../background/service.js';
@@ -118,6 +119,13 @@ export interface OrchestratorRuntimeOptions {
    * `enabled:false` — проектные инструкции не грузятся.
    */
   instructionsConfig?: InstructionsConfig;
+  /**
+   * ADR-069: live-резолвер instance-wide лимитов проектных инструкций
+   * (`instructions`): кап merged-цепочки и lazy-подкаталогов. Читается на каждый
+   * ход — runtime-настройка из админки применяется без рестарта. Не задан —
+   * лимиты из `instructionsConfig` (config.yaml) / дефолты схемы.
+   */
+  instructionsLimits?: LiveInstructionsLimits;
   /**
    * ADR-069 Фаза 2a: `config.skills.trustedProjectDirs` — project-trust гейт
    * инструкций (недоверенный проект виден в диагностике, но не грузится).

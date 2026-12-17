@@ -55,6 +55,7 @@ import {
   createTerminalSettingsRoutes,
   createContextDefaultsSettingsRoutes,
   createStickyNotesSettingsRoutes,
+  createInstructionsSettingsRoutes,
   createSshSettingsRoutes,
   createBackgroundSettingsRoutes,
   createRecoverySettingsRoutes,
@@ -1347,6 +1348,24 @@ export function mountStandaloneRoutes(
       settingsStore,
       config: config.contextConfig?.stickyNotes,
       live: deps.stickyNotesLimitsSettings,
+      securityAudit,
+    },
+  ));
+
+  // Instance-wide лимиты проектных инструкций (`instructions`): кап merged-цепочки
+  // AGENTS.md и lazy-подкаталогов. Runtime-патч поверх config.yaml, применяется
+  // сразу (оркестратор читает резолвер на каждый ход). Core — `requireAuth`.
+  app.route('/api/v2/settings', createInstructionsSettingsRoutes(
+    { requireAuth: auth.requireAuth },
+    {
+      settingsStore,
+      config: config.instructionsConfig
+        ? {
+            maxChars: config.instructionsConfig.maxChars,
+            lazyMaxChars: config.instructionsConfig.lazy.maxChars,
+          }
+        : undefined,
+      live: deps.instructionsLimitsSettings,
       securityAudit,
     },
   ));

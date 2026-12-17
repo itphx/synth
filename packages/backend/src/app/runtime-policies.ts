@@ -55,6 +55,8 @@ import {
   createLiveContextDefaults,
   // Instance-wide лимиты заметок сессии (`/settings/sticky-notes`).
   createLiveStickyNotesLimits,
+  // Instance-wide лимиты проектных инструкций (`/settings/instructions`).
+  createLiveInstructionsLimits,
   // PROP-124: режим инстанса для SSH-ключей (`/settings/ssh`).
   createLiveSshMode,
   // Этап 1 roadmap 0.13 (блок 4): секция `background` (`/settings/background`).
@@ -111,6 +113,18 @@ export async function createRuntimePolicies(input: CreateRuntimePoliciesInput) {
   const stickyNotesLimitsSettings = createLiveStickyNotesLimits({
     config: config.context?.stickyNotes,
     runtime: await settingsStore.getStickyNotesLimits(),
+  });
+  // Instance-wide лимиты проектных инструкций (`instructions`): runtime-патч
+  // поверх config.yaml; применяется без рестарта. Конфиг-база мапится из
+  // `instructions.maxChars` и `instructions.lazy.maxChars`.
+  const instructionsLimitsSettings = createLiveInstructionsLimits({
+    config: config.instructions
+      ? {
+          maxChars: config.instructions.maxChars,
+          lazyMaxChars: config.instructions.lazy.maxChars,
+        }
+      : undefined,
+    runtime: await settingsStore.getInstructionsLimits(),
   });
   // PROP-124: режим инстанса для SSH-ключей (`ssh.mode`): приоритет
   // env > runtime > config.yaml > `tools`; применяется без рестарта.
@@ -170,6 +184,7 @@ export async function createRuntimePolicies(input: CreateRuntimePoliciesInput) {
   return {
     contextDefaultsSettings,
     stickyNotesLimitsSettings,
+    instructionsLimitsSettings,
     sshModeSettings,
     backgroundSettings,
     auditSettings,
