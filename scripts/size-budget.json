@@ -13,14 +13,14 @@
     "packages/core/src/engine/attachments/hydrate.ts": 847,
     "packages/core/src/engine/attachments/service.ts": 957,
     "packages/core/src/engine/background/service.ts": 981,
-    "packages/core/src/engine/context/composer.ts": 1366,
-    "packages/core/src/engine/context/config.ts": 886,
+    "packages/core/src/engine/context/composer.ts": 1382,
+    "packages/core/src/engine/context/config.ts": 905,
     "packages/core/src/engine/context/instructions.ts": 1365,
     "packages/core/src/engine/context/optimizer.ts": 2048,
     "packages/core/src/engine/events/request-session.ts": 1115,
     "packages/core/src/engine/gateway/gateway-provider.ts": 1361,
     "packages/core/src/engine/mcp/manager.ts": 1288,
-    "packages/core/src/engine/orchestrator.ts": 2764,
+    "packages/core/src/engine/orchestrator.ts": 2766,
     "packages/core/src/engine/orchestrator/approvals.ts": 386,
     "packages/core/src/engine/orchestrator/auto-title.ts": 126,
     "packages/core/src/engine/orchestrator/context-flow.ts": 419,
@@ -111,7 +111,7 @@
     "packages/core/src/sessions/move-service.ts": 1041,
     "packages/core/src/storage/contract/principals.ts": 2302,
     "packages/core/src/storage/file-store.ts": 1715,
-    "packages/core/src/storage/memory/content.ts": 889,
+    "packages/core/src/storage/memory/content.ts": 893,
     "packages/core/src/storage/memory/events.ts": 886,
     "packages/core/src/storage/memory/settings.ts": 939,
     "packages/core/src/storage/runtime-settings.ts": 3527,
@@ -177,8 +177,8 @@
     "packages/ui/src/lib/api/projects.ts": 967,
     "packages/ui/src/lib/api/sessions.ts": 1200,
     "packages/ui/src/lib/api/synthApi.ts": 881,
-    "packages/ui/src/lib/i18n/messages/en.ts": 7395,
-    "packages/ui/src/lib/i18n/messages/ru.ts": 8281,
+    "packages/ui/src/lib/i18n/messages/en.ts": 7420,
+    "packages/ui/src/lib/i18n/messages/ru.ts": 8306,
     "packages/ui/src/lib/settings-catalog.ts": 3391,
     "packages/ui/src/lib/theme/cssGenerator.ts": 801,
     "packages/ui/src/stores/chatStore.ts": 1852,
@@ -202,8 +202,8 @@
     "packages/core/src/cli/plugin-commands.test.ts": 956,
     "packages/core/src/engine/attachments/hydrate.test.ts": 1495,
     "packages/core/src/engine/background/service.test.ts": 1080,
-    "packages/core/src/engine/context/composer.test.ts": 1580,
-    "packages/core/src/engine/context/config.test.ts": 923,
+    "packages/core/src/engine/context/composer.test.ts": 1665,
+    "packages/core/src/engine/context/config.test.ts": 973,
     "packages/core/src/engine/context/optimizer-compression.test.ts": 1645,
     "packages/core/src/engine/events/request-session.test.ts": 1739,
     "packages/core/src/engine/gateway/gateway-provider.test.ts": 983,
@@ -326,11 +326,11 @@
   "exceptions": {
     "packages/ui/src/lib/i18n/messages/ru.ts": {
       "reason": "Декларативный каталог переводов (плоская таблица ключ→строка), не логика. Делить по секциям можно, но тогда ключи перестанут быть видны одним поиском, а рост каталога и так виден в диффе.",
-      "ceiling": 8281
+      "ceiling": 8306
     },
     "packages/ui/src/lib/i18n/messages/en.ts": {
       "reason": "EN-пара каталога переводов: та же плоская таблица, что ru.ts, и должна оставаться с ним структурно симметричной (иначе расхождения переводов не видны при ревью).",
-      "ceiling": 7395
+      "ceiling": 7420
     },
     "packages/core/src/index.ts": {
       "reason": "Barrel публичного API пакета: список реэкспортов без логики. Делить на несколько barrel'ов — менять публичную точку входа @itphx/synth-core (ломающее изменение для потребителей).",

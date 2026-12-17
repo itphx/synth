@@ -6799,6 +6799,31 @@ export const dict = {
   'settings.help.contextManagement.section.context-sticky-notes':
     'Ограничения уровня инстанса на заметки (sticky notes): количество заметок в сессии и максимальная длина одной заметки. Применяются ко всем сессиям; существующие заметки не меняются.',
 
+  // --- Лимиты проектных инструкций (AGENTS.md) (admin) ---
+  'settings.instructionsLimits.title': 'Проектные инструкции',
+  'settings.instructionsLimits.description': 'Ограничения уровня инстанса на проектные инструкции (AGENTS.md): сколько символов корневого файла попадает в контекст и сколько символов инструкций подкаталога подгружается в результат тула.',
+  'settings.instructionsLimits.hint': 'Ограничения инстанса: применяются ко всем сессиям и проектам; содержимое инструкций не меняется.',
+  'settings.instructionsLimits.loadError': 'Не удалось загрузить лимиты проектных инструкций',
+  'settings.instructionsLimits.retry': 'Повторить',
+  'settings.instructionsLimits.saved': 'Лимиты проектных инструкций сохранены',
+  'settings.instructionsLimits.saving': 'Сохранение…',
+  'settings.instructionsLimits.saveError': 'Не удалось сохранить лимиты проектных инструкций: {error}',
+  'settings.instructionsLimits.reset': 'Сбросить к значениям по умолчанию',
+  'settings.instructionsLimits.resetConfirm': 'Удалить сохранённые лимиты проектных инструкций и вернуться к значениям по умолчанию?',
+  'settings.instructionsLimits.resetHint': 'Удаляет сохранённые значения; действует значение по умолчанию.',
+  'settings.instructionsLimits.resetDone': 'Лимиты проектных инструкций сброшены к значениям по умолчанию',
+  'settings.instructionsLimits.resetError': 'Не удалось сбросить лимиты проектных инструкций: {error}',
+  'settings.instructionsLimits.source.runtime': 'runtime (интерфейс)',
+  'settings.instructionsLimits.source.config': 'По умолчанию',
+  'settings.instructionsLimits.source.default': 'по умолчанию',
+  'settings.instructionsLimits.field.maxChars': 'Лимит корневого файла',
+  'settings.instructionsLimits.field.maxChars.hint': 'Сколько символов AGENTS.md попадает в контекст (по умолчанию 60 000).',
+  'settings.instructionsLimits.field.lazyMaxChars': 'Лимит подкаталогов',
+  'settings.instructionsLimits.field.lazyMaxChars.hint': 'Сколько символов инструкций подкаталога подгружается в результат тула (по умолчанию 20 000).',
+  'settings.instructionsLimits.field.range': 'Укажите целое число от {min} до {max}',
+  'settings.help.contextManagement.section.context-instructions':
+    'Ограничения уровня инстанса на проектные инструкции (AGENTS.md): длина корневого файла, попадающая в контекст, и длина инструкций подкаталога, подгружаемая в результат тула. Применяются ко всем сессиям и проектам.',
+
   // --- ADR-107 / PROP-047: портал памяти (чтение + операции с индексами) ---
   'settings.memory.title': 'Память',
   'settings.memory.description':

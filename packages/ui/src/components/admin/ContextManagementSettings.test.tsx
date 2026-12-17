@@ -73,6 +73,14 @@ const STICKY_NOTES = {
   restartRequired: false,
 }
 
+const INSTRUCTIONS = {
+  limits: { maxChars: 60000, lazyMaxChars: 20000 },
+  saved: null,
+  defaults: { maxChars: 60000, lazyMaxChars: 20000 },
+  source: 'default',
+  restartRequired: false,
+}
+
 function stubFetch(): void {
   vi.stubGlobal(
     'fetch',
@@ -82,7 +90,9 @@ function stubFetch(): void {
         ? CONTEXT_DEFAULTS
         : url.endsWith('/settings/sticky-notes')
           ? STICKY_NOTES
-          : CONTEXT_WINDOW
+          : url.endsWith('/settings/instructions')
+            ? INSTRUCTIONS
+            : CONTEXT_WINDOW
       return { ok: true, status: 200, json: async () => body } as unknown as Response
     }),
   )
@@ -127,7 +137,7 @@ afterEach(async () => {
 })
 
 describe('ContextManagementSettings — страница', () => {
-  it('один заголовок страницы и три блока: дефолты, политика и заметки', async () => {
+  it('один заголовок страницы и четыре блока: дефолты, политика, заметки и инструкции', async () => {
     stubFetch()
     const container = await renderPage()
 
@@ -144,9 +154,13 @@ describe('ContextManagementSettings — страница', () => {
     expect(
       container.querySelector('[data-settings-section="context-sticky-notes"]'),
     ).not.toBeNull()
+    expect(
+      container.querySelector('[data-settings-section="context-instructions"]'),
+    ).not.toBeNull()
     expect(container.textContent).toContain('Defaults for new sessions')
     expect(container.textContent).toContain('Context window policy')
     expect(container.textContent).toContain('Notes')
+    expect(container.textContent).toContain('Project instructions')
 
     // Политика встроена во встроенном режиме: три режима и источник на месте.
     expect(container.querySelectorAll('[role="radio"]')).toHaveLength(3)
@@ -155,5 +169,10 @@ describe('ContextManagementSettings — страница', () => {
     expect(container.querySelector('[data-testid="sticky-notes-source-badge"]')).not.toBeNull()
     expect(container.querySelector('[data-testid="sticky-notes-max-count"]')).not.toBeNull()
     expect(container.querySelector('[data-testid="sticky-notes-max-chars"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="instructions-limits-source-badge"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="instructions-limits-max-chars"]')).not.toBeNull()
+    expect(
+      container.querySelector('[data-testid="instructions-limits-lazy-max-chars"]'),
+    ).not.toBeNull()
   })
 })

@@ -29,6 +29,12 @@ export interface ContextFileRepository {
   getSchedulerNotice(language?: string): string;
   getSchedulerTurnNotice(language?: string): string;
   /**
+   * Уведомление об обрезке проектных инструкций по лимиту
+   * (`prompts/system/INSTRUCTIONS_TRUNCATED.{lang}.md`). Пустая строка —
+   * файла нет (блок не добавляется).
+   */
+  getInstructionsTruncatedNotice(language?: string): string;
+  /**
    * ADR-026: системный блок `[SUBAGENT]` (prompts/system/SUBAGENT.{lang}.md)
    * для system prompt нового дочернего прогона саб-агента.
    */

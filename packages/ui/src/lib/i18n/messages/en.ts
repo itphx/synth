@@ -5868,6 +5868,31 @@ export const dict = {
   'settings.help.contextManagement.section.context-sticky-notes':
     'Instance-wide limits on notes (sticky notes): the number of notes per session and the maximum note length. Limits apply to all sessions; existing notes are not changed.',
 
+  // --- Project instruction limits (AGENTS.md) (admin) ---
+  'settings.instructionsLimits.title': 'Project instructions',
+  'settings.instructionsLimits.description': 'Instance-wide limits on project instructions (AGENTS.md): how many characters of the root file enter the context and how many characters of subdirectory instructions are loaded into the tool result.',
+  'settings.instructionsLimits.hint': 'Instance limits: they apply to all sessions and projects; instruction content is not changed.',
+  'settings.instructionsLimits.loadError': 'Failed to load the project instruction limits',
+  'settings.instructionsLimits.retry': 'Retry',
+  'settings.instructionsLimits.saved': 'Project instruction limits saved',
+  'settings.instructionsLimits.saving': 'Saving...',
+  'settings.instructionsLimits.saveError': 'Failed to save the project instruction limits: {error}',
+  'settings.instructionsLimits.reset': 'Reset to defaults',
+  'settings.instructionsLimits.resetConfirm': 'Remove the saved project instruction limits and return to the defaults?',
+  'settings.instructionsLimits.resetHint': 'Removes the saved values; the default applies.',
+  'settings.instructionsLimits.resetDone': 'Project instruction limits reset to defaults',
+  'settings.instructionsLimits.resetError': 'Failed to reset the project instruction limits: {error}',
+  'settings.instructionsLimits.source.runtime': 'runtime (UI)',
+  'settings.instructionsLimits.source.config': 'Default',
+  'settings.instructionsLimits.source.default': 'default',
+  'settings.instructionsLimits.field.maxChars': 'Root file limit',
+  'settings.instructionsLimits.field.maxChars.hint': 'How many AGENTS.md characters enter the context (60,000 by default).',
+  'settings.instructionsLimits.field.lazyMaxChars': 'Subdirectory limit',
+  'settings.instructionsLimits.field.lazyMaxChars.hint': 'How many subdirectory instruction characters are loaded into the tool result (20,000 by default).',
+  'settings.instructionsLimits.field.range': 'Enter an integer from {min} to {max}',
+  'settings.help.contextManagement.section.context-instructions':
+    'Instance-wide limits on project instructions (AGENTS.md): how much of the root file enters the context and how much of the subdirectory instructions is loaded into the tool result. Limits apply to all sessions and projects.',
+
   // --- ADR-107 / PROP-047: портал памяти (read-only) ---
   'settings.memory.title': 'Memory',
   'settings.memory.description':

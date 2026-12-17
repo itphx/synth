@@ -109,6 +109,12 @@ export interface LazyInstructionsDeps {
   workspacesRoot?: string;
   /** Словарь threat-scan (ADR-036). */
   dictionaryStore?: DictionaryRepository | null;
+  /**
+   * Уведомление об обрезке инструкций (`getInstructionsTruncatedNotice`) —
+   * ставится в начало итогового блока, если хотя бы один файл обрезан по
+   * лимиту. Не задан — уведомления нет.
+   */
+  truncatedNotice?: (language: string) => string;
 }
 
 export interface LazyResolveArgs {
@@ -380,6 +386,7 @@ export class LazyInstructionsLoader {
     );
 
     const blocks: string[] = [];
+    let anyTruncated = false;
     for (let i = 0; i < candidates.length; i++) {
       const candidate = candidates[i]!;
       const truncatedResult = truncateHeadTail(
@@ -389,6 +396,7 @@ export class LazyInstructionsLoader {
         this._deps.tailRatio,
         candidate.displayPath,
       );
+      if (truncatedResult.truncated) anyTruncated = true;
       const finalContent = truncatedResult.truncated ? truncatedResult.content : candidate.content;
       const warn = candidate.warnLine ? `${candidate.warnLine}\n` : '';
       blocks.push(
@@ -412,6 +420,13 @@ export class LazyInstructionsLoader {
 
     blocks.reverse();
     files.reverse();
+
+    // Уведомление об обрезке: если хотя бы один файл обрезан по лимиту —
+    // предупреждение в начало итогового блока (перед первой пометкой догрузки).
+    if (anyTruncated) {
+      const notice = this._deps.truncatedNotice?.(args.language ?? 'ru') ?? '';
+      if (notice) blocks.unshift(notice);
+    }
 
     // Claim: один раз на assistant-сообщение.
     this._claims.set(args.sessionId, args.messageId);

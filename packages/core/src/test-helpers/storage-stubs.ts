@@ -44,6 +44,7 @@ export function stubContextFiles(
     getParticipantsNotice: (): string => '',
     getSchedulerNotice: (): string => '',
     getSchedulerTurnNotice: (): string => '',
+    getInstructionsTruncatedNotice: (): string => '',
     getSubagentNotice: (): string => '',
     getBackgroundNotice: (): string => '',
     getMaxStepsPrompt: (): string => '',

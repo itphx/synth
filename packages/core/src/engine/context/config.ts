@@ -509,6 +509,25 @@ export class ContextConfig implements ContextFileRepository {
   }
 
   /**
+   * Уведомление об обрезке проектных инструкций по лимиту (блок
+   * `instructions.truncated`, тир `context`, order 14 — сразу перед
+   * `instructions`). Файлы: prompts/system/INSTRUCTIONS_TRUNCATED.{lang}.md
+   * (только локализованные). Override через {userDataDir}/user/system/ —
+   * стандартный механизм system-категории, проверяется первым.
+   * Пустая строка, если файл не найден.
+   */
+  getInstructionsTruncatedNotice(language = 'ru'): string {
+    const stem = 'INSTRUCTIONS_TRUNCATED';
+
+    // 1. Пользовательский override system-категории
+    const override = this._readOverridePair('system', `${stem}.md`, stem, language);
+    if (override) return override;
+
+    // 2. Встроенный prompts/system/INSTRUCTIONS_TRUNCATED.{lang}.md
+    return this._readPrompt(stem, 'system', language) ?? '';
+  }
+
+  /**
    * ADR-026: системный блок `[SUBAGENT]` — «ты саб-агент, запущенный другой
    * сессией». Добавляется в **system prompt только нового дочернего прогона**
    * (продолжения `task_id`/resume его не получают); в user-сообщении и

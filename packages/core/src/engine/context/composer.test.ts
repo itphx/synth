@@ -1063,6 +1063,91 @@ describe('SystemPromptComposer', () => {
     });
   });
 
+  describe('instructions.truncated (уведомление об обрезке)', () => {
+    const truncatedInstructions = {
+      content: 'CORE-RULES',
+      provenance: './AGENTS.md',
+      status: 'truncated' as const,
+    };
+
+    function makeNoticeComposer(notice = '[УВЕДОМЛЕНИЕ ОБ ОБРЕЗКЕ]'): SystemPromptComposer {
+      return makeComposer({
+        contextConfig: makeContextConfig({ getInstructionsTruncatedNotice: () => notice }),
+      });
+    }
+
+    it('status=truncated → блок order 14, стоит перед instructions (order 15)', async () => {
+      const composer = makeNoticeComposer();
+      const session = makeSession({ projectId: 'p1' });
+
+      const { blocks } = await composer.compose(
+        makeCtx(session, { instructions: truncatedInstructions }),
+      );
+
+      const block = blocks.find((b) => b.key === 'instructions.truncated');
+      expect(block).toBeDefined();
+      expect(block!.tier).toBe('context');
+      expect(block!.order).toBe(14);
+      expect(block!.content).toBe('[УВЕДОМЛЕНИЕ ОБ ОБРЕЗКЕ]');
+      expect(block!.provenance).toBe('prompts/system/INSTRUCTIONS_TRUNCATED');
+
+      const sorted = sortPromptBlocks(blocks);
+      const keys = sorted.map((b) => b.key);
+      expect(keys.indexOf('instructions.truncated')).toBe(keys.indexOf('instructions') - 1);
+    });
+
+    it('status=loaded (без обрезки) → блока нет', async () => {
+      const composer = makeNoticeComposer();
+      const session = makeSession({ projectId: 'p1' });
+
+      const { blocks } = await composer.compose(
+        makeCtx(session, {
+          instructions: { ...truncatedInstructions, status: 'loaded' as const },
+        }),
+      );
+      expect(blocks.find((b) => b.key === 'instructions.truncated')).toBeUndefined();
+      expect(blocks.find((b) => b.key === 'instructions')).toBeDefined();
+    });
+
+    it('manifest: label/tier/provenance/status блока instructions.truncated', async () => {
+      const composer = makeNoticeComposer();
+      const session = makeSession({ projectId: 'p1' });
+
+      const manifest = await composer.manifest(
+        makeCtx(session, { instructions: truncatedInstructions }),
+      );
+      const entry = manifest.entries.find((e) => e.key === 'instructions.truncated');
+      expect(entry).toBeDefined();
+      expect(entry!.label).toBe('Project instructions truncated notice');
+      expect(entry!.tier).toBe('context');
+      expect(entry!.provenance).toBe('prompts/system/INSTRUCTIONS_TRUNCATED');
+      expect(entry!.status).toBe('loaded');
+    });
+
+    it('systemPrompt override → блок не добавляется', async () => {
+      const composer = makeNoticeComposer();
+      const session = makeSession({ settings: { systemPrompt: 'OVERRIDE' } });
+
+      const { blocks } = await composer.compose(
+        makeCtx(session, { instructions: truncatedInstructions }),
+      );
+      expect(blocks.find((b) => b.key === 'instructions.truncated')).toBeUndefined();
+      expect(blocks.find((b) => b.key === 'instructions')).toBeUndefined();
+    });
+
+    it('пустой ассет → блок не добавляется даже при truncated', async () => {
+      const composer = makeNoticeComposer('');
+      const session = makeSession({ projectId: 'p1' });
+
+      const { blocks } = await composer.compose(
+        makeCtx(session, { instructions: truncatedInstructions }),
+      );
+      expect(blocks.find((b) => b.key === 'instructions.truncated')).toBeUndefined();
+      // Сам блок instructions по-прежнему добавляется.
+      expect(blocks.find((b) => b.key === 'instructions')).toBeDefined();
+    });
+  });
+
   describe('scheduler (ADR-051)', () => {
     it('schedulerActive:true → блок scheduler (context, order 16, provenance), статический', async () => {
       const composer = makeComposer();

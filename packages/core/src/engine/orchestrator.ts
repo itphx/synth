@@ -1451,6 +1451,8 @@ export class ChatOrchestrator {
             // ADR-069 R1: общий trust-гейт с system-chain (project-trust + workspacesRoot).
             trustedProjectDirs: options.instructionsTrustedProjectDirs,
             workspacesRoot: this._workspacesRoot,
+            truncatedNotice: (lang) =>
+              this._contextConfig?.getInstructionsTruncatedNotice(lang) ?? '',
           })
         : null;
     // ADR-069: live-резолвер instance-wide лимитов инструкций (runtime-настройка

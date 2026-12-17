@@ -401,6 +401,55 @@ describe('LazyInstructionsLoader (ADR-069 Фаза 2b)', () => {
     expect(result.block).toContain('OVERRIDE');
     expect(result.block).not.toContain('BASE');
   });
+
+  it('при обрезке: уведомление в начало блока, перед пометкой догрузки', async () => {
+    const big = Array.from({ length: 300 }, (_, i) => `line-${i} ${'x'.repeat(40)}`).join('\n');
+    await write('pkg/AGENTS.md', big);
+    const loader = makeLoader({ maxChars: 500 }, undefined, {
+      truncatedNotice: () => '[ОБРЕЗАНО]',
+    });
+
+    const result = await loader.resolve({
+      ...readArgs(),
+      toolName: 'read_file',
+      toolArgs: { file_path: 'pkg/f.ts' },
+    });
+
+    expect(result.files[0]!.truncated).toBe(true);
+    expect(result.block.startsWith('[ОБРЕЗАНО]\n\n[Subdirectory context discovered:')).toBe(true);
+  });
+
+  it('без обрезки: уведомления нет', async () => {
+    await write('pkg/AGENTS.md', 'SHORT-RULES');
+    const loader = makeLoader({}, undefined, {
+      truncatedNotice: () => '[ОБРЕЗАНО]',
+    });
+
+    const result = await loader.resolve({
+      ...readArgs(),
+      toolName: 'read_file',
+      toolArgs: { file_path: 'pkg/f.ts' },
+    });
+
+    expect(result.files[0]!.truncated).toBe(false);
+    expect(result.block).not.toContain('[ОБРЕЗАНО]');
+    expect(result.block.startsWith('[Subdirectory context discovered:')).toBe(true);
+  });
+
+  it('truncatedNotice не задан: блок без уведомления даже при обрезке', async () => {
+    const big = Array.from({ length: 300 }, (_, i) => `line-${i} ${'x'.repeat(40)}`).join('\n');
+    await write('pkg/AGENTS.md', big);
+    const loader = makeLoader({ maxChars: 500 });
+
+    const result = await loader.resolve({
+      ...readArgs(),
+      toolName: 'read_file',
+      toolArgs: { file_path: 'pkg/f.ts' },
+    });
+
+    expect(result.files[0]!.truncated).toBe(true);
+    expect(result.block.startsWith('[Subdirectory context discovered:')).toBe(true);
+  });
 });
 
 describe('extractLazyTargetDir / extractShellDir', () => {

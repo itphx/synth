@@ -180,6 +180,10 @@ export class PgContextFileRepository implements ContextFileRepository, ContextOv
     return this._config.getSchedulerTurnNotice(language);
   }
 
+  getInstructionsTruncatedNotice(language?: string): string {
+    return this._config.getInstructionsTruncatedNotice(language);
+  }
+
   getSubagentNotice(language?: string): string {
     return this._config.getSubagentNotice(language);
   }

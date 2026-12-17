@@ -117,6 +117,7 @@ const PROMPT_BLOCK_LABELS: Record<string, string> = {
   profile: 'User profile',
   'project.info': 'Project info',
   instructions: 'Project instructions',
+  'instructions.truncated': 'Project instructions truncated notice',
   scheduler: 'Scheduler notice',
   'scheduler.turn': 'Scheduler current turn',
   'session.info': 'Session info',
@@ -809,6 +810,21 @@ export class SystemPromptComposer {
           order: 55,
           content: skillsSession,
           provenance: 'skills.catalog.session',
+        });
+      }
+    }
+
+    // Уведомление об обрезке проектных инструкций (order 14, перед
+    // `instructions`=15): статус `truncated` даёт резолвер инструкций.
+    if (!override && ctx.instructions?.status === 'truncated') {
+      const truncatedNotice = this._contextConfig?.getInstructionsTruncatedNotice(lang) ?? '';
+      if (truncatedNotice) {
+        extraBlocks.push({
+          key: 'instructions.truncated',
+          tier: 'context',
+          order: 14,
+          content: truncatedNotice,
+          provenance: 'prompts/system/INSTRUCTIONS_TRUNCATED',
         });
       }
     }

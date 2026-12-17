@@ -469,6 +469,56 @@ describe('ContextConfig.getSchedulerTurnNotice (ADR-051)', () => {
   });
 });
 
+describe('ContextConfig.getInstructionsTruncatedNotice (уведомление об обрезке инструкций)', () => {
+  let userDataDir: string;
+
+  beforeEach(async () => {
+    userDataDir = await mkdtemp(join(tmpdir(), 'synth-instr-truncated-'));
+  });
+
+  afterEach(async () => {
+    await rm(userDataDir, { recursive: true, force: true });
+  });
+
+  it('ru → русский контент, en → английский, fr → пустая строка', async () => {
+    const config = new ContextConfig({ userDataDir });
+
+    const ru = config.getInstructionsTruncatedNotice('ru');
+    expect(ru).toContain('[ПРОЕКТНЫЕ ИНСТРУКЦИИ ОБРЕЗАНЫ]');
+    expect(ru).toContain('read_file');
+    expect(ru).toContain('сообщи об этом пользователю');
+
+    const en = config.getInstructionsTruncatedNotice('en');
+    expect(en).toContain('[PROJECT INSTRUCTIONS TRUNCATED]');
+    expect(en).toContain('read_file');
+    expect(en).not.toContain('ОБРЕЗАНЫ');
+
+    expect(config.getInstructionsTruncatedNotice('fr')).toBe('');
+  });
+
+  it('override из system-категории приоритетнее встроенного', async () => {
+    await mkdir(join(userDataDir, 'user', 'system'), { recursive: true });
+    await writeFile(
+      join(userDataDir, 'user', 'system', 'INSTRUCTIONS_TRUNCATED.md'),
+      'ПОЛЬЗОВАТЕЛЬСКОЕ УВЕДОМЛЕНИЕ',
+      'utf-8',
+    );
+
+    const config = new ContextConfig({ userDataDir });
+    expect(config.getInstructionsTruncatedNotice('ru')).toBe('ПОЛЬЗОВАТЕЛЬСКОЕ УВЕДОМЛЕНИЕ');
+  });
+
+  it('файла нет ни встроенного, ни override → пустая строка', async () => {
+    const emptyPrompts = await mkdtemp(join(tmpdir(), 'synth-instr-truncated-empty-'));
+    try {
+      const config = new ContextConfig({ userDataDir, systemPromptsDir: emptyPrompts });
+      expect(config.getInstructionsTruncatedNotice('ru')).toBe('');
+    } finally {
+      await rm(emptyPrompts, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('ContextConfig.getMaxStepsPrompt (финальный шаг-отчёт по лимиту шагов)', () => {
   let userDataDir: string;
 

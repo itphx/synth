@@ -307,6 +307,10 @@ export class MemoryContextFileRepository implements ContextFileRepository {
     return '';
   }
 
+  getInstructionsTruncatedNotice(): string {
+    return '';
+  }
+
   getSubagentNotice(): string {
     return '';
   }
