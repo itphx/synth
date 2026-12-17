@@ -1568,8 +1568,8 @@ export const dict = {
   'rightPanel.stats.instructionsColSource': 'Source',
   'rightPanel.stats.instructionsColChars': 'Chars',
   'rightPanel.stats.instructionsColStatus': 'Status',
-  'rightPanel.stats.instructionsSource.chain': 'chain',
-  'rightPanel.stats.instructionsSource.lazy': 'lazy',
+  'rightPanel.stats.instructionsSource.chain': 'system prompt',
+  'rightPanel.stats.instructionsSource.lazy': 'subdirectory',
   'rightPanel.stats.instructionsStatus.ok': 'ok',
   'rightPanel.stats.instructionsStatus.truncated': 'truncated',
   'rightPanel.stats.instructionsStatus.blocked': 'blocked',
@@ -2540,6 +2540,10 @@ export const dict = {
   'notify.question.asked': 'Agent is waiting for an answer: {name}',
   // ADR-029: approval request in a session that is not open (no card on screen).
   'notify.permission.asked': 'Approval required: {name}',
+  'notify.instructions.truncated':
+    'Project instructions truncated: {files}. See “Statistics” → “Project instructions”.',
+  'notify.instructions.truncatedTotal':
+    'Total instruction volume exceeded the limit — part of it was truncated ({files}). See “Statistics” → “Project instructions”.',
   // Summary toast when the session list loads: the wait existed while the page
   // was closed (the client never saw the event).
   'notify.action.pendingApprovals': 'Awaiting approval: {count}',

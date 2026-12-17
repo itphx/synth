@@ -167,7 +167,7 @@
 <!-- code-metrics: packages/ui/src/stores/transport/dispatcher/turn.ts = 374 -->
 <!-- code-metrics: packages/ui/src/stores/transport/dispatcher/stream.ts = 373 -->
 <!-- code-metrics: packages/ui/src/stores/transport/dispatcher/approvals.ts = 181 -->
-<!-- code-metrics: packages/ui/src/stores/transport/dispatcher/session.ts = 430 -->
+<!-- code-metrics: packages/ui/src/stores/transport/dispatcher/session.ts = 476 -->
 <!-- code-metrics: packages/ui/src/stores/transport/dispatcher/tools.ts = 372 -->
 <!-- code-metrics: packages/ui/src/stores/transport/history.ts = 728 -->
 <!-- code-metrics: packages/ui/src/stores/transport/live-turn.ts = 752 -->

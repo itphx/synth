@@ -1541,8 +1541,8 @@ export const dict = {
   'rightPanel.stats.instructionsColSource': 'Источник',
   'rightPanel.stats.instructionsColChars': 'Символов',
   'rightPanel.stats.instructionsColStatus': 'Статус',
-  'rightPanel.stats.instructionsSource.chain': 'цепочка',
-  'rightPanel.stats.instructionsSource.lazy': 'ленивая',
+  'rightPanel.stats.instructionsSource.chain': 'системный промпт',
+  'rightPanel.stats.instructionsSource.lazy': 'подкаталог',
   'rightPanel.stats.instructionsStatus.ok': 'ок',
   'rightPanel.stats.instructionsStatus.truncated': 'обрезан',
   'rightPanel.stats.instructionsStatus.blocked': 'заблокирован',
@@ -2528,6 +2528,10 @@ export const dict = {
   'notify.question.asked': 'Агент ждёт ответа: {name}',
   // ADR-029: запрос подтверждения прав в неоткрытой сессии (карточки не видно).
   'notify.permission.asked': 'Требуется подтверждение: {name}',
+  'notify.instructions.truncated':
+    'Проектные инструкции обрезаны: {files}. Подробнее — «Статистика» → «Проектные инструкции».',
+  'notify.instructions.truncatedTotal':
+    'Суммарный объём инструкций превысил лимит — часть обрезана ({files}). Подробнее — «Статистика» → «Проектные инструкции».',
   // Сводный тост при загрузке списка сессий: ожидание висело, пока страница
   // была закрыта (событие клиент не увидел).
   'notify.action.pendingApprovals': 'Ждут подтверждения: {count}',

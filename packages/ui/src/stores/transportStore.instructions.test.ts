@@ -15,6 +15,7 @@ vi.mock('@/hooks/useNotification', () => ({
 import { createDispatcher } from './transportStore'
 import { useInstructionsStore } from './instructionsStore'
 import { synthApi } from '@/lib/api/synthApi'
+import { notifyMessage } from '@/hooks/useNotification'
 import type { WSEvent } from '@/lib/api/transport'
 
 const dispatch = createDispatcher()
@@ -128,5 +129,43 @@ describe('transportStore dispatcher: context.instructions_loaded (ADR-069 §9.3)
     expect(state.usedBySession['s1']).toHaveLength(1)
     expect(state.usedBySession['s1']![0]).toMatchObject({ path: './AGENTS.md', blocked: true })
     expect(state.totalBySession['s1']).toBe(30)
+  })
+
+  it('обрезка файла → стандартное уведомление (тост), без повтора на тот же набор', () => {
+    const event = makeEvent('context.instructions_loaded', 's-toast', {
+      source: 'initial',
+      files: [{ path: './AGENTS.md', chars: 8_982, truncated: true, blocked: false }],
+      total_chars: 8_982,
+    })
+    dispatch(event)
+    expect(notifyMessage).toHaveBeenCalledTimes(1)
+    expect(notifyMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'warning', category: 'system', sessionId: 's-toast' }),
+    )
+
+    // Тот же набор (тот же путь и размер) — повторного тоста нет.
+    dispatch(event)
+    expect(notifyMessage).toHaveBeenCalledTimes(1)
+
+    // Файл изменился (другой размер) — новое уведомление.
+    dispatch(
+      makeEvent('context.instructions_loaded', 's-toast', {
+        source: 'initial',
+        files: [{ path: './AGENTS.md', chars: 9_100, truncated: true, blocked: false }],
+        total_chars: 9_100,
+      }),
+    )
+    expect(notifyMessage).toHaveBeenCalledTimes(2)
+  })
+
+  it('без обрезки тоста нет', () => {
+    dispatch(
+      makeEvent('context.instructions_loaded', 's-clean', {
+        source: 'initial',
+        files: [{ path: './AGENTS.md', chars: 120, truncated: false, blocked: false }],
+        total_chars: 120,
+      }),
+    )
+    expect(notifyMessage).not.toHaveBeenCalled()
   })
 })

@@ -2,6 +2,8 @@ import { useChatStore, withServerTime } from '../../chatStore'
 import { useFilesStore } from '../../filesStore'
 import { useInstructionsStore } from '../../instructionsStore'
 import { useNotificationStore } from '../../notificationStore'
+import { notifyMessage } from '@/hooks/useNotification'
+import { i18nText } from '@/lib/i18n/text'
 import { usePipelinesStore } from '../../pipelinesStore'
 import { useProjectsStore } from '../../projectsStore'
 import { mergeSession, useSessionsStore } from '../../sessionsStore'
@@ -30,6 +32,46 @@ import type { SessionData } from '@/lib/api/synthApi'
 // Контракт группы: кадр своего семейства обработан → `true`; чужой кадр →
 // `false` (диспетчер пробует следующую группу). Семейства не пересекаются,
 // поэтому порядок групп в `dispatcher/index.ts` на поведение не влияет.
+
+/**
+ * Подпись последней обрезки по сессии — дедуп тоста.
+ *
+ * Событие `context.instructions_loaded` приходит каждый ход, а обрезка
+ * одного и того же файла — норма (лимит меньше файла): без дедупа тост
+ * висел бы постоянно. Подпись — пути+размеры обрезанных файлов и признак
+ * суммарного лимита: правка файла или смена лимита дают новое уведомление.
+ */
+const truncatedSignatureBySession = new Map<string, string>()
+
+/** Стандартное уведомление (тост) о том, что проектные инструкции обрезаны. */
+function notifyInstructionsTruncated(
+  sessionId: string,
+  payload: InstructionsLoadedPayload,
+): void {
+  const files = Array.isArray(payload.files) ? payload.files : []
+  const truncated = files.filter(
+    (file) => file?.truncated === true && typeof file.path === 'string' && file.path,
+  )
+  const totalLimited = payload.total_limited === true
+  if (truncated.length === 0 && !totalLimited) return
+
+  const signature = [
+    ...truncated.map((file) => `${file.path}:${file.chars ?? 0}`).sort(),
+    totalLimited ? 'total' : '',
+  ].join('|')
+  if (truncatedSignatureBySession.get(sessionId) === signature) return
+  truncatedSignatureBySession.set(sessionId, signature)
+
+  const names = truncated.map((file) => file.path).join(', ')
+  notifyMessage({
+    text: totalLimited
+      ? i18nText('notify.instructions.truncatedTotal', { files: names })
+      : i18nText('notify.instructions.truncated', { files: names }),
+    type: 'warning',
+    category: 'system',
+    sessionId,
+  })
+}
 
 export function handleSessionEvents(scope: SessionEventScope): boolean {
   const { type, payload, sid } = scope
@@ -60,9 +102,13 @@ export function handleSessionEvents(scope: SessionEventScope): boolean {
       // баннер над композером. Скан каталога (`load`) здесь не нужен — он не
       // знает, что выбрал движок.
       case 'context.instructions_loaded': {
-        useInstructionsStore
-          .getState()
-          .applyLoaded(sid, payload as InstructionsLoadedPayload)
+        const loaded = payload as InstructionsLoadedPayload
+        useInstructionsStore.getState().applyLoaded(sid, loaded)
+        // Стандартное уведомление (тост) о том, что инструкции обрезаны.
+        // Дедуп по «подписи обрезки» (пути + размеры + признак суммарного
+        // лимита): один и тот же набор не повторяется каждый ход, но правка
+        // файла или смена лимита — новое уведомление.
+        notifyInstructionsTruncated(sid, loaded)
         return true
       }
 
