@@ -394,8 +394,19 @@ synth/
   цепочки; URL — read-only fetch с TTL-кэшем `{dataDir}/instructions-cache` (без фонового таймера)
   и капом `maxBytes`.
 - **Обрезка:** head/tail (`headRatio`/`tailRatio`) с маркером
-  `[TRUNCATED: see <путь> — read_file(path, offset, limit)]`; кап динамический от окна модели
-  (`clamp(windowRatio*window, minChars, maxCharsCeiling)`), общий на цепочку; `maxChars` — override.
+  `[TRUNCATED: see <путь> — read_file(path, offset, limit)]`; кап — `instructions.maxChars`
+  (merged-цепочка, дефолт **60 000** символов) и `instructions.lazy.maxChars` (lazy-блок, дефолт
+  **20 000**), общий на цепочку; `windowRatio`/`minChars`/`maxCharsCeiling` — deprecated (динамика
+  от окна модели, применяется только без явного `maxChars`). Лимиты настраиваются runtime:
+  `GET/PUT/DELETE /api/v2/settings/instructions` (применяется сразу, аудит `scope:'instructions'`).
+- **Уведомление об обрезке:** composer добавляет блок `instructions.truncated` (тир `context`,
+  order 14) перед блоком `instructions` (order 15) при `status:'truncated'` и без
+  `systemPrompt`-override — ассеты `prompts/system/INSTRUCTIONS_TRUNCATED.{ru,en}.md`
+  (переопределяемые через `{userDataDir}/user/system/`); в lazy-догрузке уведомление ставится
+  в начало блока, если обрезан хотя бы один файл.
+- **Маркер границы** (конвенция контента): `<!-- agents-md:critical-end -->` — часть файла до
+  маркера обязана влезать в порог; гейт `pnpm agents:budget` (`scripts/agents-md-budget.mjs` +
+  `scripts/agents-md-budget.json`, пороги 60 000 / 20 000, без исключений).
 - **Threat-scan** (`engine/security/prompt-injection.ts`, ADR-036) до вставки: `block` — блок
   не грузится, `flag` — WARN-строка. Гейты — project-trust (ADR-126, общий с lazy) и
   install-tree guard (внутри дерева исходников Synth — `skipped-install-tree`).

@@ -83,6 +83,7 @@ corresponding tag range.
 - **CLI:** `synth memory providers|stats|clear` (plus the previous `status`/`list`/`index`/`rebuild`/`drop`).
 - **Migrations:** PostgreSQL `059`–`063` (namespace/tool-name rename, `enabled`→`provider`, dropping
   `builtin:memory-*`, fact axes + backfill, a secret report) and file data schema **v8**.
+- **Project instruction limits and the AGENTS.md budget gate (ADR-163).** The merged `AGENTS.md` chain cap is `instructions.maxChars` (default 60 000 characters) and the lazy-subdirectory block cap is `instructions.lazy.maxChars` (default 20 000); `windowRatio`/`minChars`/`maxCharsCeiling` are deprecated. Runtime settings `GET/PUT/DELETE /api/v2/settings/instructions` (applied immediately, audit `scope:'instructions'`), plus the “Project instructions” block in “Context management”. On truncation the prompt gets a notice (assets `INSTRUCTIONS_TRUNCATED.{ru,en}.md`, block `instructions.truncated`), and the `<!-- agents-md:critical-end -->` marker fixes the boundary of the critical part. The `pnpm agents:budget` gate (`scripts/agents-md-budget.mjs`) blocks growth beyond the budget.
 
 ### Changed
 

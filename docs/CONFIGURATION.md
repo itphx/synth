@@ -2220,10 +2220,10 @@ inline shell в шаблонных командах и удалёнными ка
 | `instructions.enabled` | Глобальный тумблер автозагрузки | `true` |
 | `instructions.claudeCompat` | Читать `CLAUDE.md`, если нет `AGENTS.md` | `true` |
 | `instructions.contextCompat` | Читать deprecated `CONTEXT.md` | `false` |
-| `instructions.windowRatio` / `minChars` / `maxCharsCeiling` | Динамический кап от окна модели (`clamp(ratio*window, min, ceiling)`) | `0.06` / `20000` / `500000` |
-| `instructions.maxChars` | Явный override капа (отключает динамику) | — |
+| `instructions.windowRatio` / `minChars` / `maxCharsCeiling` | **Deprecated**: динамический кап от окна модели (`clamp(ratio*window, min, ceiling)`), применяется только если `maxChars` не задан | `0.06` / `20000` / `500000` |
+| `instructions.maxChars` | Кап merged-цепочки `AGENTS.md` (отключает динамику); runtime-override — `GET/PUT/DELETE /api/v2/settings/instructions` | `60000` |
 | `instructions.headRatio` / `tailRatio` | Доли head/tail при обрезке | `0.7` / `0.2` |
-| `instructions.lazy.{enabled,maxAncestors,maxChars,excludeDirs}` | Lazy-догрузка вложенных инструкций в tool-result | `true` / `5` / `8000` / `[node_modules,.git,…]` |
+| `instructions.lazy.{enabled,maxAncestors,maxChars,excludeDirs}` | Lazy-догрузка вложенных инструкций в tool-result; `maxChars` — кап блока lazy (runtime-override `/settings/instructions`) | `true` / `5` / `20000` / `[node_modules,.git,…]` |
 | `instructions.fetch.{timeoutMs,cacheTtlSec,maxBytes}` | Политика fetch URL-источников | `5000` / `3600` / `262144` |
 | `instructions.sources` | Доп. источники `{ kind: path\|url, value, position: before\|after, label?, ttlSec? }` | `[]` |
 | `instructions.excludeProjects` | Проекты, где автозагрузка выключена | `[]` |
@@ -2238,6 +2238,13 @@ inline shell в шаблонных командах и удалёнными ка
 - Отключение: `instructions.enabled=false`, `excludeProjects`, CLI `--ignore-rules`/`--safe-mode` (или env `SYNTH_IGNORE_RULES=1|true`; флаги приоритетнее env, работают для `serve` и `chat`), а также `session.settings.systemPrompt` override.
 - Прозрачность: `GET /api/v2/context/instructions?session_id=…` и событие `context.instructions_loaded`; UI — секция «Проектные инструкции» в правой панели (вкладка «Сессия»).
 - `/init` — builtin-команда (статус `prompt`), генерирует/обновляет `AGENTS.md`; скилл `synth-agents-md` (`$synth-agents-md`) — аудит/обновление инструкций.
+- **Уведомление об обрезке:** при обрезке merged-цепочки или lazy-догрузки composer добавляет блок
+  `instructions.truncated` (тир `context`, order 14 — перед блоком `instructions`) из ассетов
+  `prompts/system/INSTRUCTIONS_TRUNCATED.{ru,en}.md` (переопределяемые через `{userDataDir}/user/system/`);
+  в lazy-догрузке уведомление ставится в начало блока, если обрезан хотя бы один файл.
+- **Гейт бюджета:** `pnpm agents:budget` (`scripts/agents-md-budget.mjs` +
+  `scripts/agents-md-budget.json`, пороги `chain` 60 000 / `lazy` 20 000 символов, без исключений);
+  маркер границы `<!-- agents-md:critical-end -->` — часть файла до маркера обязана влезать в порог.
 
 ### Slash-команды (`commands.*`, ADR-126)
 

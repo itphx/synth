@@ -85,6 +85,7 @@
 - **CLI:** `synth memory providers|stats|clear` (плюс прежние `status`/`list`/`index`/`rebuild`/`drop`).
 - **Миграции:** PostgreSQL `059`–`063` (переименование namespace/имён тулов, `enabled`→`provider`,
   удаление `builtin:memory-*`, оси факта + бэкфилл, отчёт по секретам) и файловая схема данных **v8**.
+- **Лимиты проектных инструкций и гейт бюджета AGENTS.md (ADR-163).** Кап merged-цепочки `AGENTS.md` — `instructions.maxChars` (дефолт 60 000 символов), кап блока lazy-подкаталогов — `instructions.lazy.maxChars` (дефолт 20 000); `windowRatio`/`minChars`/`maxCharsCeiling` помечены deprecated. Runtime-настройка `GET/PUT/DELETE /api/v2/settings/instructions` (применяется сразу, аудит `scope:'instructions'`), UI-блок «Проектные инструкции» в разделе «Управление контекстом». При обрезке в промпт добавляется уведомление (ассеты `INSTRUCTIONS_TRUNCATED.{ru,en}.md`, блок `instructions.truncated`), а маркер `<!-- agents-md:critical-end -->` фиксирует границу критической части. Гейт `pnpm agents:budget` (`scripts/agents-md-budget.mjs`) блокирует рост за пределы бюджета.
 
 ### Изменено
 
