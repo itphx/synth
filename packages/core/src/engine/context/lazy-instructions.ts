@@ -130,7 +130,11 @@ export interface LazyResolveArgs {
   language?: string;
   /** Политика threat-scan (как у tool-контента, ADR-036). */
   injection?: { enabled: boolean; mode: InjectionPolicy };
-  /** Live-лимит инстанса (`instructions.lazyMaxChars`) — перебивает config.yaml. */
+  /**
+   * Эффективный лимит lazy-догрузки (`lazyMaxChars`) — приоритет
+   * **project > runtime > config > default** (резолвится вызывающим через
+   * `resolveEffectiveInstructionsLimits`).
+   */
   maxChars?: number;
 }
 

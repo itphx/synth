@@ -53,6 +53,12 @@ const LIMIT_FIELDS: readonly LimitFieldConfig[] = [
     hintKey: 'settings.instructionsLimits.field.lazyMaxChars.hint',
     testId: 'instructions-limits-lazy-max-chars',
   },
+  {
+    key: 'totalMaxChars',
+    labelKey: 'settings.instructionsLimits.field.totalMaxChars',
+    hintKey: 'settings.instructionsLimits.field.totalMaxChars.hint',
+    testId: 'instructions-limits-total-max-chars',
+  },
 ]
 
 /** Разбор числового поля: число либо ключ ошибки (границы — общие с API). */
@@ -79,7 +85,8 @@ function parseLimitInput(
  * ADR-072: блок «Проектные инструкции» в админ-разделе «Управление контекстом».
  *
  * Настройка уровня инстанса (`GET/PUT/DELETE /api/v2/settings/instructions`):
- * `context.instructions.maxChars` (корневой файл) и `lazyMaxChars` (подкаталоги).
+ * `context.instructions.maxChars` (корневой файл), `lazyMaxChars` (подкаталоги)
+ * и `totalMaxChars` (порог предупреждения над композером).
  * Паттерн сохранения — как у соседних блоков: числа сохраняются по завершении
  * ввода (`blur`/Enter), валидация до PUT, при ошибке — откат к последнему
  * серверному значению. Мутации — ADMIN (guard сервера).

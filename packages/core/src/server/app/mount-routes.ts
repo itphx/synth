@@ -17,6 +17,8 @@ import {
   browserProfileCatalog,
   type ExecutionProfileCatalog,
   createProjectPlanRoutes, createProjectLogRoutes,
+  // Переопределение лимитов проектных инструкций (`/projects/:id/instructions`).
+  createProjectInstructionsRoutes,
   createProviderRoutes, createModelRoutes, createModelGroupRoutes, createAgentRoutes, createFsRoutes,
   createGitRoutes, createSshKeyRoutes, createAgentSshKeyRoutes,
   createQueueRoutes, createMessageRoutes, createSettingsRoutes,
@@ -629,6 +631,27 @@ export function mountStandaloneRoutes(
     { requireAuth: auth.requireAuth },
     projectStore,
     { sessionManager, eventBus, getRemoteClient: () => getClient() },
+  ));
+
+  // Переопределение лимитов проектных инструкций (`/projects/:id/instructions`):
+  // проектный слой поверх runtime/config инстанса (project > runtime > config >
+  // default). Применяется сразу — оркестратор читает резолвер на каждый ход.
+  // Core — `requireAuth` (single-user); гибрид — форвард `remote:`.
+  app.route('/api/v2/projects', createProjectInstructionsRoutes(
+    { requireAuth: auth.requireAuth },
+    projectStore,
+    {
+      live: deps.instructionsLimitsSettings,
+      config: config.instructionsConfig
+        ? {
+            maxChars: config.instructionsConfig.maxChars,
+            lazyMaxChars: config.instructionsConfig.lazy.maxChars,
+            totalMaxChars: config.instructionsConfig.totalMaxChars,
+          }
+        : undefined,
+      ...(securityAudit ? { securityAudit } : {}),
+    },
+    { eventBus, getRemoteClient: () => getClient() },
   ));
 
   // Перенос проектов между мирами (гибрид, UI publish/fork): те же пути, что у
@@ -1363,6 +1386,7 @@ export function mountStandaloneRoutes(
         ? {
             maxChars: config.instructionsConfig.maxChars,
             lazyMaxChars: config.instructionsConfig.lazy.maxChars,
+            totalMaxChars: config.instructionsConfig.totalMaxChars,
           }
         : undefined,
       live: deps.instructionsLimitsSettings,

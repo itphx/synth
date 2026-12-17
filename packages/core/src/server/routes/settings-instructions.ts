@@ -10,9 +10,9 @@
  * - `DELETE /api/v2/settings/instructions` — сброс runtime к config/default.
  *
  * Приоритет эффективного значения: runtime (`settings.json`/PG) > config.yaml
- * `instructions` > default схемы (60000/20000). Это **ограничения инстанса**,
- * а не дефолты сессии: применяются ко всем сессиям; уже собранные блоки не
- * пересобираются ретроактивно.
+ * `instructions` > default схемы (10000/3000/100000). Это **ограничения
+ * инстанса**, а не дефолты сессии: применяются ко всем сессиям; уже собранные
+ * блоки не пересобираются ретроактивно.
  */
 import { Hono } from 'hono';
 import type { Context } from 'hono';
@@ -162,7 +162,7 @@ export function createInstructionsSettingsRoutes(
         {
           error: {
             code: 'VALIDATION_ERROR',
-            message: invalidLimits(c, detail || 'ожидается объект с полями maxChars/lazyMaxChars'),
+            message: invalidLimits(c, detail || 'ожидается объект с полями maxChars/lazyMaxChars/totalMaxChars'),
           },
         },
         400,

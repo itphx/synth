@@ -83,7 +83,11 @@ function stubFetch(handler: (call: FetchCall) => FetchResult): FetchCall[] {
   return calls
 }
 
-const RUNTIME_LIMITS: InstructionsLimits = { maxChars: 80_000, lazyMaxChars: 30_000 }
+const RUNTIME_LIMITS: InstructionsLimits = {
+  maxChars: 80_000,
+  lazyMaxChars: 30_000,
+  totalMaxChars: 600_000,
+}
 
 function response(
   limits: InstructionsLimits = RUNTIME_LIMITS,
@@ -162,7 +166,7 @@ afterEach(async () => {
 })
 
 describe('InstructionsLimitsSettings — загрузка', () => {
-  it('показывает оба поля, источник и подсказку про лимиты инстанса', async () => {
+  it('показывает все три поля, источник и подсказку про лимиты инстанса', async () => {
     stubFetch(() => ({ body: response() }))
     const container = await renderSettings()
 
@@ -181,6 +185,12 @@ describe('InstructionsLimitsSettings — загрузка', () => {
     expect(
       (byTestId(container, 'instructions-limits-lazy-max-chars') as HTMLInputElement).value,
     ).toBe('30000')
+    // Третье поле — порог предупреждения над композером (дефолт 524 288).
+    expect(
+      (byTestId(container, 'instructions-limits-total-max-chars') as HTMLInputElement).value,
+    ).toBe('600000')
+    expect(container.textContent).toContain('Warning threshold')
+    expect(container.textContent).toContain('524,288')
     expect(byTestId(container, 'instructions-limits-reset')).not.toBeNull()
   })
 
@@ -257,6 +267,40 @@ describe('InstructionsLimitsSettings — сохранение', () => {
     await blur(lazyMaxChars)
     expect(calls.filter((call) => call.method === 'PUT')).toHaveLength(0)
     expect(container.textContent).toContain('Enter an integer from 1000 to 200000')
+
+    // Порог предупреждения — свои границы (1000..1000000).
+    const totalMaxChars = byTestId(
+      container,
+      'instructions-limits-total-max-chars',
+    ) as HTMLInputElement
+    await act(async () => {
+      setInputValue(totalMaxChars, '1000001')
+    })
+    await blur(totalMaxChars)
+    expect(calls.filter((call) => call.method === 'PUT')).toHaveLength(0)
+    expect(container.textContent).toContain('Enter an integer from 1000 to 1000000')
+  })
+
+  it('изменение порога предупреждения → PUT с totalMaxChars', async () => {
+    let state = RUNTIME_LIMITS
+    const calls = stubFetch((call) => {
+      if (call.method === 'PUT') {
+        const patch = JSON.parse(call.body ?? '{}').limits as Partial<InstructionsLimits>
+        state = { ...state, ...patch }
+      }
+      return { body: response(state) }
+    })
+    const container = await renderSettings()
+
+    const input = byTestId(container, 'instructions-limits-total-max-chars') as HTMLInputElement
+    await act(async () => {
+      setInputValue(input, '700000')
+    })
+    await blur(input)
+
+    const put = calls.find((call) => call.method === 'PUT')
+    expect(JSON.parse(put?.body ?? '{}')).toEqual({ limits: { totalMaxChars: 700_000 } })
+    expect(input.value).toBe('700000')
   })
 
   it('400 от сервера → сообщение и откат к серверному значению', async () => {

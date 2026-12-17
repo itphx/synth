@@ -43,6 +43,7 @@ function makeConfig(overrides: Partial<InstructionsConfig> = {}): InstructionsCo
     minChars: 20_000,
     maxCharsCeiling: 500_000,
     maxChars: 60_000,
+    totalMaxChars: 524_288,
     lazy: makeLazy(),
     fetch: { timeoutMs: 5_000, cacheTtlSec: 3_600, maxBytes: 262_144 },
     sources: [],

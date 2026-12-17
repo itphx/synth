@@ -1,6 +1,7 @@
 import type {
   Project,
   GitRepoConfig,
+  ProjectInstructionsSettings,
   ProjectLlmSettings,
   ProjectMcpSettings,
   ProjectRole,
@@ -22,6 +23,11 @@ export interface CreateProjectData {
    * Не задан — поведение прежнее (дефолт инстанса, ограничений нет).
    */
   llm?: ProjectLlmSettings;
+  /**
+   * Переопределение лимитов проектных инструкций (`maxChars`/`lazyMaxChars`).
+   * Не задано — действуют дефолты инстанса (runtime > config.yaml > схема).
+   */
+  instructions?: ProjectInstructionsSettings;
   /**
    * PROP-133: пользовательские гранты (userId → роль). Роль владельца всегда
    * `owner` — понизить её нельзя (понижение автора — только передача владения).

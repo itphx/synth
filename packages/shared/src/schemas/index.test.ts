@@ -30,6 +30,7 @@ import {
   contextDefaultsSchema,
   stickyNotesLimitsSchema,
   instructionsLimitsSchema,
+  projectInstructionsUpdateSchema,
 } from './index.js';
 import { PROJECT_ICON_KEYS, PROJECT_COLOR_KEYS } from '../types/index.js';
 import type { ContextDefaults, StickyNotesLimits, InstructionsLimits } from '../types/index.js';
@@ -120,11 +121,15 @@ describe('instructionsLimitsSchema (лимиты проектных инстру
     expectTypeOf(instructionsLimitsSchema.parse({})).toEqualTypeOf<InstructionsLimits>();
   });
 
-  it('parse({}) даёт 60 000 символов chain и 20 000 lazy', () => {
-    expect(instructionsLimitsSchema.parse({})).toEqual({ maxChars: 60_000, lazyMaxChars: 20_000 });
+  it('parse({}) даёт 10 000 chain, 3 000 lazy и 524 288 порог предупреждения', () => {
+    expect(instructionsLimitsSchema.parse({})).toEqual({
+      maxChars: 10_000,
+      lazyMaxChars: 3_000,
+      totalMaxChars: 524_288,
+    });
   });
 
-  it('границы: maxChars 1000..500000, lazyMaxChars 1000..200000', () => {
+  it('границы: maxChars 1000..500000, lazyMaxChars 1000..200000, totalMaxChars 1000..1000000', () => {
     expect(instructionsLimitsSchema.safeParse({ maxChars: 1000 }).success).toBe(true);
     expect(instructionsLimitsSchema.safeParse({ maxChars: 500000 }).success).toBe(true);
     expect(instructionsLimitsSchema.safeParse({ maxChars: 999 }).success).toBe(false);
@@ -133,6 +138,10 @@ describe('instructionsLimitsSchema (лимиты проектных инстру
     expect(instructionsLimitsSchema.safeParse({ lazyMaxChars: 200000 }).success).toBe(true);
     expect(instructionsLimitsSchema.safeParse({ lazyMaxChars: 999 }).success).toBe(false);
     expect(instructionsLimitsSchema.safeParse({ lazyMaxChars: 200001 }).success).toBe(false);
+    expect(instructionsLimitsSchema.safeParse({ totalMaxChars: 1000 }).success).toBe(true);
+    expect(instructionsLimitsSchema.safeParse({ totalMaxChars: 1000000 }).success).toBe(true);
+    expect(instructionsLimitsSchema.safeParse({ totalMaxChars: 999 }).success).toBe(false);
+    expect(instructionsLimitsSchema.safeParse({ totalMaxChars: 1000001 }).success).toBe(false);
     expect(instructionsLimitsSchema.safeParse({ maxChars: 1000.5 }).success).toBe(false);
   });
 
@@ -140,6 +149,17 @@ describe('instructionsLimitsSchema (лимиты проектных инстру
     const patch = patchObjectSchema(instructionsLimitsSchema);
     expect(patch.parse({})).toEqual({});
     expect(patch.parse({ lazyMaxChars: 5000 })).toEqual({ lazyMaxChars: 5000 });
+    expect(patch.parse({ totalMaxChars: 150_000 })).toEqual({ totalMaxChars: 150_000 });
+  });
+
+  it('projectInstructionsUpdateSchema: strict, optional + null (сброс поля), без totalMaxChars', () => {
+    expect(projectInstructionsUpdateSchema.parse({})).toEqual({});
+    expect(projectInstructionsUpdateSchema.parse({ maxChars: 60_000 })).toEqual({ maxChars: 60_000 });
+    expect(projectInstructionsUpdateSchema.parse({ lazyMaxChars: null })).toEqual({ lazyMaxChars: null });
+    expect(projectInstructionsUpdateSchema.safeParse({ unknown: 1 }).success).toBe(false);
+    expect(projectInstructionsUpdateSchema.safeParse({ maxChars: 999 }).success).toBe(false);
+    // `totalMaxChars` — только инстансная настройка: проект её не перекрывает.
+    expect(projectInstructionsUpdateSchema.safeParse({ totalMaxChars: 150_000 }).success).toBe(false);
   });
 });
 

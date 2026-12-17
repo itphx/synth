@@ -36,6 +36,8 @@ import type {
   SessionMode,
   ToolsPolicy,
   ToolDefinition,
+  InstructionsLimits,
+  ProjectInstructionsSettings,
 } from '@itphx/synth-shared';
 import { MessageRole, pluginToolLocalName } from '@itphx/synth-shared';
 import type { DebugCollector } from '../../debug.js';
@@ -54,6 +56,7 @@ import { buildPromptHistoryInfo as buildPromptHistoryInfoFn, instructionsMemoKey
 import { WorktreeDirectoryMissingError } from '../worktree/errors.js';
 import { DEFAULT_CHARS_PER_TOKEN, estimateTokens } from '../context/token-ratio.js';
 import type { OrchestratorDepsSource } from './deps-wiring.js';
+import { resolveEffectiveInstructionsLimits } from '../../storage/runtime-settings.js';
 // ADR-095 (шаг O9e): предикаты доступности и MCP-скоуп — `orchestrator/misc.ts`.
 import { isAdminDisabled, resolveMcpServerStatus, toolPredicate } from './misc.js';
 import type { PromptDiagnostics, ResolvedProjectInstructions } from './types.js';
@@ -375,6 +378,15 @@ export async function resolveProjectInstructions(
   if (args.session.settings.systemPrompt?.trim()) return undefined;
 
   const model = args.model || args.session.settings.model || '';
+  // Проектное переопределение лимитов (`project.instructions`) — верхний слой;
+  // runtime-патч инстанса (`settings.json`/PG) — следующий. Эффективный кап
+  // резолвится одним швом (project > runtime > config > default) и в резолвере,
+  // и в live-состоянии — поэтому в мемо-ключ попадает итоговый `maxChars`.
+  const projectLimits = args.project?.instructions;
+  const runtimeLimits = source.instructionsLimits?.getRuntime();
+  const effective = source.instructionsLimits
+    ? source.instructionsLimits.resolveWithProject(projectLimits).value
+    : resolveEffectiveInstructionsLimits({ project: projectLimits, runtime: runtimeLimits }).value;
   const input = {
     workingDir: args.workingDir,
     contextWindow: resolveModelContextWindow(model, source.optimizer),
@@ -383,7 +395,9 @@ export async function resolveProjectInstructions(
     projectId: args.session.projectId ?? args.project.id,
     injection: instructionsInjectionPolicy(source),
     signal: args.signal,
-    maxChars: source.instructionsLimits?.getLimits().maxChars,
+    maxChars: effective.maxChars,
+    limits: runtimeLimits,
+    projectLimits,
   };
 
   if (!args.turnId) return resolveProjectInstructionsUncached(source, resolver, input);
@@ -429,6 +443,10 @@ export async function resolveProjectInstructionsUncached(
     injection: { enabled: boolean; mode: InjectionPolicy };
     signal?: AbortSignal;
     maxChars?: number;
+    /** Runtime-патч лимитов инстанса (слой «runtime» приоритета). */
+    limits?: Partial<InstructionsLimits>;
+    /** Проектное переопределение лимитов (`project.instructions`). */
+    projectLimits?: ProjectInstructionsSettings;
   },
 ): Promise<ResolvedProjectInstructions | undefined> {
   let result;
@@ -440,7 +458,8 @@ export async function resolveProjectInstructionsUncached(
       projectId: input.projectId,
       signal: input.signal,
       injection: input.injection,
-      maxChars: input.maxChars,
+      limits: input.limits,
+      projectLimits: input.projectLimits,
     });
   } catch (e) {
     warning('ORCHESTRATOR', `Не удалось загрузить проектные инструкции: ${e instanceof Error ? e.message : String(e)}`);

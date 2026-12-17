@@ -139,6 +139,7 @@ export async function createRuntimePolicies(input: CreateRuntimePoliciesInput) {
       ? {
           maxChars: config.instructionsConfig.maxChars,
           lazyMaxChars: config.instructionsConfig.lazy.maxChars,
+          totalMaxChars: config.instructionsConfig.totalMaxChars,
         }
       : undefined,
     runtime: await settingsStore.getInstructionsLimits(),

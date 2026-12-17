@@ -58,6 +58,8 @@ type ProjectRow = {
   memory: unknown;
   /** п.13: дефолтный агент/модель проекта и allowlist (NULL — секции нет). */
   llm: unknown;
+  /** Переопределение лимитов инструкций проекта (NULL — секции нет). */
+  instructions: unknown;
   members: Record<string, string> | null;
   // PROP-133: состояние списка доступа (гранты группам, режим «всем»).
   group_members: Record<string, string> | null;
@@ -114,6 +116,7 @@ function rowToProject(row: ProjectRow): ProjectEntity {
     skills: (row.skills ?? undefined) as ProjectEntity['skills'],
     memory: (row.memory ?? undefined) as ProjectEntity['memory'],
     llm: (row.llm ?? undefined) as ProjectEntity['llm'],
+    instructions: (row.instructions ?? undefined) as ProjectEntity['instructions'],
     statusMessages: (row.status_messages ?? []) as ProjectEntity['statusMessages'],
     plan: (row.plan ?? undefined) as ProjectEntity['plan'],
     log: (row.log ?? undefined) as ProjectEntity['log'],
@@ -134,11 +137,11 @@ async function writeProject(tx: PostgresExecutor, project: ProjectEntity): Promi
     `INSERT INTO projects (
        id, name, owner_id, description, current_task, invariants, invariants_list, icon, color,
        workspace, plan, log, status_messages, repos, mcp, skills, memory,
-       llm, group_members, everyone_role, archived_at, created_at, updated_at
+       llm, instructions, group_members, everyone_role, archived_at, created_at, updated_at
      ) VALUES (
        $1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9,
        $10, $11::jsonb, $12::jsonb, $13::jsonb, $14::jsonb, $15::jsonb, $16::jsonb, $17::jsonb,
-       $18::jsonb, $19::jsonb, $20, $21, $22, $23
+       $18::jsonb, $19::jsonb, $20::jsonb, $21, $22, $23, $24
      )
      ON CONFLICT (id) DO UPDATE SET
        name = EXCLUDED.name,
@@ -158,6 +161,7 @@ async function writeProject(tx: PostgresExecutor, project: ProjectEntity): Promi
        skills = EXCLUDED.skills,
        memory = EXCLUDED.memory,
        llm = EXCLUDED.llm,
+       instructions = EXCLUDED.instructions,
        group_members = EXCLUDED.group_members,
        everyone_role = EXCLUDED.everyone_role,
        archived_at = EXCLUDED.archived_at,
@@ -182,6 +186,8 @@ async function writeProject(tx: PostgresExecutor, project: ProjectEntity): Promi
       jsonbParam(project.memory ?? null),
       // п.13: дефолтный агент/модель проекта и allowlist агентов/моделей.
       jsonbParam(project.llm ?? null),
+      // Переопределение лимитов инструкций проекта (`maxChars`/`lazyMaxChars`).
+      jsonbParam(project.instructions ?? null),
       // PROP-133: состояние списка доступа (гранты группам, режим «всем»).
       jsonbParam(project.groupMembers ?? {}),
       project.everyoneRole ?? null,
@@ -310,6 +316,8 @@ export function createPrincipalProjectsPort(conn: PostgresConnection): ProjectsP
         ...(data?.skills ? { skills: data.skills } : {}),
         // п.13: дефолтный агент/модель проекта и allowlist агентов/моделей.
         ...(data?.llm ? { llm: data.llm } : {}),
+        // Переопределение лимитов инструкций проекта (`maxChars`/`lazyMaxChars`).
+        ...(data?.instructions ? { instructions: data.instructions } : {}),
         statusMessages: [],
         plan: {
           version: 1,

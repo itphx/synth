@@ -2221,8 +2221,11 @@ O4a): в `_processMessage` один `const st = ...`, обращения — `st
   (ADR-070); per-turn мемоизация — `_resolveProjectInstructions(turnId)` в `engine/orchestrator.ts`.
   Уведомление об обрезке: ассеты `prompts/system/INSTRUCTIONS_TRUNCATED.{ru,en}.md` (override —
   `{userDataDir}/user/system/`), блок `instructions.truncated` (order 14) перед `instructions`
-  (order 15) при `status:'truncated'`; в lazy — в начало блока. Лимиты 60 000/20 000 — через
-  `GET/PUT/DELETE /api/v2/settings/instructions`; гейт — `pnpm agents:budget`.
+  (order 15) при `status:'truncated'`; в lazy — в начало блока; маркер перечисляет вырезанные
+  разделы. Лимиты — два уровня: инстансные дефолты 10 000/3 000/524 288
+  (`GET/PUT/DELETE /api/v2/settings/instructions`), проект перекрывает `maxChars`/`lazyMaxChars`
+  (`Project.instructions`, `/api/v2/projects/:id/instructions`); приоритет проект > runtime >
+  config > default (`resolveEffectiveInstructionsLimits`). Гейт — `pnpm agents:budget`.
 - `engine/file-signature.ts` — ADR-069 (R5) / ADR-126: `filesSignature`/`dirsSignature`
   (`id:floor(mtimeMs):size`, отсутствующий кандидат — маркер `!`) для ленивой инвалидации
   кэшей (общий со скиллами).

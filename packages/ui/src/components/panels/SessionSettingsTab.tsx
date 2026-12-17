@@ -17,9 +17,7 @@ import { useEntityEditStore } from '@/stores/entityEditStore'
 import { FieldTooltip, InfoField as Field } from '@/components/ui/settings'
 import { PanelBlock, PanelSection } from '@/components/panels/PanelSection'
 import { PanelTab, usePanelTabLoading } from '@/components/panels/PanelTab'
-import { ProjectInstructions } from '@/components/panels/ProjectInstructions'
 import { useWorktreesStore } from '@/stores/worktreesStore'
-import { useInstructionsStore } from '@/stores/instructionsStore'
 import { mcpRevisionForSession, useMcpStore } from '@/stores/mcpStore'
 import { skillsRevisionForSession, useSkillsStore } from '@/stores/skillsStore'
 import {
@@ -146,9 +144,6 @@ export function SessionSettingsTab() {
   const session = sessions.find((s) => s.id === sessionId)
   const sessionWorktreesCount = useWorktreesStore((state) =>
     session?.project_id ? state.byProject[session.project_id]?.length : undefined,
-  )
-  const sessionInstructionsCount = useInstructionsStore((state) =>
-    sessionId ? state.infoBySession[sessionId]?.files.length : undefined,
   )
   const projects = useProjectsStore(s => s.projects)
   const projectName = projects.find(p => p.id === session?.project_id)?.name
@@ -600,14 +595,6 @@ export function SessionSettingsTab() {
           <WorktreeSelector sessionId={session.id} projectId={session.project_id} />
         </PanelSection>
 
-        {/* ADR-069 §9.3: прозрачность проектных инструкций (AGENTS.md chain/sources) */}
-        <PanelSection
-          title={t('sessionTab.instructions.title')}
-          count={sessionInstructionsCount === undefined ? undefined : String(sessionInstructionsCount)}
-          testId="session-instructions-section"
-        >
-          <ProjectInstructions sessionId={session.id} />
-        </PanelSection>
         {/* Сессионные одобрения (ADR-029) */}
         <SessionAllowSection session={session} sessionId={sessionId} run={run} isPending={isPending} />
 

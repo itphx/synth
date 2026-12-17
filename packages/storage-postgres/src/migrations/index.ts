@@ -107,6 +107,10 @@ import {
   MIGRATION_065_PROJECT_INVARIANTS_LIST,
   MIGRATION_065_NAME,
 } from './065-project-invariants-list.js';
+import {
+  MIGRATION_066_PROJECT_INSTRUCTIONS,
+  MIGRATION_066_NAME,
+} from './066-project-instructions.js';
 
 /** Одна версионированная SQL-миграция. */
 export interface PostgresMigration {
@@ -233,6 +237,9 @@ export const MIGRATIONS: readonly PostgresMigration[] = [
   { version: 64, id: MIGRATION_064_NAME, sql: MIGRATION_064_PLUGIN_LOCK_REGISTRY },
   // Список инвариантов проекта (источник истины; `invariants` — производный текст).
   { version: 65, id: MIGRATION_065_NAME, sql: MIGRATION_065_PROJECT_INVARIANTS_LIST },
+  // Переопределение лимитов инструкций проекта (`projects.instructions`) —
+  // паритет с файловым backend (секция проекта).
+  { version: 66, id: MIGRATION_066_NAME, sql: MIGRATION_066_PROJECT_INSTRUCTIONS },
 ];
 
 /** Последняя (ожидаемая) версия схемы. */

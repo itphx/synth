@@ -194,11 +194,29 @@ export const stickyNotesLimitsSchema = z.object({
   maxChars: z.number().int().min(1).max(100000).default(2000),
 });
 
-/** Instance-wide лимиты проектных инструкций: кап chain-файла и lazy-подкаталогов. */
+/**
+ * Дефолтные лимиты проектных инструкций инстанса: кап chain-файла,
+ * lazy-подкаталогов и порог предупреждения о суммарном объёме.
+ */
 export const instructionsLimitsSchema = z.object({
-  maxChars: z.number().int().min(1000).max(500000).default(60000),
-  lazyMaxChars: z.number().int().min(1000).max(200000).default(20000),
+  maxChars: z.number().int().min(1000).max(500000).default(10000),
+  lazyMaxChars: z.number().int().min(1000).max(200000).default(3000),
+  totalMaxChars: z.number().int().min(1000).max(1000000).default(524288),
 });
+
+/**
+ * Проектное переопределение лимитов инструкций (`PUT /projects/:id/instructions`).
+ *
+ * Все поля optional: отсутствующее поле значение не меняет; `null` — сброс
+ * поля к дефолту инстанса (проектный слой для этого поля снимается).
+ *
+ * `totalMaxChars` здесь **нет**: это порог предупреждения о суммарном объёме
+ * инструкций — настройка инстанса, проект его не перекрывает.
+ */
+export const projectInstructionsUpdateSchema = z.object({
+  maxChars: z.number().int().min(1000).max(500000).nullable().optional(),
+  lazyMaxChars: z.number().int().min(1000).max(200000).nullable().optional(),
+}).strict();
 
 export const sessionSettingsSchema = z.object({
   provider: z.string().optional(),

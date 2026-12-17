@@ -19,7 +19,7 @@
 import { createHash } from 'node:crypto';
 import { access, mkdir, readFile, readdir, rename, stat, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, normalize, relative, resolve } from 'node:path';
-import { atomicWrite, globMatch, type InstructionSourceConfig, type InstructionsConfig } from '@itphx/synth-shared';
+import { atomicWrite, globMatch, type InstructionSourceConfig, type InstructionsConfig, type InstructionsLimits, type ProjectInstructionsSettings } from '@itphx/synth-shared';
 import { dirsSignature, filesSignature, type FileSignatureEntry } from '../file-signature.js';
 import { runGit } from '../tools/git.js';
 import {
@@ -35,6 +35,7 @@ import { egressFetch } from '../../security/tls.js';
 import type { HostResolver } from '../mcp/network-policy.js';
 import type { DictionaryRepository } from '../../storage/ports/dictionary-repository.js';
 import type { ExecutionPort } from '../../execution/ports/index.js';
+import { resolveEffectiveInstructionsLimits } from '../../storage/runtime-settings.js';
 
 /** Fallback-окно модели, если оно неизвестно (ADR-069 §5.1: разумный дефолт). */
 export const DEFAULT_INSTRUCTIONS_CONTEXT_WINDOW = 128_000;
@@ -163,8 +164,17 @@ export interface ProjectInstructionsResolveArgs {
   signal?: AbortSignal;
   /** Политика threat-scan (как у tool-контента, ADR-036). */
   injection?: { enabled: boolean; mode: InjectionPolicy };
-  /** Live-лимит инстанса (`instructions.maxChars`) — перебивает config.yaml. */
-  maxChars?: number;
+  /**
+   * Runtime-патч лимитов инстанса (`settings.json`/PG) — слой «runtime»
+   * приоритета. Эффективный кап вычисляется `resolveEffectiveInstructionsLimits`
+   * (проект > runtime > config > default).
+   */
+  limits?: Partial<InstructionsLimits>;
+  /**
+   * Проектное переопределение лимитов (`project.instructions`) — верхний слой
+   * приоритета над runtime инстанса (`totalMaxChars` проект не перекрывает).
+   */
+  projectLimits?: ProjectInstructionsSettings;
 }
 
 export interface ProjectInstructionsDeps {
@@ -700,7 +710,17 @@ export class ProjectInstructionsResolver {
     }
 
     // Общий кап на merged-цепочку: head/tail-обрезка с water-filling.
-    const cap = resolveInstructionsCap(config, args.contextWindow, args.maxChars);
+    // Эффективный кап — project > runtime > config > default (единый резолвер).
+    const effective = resolveEffectiveInstructionsLimits({
+      project: args.projectLimits,
+      runtime: args.limits,
+      config: {
+        maxChars: config.maxChars,
+        lazyMaxChars: config.lazy.maxChars,
+        totalMaxChars: config.totalMaxChars,
+      },
+    });
+    const cap = resolveInstructionsCap(config, args.contextWindow, effective.value.maxChars);
     const wrapperOverhead = INSTRUCTIONS_BLOCK_START.length + INSTRUCTIONS_BLOCK_END.length + 8;
     const headerReserve =
       scanned.reduce((sum, entry) => sum + entry.displayPath.length + 48, 0) + scanned.length * 3;

@@ -212,7 +212,11 @@ export interface SecurityAuditEntry {
   actor: string;
   scope: SecurityAuditScope;
   action: SecurityAuditAction;
-  source: 'runtime';
+  /**
+   * Слой, из которого пришло изменение: `runtime` — настройка инстанса
+   * (`settings.json`/PG), `project` — настройка проекта (`project.instructions`).
+   */
+  source: 'runtime' | 'project';
   before: unknown;
   after: unknown;
   version: number;

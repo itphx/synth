@@ -18,6 +18,7 @@ import { MESSAGES_PAGE_LIMIT } from '@/lib/api/messages'
 import { synthApi } from '@/lib/api/synthApi'
 import { forgetChatScroll } from '@/lib/chatScrollMemory'
 import type { MessageData } from '../../chatStore'
+import type { InstructionsLoadedPayload } from '../../instructionsStore'
 import type { SessionEventScope } from './context'
 import type { SessionData } from '@/lib/api/synthApi'
 
@@ -53,10 +54,15 @@ export function handleSessionEvents(scope: SessionEventScope): boolean {
         return true
       }
 
-      // ADR-069 §9.3: проектные инструкции загружены (initial/lazy) — обновляем
-      // снимок прозрачности для индикатора в правой панели.
+      // ADR-069 §9.3: проектные инструкции загружены (initial/lazy). Payload
+      // события — **фактически использованные** файлы (путь/символы/обрезан/
+      // заблокирован) и суммарный объём: из него живёт таблица «Статистика» и
+      // баннер над композером. Скан каталога (`load`) здесь не нужен — он не
+      // знает, что выбрал движок.
       case 'context.instructions_loaded': {
-        void useInstructionsStore.getState().load(sid)
+        useInstructionsStore
+          .getState()
+          .applyLoaded(sid, payload as InstructionsLoadedPayload)
         return true
       }
 

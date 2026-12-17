@@ -22,27 +22,41 @@
 
 ## Решение
 
-1. **Лимиты.** `instructions.maxChars` — кап merged-цепочки `AGENTS.md` (дефолт **60 000**
-   символов); `instructions.lazy.maxChars` — кап блока lazy-подкаталогов (дефолт **20 000**).
+1. **Лимиты — два уровня.** Инстансные значения — **дефолты**: `instructions.maxChars` (кап
+   merged-цепочки `AGENTS.md`) **10 000** символов, `instructions.lazy.maxChars` (кап
+   lazy-подкаталогов) **3 000**, `instructions.totalMaxChars` (порог предупреждения о суммарном
+   объёме, **не кап**) **524 288** (512 KiB — как `MAX_BYTES` в opencode). Проект перекрывает
+   **только** `maxChars`/`lazyMaxChars` (`Project.instructions`); `totalMaxChars` — инстансный.
    `windowRatio`/`minChars`/`maxCharsCeiling` помечены deprecated — применяются только если
    `maxChars` не задан, а он задан по умолчанию.
-2. **Runtime-настройка.** `GET/PUT/DELETE /api/v2/settings/instructions` →
-   `{limits:{maxChars,lazyMaxChars}, saved, defaults, source:'runtime'|'config'|'default',
-   restartRequired:false}`; границы `maxChars` 1 000…500 000, `lazyMaxChars` 1 000…200 000;
-   приоритет runtime (`settings.json`/PG) > `config.yaml` > default; применяется сразу (оркестратор
-   читает live-резолвер при каждой сборке блока); аудит `scope:'instructions'`; UI — блок
-   «Проектные инструкции» в разделе «Управление контекстом» (ADR-072).
-3. **Уведомление об обрезке.** Prompt-ассеты `prompts/system/INSTRUCTIONS_TRUNCATED.{ru,en}.md`
+2. **Runtime-настройка инстанса.** `GET/PUT/DELETE /api/v2/settings/instructions` →
+   `{limits:{maxChars,lazyMaxChars,totalMaxChars}, saved, defaults, source:'runtime'|'config'|'default',
+   restartRequired:false}`; границы `maxChars` 1 000…500 000, `lazyMaxChars` 1 000…200 000,
+   `totalMaxChars` 1 000…1 000 000; приоритет runtime (`settings.json`/PG) > `config.yaml` > default;
+   применяется сразу (оркестратор читает live-резолвер при каждой сборке блока); аудит
+   `scope:'instructions'`; UI — блок «Проектные инструкции» в разделе «Управление контекстом»
+   (ADR-072).
+3. **Проектные лимиты.** `GET/PUT/DELETE /api/v2/projects/:id/instructions` →
+   `{limits:{maxChars,lazyMaxChars}, saved, defaults, source:'project'|'runtime'|'config'|'default',
+   restartRequired:false}`; `null` в теле снимает поле, отсутствующее — не меняет; хранение —
+   `Project.instructions` (PG-миграция `066`, колонка `instructions` jsonb); права — чтение проекта /
+   `canEditProjectContent`; аудит `scope:'instructions'`, `source:'project'`. Приоритет эффективного
+   значения — **проект > runtime инстанса > config.yaml > дефолт схемы** (единый резолвер
+   `resolveEffectiveInstructionsLimits`). UI — блок на вкладке «Проект» правой панели.
+4. **Уведомление об обрезке.** Prompt-ассеты `prompts/system/INSTRUCTIONS_TRUNCATED.{ru,en}.md`
    (переопределяемые через `{userDataDir}/user/system/`, как `SCHEDULER.*.md`); composer добавляет
    блок `instructions.truncated` (тир `context`, order 14) перед блоком `instructions` (order 15)
    — только при `status:'truncated'` и без `systemPrompt`-override; в lazy-догрузке уведомление
-   ставится в начало блока, если обрезан хотя бы один файл.
-4. **Маркер границы** (конвенция контента): `<!-- agents-md:critical-end -->` + видимая цитата
+   ставится в начало блока, если обрезан хотя бы один файл. Маркер обрезки перечисляет
+   **вырезанные разделы** (`Omitted sections: …` — как `_omitted_headings` в hermes-agent).
+   Пользователю — баннер над композером при превышении `totalMaxChars` и таблица фактически
+   использованных файлов в «Статистике» (данные — из событий `context.instructions_loaded`).
+5. **Маркер границы** (конвенция контента): `<!-- agents-md:critical-end -->` + видимая цитата
    «⚠️ Граница лимита…»; часть файла до маркера обязана быть ≤ порога.
-5. **Гейт.** `scripts/agents-md-budget.mjs` + `scripts/agents-md-budget.json` (пороги `chain`
-   60 000 / `lazy` 20 000 символов, **без исключений** — решение владельца 2026-12-17),
-   `pnpm agents:budget`, переиспользуемый (`--root`/`--budget`); в CI подключается в job «gates»
-   рядом с `node scripts/size-budget.mjs` — после оптимизации контента.
+6. **Гейт.** `scripts/agents-md-budget.mjs` + `scripts/agents-md-budget.json` (пороги `chain`
+   60 000 / `lazy` 20 000 символов — **целевые для проекта Synth**, без исключений — решение
+   владельца 2026-12-17), `pnpm agents:budget`, переиспользуемый (`--root`/`--budget`); в CI
+   подключается в job «gates» рядом с `node scripts/size-budget.mjs` — после оптимизации контента.
 
 ## Альтернативы
 
@@ -66,14 +80,15 @@
 
 | Что | Где |
 |---|---|
-| Схема `instructionsLimitsSchema` и тип `InstructionsLimits` (границы/дефолты 60 000/20 000) | `packages/shared/src/schemas/index.ts`, `packages/shared/src/config/defaults.ts` |
-| Live-резолвер лимитов (`resolveInstructionsLimits`), `RuntimeSettings.instructionsLimits` | `packages/core/src/storage/runtime-settings.ts` |
+| Схема `instructionsLimitsSchema` и тип `InstructionsLimits` (дефолты 10 000/3 000/524 288) | `packages/shared/src/schemas/index.ts`, `packages/shared/src/config/defaults.ts` |
+| Live-резолвер лимитов (`resolveInstructionsLimits`, `resolveEffectiveInstructionsLimits`), `RuntimeSettings.instructionsLimits` | `packages/core/src/storage/runtime-settings.ts` |
 | Роут `GET/PUT/DELETE /api/v2/settings/instructions` (core и backend `mount-routes.ts`) | `packages/core/src/server/routes/settings-instructions.ts` |
-| Проброс `maxChars` в резолвер и lazy-загрузчик | `packages/core/src/engine/context/{instructions,lazy-instructions}.ts` |
+| Проектные лимиты: `Project.instructions`, роут `/projects/:id/instructions`, PG-миграция `066` | `packages/shared/src/types/project.ts`, `packages/core/src/server/routes/projects-instructions.ts`, `packages/storage-postgres/src/migrations/066-project-instructions.ts` |
+| Проброс эффективных лимитов в резолвер и lazy-загрузчик | `packages/core/src/engine/context/{instructions,lazy-instructions}.ts`, `packages/core/src/engine/orchestrator/prompt.ts` |
 | Уведомление об обрезке (ассеты, `getInstructionsTruncatedNotice`, блок `instructions.truncated` order 14) | `packages/core/prompts/system/INSTRUCTIONS_TRUNCATED.{ru,en}.md`, `packages/core/src/engine/context/{composer,config,lazy-instructions}.ts` |
-| UI «Проектные инструкции» (раздел «Управление контекстом») | `packages/ui/src/components/admin/InstructionsLimitsSettings.tsx`, `packages/ui/src/lib/api/instructionsLimits.ts` |
+| UI: настройки инстанса, проектные лимиты, таблица в «Статистике», баннер | `packages/ui/src/components/admin/InstructionsLimitsSettings.tsx`, `packages/ui/src/components/panels/project/ProjectInstructionsLimits.tsx`, `packages/ui/src/components/panels/stats/InstructionsSection.tsx`, `packages/ui/src/components/chat/InstructionsWarningPanel.tsx` |
 | Гейт | `scripts/agents-md-budget.mjs`, `scripts/agents-md-budget.json` |
-| Тесты | `packages/core/src/server/routes/settings-instructions.test.ts`, `packages/core/src/engine/context/{composer,config,lazy-instructions}.test.ts`, `packages/ui/src/components/admin/InstructionsLimitsSettings.test.tsx` |
+| Тесты | `packages/core/src/server/routes/{settings,projects}-instructions.test.ts`, `packages/core/src/engine/context/{composer,config,lazy-instructions}.test.ts`, `packages/ui/src/components/{admin/InstructionsLimitsSettings,panels/stats/InstructionsSection,panels/project/ProjectInstructionsLimits,chat/InstructionsWarningPanel}.test.tsx` |
 
 ## История
 

@@ -1,4 +1,5 @@
 import type { GitRepoConfig } from './git.js';
+import type { InstructionsLimits } from './prompt.js';
 
 // --- Project role ---
 
@@ -230,6 +231,21 @@ export interface ProjectMemorySettings {
 }
 
 /**
+ * Переопределение лимитов проектных инструкций на уровне проекта.
+ *
+ * Каждое поле необязательно и перекрывает соответствующий дефолт инстанса
+ * (`InstructionsLimits`); `null` в HTTP-входе означает «сброс поля к дефолту».
+ * Эффективное значение резолвится по приоритету **проект > runtime инстанса >
+ * config.yaml > дефолт схемы** (см. `resolveEffectiveInstructionsLimits` в core).
+ *
+ * `totalMaxChars` сюда **не входит**: это порог предупреждения о суммарном
+ * объёме инструкций — настройка инстанса, проект его не перекрывает.
+ */
+export type ProjectInstructionsSettings = Partial<
+  Pick<InstructionsLimits, 'maxChars' | 'lazyMaxChars'>
+>;
+
+/**
  * ADR-075: политика для абсолютного `project.workspace` вне `workspacesRoot`.
  * - `confirm` — путь разрешён только с явным подтверждением (`confirmOutsideRoot`);
  * - `deny` — путь запрещён (managed-развёртывание: жёстко).
@@ -295,6 +311,11 @@ export interface Project {
   memory?: ProjectMemorySettings;
   /** PROP-135 Ф6a: профиль исполнения проекта и потолок разрешённых профилей. */
   executor?: ProjectExecutorSettings;
+  /**
+   * Переопределение лимитов инструкций на уровне проекта; отсутствует —
+   * действуют дефолты инстанса (runtime > config.yaml > дефолт схемы).
+   */
+  instructions?: ProjectInstructionsSettings;
   /**
    * Дефолтный агент/модель проекта и allowlist агентов/моделей (п.13).
    * Отсутствует — поведение прежнее (дефолт инстанса, ограничений нет).

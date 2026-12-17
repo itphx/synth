@@ -30,6 +30,7 @@ import { METRIC_COLORS, addCost, addCostMap, costMapOrFallback, dash, pct, sumDe
 import { LastAnswerSection } from './stats/LastAnswerSection'
 import { SessionStatsSection } from './stats/SessionStatsSection'
 import { PromptCompositionSection } from './stats/PromptCompositionSection'
+import { InstructionsSection } from './stats/InstructionsSection'
 import { BuiltinToolsSection } from './stats/BuiltinToolsSection'
 import { McpServersSection } from './stats/McpServersSection'
 import { SkillsSection } from './stats/SkillsSection'
@@ -417,6 +418,10 @@ export const StatsTab: React.FC = () => {
       />
 
       <PromptCompositionSection promptInfo={promptInfo} />
+
+      {/* ADR-069 §9.3: фактически использованные файлы инструкций (из события
+          `context.instructions_loaded`, а не из скана каталога). */}
+      <InstructionsSection sessionId={activeSessionId} />
 
       {/* ADR-160: «Статистика памяти» — после «Состава промпта»; без активного
           провайдера (неактивен/отсутствует) и у remote-проекта (нет проектного

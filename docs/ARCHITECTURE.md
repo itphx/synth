@@ -394,11 +394,16 @@ synth/
   цепочки; URL — read-only fetch с TTL-кэшем `{dataDir}/instructions-cache` (без фонового таймера)
   и капом `maxBytes`.
 - **Обрезка:** head/tail (`headRatio`/`tailRatio`) с маркером
-  `[TRUNCATED: see <путь> — read_file(path, offset, limit)]`; кап — `instructions.maxChars`
-  (merged-цепочка, дефолт **60 000** символов) и `instructions.lazy.maxChars` (lazy-блок, дефолт
-  **20 000**), общий на цепочку; `windowRatio`/`minChars`/`maxCharsCeiling` — deprecated (динамика
-  от окна модели, применяется только без явного `maxChars`). Лимиты настраиваются runtime:
-  `GET/PUT/DELETE /api/v2/settings/instructions` (применяется сразу, аудит `scope:'instructions'`).
+  `[TRUNCATED: see <путь> — read_file(path, offset, limit). Omitted sections: …]` (перечень
+  вырезанных разделов — как `_omitted_headings` в hermes-agent); кап — `instructions.maxChars`
+  (merged-цепочка) и `instructions.lazy.maxChars` (lazy-подкаталоги). **Дефолты инстанса** —
+  **10 000** / **3 000** символов; проект перекрывает их (`Project.instructions`, роут
+  `/api/v2/projects/:id/instructions`), приоритет **проект > runtime инстанса > config.yaml >
+  дефолт схемы** (единый резолвер `resolveEffectiveInstructionsLimits`). `windowRatio`/
+  `minChars`/`maxCharsCeiling` — deprecated (динамика от окна модели, только без явного
+  `maxChars`). Лимиты настраиваются runtime: `GET/PUT/DELETE /api/v2/settings/instructions`
+  (применяется сразу, аудит `scope:'instructions'`); `totalMaxChars` (дефолт **524 288**) —
+  порог предупреждения о суммарном объёме, проект его не перекрывает.
 - **Уведомление об обрезке:** composer добавляет блок `instructions.truncated` (тир `context`,
   order 14) перед блоком `instructions` (order 15) при `status:'truncated'` и без
   `systemPrompt`-override — ассеты `prompts/system/INSTRUCTIONS_TRUNCATED.{ru,en}.md`
@@ -406,7 +411,9 @@ synth/
   в начало блока, если обрезан хотя бы один файл.
 - **Маркер границы** (конвенция контента): `<!-- agents-md:critical-end -->` — часть файла до
   маркера обязана влезать в порог; гейт `pnpm agents:budget` (`scripts/agents-md-budget.mjs` +
-  `scripts/agents-md-budget.json`, пороги 60 000 / 20 000, без исключений).
+  `scripts/agents-md-budget.json`, пороги 60 000 / 20 000 — целевые для проекта Synth, без
+  исключений). Пользователю: баннер над композером при превышении `totalMaxChars` и таблица
+  фактически использованных файлов в «Статистике» (события `context.instructions_loaded`).
 - **Threat-scan** (`engine/security/prompt-injection.ts`, ADR-036) до вставки: `block` — блок
   не грузится, `flag` — WARN-строка. Гейты — project-trust (ADR-126, общий с lazy) и
   install-tree guard (внутри дерева исходников Synth — `skipped-install-tree`).

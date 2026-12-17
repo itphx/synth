@@ -2109,6 +2109,14 @@ export { createProjectPlanRoutes } from './server/routes/project-plan.js';
 export type { ProjectPlanRoutesOptions } from './server/routes/project-plan.js';
 export { createProjectLogRoutes } from './server/routes/project-log.js';
 export type { ProjectLogRoutesOptions } from './server/routes/project-log.js';
+// Переопределение лимитов проектных инструкций (`/projects/:id/instructions`).
+export { createProjectInstructionsRoutes } from './server/routes/projects-instructions.js';
+export type {
+  ProjectInstructionsRoutesDeps,
+  ProjectInstructionsRoutesOptions,
+  ProjectInstructionsView,
+  ProjectInstructionsLimitsView,
+} from './server/routes/projects-instructions.js';
 export { createSessionTodoRoutes } from './server/routes/session-todos.js';
 export type { SessionTodoRoutesDeps } from './server/routes/session-todos.js';
 export {
@@ -3062,7 +3070,7 @@ export { createSkillBundleRoutes } from './server/routes/skill-bundles.js';
 export type { SkillBundleRoutesDeps, SkillBundleRoutesOptions, SkillBundleRoutesMessages } from './server/routes/skill-bundles.js';
 export { createSessionSkillScopeRoutes, createProjectSkillScopeRoutes, createSkillSettingsRoutes } from './server/routes/skill-scope.js';
 export type { SkillScopeRoutesDeps, SkillScopeRoutesOptions } from './server/routes/skill-scope.js';
-export { RuntimeSettingsStore, mergeLlmGatewayConfig, mergeSecurityConfig, mergeMcpNetworkPolicy, mergeEgressPolicy, mergeEventsConfig, mergeDecisionConfig, mergePluginsConfig, resolveAttachmentsSettings, createLiveAttachmentsSettings, mergeModalityModels, resolveContextWindowPolicy, createLiveContextWindowPolicy, resolveSubagentMaxInputTokens, createLiveSubagentMaxInputTokens, resolveSessionOpsPerMinute, createLiveSessionOpsPerMinute, SESSION_OPS_PER_MINUTE_ENV, resolveSessionMaxAge, createLiveSessionMaxAge, SESSION_MAX_AGE_MINUTES_ENV, resolveBackgroundConfig, createLiveBackgroundSettings, DEFAULT_BACKGROUND_CONFIG, BACKGROUND_SETTINGS_FIELDS, resolveContextDefaults, createLiveContextDefaults, DEFAULT_CONTEXT_DEFAULTS, resolveStickyNotesLimits, createLiveStickyNotesLimits, DEFAULT_STICKY_NOTES_LIMITS, resolveInstructionsLimits, createLiveInstructionsLimits, DEFAULT_INSTRUCTIONS_LIMITS, resolveSshMode, createLiveSshMode, SSH_MODE_ENV, SSH_MODE_VALUES, DEFAULT_SSH_MODE, resolveAuditSettings, createLiveAuditSettings, AUDIT_PERMISSION_MODES, DEFAULT_AUDIT_PERMISSION_MODE, DEFAULT_AUDIT_RETENTION_DAYS, AUDIT_RETENTION_DAYS_RANGE, AUDIT_PERMISSION_MODE_ENV, AUDIT_RETENTION_DAYS_ENV, AUDIT_SETTINGS_FIELDS, resolvePermissionRules, createLivePermissionSettings } from './storage/runtime-settings.js';
+export { RuntimeSettingsStore, mergeLlmGatewayConfig, mergeSecurityConfig, mergeMcpNetworkPolicy, mergeEgressPolicy, mergeEventsConfig, mergeDecisionConfig, mergePluginsConfig, resolveAttachmentsSettings, createLiveAttachmentsSettings, mergeModalityModels, resolveContextWindowPolicy, createLiveContextWindowPolicy, resolveSubagentMaxInputTokens, createLiveSubagentMaxInputTokens, resolveSessionOpsPerMinute, createLiveSessionOpsPerMinute, SESSION_OPS_PER_MINUTE_ENV, resolveSessionMaxAge, createLiveSessionMaxAge, SESSION_MAX_AGE_MINUTES_ENV, resolveBackgroundConfig, createLiveBackgroundSettings, DEFAULT_BACKGROUND_CONFIG, BACKGROUND_SETTINGS_FIELDS, resolveContextDefaults, createLiveContextDefaults, DEFAULT_CONTEXT_DEFAULTS, resolveStickyNotesLimits, createLiveStickyNotesLimits, DEFAULT_STICKY_NOTES_LIMITS, resolveInstructionsLimits, createLiveInstructionsLimits, DEFAULT_INSTRUCTIONS_LIMITS, resolveEffectiveInstructionsLimits, resolveSshMode, createLiveSshMode, SSH_MODE_ENV, SSH_MODE_VALUES, DEFAULT_SSH_MODE, resolveAuditSettings, createLiveAuditSettings, AUDIT_PERMISSION_MODES, DEFAULT_AUDIT_PERMISSION_MODE, DEFAULT_AUDIT_RETENTION_DAYS, AUDIT_RETENTION_DAYS_RANGE, AUDIT_PERMISSION_MODE_ENV, AUDIT_RETENTION_DAYS_ENV, AUDIT_SETTINGS_FIELDS, resolvePermissionRules, createLivePermissionSettings } from './storage/runtime-settings.js';
 export type {
   AuditRuntimeSettings,
   AuditPermissionMode,
@@ -3119,7 +3127,7 @@ export type {
   SshModeSource,
 } from './storage/runtime-settings.js';
 export type { LiveSubagentMaxInputTokens, ResolvedSubagentMaxInputTokens, LiveSessionOpsPerMinute, ResolvedSessionOpsPerMinute, SessionOpsPerMinuteSource, LiveSessionMaxAge, ResolvedSessionMaxAge, SessionMaxAgeSource, AuthRuntimeSettings } from './storage/runtime-settings.js';
-export type { RuntimeSettings, LlmGatewayRuntimeSettings, EventsRuntimeSettings, DecisionRuntimeSettings, MetricsRuntimeSettings, DefaultModelPair, AttachmentsSettings, AttachmentsConfigInput, AttachmentsRuntimeSettings, CompressionRuntimePatch, ThumbnailRuntimePatch, ModalityModelsRuntimePatch, AttachmentsSource, ResolvedAttachmentsSettings, LiveAttachmentsSettings, ContextWindowSource, ResolvedContextWindowPolicy, LiveContextWindowPolicy, ContextDefaultsSource, ResolvedContextDefaults, LiveContextDefaults, StickyNotesLimitsSource, ResolvedStickyNotesLimits, LiveStickyNotesLimits, InstructionsLimitsSource, ResolvedInstructionsLimits, LiveInstructionsLimits } from './storage/runtime-settings.js';
+export type { RuntimeSettings, LlmGatewayRuntimeSettings, EventsRuntimeSettings, DecisionRuntimeSettings, MetricsRuntimeSettings, DefaultModelPair, AttachmentsSettings, AttachmentsConfigInput, AttachmentsRuntimeSettings, CompressionRuntimePatch, ThumbnailRuntimePatch, ModalityModelsRuntimePatch, AttachmentsSource, ResolvedAttachmentsSettings, LiveAttachmentsSettings, ContextWindowSource, ResolvedContextWindowPolicy, LiveContextWindowPolicy, ContextDefaultsSource, ResolvedContextDefaults, LiveContextDefaults, StickyNotesLimitsSource, ResolvedStickyNotesLimits, LiveStickyNotesLimits, InstructionsLimitsSource, ResolvedInstructionsLimits, LiveInstructionsLimits, EffectiveInstructionsLimitsSource, ResolvedEffectiveInstructionsLimits } from './storage/runtime-settings.js';
 export { estimateTokens, calibrateCharsPerToken, RATIO_EWMA_ALPHA } from './engine/context/token-ratio.js';
 export { createLocalAuth, hasSessionCookieHeader } from './auth/local.js';
 export type { AuthKit, LocalAuthConfig, SessionCookiePayloadV3 } from './auth/local.js';

@@ -1,14 +1,17 @@
 // Проектные инструкции (AGENTS.md): лимиты уровня инстанса (`context.instructions`).
 //
 // Настройка уровня инстанса (`GET/PUT/DELETE /api/v2/settings/instructions`):
-// сколько символов корневого файла попадает в контекст (`maxChars`) и сколько
-// символов инструкций подкаталога подгружается в результат тула (`lazyMaxChars`).
+// сколько символов корневого файла попадает в контекст (`maxChars`), сколько
+// символов инструкций подкаталога подгружается в результат тула (`lazyMaxChars`)
+// и с какого суммарного объёма показывать предупреждение над композером
+// (`totalMaxChars` — жёсткий порог, а не лимит чтения).
 // Сервер проверяет лимиты на чтении инструкций, клиент — заранее, чтобы не
 // отправлять заведомо отклоняемое значение.
 //
 // UI-правило: неизвестный ответ/ошибка/404 (старый сервер, гибрид) — работаем
-// с дефолтами `60000/20000` и не падаем.
+// с дефолтами `10000/3000/524288` и не падаем.
 
+import { useEffect, useSyncExternalStore } from 'react'
 import { BASE_URL, fetchJSON } from './base'
 
 /** Лимиты проектных инструкций уровня инстанса. */
@@ -17,6 +20,11 @@ export interface InstructionsLimits {
   maxChars: number
   /** Максимум символов инструкций подкаталога, подгружаемых в результат тула. */
   lazyMaxChars: number
+  /**
+   * Порог предупреждения: суммарный объём загруженных инструкций, выше которого
+   * над композером показывается баннер. Не лимит чтения — только сигнал.
+   */
+  totalMaxChars: number
 }
 
 /** Источник эффективного значения (runtime > config > default). */
@@ -38,14 +46,16 @@ export interface InstructionsLimitsSettings {
 
 /** Дефолт, когда API недоступен/не знает настройки. */
 export const DEFAULT_INSTRUCTIONS_LIMITS: InstructionsLimits = {
-  maxChars: 60_000,
-  lazyMaxChars: 20_000,
+  maxChars: 10_000,
+  lazyMaxChars: 3_000,
+  totalMaxChars: 524_288,
 }
 
 /** Допустимые границы полей (валидация до PUT и подсказки в UI). */
 export const INSTRUCTIONS_LIMITS_BOUNDS: Record<keyof InstructionsLimits, { min: number; max: number }> = {
   maxChars: { min: 1_000, max: 500_000 },
   lazyMaxChars: { min: 1_000, max: 200_000 },
+  totalMaxChars: { min: 1_000, max: 1_000_000 },
 }
 
 function isPositiveInteger(value: unknown): value is number {
@@ -66,6 +76,9 @@ function normalizeLimits(raw: unknown): InstructionsLimits {
     lazyMaxChars: isPositiveInteger(body.lazyMaxChars)
       ? body.lazyMaxChars
       : DEFAULT_INSTRUCTIONS_LIMITS.lazyMaxChars,
+    totalMaxChars: isPositiveInteger(body.totalMaxChars)
+      ? body.totalMaxChars
+      : DEFAULT_INSTRUCTIONS_LIMITS.totalMaxChars,
   }
 }
 
@@ -75,6 +88,7 @@ function normalizeSaved(raw: unknown): Partial<InstructionsLimits> | null {
   const saved: Partial<InstructionsLimits> = {}
   if (isPositiveInteger(body.maxChars)) saved.maxChars = body.maxChars
   if (isPositiveInteger(body.lazyMaxChars)) saved.lazyMaxChars = body.lazyMaxChars
+  if (isPositiveInteger(body.totalMaxChars)) saved.totalMaxChars = body.totalMaxChars
   return Object.keys(saved).length > 0 ? saved : null
 }
 
@@ -116,7 +130,9 @@ export async function putInstructionsLimits(
     method: 'PUT',
     body: JSON.stringify({ limits: patch }),
   })
-  return normalizeSettings(raw)
+  const settings = normalizeSettings(raw)
+  syncCache(settings.limits)
+  return settings
 }
 
 /**
@@ -126,5 +142,94 @@ export async function deleteInstructionsLimits(): Promise<InstructionsLimitsSett
   const raw = await fetchJSON<Record<string, unknown>>(`${BASE_URL}/settings/instructions`, {
     method: 'DELETE',
   })
-  return normalizeSettings(raw)
+  const settings = normalizeSettings(raw)
+  syncCache(settings.limits)
+  return settings
+}
+
+/**
+ * `GET /settings/instructions`. Любая ошибка (сеть, 404, старый сервер) — `null`:
+ * вызывающий берёт дефолт, а не показывает ложный порог.
+ */
+export async function getInstructionsLimits(): Promise<InstructionsLimitsSettings | null> {
+  try {
+    return await fetchInstructionsLimits()
+  } catch {
+    return null
+  }
+}
+
+// --- Кэш на модуль -----------------------------------------------------------
+// Порог предупреждения — инстанс-настройка, а не поток данных: читается один раз
+// за жизнь вкладки. Повторный `GET` на каждый баннер/панель был бы лишним трафиком.
+
+let cachedLimits: InstructionsLimits | null = null
+let inflight: Promise<InstructionsLimits> | null = null
+const listeners = new Set<() => void>()
+
+function emit(): void {
+  for (const listener of listeners) listener()
+}
+
+/** Обновляет модульный кэш после успешной мутации и будит подписчиков. */
+function syncCache(limits: InstructionsLimits): void {
+  cachedLimits = limits
+  emit()
+}
+
+/** Текущий порог предупреждения (для тестов и не-React потребителей). */
+export function getInstructionsTotalLimit(): number {
+  return (cachedLimits ?? DEFAULT_INSTRUCTIONS_LIMITS).totalMaxChars
+}
+
+/** Загружает лимиты (идемпотентно; ошибка → дефолт). */
+export async function loadInstructionsLimits(): Promise<InstructionsLimits> {
+  if (cachedLimits !== null) return cachedLimits
+  if (!inflight) {
+    inflight = getInstructionsLimits()
+      .then((settings) => {
+        cachedLimits = settings?.limits ?? DEFAULT_INSTRUCTIONS_LIMITS
+        emit()
+        return cachedLimits
+      })
+      .finally(() => {
+        inflight = null
+      })
+  }
+  return inflight
+}
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener)
+  return () => {
+    listeners.delete(listener)
+  }
+}
+
+/**
+ * Порог предупреждения о суммарном объёме инструкций (live, дефолт 524 288).
+ *
+ * Нужен баннеру над композером: он сравнивает `totalBySession` с этим числом.
+ * Пока настройка не загрузилась — действует дефолт (баннер не «прыгает»).
+ */
+export function useInstructionsTotalLimit(): number {
+  const limit = useSyncExternalStore(
+    subscribe,
+    getInstructionsTotalLimit,
+    getInstructionsTotalLimit,
+  )
+  useEffect(() => {
+    void loadInstructionsLimits()
+  }, [])
+  return limit
+}
+
+/**
+ * Сброс кэша — только для тестов (лимиты живут на модуль). Аргумент позволяет
+ * задать значение без похода в API.
+ */
+export function resetInstructionsLimitsCache(limits: InstructionsLimits | null = null): void {
+  cachedLimits = limits
+  inflight = null
+  emit()
 }

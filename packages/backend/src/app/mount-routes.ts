@@ -78,6 +78,8 @@ import {
   createMetaRoutes,
   createOAuthRoutes, bindCredentialToConnector, syncMcpManagerFromRegistry,
   createProjectPlanRoutes, createProjectLogRoutes,
+  // Переопределение лимитов проектных инструкций (`/projects/:id/instructions`).
+  createProjectInstructionsRoutes,
   resolveProjectWorkspace,
   resolvePluginServerPolicy,
   // PROP-135 Ф6a: каталог профилей исполнения — валидация проектных/сессионных
@@ -402,6 +404,41 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
         remoteUnavailable: (c) => t('errors.unavailable.remoteProject', undefined, c),
       },
       sessionManager,
+      eventBus,
+    },
+  ));
+
+  // Переопределение лимитов проектных инструкций (`/projects/:id/instructions`):
+  // проектный слой поверх runtime/config инстанса (project > runtime > config >
+  // default). Применяется сразу — оркестратор читает резолвер на каждый ход.
+  // Managed RBAC: чтение — право чтения проекта, запись — право изменения
+  // содержимого (`canEditProjectContent`), как у журнала/инвариантов.
+  app.route('/api/v2/projects', createProjectInstructionsRoutes(
+    { requireAuth: auth.requireAuth },
+    projectStore,
+    {
+      live: deps.instructionsLimitsSettings,
+      config: config.synth.instructions
+        ? {
+            maxChars: config.synth.instructions.maxChars,
+            lazyMaxChars: config.synth.instructions.lazy.maxChars,
+            totalMaxChars: config.synth.instructions.totalMaxChars,
+          }
+        : undefined,
+      securityAudit,
+    },
+    {
+      canRead: async (c, project, userId) =>
+        projectAccess.canReadProject(c as never, project, userId),
+      canEditContent: async (c, project, userId) =>
+        projectAccess.canEditProjectContent(c as never, project, userId),
+      getCurrentUserId: async (c) => (await auth.getCurrentUser(c))?.id ?? '',
+      messages: {
+        notFound: (c) => t('errors.notFound.project', undefined, c),
+        forbidden: (c) => t('auth.forbidden', undefined, c),
+        invalidBody: (c) => t('errors.validation.invalidLogBody', undefined, c),
+        remoteUnavailable: (c) => t('errors.unavailable.remoteProject', undefined, c),
+      },
       eventBus,
     },
   ));

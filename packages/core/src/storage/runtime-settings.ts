@@ -1,7 +1,7 @@
 import { readFile, writeFile, rename, mkdir } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { atomicWrite, AsyncLock } from '@itphx/synth-shared';
-import type { EgressPolicy, EgressPolicyScope, WebhooksEgressPolicy, McpServerToolSettings, LLMGatewayConfig, McpNetworkPolicy, PermissionConfig, PermissionRule, SecurityConfig, ToolsPolicy, ToolsDisabledConfig, SkillsDisabledRequest, WorkspaceOutsideRootPolicy, SynthConfig, DecisionConfig, ProxyConfig, PluginsConfig, AttachmentsConfig, AttachmentFamily, ModalityModelAssignments, ModalityModelRef, ContextWindowPolicy, ContextDefaults, StickyNotesLimits, InstructionsLimits, SshMode, ExecutionRuntimeSettings, BudgetsConfig } from '@itphx/synth-shared';
+import type { EgressPolicy, EgressPolicyScope, WebhooksEgressPolicy, McpServerToolSettings, LLMGatewayConfig, McpNetworkPolicy, PermissionConfig, PermissionRule, SecurityConfig, ToolsPolicy, ToolsDisabledConfig, SkillsDisabledRequest, WorkspaceOutsideRootPolicy, SynthConfig, DecisionConfig, ProxyConfig, PluginsConfig, AttachmentsConfig, AttachmentFamily, ModalityModelAssignments, ModalityModelRef, ContextWindowPolicy, ContextDefaults, StickyNotesLimits, InstructionsLimits, ProjectInstructionsSettings, SshMode, ExecutionRuntimeSettings, BudgetsConfig } from '@itphx/synth-shared';
 import type { BackgroundConfig, RecoveryConfig } from '@itphx/synth-shared/config';
 import { ATTACHMENT_FAMILIES, CONTEXT_WINDOW_POLICIES, DEFAULT_LLM_GATEWAY_RATE_LIMIT, DEFAULT_LLM_FILTER_TIMEOUT_MS, DEFAULT_PLUGIN_REGISTRY, DEFAULT_PLUGIN_TRUSTED_REGISTRIES, normalizePluginRegistry, SSH_MODES } from '@itphx/synth-shared';
 import { defaultConfig, parseAttachmentsModalities, parseExecutionRuntimeSettings, DEFAULT_SUBAGENT_MAX_INPUT_TOKENS, DEFAULT_SESSION_OPS_PER_MINUTE, DEFAULT_SESSION_MAX_AGE_MINUTES, SESSION_MAX_AGE_MINUTES_RANGE, DEFAULT_PROMPT_INJECTION_CONFIG, ENV_OVERRIDES, envOverrideName, parseEnvValue } from '@itphx/synth-shared/config';
@@ -1792,6 +1792,12 @@ export function createLiveStickyNotesLimits(params: {
  */
 export type InstructionsLimitsSource = 'runtime' | 'config' | 'default';
 
+/**
+ * Источник эффективных лимитов с проектным слоем:
+ * **project > runtime > config.yaml > default схемы**.
+ */
+export type EffectiveInstructionsLimitsSource = 'project' | InstructionsLimitsSource;
+
 /** Результат резолвинга `instructions` (runtime > config > default). */
 export interface ResolvedInstructionsLimits {
   value: InstructionsLimits;
@@ -1799,11 +1805,56 @@ export interface ResolvedInstructionsLimits {
   defaultsSource: Exclude<InstructionsLimitsSource, 'runtime'>;
 }
 
-/** Лимиты схемы — совпадают с дефолтами `instructionsLimitsSchema`. */
+/** Результат резолвинга лимитов с проектным слоем. */
+export interface ResolvedEffectiveInstructionsLimits {
+  value: InstructionsLimits;
+  source: EffectiveInstructionsLimitsSource;
+}
+
+/** Дефолты схемы — совпадают с дефолтами `instructionsLimitsSchema`. */
 export const DEFAULT_INSTRUCTIONS_LIMITS: InstructionsLimits = {
-  maxChars: 60_000,
-  lazyMaxChars: 20_000,
+  maxChars: 10_000,
+  lazyMaxChars: 3_000,
+  // 512 KiB — как `MAX_BYTES` в эталоне (refs/opencode/.../session/instructions.ts).
+  totalMaxChars: 524_288,
 };
+
+/**
+ * Эффективные лимиты инструкций с проектным слоем — приоритет
+ * **project > runtime > config.yaml > default схемы**.
+ *
+ * Каждый слой — `Partial<InstructionsLimits>`: отсутствующее поле у более
+ * приоритетного слоя наследуется из нижнего. Чистая функция (без I/O): ею
+ * пользуются и резолвер проектных инструкций (движок), и роут
+ * `/projects/:id/instructions`, поэтому приоритет не может разъехаться.
+ *
+ * `totalMaxChars` — **только инстансная** настройка (порог предупреждения о
+ * суммарном объёме инструкций): проектный слой его не перекрывает, поэтому
+ * тип проектного слоя — `ProjectInstructionsSettings` (без этого поля).
+ */
+export function resolveEffectiveInstructionsLimits(
+  params: {
+    project?: ProjectInstructionsSettings;
+    runtime?: Partial<InstructionsLimits>;
+    config?: Partial<InstructionsLimits>;
+  } = {},
+): ResolvedEffectiveInstructionsLimits {
+  const { project, runtime, config } = params;
+  const hasProject = !!project && Object.keys(project).length > 0;
+  const hasRuntime = !!runtime && Object.keys(runtime).length > 0;
+  const hasConfig = !!config && Object.keys(config).length > 0;
+  const value: InstructionsLimits = {
+    maxChars: project?.maxChars ?? runtime?.maxChars ?? config?.maxChars ?? DEFAULT_INSTRUCTIONS_LIMITS.maxChars,
+    lazyMaxChars:
+      project?.lazyMaxChars ?? runtime?.lazyMaxChars ?? config?.lazyMaxChars ?? DEFAULT_INSTRUCTIONS_LIMITS.lazyMaxChars,
+    // Проектного слоя нет: порог предупреждения — настройка инстанса.
+    totalMaxChars: runtime?.totalMaxChars ?? config?.totalMaxChars ?? DEFAULT_INSTRUCTIONS_LIMITS.totalMaxChars,
+  };
+  return {
+    value,
+    source: hasProject ? 'project' : hasRuntime ? 'runtime' : hasConfig ? 'config' : 'default',
+  };
+}
 
 /**
  * Эффективные лимиты инструкций: runtime-патч мёржится поверх config.yaml,
@@ -1814,15 +1865,15 @@ export function resolveInstructionsLimits(
   configValue?: Partial<InstructionsLimits>,
   runtimeValue?: Partial<InstructionsLimits>,
 ): ResolvedInstructionsLimits {
+  const resolved = resolveEffectiveInstructionsLimits({
+    project: undefined,
+    runtime: runtimeValue,
+    config: configValue,
+  });
   const hasConfig = !!configValue && Object.keys(configValue).length > 0;
-  const hasRuntime = !!runtimeValue && Object.keys(runtimeValue).length > 0;
   return {
-    value: {
-      maxChars: runtimeValue?.maxChars ?? configValue?.maxChars ?? DEFAULT_INSTRUCTIONS_LIMITS.maxChars,
-      lazyMaxChars:
-        runtimeValue?.lazyMaxChars ?? configValue?.lazyMaxChars ?? DEFAULT_INSTRUCTIONS_LIMITS.lazyMaxChars,
-    },
-    source: hasRuntime ? 'runtime' : hasConfig ? 'config' : 'default',
+    value: resolved.value,
+    source: resolved.source as InstructionsLimitsSource,
     defaultsSource: hasConfig ? 'config' : 'default',
   };
 }
@@ -1833,6 +1884,8 @@ export interface LiveInstructionsLimits {
   setRuntime(next: Partial<InstructionsLimits> | undefined): void;
   resolve(): ResolvedInstructionsLimits;
   getLimits(): InstructionsLimits;
+  /** Эффективные лимиты с проектным слоем (project > runtime > config > default). */
+  resolveWithProject(project?: ProjectInstructionsSettings): ResolvedEffectiveInstructionsLimits;
 }
 
 /** Собрать живое состояние лимитов инструкций. */
@@ -1849,6 +1902,8 @@ export function createLiveInstructionsLimits(params: {
     },
     resolve,
     getLimits: () => resolve().value,
+    resolveWithProject: (project) =>
+      resolveEffectiveInstructionsLimits({ project, runtime, config: params.config }),
   };
 }
 

@@ -58,6 +58,7 @@ const PANEL_FILES = [
   'src/components/panels/stats/LastAnswerSection.tsx',
   'src/components/panels/stats/SessionStatsSection.tsx',
   'src/components/panels/stats/PromptCompositionSection.tsx',
+  'src/components/panels/stats/InstructionsSection.tsx',
   'src/components/panels/stats/BuiltinToolsSection.tsx',
   'src/components/panels/stats/McpServersSection.tsx',
   'src/components/panels/stats/SkillsSection.tsx',
@@ -80,10 +81,10 @@ const PANEL_FILES = [
   'src/components/panels/project/ProjectMcpBlock.tsx',
   'src/components/panels/project/ProjectSkillsBlock.tsx',
   'src/components/panels/project/ProjectAccessBlock.tsx',
+  'src/components/panels/project/ProjectInstructionsLimits.tsx',
   'src/components/panels/project/ProjectOwnershipBlock.tsx',
   'src/components/panels/project/InvariantsSection.tsx',
   'src/components/panels/project/ProjectJournalPreview.tsx',
-  'src/components/panels/ProjectInstructions.tsx',
   'src/components/panels/work/TodoSummary.tsx',
   'src/components/snippets/SnippetScopeEditor.tsx',
   'src/components/vault/SecretForm.tsx',
@@ -124,8 +125,6 @@ const LIST_FILES = [
  * запись роняет обратная проверка.
  */
 const PAGINATION_ALLOWLIST: Readonly<Record<string, string>> = {
-  'src/components/panels/ProjectInstructions.tsx':
-    'фиксированный набор файлов инструкций (AGENTS.md и подключённые URL), не растущий список',
   'src/components/snippets/SnippetScopeEditor.tsx':
     'сниппеты скоупа — общий компонент настроек и панели, небольшой полный набор',
   'src/components/vault/SecretsList.tsx':

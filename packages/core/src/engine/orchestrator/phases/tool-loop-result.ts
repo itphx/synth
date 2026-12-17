@@ -27,6 +27,7 @@
 import type {
   PermissionConfig,
   PermissionDecision,
+  Project,
   PromptInjectionConfig,
   Session,
   ToolDefinition,
@@ -217,6 +218,8 @@ export interface ToolCallRuntimeArgs {
   language: string;
   workingDir: () => string;
   allowedRoots: () => string[] | undefined;
+  /** Текущий проект хода (может меняться `project_*` того же батча) — для лимитов инструкций. */
+  project: () => Project | null;
 }
 
 /** Зависимости рантайма вызова — среда оркестратора явно (швы замыканиями). */
@@ -270,7 +273,7 @@ export function createToolCallRuntime(
   args: ToolCallRuntimeArgs,
   deps: ToolCallRuntimeDeps,
 ): ToolCallRuntime {
-  const { st, session, streamId, publishChunk, agentRole, language, workingDir, allowedRoots } = args;
+  const { st, session, streamId, publishChunk, agentRole, language, workingDir, allowedRoots, project } = args;
   const { promptInjection, dictionaryStore, lazyInstructions, instructionsLimits, instructionsInjectionPolicy, publish } = deps;
 
   /**
@@ -412,7 +415,9 @@ export function createToolCallRuntime(
           workspace: workingDir(),
           language,
           injection: instructionsInjectionPolicy(),
-          maxChars: instructionsLimits?.getLimits().lazyMaxChars,
+          // Эффективный лимит lazy-догрузки (`lazyMaxChars`): project > runtime >
+          // config > default — тем же резолвером, что у merged-цепочки.
+          maxChars: instructionsLimits?.resolveWithProject(project()?.instructions).value.lazyMaxChars,
         });
         if (lazy.block) {
           toolResult = {

@@ -22,7 +22,7 @@ import { QuestionDock } from './QuestionDock'
 import { StickyNotesPanel } from './StickyNotesPanel'
 import { StreamErrorPanel } from './StreamErrorPanel'
 import { CompletedSessionBanner } from './CompletedSessionBanner'
-import { ContextWarningPanel } from './ContextWarningPanel'
+import { ComposerBanners } from './ComposerBanners'
 import {
   useContextWindowUsage,
   useContextWindowWarning,
@@ -1370,7 +1370,7 @@ export function ChatTab({ tab }: ChatTabProps) {
               isStreaming={isStreaming}
               expanded={inputExpanded}
               onToggleExpand={() => setInputExpanded((v) => !v)}
-              banner={<ContextWarningPanel sessionId={sessionId} />}
+              banner={<ComposerBanners sessionId={sessionId} />}
             >
               <PermissionRequestBar sessionId={sessionId} />
               <QuestionDock sessionId={sessionId} />

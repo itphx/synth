@@ -47,7 +47,7 @@ function createAudit(): SecurityAuditRepository & { entries: SecurityAuditEntry[
 
 interface AppOptions {
   dataDir: string;
-  config?: { maxChars?: number; lazyMaxChars?: number };
+  config?: { maxChars?: number; lazyMaxChars?: number; totalMaxChars?: number };
   audit?: SecurityAuditRepository;
   writeGuard?: (c: Context, next: Next) => Promise<Response | void>;
   readGuard?: (c: Context, next: Next) => Promise<Response | void>;
@@ -109,9 +109,9 @@ describe('createInstructionsSettingsRoutes', () => {
     const { app } = createApp({ dataDir });
     const body = await json(await app.request('/api/v2/settings/instructions'));
     expect(body).toEqual({
-      limits: { maxChars: 60_000, lazyMaxChars: 20_000 },
+      limits: { maxChars: 10_000, lazyMaxChars: 3_000, totalMaxChars: 524_288 },
       saved: null,
-      defaults: { maxChars: 60_000, lazyMaxChars: 20_000 },
+      defaults: { maxChars: 10_000, lazyMaxChars: 3_000, totalMaxChars: 524_288 },
       source: 'default',
       restartRequired: false,
     });
@@ -120,8 +120,8 @@ describe('createInstructionsSettingsRoutes', () => {
   it('config.yaml как база: источник config, defaults = config', async () => {
     const { app } = createApp({ dataDir, config: { maxChars: 80_000 } });
     const body = await json(await app.request('/api/v2/settings/instructions'));
-    expect(body.limits).toEqual({ maxChars: 80_000, lazyMaxChars: 20_000 });
-    expect(body.defaults).toEqual({ maxChars: 80_000, lazyMaxChars: 20_000 });
+    expect(body.limits).toEqual({ maxChars: 80_000, lazyMaxChars: 3_000, totalMaxChars: 524_288 });
+    expect(body.defaults).toEqual({ maxChars: 80_000, lazyMaxChars: 3_000, totalMaxChars: 524_288 });
     expect(body.source).toBe('config');
   });
 
@@ -130,18 +130,18 @@ describe('createInstructionsSettingsRoutes', () => {
     const res = await put(app, { limits: { lazyMaxChars: 40_000 } });
     expect(res.status).toBe(200);
     const body = await json(res);
-    expect(body.limits).toEqual({ maxChars: 80_000, lazyMaxChars: 40_000 });
+    expect(body.limits).toEqual({ maxChars: 80_000, lazyMaxChars: 40_000, totalMaxChars: 524_288 });
     expect(body.saved).toEqual({ lazyMaxChars: 40_000 });
     expect(body.source).toBe('runtime');
     // Live-состояние обновилось — следующий ход видит лимит.
-    expect(live.getLimits()).toEqual({ maxChars: 80_000, lazyMaxChars: 40_000 });
+    expect(live.getLimits()).toEqual({ maxChars: 80_000, lazyMaxChars: 40_000, totalMaxChars: 524_288 });
   });
 
   it('PUT: повторный патч мёржится с сохранённым runtime-значением', async () => {
     const { app } = createApp({ dataDir });
     await put(app, { limits: { maxChars: 70_000 } });
     const body = await json(await put(app, { limits: { lazyMaxChars: 30_000 } }));
-    expect(body.limits).toEqual({ maxChars: 70_000, lazyMaxChars: 30_000 });
+    expect(body.limits).toEqual({ maxChars: 70_000, lazyMaxChars: 30_000, totalMaxChars: 524_288 });
     expect(body.saved).toEqual({ maxChars: 70_000, lazyMaxChars: 30_000 });
   });
 
@@ -171,9 +171,9 @@ describe('createInstructionsSettingsRoutes', () => {
 
   it('PUT: границы включительно (1000..500000 / 1000..200000)', async () => {
     const { app } = createApp({ dataDir });
-    const res = await put(app, { limits: { maxChars: 500_000, lazyMaxChars: 200_000 } });
+    const res = await put(app, { limits: { maxChars: 500_000, lazyMaxChars: 200_000, totalMaxChars: 524_288 } });
     expect(res.status).toBe(200);
-    expect((await json(res)).limits).toEqual({ maxChars: 500_000, lazyMaxChars: 200_000 });
+    expect((await json(res)).limits).toEqual({ maxChars: 500_000, lazyMaxChars: 200_000, totalMaxChars: 524_288 });
   });
 
   it('DELETE: сброс runtime к config/default, live очищается', async () => {
@@ -184,15 +184,15 @@ describe('createInstructionsSettingsRoutes', () => {
     expect(res.status).toBe(200);
     const body = await json(res);
     expect(body).toEqual({
-      limits: { maxChars: 80_000, lazyMaxChars: 20_000 },
+      limits: { maxChars: 80_000, lazyMaxChars: 3_000, totalMaxChars: 524_288 },
       saved: null,
-      defaults: { maxChars: 80_000, lazyMaxChars: 20_000 },
+      defaults: { maxChars: 80_000, lazyMaxChars: 3_000, totalMaxChars: 524_288 },
       source: 'config',
       restartRequired: false,
     });
     expect(await settingsStore.getInstructionsLimits()).toBeUndefined();
     expect(live.getRuntime()).toBeUndefined();
-    expect(live.getLimits()).toEqual({ maxChars: 80_000, lazyMaxChars: 20_000 });
+    expect(live.getLimits()).toEqual({ maxChars: 80_000, lazyMaxChars: 3_000, totalMaxChars: 524_288 });
   });
 
   it('аудит: scope instructions, action update/reset', async () => {
@@ -205,13 +205,13 @@ describe('createInstructionsSettingsRoutes', () => {
     expect(audit.entries[0]).toMatchObject({
       scope: 'instructions',
       action: 'update',
-      before: { maxChars: 60_000, lazyMaxChars: 20_000 },
-      after: { maxChars: 60_000, lazyMaxChars: 30_000 },
+      before: { maxChars: 10_000, lazyMaxChars: 3_000, totalMaxChars: 524_288 },
+      after: { maxChars: 10_000, lazyMaxChars: 30_000, totalMaxChars: 524_288 },
     });
     expect(audit.entries[1]).toMatchObject({
       scope: 'instructions',
       action: 'reset',
-      before: { maxChars: 60_000, lazyMaxChars: 30_000 },
+      before: { maxChars: 10_000, lazyMaxChars: 30_000, totalMaxChars: 524_288 },
       after: null,
     });
   });

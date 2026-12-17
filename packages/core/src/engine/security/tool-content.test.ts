@@ -308,6 +308,7 @@ describe('applyToolContentFilter: результат плагинного тул
         language: 'ru',
         workingDir: () => WS,
         allowedRoots: () => undefined,
+        project: () => null,
       },
       {
         promptInjection: config(),

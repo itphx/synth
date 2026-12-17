@@ -1,30 +1,11 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 
-const { INFO } = vi.hoisted(() => ({
-  INFO: {
-    session_id: 's1',
-    enabled: true,
-    cap: { chars: 20000, source: 'dynamic' as const, contextWindow: 128000 },
-    files: [
-      {
-        path: './AGENTS.md',
-        kind: 'chain',
-        chars: 120,
-        truncated: false,
-        status: 'loaded',
-        scan: { scanned: true, blocked: false, suspicious: false, matches: [] },
-      },
-    ],
-    diagnostics: [],
-  },
-}))
-
 // Моки внешних зависимостей диспетчера: сетевых вызовов и toast быть не должно.
 vi.mock('@/lib/api/synthApi', () => ({
   synthApi: {
     getSession: vi.fn().mockResolvedValue({ id: 'parent', messages: [] }),
     getStickyNotes: vi.fn().mockResolvedValue({ notes: [] }),
-    getSessionInstructions: vi.fn().mockResolvedValue(INFO),
+    getSessionInstructions: vi.fn().mockResolvedValue({ files: [] }),
   },
 }))
 vi.mock('@/hooks/useNotification', () => ({
@@ -49,15 +30,103 @@ describe('transportStore dispatcher: context.instructions_loaded (ADR-069 §9.3)
       infoBySession: {},
       loadingBySession: {},
       errorBySession: {},
+      usedBySession: {},
+      totalBySession: {},
     })
   })
 
-  it('событие перезагружает снимок инструкций сессии в instructionsStore', async () => {
-    dispatch(makeEvent('context.instructions_loaded', 's1', { source: 'initial' }))
+  it('событие складывает фактически использованные файлы в срез «использовано»', () => {
+    dispatch(
+      makeEvent('context.instructions_loaded', 's1', {
+        source: 'initial',
+        agent: 'general',
+        files: [
+          { path: './AGENTS.md', chars: 120, truncated: false, scanned: true, blocked: false },
+          { path: './packages/ui/AGENTS.md', chars: 40, truncated: true, scanned: true, blocked: false },
+        ],
+        total_chars: 160,
+      }),
+    )
 
-    await vi.waitFor(() => {
-      expect(useInstructionsStore.getState().infoBySession['s1']).toEqual(INFO)
-    })
-    expect(synthApi.getSessionInstructions).toHaveBeenCalledWith('s1')
+    const state = useInstructionsStore.getState()
+    expect(state.usedBySession['s1']).toEqual([
+      {
+        path: './AGENTS.md',
+        chars: 120,
+        truncated: false,
+        blocked: false,
+        source: 'initial',
+      },
+      {
+        path: './packages/ui/AGENTS.md',
+        chars: 40,
+        truncated: true,
+        blocked: false,
+        source: 'initial',
+      },
+    ])
+    expect(state.totalBySession['s1']).toBe(160)
+    // Скан каталога событием больше не дёргается: он не знает, что выбрал движок.
+    expect(synthApi.getSessionInstructions).not.toHaveBeenCalled()
+  })
+
+  it('ленивая подгрузка мержится по пути: последняя запись побеждает', () => {
+    dispatch(
+      makeEvent('context.instructions_loaded', 's1', {
+        source: 'initial',
+        files: [{ path: './AGENTS.md', chars: 120, truncated: false, blocked: false }],
+        total_chars: 120,
+      }),
+    )
+    dispatch(
+      makeEvent('context.instructions_loaded', 's1', {
+        source: 'lazy',
+        tool: 'read_file',
+        files: [
+          { path: './AGENTS.md', chars: 200, truncated: true, blocked: false },
+          { path: './packages/core/AGENTS.md', chars: 50, truncated: false, blocked: false },
+        ],
+        total_chars: 250,
+      }),
+    )
+
+    const state = useInstructionsStore.getState()
+    expect(state.usedBySession['s1']).toEqual([
+      {
+        path: './AGENTS.md',
+        chars: 200,
+        truncated: true,
+        blocked: false,
+        source: 'lazy',
+        tool: 'read_file',
+      },
+      {
+        path: './packages/core/AGENTS.md',
+        chars: 50,
+        truncated: false,
+        blocked: false,
+        source: 'lazy',
+        tool: 'read_file',
+      },
+    ])
+    expect(state.totalBySession['s1']).toBe(250)
+  })
+
+  it('битые записи файлов отбрасываются, сумма считается по файлам без total_chars', () => {
+    dispatch(
+      makeEvent('context.instructions_loaded', 's1', {
+        source: 'initial',
+        files: [
+          { path: '', chars: 10 },
+          { chars: 10 },
+          { path: './AGENTS.md', chars: 30, truncated: false, blocked: true },
+        ],
+      }),
+    )
+
+    const state = useInstructionsStore.getState()
+    expect(state.usedBySession['s1']).toHaveLength(1)
+    expect(state.usedBySession['s1']![0]).toMatchObject({ path: './AGENTS.md', blocked: true })
+    expect(state.totalBySession['s1']).toBe(30)
   })
 })

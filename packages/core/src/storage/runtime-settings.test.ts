@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { RuntimeSettingsStore, mergeMcpNetworkPolicy, mergeEventsConfig, mergeDecisionConfig, mergePluginsConfig, mergeSecurityConfig, resolveAttachmentsSettings, createLiveAttachmentsSettings, mergeModalityModels, resolveContextWindowPolicy, createLiveContextWindowPolicy, resolveContextDefaults, createLiveContextDefaults, DEFAULT_CONTEXT_DEFAULTS, resolveStickyNotesLimits, createLiveStickyNotesLimits, DEFAULT_STICKY_NOTES_LIMITS, resolveInstructionsLimits, createLiveInstructionsLimits, DEFAULT_INSTRUCTIONS_LIMITS, resolveSshMode, createLiveSshMode, SSH_MODE_ENV, resolveSessionOpsPerMinute, createLiveSessionOpsPerMinute, SESSION_OPS_PER_MINUTE_ENV, resolveSessionMaxAge, createLiveSessionMaxAge, SESSION_MAX_AGE_MINUTES_ENV, resolveBackgroundConfig, createLiveBackgroundSettings, DEFAULT_BACKGROUND_CONFIG, readExecutionRuntimeSettings } from './runtime-settings.js';
+import { RuntimeSettingsStore, mergeMcpNetworkPolicy, mergeEventsConfig, mergeDecisionConfig, mergePluginsConfig, mergeSecurityConfig, resolveAttachmentsSettings, createLiveAttachmentsSettings, mergeModalityModels, resolveContextWindowPolicy, createLiveContextWindowPolicy, resolveContextDefaults, createLiveContextDefaults, DEFAULT_CONTEXT_DEFAULTS, resolveStickyNotesLimits, createLiveStickyNotesLimits, DEFAULT_STICKY_NOTES_LIMITS, resolveInstructionsLimits, createLiveInstructionsLimits, DEFAULT_INSTRUCTIONS_LIMITS, resolveEffectiveInstructionsLimits, resolveSshMode, createLiveSshMode, SSH_MODE_ENV, resolveSessionOpsPerMinute, createLiveSessionOpsPerMinute, SESSION_OPS_PER_MINUTE_ENV, resolveSessionMaxAge, createLiveSessionMaxAge, SESSION_MAX_AGE_MINUTES_ENV, resolveBackgroundConfig, createLiveBackgroundSettings, DEFAULT_BACKGROUND_CONFIG, readExecutionRuntimeSettings } from './runtime-settings.js';
 import { resolveExecutionMode, DEFAULT_SESSION_OPS_PER_MINUTE, DEFAULT_SESSION_MAX_AGE_MINUTES } from '@itphx/synth-shared/config';
 import type { SecurityConfig, SynthConfig } from '@itphx/synth-shared/config';
 
@@ -1276,11 +1276,11 @@ describe('resolveStickyNotesLimits (context.stickyNotes)', () => {
 });
 
 describe('resolveInstructionsLimits (instructions)', () => {
-  it('отсутствует → дефолты схемы 60000/20000', () => {
+  it('отсутствует → дефолты схемы 10000/3000/524288', () => {
     const resolved = resolveInstructionsLimits(undefined, undefined);
     expect(resolved.source).toBe('default');
     expect(resolved.defaultsSource).toBe('default');
-    expect(resolved.value).toEqual({ maxChars: 60_000, lazyMaxChars: 20_000 });
+    expect(resolved.value).toEqual({ maxChars: 10_000, lazyMaxChars: 3_000, totalMaxChars: 524_288 });
     expect(DEFAULT_INSTRUCTIONS_LIMITS).toEqual(resolved.value);
   });
 
@@ -1290,33 +1290,33 @@ describe('resolveInstructionsLimits (instructions)', () => {
     const fromConfig = resolveInstructionsLimits(config, undefined);
     expect(fromConfig.source).toBe('config');
     expect(fromConfig.defaultsSource).toBe('config');
-    expect(fromConfig.value).toEqual({ maxChars: 80_000, lazyMaxChars: 30_000 });
+    expect(fromConfig.value).toEqual({ maxChars: 80_000, lazyMaxChars: 30_000, totalMaxChars: 524_288 });
 
     const fromRuntime = resolveInstructionsLimits(config, { maxChars: 90_000 });
     expect(fromRuntime.source).toBe('runtime');
     expect(fromRuntime.defaultsSource).toBe('config');
     // runtime перекрыл только своё поле, config остальное сохранил.
-    expect(fromRuntime.value).toEqual({ maxChars: 90_000, lazyMaxChars: 30_000 });
+    expect(fromRuntime.value).toEqual({ maxChars: 90_000, lazyMaxChars: 30_000, totalMaxChars: 524_288 });
   });
 
   it('пустые объекты трактуются как «не задано»', () => {
     const resolved = resolveInstructionsLimits({}, {});
     expect(resolved.source).toBe('default');
-    expect(resolved.value).toEqual({ maxChars: 60_000, lazyMaxChars: 20_000 });
+    expect(resolved.value).toEqual({ maxChars: 10_000, lazyMaxChars: 3_000, totalMaxChars: 524_288 });
   });
 
   it('живое состояние: setRuntime применяется сразу, сброс возвращает config/default', () => {
     const live = createLiveInstructionsLimits({ config: { lazyMaxChars: 30_000 } });
-    expect(live.getLimits()).toEqual({ maxChars: 60_000, lazyMaxChars: 30_000 });
+    expect(live.getLimits()).toEqual({ maxChars: 10_000, lazyMaxChars: 30_000, totalMaxChars: 524_288 });
     expect(live.resolve().source).toBe('config');
 
     live.setRuntime({ maxChars: 90_000 });
-    expect(live.getLimits()).toEqual({ maxChars: 90_000, lazyMaxChars: 30_000 });
+    expect(live.getLimits()).toEqual({ maxChars: 90_000, lazyMaxChars: 30_000, totalMaxChars: 524_288 });
     expect(live.resolve().source).toBe('runtime');
     expect(live.getRuntime()).toEqual({ maxChars: 90_000 });
 
     live.setRuntime(undefined);
-    expect(live.getLimits()).toEqual({ maxChars: 60_000, lazyMaxChars: 30_000 });
+    expect(live.getLimits()).toEqual({ maxChars: 10_000, lazyMaxChars: 30_000, totalMaxChars: 524_288 });
     expect(live.resolve().source).toBe('config');
   });
 
@@ -1332,6 +1332,66 @@ describe('resolveInstructionsLimits (instructions)', () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('resolveEffectiveInstructionsLimits (проектный слой)', () => {
+  it('приоритет: project > runtime > config > default', () => {
+    const config = { maxChars: 80_000, lazyMaxChars: 30_000 };
+    const runtime = { maxChars: 90_000 };
+
+    expect(resolveEffectiveInstructionsLimits({}).source).toBe('default');
+    expect(resolveEffectiveInstructionsLimits({ config }).source).toBe('config');
+    expect(resolveEffectiveInstructionsLimits({ config, runtime }).source).toBe('runtime');
+
+    const withProject = resolveEffectiveInstructionsLimits({
+      config,
+      runtime,
+      project: { lazyMaxChars: 5_000 },
+    });
+    expect(withProject.source).toBe('project');
+    // Проект перекрыл только своё поле; остальное — из runtime/config.
+    expect(withProject.value).toEqual({
+      maxChars: 90_000,
+      lazyMaxChars: 5_000,
+      totalMaxChars: 524_288,
+    });
+  });
+
+  it('totalMaxChars проектом НЕ перекрывается (только инстансная настройка)', () => {
+    const resolved = resolveEffectiveInstructionsLimits({
+      runtime: { totalMaxChars: 200_000 },
+      // Проектный слой такого поля не имеет — передача игнорируется.
+      project: { maxChars: 20_000 } as never,
+    });
+    expect(resolved.value.totalMaxChars).toBe(200_000);
+    expect(resolved.value.maxChars).toBe(20_000);
+  });
+
+  it('пустой проектный объект — слоя нет (источник ниже)', () => {
+    const resolved = resolveEffectiveInstructionsLimits({ project: {}, config: { maxChars: 80_000 } });
+    expect(resolved.source).toBe('config');
+    expect(resolved.value.maxChars).toBe(80_000);
+  });
+
+  it('live.resolveWithProject: проектный слой поверх runtime/config', () => {
+    const live = createLiveInstructionsLimits({ config: { maxChars: 80_000, lazyMaxChars: 30_000 } });
+    live.setRuntime({ maxChars: 90_000 });
+
+    expect(live.resolveWithProject(undefined).value).toEqual({
+      maxChars: 90_000,
+      lazyMaxChars: 30_000,
+      totalMaxChars: 524_288,
+    });
+    expect(live.resolveWithProject(undefined).source).toBe('runtime');
+
+    const withProject = live.resolveWithProject({ maxChars: 20_000, lazyMaxChars: 4_000 });
+    expect(withProject.source).toBe('project');
+    expect(withProject.value).toEqual({
+      maxChars: 20_000,
+      lazyMaxChars: 4_000,
+      totalMaxChars: 524_288,
+    });
   });
 });
 

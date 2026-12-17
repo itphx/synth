@@ -121,6 +121,7 @@ function makeInstructionsConfig(overrides: Partial<InstructionsConfig> = {}): In
     headRatio: 0.7,
     tailRatio: 0.2,
     maxChars: 60_000,
+    totalMaxChars: 524_288,
     windowRatio: 0.06,
     minChars: 20_000,
     maxCharsCeiling: 500_000,

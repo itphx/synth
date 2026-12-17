@@ -200,7 +200,8 @@ describe('defaultConfig', () => {
     expect(defaultConfig.instructions.enabled).toBe(true);
     expect(defaultConfig.instructions.claudeCompat).toBe(true);
     expect(defaultConfig.instructions.contextCompat).toBe(false);
-    expect(defaultConfig.instructions.maxChars).toBe(60_000);
+    expect(defaultConfig.instructions.maxChars).toBe(10_000);
+    expect(defaultConfig.instructions.totalMaxChars).toBe(524_288);
     expect(defaultConfig.instructions.windowRatio).toBe(0.06);
     expect(defaultConfig.instructions.minChars).toBe(20_000);
     expect(defaultConfig.instructions.maxCharsCeiling).toBe(500_000);
@@ -209,7 +210,7 @@ describe('defaultConfig', () => {
     expect(defaultConfig.instructions.allowInstallTreeFallback).toBe(false);
     expect(defaultConfig.instructions.lazy.enabled).toBe(true);
     expect(defaultConfig.instructions.lazy.maxAncestors).toBe(5);
-    expect(defaultConfig.instructions.lazy.maxChars).toBe(20_000);
+    expect(defaultConfig.instructions.lazy.maxChars).toBe(3_000);
     expect(defaultConfig.instructions.fetch).toEqual({ timeoutMs: 5_000, cacheTtlSec: 3_600, maxBytes: 262_144 });
   });
 

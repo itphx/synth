@@ -27,6 +27,7 @@ import { PanelTab } from '@/components/panels/PanelTab'
 import { mcpRevisionForProject, useMcpStore } from '@/stores/mcpStore'
 import { skillsRevisionForProject, useSkillsStore } from '@/stores/skillsStore'
 import { ProjectLlmBlock } from '@/components/panels/ProjectLlmSection'
+import { ProjectInstructionsLimits } from '@/components/panels/project/ProjectInstructionsLimits'
 import { confirm } from '@/lib/confirm'
 import type { ProjectPlan, McpRegistryEntry } from '@itphx/synth-shared'
 import { DEFAULT_PLAN_COLUMN_KEYS } from '@/components/panels/project/helpers'
@@ -752,6 +753,19 @@ export function ProjectTab() {
                 setProject(updated)
                 useProjectsStore.getState().updateProjectInList(updated)
               }}
+            />
+          </div>
+        )}
+
+        {/* ADR-069 §9.3: лимиты проектных инструкций (AGENTS.md) — перекрывают
+            инстансные; сброс возвращает к значениям инстанса. */}
+        {project && (
+          <div className="space-y-2 border-t border-border pt-2">
+            <PanelSectionHeader title={t('projectTab.instructionsLimits.title')} />
+            <ProjectInstructionsLimits
+              projectId={project.id}
+              canManage={canManageMcp}
+              sessionId={sessionId ?? undefined}
             />
           </div>
         )}

@@ -181,6 +181,8 @@ export class ProjectStore implements ProjectRepository {
       ...(data?.skills ? { skills: data.skills } : {}),
       // п.13: дефолтный агент/модель проекта и allowlist агентов/моделей.
       ...(data?.llm ? { llm: data.llm } : {}),
+      // Переопределение лимитов проектных инструкций (`maxChars`/`lazyMaxChars`).
+      ...(data?.instructions ? { instructions: data.instructions } : {}),
       statusMessages: [],
       plan: {
         version: 1,

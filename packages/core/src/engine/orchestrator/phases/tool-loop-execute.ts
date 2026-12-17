@@ -217,6 +217,7 @@ export async function runToolLoopExecute(
     st, session, streamId, publishChunk, agentRole: effectiveAgentRole, language,
     workingDir: () => workingDir,
     allowedRoots: () => allowedRoots,
+    project: () => projectForState,
   });
 
   // Шаг с вызовами зафиксирован фазой исхода (`draft.finalize`,

@@ -133,7 +133,7 @@
 <!-- code-metrics: packages/core/src/engine/orchestrator/context-flow.ts = 419 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/grants.ts = 442 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/misc.ts = 803 -->
-<!-- code-metrics: packages/core/src/engine/orchestrator/prompt.ts = 664 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator/prompt.ts = 683 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/persistence-turn.ts = 506 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/media.ts = 630 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/deps-wiring.ts = 890 -->
@@ -143,8 +143,8 @@
 <!-- code-metrics: packages/core/src/engine/orchestrator/options-runtime.ts = 319 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-plan.ts = 796 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-commit.ts = 692 -->
-<!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-execute.ts = 503 -->
-<!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-result.ts = 500 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-execute.ts = 504 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-result.ts = 505 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-permission.ts = 390 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/tool-loop/cycle-state.ts = 298 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-start.ts = 484 -->
@@ -167,7 +167,7 @@
 <!-- code-metrics: packages/ui/src/stores/transport/dispatcher/turn.ts = 374 -->
 <!-- code-metrics: packages/ui/src/stores/transport/dispatcher/stream.ts = 373 -->
 <!-- code-metrics: packages/ui/src/stores/transport/dispatcher/approvals.ts = 181 -->
-<!-- code-metrics: packages/ui/src/stores/transport/dispatcher/session.ts = 424 -->
+<!-- code-metrics: packages/ui/src/stores/transport/dispatcher/session.ts = 430 -->
 <!-- code-metrics: packages/ui/src/stores/transport/dispatcher/tools.ts = 372 -->
 <!-- code-metrics: packages/ui/src/stores/transport/history.ts = 728 -->
 <!-- code-metrics: packages/ui/src/stores/transport/live-turn.ts = 752 -->

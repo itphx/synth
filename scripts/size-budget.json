@@ -4,7 +4,7 @@
   "errorThreshold": 3000,
   "code": {
     "packages/backend/src/app/deps.ts": 1917,
-    "packages/backend/src/app/mount-routes.ts": 2470,
+    "packages/backend/src/app/mount-routes.ts": 2507,
     "packages/backend/src/app/orchestrator-services.ts": 943,
     "packages/backend/src/routes/sessions.ts": 1215,
     "packages/core/src/cli/memory-commands.ts": 944,
@@ -15,7 +15,7 @@
     "packages/core/src/engine/background/service.ts": 981,
     "packages/core/src/engine/context/composer.ts": 1382,
     "packages/core/src/engine/context/config.ts": 905,
-    "packages/core/src/engine/context/instructions.ts": 1365,
+    "packages/core/src/engine/context/instructions.ts": 1385,
     "packages/core/src/engine/context/optimizer.ts": 2048,
     "packages/core/src/engine/events/request-session.ts": 1115,
     "packages/core/src/engine/gateway/gateway-provider.ts": 1361,
@@ -34,7 +34,7 @@
     "packages/core/src/engine/orchestrator/persistence.ts": 925,
     "packages/core/src/engine/orchestrator/phases/process-finalize.ts": 1103,
     "packages/core/src/engine/orchestrator/phases/process-setup.ts": 1216,
-    "packages/core/src/engine/orchestrator/prompt.ts": 664,
+    "packages/core/src/engine/orchestrator/prompt.ts": 683,
     "packages/core/src/engine/orchestrator/security.ts": 242,
     "packages/core/src/engine/orchestrator/turn-repair.ts": 868,
     "packages/core/src/engine/orchestrator/workspace.ts": 146,
@@ -70,7 +70,7 @@
     "packages/core/src/execution/router.ts": 954,
     "packages/core/src/git/git-service.ts": 874,
     "packages/core/src/git/ssh-env.ts": 813,
-    "packages/core/src/index.ts": 4231,
+    "packages/core/src/index.ts": 4239,
     "packages/core/src/main.ts": 1959,
     "packages/core/src/maintenance/doctor.ts": 1819,
     "packages/core/src/maintenance/storage-migrate.ts": 1218,
@@ -85,7 +85,7 @@
     "packages/core/src/security/tls.ts": 839,
     "packages/core/src/server/app.ts": 972,
     "packages/core/src/server/app/deps.ts": 1883,
-    "packages/core/src/server/app/mount-routes.ts": 2140,
+    "packages/core/src/server/app/mount-routes.ts": 2164,
     "packages/core/src/server/app/orchestrator-services.ts": 938,
     "packages/core/src/server/app/ws-events.ts": 961,
     "packages/core/src/server/openapi/public-openapi.ts": 1324,
@@ -114,7 +114,7 @@
     "packages/core/src/storage/memory/content.ts": 893,
     "packages/core/src/storage/memory/events.ts": 886,
     "packages/core/src/storage/memory/settings.ts": 939,
-    "packages/core/src/storage/runtime-settings.ts": 3527,
+    "packages/core/src/storage/runtime-settings.ts": 3582,
     "packages/core/src/storage/storage-context.ts": 1787,
     "packages/core/src/storage/vault-secret-store.ts": 1024,
     "packages/executor/src/background.ts": 964,
@@ -128,9 +128,9 @@
     "packages/shared/src/config/execution.ts": 944,
     "packages/shared/src/config/proxy.ts": 1938,
     "packages/shared/src/config/resolve.ts": 805,
-    "packages/shared/src/config/types.ts": 2681,
+    "packages/shared/src/config/types.ts": 2685,
     "packages/shared/src/i18n/index.ts": 1677,
-    "packages/shared/src/schemas/index.ts": 1995,
+    "packages/shared/src/schemas/index.ts": 2011,
     "packages/shared/src/types/bus-events.ts": 1355,
     "packages/shared/src/types/mcp.ts": 1034,
     "packages/shared/src/types/pack.ts": 1408,
@@ -154,6 +154,7 @@
     "packages/ui/src/components/chat/MessageList.tsx": 1377,
     "packages/ui/src/components/chat/ModelSelector.tsx": 1276,
     "packages/ui/src/components/panels/ProcessesTab.tsx": 1044,
+    "packages/ui/src/components/panels/ProjectTab.tsx": 807,
     "packages/ui/src/components/panels/automation/AutomationTab.tsx": 991,
     "packages/ui/src/components/panels/left-panel/GitTab.tsx": 1124,
     "packages/ui/src/components/panels/left-panel/ProjectsTab.tsx": 1393,
@@ -177,8 +178,8 @@
     "packages/ui/src/lib/api/projects.ts": 967,
     "packages/ui/src/lib/api/sessions.ts": 1200,
     "packages/ui/src/lib/api/synthApi.ts": 881,
-    "packages/ui/src/lib/i18n/messages/en.ts": 7420,
-    "packages/ui/src/lib/i18n/messages/ru.ts": 8306,
+    "packages/ui/src/lib/i18n/messages/en.ts": 7458,
+    "packages/ui/src/lib/i18n/messages/ru.ts": 8344,
     "packages/ui/src/lib/settings-catalog.ts": 3391,
     "packages/ui/src/lib/theme/cssGenerator.ts": 801,
     "packages/ui/src/stores/chatStore.ts": 1852,
@@ -282,7 +283,7 @@
     "packages/core/src/server/routes/terminals.test.ts": 1041,
     "packages/core/src/server/routes/updates.test.ts": 955,
     "packages/core/src/sessions/manager.test.ts": 1296,
-    "packages/core/src/storage/runtime-settings.test.ts": 1754,
+    "packages/core/src/storage/runtime-settings.test.ts": 1814,
     "packages/executor/src/client.test.ts": 2371,
     "packages/executor/src/fs-routes.test.ts": 1142,
     "packages/provisioner/src/kubernetes-provider.test.ts": 1345,
@@ -290,8 +291,8 @@
     "packages/shared/src/config/env-overrides.test.ts": 948,
     "packages/shared/src/config/proxy-profiles.test.ts": 1082,
     "packages/shared/src/config/resolve.test.ts": 919,
-    "packages/shared/src/config/types.test.ts": 891,
-    "packages/shared/src/schemas/index.test.ts": 897,
+    "packages/shared/src/config/types.test.ts": 892,
+    "packages/shared/src/schemas/index.test.ts": 917,
     "packages/shared/src/types/pack.test.ts": 831,
     "packages/storage-postgres/src/migrations/migrations.test.ts": 1359,
     "packages/storage-postgres/src/ports/sessions-mapping.test.ts": 824,
@@ -326,19 +327,19 @@
   "exceptions": {
     "packages/ui/src/lib/i18n/messages/ru.ts": {
       "reason": "Декларативный каталог переводов (плоская таблица ключ→строка), не логика. Делить по секциям можно, но тогда ключи перестанут быть видны одним поиском, а рост каталога и так виден в диффе.",
-      "ceiling": 8306
+      "ceiling": 8344
     },
     "packages/ui/src/lib/i18n/messages/en.ts": {
       "reason": "EN-пара каталога переводов: та же плоская таблица, что ru.ts, и должна оставаться с ним структурно симметричной (иначе расхождения переводов не видны при ревью).",
-      "ceiling": 7420
+      "ceiling": 7458
     },
     "packages/core/src/index.ts": {
       "reason": "Barrel публичного API пакета: список реэкспортов без логики. Делить на несколько barrel'ов — менять публичную точку входа @itphx/synth-core (ломающее изменение для потребителей).",
-      "ceiling": 4231
+      "ceiling": 4239
     },
     "packages/core/src/storage/runtime-settings.ts": {
       "reason": "Слой runtime-настроек: доменные секции + Zod-схемы + live-резолверы в одном модуле намеренно (единый источник приоритета env > runtime > config). Делится по секциям, но это отдельная волна по слою хранения.",
-      "ceiling": 3527
+      "ceiling": 3582
     },
     "packages/ui/src/lib/settings-catalog.ts": {
       "reason": "Каталог секций настроек UI: декларативное описание (id/заголовок/поля/видимость) для рендера админки. Дробление по секциям разорвало бы сквозной поиск по каталогу.",

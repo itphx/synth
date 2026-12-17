@@ -544,14 +544,15 @@ export const defaultConfig: SynthConfig = {
     contextCompat: false,
     headRatio: 0.7,
     tailRatio: 0.2,
-    maxChars: 60_000,
+    maxChars: 10_000,
+    totalMaxChars: 524_288,
     windowRatio: 0.06,
     minChars: 20_000,
     maxCharsCeiling: 500_000,
     lazy: {
       enabled: true,
       maxAncestors: 5,
-      maxChars: 20_000,
+      maxChars: 3_000,
       excludeDirs: ['node_modules', '.git', 'vendor', 'dist', 'build', '.next', 'coverage', 'tmp', '.cache'],
     },
     fetch: {

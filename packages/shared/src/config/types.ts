@@ -1994,7 +1994,7 @@ export const instructionsLazyConfigSchema = z.object({
   enabled: z.boolean().default(true),
   maxAncestors: z.number().int().min(0).default(5),
   /** Кап блока lazy-подкаталогов (runtime-override — `/api/v2/settings/instructions`). */
-  maxChars: z.number().int().min(1).default(20_000),
+  maxChars: z.number().int().min(1).default(3_000),
   excludeDirs: z
     .array(z.string())
     .default(['node_modules', '.git', 'vendor', 'dist', 'build', '.next', 'coverage', 'tmp', '.cache']),
@@ -2013,7 +2013,7 @@ export const instructionsFetchConfigSchema = z.object({
 /**
  * ADR-069 §5.1/§9.1: конфигурация проектных инструкций (`AGENTS.md` и совместимые).
  * Порядок: `sources` `before` → merged chain (`git root → … → cwd`) → `sources` `after`.
- * Кап — `maxChars` (по умолчанию задан: 60 000); динамика от окна модели — legacy.
+ * Кап — `maxChars` (по умолчанию задан: 10 000); динамика от окна модели — legacy.
  */
 export const instructionsConfigSchema = z.object({
   /** Глобальный тумблер автоматической загрузки проектных инструкций. */
@@ -2027,7 +2027,13 @@ export const instructionsConfigSchema = z.object({
   /** Доля tail при обрезке. */
   tailRatio: z.number().min(0).max(1).default(0.2),
   /** Кап merged-цепочки в символах (runtime-override — `/api/v2/settings/instructions`). */
-  maxChars: z.number().int().min(1).default(60_000),
+  maxChars: z.number().int().min(1).default(10_000),
+  /**
+   * Порог предупреждения о суммарном объёме проектных инструкций (баннер в UI).
+   * Это **не кап**: обрезки по нему нет. Настройка **только инстанса** —
+   * проект её не перекрывает. Дефолт 524288 = 512 KiB.
+   */
+  totalMaxChars: z.number().int().min(1).default(524_288),
   /** @deprecated Применяется только если `maxChars` не задан; по умолчанию задан. */
   windowRatio: z.number().min(0).max(1).default(0.06),
   /** @deprecated Применяется только если `maxChars` не задан; по умолчанию задан. */

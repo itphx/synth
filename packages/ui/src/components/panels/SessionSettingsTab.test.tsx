@@ -1266,7 +1266,6 @@ describe('SessionSettingsTab — структура вкладки: порядо
       'Session',
       'ToDo',
       'Working directory',
-      'Project instructions',
       'Session approvals',
       'MCP servers',
     ])
