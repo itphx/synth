@@ -2221,10 +2221,10 @@ inline shell в шаблонных командах и удалёнными ка
 | `instructions.claudeCompat` | Читать `CLAUDE.md`, если нет `AGENTS.md` | `true` |
 | `instructions.contextCompat` | Читать deprecated `CONTEXT.md` | `false` |
 | `instructions.windowRatio` / `minChars` / `maxCharsCeiling` | **Deprecated**: динамический кап от окна модели (`clamp(ratio*window, min, ceiling)`), применяется только если `maxChars` не задан | `0.06` / `20000` / `500000` |
-| `instructions.maxChars` | Кап merged-цепочки `AGENTS.md` (отключает динамику); **дефолт инстанса**, проект перекрывает (`Project.instructions`); runtime-override — `GET/PUT/DELETE /api/v2/settings/instructions` | `10000` |
+| `instructions.maxChars` | Кап **корневого** файла merged-цепочки `AGENTS.md` (отключает динамику); **дефолт инстанса**, проект перекрывает (`Project.instructions`); runtime-override — `GET/PUT/DELETE /api/v2/settings/instructions` | `10000` |
 | `instructions.totalMaxChars` | **Жёсткий лимит** суммарного объёма инструкций: при превышении контент обрезается, а над композером появляется баннер; только инстансный (проект не перекрывает) | `524288` |
 | `instructions.headRatio` / `tailRatio` | Доли head/tail при обрезке | `0.7` / `0.2` |
-| `instructions.lazy.{enabled,maxAncestors,maxChars,excludeDirs}` | Lazy-догрузка вложенных инструкций в tool-result; `maxChars` — кап lazy-подкаталогов (дефолт инстанса, проект перекрывает; runtime-override `/settings/instructions`) | `true` / `5` / `3000` / `[node_modules,.git,…]` |
+| `instructions.lazy.{enabled,maxAncestors,maxChars,excludeDirs}` | Lazy-догрузка вложенных инструкций в tool-result; `maxChars` — кап **каждого остального** файла (промежуточные каталоги цепочки и lazy-подкаталоги; дефолт инстанса, проект перекрывает; runtime-override `/settings/instructions`) | `true` / `5` / `3000` / `[node_modules,.git,…]` |
 | `instructions.fetch.{timeoutMs,cacheTtlSec,maxBytes}` | Политика fetch URL-источников | `5000` / `3600` / `262144` |
 | `instructions.sources` | Доп. источники `{ kind: path\|url, value, position: before\|after, label?, ttlSec? }` | `[]` |
 | `instructions.excludeProjects` | Проекты, где автозагрузка выключена | `[]` |

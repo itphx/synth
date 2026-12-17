@@ -15,7 +15,7 @@
     "packages/core/src/engine/background/service.ts": 981,
     "packages/core/src/engine/context/composer.ts": 1382,
     "packages/core/src/engine/context/config.ts": 905,
-    "packages/core/src/engine/context/instructions.ts": 1410,
+    "packages/core/src/engine/context/instructions.ts": 1472,
     "packages/core/src/engine/context/optimizer.ts": 2048,
     "packages/core/src/engine/events/request-session.ts": 1115,
     "packages/core/src/engine/gateway/gateway-provider.ts": 1361,
@@ -205,6 +205,7 @@
     "packages/core/src/engine/background/service.test.ts": 1080,
     "packages/core/src/engine/context/composer.test.ts": 1665,
     "packages/core/src/engine/context/config.test.ts": 973,
+    "packages/core/src/engine/context/instructions.test.ts": 838,
     "packages/core/src/engine/context/optimizer-compression.test.ts": 1645,
     "packages/core/src/engine/events/request-session.test.ts": 1739,
     "packages/core/src/engine/gateway/gateway-provider.test.ts": 983,
@@ -308,7 +309,6 @@
     "packages/ui/src/components/panels/ProcessesTab.test.tsx": 1262,
     "packages/ui/src/components/panels/ProjectTab.test.tsx": 1293,
     "packages/ui/src/components/panels/SessionSettingsTab.test.tsx": 1365,
-    "packages/ui/src/stores/processesStore.test.ts": 898,
     "packages/ui/src/components/panels/StatsTab.test.tsx": 1026,
     "packages/ui/src/components/settings/EventsAdminSettings.test.tsx": 1041,
     "packages/ui/src/components/settings/ExecutionSettings.test.tsx": 940,
@@ -320,9 +320,10 @@
     "packages/ui/src/components/settings/SecretsSettings.test.tsx": 827,
     "packages/ui/src/components/settings/SecuritySettings.test.tsx": 921,
     "packages/ui/src/components/ui/MobileMenuSheet.test.tsx": 1072,
+    "packages/ui/src/components/vault/SecretCard.test.tsx": 829,
     "packages/ui/src/stores/chatStore.test.ts": 826,
-    "packages/ui/src/stores/useUIStore.test.ts": 1008,
-    "packages/ui/src/components/vault/SecretCard.test.tsx": 829
+    "packages/ui/src/stores/processesStore.test.ts": 898,
+    "packages/ui/src/stores/useUIStore.test.ts": 1008
   },
   "exceptions": {
     "packages/ui/src/lib/i18n/messages/ru.ts": {

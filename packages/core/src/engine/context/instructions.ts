@@ -223,6 +223,11 @@ interface Candidate {
   scanned: boolean;
   /** Относится ли кандидат к проектному каталогу (под trust/install-tree гейтами). */
   projectBound: boolean;
+  /**
+   * Корневой файл merged-цепочки (каталог = git root/workspace): ему
+   * полагается кап `maxChars`, остальным — `lazyMaxChars` (per-file капы).
+   */
+  isRoot?: boolean;
 }
 
 interface ScannedEntry extends Candidate {
@@ -445,9 +450,49 @@ function countLines(text: string): number {
   return text.split('\n').length;
 }
 
+/**
+ * Заголовки markdown, чьи строки начинаются внутри вырезанного диапазона
+ * `[start, end)` — чтобы маркер обрезки сказал агенту, **что** потеряно
+ * (как `_omitted_headings` в hermes-agent). Строки внутри fenced-блоков
+ * (``` / ~~~) — не заголовки. Максимум `limit` + `…`.
+ */
+export function omittedHeadings(
+  content: string,
+  start: number,
+  end: number,
+  limit = 15,
+): string[] {
+  const found: string[] = [];
+  let offset = 0;
+  let fenced = false;
+  for (const line of content.split('\n')) {
+    const stripped = line.trim();
+    if (stripped.startsWith('```') || stripped.startsWith('~~~')) {
+      fenced = !fenced;
+    } else if (
+      !fenced
+      && offset >= start
+      && offset < end
+      && /^#{1,6}\s+\S/.test(stripped)
+    ) {
+      found.push(stripped.replace(/^#+\s*/, ''));
+    }
+    offset += line.length + 1;
+  }
+  return found.length > limit ? [...found.slice(0, limit), '…'] : found;
+}
+
 /** Маркер обрезки с точным путём/offset/limit для `read_file` (ADR-069 §5.1). */
-export function buildTruncationMarker(displayPath: string, offset: number, limit: number): string {
-  return `\n\n[TRUNCATED: see ${displayPath} — read_file(path: "${displayPath}", offset: ${offset}, limit: ${limit})]\n\n`;
+export function buildTruncationMarker(
+  displayPath: string,
+  offset: number,
+  limit: number,
+  omitted?: readonly string[],
+): string {
+  const sections = omitted && omitted.length > 0
+    ? ` Omitted sections: ${omitted.join('; ')}.`
+    : '';
+  return `\n\n[TRUNCATED: see ${displayPath} — read_file(path: "${displayPath}", offset: ${offset}, limit: ${limit}).${sections}]\n\n`;
 }
 
 /**
@@ -466,7 +511,7 @@ export function truncateHeadTail(
     budget,
     headRatio,
     tailRatio,
-    (offset, limit) => buildTruncationMarker(displayPath, offset, limit),
+    (offset, limit, omitted) => buildTruncationMarker(displayPath, offset, limit, omitted),
   );
 }
 
@@ -483,7 +528,7 @@ export function truncateHeadTailWithMarker(
   budget: number,
   headRatio: number,
   tailRatio: number,
-  buildMarker: (offset: number, limit: number) => string,
+  buildMarker: (offset: number, limit: number, omitted: readonly string[]) => string,
 ): { content: string; truncated: boolean } {
   if (budget <= 0) return { content: '', truncated: content.length > 0 };
   if (content.length <= budget) return { content, truncated: false };
@@ -499,14 +544,16 @@ export function truncateHeadTailWithMarker(
 
   let headLines = countLines(head);
   let droppedLines = Math.max(1, totalLines - headLines - countLines(tail));
-  let marker = buildMarker(headLines, droppedLines);
+  let omitted = omittedHeadings(content, head.length, content.length - tail.length);
+  let marker = buildMarker(headLines, droppedLines, omitted);
 
   let over = head.length + marker.length + tail.length - budget;
   if (over > 0) {
     head = head.slice(0, Math.max(0, head.length - over));
     headLines = countLines(head);
     droppedLines = Math.max(1, totalLines - headLines - countLines(tail));
-    marker = buildMarker(headLines, droppedLines);
+    omitted = omittedHeadings(content, head.length, content.length - tail.length);
+    marker = buildMarker(headLines, droppedLines, omitted);
     over = head.length + marker.length + tail.length - budget;
     if (over > 0) {
       tail = tail.slice(0, Math.max(0, tail.length - over));
@@ -733,15 +780,27 @@ export class ProjectInstructionsResolver {
     const wrapperOverhead = INSTRUCTIONS_BLOCK_START.length + INSTRUCTIONS_BLOCK_END.length + 8;
     const headerReserve =
       scanned.reduce((sum, entry) => sum + entry.displayPath.length + 48, 0) + scanned.length * 3;
-    // `totalMaxChars` — **жёсткий лимит** суммарного объёма инструкций (не только
-    // порог предупреждения): бюджет контента — минимум из капа цепочки и лимита.
+    // **Per-file капы**: корневому файлу цепочки — `maxChars`, остальным —
+    // `lazyMaxChars` (как `ROOT_MAX_CHARS`/`hint_cap` в hermes-agent). Общий
+    // кап цепочки (`cap`) остаётся верхней границей, а `totalMaxChars` —
+    // жёсткий лимит суммарного объёма: если сумма бюджетов его превышает,
+    // бюджет распределяется water-filling'ом.
+    const rootCap = Math.max(1, cap);
+    const otherCap = Math.max(1, effective.value.lazyMaxChars);
     const totalLimit = Math.max(1, effective.value.totalMaxChars);
     const rawTotal = scanned.reduce((sum, entry) => sum + entry.content.length, 0);
-    const contentBudget = Math.max(0, Math.min(cap, totalLimit) - wrapperOverhead - headerReserve);
-    const allocations = waterFillAllocate(
-      scanned.map((entry) => entry.content.length),
-      contentBudget,
+    const perFile = scanned.map((entry) =>
+      Math.min(entry.content.length, entry.isRoot ? rootCap : otherCap),
     );
+    const perFileTotal = perFile.reduce((sum, size) => sum + size, 0);
+    // Суммарный лимит — единственная верхняя граница для цепочки: per-file
+    // капы уже учтены в `perFile`, water-filling нужен только если их сумма
+    // превышает `totalMaxChars`.
+    const totalBudget = Math.max(0, totalLimit - wrapperOverhead - headerReserve);
+    const allocations =
+      perFileTotal > totalBudget
+        ? waterFillAllocate(perFile, totalBudget)
+        : perFile;
     // Лимит сработал, если сырой объём больше лимита (или кап цепочки его уже
     // урезал — тогда тоже считаем, что суммарный лимит — узкое место).
     const totalLimited = rawTotal > totalLimit;
@@ -786,9 +845,9 @@ export class ProjectInstructionsResolver {
     }
 
     let content = [INSTRUCTIONS_BLOCK_START, ...blocks, INSTRUCTIONS_BLOCK_END].join('\n');
-    // Жёсткая страховка: assembled не должен превышать ни кап цепочки, ни
-    // суммарный лимит (`totalMaxChars`).
-    const hardCap = Math.min(cap, totalLimit);
+    // Жёсткая страховка: assembled не должен превышать суммарный лимит
+    // (`totalMaxChars`).
+    const hardCap = totalLimit;
     if (content.length > hardCap && hardCap > INSTRUCTIONS_BLOCK_START.length + INSTRUCTIONS_BLOCK_END.length + 2) {
       content = `${content.slice(0, hardCap - INSTRUCTIONS_BLOCK_END.length - 1)}\n${INSTRUCTIONS_BLOCK_END}`;
     }
@@ -1027,6 +1086,9 @@ export class ProjectInstructionsResolver {
           content,
           scanned: false,
           projectBound: true,
+          // Корень цепочки — первый каталог (`git root`/workspace): ему кап
+          // `maxChars`, остальным файлам цепочки — `lazyMaxChars`.
+          ...(dir === chain[0] ? { isRoot: true } : {}),
         });
         if (selected.compat === 'context') {
           diagnostics.push({ path: displayPath, status: 'loaded', reason: 'deprecated-context-md', kind: 'chain' });

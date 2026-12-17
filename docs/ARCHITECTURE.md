@@ -395,9 +395,10 @@ synth/
   и капом `maxBytes`.
 - **Обрезка:** head/tail (`headRatio`/`tailRatio`) с маркером
   `[TRUNCATED: see <путь> — read_file(path, offset, limit). Omitted sections: …]` (перечень
-  вырезанных разделов — как `_omitted_headings` в hermes-agent); кап — `instructions.maxChars`
-  (merged-цепочка) и `instructions.lazy.maxChars` (lazy-подкаталоги). **Дефолты инстанса** —
-  **10 000** / **3 000** символов; проект перекрывает их (`Project.instructions`, роут
+  вырезанных разделов — как `_omitted_headings` в hermes-agent); капы — **per-file**: корневому
+  файлу цепочки — `instructions.maxChars`, каждому остальному (промежуточные каталоги и
+  lazy-подкаталоги) — `instructions.lazy.maxChars`. **Дефолты инстанса** — **10 000** / **3 000**
+  символов; проект перекрывает их (`Project.instructions`, роут
   `/api/v2/projects/:id/instructions`), приоритет **проект > runtime инстанса > config.yaml >
   дефолт схемы** (единый резолвер `resolveEffectiveInstructionsLimits`). `windowRatio`/
   `minChars`/`maxCharsCeiling` — deprecated (динамика от окна модели, только без явного

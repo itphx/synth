@@ -22,13 +22,14 @@
 
 ## Решение
 
-1. **Лимиты — два уровня.** Инстансные значения — **дефолты**: `instructions.maxChars` (кап
-   merged-цепочки `AGENTS.md`) **10 000** символов, `instructions.lazy.maxChars` (кап
-   lazy-подкаталогов) **3 000**, `instructions.totalMaxChars` (**жёсткий лимит** суммарного
-   объёма — при превышении контент обрезается, и это же порог баннера) **524 288** (512 KiB — как `MAX_BYTES` в opencode). Проект перекрывает
-   **только** `maxChars`/`lazyMaxChars` (`Project.instructions`); `totalMaxChars` — инстансный.
-   `windowRatio`/`minChars`/`maxCharsCeiling` помечены deprecated — применяются только если
-   `maxChars` не задан, а он задан по умолчанию.
+1. **Лимиты — два уровня и per-file капы.** Инстансные значения — **дефолты**: `instructions.maxChars`
+   (кап **корневого** файла merged-цепочки) **10 000** символов, `instructions.lazy.maxChars`
+   (кап **каждого остального** файла — промежуточные каталоги цепочки и lazy-подкаталоги) **3 000**,
+   `instructions.totalMaxChars` (**жёсткий лимит** суммарного объёма — при превышении контент
+   обрезается, и это же порог баннера) **524 288** (512 KiB — как `MAX_BYTES` в opencode).
+   Проект перекрывает **только** `maxChars`/`lazyMaxChars` (`Project.instructions`); `totalMaxChars` —
+   инстансный. `windowRatio`/`minChars`/`maxCharsCeiling` помечены deprecated — применяются только
+   если `maxChars` не задан, а он задан по умолчанию.
 2. **Runtime-настройка инстанса.** `GET/PUT/DELETE /api/v2/settings/instructions` →
    `{limits:{maxChars,lazyMaxChars,totalMaxChars}, saved, defaults, source:'runtime'|'config'|'default',
    restartRequired:false}`; границы `maxChars` 1 000…500 000, `lazyMaxChars` 1 000…200 000,
@@ -52,7 +53,9 @@
    Пользователю — баннер над композером при превышении `totalMaxChars` и таблица фактически
    использованных файлов в «Статистике» (данные — из событий `context.instructions_loaded`).
 5. **Маркер границы** (конвенция контента): `<!-- agents-md:critical-end -->` + видимая цитата
-   «⚠️ Граница лимита…»; часть файла до маркера обязана быть ≤ порога.
+   «⚠️ Граница лимита…»; часть файла до маркера обязана быть ≤ порога. Маркер обрезки
+   перечисляет **вырезанные разделы** (`Omitted sections: …` — как `_omitted_headings` в
+   hermes-agent), чтобы агент видел, что именно потерял.
 6. **Гейт.** `scripts/agents-md-budget.mjs` + `scripts/agents-md-budget.json` (пороги `chain`
    60 000 / `lazy` 20 000 символов — **целевые для проекта Synth**, без исключений — решение
    владельца 2026-12-17), `pnpm agents:budget`, переиспользуемый (`--root`/`--budget`); в CI

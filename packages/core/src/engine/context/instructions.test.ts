@@ -202,27 +202,29 @@ describe('ProjectInstructionsResolver (ADR-069 Фаза 1)', () => {
 
     const result = await makeResolver(config).resolve({ workspace });
 
-    expect(result.content.length).toBeLessThanOrEqual(400);
+    // Кап — на **контент файла** (per-file), а не на весь блок с обёрткой.
+    expect(result.files[0]!.chars).toBeLessThanOrEqual(400);
     expect(result.content).toContain('[TRUNCATED: see ./AGENTS.md');
     expect(result.content).toContain('read_file(path: "./AGENTS.md", offset:');
     expect(result.files[0]!.truncated).toBe(true);
     expect(result.content).toContain(', truncated) ---');
   });
 
-  it('общий кап на цепочку: два крупных файла обрезаются суммарно', async () => {
+  it('per-file капы: два крупных файла обрезаются каждый по своему капу', async () => {
     const big = (tag: string) => Array.from({ length: 120 }, (_, i) => `${tag}-${i} ${'y'.repeat(30)}`).join('\n');
     await write('AGENTS.md', big('root'));
     await write('packages/AGENTS.md', big('pkg'));
     const workspace = join(base, 'packages');
-    const config = makeConfig({ maxChars: 600 });
+    const config = makeConfig({ maxChars: 600, lazy: { ...makeConfig().lazy, maxChars: 300 } });
 
     const result = await makeResolver(config, undefined, {
       trustedProjectDirs: [workspace],
     }).resolve({ workspace });
 
-    expect(result.content.length).toBeLessThanOrEqual(600);
-    expect(result.files.filter((f) => f.truncated).length).toBeGreaterThanOrEqual(1);
+    expect(result.files.filter((f) => f.truncated).length).toBe(2);
     const sumChars = result.files.reduce((sum, f) => sum + f.chars, 0);
+    // Сумма ограничена суммой per-file капов (600 + 300), а не одним капом.
+    expect(sumChars).toBeLessThanOrEqual(900);
     expect(sumChars).toBeLessThan(big('root').length + big('pkg').length);
   });
 
@@ -254,6 +256,49 @@ describe('ProjectInstructionsResolver (ADR-069 Фаза 1)', () => {
     expect(result.totalLimited).toBe(false);
     expect(result.totalChars).toBe('SHORT-RULES'.length);
     expect(result.files[0]!.truncated).toBe(false);
+  });
+
+  it('per-file капы: корневой файл — maxChars, остальные — lazyMaxChars', async () => {
+    const big = (tag: string) => Array.from({ length: 120 }, (_, i) => `${tag}-${i} ${'y'.repeat(30)}`).join('\n');
+    await write('AGENTS.md', big('root'));
+    await write('packages/AGENTS.md', big('pkg'));
+    const workspace = join(base, 'packages');
+    // Корню — 600, остальным — 300; суммарный лимит не мешает.
+    const config = makeConfig({ maxChars: 600, lazy: { ...makeConfig().lazy, maxChars: 300 }, totalMaxChars: 500_000 });
+
+    const result = await makeResolver(config, undefined, {
+      trustedProjectDirs: [workspace],
+    }).resolve({ workspace });
+
+    const root = result.files.find((f) => f.path === '../AGENTS.md')!;
+    const pkg = result.files.find((f) => f.path === './AGENTS.md')!;
+    expect(root.truncated).toBe(true);
+    expect(pkg.truncated).toBe(true);
+    // Корневой получил больше бюджета, чем пакетный (600 против 300).
+    expect(root.chars).toBeGreaterThan(pkg.chars);
+    expect(root.chars).toBeLessThanOrEqual(600);
+    expect(pkg.chars).toBeLessThanOrEqual(300);
+  });
+
+  it('маркер обрезки перечисляет вырезанные разделы (Omitted sections)', async () => {
+    const body = [
+      '# Заголовок',
+      'вступление '.repeat(20),
+      '## Раздел A',
+      'текст A '.repeat(40),
+      '## Раздел B',
+      'текст B '.repeat(40),
+      '## Раздел C',
+      'текст C '.repeat(40),
+    ].join('\n');
+    await write('AGENTS.md', body);
+    const config = makeConfig({ maxChars: 400 });
+
+    const result = await makeResolver(config).resolve({ workspace: base });
+
+    expect(result.content).toContain('Omitted sections:');
+    // Вырезанные разделы названы по именам (а не только offset/limit).
+    expect(result.content).toMatch(/Omitted sections:.*Раздел/);
   });
 
   it('threat-scan flag: контент грузится с WARN-строкой и диагностикой', async () => {
