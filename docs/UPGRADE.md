@@ -287,17 +287,41 @@
 - **Метрика `synth_memory_facts`:** новые лейблы `provider` и `audience` (кардинальность ограничена).
 - **Пайплайны-шаблоны:** id `builtin:memory-*` больше не существуют (`plugin:synth-memory:*`).
 
-## 0.14.5 (2026-12-16)
+## 0.14.6 (2026-12-17)
 
-Заметки: [0.14.5.md](./releases/0.14.5.md) · [0.14.5.en.md](./releases/0.14.5.en.md)
+Кумулятивный релиз: 52 коммита после v0.14.3 (0.14.4 и 0.14.5 не выпускались — 0.14.5 отложен
+из-за критичного бага). Заметки: [0.14.6.md](./releases/0.14.6.md) ·
+[0.14.6.en.md](./releases/0.14.6.en.md)
 
 ### Требуется действие
 
-- `[!]` **PG-миграции `064`–`065` — до старта новой версии на PostgreSQL.**
-  `064_plugin_lock_registry` (колонка `plugin_lock.registry`) и `065_project_invariants_list`
-  (колонка `projects.invariants_list jsonb`) аддитивны и идемпотентны.
-  `npm i -g @itphx/synth@0.14.5` (или обновить образы и чарт) → `synth migrate`; для PostgreSQL —
+- `[!]` **PG-миграции `064`–`066` — до старта новой версии на PostgreSQL.**
+  `064_plugin_lock_registry` (колонка `plugin_lock.registry`), `065_project_invariants_list`
+  (колонка `projects.invariants_list jsonb`) и `066_project_instructions` (колонка
+  `projects.instructions jsonb` — проектные лимиты инструкций) аддитивны и идемпотентны.
+  `npm i -g @itphx/synth@0.14.6` (или обновить образы и чарт) → `synth migrate`; для PostgreSQL —
   **до** старта новой версии.
+- `[!]` **Лимиты проектных инструкций — новые настройки, применяются сразу.**
+  `GET/PUT/DELETE /api/v2/settings/instructions` (в managed — `ADMIN`) задают инстансные дефолты:
+  `maxChars` 10 000 (корневой файл цепочки), `lazyMaxChars` 3 000 (каждый остальной файл),
+  `totalMaxChars` 524 288 (жёсткий лимит суммы). Проект перекрывает первые два —
+  `GET/PUT/DELETE /api/v2/projects/:id/instructions` или блок на вкладке «Проект». Перезапуск не
+  нужен (`restartRequired: false`), но **поведение меняется сразу**: если `AGENTS.md` больше
+  лимита, он будет обрезан, а агент получит уведомление `instructions.truncated` с перечнем
+  вырезанных разделов. Проверьте фактические размеры («Статистика» → «Проектные инструкции») и
+  при необходимости поднимите лимит или сократите файл.
+- `[!]` **Гейт бюджета `AGENTS.md` — для тех, кто ведёт свои инструкции.** `pnpm agents:budget`
+  (`scripts/agents-md-budget.mjs`, пороги `chain` 60 000 / `lazy` 20 000 символов, без
+  исключений) валит прогон, если файл сверх порога не имеет маркера
+  `<!-- agents-md:critical-end -->` или критическая часть до маркера больше порога. Скрипт
+  переиспользуемый (`--root`/`--budget`); в CI Synth он в job «gates».
+- `[!]` **Проектные события — канал `project:<id>` (для своих клиентов и подписчиков).**
+  `project.updated`, `project.deleted`, `plan.updated`, `worktree.updated`, `pipeline.updated` и
+  `fs.changed` проекта больше не приходят в канал каждой сессии проекта — они публикуются **один
+  раз** в канал `project:<projectId>` (ADR-162). Клиенты, подписывавшиеся на каналы сессий ради
+  проектных событий, должны подписаться на каналы видимых проектов; в гибриде канал —
+  `remote:project:<id>`. Потолки `WORKTREE_EVENT_MAX_SESSIONS`/`PIPELINE_EVENT_MAX_SESSIONS`
+  удалены.
 - `[!]` **Сборка образа backend требует доступа к Gitea npm на этапе `build`.**
   `docker/Dockerfile.backend` тянет `@itphx/synth-plugin-memory@<версия из
   packages/plugin-memory/package.json>` через `npm pack` из `ARG PLUGIN_REGISTRY` (дефолт
@@ -341,13 +365,23 @@
   схемы (`^[a-z0-9][a-z0-9._-]*$`, до 32 символов, до 8 тегов; кириллица не принимается)
   отклоняются валидатором — обновите внешние скрипты, правила и подсказки с кириллическими тегами.
 - После старта проверить: `synth doctor`, `GET /health`, `GET /ready`, `synth plugin list`,
-  `synth plugin outdated`; в UI — «Проект» → инварианты и журнал, «Сессия», мобильные панели,
-  баннеры связи/хранилища.
+  `synth plugin outdated`; в UI — «Проект» → инварианты, лимиты инструкций и журнал, «Сессия»,
+  «Статистика» → «Проектные инструкции», мобильные панели, баннеры связи/хранилища.
 
 ### Автоматически / миграции
 
-- Миграции `064`–`065` применяются при старте (для PostgreSQL — до старта новой версии): колонка
-  `plugin_lock.registry` и колонка `projects.invariants_list jsonb` — аддитивны и идемпотентны.
+- Миграции `064`–`066` применяются при старте (для PostgreSQL — до старта новой версии): колонка
+  `plugin_lock.registry`, колонка `projects.invariants_list jsonb` и колонка
+  `projects.instructions jsonb` (проектные лимиты инструкций) — аддитивны и идемпотентны.
+- **Лимиты инструкций применяются сразу, без рестарта:** эффективные значения считает единый
+  резолвер `resolveEffectiveInstructionsLimits` (проект > runtime инстанса > `config.yaml` >
+  дефолт схемы), оркестратор читает live-резолвер при каждой сборке блока. Дефолты — `maxChars`
+  10 000, `lazyMaxChars` 3 000, `totalMaxChars` 524 288; динамический кап от окна модели
+  (`windowRatio`/`minChars`/`maxCharsCeiling`) помечен deprecated и применяется только если
+  `maxChars` не задан.
+- **Проектные события** адресуются каналу проекта `project:<id>`; подписка на каналы видимых
+  проектов и догон (`since`/`Last-Event-ID`) выполняются автоматически, потолки
+  `WORKTREE_EVENT_MAX_SESSIONS`/`PIPELINE_EVENT_MAX_SESSIONS` удалены.
 - **Раскладка плагинов:** при запуске с `--home`/`SYNTH_HOME` legacy-раскладка `{dataDir}/plugin`
   автоматически переносится в `<home>/plugin`, если целевая отсутствует или пуста (rename; при
   `EXDEV` — копия во временный сосед + атомарный rename + удаление legacy); если в цели уже есть
@@ -365,6 +399,20 @@
 
 ### Ломающие изменения API и поведения
 
+- **Лимиты и обрезка проектных инструкций.** `AGENTS.md` больше не доставляется целиком: кап
+  корневого файла цепочки — `maxChars` (10 000), кап каждого остального файла — `lazyMaxChars`
+  (3 000), суммарный объём — `totalMaxChars` (524 288, жёсткий лимит). При обрезке в промпт
+  добавляется блок `instructions.truncated` с маркером, перечисляющим **вырезанные разделы**
+  (`Omitted sections: …`), а пользователю — баннер над композером и тост. Новые роуты:
+  `GET/PUT/DELETE /api/v2/settings/instructions` (инстанс, аудит `scope:'instructions'`) и
+  `GET/PUT/DELETE /api/v2/projects/:id/instructions` (проект); `Project.instructions` — новое поле
+  (PG-миграция `066`). Динамический кап от окна модели (`windowRatio`/`minChars`/
+  `maxCharsCeiling`) — deprecated.
+- **Проектные события — канал `project:<id>`.** `project.updated`, `project.deleted`,
+  `plan.updated`, `worktree.updated`, `pipeline.updated` и `fs.changed` проекта публикуются один
+  раз в канал проекта, а не копией в канал каждой сессии; в гибриде — `remote:project:<id>`.
+  Клиенты, слушавшие каналы сессий ради проектных событий, должны подписаться на каналы видимых
+  проектов.
 - `GET /api/v2/processes` — страница `{runs, total, offset, limit, next_offset}` и параметр `offset`
   (дефолт 0; нечисловой/отрицательный → `400 VALIDATION_ERROR`; `total` — число видимых записей;
   `include=blocking` добавляет `blocking` без пагинации).

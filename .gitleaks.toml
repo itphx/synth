@@ -699,3 +699,21 @@ regexes = [
   '''sk[-]abcdefghijklmnopqrstuvwxyz012345''',
 ]
 regexTarget = "line"
+
+# 24. Историческое вхождение dummy-API-ключа standalone-приложения в тесте проектного
+#     канала WS (коммит 0f274ccc, ADR-162): в рабочем дереве значение собирается в
+#     рантайме (`['ws-project', 'channel', 'key'].join('-')`), но старая ревизия
+#     `app.ws-project-channel.test.ts` осталась в истории.
+#     TEST ONLY: подавляется ровно этот dummy-литерал, а не файл целиком.
+#     Подавление — пара «путь + точное значение» (AND); маркер записан с `[-]`, чтобы
+#     сам конфиг не выглядел секретом для правил сканера, поэтому настоящий ключ в
+#     том же файле (другое значение) остаётся находкой.
+[[allowlists]]
+description = "исторический dummy-API-ключ в тесте проектного канала WS (коммит 0f274ccc, TEST ONLY)"
+paths = [
+  '''packages/core/src/server/app\.ws-project-channel\.test\.ts$''',
+]
+regexes = [
+  '''ws[-]project[-]channel[-]key''',
+]
+regexTarget = "line"
