@@ -1,0 +1,119 @@
+{
+  "schema": "synth.security.audit/v1",
+  "version": "0.14.6",
+  "commit": "abb3ae55b9a412e874b0731038ec5d0460d8869e",
+  "date": "2026-12-17",
+  "auditor": {
+    "name": "security-auditor (внутренний аудит, роль AUDITOR; два независимых прохода) + машинные проверки лида",
+    "role": "AUDITOR",
+    "mode": "read-only"
+  },
+  "status": "approved_with_exceptions",
+  "summary": "Предрелизный аудит 0.14.6 — кумулятивный релиз после v0.14.3 (57 коммитов, 685 файлов, +56358/−20165): v0.14.4/v0.14.5 не выпускались (0.14.5 был отложен из-за критичного бага), поэтому в релиз входит всё содержимое v0.14.3..HEAD. Аудит проведён на HEAD c8f6a3a3 (два независимых прохода security-auditor), затем подтверждён на 999bb57a, 95edbebd, 1fcd4323 и abb3ae55. В ходе аудита найдено и закрыто: (1) secret-scan — 3 находки high llm-api-key на dummy-литерал в тестах plugin-memory (2 в дереве + 1 в истории @140673d5): в дереве значения собираются в рантайме, историческое вхождение подавлено узким allowlist-блоком 23 (.gitleaks.toml: path + точное значение, TEST ONLY); (2) secret-scan — 1 находка medium generic-credential-literal в app.ws-project-channel.test.ts (dummy API-ключ, коммит 0f274ccc): в дереве значение собирается в рантайме, историческое вхождение подавлено узким блоком 24; полный прогон worktree,commits,blobs — 0 находок (worktree=4569 commits=1725358 blobs=31063, подавлено 209, allowlist-блоков 32); (3) route-access-census — 3 маршрута POST/PATCH/DELETE /api/v2/projects/:id/invariants/items[/:itemId] и 3 маршрута GET/PUT/DELETE /api/v2/projects/:id/instructions внесены в DECLARED_PARAM_ROUTES (G_PROJECT), тест 14/14 passed; (4) service-projection-census — новый роут-файл projects-instructions.ts объявлен в DECLARED (projection applied: projectionGuard на /:id/instructions), 16/16 passed; (5) storage-postgres migrations.test.ts — с блока 064 снято «последняя»/toBe(64) (добавлены 065, 066), 136/136 passed; (6) adr-check — метрики кода ADR-095 приведены к факту, 0 ошибок; (7) size-budget — закреплены фактические потолки затронутых файлов (ChatTab.tsx, ProjectTab.test.tsx, SessionSettingsTab.test.tsx, i18n ru/en, route-access-census.test.ts, orchestrator.ts, deps-wiring*.ts, process-setup.ts, mount-routes.ts); (8) ADR-161 — дефолт trustedRegistries приведён к факту (реестр Gitea) + модель угрозы; (9) UI-тесты — SettingsModal.navigation (мок InstructionsLimitsSettings: TooltipProvider) и MessageList.scroll-memory (ожидание debounce react-virtual до teardown jsdom); (10) README.md/README.en.md — версия 0.14.6 (bump её не поднял). Advisory-дрейф: в ходе подготовки pnpm audit дал critical 1 по vite (dev-only, RCE dev-сервера) — закрыт апгрейдом devDependency vite ^8.3.5 → ^8.3.7 (lock 8.4.4); после апгрейда pnpm audit: critical 0, high 0, moderate 3 (minimatch ×2, semver — dev), low 1 (esbuild — dev), --prod 0/0/0/0. Новые security-поверхности дельты после 95edbebd: ADR-162 (проектные события — один раз в канал project:<id>; подписка клиентов — только на видимые проекты через resolveVisibleProjectIds/projectStore.list viewer; standalone listVisibleProjectIds — projectStore.list({userId})), ADR-163 (лимиты проектных инструкций: GET/PUT/DELETE /api/v2/projects/:id/instructions — projectionGuard + access.authorize read/write; GET/PUT/DELETE /api/v2/settings/instructions — core requireAuth, managed ADMIN; GET /api/v2/context/instructions/used — requireAuth + checkServiceProjectProjection + canAccess, тесты 400/403/200), гейт бюджета AGENTS.md (scripts/agents-md-budget.mjs, CI job «Бюджет AGENTS.md»), .dockerignore исключает *.tsbuildinfo. Остаточные риски — в exceptions[]. Записи аудита для тегов v0.14.2/v0.14.3 отсутствуют (процессный долг, исключение).",
+  "checks": {
+    "secret-scan": {
+      "status": "pass",
+      "command": "node scripts/secret-scan.mjs --mode worktree,commits,blobs --quiet --report tmp/security/secret-scan-0146.json; node scripts/security-gate.mjs --version 0.14.6 --report tmp/security/evidence.json",
+      "result": "ЧИСТО — находок нет (findings_count 0, exit 0); просканировано worktree=4569 commits=1725358 blobs=31063, подавлено allowlist 209, allowlist-блоков 32. Гейт: [OK] secret-scan. В ходе аудита было 4 находки, все — dummy-фикстуры, закрыты: 3 high llm-api-key (packages/plugin-memory/src/tools/forget.test.ts:42, write.test.ts:143 — дерево; write.test.ts:73 — история @140673d5) — рантайм-сборка значения в двух тестах + узкий allowlist-блок 23; 1 medium generic-credential-literal (packages/core/src/server/app.ws-project-channel.test.ts:16 — история @0f274ccc) — рантайм-сборка значения + узкий allowlist-блок 24. Широких path-only блоков не добавлялось (их 2 — TLS-фикстуры BY DESIGN).",
+      "date": "2026-12-17"
+    },
+    "auth-matrix": {
+      "status": "pass",
+      "command": "node scripts/security-gate.mjs --version 0.14.6 --report tmp/security/evidence.json (шаг auth-matrix: vitest sessions-access + session-idor-matrix); pnpm --filter @itphx/synth-backend exec vitest run src/routes/sessions-access.test.ts src/routes/session-idor-matrix.test.ts src/routes/plugins-rbac-matrix.test.ts src/app/route-access-census.test.ts; pnpm --filter @itphx/synth-core exec vitest run src/server/service-projection-census.test.ts",
+      "result": "Гейт: негативная матрица авторизации сессий пройдена — 175 проверок (минимум политики 8). Отдельный прогон 4 файлов backend: 200 passed (session-idor-matrix 137, sessions-access 38, plugins-rbac-matrix — включая GET /api/v2/plugins/outdated: 401 без креды, 403 не-ADMIN/service-key, 200 ADMIN; route-access-census 14 — реестр DECLARED_PARAM_ROUTES включает 3 маршрута инвариантов и 3 маршрута /projects/:id/instructions с G_PROJECT). service-projection-census: 16 passed (projects-instructions.ts объявлен applied — projectionGuard на /:id/instructions). Новые маршруты инвариантов и лимитов инструкций закрыты на границе фабрики (requireAuth + projectionGuard + access.authorize read/write); GET /api/v2/context/instructions/used — requireAuth + checkServiceProjectProjection + canAccess (тесты context.test.ts: 400 без session_id, 403 чужая сессия, 200 владелец/ADMIN); AUDITOR-экспорт сессии очищен (без obfuscationMap), подтверждено тестами sessions-access.",
+      "date": "2026-12-17"
+    },
+    "ci-baseline": {
+      "status": "pass",
+      "command": "ci.yaml run 2614278 (refs/heads/master, commit abb3ae55) — 14/14 success; ci-docs.yaml на abb3ae55 не запускался (paths-фильтр: коммит меняет только UI-тест; последний ci-docs run 2613278 на 1fcd4323 — success); локальный эквивалент: pnpm typecheck; pnpm lint; node scripts/warnings-gate.mjs; node scripts/readme-version-check.mjs; node scripts/image-pin-check.mjs; node scripts/layers-check.mjs; node scripts/plugin-host-check.mjs; node scripts/size-budget.mjs; node scripts/adr-check.mjs; node scripts/docs-link-check.mjs; node scripts/agents-md-budget.mjs; node --test scripts/*.test.mjs; node scripts/release-notes-check.mjs --require-version --version 0.14.6",
+      "result": "CI GitVerse на коммите abb3ae55b9a412e874b0731038ec5d0460d8869e: ci.yaml run 2614278 — success (14/14 джоб): Линтинг+Typecheck (typecheck, eslint, warnings, readme-version, image-pin, layers, plugin-host, size-budget, Бюджет AGENTS.md, тесты гейтов скриптов, adr-check), тесты shared/core/executor/storage-postgres/backend/sdk/ui/plugin-memory, контрактный suite на PostgreSQL, secret-scan, аудит зависимостей (report-only), Helm-чарт, образы (flavor-сборка + docker smoke). Локально на abb3ae55: typecheck exit 0, lint exit 0 (eslint --max-warnings 0), warnings 0/0, readme-version OK (0.14.6), image-pin OK (13 FROM с digest, 6 ссылок на stage), layers OK, plugin-host OK (host >=0.14.3 покрывает 0.14.6), size-budget OK (превышений 0, устаревших исключений 0), adr-check OK (142 документа, 0 ошибок, 28 предупреждений), docs-link OK (114 файлов, 1454 ссылки, 0 ошибок), agents-md-budget OK (9 файлов, сверх порога 0), тесты гейтов-скриптов 83 passed, release-notes OK (0.14.6.md 58602 байт, 0.14.6.en.md 42106 байт, раздел «Требуется действие»). Предыдущие прогоны на 1fcd4323 (run 2613279) и df454a8a (run 2613798) падали на переписях (service-projection-census, route-access-census) и UI-тесте SettingsModal.navigation — закрыто коммитами df454a8a и abb3ae55.",
+      "date": "2026-12-17"
+    },
+    "dependencies": {
+      "status": "pass",
+      "command": "pnpm audit --json; pnpm audit --prod --json; node scripts/security-gate.mjs --version 0.14.6 --report tmp/security/evidence.json (шаг dependencies)",
+      "result": "Профиль ратчета post-upgrade. pnpm audit --json: critical 0, high 0, moderate 3 (minimatch >=7 <11.0.1 и >=7.4 <=11.0.7 — dev, eslint/typescript-eslint; semver >=7 <7.8.6 — dev, vitest/istanbul и typescript-eslint), low 1 (esbuild — dev, tsup/vite/vitest/tsx); pnpm audit --prod --json: 0/0/0/0; прямых уязвимых runtime-модулей 0. В ходе подготовки advisory-база дала critical 1 по vite (>=8.3.0 <8.3.7, dev-only, RCE dev-сервера): закрыто апгрейдом devDependency packages/ui vite ^8.3.5 → ^8.3.7 (lock: vite 8.4.4), повторный audit — critical 0, high 0. Гейт: critical 0/0, high 0/1, moderate 3, low 1 — OK (предупреждение «ратчет ослаблен»: baseline.high=1 выше факта 0; синхронизация baseline — отдельным осознанным изменением policy.json).",
+      "date": "2026-12-17",
+      "counts": {
+        "critical": 0,
+        "high": 0
+      }
+    },
+    "security-review": {
+      "status": "pass_with_exceptions",
+      "command": "docs/security/AUDIT-CHECKLIST.md §3; git log --oneline v0.14.3..HEAD; git diff --stat v0.14.3..HEAD; два независимых прохода security-auditor (роль AUDITOR, read-only) + машинные проверки лида",
+      "result": "(1) Новые внешние входы: GET /api/v2/plugins/outdated (routes/plugins.ts, readGuard, покрыт RBAC-матрицей); POST/PATCH/DELETE /api/v2/projects/:id/invariants/items[/:itemId] (routes/project-log.ts, requireAuth + projectionGuard + access.authorize write, перепись route-access-census обновлена); GET/PUT/DELETE /api/v2/projects/:id/instructions (routes/projects-instructions.ts, projectionGuard на /:id/instructions + access.authorize read/write, перепись route-access-census и service-projection-census обновлены); GET/PUT/DELETE /api/v2/settings/instructions (routes/settings-instructions.ts, core requireAuth, managed ADMIN, аудит scope instructions); GET /api/v2/context/instructions/used?session_id= (routes/context.ts, requireAuth + checkServiceProjectProjection + canAccess, remote-форвард); npm-спека name@version в POST /plugins/install и CLI (parseNpmSpec, isValidNpmPackageName, NPM_SPEC_VERSION_REGEX); конфиг plugins.registry/trustedRegistries (+env SYNTH_PLUGINS_*); ?offset= в GET /processes (parsePaginationInt → 400); фильтры GET /memory/facts (ids/scope/projectId с denyProjectAccess). Allowlist публичных путей и session-access-guard в дельте не менялись. (2) Авторизация/IDOR: гварды контура плагинов не ослаблены (/outdated — readGuard, managed ADMIN; service-key scope addons:install); новые маршруты инвариантов и лимитов инструкций закрыты на границе фабрики; service-projection-census 16 passed; негативная матрица 175 (гейт) / 200 (4 файла) passed; ADR-162: подписка на канал project:<id> — только видимые проекты (resolveVisibleProjectIds → projectStore.list viewer; standalone listVisibleProjectIds → projectStore.list({userId})), fail-closed при пустом userId; permissionRuleMeta — серверное поле (клиентское значение снимается при PATCH); decidedBy одобрений — из аутентифицированного принципала. (3) Containment: новых файловых/шелл-тулов нет; распаковка плагинов (archive.ts) — собственный tar-ридер, отвергает symlink/hardlink/device/FIFO, абсолютные пути, ..-сегменты, NUL, лимиты размера/числа файлов/пути, финальная проверка resolve(root, путь) в destDir; миграция раскладки {dataDir}/plugin → <home>/plugin без рекурсивного rm, симлинк-цель даёт 'changed'; project_invariants_* через loadWritableSessionProject + canEditProject; lazy-инструкции — дедуп по canonical realpath (симлинк). (4) SSRF/egress: плагинный установщик — egressFetch (ADR-099), только https: на старте и на каждом редиректе (redirect: manual, до 3 хопов, схема проверяется на каждом шаге), таймаут, лимит тела 32 МиБ, SRI sha512 обязателен для npm-тарбола и sha256 для url-источника; блок-листа приватных диапазонов у установщика нет (admin-настраиваемый реестр; exception). (5) Секреты и ключи: 4 находки secret-scan — dummy-фикстуры, закрыты (allowlist-блоки 23, 24 + рантайм-сборка); реальных ключей в дереве/истории нет; publish-plugin.sh не пишет значение токена (${GITEA_NPM_TOKEN}, chmod 600, umask 077, trap cleanup); .dockerignore исключает .env/secrets и *.tsbuildinfo; в Dockerfile токенов нет. (6) Supply-chain: audit critical 0/high 0, prod 0/0/0/0 (критичный advisory vite закрыт апгрейдом devDependency до 8.4.4); образ backend тянет @itphx/synth-plugin-memory из Gitea npm на сборке без integrity-пина (exception); ARG PLUGIN_REGISTRY — операторский; теги без latest; stage-deploy-plugins.sh удалён, docker/plugins в .dockerignore; гейт бюджета AGENTS.md (60k/20k) в CI. (7) Доки vs факт: ADR-161 исправлен (дефолт trustedRegistries — npm-реестр Gitea, добавлена модель угрозы «писатели в реестр = доверенные»); ADR-162 (канал проекта), ADR-163 (лимиты инструкций) — в дельте; docs/PLUGINS.md, docs/CONFIGURATION.md, docs/API_V2.md, docs/UPGRADE.md, docs/PUBLISHING.md соответствуют коду; пара заметок 0.14.6, CHANGELOG сведён к [0.14.6], UPGRADE 0.14.6 записан. Закрыто в ходе исправлений: secret-scan (блоки 23, 24), route-access-census (инварианты + instructions), service-projection-census (projects-instructions.ts), migrations test 064, adr-check, size-budget, ADR-161, критичный vite advisory, UI-тесты (SettingsModal.navigation, MessageList.scroll-memory), README-версия. Остаточные исключения — в exceptions[]; процессный долг: отсутствуют записи аудита для тегов v0.14.2/v0.14.3.",
+      "date": "2026-12-17"
+    }
+  },
+  "exceptions": [
+    {
+      "id": "ask-card-vault-placeholder-test-missing",
+      "scope": "Исключение 0.13.11 ask-card-shows-vault-value-instead-of-placeholder: код-причина закрыта (аргументы в approval/preview несут плейсхолдеры; деобфускация — только в точках потребления), но парный тест «в ask-карточке нет значения vault, есть плейсхолдер» из followUp отсутствует.",
+      "justification": "Утечка значения в UI-превью не воспроизводится по коду (preview/approval получают сырые аргументы с плейсхолдерами); тест — долг.",
+      "followUp": "Добавить тест «в ask-карточке нет значения vault, есть плейсхолдер» (preview/approval) и маскирование vault-ссылок в preview.ts.",
+      "owner": "владелец подсистемы permissions (core)",
+      "dueRelease": "0.14.7"
+    },
+    {
+      "id": "audit-classes-containment-egress-detailed-probe",
+      "scope": "Исключение 0.13.11: probe-тест containment для materializeSecretFile отсутствует; containment/egress проверены чтением кода, тестами и grep.",
+      "justification": "materializeSecretFile пишет по пути из дескриптора потребителя (не из пользовательского ввода), в дельте не менялся; egress-контур плагинов — egressFetch + https-only.",
+      "followUp": "Добавить probe-тест containment для materializeSecretFile (симлинк/выход за каталог) и egress-политики плагинного установщика.",
+      "owner": "владелец релиза + владелец подсистемы хранения",
+      "dueRelease": "0.14.7"
+    },
+    {
+      "id": "deps-baseline-drift-high",
+      "scope": "baseline профиля post-upgrade = {critical 0, high 1} (picomatch), факт pnpm audit --json: critical 0, high 0, moderate 3, low 1; --prod 0/0/0/0. Гейт печатает «ратчет ослаблен» (предупреждение).",
+      "justification": "baseline = факт последнего аудита, ослабление ратчета не допущено (counts записи ниже baseline); dev-only advisories (minimatch ×2, semver, esbuild) в поставляемые артефакты не входят; новый critical (vite dev) закрыт апгрейдом.",
+      "followUp": "Синхронизировать baseline с фактом (high 0) отдельным осознанным изменением policy.json через profileSwitch.",
+      "owner": "владелец задачи апгрейда зависимостей",
+      "dueRelease": "0.14.7"
+    },
+    {
+      "id": "dev-only-advisories",
+      "scope": "pnpm audit full: moderate 3 (minimatch ×2, semver — dev), low 1 (esbuild — dev); --prod 0/0/0/0.",
+      "justification": "dev-инструментарий (eslint/typescript-eslint, vitest/istanbul, tsup/vite) в поставляемые артефакты не входит; прямых runtime-уязвимостей 0.",
+      "followUp": "Обновить dev-зависимости при появлении совместимых патчей (minimatch >=11.0.8, semver >=7.8.6, esbuild >=0.28.1).",
+      "owner": "владелец задачи апгрейда зависимостей",
+      "dueRelease": "0.14.7"
+    },
+    {
+      "id": "plugin-image-no-integrity-pin",
+      "scope": "docker/Dockerfile.backend тянет @itphx/synth-plugin-memory@<версия из package.json> из npm-реестра Gitea (npm pack) на этапе сборки образа; integrity/sha-пин пакета в репозитории не зафиксирован, ARG PLUGIN_REGISTRY допускает http://-схему.",
+      "justification": "Плагин публикуется из этого же репозитория (ADR-161), реестр — внутренний; в рантайме установщик Synth требует https и проверяет SRI sha512.",
+      "followUp": "Зафиксировать integrity (sha512) плагина для сборки образа (dist-lock/ARG с хешем) и запретить http:// в PLUGIN_REGISTRY на сборке.",
+      "owner": "владелец релизной инфраструктуры + владелец подсистемы плагинов",
+      "dueRelease": "0.14.7"
+    },
+    {
+      "id": "plugin-registry-egress-no-private-blocklist",
+      "scope": "Плагинный установщик (sources.ts) проверяет только схему https: и редиректы; блок-листа приватных диапазонов/IPv4-mapped IPv6 нет (в отличие от сетевой политики MCP).",
+      "justification": "plugins.registry/trustedRegistries задаются админом/конфигом, HTTP-запрос поле registry не принимает; запросы идут через egressFetch (TLS-шов ADR-099).",
+      "followUp": "Распространить блок-лист приватных диапазонов на плагинный установщик (общая egress-политика).",
+      "owner": "владелец подсистемы плагинов",
+      "dueRelease": "0.14.7"
+    },
+    {
+      "id": "git-containment-toctou",
+      "scope": "Исключение 0.13.11 git-containment-toctou остаётся: проверка пути и последующая git-операция разделены (TOCTOU).",
+      "justification": "Класс известен, в дельте git-контуры не менялись; shell/fs-периметр — guardrail, не граница (ADR-136).",
+      "followUp": "Закрыть TOCTOU через открытие по дескриптору/повторную проверку realpath после операции.",
+      "owner": "владелец подсистемы git-тулов (core)",
+      "dueRelease": "0.14.7"
+    },
+    {
+      "id": "audit-records-missing-for-0142-0143",
+      "scope": "У тегов v0.14.2 и v0.14.3 нет записей аудита в docs/security/releases/ (последняя перед 0.14.6 — 0.13.11.json); релизный run 348 по v0.14.3 упал на security-gate (release-record + secret-scan) и release-notes.",
+      "justification": "Релизы 0.14.2/0.14.3 не выпускались через зелёный релизный пайплайн; аудит задним числом не оформляется (записи для версий до внедрения гейта не создаются — здесь долг процессный).",
+      "followUp": "Восстановить дисциплину релиза: тег только после зелёного security-gate и пары заметок; проверить, что публикация 0.14.2/0.14.3 не выполнялась с обходом гейта.",
+      "owner": "релиз-менеджер",
+      "dueRelease": "0.14.7"
+    }
+  ],
+  "artifacts": {
+    "evidence": "tmp/security/evidence.json",
+    "ci_run": "ci.yaml run 2614278 (refs/heads/master), commit abb3ae55b9a412e874b0731038ec5d0460d8869e, success (14/14)"
+  }
+}
