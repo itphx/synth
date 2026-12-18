@@ -325,6 +325,19 @@ export const SYSTEM_MESSAGES = {
   'search.invalid_regex':
     'Invalid regular expression: {error}. Fix the pattern and search again (escape special characters or use literal=true).',
 
+  // --- Режим предъявления тулов `search`: тул `tool_search` ---
+  'tool_search.deps_unavailable':
+    'Error: tool registry or session manager unavailable for {tool}',
+  'tool_search.session_read_error': 'Error: failed to read the session',
+  'tool_search.no_matches':
+    'No tools matched "{query}". Try a different query or a shorter keyword.',
+  'tool_search.results': 'Found {count} tool(s) for "{query}":\n{items}',
+  'tool_search.line': '- {name} — {description} [{status}]',
+  'tool_search.available': 'available',
+  'tool_search.unavailable': 'unavailable: {reason}',
+  'tool_search.agents_hint': 'available to agents: {agents}',
+  'tool_search.save_error': 'Error saving loaded tools: {error}',
+
   // --- План ---
   'plan.enter_success':
     'Plan mode activated: file writes are blocked, reading is allowed. Investigate the task, work with the plan via plan_read/plan_write and finish via plan_exit to switch back to act mode.',

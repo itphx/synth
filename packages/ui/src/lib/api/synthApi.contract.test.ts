@@ -63,7 +63,7 @@ const EXPECTED_API_METHODS = [
   // A3: проба исходного backend'а хранения (`GET /storage/status`) — диагностика
   // недоступного хранилища с блокирующего экрана.
   'getStorageStatus',
-  'getTerminal', 'getTerminalForeground', 'getTerminalOutput', 'getTerminalSettings', 'getTimerFirings', 'getTls', 'getToolsDisabledInfo', 'getToolsPolicyInfo', 'getUpdatesSettings', 'getUser', 'getUserSettings', 'getUsers',
+  'getTerminal', 'getTerminalForeground', 'getTerminalOutput', 'getTerminalSettings', 'getTimerFirings', 'getTls', 'getToolsDisabledInfo', 'getToolsModeInfo', 'getToolsPolicyInfo', 'getUpdatesSettings', 'getUser', 'getUserSettings', 'getUsers',
   'getWebhookDeliveries', 'getWebhookSubscription', 'getWebhookSubscriptions', 'getWorkspacePolicy',
   'getWorkspaceRoot', 'getWorkspaceSetting', 'initGitRepo', 'installPlugin', 'instantiatePipelineTemplate',
   'list', 'listAgentSshKeys', 'listAudit', 'listBackups', 'listDirectory', 'listEventBindings', 'listMemoryFacts',
@@ -81,12 +81,12 @@ const EXPECTED_API_METHODS = [
   'resetExecutionSettings',
   'resetGatewayPatterns', 'resetLlmGatewaySettings', 'resetMcpNetworkPolicy', 'resetMcpPolicy',
   'resetMcpSettings', 'resetPermissionSettings', 'resetPluginsSettings', 'resetProtectedPaths', 'resetProxy', 'resetRecoverySettings', 'resetRequestLimits', 'resetSecurityAuditSettings', 'resetSecuritySettings', 'resetSkillsSettings',
-  'resetSshMode', 'resetTerminalSettings', 'resetToolsDisabled', 'resetToolsPolicy', 'resetUpdatesSettings', 'resizeTerminal', 'resolveModelGroup', 'restartInstance', 'restartTerminal', 'restoreSecret', 'resumePipelineRun', 'resumeQueue',
+  'resetSshMode', 'resetTerminalSettings', 'resetToolsDisabled', 'resetToolsMode', 'resetToolsPolicy', 'resetUpdatesSettings', 'resizeTerminal', 'resolveModelGroup', 'restartInstance', 'restartTerminal', 'restoreSecret', 'resumePipelineRun', 'resumeQueue',
   'resumeSubagent', 'resumeTimer', 'retryMessage', 'retryQueueNow', 'returnQueue', 'revokeEventBindingKey', 'revokeSecret', 'revokeServiceKey',
   'rollbackPlugin', 'rotateMasterKey', 'rotateSecret', 'runSchedule', 'runSessionScript', 'saveAgent', 'saveBudgets', 'saveContextFile', 'saveDebugConfig', 'saveDictionary',
   'saveEgressPolicy', 'saveExecutionSettings', 'saveGatewayPatterns', 'saveLlmGatewaySettings', 'saveMcpNetworkPolicy', 'saveMcpPolicy',
   'saveMcpToolSettings', 'saveModel', 'saveModelGroup', 'savePermissionSettings', 'saveProtectedPaths', 'saveProxy', 'saveSecurityAuditSettings', 'saveSecuritySettings',
-  'saveToolsDisabled', 'saveToolsPolicy', 'scanGitRepos', 'scheduleRestore', 'sendTerminalInput', 'setAgentsLimits', 'setAuthSession', 'setDefaultAgent',
+  'saveToolsDisabled', 'saveToolsMode', 'saveToolsPolicy', 'scanGitRepos', 'scheduleRestore', 'sendTerminalInput', 'setAgentsLimits', 'setAuthSession', 'setDefaultAgent',
   'setDefaultClient', 'setDefaultModel', 'setEnabled', 'setMemoryIndexEnabled', 'setProfilePassword',
   'setProxyPassword', 'setRequestLimits', 'setSshMode', 'setToken', 'setWorkspacePolicy', 'setWorkspaceSetting', 'startPipelineRun',
   'status', 'steerQueue', 'stopBlockingRun', 'stopGeneration', 'stopProcess', 'stopTimer', 'subscribeApply', 'summarizeSession', 'testProvider', 'testProxyRoute',

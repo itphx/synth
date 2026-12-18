@@ -1,7 +1,7 @@
 import { readFile, writeFile, rename, mkdir } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { atomicWrite, AsyncLock } from '@itphx/synth-shared';
-import type { EgressPolicy, EgressPolicyScope, WebhooksEgressPolicy, McpServerToolSettings, LLMGatewayConfig, McpNetworkPolicy, PermissionConfig, PermissionRule, SecurityConfig, ToolsPolicy, ToolsDisabledConfig, SkillsDisabledRequest, WorkspaceOutsideRootPolicy, SynthConfig, DecisionConfig, ProxyConfig, PluginsConfig, AttachmentsConfig, AttachmentFamily, ModalityModelAssignments, ModalityModelRef, ContextWindowPolicy, ContextDefaults, StickyNotesLimits, InstructionsLimits, ProjectInstructionsSettings, SshMode, ExecutionRuntimeSettings, BudgetsConfig } from '@itphx/synth-shared';
+import type { EgressPolicy, EgressPolicyScope, WebhooksEgressPolicy, McpServerToolSettings, LLMGatewayConfig, McpNetworkPolicy, PermissionConfig, PermissionRule, SecurityConfig, ToolsPolicy, ToolsMode, ToolsDisabledConfig, SkillsDisabledRequest, WorkspaceOutsideRootPolicy, SynthConfig, DecisionConfig, ProxyConfig, PluginsConfig, AttachmentsConfig, AttachmentFamily, ModalityModelAssignments, ModalityModelRef, ContextWindowPolicy, ContextDefaults, StickyNotesLimits, InstructionsLimits, ProjectInstructionsSettings, SshMode, ExecutionRuntimeSettings, BudgetsConfig } from '@itphx/synth-shared';
 import type { BackgroundConfig, RecoveryConfig } from '@itphx/synth-shared/config';
 import { ATTACHMENT_FAMILIES, CONTEXT_WINDOW_POLICIES, DEFAULT_LLM_GATEWAY_RATE_LIMIT, DEFAULT_LLM_FILTER_TIMEOUT_MS, DEFAULT_PLUGIN_REGISTRY, DEFAULT_PLUGIN_TRUSTED_REGISTRIES, normalizePluginRegistry, SSH_MODES } from '@itphx/synth-shared';
 import { defaultConfig, parseAttachmentsModalities, parseExecutionRuntimeSettings, DEFAULT_SUBAGENT_MAX_INPUT_TOKENS, DEFAULT_SESSION_OPS_PER_MINUTE, DEFAULT_SESSION_MAX_AGE_MINUTES, SESSION_MAX_AGE_MINUTES_RANGE, DEFAULT_PROMPT_INJECTION_CONFIG, ENV_OVERRIDES, envOverrideName, parseEnvValue } from '@itphx/synth-shared/config';
@@ -2047,6 +2047,12 @@ export interface RuntimeSettings {
   security?: Partial<SecurityRuntimeSettings>;
   /** ADR-071 §2.3: глобальная политика включения встроенных инструментов (админка). */
   toolsPolicy?: ToolsPolicy;
+  /** Режим предъявления инструментов (`tools.mode`, админка). */
+  toolsMode?: ToolsMode;
+  /** Порог `auto` (`tools.modeThreshold`, админка). */
+  toolsModeThreshold?: number;
+  /** Потолок загруженных через `tool_search` тулов (`tools.maxLoaded`, админка). */
+  toolsMaxLoaded?: number;
   /** ADR-071 §2.3: глобальная политика включения MCP-инструментов (админка). */
   mcpPolicy?: ToolsPolicy;
   /** ADR-071 §2.6: instance-wide отключение инструментов (админка). */
@@ -2891,6 +2897,60 @@ export class RuntimeSettingsStore implements SettingsRepository {
     await this._update((current) => {
       const next = { ...current };
       delete next.toolsPolicy;
+      return next;
+    });
+  }
+
+  /** Режим предъявления инструментов (`tools.mode`, админка), undefined — не задан. */
+  async getToolsMode(): Promise<ToolsMode | undefined> {
+    const settings = await this.load();
+    return settings.toolsMode;
+  }
+
+  async setToolsMode(mode: ToolsMode): Promise<void> {
+    await this._update((current) => ({ ...current, toolsMode: mode }));
+  }
+
+  async clearToolsMode(): Promise<void> {
+    await this._update((current) => {
+      const next = { ...current };
+      delete next.toolsMode;
+      return next;
+    });
+  }
+
+  /** Порог `auto` (`tools.modeThreshold`, админка), undefined — не задан. */
+  async getToolsModeThreshold(): Promise<number | undefined> {
+    const settings = await this.load();
+    return settings.toolsModeThreshold;
+  }
+
+  async setToolsModeThreshold(threshold: number): Promise<void> {
+    await this._update((current) => ({ ...current, toolsModeThreshold: threshold }));
+  }
+
+  async clearToolsModeThreshold(): Promise<void> {
+    await this._update((current) => {
+      const next = { ...current };
+      delete next.toolsModeThreshold;
+      return next;
+    });
+  }
+
+  /** Потолок загруженных через `tool_search` тулов (`tools.maxLoaded`, админка), undefined — не задан. */
+  async getToolsMaxLoaded(): Promise<number | undefined> {
+    const settings = await this.load();
+    return settings.toolsMaxLoaded;
+  }
+
+  async setToolsMaxLoaded(maxLoaded: number): Promise<void> {
+    await this._update((current) => ({ ...current, toolsMaxLoaded: maxLoaded }));
+  }
+
+  async clearToolsMaxLoaded(): Promise<void> {
+    await this._update((current) => {
+      const next = { ...current };
+      delete next.toolsMaxLoaded;
       return next;
     });
   }

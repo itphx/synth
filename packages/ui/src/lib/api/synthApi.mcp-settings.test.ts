@@ -175,4 +175,31 @@ describe('settingsApi — политика и отключение инстру�
       expect.objectContaining({ method: 'PUT', body: JSON.stringify({ toolsDisabled: config }) }),
     )
   })
+
+  it('getToolsModeInfo: GET /settings/tools-mode → {toolsMode,modeThreshold,maxLoaded,isOverridden,defaults}', async () => {
+    const body = {
+      toolsMode: 'search',
+      modeThreshold: 50,
+      maxLoaded: 12,
+      isOverridden: true,
+      defaults: { toolsMode: 'auto', modeThreshold: 100, maxLoaded: 30 },
+    }
+    fetchMock.mockResolvedValue(jsonResponse(body))
+
+    const result = await synthApi.getToolsModeInfo()
+
+    expect(fetchMock).toHaveBeenCalledWith('/api/v2/settings/tools-mode', expect.objectContaining({}))
+    expect(result).toEqual(body)
+  })
+
+  it('saveToolsMode: PUT /settings/tools-mode с телом настроек и разворачивание ответа', async () => {
+    const settings = { toolsMode: 'direct', modeThreshold: 25, maxLoaded: 8 }
+    fetchMock.mockResolvedValue(jsonResponse(settings))
+
+    await expect(synthApi.saveToolsMode(settings as never)).resolves.toEqual(settings)
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/v2/settings/tools-mode',
+      expect.objectContaining({ method: 'PUT', body: JSON.stringify(settings) }),
+    )
+  })
 })

@@ -151,12 +151,13 @@ beforeEach(() => {
     turnBySession: {},
     liveSubagentUsageBySession: {},
   })
-  useAgentsStore.setState({ agents: [] })
+  useAgentsStore.setState({ agents: [], revision: 0 })
   useSkillsStore.setState({
     commandInvocationCounts: {},
     skillInvocationCounts: {},
     lastCommandInvocation: null,
     lastSkillInvocation: null,
+    revision: 0,
   })
 })
 
@@ -229,6 +230,42 @@ describe('StatsTab — секция «Скиллы» (ADR-126 §7)', () => {
           s1: (s.streamFinishTickBySession['s1'] ?? 0) + 1,
         },
       }))
+    })
+    await act(async () => {})
+
+    expect(mocks.getSessionSkills.mock.calls.length).toBe(calls + 1)
+  })
+
+  it('перезапрашивает скиллы при инкременте skillsStore.revision', async () => {
+    await renderStats()
+    const calls = mocks.getSessionSkills.mock.calls.length
+    expect(calls).toBeGreaterThanOrEqual(1)
+
+    await act(async () => {
+      useSkillsStore.setState((s) => ({ revision: s.revision + 1 }))
+    })
+    await act(async () => {})
+
+    expect(mocks.getSessionSkills.mock.calls.length).toBe(calls + 1)
+  })
+
+  it('перезапрашивает скиллы при смене skillsDisabled в настройках сессии', async () => {
+    await renderStats()
+    const calls = mocks.getSessionSkills.mock.calls.length
+    expect(calls).toBeGreaterThanOrEqual(1)
+
+    await act(async () => {
+      useSessionsStore.setState({
+        sessions: [
+          {
+            id: 's1',
+            title: 'S',
+            settings: { model: 'm', skillsDisabled: ['api-review'] },
+            input_tokens: 0,
+            output_tokens: 0,
+          },
+        ],
+      } as never)
     })
     await act(async () => {})
 

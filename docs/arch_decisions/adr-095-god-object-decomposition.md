@@ -123,7 +123,7 @@
 
 Метрики-гейт этих файлов (потолки — в `scripts/size-budget.json`, сверка — `scripts/adr-check.mjs`):
 
-<!-- code-metrics: packages/core/src/engine/orchestrator.ts = 2780 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator.ts = 2812 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/workspace.ts = 146 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/gateway.ts = 128 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/security.ts = 242 -->
@@ -133,16 +133,16 @@
 <!-- code-metrics: packages/core/src/engine/orchestrator/context-flow.ts = 419 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/grants.ts = 442 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/misc.ts = 803 -->
-<!-- code-metrics: packages/core/src/engine/orchestrator/prompt.ts = 686 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator/prompt.ts = 788 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/persistence-turn.ts = 506 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/media.ts = 630 -->
-<!-- code-metrics: packages/core/src/engine/orchestrator/deps-wiring.ts = 893 -->
-<!-- code-metrics: packages/core/src/engine/orchestrator/deps-wiring-turn.ts = 744 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator/deps-wiring.ts = 904 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator/deps-wiring-turn.ts = 746 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/types.ts = 223 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/options.ts = 585 -->
-<!-- code-metrics: packages/core/src/engine/orchestrator/options-runtime.ts = 319 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator/options-runtime.ts = 328 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-plan.ts = 796 -->
-<!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-commit.ts = 692 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-commit.ts = 712 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-execute.ts = 504 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-result.ts = 521 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-permission.ts = 390 -->
@@ -151,7 +151,7 @@
 <!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-prepare.ts = 411 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-outcome.ts = 729 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/phases/tool-loop-call.ts = 630 -->
-<!-- code-metrics: packages/core/src/engine/orchestrator/tool-context.ts = 678 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator/tool-context.ts = 691 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/command-handlers.ts = 657 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/resume-open-calls.ts = 256 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/subagent-resume.ts = 630 -->
@@ -160,11 +160,11 @@
 <!-- code-metrics: packages/ui/src/stores/transport/connection.ts = 486 -->
 <!-- code-metrics: packages/ui/src/stores/transport/event-seq.ts = 34 -->
 <!-- code-metrics: packages/ui/src/stores/transport/dispatcher/index.ts = 420 -->
-<!-- code-metrics: packages/ui/src/stores/transport/dispatcher/context.ts = 365 -->
+<!-- code-metrics: packages/ui/src/stores/transport/dispatcher/context.ts = 368 -->
 <!-- code-metrics: packages/ui/src/stores/transport/dispatcher/support.ts = 371 -->
 <!-- code-metrics: packages/ui/src/stores/transport/dispatcher/background.ts = 240 -->
 <!-- code-metrics: packages/ui/src/stores/transport/dispatcher/messages.ts = 297 -->
-<!-- code-metrics: packages/ui/src/stores/transport/dispatcher/turn.ts = 374 -->
+<!-- code-metrics: packages/ui/src/stores/transport/dispatcher/turn.ts = 378 -->
 <!-- code-metrics: packages/ui/src/stores/transport/dispatcher/stream.ts = 373 -->
 <!-- code-metrics: packages/ui/src/stores/transport/dispatcher/approvals.ts = 181 -->
 <!-- code-metrics: packages/ui/src/stores/transport/dispatcher/session.ts = 476 -->
@@ -189,9 +189,9 @@
 <!-- code-metrics: packages/core/src/engine/tools/task/phases/tool-plan.ts = 93 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/retry-policy.ts = 110 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/queue-drain.ts = 66 -->
-<!-- code-metrics: packages/core/src/server/app/deps.ts = 1883 -->
-<!-- code-metrics: packages/backend/src/app/deps.ts = 1917 -->
-<!-- code-metrics: packages/backend/src/app/orchestrator-services.ts = 943 -->
+<!-- code-metrics: packages/core/src/server/app/deps.ts = 1893 -->
+<!-- code-metrics: packages/backend/src/app/deps.ts = 1927 -->
+<!-- code-metrics: packages/backend/src/app/orchestrator-services.ts = 957 -->
 
 **Правило с 2026-12-11:** рост этих файлов выше потолка запрещён (`pnpm size`), а заявленная здесь
 цифра обязана совпадать с фактом (`pnpm adr:check`). Поднял потолок — обнови цифру здесь тем же PR.

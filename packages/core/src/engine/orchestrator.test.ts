@@ -1287,6 +1287,10 @@ describe('ChatOrchestrator — список тулов постоянен по �
       agentRegistry: createAgentRegistry(toolRegistry),
       permissionConfig: { rules: {}, askTimeoutMs: 1000 },
       defaultWorkingDir: tmpDir,
+      // Тесты проверяют постоянство списка тулов по режиму (ADR-070 §2.9) —
+      // это поведение `direct`-режима предъявления; `auto` при 159 встроенных
+      // тулах выбирает `search` и скрывает deferred-тулы.
+      toolsMode: 'direct',
     });
 
     const session = await sessionManager.createSession({
@@ -1332,6 +1336,7 @@ describe('ChatOrchestrator — список тулов постоянен по �
       permissionConfig: { rules: {}, askTimeoutMs: 1000 },
       defaultPlanMode: 'strict',
       defaultWorkingDir: tmpDir,
+      toolsMode: 'direct',
     });
 
     const session = await sessionManager.createSession({

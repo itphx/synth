@@ -48,6 +48,8 @@ const RUNTIME_TOOLS = [
   'read_session_reference',
   'get_project_info',
   'list_repos',
+  // Режим предъявления тулов `search`: поиск и загрузка deferred-тулов.
+  'tool_search',
   // Проекты/сессии для агента (list/get/rename): метаданные, не файловая
   // система — группа runtime, поэтому доступны и в plan-режиме.
   'list_projects',
@@ -332,6 +334,30 @@ export const TERMINAL_TOOLS = [
  * исполняет.
  */
 export const SCRIPT_TOOLS = ['script_list', 'script_run'];
+
+/**
+ * Режим предъявления тулов `search`: always-on набор по capability.
+ *
+ * Эти тулы остаются в `tools` в режиме `search` (их схемы всегда в запросе),
+ * остальные (deferred) скрываются до загрузки через `tool_search`.
+ */
+export const ALWAYS_ON_TOOL_CAPABILITIES: ReadonlySet<string> = new Set([
+  ToolCapability.FILE_READ,
+  ToolCapability.FILE_WRITE,
+  ToolCapability.SEARCH,
+  ToolCapability.SHELL,
+  ToolCapability.TASK,
+  ToolCapability.QUESTION,
+  ToolCapability.TODO,
+  ToolCapability.RUNTIME,
+]);
+
+/** Тул входит в always-on набор (по capability) — остаётся в `tools` в `search`. */
+export function isAlwaysOnTool(tool: { capabilities?: readonly string[] }): boolean {
+  return (tool.capabilities ?? []).some((capability) =>
+    ALWAYS_ON_TOOL_CAPABILITIES.has(capability),
+  );
+}
 
 /** Все тулы пайплайнов (read + write). */
 export const PIPELINE_TOOLS = [...PIPELINE_READ_TOOLS, ...PIPELINE_WRITE_TOOLS];

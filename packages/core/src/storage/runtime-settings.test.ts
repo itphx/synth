@@ -134,6 +134,80 @@ describe('RuntimeSettingsStore.clear* (ADR-072 Ф2)', () => {
   });
 });
 
+describe('RuntimeSettingsStore.toolsMode (режим предъявления инструментов)', () => {
+  let tmpDir: string;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-runtime-settings-test-'));
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it('getToolsMode/getToolsModeThreshold/getToolsMaxLoaded возвращают undefined, если не заданы', async () => {
+    const store = new RuntimeSettingsStore({ dataDir: tmpDir });
+    expect(await store.getToolsMode()).toBeUndefined();
+    expect(await store.getToolsModeThreshold()).toBeUndefined();
+    expect(await store.getToolsMaxLoaded()).toBeUndefined();
+  });
+
+  it('set/get сохраняют значения и переживают рестарт', async () => {
+    const store = new RuntimeSettingsStore({ dataDir: tmpDir });
+    await store.setToolsMode('search');
+    await store.setToolsModeThreshold(42);
+    await store.setToolsMaxLoaded(7);
+
+    expect(await store.getToolsMode()).toBe('search');
+    expect(await store.getToolsModeThreshold()).toBe(42);
+    expect(await store.getToolsMaxLoaded()).toBe(7);
+
+    const restarted = new RuntimeSettingsStore({ dataDir: tmpDir });
+    expect(await restarted.getToolsMode()).toBe('search');
+    expect(await restarted.getToolsModeThreshold()).toBe(42);
+    expect(await restarted.getToolsMaxLoaded()).toBe(7);
+  });
+
+  it('clearToolsMode удаляет только toolsMode', async () => {
+    const store = new RuntimeSettingsStore({ dataDir: tmpDir });
+    await store.setToolsMode('direct');
+    await store.setToolsModeThreshold(10);
+    await store.setToolsMaxLoaded(5);
+    await store.clearToolsMode();
+
+    const settings = await store.load();
+    expect(settings.toolsMode).toBeUndefined();
+    expect(settings.toolsModeThreshold).toBe(10);
+    expect(settings.toolsMaxLoaded).toBe(5);
+  });
+
+  it('clearToolsModeThreshold удаляет только toolsModeThreshold', async () => {
+    const store = new RuntimeSettingsStore({ dataDir: tmpDir });
+    await store.setToolsMode('direct');
+    await store.setToolsModeThreshold(10);
+    await store.setToolsMaxLoaded(5);
+    await store.clearToolsModeThreshold();
+
+    const settings = await store.load();
+    expect(settings.toolsMode).toBe('direct');
+    expect(settings.toolsModeThreshold).toBeUndefined();
+    expect(settings.toolsMaxLoaded).toBe(5);
+  });
+
+  it('clearToolsMaxLoaded удаляет только toolsMaxLoaded', async () => {
+    const store = new RuntimeSettingsStore({ dataDir: tmpDir });
+    await store.setToolsMode('direct');
+    await store.setToolsModeThreshold(10);
+    await store.setToolsMaxLoaded(5);
+    await store.clearToolsMaxLoaded();
+
+    const settings = await store.load();
+    expect(settings.toolsMode).toBe('direct');
+    expect(settings.toolsModeThreshold).toBe(10);
+    expect(settings.toolsMaxLoaded).toBeUndefined();
+  });
+});
+
 describe('RuntimeSettingsStore.defaultAgent', () => {
   let tmpDir: string;
 

@@ -1,4 +1,4 @@
-import type { ToolsPolicy } from './session.js';
+import type { ToolsMode, ToolsPolicy } from './session.js';
 
 // --- Prompt state (ADR-070 §2.4) ---
 /** Состояние одного блока системного промпта (хэш/размер для диагностики). */
@@ -141,6 +141,11 @@ export interface PromptManifest {
    * `toolsPolicy`.
    */
   mcpPolicy?: Exclude<ToolsPolicy, 'auto'>;
+  /**
+   * Режим предъявления инструментов (`direct`/`search`), фактически
+   * применённый к запросу (`auto` уже разрешён).
+   */
+  toolsMode?: Exclude<ToolsMode, 'auto'>;
   /**
    * ADR-071 §2.6: chars-per-token, применённый к `estTokens` (калибровка по
    * фактическому usage; 4 — без калибровки). `estTokens` — оценка, не факт.

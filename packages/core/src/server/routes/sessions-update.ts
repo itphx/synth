@@ -53,6 +53,7 @@ import {
   applySessionProfilePatch,
   ensureSessionProjectTarget,
   isArchivedSessionWriteBlocked,
+  normalizeSessionPolicyPatch,
   parseMoveConsent,
   recordSessionAllowRuleAudit,
   resolveContextCacheRecompute,
@@ -253,6 +254,11 @@ export function createSessionUpdateRoutes(deps: SessionUpdateRoutesDeps): Hono {
       deps,
     });
     if (profileDenied) return profileDenied;
+
+    // ADR-071 §2.3: `''` в `toolsPolicy`/`mcpPolicy`/`toolsMode` — явный сброс
+    // override (сессия наследует глобальную политику/режим). Ключи снимаются с
+    // `s.settings` после merge — иначе shallow merge оставил бы старое значение.
+    const resetPolicyKeys = normalizeSessionPolicyPatch(parsed.data.settings);
 
     // ADR-040: перенос сессии между проектами (project_id). Валидируем существование
     // нового проекта; сама мутация — единым шовом `SessionMoveService` (PROP-141,
@@ -555,6 +561,7 @@ export function createSessionUpdateRoutes(deps: SessionUpdateRoutesDeps): Hono {
         const prevPermission = s.settings.permission;
         const prevPermissionMeta = s.settings.permissionRuleMeta;
         s.settings = { ...s.settings, ...incoming };
+        for (const key of resetPolicyKeys) delete s.settings[key];
         // ADR-029: метаданные allow-правил пересобираются по факту замены
         // `permission`: снятые удаляются, новые получают автора/время,
         // выжившие сохраняют прежние `by`/`at`.

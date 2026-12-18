@@ -1,5 +1,5 @@
 import type { Dispatch, SetStateAction } from 'react'
-import type { ModelInfo, ProjectData, ProviderInfo, SessionData, ToolsPolicy } from '@/lib/api/synthApi'
+import type { ModelInfo, ProjectData, ProviderInfo, SessionData } from '@/lib/api/synthApi'
 import { useI18n } from '@/lib/i18n'
 import { ModelSelector } from '@/components/chat/ModelSelector'
 import { ModelPairSelect, SliderField } from '@/components/ui/settings'
@@ -93,14 +93,6 @@ export interface SessionSettingsBlockProps {
   setRoutingSubagentProvider: Setter<string>
   debugEnabled: boolean
   setDebugEnabled: Setter<boolean>
-  toolsPolicy: ToolsPolicy | ''
-  setToolsPolicy: Setter<ToolsPolicy | ''>
-  /** Актуальная глобальная политика — метка наследования. */
-  globalToolsPolicy: ToolsPolicy | null
-  mcpPolicy: ToolsPolicy | ''
-  setMcpPolicy: Setter<ToolsPolicy | ''>
-  /** Актуальная глобальная MCP-политика — метка наследования. */
-  globalMcpPolicy: ToolsPolicy | null
 }
 
 export function SessionSettingsBlock({
@@ -169,23 +161,11 @@ export function SessionSettingsBlock({
   setRoutingSubagentProvider,
   debugEnabled,
   setDebugEnabled,
-  toolsPolicy,
-  setToolsPolicy,
-  globalToolsPolicy,
-  mcpPolicy,
-  setMcpPolicy,
-  globalMcpPolicy,
 }: SessionSettingsBlockProps) {
   const { t } = useI18n()
 
   // Невалидный ввод лимита ответа не сохраняется и помечается для доступности.
   const maxTokensInvalid = parseMaxTokens(maxTokens) === null
-
-  /** ADR-071 §2.3: метка наследования — «Глобальная (<короткое имя>)», фоллбек — «Глобальная». */
-  const inheritLabel = (prefix: 'toolsPolicy' | 'mcpPolicy', value: ToolsPolicy | null) =>
-    value
-      ? t(`${prefix}.inherit`, { policy: t(`policy.short.${value}`) })
-      : t(`${prefix}.inheritUnknown`)
 
   return (
     <PanelBlock testId="session-settings">
@@ -560,41 +540,6 @@ export function SessionSettingsBlock({
             <Toggle enabled={debugEnabled} onToggle={() => setDebugEnabled(!debugEnabled)} pending={isFieldPending('debugEnabled')} />
             <span className="text-xs text-foreground">{debugEnabled ? t('sessionSettings.debugOn') : t('sessionSettings.debugOff')}</span>
           </label>
-        </SettingGroup>
-
-        {/* ADR-071 §2.3: политики включения инструментов (per-session override) */}
-        <SettingGroup
-          title={t('toolsPolicy.title')}
-          tooltip={t('toolsPolicy.sessionHelp')}
-          testId="session-settings-group-tools-policy"
-        >
-          <PanelSelect
-            value={toolsPolicy}
-            onChange={(event) => setToolsPolicy(event.target.value as ToolsPolicy | '')}
-            aria-label={t('toolsPolicy.label')}
-          >
-            <option value="">{inheritLabel('toolsPolicy', globalToolsPolicy)}</option>
-            <option value="consistency">{t('policy.short.consistency')}</option>
-            <option value="available">{t('policy.short.available')}</option>
-            <option value="auto">{t('policy.short.auto')}</option>
-          </PanelSelect>
-        </SettingGroup>
-
-        <SettingGroup
-          title={t('mcpPolicy.title')}
-          tooltip={t('mcpPolicy.sessionHelp')}
-          testId="session-settings-group-mcp-policy"
-        >
-          <PanelSelect
-            value={mcpPolicy}
-            onChange={(event) => setMcpPolicy(event.target.value as ToolsPolicy | '')}
-            aria-label={t('mcpPolicy.label')}
-          >
-            <option value="">{inheritLabel('mcpPolicy', globalMcpPolicy)}</option>
-            <option value="consistency">{t('policy.short.consistency')}</option>
-            <option value="available">{t('policy.short.available')}</option>
-            <option value="auto">{t('policy.short.auto')}</option>
-          </PanelSelect>
         </SettingGroup>
       </div>
     </PanelBlock>

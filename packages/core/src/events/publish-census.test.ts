@@ -415,6 +415,8 @@ const WRITE_PATHS: readonly WritePath[] = [
   // меняет доступность серверов/тулов в UI, поэтому панели перечитывают состав.
   { file: 'server/routes/settings.ts', key: 'createSettingsRoutes PUT /tools-policy', resource: 'mcp', via: ['notifyMcpPolicyChanged'] },
   { file: 'server/routes/settings.ts', key: 'createSettingsRoutes DELETE /tools-policy', resource: 'mcp', via: ['notifyMcpPolicyChanged'] },
+  { file: 'server/routes/settings.ts', key: 'createSettingsRoutes PUT /tools-mode', resource: 'mcp', via: ['notifyMcpPolicyChanged'] },
+  { file: 'server/routes/settings.ts', key: 'createSettingsRoutes DELETE /tools-mode', resource: 'mcp', via: ['notifyMcpPolicyChanged'] },
   { file: 'server/routes/settings.ts', key: 'createSettingsRoutes PUT /mcp-policy', resource: 'mcp', via: ['notifyMcpPolicyChanged'] },
   { file: 'server/routes/settings.ts', key: 'createSettingsRoutes DELETE /mcp-policy', resource: 'mcp', via: ['notifyMcpPolicyChanged'] },
   { file: 'server/routes/settings.ts', key: 'createSettingsRoutes PUT /mcp-network-policy', resource: 'mcp', via: ['notifyMcpPolicyChanged'] },

@@ -5,7 +5,7 @@
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type {
-  ToolsDisabledConfig, DecisionConfig,
+  ToolsDisabledConfig, ToolsMode, DecisionConfig,
 } from '@itphx/synth-shared';
 import {
   ensureDataDir, resolveDefaultWorkspace, resolveSecretKey, resolveStorageBackend,
@@ -877,6 +877,13 @@ export async function createBackendDeps(
   // ADR-071 §2.3: runtime-политика встроенных инструментов (админка) приоритетнее config.yaml
   const runtimeToolsPolicy = await settingsStore.getToolsPolicy();
   const toolsPolicy = runtimeToolsPolicy ?? config.synth.tools.policy;
+  // Режим предъявления инструментов: runtime-настройка (админка) приоритетнее config.yaml tools.mode.
+  const runtimeToolsMode = await settingsStore.getToolsMode();
+  const toolsMode: ToolsMode = runtimeToolsMode ?? config.synth.tools.mode;
+  const runtimeToolsModeThreshold = await settingsStore.getToolsModeThreshold();
+  const toolsModeThreshold = runtimeToolsModeThreshold ?? config.synth.tools.modeThreshold;
+  const runtimeToolsMaxLoaded = await settingsStore.getToolsMaxLoaded();
+  const toolsMaxLoaded = runtimeToolsMaxLoaded ?? config.synth.tools.maxLoaded;
   // ADR-071 §2.3: runtime-политика MCP-инструментов (админка) приоритетнее config.yaml
   const runtimeMcpPolicy = await settingsStore.getMcpPolicy();
   const mcpPolicy = runtimeMcpPolicy ?? config.synth.mcp.policy;
@@ -1306,6 +1313,9 @@ export async function createBackendDeps(
     gatewayAuditLogger,
     gatewayPayloadLogPath,
     toolsPolicy,
+    toolsMode,
+    toolsModeThreshold,
+    toolsMaxLoaded,
     mcpPolicy,
     toolsDisabled,
     skillsDisabled,

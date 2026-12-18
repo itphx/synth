@@ -21,7 +21,7 @@ import type { SessionEventScope } from './context'
 
 export function handleTurnEvents(scope: SessionEventScope): boolean {
   const { type, payload, sid, prevTurnEventAt } = scope
-  const { updateMessageById, setMessageStatus, upsertPart, appendPartDelta, startTurn, finishTurn, patchTurn, setStreamRetry, setFinalStreamError } = scope.chat
+  const { updateMessageById, setMessageStatus, upsertPart, appendPartDelta, startTurn, finishTurn, bumpStreamFinishTick, patchTurn, setStreamRetry, setFinalStreamError } = scope.chat
   const liveToolMessageId = scope.liveToolMessageId
   const ensureLiveMessage = scope.ensureLiveMessage
   const finalizeStreamingSegments = scope.finalizeStreamingSegments
@@ -99,6 +99,10 @@ export function handleTurnEvents(scope: SessionEventScope): boolean {
           }
         }
         finishTurn(sid, turnId, status)
+        // Ход завершён — сигнал потребителям, которые перечитывают состояние
+        // после хода (например, «Состав промпта» в «Статистике»): `turn.finished`
+        // часто обновляет assistant-сообщение без смены id.
+        bumpStreamFinishTick(sid)
         // Плашка финальной ошибки относится к **последнему** ходу. Эта ветвь
         // закрывает случай «завершился **другой** (более новый) ход»: ошибка
         // прошлого хода устарела, плашку снимаем — иначе она пережила бы

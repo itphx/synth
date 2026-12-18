@@ -304,6 +304,14 @@ async function _runSingleChat(options: SingleChatOptions, storage: StorageContex
       maxLines: options.config.tools?.outputMaxLines ?? DEFAULT_TOOL_OUTPUT_MAX_LINES,
       maxBytes: options.config.tools?.outputMaxBytes ?? DEFAULT_TOOL_OUTPUT_MAX_BYTES,
     },
+    // Режим предъявления инструментов (`tools.mode`/`modeThreshold`/`maxLoaded`).
+    ...(options.config.tools?.mode ? { toolsMode: options.config.tools.mode } : {}),
+    ...(options.config.tools?.modeThreshold !== undefined
+      ? { toolsModeThreshold: options.config.tools.modeThreshold }
+      : {}),
+    ...(options.config.tools?.maxLoaded !== undefined
+      ? { toolsMaxLoaded: options.config.tools.maxLoaded }
+      : {}),
     permissionConfig: options.config.permission,
     defaultPlanMode: options.config.session?.planMode,
     // Секция `session.autoTitle` — авто-именование сессии (ранний триггер).

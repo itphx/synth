@@ -10,7 +10,7 @@ import { useCatalogModels } from '@/hooks/useCatalogModels'
 import { usePanelSettingSave } from '@/hooks/usePanelSettingSave'
 import { useEnsureModelsLoaded } from '@/hooks/useEnsureModelsLoaded'
 import { formatDateTime } from '@/lib/formatDate'
-import { synthApi, type EffectiveSkillEntry, type ToolsPolicy } from '@/lib/api/synthApi'
+import { synthApi, type EffectiveSkillEntry } from '@/lib/api/synthApi'
 import { Icon } from '@/components/icon/Icon'
 import { DEFAULT_SESSION_ICON_COLOR, resolveIconName, resolveIconColor } from '@/lib/entityIcon'
 import { useEntityEditStore } from '@/stores/entityEditStore'
@@ -65,13 +65,6 @@ export function SessionSettingsTab() {
   // Загрузка MCP- и skill-скоупов — общей полосой вкладки, без строк в потоке.
   usePanelTabLoading(mcpLoading && mcpEffective.length === 0)
   usePanelTabLoading(skillsLoading && sessionSkills.length === 0)
-
-  // ADR-071 §2.3: per-session override политики инструментов ('' = следовать глобальной)
-  const [toolsPolicy, setToolsPolicy] = useState<ToolsPolicy | ''>('')
-  const [mcpPolicy, setMcpPolicy] = useState<ToolsPolicy | ''>('')
-  // Актуальные глобальные политики — для метки наследования «Глобальная (<политика>)».
-  const [globalToolsPolicy, setGlobalToolsPolicy] = useState<ToolsPolicy | null>(null)
-  const [globalMcpPolicy, setGlobalMcpPolicy] = useState<ToolsPolicy | null>(null)
 
   // Роутинг (ADR-034)
   const [routingEnabled, setRoutingEnabled] = useState(false)
@@ -256,13 +249,6 @@ export function SessionSettingsTab() {
       .catch(() => {})
   }, [])
 
-  // Актуальное глобальное значение политик — только для метки наследования.
-  // Ошибка запроса не блокирует рендер: остаёмся на фоллбеке «Глобальная».
-  useEffect(() => {
-    synthApi.getToolsPolicyInfo().then((r) => setGlobalToolsPolicy(r.policy)).catch(() => {})
-    synthApi.getMcpPolicyInfo().then((r) => setGlobalMcpPolicy(r.policy)).catch(() => {})
-  }, [])
-
   // «Эпоха» гидратации формы: для какой сессии и какого глобального дефолта таймаута
   // форма заполнена. Ref защищает гидратацию от лишних прогонов (ставится синхронно),
   // а одноимённый state — гейт автосохранения: он фиксируется только вместе с
@@ -276,8 +262,6 @@ export function SessionSettingsTab() {
   // Равенство `form` ↔ `sessionValues` означает «изменений нет» — сохранять нечего.
   const form = useMemo<SessionFormValues>(() => ({
     debugEnabled,
-    toolsPolicy,
-    mcpPolicy,
     routingEnabled,
     routingStrategy,
     routingContentCodingProvider,
@@ -307,7 +291,7 @@ export function SessionSettingsTab() {
     askTimeoutSec,
     maxTokens,
   }), [
-    debugEnabled, toolsPolicy, mcpPolicy, routingEnabled, routingStrategy,
+    debugEnabled, routingEnabled, routingStrategy,
     routingContentCodingProvider, routingContentCodingModel,
     routingContentChatProvider, routingContentChatModel,
     routingContentResearchProvider, routingContentResearchModel,
@@ -343,8 +327,6 @@ export function SessionSettingsTab() {
   /** Применить значения формы (гидратация при смене сессии и откат при ошибке автосохранения). */
   const applyFormValues = useCallback((values: SessionFormValues) => {
     setDebugEnabled(values.debugEnabled)
-    setToolsPolicy(values.toolsPolicy)
-    setMcpPolicy(values.mcpPolicy)
     setRoutingEnabled(values.routingEnabled)
     setRoutingStrategy(values.routingStrategy)
     setRoutingContentCodingProvider(values.routingContentCodingProvider)
@@ -683,12 +665,6 @@ export function SessionSettingsTab() {
           setRoutingSubagentProvider={setRoutingSubagentProvider}
           debugEnabled={debugEnabled}
           setDebugEnabled={setDebugEnabled}
-          toolsPolicy={toolsPolicy}
-          setToolsPolicy={setToolsPolicy}
-          globalToolsPolicy={globalToolsPolicy}
-          mcpPolicy={mcpPolicy}
-          setMcpPolicy={setMcpPolicy}
-          globalMcpPolicy={globalMcpPolicy}
         />
     </PanelTab>
   )

@@ -22,6 +22,7 @@ import type {
   Session,
   SessionMode,
   ToolForLLM,
+  ToolsMode,
   ToolsPolicy,
 } from '@itphx/synth-shared';
 import { MessageRole, PLUGIN_PROMPT_BLOCK_KEY_PREFIX, pluginToolFullName } from '@itphx/synth-shared';
@@ -34,7 +35,7 @@ import type { McpScopeDecision } from '../../mcp/scope.js';
 import type { ToolRegistry } from '../../tools/registry.js';
 import type { ContextOptimizer } from '../../context/optimizer.js';
 import type { ContextFileRepository } from '../../../storage/ports/context-file-repository.js';
-import type { ComposerContext, ComposerInstructions, ComposerMcpServer, SystemPromptComposer } from '../../context/composer.js';
+import type { ComposerContext, ComposerInstructions, ComposerMcpServer, ComposerToolsCatalog, SystemPromptComposer } from '../../context/composer.js';
 import type { PromptBlock } from '../../context/prompt-blocks.js';
 import { MemoryProviderRegistry } from '../../memory/providers.js';
 import { resolveMemoryProvider } from '../../memory/policy.js';
@@ -364,6 +365,8 @@ export interface ProcessSetupDeps {
   }) => {
     toolsPolicy: Exclude<ToolsPolicy, 'auto'>;
     mcpPolicy: Exclude<ToolsPolicy, 'auto'>;
+    toolsMode: Exclude<ToolsMode, 'auto'>;
+    toolsCatalog?: ComposerToolsCatalog;
     select: () => ReturnType<ToolRegistry['selectForSession']>;
   };
   collectUnavailableTools: (
@@ -405,6 +408,8 @@ export interface ProcessSetupDeps {
     summaryContent?: string;
     toolsPolicy: Exclude<ToolsPolicy, 'auto'>;
     mcpPolicy: Exclude<ToolsPolicy, 'auto'>;
+    toolsMode?: Exclude<ToolsMode, 'auto'>;
+    toolsCatalog?: ComposerToolsCatalog;
     tokenRatio: number;
     mcpServers?: ComposerMcpServer[];
     project?: Project | null;
@@ -809,6 +814,15 @@ export async function runProcessSetup(
   const mcpDecisions = deps.resolveMcpDecisions(session, projectForState);
   const activeMcpServers = mcpDecisions.filter((d) => d.enabled).map((d) => d.name);
   const activeMcpSet = new Set(activeMcpServers);
+  // ADR-071 §2.1: MCP-тулы активных серверов сессии. Регистрация ленивая и
+  // аддитивная (без deregister при смене набора): глобальный реестр держит
+  // MCP-тулы для executor'а, а per-session скоуп обеспечивает выборка ниже
+  // (`selectForSession`) — кросс-сессионной утечки нет. Загружаем до выбора
+  // режима предъявления (`tools.mode=auto` считает допустимые тулы) и до
+  // сборки промпта, чтобы блок `mcp.servers` видел тулы подключённых серверов.
+  if (deps.mcpManager && deps.toolRegistry && activeMcpServers.length > 0) {
+    await deps.mcpManager.ensureToolsLoaded(activeMcpServers, deps.toolRegistry);
+  }
   // ADR-071 §2.3: эффективные политики инструментов для этого хода (per-session
   // override → глобальная; `auto` → по типу провайдера). Встроенные и MCP —
   // независимо; в `available` слой фильтруется по доступности, а подсказки
@@ -820,7 +834,7 @@ export async function runProcessSetup(
     session, agentDef, effectiveAgentRole, activeMcpServers, providerType: provider.type,
     sessionMode, planMode, planApproved, workspaceReady,
   };
-  const { toolsPolicy, mcpPolicy, select } = deps.buildToolSelection(selectionArgs);
+  const { toolsPolicy, mcpPolicy, toolsMode, toolsCatalog, select } = deps.buildToolSelection(selectionArgs);
   const stateSync = syncStateMessages(session, {
     contextConfig: deps.contextConfig,
     language,
@@ -870,15 +884,6 @@ export async function runProcessSetup(
     summaryContent: summaryContentRaw,
   });
   const summaryContent = historyNorm.summaryContent;
-
-  // ADR-071 §2.1: MCP-тулы активных серверов сессии. Регистрация ленивая и
-  // аддитивная (без deregister при смене набора): глобальный реестр держит
-  // MCP-тулы для executor'а, а per-session скоуп обеспечивает выборка ниже
-  // (`selectForSession`) — кросс-сессионной утечки нет. Загружаем до сборки
-  // промпта, чтобы блок `mcp.servers` видел тулы подключённых серверов.
-  if (deps.mcpManager && deps.toolRegistry && activeMcpServers.length > 0) {
-    await deps.mcpManager.ensureToolsLoaded(activeMcpServers, deps.toolRegistry);
-  }
 
   // ADR-071 §2.6: chars-per-token модели хода (калибровка) для оценок токенов.
   // `loadedTokenRatio` (без дефолта) переиспользуется при калибровке после
@@ -981,7 +986,7 @@ export async function runProcessSetup(
     projectRoot,
     // ADR-071 §2.3: `toolsPolicy` влияет на тир `tools`, `mcpPolicy` — на
     // инструкцию `tools.guide`; MCP-блоки всегда volatile.
-    toolsPolicy, mcpPolicy, tokenRatio,
+    toolsPolicy, mcpPolicy, toolsMode, toolsCatalog, tokenRatio,
     // ADR-071 §2.2: блоки `mcp.servers`/`mcp.status` — все серверы эффективного набора.
     mcpServers: deps.collectComposerMcpServers(mcpDecisions),
     // ADR-071 §2.4: уже загруженный проект — Composer не читает хранилище.

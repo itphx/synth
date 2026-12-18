@@ -5,10 +5,10 @@ import { useSessionsStore } from '@/stores/sessionsStore'
 import { useChatStore } from '@/stores/chatStore'
 import { useNotification } from '@/hooks/useNotification'
 import { usePanelSettingSave } from '@/hooks/usePanelSettingSave'
-import { synthApi } from '@/lib/api/synthApi'
+import { synthApi, type ToolsMode, type ToolsPolicy } from '@/lib/api/synthApi'
 import { Toggle } from '../ui/Toggle'
 import { confirm } from '@/lib/confirm'
-import { PanelInput } from '../ui/PanelControls'
+import { PanelField, PanelInput, PanelSelect } from '../ui/PanelControls'
 import { Icon } from '../icon/Icon'
 import { PanelBlock } from './PanelSection'
 import { PanelTab } from './PanelTab'
@@ -42,8 +42,20 @@ export function ContextTab() {
   const centerTabs = useUIStore((s) => s.centerTabs)
   const activeTab = centerTabs.find((t) => t.id === activeTabId)
   const sessionId = activeTab?.data?.sessionId
+  const sessions = useSessionsStore((s) => s.sessions)
+  const session = sessions.find((s) => s.id === sessionId)
   const stickyNotes = sessionId ? stickyNotesBySession[sessionId] || [] : []
   const { run, isPending } = usePanelSettingSave({ sessionId })
+
+  // ADR-071 §2.3: per-session override политик инструментов и режима их
+  // предъявления ('' = следовать глобальной настройке).
+  const [toolsPolicy, setToolsPolicy] = useState<ToolsPolicy | ''>('')
+  const [mcpPolicy, setMcpPolicy] = useState<ToolsPolicy | ''>('')
+  const [toolsMode, setToolsMode] = useState<ToolsMode | ''>('')
+  // Актуальные глобальные значения — для метки наследования «Глобальная (<значение>)».
+  const [globalToolsPolicy, setGlobalToolsPolicy] = useState<ToolsPolicy | null>(null)
+  const [globalMcpPolicy, setGlobalMcpPolicy] = useState<ToolsPolicy | null>(null)
+  const [globalToolsMode, setGlobalToolsMode] = useState<ToolsMode | null>(null)
 
   const [windowEnabled, setWindowEnabled] = useState(false)
   const [sumEnabled, setSumEnabled] = useState(false)
@@ -82,6 +94,51 @@ export function ContextTab() {
       })
       .catch(() => {})
   }, [sessionId])
+
+  // Гидратация per-session политик/режима из настроек сессии.
+  useEffect(() => {
+    const settings = (session?.settings ?? {}) as Record<string, unknown>
+    setToolsPolicy((settings.toolsPolicy as ToolsPolicy | undefined) ?? '')
+    setMcpPolicy((settings.mcpPolicy as ToolsPolicy | undefined) ?? '')
+    setToolsMode((settings.toolsMode as ToolsMode | undefined) ?? '')
+  }, [sessionId, session?.settings])
+
+  // Актуальные глобальные значения — только для метки наследования.
+  // Ошибка запроса не блокирует рендер: остаёмся на фоллбеке «Глобальная».
+  useEffect(() => {
+    synthApi.getToolsPolicyInfo().then((r) => setGlobalToolsPolicy(r.policy)).catch(() => {})
+    synthApi.getMcpPolicyInfo().then((r) => setGlobalMcpPolicy(r.policy)).catch(() => {})
+    synthApi.getToolsModeInfo().then((r) => setGlobalToolsMode(r.toolsMode)).catch(() => {})
+  }, [])
+
+  /** Сохранить per-session настройку инструментов (`''` — сброс override). */
+  const saveToolSetting = async (
+    key: 'toolsPolicy' | 'mcpPolicy' | 'toolsMode',
+    value: string,
+    rollback: () => void,
+  ) => {
+    if (!sessionId) return
+    await run({
+      key: `tools:${key}`,
+      run: () => synthApi.updateSession(sessionId, { settings: { [key]: value } }),
+      onSuccess: (updated) => {
+        if (updated && typeof updated === 'object') {
+          useSessionsStore.getState().upsertSession(updated)
+        }
+      },
+      onError: () => rollback(),
+    })
+  }
+
+  const inheritPolicyLabel = (prefix: 'toolsPolicy' | 'mcpPolicy', value: ToolsPolicy | null) =>
+    value
+      ? t(`${prefix}.inherit`, { policy: t(`policy.short.${value}`) })
+      : t(`${prefix}.inheritUnknown`)
+
+  const inheritModeLabel = (value: ToolsMode | null) =>
+    value
+      ? t('toolsMode.inherit', { mode: t(`toolsMode.short.${value}`) })
+      : t('toolsMode.inheritUnknown')
 
   const mode = compEnabled
     ? 'compaction'
@@ -227,6 +284,63 @@ export function ContextTab() {
         <p className="text-xs text-muted-foreground leading-relaxed">
           {t('rightPanel.context.hint.stickyNotes')}
         </p>
+      </Block>
+
+      {/* Политики инструментов и режим их предъявления (per-session override). */}
+      <Block title={t('rightPanel.context.toolsPolicies')}>
+        <PanelField label={t('toolsPolicy.title')}>
+          <PanelSelect
+            value={toolsPolicy}
+            onChange={(event) => {
+              const next = event.target.value as ToolsPolicy | ''
+              const prev = toolsPolicy
+              setToolsPolicy(next)
+              void saveToolSetting('toolsPolicy', next, () => setToolsPolicy(prev))
+            }}
+            aria-label={t('toolsPolicy.label')}
+          >
+            <option value="">{inheritPolicyLabel('toolsPolicy', globalToolsPolicy)}</option>
+            <option value="consistency">{t('policy.short.consistency')}</option>
+            <option value="available">{t('policy.short.available')}</option>
+            <option value="auto">{t('policy.short.auto')}</option>
+          </PanelSelect>
+        </PanelField>
+
+        <PanelField label={t('mcpPolicy.title')}>
+          <PanelSelect
+            value={mcpPolicy}
+            onChange={(event) => {
+              const next = event.target.value as ToolsPolicy | ''
+              const prev = mcpPolicy
+              setMcpPolicy(next)
+              void saveToolSetting('mcpPolicy', next, () => setMcpPolicy(prev))
+            }}
+            aria-label={t('mcpPolicy.label')}
+          >
+            <option value="">{inheritPolicyLabel('mcpPolicy', globalMcpPolicy)}</option>
+            <option value="consistency">{t('policy.short.consistency')}</option>
+            <option value="available">{t('policy.short.available')}</option>
+            <option value="auto">{t('policy.short.auto')}</option>
+          </PanelSelect>
+        </PanelField>
+
+        <PanelField label={t('toolsMode.title')}>
+          <PanelSelect
+            value={toolsMode}
+            onChange={(event) => {
+              const next = event.target.value as ToolsMode | ''
+              const prev = toolsMode
+              setToolsMode(next)
+              void saveToolSetting('toolsMode', next, () => setToolsMode(prev))
+            }}
+            aria-label={t('toolsMode.label')}
+          >
+            <option value="">{inheritModeLabel(globalToolsMode)}</option>
+            <option value="direct">{t('toolsMode.short.direct')}</option>
+            <option value="search">{t('toolsMode.short.search')}</option>
+            <option value="auto">{t('toolsMode.short.auto')}</option>
+          </PanelSelect>
+        </PanelField>
       </Block>
 
       {/* Скользящее окно */}

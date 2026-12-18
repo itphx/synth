@@ -34,6 +34,7 @@ import type {
   Session,
   SshMode,
   ToolContext,
+  ToolsDisabledConfig,
   WorkspaceOutsideRootPolicy,
 } from '@itphx/synth-shared';
 import { isAbsolute, relative } from 'node:path';
@@ -127,6 +128,10 @@ export interface ToolContextDeps {
   gitLocalTimeoutMs: number | undefined;
   gitNetworkTimeoutMs: number | undefined;
   toolOutputLimits: { maxLines: number; maxBytes: number } | undefined;
+  /** ADR-071 §2.6: admin-отключение инструментов (`tools.disabled`) — тул `tool_search`. */
+  toolsDisabled: ToolsDisabledConfig;
+  /** Потолок загруженных через `tool_search` тулов (`tools.maxLoaded`). */
+  toolsMaxLoaded: number;
   workspaceManaged: boolean;
   getWorkspaceOutsideRootPolicy: (() => WorkspaceOutsideRootPolicy | Promise<WorkspaceOutsideRootPolicy>) | null;
   sshKeyStore: SSHKeyRepository | null;
@@ -663,6 +668,14 @@ export function buildToolContext(params: ToolContextInput, deps: ToolContextDeps
       // ADR-075: гейт `workspace` наследуется саб-агентом —
       // его permission-слой не даёт обойти отсутствие рабочего каталога.
       workspaceReady,
+      // Режим предъявления тулов `search`: тул `tool_search` считает
+      // доступность тулов тем же `computeToolAvailability`, что и ход.
+      sessionMode,
+      planMode,
+      planApproved,
+      toolsDisabled: deps.toolsDisabled,
+      toolsMaxLoaded: deps.toolsMaxLoaded,
+      getSshMode: deps.getSshMode ?? undefined,
       shellPolicy: deps.getProtectedPaths() ?? undefined,
       protectedPaths: deps.getProtectedPaths() ?? undefined,
       protectedPathsEnabled: deps.getProtectedPathsEnabled(),

@@ -155,6 +155,8 @@ export function buildToolContextDeps(
       gitLocalTimeoutMs: source.gitLocalTimeoutMs,
       gitNetworkTimeoutMs: source.gitNetworkTimeoutMs,
       toolOutputLimits: source.toolOutputLimits,
+      toolsDisabled: source.toolsDisabled,
+      toolsMaxLoaded: source.toolsMaxLoaded,
       workspaceManaged: source.workspaceManaged,
       getWorkspaceOutsideRootPolicy: source.getWorkspaceOutsideRootPolicy,
       sshKeyStore: source.sshKeyStore,

@@ -43,6 +43,10 @@ const mocks = vi.hoisted(() => ({
   // Вкладка «Секреты» (дефолт после миграции старого id) ходит в два маршрута.
   listSecrets: vi.fn(),
   getSessionSecrets: vi.fn(),
+  // Вкладка «Контекст» читает глобальные политики/режим инструментов.
+  getToolsPolicyInfo: vi.fn(),
+  getMcpPolicyInfo: vi.fn(),
+  getToolsModeInfo: vi.fn(),
 }))
 
 vi.mock('@/lib/api/synthApi', () => ({ synthApi: mocks }))
@@ -77,6 +81,15 @@ async function renderRightPanel(): Promise<HTMLElement> {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  mocks.getToolsPolicyInfo.mockResolvedValue({ policy: 'auto', isOverridden: false, defaults: 'auto' })
+  mocks.getMcpPolicyInfo.mockResolvedValue({ policy: 'consistency', isOverridden: false, defaults: 'consistency' })
+  mocks.getToolsModeInfo.mockResolvedValue({
+    toolsMode: 'auto',
+    modeThreshold: 100,
+    maxLoaded: 30,
+    isOverridden: false,
+    defaults: { toolsMode: 'auto', modeThreshold: 100, maxLoaded: 30 },
+  })
   mocks.getSessionMemory.mockResolvedValue({
     provider: { active: true },
     scope: { projectId: 'p1' },

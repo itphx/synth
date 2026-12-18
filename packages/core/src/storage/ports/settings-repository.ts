@@ -7,6 +7,7 @@ import type {
   PermissionRule,
   SkillsDisabledRequest,
   ToolsDisabledConfig,
+  ToolsMode,
   ToolsPolicy,
   WorkspaceOutsideRootPolicy,
   ProxyConfig,
@@ -66,6 +67,18 @@ export interface SettingsRepository {
   getToolsPolicy(): Promise<ToolsPolicy | undefined>;
   setToolsPolicy(policy: ToolsPolicy): Promise<void>;
   clearToolsPolicy(): Promise<void>;
+
+  getToolsMode(): Promise<ToolsMode | undefined>;
+  setToolsMode(mode: ToolsMode): Promise<void>;
+  clearToolsMode(): Promise<void>;
+
+  getToolsModeThreshold(): Promise<number | undefined>;
+  setToolsModeThreshold(threshold: number): Promise<void>;
+  clearToolsModeThreshold(): Promise<void>;
+
+  getToolsMaxLoaded(): Promise<number | undefined>;
+  setToolsMaxLoaded(maxLoaded: number): Promise<void>;
+  clearToolsMaxLoaded(): Promise<void>;
 
   getMcpPolicy(): Promise<ToolsPolicy | undefined>;
   setMcpPolicy(policy: ToolsPolicy): Promise<void>;

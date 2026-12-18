@@ -574,6 +574,9 @@ export async function handleSummarization(
       // `estimated` — окно модели неизвестно: в кэш пишем `0` (= неизвестно),
       // DTO снова отдаст фолбэк-оценку и `estimated: true`.
       s.contextWindow = contextUsage.estimated ? 0 : contextUsage.limit;
+      // Режим предъявления тулов `search`: суммаризация сбрасывает загруженный
+      // набор deferred-тулов (схемы снова скрыты до `tool_search`).
+      s.settings.deferredToolsLoaded = undefined;
     }, { touchUpdatedAt: false });
 
     const freshSession = await deps.sessionManager.getSession(session.id);

@@ -8,6 +8,10 @@ const mocks = vi.hoisted(() => ({
   updateOptimization: vi.fn(),
   deleteStickyNote: vi.fn(),
   updateStickyNote: vi.fn(),
+  updateSession: vi.fn(),
+  getToolsPolicyInfo: vi.fn(),
+  getMcpPolicyInfo: vi.fn(),
+  getToolsModeInfo: vi.fn(),
   notify: vi.fn(),
   confirm: vi.fn(),
 }))
@@ -44,6 +48,7 @@ import { dict as enDict } from '@/lib/i18n/messages/en'
 import { ContextTab } from './ContextTab'
 import { useUIStore } from '@/stores/useUIStore'
 import { useChatStore } from '@/stores/chatStore'
+import { useSessionsStore } from '@/stores/sessionsStore'
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -70,6 +75,22 @@ function setNativeValue(el: HTMLInputElement, value: string) {
   el.dispatchEvent(new Event('input', { bubbles: true }))
 }
 
+/** Выбрать опцию нативного селекта панели (`PanelSelect`). */
+async function selectOption(select: HTMLSelectElement, label: string): Promise<void> {
+  const option = [...select.options].find((o) => o.textContent?.trim().startsWith(label))
+  expect(option, `option "${label}"`).toBeTruthy()
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(
+      select,
+      option!.value,
+    )
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+}
+
+const selectedLabel = (select: HTMLElement) =>
+  (select as HTMLSelectElement).options[(select as HTMLSelectElement).selectedIndex]?.textContent ?? ''
+
 async function renderContext(): Promise<HTMLElement> {
   useI18nStore.setState({ locale: 'en', dictionary: enDict, loadingLocale: null })
   const container = document.createElement('div')
@@ -94,12 +115,33 @@ beforeEach(() => {
   mocks.deleteStickyNote.mockResolvedValue({
     notes: [{ id: 'n2', content: 'осталась', disabled: false }],
   })
+  mocks.updateSession.mockImplementation(async (_id: string, data: { settings: Record<string, unknown> }) => {
+    const current = useSessionsStore.getState().sessions.find((s) => s.id === 's1')
+    return {
+      ...(current ?? { id: 's1', name: 'S', project_id: null }),
+      settings: { ...((current?.settings ?? {}) as Record<string, unknown>), ...data.settings },
+    }
+  })
+  mocks.getToolsPolicyInfo.mockResolvedValue({ policy: 'auto', isOverridden: false, defaults: 'auto' })
+  mocks.getMcpPolicyInfo.mockResolvedValue({ policy: 'consistency', isOverridden: false, defaults: 'consistency' })
+  mocks.getToolsModeInfo.mockResolvedValue({
+    toolsMode: 'auto',
+    modeThreshold: 100,
+    maxLoaded: 30,
+    isOverridden: false,
+    defaults: { toolsMode: 'auto', modeThreshold: 100, maxLoaded: 30 },
+  })
 
   useUIStore.setState({
     activeCenterTabId: 'tab-1',
     centerTabs: [{ id: 'tab-1', type: 'chat', title: 'Chat', data: { sessionId: 's1' } }],
   })
   useChatStore.setState({ stickyNotesBySession: {}, streamFinishTickBySession: {} })
+  useSessionsStore.setState({
+    sessions: [
+      { id: 's1', name: 'S', project_id: null, settings: { model: 'm' } },
+    ],
+  } as never)
 })
 
 afterEach(async () => {
@@ -487,5 +529,146 @@ describe('ContextTab — режимы сжатия контекста', () => {
       's1',
       expect.objectContaining({ compaction_keep_tokens: 20000 }),
     )
+  })
+})
+
+describe('ContextTab — per-session политики инструментов и режим предъявления (ADR-071 §2.3)', () => {
+  it('переопределяет обе политики (встроенные + MCP) и сохраняет их', async () => {
+    const container = await renderContext()
+    const toolsTrigger = container.querySelector(
+      'select[aria-label="Global built-in tools policy"]',
+    ) as HTMLSelectElement | null
+    const mcpTrigger = container.querySelector(
+      'select[aria-label="Global MCP policy"]',
+    ) as HTMLSelectElement | null
+    expect(toolsTrigger).not.toBeNull()
+    expect(mcpTrigger).not.toBeNull()
+    // Наследование: «Глобальная (<короткое имя глобальной политики>)».
+    expect(selectedLabel(toolsTrigger!)).toContain('Global')
+    expect(selectedLabel(toolsTrigger!)).toContain('By provider')
+    expect(selectedLabel(mcpTrigger!)).toContain('Global')
+    expect(selectedLabel(mcpTrigger!)).toContain('Consistency')
+
+    await selectOption(toolsTrigger!, 'Available only')
+    await selectOption(mcpTrigger!, 'Consistency')
+
+    expect(mocks.updateSession).toHaveBeenCalled()
+    const calls = mocks.updateSession.mock.calls.map((c) => c[1].settings)
+    expect(calls.some((s) => s.toolsPolicy === 'available')).toBe(true)
+    expect(calls.some((s) => s.mcpPolicy === 'consistency')).toBe(true)
+  })
+
+  it('при ошибке запроса глобальных политик показывает фоллбек «Global»', async () => {
+    mocks.getToolsPolicyInfo.mockRejectedValue(new Error('boom'))
+    mocks.getMcpPolicyInfo.mockRejectedValue(new Error('boom'))
+    mocks.getToolsModeInfo.mockRejectedValue(new Error('boom'))
+    const container = await renderContext()
+
+    const toolsTrigger = container.querySelector(
+      'select[aria-label="Global built-in tools policy"]',
+    ) as HTMLSelectElement
+    const mcpTrigger = container.querySelector(
+      'select[aria-label="Global MCP policy"]',
+    ) as HTMLSelectElement
+    const modeTrigger = container.querySelector(
+      'select[aria-label="Global tool presentation mode"]',
+    ) as HTMLSelectElement
+    expect(selectedLabel(toolsTrigger)).toContain('Global')
+    expect(selectedLabel(mcpTrigger)).toContain('Global')
+    expect(selectedLabel(modeTrigger)).toContain('Global')
+    // Без скобки со значением — только фоллбек-метка.
+    expect(selectedLabel(toolsTrigger)).not.toContain('(')
+    expect(selectedLabel(mcpTrigger)).not.toContain('(')
+    expect(selectedLabel(modeTrigger)).not.toContain('(')
+  })
+
+  it('подтягивает per-session переопределения обеих политик и режима', async () => {
+    useSessionsStore.setState({
+      sessions: [
+        {
+          id: 's1',
+          name: 'S',
+          project_id: null,
+          settings: { model: 'm', toolsPolicy: 'consistency', mcpPolicy: 'available', toolsMode: 'search' },
+        },
+      ],
+    } as never)
+    const container = await renderContext()
+
+    const toolsTrigger = container.querySelector(
+      'select[aria-label="Global built-in tools policy"]',
+    ) as HTMLSelectElement
+    const mcpTrigger = container.querySelector(
+      'select[aria-label="Global MCP policy"]',
+    ) as HTMLSelectElement
+    const modeTrigger = container.querySelector(
+      'select[aria-label="Global tool presentation mode"]',
+    ) as HTMLSelectElement
+    expect(selectedLabel(toolsTrigger)).toContain('Consistency')
+    expect(selectedLabel(mcpTrigger)).toContain('Available only')
+    expect(selectedLabel(modeTrigger)).toContain('Search')
+  })
+
+  it('сброс на «Глобальная» шлёт пустую строку и не зацикливает сохранение', async () => {
+    useSessionsStore.setState({
+      sessions: [
+        {
+          id: 's1',
+          name: 'S',
+          project_id: null,
+          settings: { model: 'm', toolsPolicy: 'consistency', mcpPolicy: 'available', toolsMode: 'search' },
+        },
+      ],
+    } as never)
+    // Сервер снимает ключ при пустой строке (PATCH /sessions/:id).
+    mocks.updateSession.mockImplementation(async (_id: string, data: { settings: Record<string, unknown> }) => {
+      const current = useSessionsStore.getState().sessions.find((s) => s.id === 's1')
+      const settings = { ...((current?.settings ?? {}) as Record<string, unknown>), ...data.settings }
+      if (settings.toolsPolicy === '') delete settings.toolsPolicy
+      if (settings.mcpPolicy === '') delete settings.mcpPolicy
+      if (settings.toolsMode === '') delete settings.toolsMode
+      return { ...(current ?? { id: 's1', name: 'S', project_id: null }), settings }
+    })
+    const container = await renderContext()
+    const toolsTrigger = container.querySelector(
+      'select[aria-label="Global built-in tools policy"]',
+    ) as HTMLSelectElement
+    const mcpTrigger = container.querySelector(
+      'select[aria-label="Global MCP policy"]',
+    ) as HTMLSelectElement
+    const modeTrigger = container.querySelector(
+      'select[aria-label="Global tool presentation mode"]',
+    ) as HTMLSelectElement
+
+    await selectOption(toolsTrigger, 'Global')
+    await act(async () => {})
+    expect(mocks.updateSession).toHaveBeenCalledTimes(1)
+    expect(mocks.updateSession.mock.calls[0]![1].settings.toolsPolicy).toBe('')
+
+    await selectOption(mcpTrigger, 'Global')
+    await act(async () => {})
+    expect(mocks.updateSession).toHaveBeenCalledTimes(2)
+    expect(mocks.updateSession.mock.calls[1]![1].settings.mcpPolicy).toBe('')
+
+    await selectOption(modeTrigger, 'Global')
+    await act(async () => {})
+    expect(mocks.updateSession).toHaveBeenCalledTimes(3)
+    expect(mocks.updateSession.mock.calls[2]![1].settings.toolsMode).toBe('')
+
+    // После ответа сервера без ключей повторных PATCH нет.
+    await act(async () => {})
+    expect(mocks.updateSession).toHaveBeenCalledTimes(3)
+  })
+
+  it('режим предъявления: выбор search сохраняется в session.settings.toolsMode', async () => {
+    const container = await renderContext()
+    const modeTrigger = container.querySelector(
+      'select[aria-label="Global tool presentation mode"]',
+    ) as HTMLSelectElement
+    expect(selectedLabel(modeTrigger)).toContain('Global')
+    expect(selectedLabel(modeTrigger)).toContain('Auto')
+
+    await selectOption(modeTrigger, 'Search')
+    expect(mocks.updateSession).toHaveBeenCalledWith('s1', { settings: { toolsMode: 'search' } })
   })
 })

@@ -739,6 +739,25 @@ export const dict = {
   'toolsPolicy.inherit': 'Глобальная ({policy})',
   'toolsPolicy.inheritUnknown': 'Глобальная',
   'toolsPolicy.sessionHelp': 'Политика для этой сессии. Глобальная политика задаётся администратором.',
+  'toolsMode.title': 'Режим предъявления инструментов',
+  'toolsMode.description': 'Как определения инструментов попадают в запрос к модели: напрямую, через поиск (tool_search) или автоматически по числу доступных инструментов.',
+  'toolsMode.label': 'Глобальный режим предъявления инструментов',
+  'toolsMode.direct': 'direct — все определения инструментов напрямую',
+  'toolsMode.search': 'search — каталог и загрузка по требованию (tool_search)',
+  'toolsMode.auto': 'auto — search, если инструментов больше порога',
+  'toolsMode.help': 'direct отправляет все определения инструментов в запрос; search отправляет каталог и загружает описания по требованию (экономия контекста); auto выбирает search, когда число доступных инструментов больше порога N. Сессия может переопределить.',
+  'toolsMode.inherit': 'Глобальная ({mode})',
+  'toolsMode.inheritUnknown': 'Глобальная',
+  'toolsMode.sessionHelp': 'Режим предъявления инструментов для этой сессии. Глобальный режим задаётся администратором.',
+  'toolsMode.modeThreshold': 'Порог N (число инструментов)',
+  'toolsMode.modeThresholdHelp': 'В режиме auto: если доступных инструментов больше N — включается search.',
+  'toolsMode.maxLoaded': 'Потолок загруженных инструментов',
+  'toolsMode.maxLoadedHelp': 'Сколько описаний инструментов можно загрузить через tool_search за один контекст.',
+  'toolsMode.short.direct': 'Напрямую',
+  'toolsMode.short.search': 'Поиск',
+  'toolsMode.short.auto': 'Авто',
+  'toolsMode.saved': 'Режим предъявления инструментов сохранён',
+  'toolsMode.saveError': 'Не удалось сохранить режим предъявления инструментов: {error}',
   'mcpPolicy.title': 'Политика MCP',
   'mcpPolicy.description': 'Какие определения MCP-инструментов уходят в запрос к модели. Встроенные инструменты управляются отдельной политикой.',
   'mcpPolicy.label': 'Глобальная политика MCP',
@@ -1494,6 +1513,7 @@ export const dict = {
   'rightPanel.stats.collapse': 'Скрыть',
   // ADR-070 §2.5: состав промпта (манифест)
   'rightPanel.stats.promptComposition': 'Состав промпта',
+  'rightPanel.stats.toolsPromptWarning': 'Описания инструментов занимают {percent}% контекстного окна — включите режим поиска (tools.mode=search)',
   'rightPanel.stats.promptTotal': 'Всего символов\n~токенов',
   'rightPanel.stats.promptStaticPrefix': 'Статический\nпрефикс, симв.',
   'rightPanel.stats.promptCache': 'Кэш',
@@ -1905,6 +1925,7 @@ export const dict = {
   'rightPanel.context.optimization.summarization': 'Суммаризация',
   'rightPanel.context.optimization.compaction': 'Компактизация',
   'rightPanel.context.stickyNotes': 'Заметки',
+  'rightPanel.context.toolsPolicies': 'Политики инструментов',
   'rightPanel.context.stickyNotes.enable': 'Включить',
   'rightPanel.context.stickyNotes.disable': 'Отключить',
   'rightPanel.context.sectionSlidingWindow': 'Скользящее окно',
@@ -2691,6 +2712,7 @@ export const dict = {
   'chat.modelControls.projectModelForbidden': 'Модель {pair} недоступна в этом проекте — будет применён дефолт проекта',
 
   'chat.context.warning80': 'Контекст заполнен на {percent}% — модель может терять качество',
+  'chat.context.toolsWarning': 'Описания инструментов занимают {percent}% контекстного окна — включите режим поиска (tools.mode=search)',
   'chat.context.blockTitle': 'Контекст заполнен на {percent}% — {used} из {max} токенов',
   'chat.context.blockHint': 'Модель может терять качество, а ход — обрываться',
   // ADR-069 §9.3: жёсткий порог суммарного объёма проектных инструкций
@@ -5271,6 +5293,19 @@ export const dict = {
   'search.invalid_regex':
     'Некорректное регулярное выражение: {error}. Исправьте шаблон и повторите поиск (экранируйте спецсимволы или используйте literal=true).',
 
+  // --- Режим предъявления тулов `search`: тул `tool_search` ---
+  'tool_search.deps_unavailable':
+    'Ошибка: реестр инструментов или менеджер сессий недоступен для {tool}',
+  'tool_search.session_read_error': 'Ошибка: не удалось прочитать сессию',
+  'tool_search.no_matches':
+    'По запросу «{query}» инструменты не найдены. Попробуйте другой запрос или более короткое ключевое слово.',
+  'tool_search.results': 'Найдено инструментов: {count} по запросу «{query}»:\n{items}',
+  'tool_search.line': '- {name} — {description} [{status}]',
+  'tool_search.available': 'доступен',
+  'tool_search.unavailable': 'недоступен: {reason}',
+  'tool_search.agents_hint': 'доступно агентам: {agents}',
+  'tool_search.save_error': 'Ошибка сохранения загруженных инструментов: {error}',
+
   // --- План ---
   'plan.enter_success':
     'Режим планирования включён: запись файлов заблокирована, чтение разрешено. Исследуйте задачу, работайте с планом через plan_read/plan_write и завершите через plan_exit, чтобы вернуться в режим выполнения.',
@@ -7252,6 +7287,7 @@ export const dict = {
   'settings.help.mcpAdmin.policy': 'Политика включения MCP-инструментов: consistency, available или auto; по умолчанию auto.',
   'settings.help.builtinTools.section.main': 'Встроенные инструменты: группы и отдельные тулы для агентов; снятая галочка отключает инструмент.',
   'settings.help.builtinTools.section.policy': 'Политика отправки определений встроенных инструментов в промпт модели.',
+  'settings.help.builtinTools.section.mode': 'Режим предъявления инструментов: напрямую, через поиск (tool_search) или автоматически по числу доступных инструментов.',
   'settings.help.builtinTools.policy': 'Режим включения встроенных инструментов: consistency, available или auto; по умолчанию consistency.',
   'settings.help.skillsAdmin.section.skills-admin-list': 'Реестр скиллов: имя, scope, доверие и доступность; instance-скиллы можно править и удалять.',
   'settings.help.skillsAdmin.section.skills-admin-master': 'Мастер-гейт: отключённые категории, группы и скиллы недоступны ни в одном проекте или сессии.',

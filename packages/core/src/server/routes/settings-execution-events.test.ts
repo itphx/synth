@@ -261,6 +261,7 @@ describe('createSettingsRoutes — событие mcp.updated { action: policy }
   /** Секции политик: путь, валидное тело, заведомо невалидное тело. */
   const SECTIONS: readonly { path: string; valid: Record<string, unknown> }[] = [
     { path: 'tools-policy', valid: { toolsPolicy: 'available' } },
+    { path: 'tools-mode', valid: { toolsMode: 'search', modeThreshold: 50, maxLoaded: 10 } },
     { path: 'mcp-policy', valid: { mcpPolicy: 'consistency' } },
     { path: 'mcp-network-policy', valid: { policy: { mode: 'allow', list: ['example.com'] } } },
     { path: 'tools-disabled', valid: { toolsDisabled: { capabilities: ['git_read'], tools: [] } } },
@@ -305,6 +306,7 @@ describe('createSettingsRoutes — событие mcp.updated { action: policy }
 
     const invalidBodies: readonly [string, Record<string, unknown>][] = [
       ['tools-policy', { toolsPolicy: 'nope' }],
+      ['tools-mode', { toolsMode: 'nope' }],
       ['mcp-policy', { mcpPolicy: 'nope' }],
       ['mcp-network-policy', { policy: { mode: 'block', list: [] } }],
       ['tools-disabled', { toolsDisabled: { capabilities: ['nope'], tools: [] } }],

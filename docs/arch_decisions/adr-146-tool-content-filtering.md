@@ -90,8 +90,9 @@
 
 7. **MCP — advisory-скан описаний.** При регистрации тулов `McpManager` прогоняет словарный
    детектор (ru+en) по `server.description`, `server.instructions`, `tool.description` и имени
-   тула. Вердикт **advisory**: в блоке `mcp.servers` перед описанием/`Instructions`/пунктом списка
-   ставится `[WARN]`-строка, тул остаётся доступен, схемы не мутируются. Счётчик —
+   тула. Вердикт **advisory**: в блоке `mcp.servers` перед описанием/`Instructions` ставится
+   `[WARN]`-строка (список инструментов из блока убран — их описания и схемы идут в `mcp.tools`),
+   тул остаётся доступен, схемы не мутируются. Счётчик —
    `synth_content_filter_hits_total{source,kind}` (`source`: `mcp_server`|`mcp_tool`, `kind`:
    `description`|`instructions`|`name`), лог — без текста описаний.
 

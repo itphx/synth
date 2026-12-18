@@ -1,7 +1,7 @@
 // settings: домен API v2 (ADR-095) — объект `settingsApi` и его DTO.
 
 import type { ToolsDisabledConfig } from '@itphx/synth-shared'
-import type { ToolsPolicy } from '@itphx/synth-shared/types'
+import type { ToolsMode, ToolsPolicy } from '@itphx/synth-shared/types'
 import { BASE_URL, fetchJSON } from './base'
 
 /** Пара «провайдер + модель» — дефолт уровня инстанса для новых сессий. */
@@ -15,6 +15,19 @@ export interface DefaultModelInfo {
   defaultModel: DefaultModelPair | null
   isOverridden: boolean
   defaults: DefaultModelPair | null
+}
+
+/** Режим предъявления инструментов (`tools.mode`/`modeThreshold`/`maxLoaded`). */
+export interface ToolsModeSettings {
+  toolsMode: ToolsMode
+  modeThreshold: number
+  maxLoaded: number
+}
+
+/** Ответ `GET /settings/tools-mode`: эффективные значения и их источник. */
+export interface ToolsModeInfo extends ToolsModeSettings {
+  isOverridden: boolean
+  defaults: ToolsModeSettings
 }
 
 export const settingsApi = {
@@ -37,6 +50,36 @@ export const settingsApi = {
     return fetchJSON<{ toolsPolicy: ToolsPolicy }>(`${BASE_URL}/settings/tools-policy`, {
       method: 'DELETE',
     }).then((r) => r.toolsPolicy)
+  },
+
+  // --- Инструменты: режим предъявления (tools.mode/modeThreshold/maxLoaded) ---
+  /** GET /settings/tools-mode — эффективный режим, порог auto и потолок загруженных. */
+  async getToolsModeInfo(): Promise<ToolsModeInfo> {
+    return fetchJSON<ToolsModeInfo>(`${BASE_URL}/settings/tools-mode`)
+  },
+
+  /** PUT /settings/tools-mode — сохранить и live-применить режим предъявления. */
+  async saveToolsMode(settings: ToolsModeSettings): Promise<ToolsModeSettings> {
+    return fetchJSON<ToolsModeSettings>(`${BASE_URL}/settings/tools-mode`, {
+      method: 'PUT',
+      body: JSON.stringify(settings),
+    }).then((r) => ({
+      toolsMode: r.toolsMode,
+      modeThreshold: r.modeThreshold,
+      maxLoaded: r.maxLoaded,
+    }))
+  },
+
+  /** DELETE /settings/tools-mode — сброс к config-дефолту (live-применение). */
+  async resetToolsMode(): Promise<ToolsModeSettings> {
+    return fetchJSON<ToolsModeSettings & { status?: string; isOverridden?: boolean; defaults?: ToolsModeSettings }>(
+      `${BASE_URL}/settings/tools-mode`,
+      { method: 'DELETE' },
+    ).then((r) => ({
+      toolsMode: r.toolsMode,
+      modeThreshold: r.modeThreshold,
+      maxLoaded: r.maxLoaded,
+    }))
   },
 
   // --- Инструменты: instance-wide отключение (ADR-071 §2.6) ---

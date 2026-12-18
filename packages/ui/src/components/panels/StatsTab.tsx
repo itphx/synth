@@ -5,6 +5,7 @@ import { useChatStore, selectLiveSubagentUsage } from '@/stores/chatStore'
 import { useSessionsStore } from '@/stores/sessionsStore'
 import { useAgentsStore } from '@/stores/agentsStore'
 import { useSkillsStore } from '@/stores/skillsStore'
+import { useMcpStore } from '@/stores/mcpStore'
 import { useProvidersStore } from '@/stores/providersStore'
 import { useEnsureModelsLoaded } from '@/hooks/useEnsureModelsLoaded'
 import { modelVisibleName } from '@/lib/modelLabel'
@@ -57,6 +58,11 @@ export const StatsTab: React.FC = () => {
   const toolsDisabledTick = useUIStore((s) => s.toolsDisabledTick)
   // ADR-107: событие шины `memory.updated` (инвариант 27) — перечитать срез памяти.
   const memoryRevision = useMemoryStore((s) => s.revision)
+  // Ревизии реестров (события шины `mcp.updated`/`skills.updated`/`agents.updated`):
+  // меняют состав промпта (MCP-серверы, скиллы, доступность тулов по capabilities).
+  const mcpRevision = useMcpStore((s) => s.revision)
+  const skillsRevision = useSkillsStore((s) => s.revision)
+  const agentsRevision = useAgentsStore((s) => s.revision)
 
   const activeTabId = useUIStore((s) => s.activeCenterTabId)
   const centerTabs = useUIStore((s) => s.centerTabs)
@@ -73,6 +79,35 @@ export const StatsTab: React.FC = () => {
   const agents = useAgentsStore((s) => s.agents)
 
   const activeSession = activeSessionId ? sessions.find((s) => s.id === activeSessionId) : undefined
+
+  /**
+   * Сигнатура prompt-релевантных настроек активной сессии: смена любого из
+   * этих полей (`PATCH /sessions/:id` → `session.updated`) меняет состав
+   * промпта и должна перечитать манифест. Несвязанные поля (например, `name`)
+   * сигнатуру не меняют — лишних запросов нет.
+   */
+  const promptSettingsKey = useMemo(() => {
+    const settings = (activeSession?.settings ?? {}) as Record<string, unknown>
+    return JSON.stringify({
+      toolsPolicy: settings.toolsPolicy,
+      mcpPolicy: settings.mcpPolicy,
+      toolsMode: settings.toolsMode,
+      mcpToolSettings: settings.mcpToolSettings,
+      agentRole: settings.agentRole,
+      mode: activeSession?.mode,
+      planMode: settings.planMode,
+      planApproved: activeSession?.plan_approved,
+      model: settings.model,
+      provider: settings.provider,
+      language: settings.language,
+      systemPrompt: settings.systemPrompt,
+      skills: settings.skills,
+      skillsDisabled: settings.skillsDisabled,
+      mcpServers: settings.mcpServers,
+      mcpDisabledServers: settings.mcpDisabledServers,
+      projectId: activeSession?.project_id,
+    })
+  }, [activeSession])
 
   const sessionMessages = activeSessionId ? messagesBySession[activeSessionId] || [] : []
 
@@ -236,7 +271,16 @@ export const StatsTab: React.FC = () => {
       .then((info) => { if (!cancelled) setPromptInfo(info) })
       .catch(() => { if (!cancelled) setPromptInfo(null) })
     return () => { cancelled = true }
-  }, [activeSessionId, lastAssistantMsg?.id, streamFinishTick, toolsDisabledTick])
+  }, [
+    activeSessionId,
+    lastAssistantMsg?.id,
+    streamFinishTick,
+    toolsDisabledTick,
+    mcpRevision,
+    skillsRevision,
+    agentsRevision,
+    promptSettingsKey,
+  ])
 
   // ADR-071 §2.4/§2.6: эффективный MCP-скоуп сессии (включая отключённые с
   // причиной) — для таблицы «MCP» рядом с «Составом промпта». Тот же триггер.
@@ -250,7 +294,14 @@ export const StatsTab: React.FC = () => {
       .then((info) => { if (!cancelled) setMcpEffective(info) })
       .catch(() => { if (!cancelled) setMcpEffective(null) })
     return () => { cancelled = true }
-  }, [activeSessionId, lastAssistantMsg?.id, streamFinishTick, toolsDisabledTick])
+  }, [
+    activeSessionId,
+    lastAssistantMsg?.id,
+    streamFinishTick,
+    toolsDisabledTick,
+    mcpRevision,
+    promptSettingsKey,
+  ])
 
   // ADR-126 §11/§9.3: эффективный per-session скоуп скиллов для таблицы «Скиллы».
   useEffect(() => {
@@ -264,7 +315,14 @@ export const StatsTab: React.FC = () => {
       .then((info) => { if (!cancelled) setSkillsEffective(info) })
       .catch(() => { if (!cancelled) setSkillsEffective(null) })
     return () => { cancelled = true }
-  }, [activeSessionId, lastAssistantMsg?.id, streamFinishTick, toolsDisabledTick])
+  }, [
+    activeSessionId,
+    lastAssistantMsg?.id,
+    streamFinishTick,
+    toolsDisabledTick,
+    skillsRevision,
+    promptSettingsKey,
+  ])
 
   // ADR-070 §2.6: статистика по агентам/авторам. Тот же триггер, что и у промпта.
   useEffect(() => {
@@ -417,7 +475,11 @@ export const StatsTab: React.FC = () => {
         liveSubagent={liveSubagent}
       />
 
-      <PromptCompositionSection promptInfo={promptInfo} />
+      <PromptCompositionSection
+        promptInfo={promptInfo}
+        windowTokens={contextUsage.windowTokens}
+        sessionId={activeSessionId}
+      />
 
       {/* ADR-069 §9.3: фактически использованные файлы инструкций (из события
           `context.instructions_loaded`, а не из скана каталога). */}

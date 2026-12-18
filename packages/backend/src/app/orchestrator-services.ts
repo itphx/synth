@@ -104,6 +104,7 @@ import type {
   DecisionConfig,
   ResolvedExecutionConfig,
   ToolsDisabledConfig,
+  ToolsMode,
   ToolsPolicy,
 } from '@itphx/synth-shared';
 import { DEFAULT_TOOL_OUTPUT_MAX_BYTES, DEFAULT_TOOL_OUTPUT_MAX_LINES } from '@itphx/synth-shared/config';
@@ -313,6 +314,12 @@ export interface CreateOrchestratorInput {
   gatewayPayloadLogPath: string;
   /** Эффективная политика инструментов (`auto`/`ask`/`deny`). */
   toolsPolicy: ToolsPolicy;
+  /** Эффективный режим предъявления инструментов (`tools.mode`). */
+  toolsMode: ToolsMode;
+  /** Эффективный порог `auto` (`tools.modeThreshold`). */
+  toolsModeThreshold: number;
+  /** Эффективный потолок загруженных через `tool_search` тулов (`tools.maxLoaded`). */
+  toolsMaxLoaded: number;
   /** Эффективная политика MCP-инструментов. */
   mcpPolicy: ToolsPolicy;
   /** Эффективный конфиг отключённых инструментов. */
@@ -433,6 +440,9 @@ export async function createOrchestratorServices(input: CreateOrchestratorInput)
     gatewayAuditLogger,
     gatewayPayloadLogPath,
     toolsPolicy,
+    toolsMode,
+    toolsModeThreshold,
+    toolsMaxLoaded,
     mcpPolicy,
     toolsDisabled,
     skillsDisabled,
@@ -822,6 +832,10 @@ export async function createOrchestratorServices(input: CreateOrchestratorInput)
     cachePolicy: config.synth.llm.cache,
     toolsPolicy,
     mcpPolicy,
+    // Режим предъявления инструментов (`tools.mode`/`modeThreshold`/`maxLoaded`).
+    toolsMode,
+    toolsModeThreshold,
+    toolsMaxLoaded,
     toolsDisabled,
     // ADR-126 §11: системный hard-gate скиллов (runtime-настройка).
     skillsDisabled,

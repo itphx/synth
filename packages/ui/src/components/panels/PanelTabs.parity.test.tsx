@@ -50,6 +50,9 @@ const mocks = vi.hoisted(() => ({
   listTimers: vi.fn(),
   listSecrets: vi.fn(),
   getSessionSecrets: vi.fn(),
+  getToolsPolicyInfo: vi.fn(),
+  getMcpPolicyInfo: vi.fn(),
+  getToolsModeInfo: vi.fn(),
   notify: vi.fn(),
 }))
 
@@ -86,6 +89,15 @@ const tabButton = (container: HTMLElement, id: string): HTMLButtonElement =>
 
 beforeEach(() => {
   vi.clearAllMocks()
+  mocks.getToolsPolicyInfo.mockResolvedValue({ policy: 'auto', isOverridden: false, defaults: 'auto' })
+  mocks.getMcpPolicyInfo.mockResolvedValue({ policy: 'consistency', isOverridden: false, defaults: 'consistency' })
+  mocks.getToolsModeInfo.mockResolvedValue({
+    toolsMode: 'auto',
+    modeThreshold: 100,
+    maxLoaded: 30,
+    isOverridden: false,
+    defaults: { toolsMode: 'auto', modeThreshold: 100, maxLoaded: 30 },
+  })
   mocks.getProjects.mockResolvedValue([])
   mocks.getProjectsPage.mockResolvedValue({
     projects: [],

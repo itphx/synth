@@ -10,6 +10,9 @@ const mocks = vi.hoisted(() => ({
   getToolsPolicyInfo: vi.fn(),
   saveToolsPolicy: vi.fn(),
   resetToolsPolicy: vi.fn(),
+  getToolsModeInfo: vi.fn(),
+  saveToolsMode: vi.fn(),
+  resetToolsMode: vi.fn(),
   getSessionPrompt: vi.fn(),
   getEgressPolicy: vi.fn(),
   saveEgressPolicy: vi.fn(),
@@ -108,6 +111,15 @@ beforeEach(() => {
   mocks.getToolsPolicyInfo.mockResolvedValue({ policy: 'consistency', isOverridden: false, defaults: 'consistency' })
   mocks.saveToolsPolicy.mockImplementation(async (policy: unknown) => policy)
   mocks.resetToolsPolicy.mockResolvedValue('consistency')
+  mocks.getToolsModeInfo.mockResolvedValue({
+    toolsMode: 'auto',
+    modeThreshold: 100,
+    maxLoaded: 30,
+    isOverridden: false,
+    defaults: { toolsMode: 'auto', modeThreshold: 100, maxLoaded: 30 },
+  })
+  mocks.saveToolsMode.mockImplementation(async (settings: unknown) => settings)
+  mocks.resetToolsMode.mockResolvedValue({ toolsMode: 'auto', modeThreshold: 100, maxLoaded: 30 })
   mocks.getSessionPrompt.mockResolvedValue({ manifest: {}, history: {}, toolsDetail: TOOLS_DETAIL })
   mocks.getEgressPolicy.mockResolvedValue({
     policy: { mode: 'deny', list: ['10.0.0.0/8'], exceptions: [] },
@@ -444,5 +456,53 @@ describe('ToolsDisabledSettings — админский tools.disabled (ADR-071 �
     for (const el of container.querySelectorAll('[class*="grid"]')) {
       expect(el.className).toContain('grid-cols-1')
     }
+  })
+
+  it('карточка «Режим предъявления инструментов»: значения с сервера, сохранение и сброс', async () => {
+    mocks.getToolsModeInfo.mockResolvedValue({
+      toolsMode: 'search',
+      modeThreshold: 50,
+      maxLoaded: 12,
+      isOverridden: true,
+      defaults: { toolsMode: 'auto', modeThreshold: 100, maxLoaded: 30 },
+    })
+    const container = await renderSettings()
+
+    expect(mocks.getToolsModeInfo).toHaveBeenCalledTimes(1)
+    expect(container.textContent).toContain('Tool presentation mode')
+    const threshold = container.querySelector('[data-testid="tools-mode-threshold"]') as HTMLInputElement
+    const maxLoaded = container.querySelector('[data-testid="tools-mode-max-loaded"]') as HTMLInputElement
+    expect(threshold.value).toBe('50')
+    expect(maxLoaded.value).toBe('12')
+
+    const saveButton = container.querySelector('[data-testid="tools-mode-save"]') as HTMLButtonElement
+    expect(saveButton.disabled).toBe(true)
+
+    // Меняем порог — появляется dirty, сохраняем.
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    await act(async () => {
+      setter.call(threshold, '25')
+      threshold.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(saveButton.disabled).toBe(false)
+    await act(async () => {
+      saveButton.click()
+    })
+    await act(async () => {})
+
+    expect(mocks.saveToolsMode).toHaveBeenCalledWith({
+      toolsMode: 'search',
+      modeThreshold: 25,
+      maxLoaded: 12,
+    })
+
+    // Сброс к дефолту — через confirm и DELETE.
+    const resetButton = container.querySelector('[data-testid="tools-mode-reset"]') as HTMLButtonElement
+    expect(resetButton.disabled).toBe(false)
+    await act(async () => {
+      resetButton.click()
+    })
+    await act(async () => {})
+    expect(mocks.resetToolsMode).toHaveBeenCalledTimes(1)
   })
 })

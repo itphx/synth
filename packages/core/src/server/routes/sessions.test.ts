@@ -2922,6 +2922,93 @@ describe('Session API Routes — executor profile (PROP-135 Ф6a)', () => {
 });
 
 /**
+ * ADR-071 §2.3: сброс per-session политик инструментов
+ * (`PATCH /:id { settings: { toolsPolicy: '', mcpPolicy: '' } }`) — ключ
+ * снимается с `session.settings`, сессия наследует глобальную политику.
+ */
+describe('Session API Routes — сброс per-session политик инструментов (ADR-071 §2.3)', () => {
+  let tmpDir: string;
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-session-policy-reset-'));
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  async function patchSettings(
+    sessionId: string,
+    app: Hono,
+    settings: Record<string, unknown>,
+  ): Promise<Response> {
+    return app.request(`/api/v2/sessions/${sessionId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ settings }),
+    });
+  }
+
+  it('toolsPolicy: "" снимает ключ из settings, ответ без toolsPolicy', async () => {
+    const { app, sessionManager } = createTestApp(tmpDir);
+    const session = await sessionManager.createSession({
+      title: 'S',
+      settings: { toolsPolicy: 'consistency' },
+    });
+    const res = await patchSettings(session.id, app, { toolsPolicy: '' });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { settings: Record<string, unknown> };
+    expect('toolsPolicy' in body.settings).toBe(false);
+    const stored = (await sessionManager.getSession(session.id))!;
+    expect('toolsPolicy' in stored.settings).toBe(false);
+    expect(stored.settings.toolsPolicy).toBeUndefined();
+  });
+
+  it('mcpPolicy: "" снимает ключ из settings, ответ без mcpPolicy', async () => {
+    const { app, sessionManager } = createTestApp(tmpDir);
+    const session = await sessionManager.createSession({
+      title: 'S',
+      settings: { mcpPolicy: 'available' },
+    });
+    const res = await patchSettings(session.id, app, { mcpPolicy: '' });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { settings: Record<string, unknown> };
+    expect('mcpPolicy' in body.settings).toBe(false);
+    const stored = (await sessionManager.getSession(session.id))!;
+    expect('mcpPolicy' in stored.settings).toBe(false);
+    expect(stored.settings.mcpPolicy).toBeUndefined();
+  });
+
+  it('toolsMode: "" снимает ключ из settings, ответ без toolsMode', async () => {
+    const { app, sessionManager } = createTestApp(tmpDir);
+    const session = await sessionManager.createSession({
+      title: 'S',
+      settings: { toolsMode: 'search' },
+    });
+    const res = await patchSettings(session.id, app, { toolsMode: '' });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { settings: Record<string, unknown> };
+    expect('toolsMode' in body.settings).toBe(false);
+    const stored = (await sessionManager.getSession(session.id))!;
+    expect('toolsMode' in stored.settings).toBe(false);
+    expect(stored.settings.toolsMode).toBeUndefined();
+  });
+
+  it('сброс одной политики не трогает вторую', async () => {
+    const { app, sessionManager } = createTestApp(tmpDir);
+    const session = await sessionManager.createSession({
+      title: 'S',
+      settings: { toolsPolicy: 'consistency', mcpPolicy: 'available' },
+    });
+    const res = await patchSettings(session.id, app, { toolsPolicy: '' });
+    expect(res.status).toBe(200);
+    const stored = (await sessionManager.getSession(session.id))!;
+    expect('toolsPolicy' in stored.settings).toBe(false);
+    expect(stored.settings.mcpPolicy).toBe('available');
+  });
+});
+
+/**
  * PROP-135 (браузерный контур): профиль браузерного пула сессии
  * (`PATCH /:id { settings: { browserProfile } }`). Каталог — отдельный:
  * exec-имена не принимаются; пустая строка — сброс (наследование).

@@ -1,4 +1,4 @@
-import type { Message, Session, ProviderConfig as SharedProviderConfig, AgentDefinition, ToolsPolicy, ToolsDisabledConfig, McpServerEffective, McpNetworkPolicy, SkillsDisabledRequest, ProfileStore, AttachmentModality, AttachmentsConfig, ModelConfig, ModelCompatibility, ContextWindowPolicy } from '@itphx/synth-shared';
+import type { Message, Session, ProviderConfig as SharedProviderConfig, AgentDefinition, ToolsPolicy, ToolsMode, ToolsDisabledConfig, McpServerEffective, McpNetworkPolicy, SkillsDisabledRequest, ProfileStore, AttachmentModality, AttachmentsConfig, ModelConfig, ModelCompatibility, ContextWindowPolicy } from '@itphx/synth-shared';
 import { MessageRole, generateId } from '@itphx/synth-shared';;
 import type { RouterConfig, PermissionConfig, PermissionRule, PlanMode, SecurityConfig, LLMGatewayConfig, InstructionsConfig, WorkspaceOutsideRootPolicy, DecisionConfig, SshMode } from '@itphx/synth-shared';
 import type { AutoTitleConfig } from '@itphx/synth-shared/config';
@@ -661,6 +661,12 @@ export class ChatOrchestrator {
   private _toolsPolicy: ToolsPolicy;
   /** ADR-071 §2.3: глобальная политика включения MCP-инструментов (runtime-изменяемая). */
   private _mcpPolicy: ToolsPolicy;
+  /** Режим предъявления инструментов (`tools.mode`, дефолт `auto`). */
+  private _toolsMode: ToolsMode;
+  /** Порог `auto` (`tools.modeThreshold`, дефолт 100). */
+  private _toolsModeThreshold: number;
+  /** Потолок загруженных через `tool_search` тулов (`tools.maxLoaded`, дефолт 30). */
+  private _toolsMaxLoaded: number;
   /** ADR-071 §2.6: instance-wide отключение инструментов (runtime-изменяемая, admin). */
   private _toolsDisabled: ToolsDisabledConfig;
   /** ADR-126 §11: системный hard-gate скиллов (runtime-изменяемая, admin). */
@@ -1089,6 +1095,9 @@ export class ChatOrchestrator {
       toolRegistry: this._toolRegistry,
       toolsDisabled: this._toolsDisabled,
       toolsPolicy: this._toolsPolicy,
+      toolsMode: this._toolsMode,
+      toolsModeThreshold: this._toolsModeThreshold,
+      toolsMaxLoaded: this._toolsMaxLoaded,
       tryMidTurnCompression: bindSource(tryMidTurnCompression, () => this._depsSource()),
       tryOverflowRecovery: bindSource(tryOverflowRecovery, () => this._depsSource()),
       unregisterCancelToken: this.unregisterCancelToken.bind(this),
@@ -1311,6 +1320,11 @@ export class ChatOrchestrator {
     // per-session override — в сессии.
     this._toolsPolicy = options.toolsPolicy ?? 'auto';
     this._mcpPolicy = options.mcpPolicy ?? 'auto';
+    // Режим предъявления инструментов (`tools.mode`): дефолт `auto` (порог 100,
+    // потолок загруженных 30).
+    this._toolsMode = options.toolsMode ?? 'auto';
+    this._toolsModeThreshold = options.toolsModeThreshold ?? 100;
+    this._toolsMaxLoaded = options.toolsMaxLoaded ?? 30;
     // ADR-071 §2.6: instance-wide отключение инструментов (admin) + калибровка ratio.
     this._toolsDisabled = options.toolsDisabled ?? { capabilities: [], tools: [] };
     this._skillsDisabled = options.skillsDisabled ?? { categories: [], groups: [], skills: [] };
@@ -1768,6 +1782,24 @@ export class ChatOrchestrator {
    */
   setToolsPolicy(policy: ToolsPolicy): void {
     this._toolsPolicy = policy;
+  }
+
+  /**
+   * Режим предъявления инструментов (`tools.mode`) — live-применение
+   * runtime-настройки из админки. Per-session override в сессии приоритетнее.
+   */
+  setToolsMode(mode: ToolsMode): void {
+    this._toolsMode = mode;
+  }
+
+  /** Порог `auto` (`tools.modeThreshold`) — live-применение runtime-настройки. */
+  setToolsModeThreshold(threshold: number): void {
+    this._toolsModeThreshold = threshold;
+  }
+
+  /** Потолок загруженных через `tool_search` тулов (`tools.maxLoaded`) — live-применение. */
+  setToolsMaxLoaded(maxLoaded: number): void {
+    this._toolsMaxLoaded = maxLoaded;
   }
 
   /**

@@ -42,6 +42,8 @@ import { StatsTab } from './StatsTab'
 import { useChatStore } from '@/stores/chatStore'
 import { useSessionsStore } from '@/stores/sessionsStore'
 import { useAgentsStore } from '@/stores/agentsStore'
+import { useMcpStore } from '@/stores/mcpStore'
+import { useSkillsStore } from '@/stores/skillsStore'
 import { useProvidersStore } from '@/stores/providersStore'
 import { useUIStore } from '@/stores/useUIStore'
 
@@ -137,7 +139,9 @@ beforeEach(() => {
     turnBySession: {},
     liveSubagentUsageBySession: {},
   })
-  useAgentsStore.setState({ agents: [] })
+  useAgentsStore.setState({ agents: [], revision: 0 })
+  useMcpStore.setState({ revision: 0 })
+  useSkillsStore.setState({ revision: 0 })
 })
 
 afterEach(async () => {
@@ -509,6 +513,131 @@ describe('StatsTab — таблицы инструментов и MCP (ADR-071 �
     await act(async () => {})
 
     expect(mocks.getSessionMcpEffective.mock.calls.length).toBe(calls + 1)
+  })
+
+  it('перезапрашивает MCP-скоуп при инкременте mcpStore.revision', async () => {
+    await renderStats()
+    const calls = mocks.getSessionMcpEffective.mock.calls.length
+    expect(calls).toBeGreaterThanOrEqual(1)
+
+    await act(async () => {
+      useMcpStore.setState((s) => ({ revision: s.revision + 1 }))
+    })
+    await act(async () => {})
+
+    expect(mocks.getSessionMcpEffective.mock.calls.length).toBe(calls + 1)
+  })
+
+  it('перезапрашивает MCP-скоуп при смене prompt-релевантной настройки сессии', async () => {
+    await renderStats()
+    const calls = mocks.getSessionMcpEffective.mock.calls.length
+    expect(calls).toBeGreaterThanOrEqual(1)
+
+    await act(async () => {
+      useSessionsStore.setState({
+        sessions: [
+          {
+            id: 's1',
+            title: 'S',
+            settings: { model: 'm', mcpServers: ['srv'] },
+            input_tokens: 0,
+            output_tokens: 0,
+          },
+        ],
+      } as never)
+    })
+    await act(async () => {})
+
+    expect(mocks.getSessionMcpEffective.mock.calls.length).toBe(calls + 1)
+  })
+
+})
+
+describe('StatsTab — инвалидация «Состава промпта»', () => {
+  it('перезапрашивает промпт при инкременте mcpStore.revision', async () => {
+    await renderStats()
+    const calls = mocks.getSessionPrompt.mock.calls.length
+    expect(calls).toBeGreaterThanOrEqual(1)
+
+    await act(async () => {
+      useMcpStore.setState((s) => ({ revision: s.revision + 1 }))
+    })
+    await act(async () => {})
+
+    expect(mocks.getSessionPrompt.mock.calls.length).toBe(calls + 1)
+  })
+
+  it('перезапрашивает промпт при инкременте skillsStore.revision', async () => {
+    await renderStats()
+    const calls = mocks.getSessionPrompt.mock.calls.length
+    expect(calls).toBeGreaterThanOrEqual(1)
+
+    await act(async () => {
+      useSkillsStore.setState((s) => ({ revision: s.revision + 1 }))
+    })
+    await act(async () => {})
+
+    expect(mocks.getSessionPrompt.mock.calls.length).toBe(calls + 1)
+  })
+
+  it('перезапрашивает промпт при инкременте agentsStore.revision', async () => {
+    await renderStats()
+    const calls = mocks.getSessionPrompt.mock.calls.length
+    expect(calls).toBeGreaterThanOrEqual(1)
+
+    await act(async () => {
+      useAgentsStore.setState((s) => ({ revision: s.revision + 1 }))
+    })
+    await act(async () => {})
+
+    expect(mocks.getSessionPrompt.mock.calls.length).toBe(calls + 1)
+  })
+
+  it('перезапрашивает промпт при смене toolsPolicy в настройках сессии', async () => {
+    await renderStats()
+    const calls = mocks.getSessionPrompt.mock.calls.length
+    expect(calls).toBeGreaterThanOrEqual(1)
+
+    await act(async () => {
+      useSessionsStore.setState({
+        sessions: [
+          {
+            id: 's1',
+            title: 'S',
+            settings: { model: 'm', toolsPolicy: 'available' },
+            input_tokens: 0,
+            output_tokens: 0,
+          },
+        ],
+      } as never)
+    })
+    await act(async () => {})
+
+    expect(mocks.getSessionPrompt.mock.calls.length).toBe(calls + 1)
+  })
+
+  it('не перезапрашивает промпт при смене несвязанного поля сессии (name)', async () => {
+    await renderStats()
+    const calls = mocks.getSessionPrompt.mock.calls.length
+    expect(calls).toBeGreaterThanOrEqual(1)
+
+    await act(async () => {
+      useSessionsStore.setState({
+        sessions: [
+          {
+            id: 's1',
+            title: 'S',
+            name: 'Renamed',
+            settings: { model: 'm' },
+            input_tokens: 0,
+            output_tokens: 0,
+          },
+        ],
+      } as never)
+    })
+    await act(async () => {})
+
+    expect(mocks.getSessionPrompt.mock.calls.length).toBe(calls)
   })
 })
 

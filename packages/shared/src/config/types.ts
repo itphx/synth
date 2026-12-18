@@ -3,6 +3,7 @@ import { permissionConfigSchema } from '../types/permission.js';
 import { contextDefaultsSchema, createToolsDisabledSchema, globalRoleSchema, serviceScopeSchema, stickyNotesLimitsSchema } from '../schemas/index.js';
 import {
   TOOLS_POLICIES,
+  TOOLS_MODES,
   MCP_NETWORK_POLICY_MODES,
   COMMAND_CONFLICT_MODES,
   DEFAULT_MCP_PRIVATE_CIDRS,
@@ -958,6 +959,17 @@ export const DEFAULT_TOOL_OUTPUT_MAX_BYTES = 51_200;
  */
 export const toolsConfigSchema = z.object({
   policy: z.enum(TOOLS_POLICIES).default('auto'),
+  /**
+   * Режим предъявления инструментов модели (ортогонален `policy`):
+   * `direct` — все допустимые схемы в `tools`; `search` — always-on набор +
+   * каталог + `tool_search`; `auto` — `search` при числе допустимых тулов
+   * больше `modeThreshold`.
+   */
+  mode: z.enum(TOOLS_MODES).default('auto'),
+  /** Порог `auto`: число допустимых тулов, выше которого выбирается `search`. */
+  modeThreshold: z.number().int().min(1).default(100),
+  /** Потолок загруженных через `tool_search` тулов (LRU-вытеснение старых). */
+  maxLoaded: z.number().int().min(1).default(30),
   /** ADR-071 §2.6: instance-wide отключение инструментов (admin). */
   disabled: toolsDisabledConfigSchema.prefault({}),
   /**

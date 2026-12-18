@@ -227,6 +227,10 @@ describe('ChatOrchestrator — tools.policy (ADR-071 §2.3)', () => {
       toolRegistry,
       agentRegistry: createAgentRegistry(toolRegistry),
       mcpManager: makeMockMcpManager(),
+      // Тесты проверяют политики `tools.policy`/`mcp.policy`, а не режим
+      // предъявления тулов: фиксируем `direct` (иначе `auto` при 159 встроенных
+      // тулах выбирает `search` и deferred-тулы скрываются).
+      toolsMode: 'direct',
       ...(opts.executionPort ? { executionPort: opts.executionPort } : {}),
     });
   }

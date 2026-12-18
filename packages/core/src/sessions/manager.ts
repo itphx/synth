@@ -457,6 +457,10 @@ export class SessionManager {
         // не теряется при создании.
         toolsPolicy: data.settings?.toolsPolicy,
         mcpPolicy: data.settings?.mcpPolicy,
+        // Режим предъявления инструментов (`tools.mode`) и загруженный набор
+        // deferred-тулов не теряются при создании сессии.
+        toolsMode: data.settings?.toolsMode,
+        deferredToolsLoaded: data.settings?.deferredToolsLoaded,
         // ADR-029: per-session override гранулярных permissions не теряется при
         // создании. Раньше опускался в whitelist — none-режим саб-агента (создание
         // через `createSession`/funnel) терял унаследованные от родителя правила, а

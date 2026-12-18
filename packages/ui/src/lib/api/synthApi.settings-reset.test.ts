@@ -105,4 +105,14 @@ describe('synthApi.reset* — сброс runtime-настроек (ADR-072 Ф2)'
     expectDelete('/api/v2/settings/tools-disabled')
     expect(result).toEqual(config)
   })
+
+  it('resetToolsMode: DELETE /settings/tools-mode, возвращает эффективные значения', async () => {
+    const defaults = { toolsMode: 'auto', modeThreshold: 100, maxLoaded: 30 }
+    fetchMock.mockResolvedValue(jsonResponse({
+      status: 'restored', ...defaults, isOverridden: false, defaults,
+    }))
+    const result = await synthApi.resetToolsMode()
+    expectDelete('/api/v2/settings/tools-mode')
+    expect(result).toEqual(defaults)
+  })
 })

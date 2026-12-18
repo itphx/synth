@@ -368,6 +368,28 @@ export async function applySessionProfilePatch(
 }
 
 /**
+ * ADR-071 §2.3: пустая строка в `toolsPolicy`/`mcpPolicy`/`toolsMode` — явный
+ * сброс per-session override (сессия наследует глобальную политику/режим).
+ * Нормализует `''` → `undefined` до merge и возвращает ключи, которые нужно
+ * снять с `session.settings` после слияния: shallow merge сам по себе оставил
+ * бы старое значение (и UI зациклил бы автосохранение).
+ */
+export function normalizeSessionPolicyPatch(
+  settings: SessionUpdateRequest['settings'],
+): Array<'toolsPolicy' | 'mcpPolicy' | 'toolsMode'> {
+  if (settings === undefined) return [];
+  const record = settings as unknown as Record<string, unknown>;
+  const reset: Array<'toolsPolicy' | 'mcpPolicy' | 'toolsMode'> = [];
+  for (const key of ['toolsPolicy', 'mcpPolicy', 'toolsMode'] as const) {
+    if (record[key] === '') {
+      record[key] = undefined;
+      reset.push(key);
+    }
+  }
+  return reset;
+}
+
+/**
  * P3.2 × ADR-148 (этап 5): кэш занятости контекста (`contextTokens`/
  * `contextWindow`) при смене модели/провайдера **пересчитывается**, а не
  * удаляется.

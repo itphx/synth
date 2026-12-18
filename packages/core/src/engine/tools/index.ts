@@ -112,6 +112,8 @@ import {
 } from './instance-secrets.js';
 export type { InstanceSecretsExtra } from './instance-secrets.js';
 import { planEnterTool, planExitTool, planReadTool, planListTool, planWriteTool } from './plan.js';
+// Режим предъявления тулов `search`: поиск и загрузка deferred-тулов.
+import { toolSearchTool } from './tool-search.js';
 import {
   todoWriteTool, todoListTool, todoAddTool, todoUpdateTool, todoDeleteTool,
   todoReorderTool, todoClearTool,
@@ -320,6 +322,8 @@ export const ALL_BUILTIN_TOOLS: ToolDefinition[] = [
   planReadTool,
   planListTool,
   planWriteTool,
+  // Режим предъявления тулов `search`: поиск и загрузка deferred-тулов.
+  toolSearchTool,
   todoWriteTool,
   todoListTool,
   todoAddTool,

@@ -497,6 +497,22 @@ describe('handleSummarization', () => {
       expect(flagWrites[0]!.after).toBe(flagWrites[0]!.before);
       expect((await sessionManager.getSession(sessionId))!.canSummarize).toBe(true);
     });
+
+    it('режим предъявления тулов search: суммаризация сбрасывает deferredToolsLoaded', async () => {
+      SummaryProvider.chunks = [{ content: 'итог всей истории диалога', isFinal: true, usage: USAGE }];
+      const sessionId = await makeSession([userMessage('a')]);
+      await sessionManager.mutateMeta(sessionId, (meta) => {
+        meta.settings.deferredToolsLoaded = ['git_status', 'web_fetch'];
+      }, { touchUpdatedAt: false });
+      const session = (await sessionManager.getSession(sessionId))!;
+      const deps = makeDeps({ optimizer: optimizerWithoutCoverage(true) });
+
+      await handleSummarization(
+        session, makeMessage(), new AbortController().signal, publish(), debugCollector, 'stream1', undefined, deps,
+      );
+
+      expect((await sessionManager.getSession(sessionId))!.settings.deferredToolsLoaded).toBeUndefined();
+    });
   });
 
   it('тайминги шага в step.finished считаются по фактическим чанкам', async () => {

@@ -5,7 +5,7 @@ import { confirm } from '@/lib/confirm'
 import { useUIStore } from '@/stores/useUIStore'
 import { useMcpStore } from '@/stores/mcpStore'
 import { useNotification } from '@/hooks/useNotification'
-import { synthApi, type ToolsPolicy } from '@/lib/api/synthApi'
+import { synthApi, type ToolsModeSettings, type ToolsPolicy } from '@/lib/api/synthApi'
 import { Icon } from '../icon/Icon'
 import {
   DefaultsBadge,
@@ -15,6 +15,7 @@ import {
   useSettingsDraft,
 } from '../ui/settings'
 import { PolicySettingsCard } from './PolicySettingsCard'
+import { ToolsModeSettingsCard } from './ToolsModeSettingsCard'
 import { EgressPolicySection } from './EgressPolicySection'
 import { cn } from '@/lib/utils'
 
@@ -73,6 +74,26 @@ export function ToolsDisabledSettings() {
   const [toolsPolicySaving, setToolsPolicySaving] = useState(false)
   const [toolsPolicyError, setToolsPolicyError] = useState<string | null>(null)
 
+  // Режим предъявления инструментов (`tools.mode`/`modeThreshold`/`maxLoaded`).
+  const [toolsMode, setToolsMode] = useState<ToolsModeSettings>({
+    toolsMode: 'auto',
+    modeThreshold: 100,
+    maxLoaded: 30,
+  })
+  const [savedToolsMode, setSavedToolsMode] = useState<ToolsModeSettings>({
+    toolsMode: 'auto',
+    modeThreshold: 100,
+    maxLoaded: 30,
+  })
+  const [toolsModeDefault, setToolsModeDefault] = useState<ToolsModeSettings>({
+    toolsMode: 'auto',
+    modeThreshold: 100,
+    maxLoaded: 30,
+  })
+  const [toolsModeLoading, setToolsModeLoading] = useState(true)
+  const [toolsModeSaving, setToolsModeSaving] = useState(false)
+  const [toolsModeError, setToolsModeError] = useState<string | null>(null)
+
   useEffect(() => {
     void fetchToolsDisabled()
   }, [fetchToolsDisabled])
@@ -106,6 +127,38 @@ export function ToolsDisabledSettings() {
     void loadToolsPolicy()
   }, [loadToolsPolicy])
 
+  const savedToolsModeRef = useRef<ToolsModeSettings>(savedToolsMode)
+  useEffect(() => {
+    savedToolsModeRef.current = savedToolsMode
+  }, [savedToolsMode])
+  const loadToolsMode = useCallback(async () => {
+    try {
+      const info = await synthApi.getToolsModeInfo()
+      const effective: ToolsModeSettings = {
+        toolsMode: info.toolsMode,
+        modeThreshold: info.modeThreshold,
+        maxLoaded: info.maxLoaded,
+      }
+      setSavedToolsMode(effective)
+      setToolsModeDefault(info.defaults)
+      setToolsMode((current) => (
+        current.toolsMode === savedToolsModeRef.current.toolsMode
+        && current.modeThreshold === savedToolsModeRef.current.modeThreshold
+        && current.maxLoaded === savedToolsModeRef.current.maxLoaded
+          ? effective
+          : current
+      ))
+    } catch (e) {
+      setToolsModeError(e instanceof Error ? e.message : 'HTTP')
+    } finally {
+      setToolsModeLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void loadToolsMode()
+  }, [loadToolsMode])
+
   /**
    * Эффективные значения изменились (свой сохранённый набор или чужая правка
    * политики — `mcp.updated` с `action: 'policy'`): перечитываем `tools.disabled`
@@ -119,7 +172,8 @@ export function ToolsDisabledSettings() {
     loadedTickRef.current = toolsDisabledTick
     void fetchToolsDisabled()
     void loadToolsPolicy()
-  }, [toolsDisabledTick, fetchToolsDisabled, loadToolsPolicy])
+    void loadToolsMode()
+  }, [toolsDisabledTick, fetchToolsDisabled, loadToolsPolicy, loadToolsMode])
 
   // Список точечных тулов — из toolsDetail активной сессии (источник capabilities).
   useEffect(() => {
@@ -213,6 +267,66 @@ export function ToolsDisabledSettings() {
       })
     } finally {
       setToolsPolicySaving(false)
+    }
+  }
+
+  const handleToolsModeSave = async () => {
+    setToolsModeSaving(true)
+    setToolsModeError(null)
+    try {
+      const saved = await synthApi.saveToolsMode(toolsMode)
+      const effective: ToolsModeSettings = {
+        toolsMode: saved.toolsMode,
+        modeThreshold: saved.modeThreshold,
+        maxLoaded: saved.maxLoaded,
+      }
+      setToolsMode(effective)
+      setSavedToolsMode(effective)
+      notify({ text: t('common.saved'), type: 'success', category: 'system' })
+    } catch (e) {
+      const message = e instanceof Error ? e.message : 'HTTP'
+      setToolsModeError(message)
+      notify({
+        text: `${t('common.saveError')}: ${message}`,
+        type: 'error',
+        category: 'error',
+      })
+    } finally {
+      setToolsModeSaving(false)
+    }
+  }
+
+  const handleToolsModeReset = async () => {
+    const ok = await confirm({
+      title: t('settings.confirm.resetTitle'),
+      message: t('settings.confirm.resetMessage', { name: t('toolsMode.title') }),
+      confirmLabel: t('common.reset'),
+      variant: 'danger',
+      icon: 'refresh',
+    })
+    if (!ok) return
+    setToolsModeSaving(true)
+    setToolsModeError(null)
+    try {
+      const reset = await synthApi.resetToolsMode()
+      const effective: ToolsModeSettings = {
+        toolsMode: reset.toolsMode,
+        modeThreshold: reset.modeThreshold,
+        maxLoaded: reset.maxLoaded,
+      }
+      setToolsMode(effective)
+      setSavedToolsMode(effective)
+      notify({ text: t('common.saved'), type: 'success', category: 'system' })
+    } catch (e) {
+      const message = e instanceof Error ? e.message : 'HTTP'
+      setToolsModeError(message)
+      notify({
+        text: `${t('common.saveError')}: ${message}`,
+        type: 'error',
+        category: 'error',
+      })
+    } finally {
+      setToolsModeSaving(false)
     }
   }
 
@@ -417,6 +531,25 @@ export function ToolsDisabledSettings() {
         onSave={handleToolsPolicySave}
         onReset={handleToolsPolicyReset}
         isDefault={toolsPolicy === toolsPolicyDefault}
+      />
+
+      {/* Режим предъявления инструментов (`tools.mode`/`modeThreshold`/`maxLoaded`). */}
+      <ToolsModeSettingsCard
+        id="builtin-tools-mode"
+        tooltip={t('settings.help.builtinTools.section.mode')}
+        value={toolsMode}
+        savedValue={savedToolsMode}
+        loading={toolsModeLoading}
+        saving={toolsModeSaving}
+        error={toolsModeError}
+        onChange={setToolsMode}
+        onSave={handleToolsModeSave}
+        onReset={handleToolsModeReset}
+        isDefault={
+          toolsMode.toolsMode === toolsModeDefault.toolsMode
+          && toolsMode.modeThreshold === toolsModeDefault.modeThreshold
+          && toolsMode.maxLoaded === toolsModeDefault.maxLoaded
+        }
       />
 
       {/* Адресная egress-политика встроенных инструментов (`egress.tools`). */}

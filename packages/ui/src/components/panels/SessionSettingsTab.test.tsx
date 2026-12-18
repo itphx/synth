@@ -154,39 +154,6 @@ async function renderTabStrict(): Promise<HTMLElement> {
   return container
 }
 
-/** Открывает Base UI select и кликает опцию по подписи (опции рендерятся в portal). */
-async function selectOption(trigger: HTMLElement, label: string): Promise<void> {
-  // Нативные селекты кита правой панели (`PanelSelect`).
-  if (trigger.tagName === 'SELECT') {
-    const select = trigger as HTMLSelectElement
-    const option = [...select.options].find((o) => o.textContent?.trim().startsWith(label))
-    expect(option, `option "${label}"`).toBeTruthy()
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(
-        select,
-        option!.value,
-      )
-      select.dispatchEvent(new Event('change', { bubbles: true }))
-    })
-    return
-  }
-  await act(async () => {
-    trigger.click()
-  })
-  // Закрытый popup может остаться в DOM до конца exit-анимации, поэтому ищем
-  // опции только в listbox, связанном с триггером через aria-controls.
-  const listId = trigger.getAttribute('aria-controls')
-  const scope = listId ? document.getElementById(listId) ?? document.body : document.body
-  const allOptions = [...scope.querySelectorAll('[role="option"]')]
-  const option = allOptions.find(
-    (o) => o.textContent?.trim().startsWith(label),
-  ) as HTMLElement | undefined
-  expect(option, `option "${label}"`).toBeTruthy()
-  await act(async () => {
-    option!.click()
-  })
-}
-
 beforeEach(() => {
   mocks.getAgents.mockResolvedValue({ agents: [] })
   mocks.getSessionMcpEffective.mockResolvedValue(effective())
@@ -603,78 +570,6 @@ describe('SessionSettingsTab — тумблер MCP: pending vs disabled', () =>
     expect(projToggle.disabled).toBe(true)
     expect(sysToggle.getAttribute('aria-busy')).toBeNull()
     expect(projToggle.getAttribute('aria-busy')).toBeNull()
-  })
-})
-
-describe('SessionSettingsTab — per-session политики инструментов (ADR-071 §2.3)', () => {
-  const selectedLabel = (select: HTMLElement) =>
-    (select as HTMLSelectElement).options[(select as HTMLSelectElement).selectedIndex]?.textContent ?? ''
-
-  it('переопределяет обе политики (встроенные + MCP) и сохраняет их', async () => {
-    const container = await renderTab()
-    const toolsTrigger = container.querySelector(
-      'select[aria-label="Global built-in tools policy"]',
-    ) as HTMLSelectElement | null
-    const mcpTrigger = container.querySelector(
-      'select[aria-label="Global MCP policy"]',
-    ) as HTMLSelectElement | null
-    expect(toolsTrigger).not.toBeNull()
-    expect(mcpTrigger).not.toBeNull()
-    // Наследование: «Глобальная (<короткое имя глобальной политики>)».
-    expect(selectedLabel(toolsTrigger!)).toContain('Global')
-    expect(selectedLabel(toolsTrigger!)).toContain('By provider')
-    expect(selectedLabel(mcpTrigger!)).toContain('Global')
-    expect(selectedLabel(mcpTrigger!)).toContain('Consistency')
-
-    // Селекты автосохраняются сразу — кнопка Save не нужна.
-    await selectOption(toolsTrigger!, 'Available only')
-    await selectOption(mcpTrigger!, 'Consistency')
-
-    expect(mocks.updateSession).toHaveBeenCalled()
-    const settings = mocks.updateSession.mock.calls.at(-1)![1].settings
-    expect(settings.toolsPolicy).toBe('available')
-    expect(settings.mcpPolicy).toBe('consistency')
-  })
-
-  it('при ошибке запроса глобальных политик показывает фоллбек «Global»', async () => {
-    mocks.getToolsPolicyInfo.mockRejectedValue(new Error('boom'))
-    mocks.getMcpPolicyInfo.mockRejectedValue(new Error('boom'))
-    const container = await renderTab()
-
-    const toolsTrigger = container.querySelector(
-      'select[aria-label="Global built-in tools policy"]',
-    ) as HTMLSelectElement
-    const mcpTrigger = container.querySelector(
-      'select[aria-label="Global MCP policy"]',
-    ) as HTMLSelectElement
-    expect(selectedLabel(toolsTrigger)).toContain('Global')
-    expect(selectedLabel(mcpTrigger)).toContain('Global')
-    // Без скобки со значением — только фоллбек-метка.
-    expect(selectedLabel(toolsTrigger)).not.toContain('(')
-    expect(selectedLabel(mcpTrigger)).not.toContain('(')
-  })
-
-  it('подтягивает per-session переопределения обеих политик', async () => {
-    useSessionsStore.setState({
-      sessions: [
-        {
-          id: 's1',
-          name: 'S',
-          project_id: null,
-          settings: { model: 'm', toolsPolicy: 'consistency', mcpPolicy: 'available' },
-        },
-      ],
-    } as never)
-    const container = await renderTab()
-
-    const toolsTrigger = container.querySelector(
-      'select[aria-label="Global built-in tools policy"]',
-    ) as HTMLSelectElement
-    const mcpTrigger = container.querySelector(
-      'select[aria-label="Global MCP policy"]',
-    ) as HTMLSelectElement
-    expect(selectedLabel(toolsTrigger)).toContain('Consistency')
-    expect(selectedLabel(mcpTrigger)).toContain('Available only')
   })
 })
 
@@ -1291,14 +1186,10 @@ describe('SessionSettingsTab — структура вкладки: порядо
       'session-settings-group-micro',
       'session-settings-group-routing',
       'session-settings-group-debug',
-      'session-settings-group-tools-policy',
-      'session-settings-group-mcp-policy',
     ])
     // Поля и их data-testid сохранены.
     expect(settings.querySelector('[data-testid="session-max-tokens"]')).not.toBeNull()
     expect(settings.querySelector('[data-testid="model-selector"]')).not.toBeNull()
-    expect(settings.querySelector('select[aria-label="Global built-in tools policy"]')).not.toBeNull()
-    expect(settings.querySelector('select[aria-label="Global MCP policy"]')).not.toBeNull()
   })
 
   it('пояснения-комментарии перенесены в тултипы (строк в потоке нет)', async () => {
@@ -1319,8 +1210,6 @@ describe('SessionSettingsTab — структура вкладки: порядо
       'sessionSettings.micro.embeddingHint',
       'sessionSettings.micro.decisionHint',
       'sessionSettings.routing.tooltip',
-      'toolsPolicy.sessionHelp',
-      'mcpPolicy.sessionHelp',
       'sessionSettings.executor.inheritHint',
       'sessionSettings.browserProfile.inheritHint',
     ]) {
@@ -1328,8 +1217,6 @@ describe('SessionSettingsTab — структура вкладки: порядо
     }
     // Самих подсказок текстом в блоке нет.
     expect(settings.textContent).not.toContain(enDict['sessionSettings.maxTokensHint'])
-    expect(settings.textContent).not.toContain(enDict['toolsPolicy.sessionHelp'])
-    expect(settings.textContent).not.toContain(enDict['mcpPolicy.sessionHelp'])
   })
 })
 

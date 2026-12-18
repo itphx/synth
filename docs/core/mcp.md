@@ -24,7 +24,8 @@
 - **Advisory-скан описаний (ADR-146).** При регистрации тулов `registerTools` прогоняет словарный
   детектор IPI (ru+en) по `server.description`, `server.instructions`, `tool.description` и имени
   тула; совпадения дают флаги (`getContentFlags`/`getServerContentFlags`/`getToolContentFlags`) и
-  `[WARN]`-строку в блоке `mcp.servers` плюс метрику
+  `[WARN]`-строку в блоке `mcp.servers` (для флагов сервера; список тулов из блока убран — их
+  описания и схемы идут в `mcp.tools`) плюс метрику
   `synth_content_filter_hits_total{source,kind}`. Ничего не блокируется и не вырезается, схемы не
   мутируются; флаги снимаются при перерегистрации состава, тексты описаний в лог не пишутся.
 - HTTP: `POST /api/v2/mcp/probe` (`server/routes/mcp.ts`); доступность MCP по

@@ -220,6 +220,7 @@ type McpSettings = Awaited<ReturnType<SettingsPort['getMcpSettings']>>;
 type GatewaySettings = Awaited<ReturnType<SettingsPort['getLlmGatewaySettings']>>;
 type SecuritySettings = Awaited<ReturnType<SettingsPort['getSecuritySettings']>>;
 type ToolsPolicy = NonNullable<Awaited<ReturnType<SettingsPort['getToolsPolicy']>>>;
+type ToolsMode = NonNullable<Awaited<ReturnType<SettingsPort['getToolsMode']>>>;
 type ToolsDisabled = NonNullable<Awaited<ReturnType<SettingsPort['getToolsDisabled']>>>;
 type SkillsDisabled = NonNullable<Awaited<ReturnType<SettingsPort['getSkillsDisabled']>>>;
 type McpNetworkPolicy = NonNullable<Awaited<ReturnType<SettingsPort['getMcpNetworkPolicy']>>>;
@@ -254,6 +255,21 @@ const SETTINGS_SECTIONS: readonly SettingsSection[] = [
     key: 'toolsPolicy',
     read: (s) => s.getToolsPolicy(),
     write: (s, v) => s.setToolsPolicy(v as ToolsPolicy),
+  },
+  {
+    key: 'toolsMode',
+    read: (s) => s.getToolsMode(),
+    write: (s, v) => s.setToolsMode(v as ToolsMode),
+  },
+  {
+    key: 'toolsModeThreshold',
+    read: (s) => s.getToolsModeThreshold(),
+    write: (s, v) => s.setToolsModeThreshold(v as number),
+  },
+  {
+    key: 'toolsMaxLoaded',
+    read: (s) => s.getToolsMaxLoaded(),
+    write: (s, v) => s.setToolsMaxLoaded(v as number),
   },
   {
     key: 'mcpPolicy',

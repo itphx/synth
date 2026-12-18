@@ -27,6 +27,7 @@ import type {
   PermissionRule,
   SkillsDisabledRequest,
   ToolsDisabledConfig,
+  ToolsMode,
   ToolsPolicy,
   WorkspaceOutsideRootPolicy,
   ProxyConfig,
@@ -138,6 +139,42 @@ export class MemorySettingsRepository implements SettingsRepository {
 
   async clearToolsPolicy(): Promise<void> {
     this._clear('toolsPolicy');
+  }
+
+  async getToolsMode(): Promise<ToolsMode | undefined> {
+    return this._settings.toolsMode;
+  }
+
+  async setToolsMode(mode: ToolsMode): Promise<void> {
+    this._patch({ toolsMode: mode });
+  }
+
+  async clearToolsMode(): Promise<void> {
+    this._clear('toolsMode');
+  }
+
+  async getToolsModeThreshold(): Promise<number | undefined> {
+    return this._settings.toolsModeThreshold;
+  }
+
+  async setToolsModeThreshold(threshold: number): Promise<void> {
+    this._patch({ toolsModeThreshold: threshold });
+  }
+
+  async clearToolsModeThreshold(): Promise<void> {
+    this._clear('toolsModeThreshold');
+  }
+
+  async getToolsMaxLoaded(): Promise<number | undefined> {
+    return this._settings.toolsMaxLoaded;
+  }
+
+  async setToolsMaxLoaded(maxLoaded: number): Promise<void> {
+    this._patch({ toolsMaxLoaded: maxLoaded });
+  }
+
+  async clearToolsMaxLoaded(): Promise<void> {
+    this._clear('toolsMaxLoaded');
   }
 
   async getMcpPolicy(): Promise<ToolsPolicy | undefined> {

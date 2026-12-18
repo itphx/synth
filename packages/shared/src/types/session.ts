@@ -247,6 +247,18 @@ export interface ContextDefaults {
 export const TOOLS_POLICIES = ['consistency', 'available', 'auto'] as const;
 export type ToolsPolicy = (typeof TOOLS_POLICIES)[number];
 
+/**
+ * Режим предъявления инструментов модели (ортогонален политикам
+ * `tools.policy`/`mcp.policy`, которые отвечают на вопрос «какие тулы
+ * допустимы»):
+ * - `direct` — все допустимые схемы в `tools` (прежнее поведение);
+ * - `search` — always-on набор + каталог `tools.catalog` + тул `tool_search`;
+ * - `auto` — `search`, если число допустимых тулов больше `tools.modeThreshold`,
+ *   иначе `direct`.
+ */
+export const TOOLS_MODES = ['direct', 'search', 'auto'] as const;
+export type ToolsMode = (typeof TOOLS_MODES)[number];
+
 export const TODO_STATUSES = ['pending', 'in_progress', 'completed', 'cancelled'] as const;
 export type TodoStatus = (typeof TODO_STATUSES)[number];
 
@@ -436,6 +448,17 @@ export interface SessionSettings {
    * `toolsPolicy`; `auto` резолвится по провайдеру/модели текущего запроса.
    */
   mcpPolicy?: ToolsPolicy;
+  /**
+   * Per-session override режима предъявления инструментов (`tools.mode`).
+   * Если задан — перекрывает глобальный `tools.mode` из config.yaml.
+   */
+  toolsMode?: ToolsMode;
+  /**
+   * Режим `search`: имена deferred-тулов, загруженных через `tool_search`
+   * (порядок — от старых к новым; потолок — `tools.maxLoaded`). Сбрасывается
+   * при компактизации/суммаризации контекста.
+   */
+  deferredToolsLoaded?: string[];
   // === Plan/Act (ADR-025, ADR-028) ===
   /** Строгость цикла Plan→Build: auto — модель сама решает, strict — план обязателен, off — планирование отключено. */
   planMode?: PlanMode;

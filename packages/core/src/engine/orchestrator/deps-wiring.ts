@@ -63,7 +63,7 @@ import type { AuthorityGateHook, AuthorityShadowHook } from '../authority/hook.j
 import { ActiveRunRegistry } from '../background/active-runs.js';
 import type { BackgroundRunService } from '../background/service.js';
 import { SystemPromptComposer } from '../context/composer.js';
-import type { ComposerContext, ComposerInstructions, ComposerMcpServer } from '../context/composer.js';
+import type { ComposerContext, ComposerInstructions, ComposerMcpServer, ComposerToolsCatalog } from '../context/composer.js';
 import type { ProjectInstructionsResolver } from '../context/instructions.js';
 import type { ExecutionEnvironmentKind } from '../context/environment.js';
 import { LazyInstructionsLoader } from '../context/lazy-instructions.js';
@@ -119,7 +119,7 @@ import type { AuxUsageInput } from '../usage-accounting.js';
 import type { WorktreeService } from '../worktree/service.js';
 import { MessageRole, attachmentsConfigSchema, makeMediaPart, nativeAudioFormatForMime } from '@itphx/synth-shared';
 import type { AutoTitleConfig } from '@itphx/synth-shared/config';
-import type { AgentDefinition, AttachmentFamily, AttachmentModality, AttachmentsConfig, AuthorityPrincipal, CommandAuditEntry, CommandRuntime, ContextWindowPolicy, DecisionConfig, LLMGatewayConfig, McpNetworkPolicy, McpServerEffective, MediaPartData, Message, ModelCompatibility, ModelConfig, Part, PermissionConfig, PermissionDecision, PermissionPreview, PlanMode, ProfileStore, Project, PromptMeta, ReasoningLevel, RouterConfig, SecurityConfig, Session, SessionMode, SessionWorktree, ProviderConfig as SharedProviderConfig, SkillsDisabledRequest, SshMode, TokenUsage, ToolContext, ToolsDisabledConfig, ToolsPolicy, WorkspaceOutsideRootPolicy } from '@itphx/synth-shared';
+import type { AgentDefinition, AttachmentFamily, AttachmentModality, AttachmentsConfig, AuthorityPrincipal, CommandAuditEntry, CommandRuntime, ContextWindowPolicy, DecisionConfig, LLMGatewayConfig, McpNetworkPolicy, McpServerEffective, MediaPartData, Message, ModelCompatibility, ModelConfig, Part, PermissionConfig, PermissionDecision, PermissionPreview, PlanMode, ProfileStore, Project, PromptMeta, ReasoningLevel, RouterConfig, SecurityConfig, Session, SessionMode, SessionWorktree, ProviderConfig as SharedProviderConfig, SkillsDisabledRequest, SshMode, TokenUsage, ToolContext, ToolsDisabledConfig, ToolsMode, ToolsPolicy, WorkspaceOutsideRootPolicy } from '@itphx/synth-shared';
 
 /**
  * Снимок полей фасада `ChatOrchestrator`, из которого собираются
@@ -193,6 +193,8 @@ export interface OrchestratorDepsSource {
     summaryContent?: string;
     toolsPolicy: Exclude<ToolsPolicy, 'auto'>;
     mcpPolicy: Exclude<ToolsPolicy, 'auto'>;
+    toolsMode?: Exclude<ToolsMode, 'auto'>;
+    toolsCatalog?: ComposerToolsCatalog;
     tokenRatio: number;
     mcpServers?: ComposerMcpServer[];
     project?: Project | null;
@@ -235,6 +237,9 @@ export interface OrchestratorDepsSource {
   }) => {
     toolsPolicy: Exclude<ToolsPolicy, 'auto'>;
     mcpPolicy: Exclude<ToolsPolicy, 'auto'>;
+    toolsMode: Exclude<ToolsMode, 'auto'>;
+    /** Каталог deferred-тулов (только в режиме `search`). */
+    toolsCatalog?: ComposerToolsCatalog;
     /** Ленивая выборка — вызывается, когда реестр уже содержит MCP-тулы сессии. */
     select: () => ReturnType<ToolRegistry['selectForSession']>;
   };
@@ -522,6 +527,12 @@ export interface OrchestratorDepsSource {
   readonly toolRegistry: ToolRegistry | null;
   readonly toolsDisabled: ToolsDisabledConfig;
   readonly toolsPolicy: ToolsPolicy;
+  /** Режим предъявления инструментов (`tools.mode`, дефолт `auto`). */
+  readonly toolsMode: ToolsMode;
+  /** Порог `auto` (`tools.modeThreshold`, дефолт 100). */
+  readonly toolsModeThreshold: number;
+  /** Потолок загруженных тулов (`tools.maxLoaded`, дефолт 30). */
+  readonly toolsMaxLoaded: number;
   readonly tryMidTurnCompression: (args: {
     session: Session;
     cancelToken: CancellationToken;

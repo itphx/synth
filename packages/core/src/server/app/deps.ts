@@ -5,7 +5,7 @@
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type {
-  ToolsPolicy, ToolsDisabledConfig, WorkspaceOutsideRootPolicy, Message,
+  ToolsPolicy, ToolsMode, ToolsDisabledConfig, WorkspaceOutsideRootPolicy, Message,
   PluginServerPolicy,
 } from '@itphx/synth-shared';
 import { ensureDataDir, readTlsRuntimeSettings, resolveStorageRecovery } from '@itphx/synth-shared';
@@ -413,6 +413,13 @@ export async function createStandaloneDeps(
   // ADR-071 §2.3: runtime-политика встроенных инструментов (админка) приоритетнее config.yaml tools.policy
   const runtimeToolsPolicy = await settingsStore.getToolsPolicy();
   const effectiveToolsPolicy: ToolsPolicy = runtimeToolsPolicy ?? config.toolsPolicy ?? 'auto';
+  // Режим предъявления инструментов: runtime-настройка (админка) приоритетнее config.yaml tools.mode.
+  const runtimeToolsMode = await settingsStore.getToolsMode();
+  const effectiveToolsMode: ToolsMode = runtimeToolsMode ?? config.toolsConfig?.mode ?? 'auto';
+  const runtimeToolsModeThreshold = await settingsStore.getToolsModeThreshold();
+  const effectiveToolsModeThreshold = runtimeToolsModeThreshold ?? config.toolsConfig?.modeThreshold ?? 100;
+  const runtimeToolsMaxLoaded = await settingsStore.getToolsMaxLoaded();
+  const effectiveToolsMaxLoaded = runtimeToolsMaxLoaded ?? config.toolsConfig?.maxLoaded ?? 30;
   // ADR-071 §2.3: runtime-политика MCP-инструментов (админка) приоритетнее config.yaml mcp.policy
   const runtimeMcpPolicy = await settingsStore.getMcpPolicy();
   const effectiveMcpPolicy: ToolsPolicy = runtimeMcpPolicy ?? config.mcpPolicy ?? 'auto';
@@ -1303,6 +1310,9 @@ export async function createStandaloneDeps(
     gatewayPayloadLogPath,
     effectivePluginsConfig,
     effectiveToolsPolicy,
+    effectiveToolsMode,
+    effectiveToolsModeThreshold,
+    effectiveToolsMaxLoaded,
     effectiveMcpPolicy,
     effectiveToolsDisabled,
     effectiveSkillsDisabled,

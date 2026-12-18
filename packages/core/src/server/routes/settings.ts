@@ -5,8 +5,8 @@ import type { LlmGatewayRuntimeSettings, SecurityRuntimeSettings, EventsRuntimeS
 import type { SettingsRepository } from '../../storage/ports/settings-repository.js';
 import type { ProtectedPathsRepository } from '../../storage/ports/protected-paths-repository.js';
 import type { ProtectedPathsPolicy, ProtectedPathsOverride } from '../../engine/security/protected-paths.js';
-import type { McpServerToolSettings, McpToolAvailability, ToolsPolicy, McpNetworkPolicy, ToolsDisabledConfig, WorkspaceOutsideRootPolicy, DecisionConfig, EgressPolicy, EgressPolicyScope, WebhooksEgressPolicy, EgressProxyStatus, ProxyCheckResult, ProxyConfig, ProxyPasswordStatus, ProxyStatusProfile, ResolvedProxyConfig, ResolvedProxyProfile, ResolvedProxyRoute, SecurityTlsConfig, ExecutionRuntimeSettings, ResolvedExecutionConfig } from '@itphx/synth-shared';
-import { TOOLS_POLICIES, DEFAULT_MCP_NETWORK_POLICY, DEFAULT_EGRESS_TOOLS_POLICY, DEFAULT_EGRESS_WEBHOOKS_POLICY, DEFAULT_LLM_GATEWAY_RATE_LIMIT, toolsDisabledSchema, workspacePolicySchema, ToolCapability, defaultConfig, generateId, nowISO, PROXY_PASSWORD_ENV, PROXY_PROFILE_NAME_RE, ProxyConfigError, mergeProxyConfig, proxyProfilePasswordEnv, proxyStatus, readTlsRuntimeSettings, redactProxyUrl, resolveProxyConfig, resolveProxyRoute, validateCaPem, validateClientPem, validateProxyConfig, executionRuntimeSettingsSchema } from '@itphx/synth-shared';
+import type { McpServerToolSettings, McpToolAvailability, ToolsPolicy, ToolsMode, McpNetworkPolicy, ToolsDisabledConfig, WorkspaceOutsideRootPolicy, DecisionConfig, EgressPolicy, EgressPolicyScope, WebhooksEgressPolicy, EgressProxyStatus, ProxyCheckResult, ProxyConfig, ProxyPasswordStatus, ProxyStatusProfile, ResolvedProxyConfig, ResolvedProxyProfile, ResolvedProxyRoute, SecurityTlsConfig, ExecutionRuntimeSettings, ResolvedExecutionConfig } from '@itphx/synth-shared';
+import { TOOLS_POLICIES, TOOLS_MODES, DEFAULT_MCP_NETWORK_POLICY, DEFAULT_EGRESS_TOOLS_POLICY, DEFAULT_EGRESS_WEBHOOKS_POLICY, DEFAULT_LLM_GATEWAY_RATE_LIMIT, toolsDisabledSchema, workspacePolicySchema, ToolCapability, defaultConfig, generateId, nowISO, PROXY_PASSWORD_ENV, PROXY_PROFILE_NAME_RE, ProxyConfigError, mergeProxyConfig, proxyProfilePasswordEnv, proxyStatus, readTlsRuntimeSettings, redactProxyUrl, resolveProxyConfig, resolveProxyRoute, validateCaPem, validateClientPem, validateProxyConfig, executionRuntimeSettingsSchema } from '@itphx/synth-shared';
 import { applyExecutionRuntimeSettings, effectiveExecutionCatalog, effectiveProfileClass, executionRuntimeFingerprint, executionRuntimeSettingsFromResolved, parseExecutionRuntimeSettings, resolvePromptInjection, PROMPT_INJECTION_MODES, PROMPT_INJECTION_FIELDS } from '@itphx/synth-shared/config';
 import type { PromptInjectionConfig, PromptInjectionField, PromptInjectionRuntimePatch, PromptInjectionSource } from '@itphx/synth-shared/config';
 import type { SecurityAuditRepository } from '../../storage/ports/security-audit-repository.js';
@@ -343,6 +343,14 @@ export interface SettingsRoutesDeps {
   fallbackToolsPolicy?: ToolsPolicy;
   /** Вызывается после успешного PUT /tools-policy (live-применение политики встроенных инструментов). */
   onToolsPolicyChange?: (policy: ToolsPolicy) => void | Promise<void>;
+  /** Режим предъявления инструментов из config.yaml (`tools.mode`), если runtime не задан. */
+  fallbackToolsMode?: ToolsMode;
+  /** Порог `auto` из config.yaml (`tools.modeThreshold`), если runtime не задан. */
+  fallbackToolsModeThreshold?: number;
+  /** Потолок загруженных через `tool_search` тулов из config.yaml (`tools.maxLoaded`), если runtime не задан. */
+  fallbackToolsMaxLoaded?: number;
+  /** Вызывается после успешного PUT/DELETE /tools-mode (live-применение в оркестраторе). */
+  onToolsModeChange?: (settings: ToolsModeSettings) => void | Promise<void>;
   /** ADR-071 §2.3: значение mcp.policy из config.yaml (если runtime не задан). */
   fallbackMcpPolicy?: ToolsPolicy;
   /** Вызывается после успешного PUT /mcp-policy (live-применение политики MCP-инструментов). */
@@ -596,6 +604,23 @@ function validateExecutionRuntimeSettings(
 /** ADR-071 §2.3: валидна ли политика включения инструментов. */
 function isValidToolsPolicy(value: unknown): value is ToolsPolicy {
   return typeof value === 'string' && (TOOLS_POLICIES as readonly string[]).includes(value);
+}
+
+/** Режим предъявления инструментов: `direct` | `search` | `auto`. */
+function isValidToolsMode(value: unknown): value is ToolsMode {
+  return typeof value === 'string' && (TOOLS_MODES as readonly string[]).includes(value);
+}
+
+/** Целое положительное число (порог `auto` / потолок загруженных тулов). */
+function isPositiveInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1;
+}
+
+/** Эффективные значения режима предъявления инструментов (`tools.mode`/`modeThreshold`/`maxLoaded`). */
+export interface ToolsModeSettings {
+  toolsMode: ToolsMode;
+  modeThreshold: number;
+  maxLoaded: number;
 }
 
 /** Формат id агента (совпадает с валидацией в роутах /agents). */
@@ -1434,6 +1459,113 @@ export function createSettingsRoutes(
     await deps.onToolsPolicyChange?.(defaults);
     notifyMcpPolicyChanged();
     return c.json({ status: 'restored', toolsPolicy: defaults, isOverridden: false, defaults });
+  });
+
+  /** Дефолты режима предъявления инструментов из config.yaml (без runtime). */
+  const resolveToolsModeDefaults = (): ToolsModeSettings => ({
+    toolsMode: deps.fallbackToolsMode ?? 'auto',
+    modeThreshold: deps.fallbackToolsModeThreshold ?? 100,
+    maxLoaded: deps.fallbackToolsMaxLoaded ?? 30,
+  });
+
+  /**
+   * GET/PUT/DELETE /api/v2/settings/tools-mode — runtime-настройка режима
+   * предъявления инструментов (`tools.mode`/`modeThreshold`/`maxLoaded`).
+   * Runtime-значение ({dataDir}/settings.json) приоритетнее config.yaml;
+   * per-session override — `session.settings.toolsMode`.
+   */
+  app.get('/tools-mode', auth.requireAuth, async (c) => {
+    const runtime = {
+      toolsMode: await deps.settingsStore.getToolsMode(),
+      modeThreshold: await deps.settingsStore.getToolsModeThreshold(),
+      maxLoaded: await deps.settingsStore.getToolsMaxLoaded(),
+    };
+    const defaults = resolveToolsModeDefaults();
+    const isOverridden = runtime.toolsMode !== undefined
+      || runtime.modeThreshold !== undefined
+      || runtime.maxLoaded !== undefined;
+    return c.json({
+      toolsMode: runtime.toolsMode ?? defaults.toolsMode,
+      modeThreshold: runtime.modeThreshold ?? defaults.modeThreshold,
+      maxLoaded: runtime.maxLoaded ?? defaults.maxLoaded,
+      isOverridden,
+      defaults,
+    });
+  });
+
+  app.put('/tools-mode', settingsWriteGuard, async (c) => {
+    const body = await c.req.json().catch(() => ({}));
+    const raw = (body && typeof body === 'object' && !Array.isArray(body) ? body : {}) as {
+      toolsMode?: unknown;
+      modeThreshold?: unknown;
+      maxLoaded?: unknown;
+    };
+
+    let toolsMode: ToolsMode | undefined;
+    if (raw.toolsMode !== undefined) {
+      if (!isValidToolsMode(raw.toolsMode)) {
+        return c.json({
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: 'toolsMode: ожидается "direct" | "search" | "auto"',
+          },
+        }, 400);
+      }
+      toolsMode = raw.toolsMode;
+    }
+
+    let modeThreshold: number | undefined;
+    if (raw.modeThreshold !== undefined) {
+      if (!isPositiveInteger(raw.modeThreshold)) {
+        return c.json({
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: 'modeThreshold: ожидается целое >= 1',
+          },
+        }, 400);
+      }
+      modeThreshold = raw.modeThreshold;
+    }
+
+    let maxLoaded: number | undefined;
+    if (raw.maxLoaded !== undefined) {
+      if (!isPositiveInteger(raw.maxLoaded)) {
+        return c.json({
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: 'maxLoaded: ожидается целое >= 1',
+          },
+        }, 400);
+      }
+      maxLoaded = raw.maxLoaded;
+    }
+
+    if (toolsMode !== undefined) await deps.settingsStore.setToolsMode(toolsMode);
+    if (modeThreshold !== undefined) await deps.settingsStore.setToolsModeThreshold(modeThreshold);
+    if (maxLoaded !== undefined) await deps.settingsStore.setToolsMaxLoaded(maxLoaded);
+
+    const defaults = resolveToolsModeDefaults();
+    const effective: ToolsModeSettings = {
+      toolsMode: toolsMode ?? (await deps.settingsStore.getToolsMode()) ?? defaults.toolsMode,
+      modeThreshold: modeThreshold ?? (await deps.settingsStore.getToolsModeThreshold()) ?? defaults.modeThreshold,
+      maxLoaded: maxLoaded ?? (await deps.settingsStore.getToolsMaxLoaded()) ?? defaults.maxLoaded,
+    };
+    // Live-применение режима предъявления инструментов — оркестратор
+    // переконфигурируется без рестарта сервера.
+    await deps.onToolsModeChange?.(effective);
+    notifyMcpPolicyChanged();
+    return c.json(effective);
+  });
+
+  app.delete('/tools-mode', settingsWriteGuard, async (c) => {
+    const defaults = resolveToolsModeDefaults();
+    await deps.settingsStore.clearToolsMode();
+    await deps.settingsStore.clearToolsModeThreshold();
+    await deps.settingsStore.clearToolsMaxLoaded();
+    // Live-применение дефолта из config.yaml.
+    await deps.onToolsModeChange?.(defaults);
+    notifyMcpPolicyChanged();
+    return c.json({ status: 'restored', ...defaults, isOverridden: false, defaults });
   });
 
   /**

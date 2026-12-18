@@ -74,7 +74,7 @@
  */
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import type { AuthorityPolicy, DecisionConfig, ToolsDisabledConfig, ToolsPolicy } from '@itphx/synth-shared';
+import type { AuthorityPolicy, DecisionConfig, ToolsDisabledConfig, ToolsMode, ToolsPolicy } from '@itphx/synth-shared';
 import { DEFAULT_TOOL_OUTPUT_MAX_BYTES, DEFAULT_TOOL_OUTPUT_MAX_LINES } from '@itphx/synth-shared/config';
 import type { StorageContext } from '../../storage/storage-context.js';
 import type { StandaloneConfig } from '../app.js';
@@ -274,6 +274,12 @@ export interface CreateOrchestratorInput {
   effectivePluginsConfig: ReturnType<typeof mergePluginsConfig>;
   /** Эффективная политика инструментов (`auto`/`ask`/`deny`). */
   effectiveToolsPolicy: ToolsPolicy;
+  /** Эффективный режим предъявления инструментов (`tools.mode`). */
+  effectiveToolsMode: ToolsMode;
+  /** Эффективный порог `auto` (`tools.modeThreshold`). */
+  effectiveToolsModeThreshold: number;
+  /** Эффективный потолок загруженных через `tool_search` тулов (`tools.maxLoaded`). */
+  effectiveToolsMaxLoaded: number;
   /** Эффективная политика MCP-инструментов. */
   effectiveMcpPolicy: ToolsPolicy;
   /** Эффективный конфиг отключённых инструментов. */
@@ -398,6 +404,9 @@ export async function createOrchestratorServices(input: CreateOrchestratorInput)
     gatewayPayloadLogPath,
     effectivePluginsConfig,
     effectiveToolsPolicy,
+    effectiveToolsMode,
+    effectiveToolsModeThreshold,
+    effectiveToolsMaxLoaded,
     effectiveMcpPolicy,
     effectiveToolsDisabled,
     effectiveSkillsDisabled,
@@ -805,6 +814,10 @@ export async function createOrchestratorServices(input: CreateOrchestratorInput)
     cachePolicy: config.llmCachePolicy,
     toolsPolicy: effectiveToolsPolicy,
     mcpPolicy: effectiveMcpPolicy,
+    // Режим предъявления инструментов (`tools.mode`/`modeThreshold`/`maxLoaded`).
+    toolsMode: effectiveToolsMode,
+    toolsModeThreshold: effectiveToolsModeThreshold,
+    toolsMaxLoaded: effectiveToolsMaxLoaded,
     toolsDisabled: effectiveToolsDisabled,
     // ADR-126 §11: системный hard-gate скиллов (runtime-настройка).
     skillsDisabled: effectiveSkillsDisabled,

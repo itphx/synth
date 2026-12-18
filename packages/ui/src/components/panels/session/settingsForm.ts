@@ -1,7 +1,6 @@
 // Константы, типы и помощники формы вкладки «Сессия» (`SessionSettingsTab`).
 // Вынесены из компонента как есть: сборка тела `PATCH /sessions/:id` и
 // нормализация значений для сравнения «есть ли изменения» при автосохранении.
-import type { ToolsPolicy } from '@/lib/api/synthApi'
 
 /** Задержка автосохранения для инпутов/слайдеров (тумблеры/селекты сохраняются сразу). */
 export const AUTOSAVE_DEBOUNCE_MS = 500
@@ -9,8 +8,6 @@ export const AUTOSAVE_DEBOUNCE_MS = 500
 /** Поля формы вкладки «Сессия», участвующие в автосохранении. */
 export interface SessionFormValues {
   debugEnabled: boolean
-  toolsPolicy: ToolsPolicy | ''
-  mcpPolicy: ToolsPolicy | ''
   routingEnabled: boolean
   routingStrategy: 'auto' | 'content' | 'cost' | 'content+cost'
   routingContentCodingProvider: string
@@ -45,8 +42,6 @@ export interface SessionFormValues {
 /** Поля, сохраняемые немедленно: тумблеры и селекты. Инпуты/слайдеры — с debounce. */
 export const IMMEDIATE_FORM_KEYS: ReadonlySet<keyof SessionFormValues> = new Set([
   'debugEnabled',
-  'toolsPolicy',
-  'mcpPolicy',
   'routingEnabled',
   'routingStrategy',
   'routingContentCodingProvider',
@@ -135,8 +130,6 @@ export function formValuesFromSettings(
   const sar = s.subagentRouting as Record<string, unknown> | undefined
   return {
     debugEnabled: (s.debugEnabled as boolean | undefined) ?? false,
-    toolsPolicy: (s.toolsPolicy as ToolsPolicy | undefined) ?? '',
-    mcpPolicy: (s.mcpPolicy as ToolsPolicy | undefined) ?? '',
     routingEnabled: (s.routingEnabled as boolean | undefined) ?? false,
     routingStrategy: (s.routingStrategy as SessionFormValues['routingStrategy'] | undefined) ?? 'auto',
     routingContentCodingProvider: rc?.coding?.provider ?? '',
@@ -269,9 +262,6 @@ export function buildSettingsBody(
     embedModel: values.embedModel,
     // ADR-084: opt-out decision-уровня — `false` только при явном выключении.
     ...(values.decisionFirst ? {} : { decisionFirst: false }),
-    // ADR-071 §2.3: '' → undefined (сессия следует глобальной политике).
-    toolsPolicy: values.toolsPolicy || undefined,
-    mcpPolicy: values.mcpPolicy || undefined,
     ...(permissionSettings ? { permission: permissionSettings } : {}),
   }
 }

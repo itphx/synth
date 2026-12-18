@@ -5,9 +5,17 @@ import type { PromptInfoResponse } from '@/lib/api/synthApi'
 import { PanelBlock } from '@/components/panels/PanelSection'
 import { ExpandToggle, StatCell } from '@/components/panels/stats/StatsBits'
 import { METRIC_COLORS, promptCacheLabel } from '@/components/panels/stats/statsUtils'
+import { TOOLS_PROMPT_WARN_PERCENT, useToolsPromptWarning } from '@/hooks/useToolsPromptWarning'
+
+/** Ключи записей манифеста, относящихся к описаниям инструментов. */
+const TOOL_ENTRY_KEYS = new Set(['tools', 'mcp.tools', 'plugin.tools'])
 
 export interface PromptCompositionSectionProps {
   promptInfo: PromptInfoResponse | null
+  /** Окно контекста модели сессии (токены) — для предупреждения о доле тулов. */
+  windowTokens?: number
+  /** Сессия — для атрибуции тоста предупреждения. */
+  sessionId?: string
 }
 
 /**
@@ -15,7 +23,11 @@ export interface PromptCompositionSectionProps {
  * порядок записей задаёт бэкенд (реальный порядок отправки: тир → order,
  * tools — последним), UI не пересортировывает.
  */
-export const PromptCompositionSection: React.FC<PromptCompositionSectionProps> = ({ promptInfo }) => {
+export const PromptCompositionSection: React.FC<PromptCompositionSectionProps> = ({
+  promptInfo,
+  windowTokens = 0,
+  sessionId,
+}) => {
   const { t, locale } = useI18n()
   const fmt = (v: number): string => v.toLocaleString(locale)
   const [promptExpanded, setPromptExpanded] = useState(false)
@@ -23,10 +35,29 @@ export const PromptCompositionSection: React.FC<PromptCompositionSectionProps> =
   // тир → order, tools — последним). UI не пересортировывает.
   const promptEntries = promptInfo?.manifest.entries ?? []
 
+  // Сумма токенов описаний инструментов (встроенные + MCP + плагины).
+  const toolsTokens = promptEntries
+    .filter((entry) => TOOL_ENTRY_KEYS.has(entry.key))
+    .reduce((sum, entry) => sum + (entry.estTokens || 0), 0)
+  const toolsPercent = windowTokens > 0 ? Math.round((toolsTokens / windowTokens) * 100) : 0
+  const showToolsWarning = windowTokens > 0
+    && toolsTokens > 0
+    && toolsTokens / windowTokens > TOOLS_PROMPT_WARN_PERCENT / 100
+  useToolsPromptWarning(sessionId, toolsTokens, windowTokens, !!promptInfo)
+
   return (
     <PanelBlock title={t('rightPanel.stats.promptComposition')}>
       {promptInfo ? (
         <>
+          {showToolsWarning && (
+            <div
+              role="alert"
+              data-testid="tools-prompt-warning"
+              className="p-2 rounded-lg bg-status-warning/10 text-status-warning text-xs"
+            >
+              {t('rightPanel.stats.toolsPromptWarning', { percent: toolsPercent })}
+            </div>
+          )}
           <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
             <StatCell
               icon="database-2"

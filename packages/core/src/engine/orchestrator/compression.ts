@@ -94,8 +94,26 @@ export function publishCompressionFailure(
 
 /** Минимальный набор зависимостей применения плана. */
 export interface CompressionApplyDeps {
-  sessionManager: Pick<SessionManager, 'mutateHistory' | 'getSession'>;
+  sessionManager: Pick<SessionManager, 'mutateHistory' | 'getSession' | 'mutateMeta'>;
   eventBus: EventBus;
+}
+
+/**
+ * Режим предъявления тулов `search`: сброс загруженного набора
+ * (`session.settings.deferredToolsLoaded`) при компактизации/суммаризации —
+ * после сжатия контекста загруженные ранее схемы снова скрыты до нового
+ * `tool_search`. Точечная мутация метаданных; пустой набор не пишется.
+ */
+export async function resetDeferredToolsLoaded(
+  deps: Pick<CompressionApplyDeps, 'sessionManager'>,
+  sessionId: string,
+): Promise<void> {
+  await deps.sessionManager.mutateMeta(sessionId, (meta) => {
+    const loaded = meta.settings.deferredToolsLoaded;
+    if (!loaded || loaded.length === 0) return false;
+    meta.settings.deferredToolsLoaded = undefined;
+    return true;
+  }, { touchUpdatedAt: false, shouldWrite: (changed) => changed });
 }
 
 /**
@@ -247,6 +265,10 @@ export async function forceCompression(
   });
 
   await disableCompressedMessages(deps, session.id, plan);
+
+  // Режим предъявления тулов `search`: сжатие сбрасывает загруженный набор
+  // deferred-тулов (после компактизации схемы снова скрыты до `tool_search`).
+  await resetDeferredToolsLoaded(deps, session.id);
 
   const updated = await deps.sessionManager.getSession(session.id);
   if (!updated) throw new Error(`Session ${session.id} not found after compression`);

@@ -838,6 +838,15 @@ interface ChatStore {
   startTurn: (sessionId: string, turn: ActiveTurn) => void
   /** ADR-118 §1: терминальный статус хода. */
   finishTurn: (sessionId: string, turnId: string, status?: ActiveTurn['status']) => void
+  /**
+   * Сигнал завершения хода (`turn.finished`): инкремент тика сессии.
+   *
+   * `turn.finished` часто обновляет существующее assistant-сообщение без
+   * смены id, поэтому потребители (например, «Статистика» → «Состав промпта»)
+   * не могут опираться только на `lastAssistantMsg?.id` — тик гарантирует
+   * перечитывание после каждого завершённого хода.
+   */
+  bumpStreamFinishTick: (sessionId: string) => void
   /** Точечная правка активного хода (агент/модель/шаг). */
   patchTurn: (sessionId: string, patch: Partial<ActiveTurn>) => void
 
@@ -1251,6 +1260,14 @@ export const useChatStore = create<ChatStore>((set) => ({
         },
       }
     }),
+
+  bumpStreamFinishTick: (sessionId) =>
+    set((s) => ({
+      streamFinishTickBySession: {
+        ...s.streamFinishTickBySession,
+        [sessionId]: (s.streamFinishTickBySession[sessionId] ?? 0) + 1,
+      },
+    })),
 
   patchTurn: (sessionId, patch) =>
     set((s) => {

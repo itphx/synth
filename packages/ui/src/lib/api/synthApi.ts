@@ -277,7 +277,7 @@ export type {
   ProtectedPathsRaw,
   SessionSecretsResponse,
 } from './security'
-export type { DefaultModelPair, DefaultModelInfo } from './settings'
+export type { DefaultModelPair, DefaultModelInfo, ToolsModeInfo, ToolsModeSettings } from './settings'
 export type { DictionaryEntry, DictionaryDetail } from './dictionaries'
 export type {
   LogsResponse,
@@ -449,7 +449,7 @@ export type {
   InstructionsInfo,
 } from './instructions'
 export type { McpServerConfig } from '@itphx/synth-shared'
-export type { ToolsPolicy } from '@itphx/synth-shared/types'
+export type { ToolsPolicy, ToolsMode } from '@itphx/synth-shared/types'
 // ADR-071 §2.3: `ToolsPolicy` — общий контракт `@itphx/synth-shared/types`
 // (импортирован и реэкспортирован выше).
 export type { FileEntry, DirectoryListResult, FileReadResult } from '@itphx/synth-shared'

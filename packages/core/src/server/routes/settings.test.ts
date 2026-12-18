@@ -614,6 +614,173 @@ describe('Settings API Routes (workspace)', () => {
     });
   });
 
+  describe('tools-mode (режим предъявления инструментов)', () => {
+    it('GET возвращает fallback (config), если runtime не задан', async () => {
+      const app = new Hono();
+      const settingsStore = new RuntimeSettingsStore({ dataDir: tmpDir });
+      app.route('/api/v2/settings', createSettingsRoutes(createMockAuth(), {
+        settingsStore,
+        fallbackWorkspace: FALLBACK,
+        fallbackToolsMode: 'search',
+        fallbackToolsModeThreshold: 50,
+        fallbackToolsMaxLoaded: 10,
+      }));
+      const res = await app.request('/api/v2/settings/tools-mode');
+      expect(res.status).toBe(200);
+      const body: SettingsBody = (await res.json()) as SettingsBody;
+      expect(body).toEqual({
+        toolsMode: 'search',
+        modeThreshold: 50,
+        maxLoaded: 10,
+        isOverridden: false,
+        defaults: { toolsMode: 'search', modeThreshold: 50, maxLoaded: 10 },
+      });
+    });
+
+    it('GET по умолчанию auto / 100 / 30', async () => {
+      const { app } = createTestApp(tmpDir, FALLBACK);
+      const res = await app.request('/api/v2/settings/tools-mode');
+      const body: SettingsBody = (await res.json()) as SettingsBody;
+      expect(body).toEqual({
+        toolsMode: 'auto',
+        modeThreshold: 100,
+        maxLoaded: 30,
+        isOverridden: false,
+        defaults: { toolsMode: 'auto', modeThreshold: 100, maxLoaded: 30 },
+      });
+    });
+
+    it('PUT сохраняет и GET возвращает; переживает рестарт', async () => {
+      const { app } = createTestApp(tmpDir, FALLBACK);
+      const put = await app.request('/api/v2/settings/tools-mode', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ toolsMode: 'search', modeThreshold: 25, maxLoaded: 12 }),
+      });
+      expect(put.status).toBe(200);
+      const putBody: SettingsBody = (await put.json()) as SettingsBody;
+      expect(putBody).toEqual({ toolsMode: 'search', modeThreshold: 25, maxLoaded: 12 });
+
+      const get = await app.request('/api/v2/settings/tools-mode');
+      const getBody: SettingsBody = (await get.json()) as SettingsBody;
+      expect(getBody).toEqual({
+        toolsMode: 'search',
+        modeThreshold: 25,
+        maxLoaded: 12,
+        isOverridden: true,
+        defaults: { toolsMode: 'auto', modeThreshold: 100, maxLoaded: 30 },
+      });
+
+      const restartedStore = new RuntimeSettingsStore({ dataDir: tmpDir });
+      expect(await restartedStore.getToolsMode()).toBe('search');
+      expect(await restartedStore.getToolsModeThreshold()).toBe(25);
+      expect(await restartedStore.getToolsMaxLoaded()).toBe(12);
+    });
+
+    it('PUT частичный: меняет только переданное поле', async () => {
+      const { app } = createTestApp(tmpDir, FALLBACK);
+      await app.request('/api/v2/settings/tools-mode', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ toolsMode: 'direct', modeThreshold: 40, maxLoaded: 8 }),
+      });
+      const res = await app.request('/api/v2/settings/tools-mode', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ modeThreshold: 60 }),
+      });
+      expect(res.status).toBe(200);
+      const body: SettingsBody = (await res.json()) as SettingsBody;
+      expect(body).toEqual({ toolsMode: 'direct', modeThreshold: 60, maxLoaded: 8 });
+    });
+
+    it('PUT отклоняет невалидные значения', async () => {
+      const { app } = createTestApp(tmpDir, FALLBACK);
+      const invalidBodies: Record<string, unknown>[] = [
+        { toolsMode: 'all' },
+        { modeThreshold: 0 },
+        { modeThreshold: 1.5 },
+        { modeThreshold: '10' },
+        { maxLoaded: 0 },
+        { maxLoaded: -1 },
+        { maxLoaded: 2.5 },
+      ];
+      for (const body of invalidBodies) {
+        const res = await app.request('/api/v2/settings/tools-mode', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        expect(res.status).toBe(400);
+        const parsed: SettingsBody = (await res.json()) as SettingsBody;
+        expect(parsed.error.code).toBe('VALIDATION_ERROR');
+      }
+    });
+
+    it('PUT вызывает onToolsModeChange (live-применение)', async () => {
+      const app = new Hono();
+      const settingsStore = new RuntimeSettingsStore({ dataDir: tmpDir });
+      const onToolsModeChange = vi.fn(async (_settings: unknown) => {});
+      app.route('/api/v2/settings', createSettingsRoutes(createMockAuth(), {
+        settingsStore,
+        fallbackWorkspace: FALLBACK,
+        onToolsModeChange,
+      }));
+
+      const res = await app.request('/api/v2/settings/tools-mode', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ toolsMode: 'search', modeThreshold: 20, maxLoaded: 5 }),
+      });
+      expect(res.status).toBe(200);
+      expect(onToolsModeChange).toHaveBeenCalledTimes(1);
+      expect(onToolsModeChange).toHaveBeenCalledWith({
+        toolsMode: 'search',
+        modeThreshold: 20,
+        maxLoaded: 5,
+      });
+    });
+
+    it('DELETE сбрасывает к fallback и live-применяет его', async () => {
+      const app = new Hono();
+      const settingsStore = new RuntimeSettingsStore({ dataDir: tmpDir });
+      const onToolsModeChange = vi.fn(async (_settings: unknown) => {});
+      app.route('/api/v2/settings', createSettingsRoutes(createMockAuth(), {
+        settingsStore,
+        fallbackWorkspace: FALLBACK,
+        fallbackToolsMode: 'search',
+        fallbackToolsModeThreshold: 50,
+        fallbackToolsMaxLoaded: 10,
+        onToolsModeChange,
+      }));
+      await app.request('/api/v2/settings/tools-mode', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ toolsMode: 'direct', modeThreshold: 5, maxLoaded: 2 }),
+      });
+
+      const res = await app.request('/api/v2/settings/tools-mode', { method: 'DELETE' });
+      expect(res.status).toBe(200);
+      const body: SettingsBody = (await res.json()) as SettingsBody;
+      expect(body).toEqual({
+        status: 'restored',
+        toolsMode: 'search',
+        modeThreshold: 50,
+        maxLoaded: 10,
+        isOverridden: false,
+        defaults: { toolsMode: 'search', modeThreshold: 50, maxLoaded: 10 },
+      });
+      expect(onToolsModeChange).toHaveBeenLastCalledWith({
+        toolsMode: 'search',
+        modeThreshold: 50,
+        maxLoaded: 10,
+      });
+      expect(await settingsStore.getToolsMode()).toBeUndefined();
+      expect(await settingsStore.getToolsModeThreshold()).toBeUndefined();
+      expect(await settingsStore.getToolsMaxLoaded()).toBeUndefined();
+    });
+  });
+
   describe('mcp-policy (ADR-071 §2.3)', () => {
     it('GET по умолчанию auto', async () => {
       const { app } = createTestApp(tmpDir, FALLBACK);

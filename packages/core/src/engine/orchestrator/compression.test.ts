@@ -201,6 +201,36 @@ describe('forceCompression (шов overflow)', () => {
     );
   });
 
+  it('режим предъявления тулов search: сжатие сбрасывает deferredToolsLoaded', async () => {
+    const session = makeSession([
+      msg('u1', MessageRole.USER),
+      msg('a1', MessageRole.ASSISTANT),
+      msg('u2', MessageRole.USER),
+    ]);
+    session.settings.deferredToolsLoaded = ['git_status', 'web_fetch'];
+    const { sessionManager, store } = await makeManager(session);
+    const response: LLMResponse = {
+      content: '## Objective\nx',
+      model: 'm',
+      usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+    };
+    const optimizer = {
+      prepareCompression: vi.fn(() => plan()),
+      completeCompression: vi.fn(async () => ({ content: response.content, response })),
+      effectiveMode: () => 'compaction',
+    } as unknown as import('../context/optimizer.js').ContextOptimizer;
+
+    await forceCompression(session, {
+      optimizer,
+      sessionManager,
+      eventBus: { publish: vi.fn() } as never,
+      saveSummary: vi.fn(async () => {}),
+    }, { reason: 'overflow' });
+
+    const stored = (await store.load(session.id))!;
+    expect(stored.settings.deferredToolsLoaded).toBeUndefined();
+  });
+
   it('M4: режим выключен — сжатие не вызывается, история не меняется', async () => {
     const session = makeSession([msg('u1', MessageRole.USER), msg('a1', MessageRole.ASSISTANT)]);
     const { sessionManager, store } = await makeManager(session);

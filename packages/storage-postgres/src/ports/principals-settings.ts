@@ -34,6 +34,9 @@ const SECTION_KEYS = [
   'llmGateway',
   'security',
   'toolsPolicy',
+  'toolsMode',
+  'toolsModeThreshold',
+  'toolsMaxLoaded',
   'mcpPolicy',
   'toolsDisabled',
   'skillsDisabled',
@@ -154,6 +157,36 @@ export function createPrincipalSettingsPort(conn: PostgresConnection): SettingsP
     },
     async clearToolsPolicy(): Promise<void> {
       await deleteSetting(conn, 'toolsPolicy');
+    },
+
+    async getToolsMode(): Promise<RuntimeSettingsValue<'toolsMode'> | undefined> {
+      return readSetting<RuntimeSettingsValue<'toolsMode'>>(conn, 'toolsMode');
+    },
+    async setToolsMode(mode: RuntimeSettingsValue<'toolsMode'>): Promise<void> {
+      await writeSetting(conn, 'toolsMode', mode);
+    },
+    async clearToolsMode(): Promise<void> {
+      await deleteSetting(conn, 'toolsMode');
+    },
+
+    async getToolsModeThreshold(): Promise<RuntimeSettingsValue<'toolsModeThreshold'> | undefined> {
+      return readSetting<RuntimeSettingsValue<'toolsModeThreshold'>>(conn, 'toolsModeThreshold');
+    },
+    async setToolsModeThreshold(threshold: RuntimeSettingsValue<'toolsModeThreshold'>): Promise<void> {
+      await writeSetting(conn, 'toolsModeThreshold', threshold);
+    },
+    async clearToolsModeThreshold(): Promise<void> {
+      await deleteSetting(conn, 'toolsModeThreshold');
+    },
+
+    async getToolsMaxLoaded(): Promise<RuntimeSettingsValue<'toolsMaxLoaded'> | undefined> {
+      return readSetting<RuntimeSettingsValue<'toolsMaxLoaded'>>(conn, 'toolsMaxLoaded');
+    },
+    async setToolsMaxLoaded(maxLoaded: RuntimeSettingsValue<'toolsMaxLoaded'>): Promise<void> {
+      await writeSetting(conn, 'toolsMaxLoaded', maxLoaded);
+    },
+    async clearToolsMaxLoaded(): Promise<void> {
+      await deleteSetting(conn, 'toolsMaxLoaded');
     },
 
     async getMcpPolicy(): Promise<RuntimeSettingsValue<'mcpPolicy'> | undefined> {

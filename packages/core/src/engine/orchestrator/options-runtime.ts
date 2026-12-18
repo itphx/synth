@@ -27,7 +27,7 @@ import type { TimerService } from '../timers/service.js';
 import type { AutomationRuntime } from '../tools/automation-runtime.js';
 import type { RuntimeDeps } from '../tools/runtime-deps.js';
 import type { WorktreeService } from '../worktree/service.js';
-import type { CommandRuntime, InstructionsConfig, Message, ResolvedExecutionConfig, SkillsDisabledRequest, ToolsDisabledConfig, ToolsPolicy } from '@itphx/synth-shared';
+import type { CommandRuntime, InstructionsConfig, Message, ResolvedExecutionConfig, SkillsDisabledRequest, ToolsDisabledConfig, ToolsMode, ToolsPolicy } from '@itphx/synth-shared';
 
 export interface OrchestratorRuntimeOptions {
   /**
@@ -42,6 +42,15 @@ export interface OrchestratorRuntimeOptions {
    * per-session override — `session.settings.mcpPolicy`.
    */
   mcpPolicy?: ToolsPolicy;
+  /**
+   * Режим предъявления инструментов (`tools.mode`, config.yaml). Дефолт —
+   * `auto`. Per-session override — `session.settings.toolsMode`.
+   */
+  toolsMode?: ToolsMode;
+  /** Порог `auto`: число допустимых тулов, выше которого выбирается `search`. */
+  toolsModeThreshold?: number;
+  /** Потолок загруженных через `tool_search` тулов (`tools.maxLoaded`). */
+  toolsMaxLoaded?: number;
   /**
    * ADR-071 §2.6: instance-wide жёсткое отключение инструментов (config.yaml
    * `tools.disabled`). Runtime-значение приходит через `setToolsDisabled`.

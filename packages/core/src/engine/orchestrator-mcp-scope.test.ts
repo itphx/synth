@@ -213,6 +213,10 @@ describe('ChatOrchestrator — per-session MCP scope (ADR-071 §2.1)', () => {
       toolRegistry,
       agentRegistry: createAgentRegistry(toolRegistry),
       mcpManager,
+      // Тесты проверяют per-session MCP-скоуп (слой `mcp.tools`), а не режим
+      // предъявления тулов: фиксируем `direct`, иначе `auto` при 159 встроенных
+      // тулах выбирает `search` и MCP-тулы уходят в deferred-набор.
+      toolsMode: 'direct',
       ...(opts.projectStore ? { projectStore: opts.projectStore } : {}),
     });
   }

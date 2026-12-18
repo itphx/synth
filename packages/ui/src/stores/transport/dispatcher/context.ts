@@ -28,6 +28,7 @@ export type ChatEventActions = Pick<
   | 'appendPartDelta'
   | 'startTurn'
   | 'finishTurn'
+  | 'bumpStreamFinishTick'
   | 'patchTurn'
   | 'updateLiveSubagentUsage'
   | 'setStreamRetry'
@@ -90,6 +91,7 @@ export function createSessionEventScope(
       appendPartDelta,
       startTurn,
       finishTurn,
+      bumpStreamFinishTick,
       patchTurn,
       updateLiveSubagentUsage,
       setStreamRetry,
@@ -340,6 +342,7 @@ export function createSessionEventScope(
       appendPartDelta,
       startTurn,
       finishTurn,
+      bumpStreamFinishTick,
       patchTurn,
       updateLiveSubagentUsage,
       setStreamRetry,

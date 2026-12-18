@@ -21,6 +21,7 @@ import type {
   PromptTier,
   Session,
   StickyNote,
+  ToolsMode,
   ToolsPolicy,
 } from '@itphx/synth-shared';
 import {
@@ -127,6 +128,8 @@ const PROMPT_BLOCK_LABELS: Record<string, string> = {
   interview: 'Interview prompt',
   tools: 'Tool descriptions',
   'tools.guide': 'Tools guide',
+  // Режим предъявления тулов `search`: каталог deferred-тулов.
+  'tools.catalog': 'Tools catalog',
   // ADR-090: слой плагинных инструментов (отдельная запись манифеста).
   'plugin.tools': 'Plugin tools',
   'mcp.tools': 'MCP tools',
@@ -179,17 +182,50 @@ function missingDepsList(deps?: RuntimeDeps): string[] {
   return out;
 }
 
+/** Режим предъявления тулов `search`: тул каталога deferred-тулов. */
+export interface ComposerToolsCatalogTool {
+  name: string;
+  description?: string;
+}
+
+/** Группа каталога deferred-тулов (capability или MCP-сервер). */
+export interface ComposerToolsCatalogGroup {
+  label: string;
+  tools: ComposerToolsCatalogTool[];
+}
+
+/** Каталог deferred-тулов для блока `tools.catalog` (режим `search`). */
+export interface ComposerToolsCatalog {
+  groups: ComposerToolsCatalogGroup[];
+}
+
+/** Бюджет блока `tools.catalog` в символах (≈ 4000 токенов). */
+const TOOLS_CATALOG_BUDGET_CHARS = 16_000;
+
+/** Первое предложение описания тула (однострочно, с капом длины). */
+function catalogFirstSentence(text: string | undefined): string {
+  const flat = (text ?? '').replace(/\s+/g, ' ').trim();
+  if (!flat) return '';
+  const match = flat.match(/^.*?[.!?](?=\s|$)/);
+  const sentence = match ? match[0] : flat;
+  return sentence.length > 160 ? `${sentence.slice(0, 159).trimEnd()}…` : sentence;
+}
+
 /** ADR-071 §2.2: статус MCP-сервера в блоке `mcp.status`. */
 export type ComposerMcpServerStatus = 'connected' | 'error' | 'disabled' | 'circuit-open';
 
-/** ADR-071 §2.2: инструмент MCP-сервера в блоке `mcp.servers` (без схемы параметров). */
+/**
+ * ADR-071 §2.2: данные инструмента MCP-сервера. В блок `mcp.servers` не
+ * выводятся (описания и схемы параметров идут в `mcp.tools`); поле сохранено
+ * для совместимости модели данных.
+ */
 export interface ComposerMcpServerTool {
   name: string;
   description?: string;
   /**
    * Advisory-пометка: в описании/имени инструмента найдены признаки prompt
-   * injection (детектор ru+en в `McpManager`). Ничего не вырезается — перед
-   * пунктом списка ставится WARN-строка.
+   * injection (детектор ru+en в `McpManager`). В промпт-блок не выводится
+   * (список тулов из `mcp.servers` убран); флаг остаётся в модели данных.
    */
   suspicious?: { matches: string[] };
 }
@@ -205,6 +241,7 @@ export interface ComposerMcpServer {
   description?: string;
   /** `instructions` из MCP initialize. */
   instructions?: string;
+  /** Данные тулов сервера (в блок `mcp.servers` не выводятся — см. `mcp.tools`). */
   tools: ComposerMcpServerTool[];
   status: ComposerMcpServerStatus;
   /** ADR-071 §2.4: уровень сервера (`system`/`project`/`session`). */
@@ -361,6 +398,18 @@ export interface ComposerContext {
    */
   mcpPolicy?: Exclude<ToolsPolicy, 'auto'>;
   /**
+   * Режим предъявления инструментов (`direct`/`search`), фактически
+   * применённый к запросу (`auto` уже разрешён). В `search` добавляется блок
+   * `tools.catalog`; в `direct` — нет.
+   */
+  toolsMode?: Exclude<ToolsMode, 'auto'>;
+  /**
+   * Каталог deferred-тулов (режим `search`): имя + первое предложение описания,
+   * сгруппировано по capability или MCP-серверу. Пустой/отсутствующий — блок
+   * `tools.catalog` не добавляется.
+   */
+  toolsCatalog?: ComposerToolsCatalog;
+  /**
    * ADR-071 §2.1: описания MCP-инструментов активных серверов сессии (слой
    * `mcp.tools`, volatile). В system-текст не входят; входят в `totalChars`, но
    * не в `staticPrefixChars` (MCP не кэшируется).
@@ -368,9 +417,10 @@ export interface ComposerContext {
   mcpTools?: Array<Record<string, unknown>>;
   /**
    * ADR-071 §2.2: данные MCP-серверов (все настроенные, включая отключённые).
-   * Формируют блоки `mcp.servers` (имя/description/instructions/тулы) и
-   * `mcp.status` (статус подключения) — оба **всегда `volatile`** (§2.3: MCP не
-   * кэшируется). Пустой/отсутствующий список — блоки не добавляются.
+   * Формируют блоки `mcp.servers` (только включённые серверы: имя/description/
+   * instructions) и `mcp.status` (статус подключения всех серверов) — оба
+   * **всегда `volatile`** (§2.3: MCP не кэшируется). Пустой/отсутствующий
+   * список — блоки не добавляются; нет включённых серверов — нет `mcp.servers`.
    */
   mcpServers?: ComposerMcpServer[];
   /**
@@ -573,6 +623,7 @@ export class SystemPromptComposer {
     // инструментов. `role` остаётся первой записью.
     const toolsPolicy = ctx.toolsPolicy ?? 'consistency';
     const mcpPolicy = ctx.mcpPolicy ?? 'consistency';
+    const toolsMode = ctx.toolsMode;
     const toolsTier: PromptTier = toolsPolicy === 'available' ? 'context' : 'stable';
     const toolsChars = ctx.tools && ctx.tools.length > 0 ? JSON.stringify(ctx.tools).length : 0;
     const pluginToolsChars =
@@ -654,6 +705,7 @@ export class SystemPromptComposer {
       staticPrefixChars,
       toolsPolicy,
       mcpPolicy,
+      ...(toolsMode ? { toolsMode } : {}),
       // ADR-071 §2.6: применённый chars-per-token — признак оценочности.
       ratio,
       entries,
@@ -883,13 +935,19 @@ export class SystemPromptComposer {
     // меняется), поэтому ни `mcp.servers`, ни `mcp.status` не должны попадать
     // в stable-префикс. Политики `tools.policy`/`mcp.policy` на тир не влияют.
     if (ctx.mcpServers && ctx.mcpServers.length > 0) {
-      extraBlocks.push({
-        key: 'mcp.servers',
-        tier: 'volatile',
-        order: 50,
-        content: this._buildMcpServersBlock(ctx.mcpServers, lang),
-        provenance: 'mcp.servers',
-      });
+      // ADR-071 §2.2: `mcp.servers` — только включённые серверы (тулы
+      // отключённых серверов в запросе отсутствуют, их описания в промпт не
+      // попадают). Отключённые видны в `mcp.status` с причиной.
+      const enabledServers = ctx.mcpServers.filter((server) => server.status !== 'disabled');
+      if (enabledServers.length > 0) {
+        extraBlocks.push({
+          key: 'mcp.servers',
+          tier: 'volatile',
+          order: 50,
+          content: this._buildMcpServersBlock(enabledServers, lang),
+          provenance: 'mcp.servers',
+        });
+      }
       extraBlocks.push({
         key: 'mcp.status',
         tier: 'volatile',
@@ -923,6 +981,19 @@ export class SystemPromptComposer {
           ctx.envDeps,
         ),
         provenance: 'inline',
+      });
+    }
+
+    // Режим предъявления тулов `search`: каталог deferred-тулов (volatile —
+    // состав зависит от загруженного набора и реестра). В `direct` не
+    // добавляется.
+    if (ctx.toolsMode === 'search' && ctx.toolsCatalog && ctx.toolsCatalog.groups.length > 0) {
+      extraBlocks.push({
+        key: 'tools.catalog',
+        tier: 'volatile',
+        order: 60,
+        content: this._buildToolsCatalogBlock(ctx.toolsCatalog, lang),
+        provenance: 'tools.catalog',
       });
     }
 
@@ -1128,11 +1199,12 @@ export class SystemPromptComposer {
   }
 
   /**
-   * ADR-071 §2.2: stable-блок `mcp.servers` — по каждому серверу имя, описание,
-   * `instructions` и список тулов (имена + краткие описания; полные схемы
-   * параметров остаются в `mcp.tools`). Сервер без описания/instructions всё
-   * равно присутствует (имя + тулы). Пустых блоков не бывает: метод вызывается
-   * только при непустом списке серверов.
+   * ADR-071 §2.2: volatile-блок `mcp.servers` — по каждому включённому серверу
+   * имя, уровень, описание и `instructions`. Список тулов в блок не входит:
+   * их имена, описания и схемы параметров уже есть в `mcp.tools` (дубль не
+   * нужен). Сервер без описания/instructions всё равно присутствует (имя).
+   * Пустых блоков не бывает: метод вызывается только при непустом списке
+   * включённых серверов.
    */
   private _buildMcpServersBlock(servers: ComposerMcpServer[], lang: string): string {
     const en = lang === 'en';
@@ -1154,16 +1226,6 @@ export class SystemPromptComposer {
       }
       if (server.instructions) {
         lines.push(`${en ? 'Instructions' : 'Инструкции'}: ${server.instructions}`);
-      }
-      if (server.tools.length > 0) {
-        lines.push(en ? 'Tools:' : 'Инструменты:');
-        for (const tool of server.tools) {
-          // Advisory: WARN-строка ставится перед пунктом списка этого инструмента.
-          if (tool.suspicious && tool.suspicious.matches.length > 0) {
-            lines.push(buildWarnLine(tool.suspicious.matches));
-          }
-          lines.push(`- ${tool.name}${tool.description ? `: ${tool.description}` : ''}`);
-        }
       }
     }
 
@@ -1211,6 +1273,60 @@ export class SystemPromptComposer {
     }
 
     return lines.join('\n');
+  }
+
+  /**
+   * Режим предъявления тулов `search`: volatile-блок `tools.catalog` —
+   * deferred-тулы (имя + первое предложение описания), сгруппированные по
+   * capability или MCP-серверу. Бюджет — `TOOLS_CATALOG_BUDGET_CHARS`;
+   * деградация: полные строки → только имена → «… N more; use tool_search».
+   */
+  private _buildToolsCatalogBlock(catalog: ComposerToolsCatalog, lang: string): string {
+    const en = lang === 'en';
+    const header = en
+      ? '[TOOLS CATALOG]\n\nThe tools below are not loaded into the request. Use `tool_search` to find and load the one you need.'
+      : '[КАТАЛОГ ИНСТРУМЕНТОВ]\n\nИнструменты ниже не загружены в запрос. Используй `tool_search`, чтобы найти и загрузить нужный.';
+    const total = catalog.groups.reduce((sum, group) => sum + group.tools.length, 0);
+    const render = (mode: 'full' | 'names', limit?: number): { text: string; shown: number } => {
+      const lines: string[] = [header];
+      let shown = 0;
+      for (const group of catalog.groups) {
+        const groupLines: string[] = [];
+        for (const tool of group.tools) {
+          if (limit !== undefined && shown >= limit) break;
+          const description = mode === 'full' ? catalogFirstSentence(tool.description) : '';
+          groupLines.push(description ? `- ${tool.name} — ${description}` : `- ${tool.name}`);
+          shown += 1;
+        }
+        if (groupLines.length > 0) {
+          lines.push('');
+          lines.push(`## ${group.label}`);
+          lines.push(...groupLines);
+        }
+        if (limit !== undefined && shown >= limit) break;
+      }
+      return { text: lines.join('\n'), shown };
+    };
+    const full = render('full');
+    if (full.text.length <= TOOLS_CATALOG_BUDGET_CHARS) return full.text;
+    const names = render('names');
+    if (names.text.length <= TOOLS_CATALOG_BUDGET_CHARS) return names.text;
+    const suffixFor = (shown: number): string =>
+      en
+        ? `\n… ${total - shown} more; use tool_search`
+        : `\n… ещё ${total - shown}; используй tool_search`;
+    let lo = 0;
+    let hi = total;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      const candidate = render('names', mid);
+      if (candidate.text.length + suffixFor(mid).length <= TOOLS_CATALOG_BUDGET_CHARS) {
+        lo = mid;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return render('names', lo).text + suffixFor(lo);
   }
 
   /**

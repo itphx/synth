@@ -124,6 +124,9 @@ describe('ChatOrchestrator — tools.disabled (ADR-071 §2.6)', () => {
       projectStore,
       toolRegistry,
       agentRegistry: createAgentRegistry(toolRegistry),
+      // Тесты проверяют `tools.disabled`, а не режим предъявления тулов:
+      // фиксируем `direct` (иначе `auto` при 159 встроенных тулах → `search`).
+      toolsMode: 'direct',
     });
   });
 

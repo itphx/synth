@@ -210,6 +210,41 @@ export async function commitToolCall(
     modeChangePending,
   });
 
+  /**
+   * Пересобрать набор тулов хода (`st.tools`) по текущему состоянию сессии:
+   * смена проекта/workspace (ADR-075/ADR-114) или загрузка тулов через
+   * `tool_search` (режим предъявления `search`).
+   */
+  const rebuildTools = async (): Promise<void> => {
+    const rebuilt = buildToolSelection({
+      session, agentDef, effectiveAgentRole, activeMcpServers, providerType: provider.type,
+      sessionMode, planMode, planApproved, workspaceReady,
+    });
+    const rebuiltSelection = rebuilt.select();
+    // ADR-160: политика памяти проекта действует и после смены
+    // проекта/workspace в ходе — тулы провайдеров памяти, кроме
+    // выбранного, модели не возвращаются.
+    const memoryRegistry = deps.memoryProviders;
+    const memoryResolution = resolveMemoryProvider({
+      project: projectForState,
+      defaultProvider: deps.memoryDefaultProvider ?? '',
+      registry: memoryRegistry ?? { isProvider: () => false },
+    });
+    const rebuiltPlugin = withoutMemoryPluginTools(
+      rebuiltSelection.plugin ?? [],
+      memoryRegistry?.list() ?? [],
+      memoryResolution.provider,
+    );
+    st.tools = toolRegistry
+      ? [
+        ...rebuiltSelection.builtin,
+        ...rebuiltPlugin,
+        ...rebuiltSelection.mcp,
+      ]
+      : undefined;
+    finalSystemPrompt.stableToolCount = rebuiltSelection.builtin.length;
+  };
+
     if (plan.kind === 'short-circuit') {
       // Лимит шагов / «кривой» вызов / doom-loop: результат публикуется
       // и пишется в историю как есть. Хвост фазы фиксации (IPI-обёртка,
@@ -407,33 +442,18 @@ export async function commitToolCall(
       workspaceReady = projectRoot !== null;
       // Периметр мог измениться вместе с каталогом/проектом (ADR-114).
       allowedRoots = resolveAllowedRoots(workingDir, projectRoot);
-      const rebuilt = buildToolSelection({
-        session, agentDef, effectiveAgentRole, activeMcpServers, providerType: provider.type,
-        sessionMode, planMode, planApproved, workspaceReady,
-      });
-      const rebuiltSelection = rebuilt.select();
-      // ADR-160: политика памяти проекта действует и после смены
-      // проекта/workspace в ходе — тулы провайдеров памяти, кроме
-      // выбранного, модели не возвращаются.
-      const memoryRegistry = deps.memoryProviders;
-      const memoryResolution = resolveMemoryProvider({
-        project: projectForState,
-        defaultProvider: deps.memoryDefaultProvider ?? '',
-        registry: memoryRegistry ?? { isProvider: () => false },
-      });
-      const rebuiltPlugin = withoutMemoryPluginTools(
-        rebuiltSelection.plugin ?? [],
-        memoryRegistry?.list() ?? [],
-        memoryResolution.provider,
-      );
-      st.tools = toolRegistry
-        ? [
-          ...rebuiltSelection.builtin,
-          ...rebuiltPlugin,
-          ...rebuiltSelection.mcp,
-        ]
-        : undefined;
-      finalSystemPrompt.stableToolCount = rebuiltSelection.builtin.length;
+      await rebuildTools();
+    }
+
+    // Режим предъявления тулов `search`: `tool_search` добавил имена в
+    // `deferredToolsLoaded` — перечитываем метаданные и пересобираем набор
+    // тулов для следующих итераций (загруженные тулы появляются в `tools`).
+    if (!toolResult.isError && toolName === 'tool_search') {
+      const refreshed = await sessionManager.getSessionMeta(session.id);
+      if (refreshed) {
+        session.settings.deferredToolsLoaded = refreshed.settings.deferredToolsLoaded;
+      }
+      await rebuildTools();
     }
 
     // ADR-030: `post_tool_use` — событие «После выполнения тула». Эмитим

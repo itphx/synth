@@ -34,6 +34,7 @@ import type {
   PromptToolDetail,
   Session,
   SessionMode,
+  ToolsMode,
   ToolsPolicy,
   ToolDefinition,
   InstructionsLimits,
@@ -43,10 +44,11 @@ import { MessageRole, pluginToolLocalName } from '@itphx/synth-shared';
 import type { DebugCollector } from '../../debug.js';
 import { warning } from '../../logger.js';
 import type { ToolRegistry } from '../tools/registry.js';
-import type { ComposerContext, ComposerInstructions, ComposerMcpServer } from '../context/composer.js';
+import type { ComposerContext, ComposerInstructions, ComposerMcpServer, ComposerToolsCatalog } from '../context/composer.js';
 import type { ProjectInstructionsResolver } from '../context/instructions.js';
 import { agentKeyOf } from '../context/prompt-state.js';
 import { computeToolAvailability } from '../permission/availability.js';
+import { isAlwaysOnTool } from '../permission/groups.js';
 import { resolveMemoryProvider } from '../memory/policy.js';
 import type { McpScopeDecision } from '../mcp/scope.js';
 import type { ComposerSkillsCatalog } from '../skills/catalog.js';
@@ -104,6 +106,66 @@ export function resolveMcpPolicy(
   providerType?: string,
 ): Exclude<ToolsPolicy, 'auto'> {
   return resolvePolicy(session.settings.mcpPolicy ?? source.mcpPolicy, providerType);
+}
+
+/**
+ * Режим предъявления инструментов (`direct`/`search`/`auto`). Приоритет:
+ * `session.settings.toolsMode` → глобальный `tools.mode` → `auto`.
+ */
+export function resolveToolsMode(
+  source: OrchestratorDepsSource,
+  session: Session,
+): ToolsMode {
+  return session.settings.toolsMode ?? source.toolsMode ?? 'auto';
+}
+
+/**
+ * Каталог deferred-тулов для блока `tools.catalog` (режим `search`):
+ * допустимые политикой/доступностью тулы, кроме always-on и уже загруженных,
+ * сгруппированные по capability (встроенные/плагинные) или MCP-серверу.
+ */
+function buildToolsCatalog(
+  source: OrchestratorDepsSource,
+  args: {
+    toolPredicates: {
+      builtin: (tool: { name: string; capabilities: readonly string[] }) => boolean;
+      plugin: (tool: { name: string; capabilities: readonly string[] }) => boolean;
+      mcp: (tool: { name: string; capabilities: readonly string[] }) => boolean;
+    };
+    activeMcpServers: Iterable<string>;
+    loaded: ReadonlySet<string>;
+  },
+): ComposerToolsCatalog | undefined {
+  const registry = source.toolRegistry;
+  if (!registry) return undefined;
+  const activeMcp = new Set(args.activeMcpServers);
+  const groups = new Map<string, ComposerToolsCatalog['groups'][number]['tools']>();
+  for (const tool of registry.list()) {
+    if (isAlwaysOnTool(tool)) continue;
+    const layer = tool.source ?? 'builtin';
+    if (layer === 'mcp') {
+      if (tool.mcpServer == null || !activeMcp.has(tool.mcpServer)) continue;
+      if (!args.toolPredicates.mcp(tool)) continue;
+    } else if (layer === 'plugin') {
+      if (!args.toolPredicates.plugin(tool)) continue;
+    } else if (!args.toolPredicates.builtin(tool)) {
+      continue;
+    }
+    if (args.loaded.has(tool.name)) continue;
+    const label = layer === 'mcp' ? `mcp:${tool.mcpServer}` : (tool.capabilities[0] ?? 'other');
+    const list = groups.get(label) ?? [];
+    list.push({ name: tool.name, description: tool.description });
+    groups.set(label, list);
+  }
+  if (groups.size === 0) return undefined;
+  return {
+    groups: [...groups.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([label, tools]) => ({
+        label,
+        tools: tools.sort((a, b) => a.name.localeCompare(b.name)),
+      })),
+  };
 }
 
 /**
@@ -173,6 +235,9 @@ export function buildToolSelection(
 ): {
   toolsPolicy: Exclude<ToolsPolicy, 'auto'>;
   mcpPolicy: Exclude<ToolsPolicy, 'auto'>;
+  toolsMode: Exclude<ToolsMode, 'auto'>;
+  /** Каталог deferred-тулов (только в режиме `search`). */
+  toolsCatalog?: ComposerToolsCatalog;
   /** Ленивая выборка — вызывается, когда реестр уже содержит MCP-тулы сессии. */
   select: () => ReturnType<ToolRegistry['selectForSession']>;
 } {
@@ -195,11 +260,44 @@ export function buildToolSelection(
     plugin: toolPredicate(source, toolsPolicy === 'available' ? availability : undefined),
     mcp: toolPredicate(source, mcpPolicy === 'available' ? availability : undefined),
   };
-  const select = (): ReturnType<ToolRegistry['selectForSession']> =>
+  const computeAllowed = (): ReturnType<ToolRegistry['selectForSession']> =>
     (source.toolRegistry && agentDef && effectiveAgentRole
       ? source.toolRegistry.selectForSession(activeMcpServers, toolPredicates)
       : { builtin: [], plugin: [], mcp: [] });
-  return { toolsPolicy, mcpPolicy, select };
+  // Режим предъявления: `auto` считает число допустимых тулов (политика +
+  // доступность, как в выборке) и выбирает `search` при превышении порога.
+  const allowed = computeAllowed();
+  const allowedCount = allowed.builtin.length + allowed.plugin.length + allowed.mcp.length;
+  const requestedMode = resolveToolsMode(source, session);
+  const threshold = source.toolsModeThreshold ?? 100;
+  const toolsMode: Exclude<ToolsMode, 'auto'> = requestedMode === 'auto'
+    ? (allowedCount > threshold ? 'search' : 'direct')
+    : requestedMode;
+  const loaded = new Set(session.settings.deferredToolsLoaded ?? []);
+  const select = (): ReturnType<ToolRegistry['selectForSession']> => {
+    if (toolsMode === 'direct') return allowed;
+    // `search`: always-on набор остаётся, deferred — только загруженные.
+    const keep = (tool: ToolDefinition): boolean =>
+      isAlwaysOnTool(tool) || loaded.has(tool.name);
+    const filtered = {
+      builtin: (tool: ToolDefinition) => toolPredicates.builtin(tool) && keep(tool),
+      plugin: (tool: ToolDefinition) => toolPredicates.plugin(tool) && keep(tool),
+      mcp: (tool: ToolDefinition) => toolPredicates.mcp(tool) && keep(tool),
+    };
+    return source.toolRegistry && agentDef && effectiveAgentRole
+      ? source.toolRegistry.selectForSession(activeMcpServers, filtered)
+      : { builtin: [], plugin: [], mcp: [] };
+  };
+  const toolsCatalog = toolsMode === 'search'
+    ? buildToolsCatalog(source, { toolPredicates, activeMcpServers, loaded })
+    : undefined;
+  return {
+    toolsPolicy,
+    mcpPolicy,
+    toolsMode,
+    ...(toolsCatalog ? { toolsCatalog } : {}),
+    select,
+  };
 }
 
 /**
@@ -221,6 +319,8 @@ export function buildComposerContext(
     summaryContent?: string;
     toolsPolicy: Exclude<ToolsPolicy, 'auto'>;
     mcpPolicy: Exclude<ToolsPolicy, 'auto'>;
+    toolsMode?: Exclude<ToolsMode, 'auto'>;
+    toolsCatalog?: ComposerToolsCatalog;
     tokenRatio: number;
     mcpServers?: ComposerMcpServer[];
     project?: Project | null;
@@ -250,7 +350,7 @@ export function buildComposerContext(
 ): ComposerContext {
   const {
     session, agentDef, effectiveAgentRole, workingDir, projectRoot, language, summaryContent,
-    toolsPolicy, mcpPolicy, tokenRatio, mcpServers, project, toolSelection, debugCollector,
+    toolsPolicy, mcpPolicy, toolsMode, toolsCatalog, tokenRatio, mcpServers, project, toolSelection, debugCollector,
     skillsCatalog, instructions, schedulerActive, interviewEligible, schedulerCurrentTurn,
     query, turnId, backgroundAvailable,
   } = args;
@@ -311,6 +411,8 @@ export function buildComposerContext(
       : undefined,
     toolsPolicy,
     mcpPolicy,
+    ...(toolsMode ? { toolsMode } : {}),
+    ...(toolsCatalog ? { toolsCatalog } : {}),
     // Долги Д3: бюджет символов плагинного блока (иначе — дефолт композера).
     ...(source.promptBlockMaxChars !== undefined
       ? { promptBlockMaxChars: source.promptBlockMaxChars }
@@ -481,10 +583,10 @@ export async function resolveProjectInstructionsUncached(
 }
 
 /**
- * ADR-071 §2.2: данные MCP-серверов для промпта (`mcp.servers` — stable,
- * `mcp.status` — volatile). Возвращает **все** настроенные серверы, включая
- * отключённые (с уровнем и причиной), чтобы состав был наблюдаем.
- * `undefined`, если менеджера нет или список серверов пуст (тогда блоков нет).
+ * ADR-071 §2.2: данные MCP-серверов для промпта (`mcp.servers`/`mcp.status` —
+ * volatile). Возвращает **все** настроенные серверы, включая отключённые (с
+ * уровнем и причиной): в `mcp.servers` Composer кладёт только включённые, в
+ * `mcp.status` — все. `undefined`, если менеджера нет или список пуст.
  */
 export function collectComposerMcpServers(
   source: OrchestratorDepsSource,
@@ -582,7 +684,7 @@ export async function getPromptInfo(
   const sessionMode: SessionMode = session.mode ?? 'act';
   const planApproved = Boolean(session.planApproved);
   const providerType = sessionProviderType(source, session);
-  const { toolsPolicy, mcpPolicy, select } = buildToolSelection(source, {
+  const { toolsPolicy, mcpPolicy, toolsMode, toolsCatalog, select } = buildToolSelection(source, {
     session, agentDef, effectiveAgentRole, activeMcpServers, providerType,
     sessionMode, planMode, planApproved, workspaceReady,
   });
@@ -614,7 +716,7 @@ export async function getPromptInfo(
   const schedulerActive = await source.resolveSchedulerActive(session);
   const ctx: ComposerContext = buildComposerContext(source, {
     session, agentDef, effectiveAgentRole, workingDir, projectRoot, language, summaryContent,
-    toolsPolicy, mcpPolicy, tokenRatio,
+    toolsPolicy, mcpPolicy, toolsMode, toolsCatalog, tokenRatio,
     // ADR-071 §2.2: блоки `mcp.servers`/`mcp.status` — все серверы эффективного набора.
     mcpServers: collectComposerMcpServers(source, mcpDecisions),
     project,

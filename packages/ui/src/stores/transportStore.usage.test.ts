@@ -54,6 +54,18 @@ describe('transportStore dispatcher: turn/step (ADR-118 §1)', () => {
     expect(useChatStore.getState().turnBySession['s1']?.status).toBe('completed')
   })
 
+  it('turn.finished инкрементирует streamFinishTickBySession сессии', () => {
+    dispatch(makeEvent('turn.started', 's1', { turnId: 't1' }))
+    expect(useChatStore.getState().streamFinishTickBySession['s1'] ?? 0).toBe(0)
+
+    dispatch(makeEvent('turn.finished', 's1', { turnId: 't1', status: 'completed' }))
+    expect(useChatStore.getState().streamFinishTickBySession['s1']).toBe(1)
+
+    dispatch(makeEvent('turn.started', 's1', { turnId: 't2' }))
+    dispatch(makeEvent('turn.finished', 's1', { turnId: 't2', status: 'completed' }))
+    expect(useChatStore.getState().streamFinishTickBySession['s1']).toBe(2)
+  })
+
   it('step.started создаёт assistant-сообщение хода со статусом streaming', () => {
     dispatch(makeEvent('turn.started', 't1', { turnId: 't1', messageId: 'm-user' }))
     dispatch(makeEvent('step.started', 't1', { turnId: 't1', stepIndex: 0, messageId: 'm-step' }))

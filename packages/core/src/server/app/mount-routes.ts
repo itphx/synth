@@ -1152,6 +1152,16 @@ export function mountStandaloneRoutes(
     onToolsPolicyChange: async (policy) => {
       orchestrator.setToolsPolicy(policy);
     },
+    // Режим предъявления инструментов (`tools.mode`/`modeThreshold`/`maxLoaded`):
+    // дефолты config.yaml + live-применение runtime-настройки из админки.
+    fallbackToolsMode: config.toolsConfig?.mode ?? 'auto',
+    fallbackToolsModeThreshold: config.toolsConfig?.modeThreshold ?? 100,
+    fallbackToolsMaxLoaded: config.toolsConfig?.maxLoaded ?? 30,
+    onToolsModeChange: async (settings) => {
+      orchestrator.setToolsMode(settings.toolsMode);
+      orchestrator.setToolsModeThreshold(settings.modeThreshold);
+      orchestrator.setToolsMaxLoaded(settings.maxLoaded);
+    },
     // ADR-071 §2.3: live-применение политики MCP-инструментов из админки.
     fallbackMcpPolicy: config.mcpPolicy ?? 'auto',
     onMcpPolicyChange: async (policy) => {

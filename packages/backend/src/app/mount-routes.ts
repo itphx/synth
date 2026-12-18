@@ -2243,6 +2243,16 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
     onToolsPolicyChange: async (policy) => {
       orchestrator.setToolsPolicy(policy);
     },
+    // Режим предъявления инструментов (`tools.mode`/`modeThreshold`/`maxLoaded`):
+    // дефолты config.yaml + live-применение runtime-настройки из админки.
+    fallbackToolsMode: config.synth.tools.mode,
+    fallbackToolsModeThreshold: config.synth.tools.modeThreshold,
+    fallbackToolsMaxLoaded: config.synth.tools.maxLoaded,
+    onToolsModeChange: async (settings) => {
+      orchestrator.setToolsMode(settings.toolsMode);
+      orchestrator.setToolsModeThreshold(settings.modeThreshold);
+      orchestrator.setToolsMaxLoaded(settings.maxLoaded);
+    },
     // ADR-071 §2.3: live-применение политики MCP-инструментов из админки.
     fallbackMcpPolicy: config.synth.mcp.policy,
     onMcpPolicyChange: async (policy) => {
