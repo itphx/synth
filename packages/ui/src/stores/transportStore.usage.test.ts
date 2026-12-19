@@ -285,4 +285,26 @@ describe('transportStore dispatcher: subagent.progress → live-вклад (ADR-
     }))
     expect(useChatStore.getState().liveSubagentUsageBySession['parent']).toBeUndefined()
   })
+
+  it('tool_call.result снимает live-вклад вызова — строка не переживает вызов', () => {
+    dispatch(makeEvent('step.started', 'parent', { turnId: 't1', stepIndex: 0, messageId: 'm1' }))
+    dispatch(makeEvent('tool_call.started', 'parent', {
+      call_id: 'call-1',
+      name: 'task',
+      arguments: {},
+      iteration: 0,
+    }))
+    dispatch(makeEvent('subagent.progress', 'parent', {
+      parent_call_id: 'call-1',
+      iteration: 0,
+      usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 },
+    }))
+    expect(useChatStore.getState().liveSubagentUsageBySession['parent']).toBeDefined()
+
+    dispatch(makeEvent('tool_call.result', 'parent', {
+      call_id: 'call-1',
+      result: { content: 'ok' },
+    }))
+    expect(useChatStore.getState().liveSubagentUsageBySession['parent']).toBeUndefined()
+  })
 })

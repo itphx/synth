@@ -1483,7 +1483,7 @@ export const dict = {
   // ADR-070 §2.6: короткие заголовки столбцов в таблицах агентов/пользователей
   'rightPanel.stats.colCache': 'Кэш',
   'rightPanel.stats.colCacheHit': '%',
-  'rightPanel.stats.reasoningTokens': 'Размышления',
+  'rightPanel.stats.reasoningTokens': 'в т.ч. размышления',
   'rightPanel.stats.noData': 'Нет данных',
   'rightPanel.stats.lastAnswer': 'Последний ответ',
   'rightPanel.stats.session': 'Сессия',
@@ -1503,7 +1503,7 @@ export const dict = {
   'rightPanel.stats.subagentsTitle': 'Сабагенты',
   'rightPanel.stats.subagentsSessions': 'Сессий',
   'rightPanel.stats.subagentsNote': 'Отдельно от ответа — не входит в контекстное окно',
-  'rightPanel.stats.subagentsIncluded': 'в т.ч. сабагенты',
+  'rightPanel.stats.subagentsIncluded': 'включая сабагентов',
   // ADR-070 §2.6: live-строка статистики активного стрима
   'rightPanel.stats.live': 'в процессе',
   'rightPanel.stats.speed': 'Скорость',

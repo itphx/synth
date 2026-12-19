@@ -1510,7 +1510,7 @@ export const dict = {
   // ADR-070 §2.6: short column headers in agent/user tables
   'rightPanel.stats.colCache': 'Cache',
   'rightPanel.stats.colCacheHit': '%',
-  'rightPanel.stats.reasoningTokens': 'Reasoning',
+  'rightPanel.stats.reasoningTokens': 'incl. reasoning',
   'rightPanel.stats.noData': 'No data',
   'rightPanel.stats.lastAnswer': 'Last answer',
   'rightPanel.stats.session': 'Session',
@@ -1530,7 +1530,7 @@ export const dict = {
   'rightPanel.stats.subagentsTitle': 'Subagents',
   'rightPanel.stats.subagentsSessions': 'Sessions',
   'rightPanel.stats.subagentsNote': 'Separate from the answer — not counted in the context window',
-  'rightPanel.stats.subagentsIncluded': 'incl. subagents',
+  'rightPanel.stats.subagentsIncluded': 'including subagents',
   // ADR-070 §2.6: live-строка статистики активного стрима
   'rightPanel.stats.live': 'live',
   'rightPanel.stats.speed': 'Speed',

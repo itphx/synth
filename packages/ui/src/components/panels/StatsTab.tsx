@@ -14,7 +14,7 @@ import { useI18n } from '@/lib/i18n'
 import { useMemoryStore } from '@/stores/memoryStore'
 import { synthApi } from '@/lib/api/synthApi'
 import { Icon } from '@/components/icon/Icon'
-import { cacheHitPct, cacheHitRate, formatCostMap, formatTokens } from '@/lib/formatStats'
+import { cacheHitPct, formatCostMap, formatTokens } from '@/lib/formatStats'
 import { buildUsageSegments } from '@/lib/statsSegments'
 import { readMessageSubagents } from '@/lib/subagentStats'
 import {
@@ -160,8 +160,9 @@ export const StatsTab: React.FC = () => {
   const liveStreamModel = streamingMessage?.model ?? activeTurn?.model
   const liveStreamAgentRole = activeTurn?.agentRole ?? streamingMessage?.agent_role ?? null
   const liveSubagentRaw = useChatStore(selectLiveSubagentUsage(activeSessionId ?? ''))
-  // Live-дельты имеют смысл только пока ход идёт: после завершения серверная
-  // статистика уже включает эти токены (иначе — задвоение и «залипшая» строка).
+  // Live-вклад — только идущие сейчас вызовы саб-агентов: запись снимается по
+  // `tool_call.result` вызова и на финише хода (серверная статистика уже
+  // включает эти токены — иначе задвоение и «залипшая» строка).
   const liveSubagent = isTurnActive ? liveSubagentRaw : undefined
 
   // Контекстное окно — из общего хука: те же числа, что в шапке (включая live
@@ -171,47 +172,50 @@ export const StatsTab: React.FC = () => {
 
   const sessionProjectId = activeSession?.project_id
 
-  // ADR-070 §2.6 / ADR-102: скорость/длительность последнего ответа. Для TPS
-  // берём длительность **своего** вызова (`step_duration_ms`), иначе — хода.
-  const lastStepDurationMs = typeof lastAssistantMsg?.metadata?.step_duration_ms === 'number'
-    ? lastAssistantMsg.metadata.step_duration_ms
-    : undefined
-  const lastDurationMs = lastStepDurationMs ?? (typeof lastAssistantMsg?.metadata?.duration_ms === 'number'
-    ? lastAssistantMsg.metadata.duration_ms
-    : undefined)
-  const lastCostUsd = typeof lastAssistantMsg?.metadata?.cost_usd === 'number'
-    ? lastAssistantMsg.metadata.cost_usd
-    : undefined
-  // C2b: валюта стоимости последнего ответа (metadata.cost_currency; C2a).
-  const lastCostCurrency = typeof lastAssistantMsg?.metadata?.cost_currency === 'string'
-    ? lastAssistantMsg.metadata.cost_currency
-    : undefined
-  const lastOutputTokens = lastAssistantMsg?.usage?.output_tokens
-  const lastTps = lastDurationMs && lastDurationMs > 0 && typeof lastOutputTokens === 'number'
-    ? lastOutputTokens / (lastDurationMs / 1000)
-    : undefined
-  // Скорость показываем всегда (без «мигания»): если у текущего шага TPS не
-  // вычислился — держим последнее известное значение (сброс при смене сессии).
-  const lastKnownTpsRef = useRef<number | undefined>(undefined)
-  if (lastTps !== undefined) lastKnownTpsRef.current = lastTps
-  const displayTps = lastTps ?? lastKnownTpsRef.current
-  // Префикс берётся у того сообщения, из которого реально взята разбивка
-  // (`fallbackUsageMsg`), — финальное сообщение без usage не должно терять `~`.
-
-  // ADR-070 §2.6 (live): если живое сообщение хода уже отдало usage — «Последний
-  // ответ» берёт значения из него, иначе из последнего assistant-сообщения.
-  // Оценка (`usage_estimated`) помечается `~`; точный usage оценкой не подменяется.
+  // ADR-070 §2.6 / ADR-102: «Последний ответ» — все поля блока (токены,
+  // длительность/скорость, стоимость, модель, префикс оценки) берём из ОДНОГО
+  // сообщения: `displayMsg`. Пока у стримящегося шага есть live usage — это он;
+  // иначе — последнее assistant-сообщение с usage (финальное сообщение хода без
+  // usage не должно обнулять разбивку — берём предыдущий ответ). Иначе токены и
+  // метаданные показывались бы из разных сообщений («Скорость — / Длитель-
+  // ность — / Стоимость —» при заполненных токенах).
   const hasLiveUsage = !!liveStreamUsage && Object.keys(liveStreamUsage).length > 0
-  // Финальное сообщение без usage (фоллбек ошибки) не должен обнулять разбивку:
-  // берём предыдущий ответ с usage.
   const fallbackUsageMsg = lastAssistantMsg?.usage ? lastAssistantMsg : lastUsageMsg
-  const displayUsage = hasLiveUsage ? liveStreamUsage : fallbackUsageMsg?.usage
-  const displayCostUsd = hasLiveUsage ? liveStreamCostUsd : lastCostUsd
-  const displayCostCurrency = hasLiveUsage ? liveStreamCostCurrency : lastCostCurrency
-  const displayTokenPrefix = hasLiveUsage
-    ? (liveStreamUsageEstimated ? '~' : '')
-    : (fallbackUsageMsg?.metadata?.usage_estimated === true ? '~' : '')
-  const displayModel = liveStreamModel ?? lastAssistantMsg?.model
+  const displayMsg = hasLiveUsage ? streamingMessage : fallbackUsageMsg
+  const displayUsage = displayMsg?.usage
+  // C2b: валюта стоимости последнего ответа (metadata.cost_currency; C2a).
+  const displayCostUsd = typeof displayMsg?.metadata?.cost_usd === 'number'
+    ? displayMsg.metadata.cost_usd
+    : undefined
+  const displayCostCurrency = typeof displayMsg?.metadata?.cost_currency === 'string'
+    ? displayMsg.metadata.cost_currency
+    : undefined
+  // Оценка (`usage_estimated`) помечается `~`; точный usage оценкой не подменяется.
+  const displayTokenPrefix = displayMsg?.metadata?.usage_estimated === true ? '~' : ''
+  const displayModel = hasLiveUsage
+    ? (liveStreamModel ?? streamingMessage?.model)
+    : displayMsg?.model
+  // Для TPS берём длительность **своего** вызова (`step_duration_ms`), иначе — хода.
+  const displayStepDurationMs = typeof displayMsg?.metadata?.step_duration_ms === 'number'
+    ? displayMsg.metadata.step_duration_ms
+    : undefined
+  const displaySourceDurationMs = displayStepDurationMs
+    ?? (typeof displayMsg?.metadata?.duration_ms === 'number'
+      ? displayMsg.metadata.duration_ms
+      : undefined)
+  const displayOutputTokens = displayUsage?.output_tokens
+  const displayTpsRaw = displaySourceDurationMs && displaySourceDurationMs > 0 && typeof displayOutputTokens === 'number'
+    ? displayOutputTokens / (displaySourceDurationMs / 1000)
+    : undefined
+  // Скорость показываем всегда (без «мигания»), но только того же сообщения:
+  // кэш привязан к `id` сообщения — чужое значение не подсовываем.
+  const lastKnownTpsRef = useRef<{ id: string; tps: number } | undefined>(undefined)
+  const displayMsgId = displayMsg?.id
+  if (displayMsgId && displayTpsRaw !== undefined) {
+    lastKnownTpsRef.current = { id: displayMsgId, tps: displayTpsRaw }
+  }
+  const displayTps = displayTpsRaw
+    ?? (displayMsgId && lastKnownTpsRef.current?.id === displayMsgId ? lastKnownTpsRef.current.tps : undefined)
   /**
    * Видимое имя модели ответа (`displayName`, иначе `name`).
    *
@@ -230,9 +234,9 @@ export const StatsTab: React.FC = () => {
       ?? null
   }, [catalogModels, pageModels, displayModel])
   const displayModelLabel = displayModelInfo ? modelVisibleName(displayModelInfo) : displayModel
-  // Пока стрим активен, длительность ответа ещё не финализирована (скорость
-  // показываем всегда — с последним известным значением, см. `displayTps`).
-  const displayDurationMs = hasLiveUsage ? undefined : lastDurationMs
+  // Пока стрим активен, длительность ответа ещё не финализирована (стримящийся
+  // шаг без финализированной длительности → «—»).
+  const displayDurationMs = hasLiveUsage ? undefined : displaySourceDurationMs
 
   // Предупреждение согласовано с блоком над композером: порог 90%.
   const isContextNearLimit = contextUsage.percent >= CONTEXT_BLOCK_PERCENT
@@ -325,6 +329,12 @@ export const StatsTab: React.FC = () => {
   ])
 
   // ADR-070 §2.6: статистика по агентам/авторам. Тот же триггер, что и у промпта.
+  // Смена сессии — старую статистику сбрасываем сразу: до ответа запроса новой
+  // сессии чужие `subagents` временно прибавлялись бы к её итогам.
+  useEffect(() => {
+    setSessionStats(null)
+  }, [activeSessionId])
+
   useEffect(() => {
     if (!activeSessionId) {
       setSessionStats(null)
@@ -384,7 +394,6 @@ export const StatsTab: React.FC = () => {
   const liveCacheRead = sumDefined(liveStreamUsage?.cache_read_tokens, liveSubUsage?.cache_read_tokens)
   const liveCacheWrite = sumDefined(liveStreamUsage?.cache_write_tokens, liveSubUsage?.cache_write_tokens)
   const liveReasoning = sumDefined(liveStreamUsage?.reasoning_tokens, liveSubUsage?.reasoning_tokens)
-  const hasLiveCost = (liveStreamCostUsd ?? 0) > 0 || (liveSubagent?.costUsd ?? 0) > 0
 
   const sessionInput = (activeSession?.input_tokens || 0) + (sessionSub?.input_tokens || 0) + liveInput
   const sessionOutput = (activeSession?.output_tokens || 0) + (sessionSub?.output_tokens || 0) + liveOutput
@@ -400,9 +409,7 @@ export const StatsTab: React.FC = () => {
     sumDefined(activeSession?.reasoning_tokens, sessionSub?.reasoning_tokens),
     liveReasoning,
   )
-  const sessionHitPct = sessionStats
-    ? cacheHitPct(sessionCacheRead, sessionInput)
-    : Math.round((activeSession?.cache_hit_rate ?? cacheHitRate(sessionCacheRead, sessionInput)) * 100)
+  const sessionHitPct = cacheHitPct(sessionCacheRead, sessionInput)
   const hasSessionSubagents = !!sessionSub && sessionSub.sessions > 0
 
   // ADR-070 §2.6 / C2b: стоимость сессии — раздельные суммы по валютам (не
@@ -418,7 +425,6 @@ export const StatsTab: React.FC = () => {
     }
     return map
   }, [sessionStats])
-  const hasSessionCost = serverSessionCostMap !== undefined || hasLiveCost
   const sessionCostMap: Record<string, number> = { ...(serverSessionCostMap ?? {}) }
   addCost(sessionCostMap, liveStreamCostUsd, liveStreamCostCurrency)
   // C2b: live-сабагенты — разбивка по валютам; при её отсутствии (старые
@@ -466,7 +472,6 @@ export const StatsTab: React.FC = () => {
         sessionCacheWrite={sessionCacheWrite}
         sessionReasoning={sessionReasoning}
         sessionHitPct={sessionHitPct}
-        hasSessionCost={hasSessionCost}
         sessionCostMap={sessionCostMap}
         hasSessionSubagents={hasSessionSubagents}
         sessionSub={sessionSub}

@@ -766,6 +766,55 @@ describe('chatStore: liveSubagentUsageBySession (ADR-070 §2.6)', () => {
     store.clearSession('parent')
     expect(useChatStore.getState().liveSubagentUsageBySession['parent']).toBeUndefined()
   })
+
+  it('dropLiveSubagentCall удаляет только свой callId и пересчитывает агрегат', () => {
+    const store = useChatStore.getState()
+    store.updateLiveSubagentUsage('parent', 'call-1', {
+      usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 },
+      costUsd: 0.001,
+      costCurrency: 'USD',
+    })
+    store.updateLiveSubagentUsage('parent', 'call-2', {
+      usage: { input_tokens: 5, output_tokens: 1, total_tokens: 6 },
+      costUsd: 0.5,
+      costCurrency: 'RUB',
+    })
+
+    store.dropLiveSubagentCall('parent', 'call-1')
+    let live = useChatStore.getState().liveSubagentUsageBySession['parent']!
+    expect(Object.keys(live.byCall)).toEqual(['call-2'])
+    expect(live.usage.input_tokens).toBe(5)
+    expect(live.costByCurrency).toEqual({ RUB: 0.5 })
+
+    // Чужой callId — no-op: запись и агрегат не меняются.
+    store.dropLiveSubagentCall('parent', 'нет-такого')
+    live = useChatStore.getState().liveSubagentUsageBySession['parent']!
+    expect(Object.keys(live.byCall)).toEqual(['call-2'])
+  })
+
+  it('dropLiveSubagentCall: пустой byCall удаляет запись сессии целиком', () => {
+    const store = useChatStore.getState()
+    store.updateLiveSubagentUsage('parent', 'call-1', {
+      usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 },
+    })
+
+    store.dropLiveSubagentCall('parent', 'call-1')
+    expect(useChatStore.getState().liveSubagentUsageBySession['parent']).toBeUndefined()
+  })
+
+  it('finishTurn очищает live-вклад хода; чужой turnId запись не трогает', () => {
+    const store = useChatStore.getState()
+    store.startTurn('parent', { turnId: 't1', status: 'streaming' })
+    store.updateLiveSubagentUsage('parent', 'call-1', {
+      usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 },
+    })
+
+    store.finishTurn('parent', 't-чужой', 'completed')
+    expect(useChatStore.getState().liveSubagentUsageBySession['parent']).toBeDefined()
+
+    store.finishTurn('parent', 't1', 'completed')
+    expect(useChatStore.getState().liveSubagentUsageBySession['parent']).toBeUndefined()
+  })
 })
 
 describe('retryInput: возврат из очереди копится, а не перезаписывается', () => {

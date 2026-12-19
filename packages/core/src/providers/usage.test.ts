@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import { computeCacheHitRate, computeUsageCost, normalizePromptUsage, parseUsageCost } from './usage.js';
+import {
+  computeCacheHitRate,
+  computeUsageCost,
+  normalizePromptUsage,
+  parseUsageCost,
+  readProviderCacheTokens,
+} from './usage.js';
 import type { TokenUsage } from '@itphx/synth-shared';
 
 const USAGE: TokenUsage = {
@@ -241,5 +247,34 @@ describe('parseUsageCost (provider usage)', () => {
     expect(parseUsageCost(undefined)).toBeUndefined();
     expect(parseUsageCost({ prompt_tokens: 1 })).toBeUndefined();
     expect(parseUsageCost({ cost: 'nope' })).toBeUndefined();
+  });
+});
+describe('readProviderCacheTokens (цепочки полей кэша по провайдерам)', () => {
+  it('OpenAI: prompt_tokens_details.cached_tokens / cache_write_tokens', () => {
+    expect(
+      readProviderCacheTokens({
+        prompt_tokens_details: { cached_tokens: 40, cache_write_tokens: 5 },
+      }),
+    ).toEqual({ cachedTokens: 40, cacheWriteTokens: 5 });
+  });
+
+  it('DeepSeek/Zai/DigitalOcean/Anthropic-шлюзы: top-level fallback-цепочки', () => {
+    expect(readProviderCacheTokens({ prompt_cache_hit_tokens: 7 }))
+      .toEqual({ cachedTokens: 7, cacheWriteTokens: 0 });
+    expect(readProviderCacheTokens({ cached_tokens: 8, cache_creation_input_tokens: 3 }))
+      .toEqual({ cachedTokens: 8, cacheWriteTokens: 3 });
+    expect(readProviderCacheTokens({ cache_read_input_tokens: 9, cache_created_input_tokens: 4 }))
+      .toEqual({ cachedTokens: 9, cacheWriteTokens: 4 });
+  });
+
+  it('мусор в цепочке (строки, NaN, 0, отрицательные) игнорируется → 0', () => {
+    expect(
+      readProviderCacheTokens({
+        prompt_tokens_details: { cached_tokens: '40', cache_write_tokens: Number.NaN },
+        prompt_cache_hit_tokens: 0,
+        cached_tokens: -5,
+      }),
+    ).toEqual({ cachedTokens: 0, cacheWriteTokens: 0 });
+    expect(readProviderCacheTokens({})).toEqual({ cachedTokens: 0, cacheWriteTokens: 0 });
   });
 });

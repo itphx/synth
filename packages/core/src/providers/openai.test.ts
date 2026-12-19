@@ -278,6 +278,161 @@ describe('OpenAIProvider — usage (ADR-070 §2.3)', () => {
       resp.usage.inputTokens - (resp.usage.cacheReadTokens ?? 0) - (resp.usage.cacheWriteTokens ?? 0);
     expect(nonCached).toBe(50);
   });
+
+  it('chat (non-stream): DeepSeek-нативные prompt_cache_hit_tokens → cacheReadTokens', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      choices: [{ message: { content: 'ok' } }],
+      usage: {
+        prompt_tokens: 100,
+        prompt_cache_hit_tokens: 60,
+        prompt_cache_miss_tokens: 40,
+        completion_tokens: 5,
+        total_tokens: 105,
+      },
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const resp = await new OpenAIProvider(baseParams).chat([makeMessage()]);
+
+    // Вход включает hit (OpenAI-семантика): prompt_tokens уже полный.
+    expect(resp.usage).toMatchObject({
+      inputTokens: 100,
+      outputTokens: 5,
+      totalTokens: 105,
+      cacheReadTokens: 60,
+      cacheWriteTokens: 0,
+    });
+  });
+
+  it('chatAsync: DeepSeek-нативные поля в финальном чанке → cacheReadTokens', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(sseResponse([
+      JSON.stringify({ choices: [{ index: 0, delta: { content: 'ok' } }] }),
+      JSON.stringify({
+        choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+        usage: {
+          prompt_tokens: 100,
+          prompt_cache_hit_tokens: 60,
+          prompt_cache_miss_tokens: 40,
+          completion_tokens: 5,
+          total_tokens: 105,
+        },
+      }),
+      '[DONE]',
+    ]));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const chunks: LLMChunk[] = [];
+    for await (const c of new OpenAIProvider(baseParams).chatAsync([makeMessage()])) chunks.push(c);
+
+    expect(chunks.find((c) => c.isFinal)!.usage).toMatchObject({
+      inputTokens: 100,
+      cacheReadTokens: 60,
+      cacheWriteTokens: 0,
+    });
+  });
+
+  it('top-level cached_tokens и cache_read_input_tokens — fallback для cacheReadTokens', async () => {
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        choices: [{ message: { content: 'ok' } }],
+        usage: { prompt_tokens: 100, cached_tokens: 64, completion_tokens: 5, total_tokens: 105 },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        choices: [{ message: { content: 'ok' } }],
+        usage: { prompt_tokens: 100, cache_read_input_tokens: 40, completion_tokens: 5, total_tokens: 105 },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } })));
+
+    const provider = new OpenAIProvider(baseParams);
+    expect((await provider.chat([makeMessage()])).usage).toMatchObject({
+      inputTokens: 100,
+      cacheReadTokens: 64,
+      cacheWriteTokens: 0,
+    });
+    expect((await provider.chat([makeMessage()])).usage).toMatchObject({
+      inputTokens: 100,
+      cacheReadTokens: 40,
+      cacheWriteTokens: 0,
+    });
+  });
+
+  it('cache write: prompt_tokens_details.cache_write_tokens и cache_created_input_tokens', async () => {
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        choices: [{ message: { content: 'ok' } }],
+        usage: {
+          prompt_tokens: 100,
+          completion_tokens: 5,
+          total_tokens: 105,
+          prompt_tokens_details: { cache_write_tokens: 25 },
+        },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        choices: [{ message: { content: 'ok' } }],
+        usage: { prompt_tokens: 100, cache_created_input_tokens: 30, completion_tokens: 5, total_tokens: 105 },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } })));
+
+    const provider = new OpenAIProvider(baseParams);
+    expect((await provider.chat([makeMessage()])).usage).toMatchObject({
+      inputTokens: 100,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 25,
+    });
+    expect((await provider.chat([makeMessage()])).usage).toMatchObject({
+      inputTokens: 100,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 30,
+    });
+  });
+
+  it('приоритет: prompt_tokens_details.cached_tokens важнее native-полей', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      choices: [{ message: { content: 'ok' } }],
+      usage: {
+        prompt_tokens: 100,
+        prompt_tokens_details: { cached_tokens: 10 },
+        prompt_cache_hit_tokens: 60,
+        cached_tokens: 55,
+        cache_read_input_tokens: 50,
+        completion_tokens: 5,
+        total_tokens: 105,
+      },
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } })));
+
+    const resp = await new OpenAIProvider(baseParams).chat([makeMessage()]);
+    expect(resp.usage).toMatchObject({ inputTokens: 100, cacheReadTokens: 10 });
+  });
+
+  it('регрессия: отсутствие полей кэша и мусорные значения → 0', async () => {
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        choices: [{ message: { content: 'ok' } }],
+        usage: { prompt_tokens: 100, completion_tokens: 5, total_tokens: 105 },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        choices: [{ message: { content: 'ok' } }],
+        usage: {
+          prompt_tokens: 100,
+          completion_tokens: 5,
+          total_tokens: 105,
+          prompt_cache_hit_tokens: '60',
+          cached_tokens: null,
+          cache_created_input_tokens: -5,
+          prompt_tokens_details: { cached_tokens: '10', cache_write_tokens: '5' },
+        },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } })));
+
+    const provider = new OpenAIProvider(baseParams);
+    expect((await provider.chat([makeMessage()])).usage).toMatchObject({
+      inputTokens: 100,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+    });
+    expect((await provider.chat([makeMessage()])).usage).toMatchObject({
+      inputTokens: 100,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+    });
+  });
 });
 
 describe('OpenAIProvider — reasoning (reasoning_content + reasoning)', () => {

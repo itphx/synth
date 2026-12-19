@@ -572,6 +572,157 @@ describe('RemoteProvider — usage (ADR-070 §2.3)', () => {
       cacheWriteTokens: 0,
     });
   });
+
+  it('non-stream: DeepSeek-нативные prompt_cache_hit_tokens → cacheReadTokens', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
+      choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+      usage: {
+        prompt_tokens: 100,
+        prompt_cache_hit_tokens: 60,
+        prompt_cache_miss_tokens: 40,
+        completion_tokens: 5,
+        total_tokens: 105,
+      },
+    })));
+
+    const resp = await makeProvider().chat([makeMessage()]);
+    expect(resp.usage).toMatchObject({
+      inputTokens: 100,
+      outputTokens: 5,
+      totalTokens: 105,
+      cacheReadTokens: 60,
+      cacheWriteTokens: 0,
+    });
+  });
+
+  it('stream: DeepSeek-нативные поля в финальном чанке → cacheReadTokens', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(sseResponse([
+      JSON.stringify({ choices: [{ index: 0, delta: { content: 'ok' } }] }),
+      JSON.stringify({
+        choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+        usage: {
+          prompt_tokens: 100,
+          prompt_cache_hit_tokens: 60,
+          prompt_cache_miss_tokens: 40,
+          completion_tokens: 5,
+          total_tokens: 105,
+        },
+      }),
+      '[DONE]',
+    ])));
+
+    const chunks: LLMChunk[] = [];
+    for await (const c of makeProvider().chatAsync([makeMessage()])) chunks.push(c);
+
+    expect(chunks.find((c) => c.isFinal)!.usage).toMatchObject({
+      inputTokens: 100,
+      cacheReadTokens: 60,
+      cacheWriteTokens: 0,
+    });
+  });
+
+  it('top-level cached_tokens и cache_read_input_tokens — fallback для cacheReadTokens', async () => {
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(jsonResponse({
+        choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 100, cached_tokens: 64, completion_tokens: 5, total_tokens: 105 },
+      }))
+      .mockResolvedValueOnce(jsonResponse({
+        choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 100, cache_read_input_tokens: 40, completion_tokens: 5, total_tokens: 105 },
+      })));
+
+    const provider = makeProvider();
+    expect((await provider.chat([makeMessage()])).usage).toMatchObject({
+      inputTokens: 100,
+      cacheReadTokens: 64,
+      cacheWriteTokens: 0,
+    });
+    expect((await provider.chat([makeMessage()])).usage).toMatchObject({
+      inputTokens: 100,
+      cacheReadTokens: 40,
+      cacheWriteTokens: 0,
+    });
+  });
+
+  it('cache write: prompt_tokens_details.cache_write_tokens и cache_created_input_tokens', async () => {
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(jsonResponse({
+        choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+        usage: {
+          prompt_tokens: 100,
+          completion_tokens: 5,
+          total_tokens: 105,
+          prompt_tokens_details: { cache_write_tokens: 25 },
+        },
+      }))
+      .mockResolvedValueOnce(jsonResponse({
+        choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 100, cache_created_input_tokens: 30, completion_tokens: 5, total_tokens: 105 },
+      })));
+
+    const provider = makeProvider();
+    expect((await provider.chat([makeMessage()])).usage).toMatchObject({
+      inputTokens: 100,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 25,
+    });
+    expect((await provider.chat([makeMessage()])).usage).toMatchObject({
+      inputTokens: 100,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 30,
+    });
+  });
+
+  it('приоритет: prompt_tokens_details.cached_tokens важнее native-полей', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
+      choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+      usage: {
+        prompt_tokens: 100,
+        prompt_tokens_details: { cached_tokens: 10 },
+        prompt_cache_hit_tokens: 60,
+        cached_tokens: 55,
+        cache_read_input_tokens: 50,
+        completion_tokens: 5,
+        total_tokens: 105,
+      },
+    })));
+
+    const resp = await makeProvider().chat([makeMessage()]);
+    expect(resp.usage).toMatchObject({ inputTokens: 100, cacheReadTokens: 10 });
+  });
+
+  it('регрессия: отсутствие полей кэша и мусорные значения → 0', async () => {
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(jsonResponse({
+        choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 100, completion_tokens: 5, total_tokens: 105 },
+      }))
+      .mockResolvedValueOnce(jsonResponse({
+        choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+        usage: {
+          prompt_tokens: 100,
+          completion_tokens: 5,
+          total_tokens: 105,
+          prompt_cache_hit_tokens: '60',
+          cached_tokens: null,
+          cache_created_input_tokens: -5,
+          prompt_tokens_details: { cached_tokens: '10', cache_write_tokens: '5' },
+        },
+      })));
+
+    const provider = makeProvider();
+    expect((await provider.chat([makeMessage()])).usage).toMatchObject({
+      inputTokens: 100,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+    });
+    expect((await provider.chat([makeMessage()])).usage).toMatchObject({
+      inputTokens: 100,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+    });
+  });
 });
 
 // Доступ к приватным методам для юнит-проверки.

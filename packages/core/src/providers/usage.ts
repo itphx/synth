@@ -90,6 +90,47 @@ function toTokenCount(value: number | undefined): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
 }
 
+/**
+ * ADR-070 §2.3: поля кэша в `usage` провайдера (паритет с opencode
+ * `openai-chat.ts`). Общий шов для `OpenAIProvider` и `RemoteProvider`.
+ *
+ * cache read — первое непустое из цепочки:
+ * `prompt_tokens_details.cached_tokens` (OpenAI) → `prompt_cache_hit_tokens`
+ * (DeepSeek, top-level) → `cached_tokens` (Zai, top-level) →
+ * `cache_read_input_tokens` (DigitalOcean / Anthropic-совместимые шлюзы).
+ *
+ * cache write — первое непустое из цепочки:
+ * `prompt_tokens_details.cache_write_tokens` (OpenAI) →
+ * `cache_creation_input_tokens` (Anthropic-совместимые шлюзы) →
+ * `cache_created_input_tokens` (DigitalOcean).
+ *
+ * Элемент цепочки учитывается, только если это конечное число > 0: строки,
+ * NaN, отрицательные и пустые значения игнорируются (цепочка идёт дальше).
+ * Нет ни одного значения — 0.
+ */
+export function readProviderCacheTokens(
+  usage: Record<string, unknown>,
+): { cachedTokens: number; cacheWriteTokens: number } {
+  const details = usage.prompt_tokens_details as Record<string, unknown> | undefined;
+  const cachedTokens =
+    toTokenField(details?.cached_tokens)
+    ?? toTokenField(usage.prompt_cache_hit_tokens)
+    ?? toTokenField(usage.cached_tokens)
+    ?? toTokenField(usage.cache_read_input_tokens)
+    ?? 0;
+  const cacheWriteTokens =
+    toTokenField(details?.cache_write_tokens)
+    ?? toTokenField(usage.cache_creation_input_tokens)
+    ?? toTokenField(usage.cache_created_input_tokens)
+    ?? 0;
+  return { cachedTokens, cacheWriteTokens };
+}
+
+/** Токенное поле `usage`: только конечное число > 0, иначе `undefined`. */
+function toTokenField(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
 /** Цены модели за 1M токенов (совместимо с `ModelPricing` оркестратора). */
 export interface UsagePricing {
   inputPrice?: number;

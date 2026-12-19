@@ -25,7 +25,7 @@ import type { DebugCollector } from '../debug.js';
 import { ContextLengthExceededError, ProviderError, RateLimitError } from './exceptions.js';
 import { sanitizeProviderErrorBody } from './error-body.js';
 import { parseRetryAfterMs } from './retry-after.js';
-import { normalizePromptUsage, parseUsageCost } from './usage.js';
+import { normalizePromptUsage, parseUsageCost, readProviderCacheTokens } from './usage.js';
 import { accumulateToolCalls, createToolCallsAccumulator } from './tool-calls.js';
 // ADR-099: запросы провайдера — через единый транспорт доверия TLS/CA.
 import { egressFetch } from '../security/tls.js';
@@ -959,25 +959,23 @@ export class OpenAIProvider extends BaseProvider {
   }
 
   /**
-   * ADR-070 §2.3: нормализация OpenAI usage.
-   *
-   * Семантика `prompt_tokens` у провайдеров разная: OpenAI-совместимые шлюзы
-   * (по умолчанию) отдают **весь** вход и кэш отдельным полем
-   * `prompt_tokens_details.cached_tokens`; cloud.ru Foundation Models — только
-   * некэшированную часть (`{prompt_tokens: 50, cached_tokens: 7168}`) — см.
-   * `compatibility.cacheTokensInPrompt` и `normalizePromptUsage`. Явных
-   * cache write у OpenAI нет — 0.
+   * ADR-070 §2.3: нормализация OpenAI usage; поля кэша по провайдерам читает
+   * `readProviderCacheTokens`. Семантика `prompt_tokens` у провайдеров разная:
+   * OpenAI-совместимые шлюзы (по умолчанию) отдают **весь** вход и кэш отдельным
+   * полем `prompt_tokens_details.cached_tokens`; cloud.ru Foundation Models —
+   * только некэшированную часть (`{prompt_tokens: 50, cached_tokens: 7168}`) —
+   * см. `compatibility.cacheTokensInPrompt` и `normalizePromptUsage`.
    */
   private _parseUsage(usage?: Record<string, unknown>): TokenUsage {
     if (!usage) {
       return { inputTokens: 0, outputTokens: 0, totalTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
     }
     const completionDetails = usage.completion_tokens_details as Record<string, number> | undefined;
-    const promptDetails = usage.prompt_tokens_details as Record<string, number> | undefined;
     const cost = parseUsageCost(usage);
+    const { cachedTokens, cacheWriteTokens } = readProviderCacheTokens(usage);
     const normalized = normalizePromptUsage({
       promptTokens: (usage.prompt_tokens as number) || 0,
-      cachedTokens: promptDetails?.cached_tokens || 0,
+      cachedTokens,
       outputTokens: (usage.completion_tokens as number) || 0,
       totalTokens: (usage.total_tokens as number) || 0,
       // Явное значение — из конфига модели/провайдера; `undefined` — авто-детект
@@ -989,7 +987,7 @@ export class OpenAIProvider extends BaseProvider {
       outputTokens: normalized.outputTokens,
       totalTokens: normalized.totalTokens,
       cacheReadTokens: normalized.cacheReadTokens,
-      cacheWriteTokens: 0,
+      cacheWriteTokens,
       reasoningTokens: completionDetails?.reasoning_tokens || 0,
       ...(cost ? { cost } : {}),
     };

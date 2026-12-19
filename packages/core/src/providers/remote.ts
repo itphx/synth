@@ -13,7 +13,7 @@ import type { LLMChunk, LLMResponse, ReasoningLevel, TokenUsage } from '@itphx/s
 import { effortForReasoningLevel } from '@itphx/synth-shared';
 import { BaseProvider, resolveSystemPromptText, type LLMMessage, type SystemPromptInput, type CancellationToken, type ChatOptions } from './base.js';
 import { ProviderError, ContextLengthExceededError, RateLimitError, RemoteAuthExpiredError } from './exceptions.js';
-import { normalizePromptUsage, parseUsageCost } from './usage.js';
+import { normalizePromptUsage, parseUsageCost, readProviderCacheTokens } from './usage.js';
 import { accumulateToolCalls, createToolCallsAccumulator } from './tool-calls.js';
 import { info, warning } from '../logger.js';
 import { t as sm } from '../engine/system-messages.js';
@@ -634,9 +634,9 @@ export class RemoteProvider extends BaseProvider {
   }
 
   /**
-   * ADR-070 §2.3: backend LLM Proxy отдаёт OpenAI-совместимый usage; cache read
-   * приходит в `prompt_tokens_details.cached_tokens` (fallback — Anthropic-поле
-   * `cache_read_input_tokens`), cache write — `cache_creation_input_tokens`.
+   * ADR-070 §2.3: backend LLM Proxy отдаёт OpenAI-совместимый usage; поля кэша
+   * по провайдерам читает `readProviderCacheTokens` (общий шов с
+   * `OpenAIProvider`).
    *
    * Семантика `prompt_tokens` за прокси — та же, что у нижележащего провайдера:
    * cloud.ru Foundation Models отдаёт **только некэшированную** часть, поэтому
@@ -648,12 +648,10 @@ export class RemoteProvider extends BaseProvider {
       return { inputTokens: 0, outputTokens: 0, totalTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
     }
     const completionDetails = usage.completion_tokens_details as Record<string, number> | undefined;
-    const promptDetails = usage.prompt_tokens_details as Record<string, number> | undefined;
+    const { cachedTokens, cacheWriteTokens } = readProviderCacheTokens(usage);
     const normalized = normalizePromptUsage({
       promptTokens: (usage.prompt_tokens as number) || 0,
-      cachedTokens: promptDetails?.cached_tokens
-        ?? (usage.cache_read_input_tokens as number)
-        ?? 0,
+      cachedTokens,
       outputTokens: (usage.completion_tokens as number) || 0,
       totalTokens: (usage.total_tokens as number) || 0,
       cacheTokensInPrompt: this.compatibility?.cacheTokensInPrompt,
@@ -664,7 +662,7 @@ export class RemoteProvider extends BaseProvider {
       outputTokens: normalized.outputTokens,
       totalTokens: normalized.totalTokens,
       cacheReadTokens: normalized.cacheReadTokens,
-      cacheWriteTokens: (usage.cache_creation_input_tokens as number) || 0,
+      cacheWriteTokens,
       reasoningTokens: completionDetails?.reasoning_tokens || 0,
       ...(cost ? { cost } : {}),
     };

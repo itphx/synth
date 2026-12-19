@@ -23,7 +23,7 @@ import type { SessionEventScope } from './context'
 
 export function handleToolEvents(scope: SessionEventScope): boolean {
   const { type, payload, sid } = scope
-  const { upsertPart, updateLiveSubagentUsage, setSummarizationPending, patchPartData, setSubagentRetry, setSubagentResuming } = scope.chat
+  const { upsertPart, updateLiveSubagentUsage, dropLiveSubagentCall, setSummarizationPending, patchPartData, setSubagentRetry, setSubagentResuming } = scope.chat
   const liveToolMessageId = scope.liveToolMessageId
   const ensureLiveMessage = scope.ensureLiveMessage
 
@@ -104,6 +104,11 @@ export function handleToolEvents(scope: SessionEventScope): boolean {
         if (taskRetry && taskRetry.callId && taskRetry.callId === callId) {
           setSubagentRetry(sid, null)
         }
+        // Тул `task` вернулся — live-вклад саб-агента по этому вызову снимаем
+        // сразу (токены уже уходят в серверную статистику). Делаем это до
+        // адресации по живому сообщению: сообщения может не быть, а строка
+        // статистики обязана уйти.
+        dropLiveSubagentCall(sid, callId)
         const messageId = liveToolMessageId()
         if (!messageId) return true
         const result = payload.result as Record<string, unknown> | undefined

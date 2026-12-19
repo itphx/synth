@@ -3,8 +3,8 @@ import { type ReasoningBlock } from '@itphx/synth-shared/utils'
 import type { MessageStatus, Part, PartMetadata, PartType } from '@itphx/synth-shared/types'
 import type { StickyNoteData } from '@/lib/api/synthApi'
 import type { ContextUsage } from '@/lib/api/sessions'
-import { costCurrencyKey } from '@/lib/currency'
 import { partToToolCall } from '@/lib/messageParts'
+import { aggregateLiveSubagentUsage } from './liveSubagentUsage'
 
 /**
  * ADR-118 §5: статус сообщения-хода (`streaming` → терминальный) — контракт
@@ -880,6 +880,12 @@ interface ChatStore {
     provider?: string
   }) => void
   /**
+   * ADR-070 §2.6: снять live-вклад завершённого вызова саб-агента
+   * (`tool_call.result` его `task`): завершённый/упавший вызов не должен
+   * переживать свой результат; пустой `byCall` → запись сессии удаляется.
+   */
+  dropLiveSubagentCall: (sessionId: string, callId: string) => void
+  /**
    * ADR-111 §detach: переведённые в фон блокирующие прогоны (`task`/`execute_shell`)
    * больше не ждут в активном ходе. `callIds` не заданы — снимаются все running
    * парты этих тулов сессии (то, что переводит кнопка хода и `ctrl+b`).
@@ -1247,6 +1253,14 @@ export const useChatStore = create<ChatStore>((set) => ({
     set((s) => {
       const current = s.turnBySession[sessionId]
       if (!current || current.turnId !== turnId) return s
+      // Live-вклад саб-агентов принадлежит ходу: после его завершения токены
+      // уже приходят в серверной статистике (`sessionStats.subagents`), а
+      // оставшаяся запись стора давала бы двойной счёт в следующих ходах.
+      let liveSubagentUsageBySession = s.liveSubagentUsageBySession
+      if (liveSubagentUsageBySession[sessionId]) {
+        liveSubagentUsageBySession = { ...liveSubagentUsageBySession }
+        delete liveSubagentUsageBySession[sessionId]
+      }
       return {
         turnBySession: {
           ...s.turnBySession,
@@ -1258,6 +1272,9 @@ export const useChatStore = create<ChatStore>((set) => ({
             toolsRunning: false,
           },
         },
+        ...(liveSubagentUsageBySession !== s.liveSubagentUsageBySession
+          ? { liveSubagentUsageBySession }
+          : {}),
       }
     }),
 
@@ -1363,57 +1380,27 @@ export const useChatStore = create<ChatStore>((set) => ({
         model: data.model ?? prev?.model,
         provider: data.provider ?? prev?.provider,
       }
-
-      let input = 0
-      let output = 0
-      let total = 0
-      let cacheRead = 0
-      let cacheWrite = 0
-      let reasoning = 0
-      let cost = 0
-      let anyCost = false
-      let anyEstimated = false
-      // C2b: не смешиваем валюты — копим раздельно по кодам, номинальная сумма
-      // (`costUsd`) остаётся для обратной совместимости.
-      const costByCurrency: Record<string, number> = {}
-      for (const call of Object.values(byCall)) {
-        input += call.usage.input_tokens || 0
-        output += call.usage.output_tokens || 0
-        total += call.usage.total_tokens || 0
-        cacheRead += call.usage.cache_read_tokens || 0
-        cacheWrite += call.usage.cache_write_tokens || 0
-        reasoning += call.usage.reasoning_tokens || 0
-        if (call.costUsd !== undefined) {
-          cost += call.costUsd
-          anyCost = true
-          const key = costCurrencyKey(call.costCurrency)
-          costByCurrency[key] = (costByCurrency[key] ?? 0) + call.costUsd
-        }
-        if (call.estimated) anyEstimated = true
-      }
-      const currencies = Object.keys(costByCurrency)
-      const costCurrency = currencies.length === 1 ? currencies[0] : undefined
-
       return {
         liveSubagentUsageBySession: {
           ...s.liveSubagentUsageBySession,
-          [sessionId]: {
-            usage: {
-              input_tokens: input,
-              output_tokens: output,
-              total_tokens: total,
-              cache_read_tokens: cacheRead,
-              cache_write_tokens: cacheWrite,
-              reasoning_tokens: reasoning,
-            },
-            ...(anyCost ? { costUsd: cost } : {}),
-            ...(costCurrency !== undefined ? { costCurrency } : {}),
-            ...(currencies.length > 0 ? { costByCurrency } : {}),
-            estimated: anyEstimated,
-            byCall,
-          },
+          [sessionId]: aggregateLiveSubagentUsage(byCall),
         },
       }
+    }),
+
+  dropLiveSubagentCall: (sessionId, callId) =>
+    set((s) => {
+      const sessionUsage = s.liveSubagentUsageBySession[sessionId]
+      if (!sessionUsage || !(callId in sessionUsage.byCall)) return s
+      const byCall = { ...sessionUsage.byCall }
+      delete byCall[callId]
+      const liveSubagentUsageBySession = { ...s.liveSubagentUsageBySession }
+      if (Object.keys(byCall).length === 0) {
+        delete liveSubagentUsageBySession[sessionId]
+      } else {
+        liveSubagentUsageBySession[sessionId] = aggregateLiveSubagentUsage(byCall)
+      }
+      return { liveSubagentUsageBySession }
     }),
 
   dropDetachedToolCalls: (sessionId, callIds) =>

@@ -90,6 +90,15 @@ function findSection(container: HTMLElement, title: string): HTMLElement | null 
     s.firstElementChild?.querySelector('span.truncate')?.textContent === title) ?? null
 }
 
+/** Значение `StatCell` по его подписи (для точных проверок полей блока). */
+function statValue(container: HTMLElement, label: string): string | null {
+  for (const el of container.querySelectorAll('div')) {
+    const spans = el.querySelectorAll(':scope > span')
+    if (spans.length >= 2 && spans[0]!.textContent === label) return spans[1]!.textContent
+  }
+  return null
+}
+
 /** ADR-071 §2.6: таблицы инструментов/MCP свёрнуты — раскрываем через toggle. */
 async function expandSection(container: HTMLElement, title: string): Promise<HTMLElement> {
   const section = findSection(container, title)
@@ -811,7 +820,7 @@ describe('StatsTab — блок «Сабагенты» в «Последнем �
     expect(text).toContain('55') // cache write 50 + 5
     expect(text).toContain('27') // reasoning 20 + 7
     expect(text).toContain('46%') // 600 / 1300
-    expect(text).toContain('incl. subagents')
+    expect(text).toContain('including subagents')
   })
 })
 
@@ -905,6 +914,99 @@ describe('StatsTab — live-обновление (ADR-118 §1/§5)', () => {
     const section = findSection(container, 'Last answer')!
     expect(section.textContent).toContain((2000).toLocaleString('en'))
     expect(section.textContent).not.toContain(`~${(2000).toLocaleString('en')}`)
+  })
+
+  it('ход активен: streaming-шаг без usage — все поля из прошлого ответа (не «—»)', async () => {
+    // Регрессия: токены брались из предыдущего ответа, а скорость/длительность/
+    // стоимость/модель — из стримящегося placeholder'а без metadata → «—».
+    useChatStore.setState({
+      messagesBySession: {
+        s1: [
+          {
+            id: 'm1', role: 'assistant', content: 'old', disabled: false, hidden: false,
+            model: 'm-old',
+            usage: { input_tokens: 100, output_tokens: 20, total_tokens: 120 },
+            metadata: { step_duration_ms: 2000, cost_usd: 0.03, cost_currency: 'USD' },
+          },
+          {
+            id: 'live2', role: 'assistant', content: '', disabled: false, hidden: false,
+            status: 'streaming', metadata: null, model: 'm-new',
+          },
+        ],
+      },
+      turnBySession: {
+        s1: { turnId: 't1', status: 'streaming', agentRole: 'coder' },
+      },
+    } as never)
+
+    const container = await renderStats()
+    const section = findSection(container, 'Last answer')!
+    expect(statValue(section, enDict['rightPanel.stats.inputTokens'])).toBe('100')
+    expect(statValue(section, enDict['rightPanel.stats.outputTokens'])).toBe('20')
+    expect(statValue(section, enDict['rightPanel.stats.speed'])).toBe('10 tok/s')
+    expect(statValue(section, enDict['rightPanel.stats.duration'])).toBe('2s')
+    expect(statValue(section, enDict['rightPanel.stats.cost'])).toBe('~ 0.03 $')
+  })
+
+  it('ход активен с live usage: live-значения, длительность «—»', async () => {
+    setLiveTurn('s1', 't1', {
+      usage: { input_tokens: 2000, output_tokens: 300, total_tokens: 2300 },
+      metadata: { cost_usd: 0.05 },
+    })
+
+    const container = await renderStats()
+    const section = findSection(container, 'Last answer')!
+    expect(statValue(section, enDict['rightPanel.stats.inputTokens'])).toBe('2,000')
+    expect(statValue(section, enDict['rightPanel.stats.outputTokens'])).toBe('300')
+    expect(statValue(section, enDict['rightPanel.stats.duration'])).toBe('\u2014')
+    expect(statValue(section, enDict['rightPanel.stats.speed'])).toBe('\u2014')
+    expect(statValue(section, enDict['rightPanel.stats.cost'])).toBe('~ 0.05 $')
+  })
+
+  it('смена сессии сбрасывает sessionStats до ответа API (чужие сабагенты не прибавляются)', async () => {
+    mocks.getSessionStats.mockImplementation((id: string) => {
+      if (id === 's1') {
+        return Promise.resolve({
+          session_id: 's1',
+          agents: [],
+          users: [],
+          subagents: {
+            sessions: 1, input_tokens: 777, output_tokens: 77,
+            cache_read_tokens: 0, cache_write_tokens: 0, reasoning_tokens: 0, cost_usd: 0,
+          },
+        })
+      }
+      // Новая сессия ещё не ответила — проверяем состояние до ответа.
+      return new Promise(() => {})
+    })
+    useSessionsStore.setState({
+      sessions: [
+        { id: 's1', title: 'S1', settings: { model: 'm' }, input_tokens: 0, output_tokens: 0 },
+        { id: 's2', title: 'S2', settings: { model: 'm' }, input_tokens: 0, output_tokens: 0 },
+      ],
+    } as never)
+    useChatStore.setState({
+      messagesBySession: { s1: [], s2: [] },
+      streamFinishTickBySession: {},
+      turnBySession: {},
+      liveSubagentUsageBySession: {},
+    })
+
+    const container = await renderStats()
+    expect(findSection(container, 'Session')!.textContent).toContain('777')
+    expect(findSection(container, 'Session')!.textContent).toContain('including subagents')
+
+    await act(async () => {
+      useUIStore.setState({
+        activeCenterTabId: 'tab-1',
+        centerTabs: [{ id: 'tab-1', type: 'chat', title: 'Chat', data: { sessionId: 's2' } }],
+      })
+    })
+    await act(async () => {})
+
+    const s2Text = findSection(container, 'Session')!.textContent ?? ''
+    expect(s2Text).not.toContain('777')
+    expect(s2Text).not.toContain('including subagents')
   })
 
   it('секция «Сессия» = серверные значения + live активного хода', async () => {
@@ -1084,6 +1186,51 @@ describe('StatsTab — мультивалютная стоимость (C2b)', (
 
     const container = await renderStats()
     expect(findSection(container, 'Session')!.textContent).toContain('~ 0.03 $ · ~ 2.10 ₽')
+  })
+
+  it('«Сессия»: пустая карта стоимости → «—», а не фальшивый ~ 0 $; RUB — из карты', async () => {
+    mocks.getSessionStats.mockResolvedValue({
+      session_id: 's1',
+      agents: [agentStats({ cost_usd: 0 })],
+      users: [],
+      subagents: {
+        sessions: 0, input_tokens: 0, output_tokens: 0,
+        cache_read_tokens: 0, cache_write_tokens: 0, reasoning_tokens: 0, cost_usd: 0,
+      },
+    })
+
+    const container = await renderStats()
+    const section = findSection(container, 'Session')!
+    expect(statValue(section, enDict['rightPanel.stats.cost'])).toBe('\u2014')
+    expect(section.textContent).not.toContain('~ 0 $')
+
+    mocks.getSessionStats.mockResolvedValue({
+      session_id: 's1',
+      agents: [agentStats({ cost_usd: 35, cost_by_currency: { RUB: 35 } })],
+      users: [],
+      subagents: {
+        sessions: 0, input_tokens: 0, output_tokens: 0,
+        cache_read_tokens: 0, cache_write_tokens: 0, reasoning_tokens: 0, cost_usd: 0,
+      },
+    })
+    const container2 = await renderStats()
+    expect(statValue(findSection(container2, 'Session')!, enDict['rightPanel.stats.cost']))
+      .toBe('~ 35.00 \u20bd')
+  })
+
+  it('«Сессия»: попадание в кэш считается от общей базы, а не из cache_hit_rate', async () => {
+    useSessionsStore.setState({
+      sessions: [{
+        id: 's1', title: 'S', settings: { model: 'm' },
+        input_tokens: 1000, output_tokens: 10,
+        cache_read_tokens: 200, cache_write_tokens: 0, reasoning_tokens: 0,
+        cache_hit_rate: 0.99,
+      }],
+    } as never)
+
+    const container = await renderStats()
+    const section = findSection(container, 'Session')!
+    expect(statValue(section, enDict['rightPanel.stats.cacheHitRate'])).toBe('20%')
   })
 })
 

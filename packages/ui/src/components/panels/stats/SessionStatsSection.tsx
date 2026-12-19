@@ -14,7 +14,6 @@ export interface SessionStatsSectionProps {
   sessionCacheWrite: number | undefined
   sessionReasoning: number | undefined
   sessionHitPct: number
-  hasSessionCost: boolean
   sessionCostMap: Record<string, number>
   hasSessionSubagents: boolean
   sessionSub: SessionSubagentStats | undefined
@@ -31,7 +30,6 @@ export const SessionStatsSection: React.FC<SessionStatsSectionProps> = ({
   sessionCacheWrite,
   sessionReasoning,
   sessionHitPct,
-  hasSessionCost,
   sessionCostMap,
   hasSessionSubagents,
   sessionSub,
@@ -41,6 +39,10 @@ export const SessionStatsSection: React.FC<SessionStatsSectionProps> = ({
 }) => {
   const { t, locale } = useI18n()
   const fmt = (v: number): string => v.toLocaleString(locale)
+  // Стоимость — валюта из карты (`cost_by_currency`); при отсутствии
+  // положительных значений — «—», а не фальшивый `~ 0 $` (как в «Последнем
+  // ответе» при отсутствии `cost_usd`).
+  const costLabel = formatCostMap(sessionCostMap)
 
   return (
     <PanelBlock title={t('rightPanel.stats.session')}>
@@ -60,11 +62,9 @@ export const SessionStatsSection: React.FC<SessionStatsSectionProps> = ({
             value={`${sessionHitPct}%`}
           />
         </div>
-        {hasSessionCost && (
-          <div className="col-span-2">
-            <StatCell icon="bar-chart-2" color={METRIC_COLORS.cost} label={t('rightPanel.stats.cost')} value={formatCostMap(sessionCostMap, 0)} />
-          </div>
-        )}
+        <div className="col-span-2">
+          <StatCell icon="bar-chart-2" color={METRIC_COLORS.cost} label={t('rightPanel.stats.cost')} value={costLabel || '\u2014'} />
+        </div>
         {hasSessionSubagents && (
           <div className="col-span-2 text-[0.6875rem] text-muted-foreground">
             {t('rightPanel.stats.subagentsIncluded')}:{' '}

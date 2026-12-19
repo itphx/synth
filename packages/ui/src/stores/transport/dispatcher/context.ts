@@ -31,6 +31,7 @@ export type ChatEventActions = Pick<
   | 'bumpStreamFinishTick'
   | 'patchTurn'
   | 'updateLiveSubagentUsage'
+  | 'dropLiveSubagentCall'
   | 'setStreamRetry'
   | 'setQueueStalled'
   | 'resetQueueStalled'
@@ -94,6 +95,7 @@ export function createSessionEventScope(
       bumpStreamFinishTick,
       patchTurn,
       updateLiveSubagentUsage,
+      dropLiveSubagentCall,
       setStreamRetry,
       setQueueStalled,
       resetQueueStalled,
@@ -345,6 +347,7 @@ export function createSessionEventScope(
       bumpStreamFinishTick,
       patchTurn,
       updateLiveSubagentUsage,
+      dropLiveSubagentCall,
       setStreamRetry,
       setQueueStalled,
       resetQueueStalled,
