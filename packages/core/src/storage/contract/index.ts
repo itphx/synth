@@ -11,6 +11,8 @@
  */
 
 export { describeSessionRepository } from './principals.js';
+// Поиск по истории сессии (`SessionRepository.searchMessages`) — контракт порта.
+export { describeSessionSearchContract } from './session-search.contract.js';
 export { describeProjectRepository } from './principals.js';
 export { describeProfileRepository } from './principals.js';
 export { describeSettingsRepository } from './principals.js';

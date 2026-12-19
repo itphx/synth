@@ -95,6 +95,16 @@ html.device-tablet .storage-overlay {
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15) !important;
 }
 
+/* Подсветка результатов поиска по ленте чата (CSS Custom Highlight API):
+   все вхождения — приглушённый фон, текущее — насыщеннее. */
+::highlight(chat-search) {
+  background-color: color-mix(in srgb, var(--status-warning) 35%, transparent);
+}
+
+::highlight(chat-search-current) {
+  background-color: color-mix(in srgb, var(--status-warning) 70%, transparent);
+}
+
 .synth-toast.Toastify__toast--success {
   border-left: 4px solid var(--toastify-color-success) !important;
 }

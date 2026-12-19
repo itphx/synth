@@ -50,6 +50,47 @@ export interface MessagesPage {
 }
 
 /**
+ * Опции поиска по истории сессии (`SessionRepository.searchMessages`).
+ *
+ * Поиск — серверный, on-demand, без индекса: скан истории от новых к старым с
+ * ранним стопом. `query` — сырой запрос (термины через пробел); нормализация
+ * (термин ≥ 3 символов, lowercase, dedupe) — в реализации порта.
+ */
+export interface MessageSearchOptions {
+  /** Сырой запрос: термины через пробел. */
+  query: string;
+  /** Число хитов на странице. */
+  limit: number;
+  /** Курсор: искать строго старше этого `seq` (seq последнего хита предыдущей страницы). */
+  before?: number;
+}
+
+/** Один хит поиска по истории сессии. */
+export interface MessageSearchHit {
+  messageId: string;
+  seq: number;
+  role: 'user' | 'assistant';
+  author?: string;
+  createdAt: string;
+  /** Фрагмент вокруг первого совпадения (±60 символов, пробелы схлопнуты). */
+  snippet: string;
+  /** Суммарное число вхождений всех терминов. */
+  matchCount: number;
+}
+
+/**
+ * Страница поиска по истории сессии (`SessionRepository.searchMessages`).
+ *
+ * `hasMore` — остались ли ещё совпадения старше; `nextBefore` — `seq` последнего
+ * хита страницы (если `hasMore`, иначе `null`).
+ */
+export interface MessageSearchPage {
+  hits: MessageSearchHit[];
+  hasMore: boolean;
+  nextBefore: number | null;
+}
+
+/**
  * Потолок хвоста истории (`SessionRepository.getMessagesTail`): больше записей
  * за один запрос не отдаётся — `n` выше **обрезается** по потолку, а не
  * отбрасывается (правило то же, что у `COLLECTION_LIMIT_MAX`).
@@ -368,6 +409,27 @@ export interface SessionRepository {
    * вызывающий сам грузит историю и режет её в памяти.
    */
   getMessagesPage?(sessionId: string, opts: MessagesPageOptions): Promise<MessagesPage | null>;
+  /**
+   * Поиск по истории сессии (серверный, on-demand, без индекса): скан от новых
+   * к старым с ранним стопом.
+   *
+   * Ищутся реплики людей (`role: 'user'`, не служебные — `isServiceUserMessage`)
+   * и текст ответов агента (`role: 'assistant'`); `hidden`/`ephemeral`/
+   * `metadata.command` и пустой `content` исключаются. Термины — через пробел,
+   * ≥ 3 символов, все термины AND, case-insensitive.
+   *
+   * Семантика страницы: `before` — `seq` последнего хита предыдущей страницы
+   * (строго старше); `limit` — число хитов; `hasMore` — остались ли ещё
+   * совпадения старше; `nextBefore` — `seq` последнего хита страницы (если
+   * `hasMore`, иначе `null`); `null` — сессии нет.
+   *
+   * @future-backend — SQL по таблице `messages` (индекс `messages_content_trgm_idx`).
+   * Файловая и in-memory реализации ищут по загруженному документу.
+   *
+   * Метод **опциональный**: нет его — вызывающий (`SessionManager.searchMessages`)
+   * грузит документ и ищет в памяти (`searchMessagesInList`).
+   */
+  searchMessages?(sessionId: string, opts: MessageSearchOptions): Promise<MessageSearchPage | null>;
   /**
    * Сообщение по доменному `id` **без загрузки истории** (ADR-148 этап 4).
    *

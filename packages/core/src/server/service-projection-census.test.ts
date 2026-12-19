@@ -271,6 +271,13 @@ const DECLARED: Record<string, DeclaredRoute> = {
       + '(`stop`/логи); список и блокирующие прогоны фильтруются по '
       + '`allowedProjects` (волна 5).',
   },
+  'search.ts': {
+    projection: 'applied',
+    reason:
+      'ADR-052: глобальный поиск (`?project_id=` при `scope=project`) — проекция '
+      + 'до RBAC и до порта (403 на чужой проект), а выдача проектов/сессий '
+      + 'фильтруется по `allowedProjects` (как списки проектов/сессий).',
+  },
 };
 
 /**

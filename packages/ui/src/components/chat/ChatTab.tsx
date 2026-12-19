@@ -13,7 +13,7 @@ import { useNotification } from '@/hooks/useNotification'
 import { confirm } from '@/lib/confirm'
 import { copyMessageText } from '@/lib/messageCopy'
 import { resolveLiveParts } from '@/lib/messageParts'
-import { MessageList } from './MessageList'
+import { MessageList, type MessageListHandle } from './MessageList'
 import { SessionComposer } from './SessionComposer'
 import { useSessionComposer } from './useSessionComposer'
 import { DebugModal } from './DebugModal'
@@ -40,6 +40,8 @@ import { isStopRecord, isSupersededStopRecord } from '@/lib/stopRecord'
 import { toQueuedMessage } from './queueMessages'
 import { splitQueueRows } from '@/lib/queueRows'
 import { restoreAttachmentsFromMessage } from '@/lib/attachments/restore'
+import { registerChatSearchBridge } from './search/chatSearchBridge'
+import { MAX_SEARCH_LOAD_PAGES } from './search/chatSearchNavigate'
 
 interface ChatTabProps {
   tab: CenterTab
@@ -369,6 +371,8 @@ export function ChatTab({ tab }: ChatTabProps) {
   const forkingRef = useRef(false)
   /** Индикатор «сжатие уже идёт»: второй клик по «Сжать контекст» — no-op. */
   const compactingRef = useRef(false)
+  /** Императивный API ленты: прокрутка к сообщению (поиск, переход из глобального поиска). */
+  const messageListRef = useRef<MessageListHandle>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -583,6 +587,75 @@ export function ChatTab({ tab }: ChatTabProps) {
       notify({ text: t('chat.error.loadOlder'), type: 'error', category: 'error', sessionId })
     }
   }, [sessionId, notify, t])
+
+  /**
+   * Мост для плавающей панели поиска: активный чат один (`CenterPanel`
+   * рендерит только активную вкладку), поэтому реестр — один слот.
+   */
+  useEffect(() => {
+    registerChatSearchBridge({
+      sessionId,
+      scrollToMessage: (messageId) =>
+        messageListRef.current?.scrollToAnchor({ messageId }) ?? false,
+      loadOlder: handleLoadOlder,
+      hasOlder: () =>
+        useChatStore.getState().historyPageBySession[sessionId]?.hasMore === true,
+    })
+    return () => {
+      registerChatSearchBridge(null)
+    }
+  }, [sessionId, handleLoadOlder])
+
+  /**
+   * Переход к сообщению после открытия сессии из глобального поиска
+   * (`pendingMessageFocus`): прокрутить, при необходимости догрузить старые
+   * страницы (кап — `MAX_SEARCH_LOAD_PAGES`), затем снять запрос.
+   *
+   * Эффект перезапускается на смену состава ленты (`messages.length`) и
+   * курсора (`historyPage`): первая страница истории приходит асинхронно, и
+   * до неё `scrollToAnchor`/`hasOlder` ещё нечего проверять.
+   */
+  const pendingMessageFocus = useUIStore((s) => s.pendingMessageFocus)
+  const focusLoadRef = useRef<{ target: string; pages: number } | null>(null)
+  useEffect(() => {
+    if (!pendingMessageFocus || pendingMessageFocus.sessionId !== sessionId) {
+      focusLoadRef.current = null
+      return
+    }
+    const target = pendingMessageFocus.messageId
+    const clear = () => {
+      focusLoadRef.current = null
+      useUIStore.getState().setPendingMessageFocus(null)
+    }
+    if (messageListRef.current?.scrollToAnchor({ messageId: target })) {
+      clear()
+      return
+    }
+    // Первая страница истории ещё не пришла: лента пуста, `hasMore` неизвестен.
+    if (messages.length === 0 && !historyPage) return
+    if (!historyPage?.hasMore) {
+      // Старше загруженного нет — цели в ленте нет: тихо сбрасываем запрос.
+      clear()
+      return
+    }
+    const state = focusLoadRef.current
+    const current = !state || state.target !== target ? { target, pages: 0 } : state
+    focusLoadRef.current = current
+    if (current.pages >= MAX_SEARCH_LOAD_PAGES) {
+      clear()
+      return
+    }
+    current.pages += 1
+    const before = messages.length
+    void handleLoadOlder().then(() => {
+      // Догрузка не изменила ленту (ошибка/пусто) — дальше ждать нечего.
+      const after = useChatStore.getState().messagesBySession[sessionId]?.length ?? 0
+      if (after !== before) return
+      if (useUIStore.getState().pendingMessageFocus?.messageId !== target) return
+      focusLoadRef.current = null
+      useUIStore.getState().setPendingMessageFocus(null)
+    })
+  }, [pendingMessageFocus, sessionId, messages.length, historyPage, handleLoadOlder])
 
   /**
    * Перечитать состояние сессии и последнюю страницу истории — штатный путь
@@ -1241,6 +1314,7 @@ export function ChatTab({ tab }: ChatTabProps) {
         <>
           {!inputExpanded && (
             <MessageList
+              ref={messageListRef}
               messages={messages}
               turn={activeTurn}
               sessionId={sessionId}

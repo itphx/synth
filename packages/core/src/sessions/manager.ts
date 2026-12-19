@@ -7,6 +7,8 @@ import { t as sm, i18n as i18nMeta } from '../engine/system-messages.js';
 import type {
   MessagesPage,
   MessagesPageOptions,
+  MessageSearchOptions,
+  MessageSearchPage,
   MutateHistoryOptions,
   MutateHistoryResult,
   MutateMessageOptions,
@@ -20,6 +22,7 @@ import type {
 import type { ProjectRepository } from '../storage/ports/project-repository.js';
 import { isTerminalMessageStatus, nextOrd } from '../storage/message-write.js';
 import { selectMessagePage } from './message-page.js';
+import { normalizeSearchQuery, searchMessagesInList } from './search.js';
 import { isNonTurnServiceUserMessage } from './user-messages.js';
 import {
   findMessageById,
@@ -1364,6 +1367,24 @@ export class SessionManager {
     const session = await this.store.load(sessionId);
     if (!session) return null;
     return selectMessagePage(session.messages, opts.limit, opts.before);
+  }
+
+  /**
+   * Поиск по истории сессии (серверный, on-demand, без индекса): порт
+   * `SessionRepository.searchMessages` (в PostgreSQL — SQL по `messages`),
+   * иначе — фоллбек на полную загрузку и тот же чистый поиск в памяти
+   * (`searchMessagesInList`).
+   *
+   * `null` — сессии нет (роут отвечает 404).
+   */
+  async searchMessages(
+    sessionId: string,
+    opts: MessageSearchOptions,
+  ): Promise<MessageSearchPage | null> {
+    if (this.store.searchMessages) return this.store.searchMessages(sessionId, opts);
+    const session = await this.store.load(sessionId);
+    if (!session) return null;
+    return searchMessagesInList(session.messages, normalizeSearchQuery(opts.query), opts);
   }
 
   /**

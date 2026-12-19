@@ -36,6 +36,10 @@ export type {
   MutateMessageResult,
   MessagesPage,
   MessagesPageOptions,
+  // Поиск по истории сессии (on-demand, без индекса).
+  MessageSearchOptions,
+  MessageSearchHit,
+  MessageSearchPage,
   SessionExtras,
 } from './session-repository.js';
 // ADR-148 этап 4: потолок и нормализация хвоста истории — часть контракта порта.

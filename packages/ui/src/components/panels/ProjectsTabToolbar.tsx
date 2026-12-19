@@ -59,6 +59,16 @@ export const ProjectsTabToolbar: React.FC = () => {
   return (
     <div className="flex items-center gap-0.5 ml-auto">
       <button
+        onClick={() => useUIStore.getState().openChatSearch()}
+        className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-interactive-hover hover:text-foreground"
+        title={t('chat.search.open')}
+        aria-label={t('chat.search.open')}
+        data-testid="projects-search"
+      >
+        <Icon name="search" className="h-4 w-4" />
+      </button>
+      <div className="mx-0.5 h-4 w-px bg-sidebar-border" />
+      <button
         onClick={handleToggleAll}
         className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-interactive-hover hover:text-foreground"
         title={allCollapsed ? t('leftPanel.expandAll') : t('leftPanel.collapseAll')}

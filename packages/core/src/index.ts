@@ -1561,6 +1561,10 @@ export type {
   // ADR-148 этап 2: страничное чтение истории без загрузки документа.
   MessagesPage,
   MessagesPageOptions,
+  // Поиск по истории сессии (on-demand, без индекса).
+  MessageSearchOptions,
+  MessageSearchHit,
+  MessageSearchPage,
   // ADR-148 этап 5: child-наборы сессии без загрузки истории (сводка `GET /:id`).
   SessionExtras,
   ProjectRepository,
@@ -3834,6 +3838,15 @@ export type { MessageRoutesAuth, MessageRoutesOptions, MessageRouteMessages } fr
 export { createQueueRoutes } from './server/routes/queue.js';
 export type { QueueRoutesAuth, QueueRoutesOptions, QueueRouteMessages } from './server/routes/queue.js';
 export { createSessionRoutes } from './server/routes/sessions.js';
+// Поиск по истории сессии (`GET /sessions/:id/messages/search`) и глобальный
+// поиск (`GET /search`) — серверный, on-demand, без индекса.
+export { createSessionSearchRoutes } from './server/routes/sessions-search.js';
+export type {
+  SessionSearchRoutesDeps,
+  SessionSearchRouteMessages,
+} from './server/routes/sessions-search.js';
+export { createSearchRoutes } from './server/routes/search.js';
+export type { SearchRoutesDeps } from './server/routes/search.js';
 // PROP-154 (Ф2): HTTP-контур per-user настроек UI (`/api/v2/user-settings`).
 // Маппинг контракта (`docToWire`/`wireToDoc`) — тоже здесь: `POST /projects/:id/favorite`
 // и `POST /sessions/:id/pin` отвечают той же wire-формой (snake_case), что GET/PUT.

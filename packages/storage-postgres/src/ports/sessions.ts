@@ -80,10 +80,13 @@
 import type { PostgresConnection, PostgresExecutor } from '../pool.js';
 import { jsonbParam } from '../json-param.js';
 import type { Message, Session, SessionMeta, SessionReference } from '@itphx/synth-shared';
-import { generateId, makeTextPart, nowISO, stripNullBytesDeep } from '@itphx/synth-shared';
+import { generateId, isServiceUserMessage, makeTextPart, nowISO, stripNullBytesDeep } from '@itphx/synth-shared';
 import type {
   MessagesPage,
   MessagesPageOptions,
+  MessageSearchHit,
+  MessageSearchOptions,
+  MessageSearchPage,
   MutateHistoryOptions,
   MutateHistoryResult,
   MutateMessageOptions,
@@ -440,6 +443,78 @@ export function rowValues(
 /** Экранирование спецсимволов `LIKE` — подстрока ищется буквально. */
 function escapeLike(value: string): string {
   return value.replace(/[\\%_]/g, (char) => `\\${char}`);
+}
+
+/**
+ * Поиск по истории (`searchMessages`): минимальная длина термина, радиус
+ * сниппета и размер выборки строк за один SQL-запрос.
+ *
+ * Паритет с core `sessions/search.ts` (`MIN_SEARCH_TERM_LENGTH`,
+ * `SNIPPET_RADIUS`): драйвер не тянет core рантаймом (только `import type`,
+ * ADR-097), поэтому нормализация терминов и сниппет продублированы здесь —
+ * при правке синхронизируйте оба места.
+ */
+const SEARCH_MIN_TERM_LENGTH = 3;
+const SEARCH_SNIPPET_RADIUS = 60;
+/** Запас выборки строк: JS-фильтр (`isServiceUserMessage`/`metadata.command`) отсеивает часть. */
+const SEARCH_FETCH_BATCH = 200;
+
+/** Нормализация запроса: trim, split по пробелам, длина ≥ 3, lowercase, dedupe. */
+function normalizeSearchTerms(query: string): string[] {
+  if (typeof query !== 'string') return [];
+  const seen = new Set<string>();
+  const terms: string[] = [];
+  for (const raw of query.trim().split(/\s+/)) {
+    const term = raw.toLowerCase();
+    if (term.length < SEARCH_MIN_TERM_LENGTH) continue;
+    if (seen.has(term)) continue;
+    seen.add(term);
+    terms.push(term);
+  }
+  return terms;
+}
+
+/** Совпадение всех терминов (AND, case-insensitive): число вхождений и первый индекс. */
+function matchSearchText(text: string, terms: string[]): { count: number; firstIndex: number } {
+  if (typeof text !== 'string' || text.length === 0 || terms.length === 0) {
+    return { count: 0, firstIndex: -1 };
+  }
+  const lower = text.toLowerCase();
+  let count = 0;
+  let firstIndex = -1;
+  for (const term of terms) {
+    if (!term) return { count: 0, firstIndex: -1 };
+    let from = 0;
+    let found = false;
+    while (from <= lower.length - term.length) {
+      const idx = lower.indexOf(term, from);
+      if (idx < 0) break;
+      found = true;
+      count += 1;
+      if (firstIndex < 0 || idx < firstIndex) firstIndex = idx;
+      from = idx + term.length;
+    }
+    if (!found) return { count: 0, firstIndex: -1 };
+  }
+  return { count, firstIndex };
+}
+
+/** Сниппет вокруг первого совпадения (±60 символов, пробелы схлопнуты, `…` по краям). */
+function buildSearchSnippet(text: string, terms: string[]): string {
+  const collapsed = (typeof text === 'string' ? text : '').replace(/\s+/g, ' ').trim();
+  if (collapsed.length === 0) return '';
+  const { firstIndex } = matchSearchText(collapsed, terms);
+  const idx = firstIndex >= 0 ? firstIndex : 0;
+  const lower = collapsed.toLowerCase();
+  let matchedLength = 0;
+  for (const term of terms) {
+    if (term && lower.startsWith(term, idx)) matchedLength = Math.max(matchedLength, term.length);
+  }
+  const start = Math.max(0, idx - SEARCH_SNIPPET_RADIUS);
+  const end = Math.min(collapsed.length, Math.max(idx + SEARCH_SNIPPET_RADIUS, idx + matchedLength));
+  const prefix = start > 0 ? '…' : '';
+  const suffix = end < collapsed.length ? '…' : '';
+  return `${prefix}${collapsed.slice(start, end).trim()}${suffix}`;
 }
 
 /** Пакетный upsert строк (по частям, чтобы не упираться в лимит параметров). */
@@ -1176,6 +1251,92 @@ export class PostgresSessionRepository implements SessionRepository {
       nextBefore,
       startIndex: Math.max(0, eligible - page.length),
     };
+  }
+
+  /**
+   * Поиск по истории сессии (`SessionRepository.searchMessages`): SQL по
+   * таблице `messages` (индекс `messages_content_trgm_idx` уже заведён),
+   * без загрузки документа.
+   *
+   * SQL отбирает кандидатов (`role IN ('user','assistant')`, `hidden = false`,
+   * `ephemeral IS NOT TRUE`, непустой `content`, все термины через `ILIKE`),
+   * затем JS-фильтр отсеивает служебные user-сообщения (`isServiceUserMessage`)
+   * и ответы `/`-команд (`metadata.command`) и строит сниппеты/`matchCount`.
+   * Из-за JS-фильтра строки выбираются с запасом (`SEARCH_FETCH_BATCH`) и
+   * добираются, пока не набрано `limit` хитов или не кончились строки.
+   *
+   * `before` — `seq` последнего хита предыдущей страницы (строго старше);
+   * `hasMore` — остались ли ещё совпадения старше; `nextBefore` — `seq`
+   * последнего хита страницы (если `hasMore`, иначе `null`); `null` — сессии нет.
+   */
+  async searchMessages(
+    sessionId: string,
+    opts: MessageSearchOptions,
+  ): Promise<MessageSearchPage | null> {
+    const terms = normalizeSearchTerms(opts.query);
+    const limit = Number.isFinite(opts.limit) ? Math.max(0, Math.floor(opts.limit)) : 0;
+    const before = typeof opts.before === 'number' && Number.isFinite(opts.before)
+      ? Math.floor(opts.before)
+      : null;
+
+    if (terms.length === 0) {
+      const present = await this.exists(sessionId);
+      return present ? { hits: [], hasMore: false, nextBefore: null } : null;
+    }
+
+    const patterns = terms.map((term) => `%${escapeLike(term)}%`);
+    const likeClauses = patterns
+      .map((_pattern, index) => `content ILIKE $${index + 3}`)
+      .join(' AND ');
+    const limitParam = patterns.length + 3;
+
+    const hits: MessageSearchHit[] = [];
+    let hasMore = false;
+    let cursor = before;
+    let sawRow = false;
+
+    for (;;) {
+      const rows = await this._connection.query<MessageRow>(
+        'SELECT * FROM messages WHERE session_id = $1 AND ($2::int IS NULL OR seq < $2) '
+          + "AND role IN ('user','assistant') AND hidden = false AND ephemeral IS NOT TRUE "
+          + `AND content <> '' AND (${likeClauses}) `
+          + `ORDER BY seq DESC, created_at DESC, id DESC LIMIT $${limitParam}`,
+        [sessionId, cursor, ...patterns, SEARCH_FETCH_BATCH],
+      );
+      if (rows.length === 0) break;
+      sawRow = true;
+      for (const row of rows) {
+        const message = deserializeMessage(row);
+        // JS-фильтр: служебные user-сообщения и ответы `/`-команд не ищем.
+        if (message.metadata?.command === true) continue;
+        if (message.role !== 'assistant' && isServiceUserMessage(message)) continue;
+        const { count } = matchSearchText(message.content, terms);
+        if (count === 0) continue;
+        if (hits.length >= limit) {
+          hasMore = true;
+          break;
+        }
+        hits.push({
+          messageId: message.id,
+          seq: message.seq,
+          role: message.role === 'assistant' ? 'assistant' : 'user',
+          ...(message.author !== undefined ? { author: message.author } : {}),
+          createdAt: message.createdAt,
+          snippet: buildSearchSnippet(message.content, terms),
+          matchCount: count,
+        });
+      }
+      if (hasMore) break;
+      if (rows.length < SEARCH_FETCH_BATCH) break;
+      cursor = Number(rows[rows.length - 1]!.seq);
+    }
+
+    if (!sawRow) {
+      const present = await this.exists(sessionId);
+      if (!present) return null;
+    }
+    const nextBefore = hasMore && hits.length > 0 ? hits[hits.length - 1]!.seq : null;
+    return { hits, hasMore, nextBefore };
   }
 
   /**

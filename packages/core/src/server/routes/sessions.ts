@@ -74,6 +74,10 @@ import { createSessionPermissionsRoutes } from './sessions-permissions.js';
 import { createSessionCompactRoutes } from './sessions-compact.js';
 import { createSessionRecoveryRoutes } from './sessions-recovery.js';
 import { createSessionMessagesRoutes, createSessionViewStateRoutes } from './sessions-messages.js';
+// Поиск по истории сессии (`GET /:id/messages/search`) — монтируется ПЕРЕД
+// `createSessionMessagesRoutes`, иначе `/:id/messages/:messageId` перехватил бы
+// `search` как `messageId`.
+import { createSessionSearchRoutes } from './sessions-search.js';
 import { createSessionPromptRoutes } from './sessions-prompt.js';
 // ADR-095 шаг S14: CRUD сессии разделён по нормам размера на четыре под-фабрики
 // (`routes/sessions-list.ts` — список, `routes/sessions-create.ts` — создание,
@@ -1813,6 +1817,24 @@ export function createSessionRoutes(
       ...(opts.resolveSecretRoles ? { resolveSecretRoles: opts.resolveSecretRoles } : {}),
       ...(opts.canEditProject ? { canEditProject: opts.canEditProject } : {}),
       ...(deps.getRemoteClient ? { getRemoteClient: deps.getRemoteClient } : {}),
+    }),
+  );
+
+  // ===========================================================================
+  // Поиск по истории сессии — `GET /:id/messages/search` — под-фабрика
+  // `routes/sessions-search.ts` (`createSessionSearchRoutes`).
+  //
+  // Монтируется **внутрь** приложения сессий (под тем же prefix-guard'ом,
+  // инвариант 16) и **до** `createSessionMessagesRoutes`: иначе маршрут
+  // `/:id/messages/:messageId` перехватил бы `search` как `messageId`.
+  // ===========================================================================
+  app.route(
+    '/',
+    createSessionSearchRoutes({
+      requireAuth: auth.requireAuth,
+      scope: scoped,
+      sessionManager,
+      messages: { sessionNotFound: messages.sessionNotFound },
     }),
   );
 

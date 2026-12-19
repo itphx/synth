@@ -124,7 +124,10 @@ import {
   resolveProviderApiKey,
   publishProjectChanged,
   publishProjectFsChanged,
+  // Глобальный поиск (`GET /api/v2/search`) — серверный, on-demand, без индекса.
+  createSearchRoutes,
 } from '../../index.js';
+import { requireScope } from '../service-scope.js';
 import type { StorageContext } from '../../index.js';
 import type { MetricsRegistry } from '../../metrics/registry.js';
 import type { MetricsReadiness } from '../routes/metrics-settings.js';
@@ -481,6 +484,18 @@ export function mountStandaloneRoutes(
       onSessionForked: (userId, sessionId) => { subscribeWsSessionWithProject(userId, sessionId); },
     },
   ));
+
+  // Глобальный поиск (`GET /api/v2/search`): проекты (имя/описание), сессии
+  // (заголовок) и сообщения — серверный, on-demand, без индекса. Видимость — как
+  // у списков проектов/сессий; standalone — единственный локальный пользователь.
+  app.route('/api/v2/search', createSearchRoutes({
+    requireAuth: auth.requireAuth,
+    scope: requireScope,
+    sessionManager,
+    projectStore,
+    resolveUserId: async (c) => (await auth.getCurrentUser(c))?.id ?? LOCAL_USER_ID,
+    ...(deps.localOwnerResolver ? { localOwnerResolver: deps.localOwnerResolver } : {}),
+  }));
 
   // Projects
   // п.13: каталог для валидации проектных ограничений LLM (`project.llm`) —

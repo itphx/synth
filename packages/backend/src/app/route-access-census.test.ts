@@ -153,6 +153,9 @@ const DECLARED_PARAM_ROUTES: readonly ParamRoute[] = [
   r('GET', '/api/v2/sessions/:id/stats', G_SESSION, [404]),
   r('GET', '/api/v2/sessions/:id/messages', G_SESSION, [404]),
   r('GET', '/api/v2/sessions/:id/messages/:messageId', G_SESSION, [404]),
+  // Поиск по истории сессии (серверный, on-demand): тот же prefix-guard;
+  // без `q` обработчик отвечает 400 валидации (доступ уже проверен границей).
+  r('GET', '/api/v2/sessions/:id/messages/search', G_SESSION, [404]),
   r('GET', '/api/v2/sessions/:id/children', G_SESSION, [404]),
   r('GET', '/api/v2/sessions/:id/tree', G_SESSION, [404]),
   r('GET', '/api/v2/sessions/:id/references', G_SESSION, [404]),

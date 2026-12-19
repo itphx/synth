@@ -42,6 +42,7 @@ import {
   describeSecretPatternRepository,
   describeServiceKeyRepository,
   describeSessionRepository,
+  describeSessionSearchContract,
   describeSettingsRepository,
   describeSkillBundleRepository,
   describeSkillRepository,
@@ -114,6 +115,9 @@ import {
  */
 describe('контрактные тесты in-memory реализаций портов', () => {
   describeSessionRepository('MemorySessionRepository → SessionRepository', async () => ({
+    repo: new MemorySessionRepository(),
+  }));
+  describeSessionSearchContract('MemorySessionRepository → SessionRepository.searchMessages', async () => ({
     repo: new MemorySessionRepository(),
   }));
 

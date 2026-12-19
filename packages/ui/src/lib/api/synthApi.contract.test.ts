@@ -86,7 +86,10 @@ const EXPECTED_API_METHODS = [
   'rollbackPlugin', 'rotateMasterKey', 'rotateSecret', 'runSchedule', 'runSessionScript', 'saveAgent', 'saveBudgets', 'saveContextFile', 'saveDebugConfig', 'saveDictionary',
   'saveEgressPolicy', 'saveExecutionSettings', 'saveGatewayPatterns', 'saveLlmGatewaySettings', 'saveMcpNetworkPolicy', 'saveMcpPolicy',
   'saveMcpToolSettings', 'saveModel', 'saveModelGroup', 'savePermissionSettings', 'saveProtectedPaths', 'saveProxy', 'saveSecurityAuditSettings', 'saveSecuritySettings',
-  'saveToolsDisabled', 'saveToolsMode', 'saveToolsPolicy', 'scanGitRepos', 'scheduleRestore', 'sendTerminalInput', 'setAgentsLimits', 'setAuthSession', 'setDefaultAgent',
+  'saveToolsDisabled', 'saveToolsMode', 'saveToolsPolicy', 'scanGitRepos', 'scheduleRestore',
+  // Серверный полнотекстовый поиск (`GET /search`, `GET /sessions/:id/messages/search`).
+  'searchGlobal', 'searchSessionMessages',
+  'sendTerminalInput', 'setAgentsLimits', 'setAuthSession', 'setDefaultAgent',
   'setDefaultClient', 'setDefaultModel', 'setEnabled', 'setMemoryIndexEnabled', 'setProfilePassword',
   'setProxyPassword', 'setRequestLimits', 'setSshMode', 'setToken', 'setWorkspacePolicy', 'setWorkspaceSetting', 'startPipelineRun',
   'status', 'steerQueue', 'stopBlockingRun', 'stopGeneration', 'stopProcess', 'stopTimer', 'subscribeApply', 'summarizeSession', 'testProvider', 'testProxyRoute',

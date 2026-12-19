@@ -7,6 +7,7 @@ import { isAbsolute, join, normalize, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { Hono } from 'hono';
 import { DEFAULT_LLM_GATEWAY_RATE_LIMIT, ProjectRole, SYNTH_VERSION, resolveSecretKey, resolveStorageBackend, resolvePostgresConfig, resolvePostgresPassword } from '@itphx/synth-shared';
+import type { User } from '@itphx/synth-shared';
 import { resolvePromptInjection } from '@itphx/synth-shared/config';
 import {
   DEFAULT_AGENT_ID, RateLimiter,
@@ -142,6 +143,8 @@ import {
   createModelGroupRoutes,
   publishProjectChanged,
   publishProjectFsChanged,
+  // Глобальный поиск (`GET /api/v2/search`) — серверный, on-demand, без индекса.
+  createSearchRoutes,
 } from '@itphx/synth-core';
 import type { AuthKit as CoreAuthKit, MetricsReadiness, MetricsRegistry, StorageContext, ExecutionProfileCatalog, LiveSessionMaxAge, PluginsChangedHook, PluginsChangedInfo } from '@itphx/synth-core';
 import { createProjectRoutes, createProjectAccess } from '../routes/projects.js';
@@ -168,6 +171,7 @@ import { t, getTranslations } from '../lib/i18n.js';
 // ADR-140 Ф2: группы пользователя запроса — снимок claim'а IdP (один хелпер на
 // backend: проектный принципал, сессии и ACL моделей).
 import { groupsOf } from '../lib/project-principal.js';
+import { resolveVisibleProjectIds } from '../events/visible-session-ids.js';
 import type { AuthKit } from '../auth/middleware.js';
 import type { BackendConfig } from '../lib/app-config.js';
 import type { BackendDeps } from './deps.js';
@@ -620,6 +624,26 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
     // `BUDGET_EXHAUSTED` до постановки в очередь); проверку делает core-фабрика.
     deps.budgetAdmission,
   ));
+
+  // Глобальный поиск (`GET /api/v2/search`): проекты (имя/описание), сессии
+  // (заголовок) и сообщения — серверный, on-demand, без индекса. Видимость — как
+  // у списков проектов/сессий (elevated ADMIN/LEAD → все; иначе свои + проекты
+  // участия; service-key — проекция `allowedProjects` до RBAC, инвариант 21).
+  app.route('/api/v2/search', createSearchRoutes({
+    requireAuth: auth.requireAuth,
+    scope: scopeGuard,
+    sessionManager,
+    projectStore,
+    resolveUserId: async (c) => (await auth.getCurrentUser(c))?.id ?? '',
+    resolveElevated: (c) =>
+      auth.isAdmin(c as never) || auth.hasRole(c as never, 'LEAD'),
+    resolveMemberProjectIds: async (c, userId) => {
+      const user = await auth.getCurrentUser(c);
+      const groups = groupsOf(user);
+      return resolveVisibleProjectIds(projectStore, { userId, ...(groups ? { groups } : {}) });
+    },
+    resolveViewerGroups: (c) => groupsOf(c.get('user') as User | undefined),
+  }));
 
   // PROP-154 (Ф2): per-user настройки UI (`GET/PUT /api/v2/user-settings`; pin —
   // `POST /sessions/:id/pin`, favorite — `POST /projects/:id/favorite` в рутах

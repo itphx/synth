@@ -16,6 +16,7 @@ import { TerminalView } from '../terminal/TerminalView'
 import { TerminalSessionView } from '../terminal/TerminalSessionView'
 import { ProcessLogTab } from '../processes/ProcessLogTab'
 import { BlockingLogTab } from '../processes/BlockingLogTab'
+import { ChatSearchLayer } from '../chat/search/ChatSearchLayer'
 
 function EmptyState() {
   const { t } = useI18n()
@@ -106,8 +107,10 @@ export function CenterPanel() {
   return (
     <main className="flex flex-1 flex-col overflow-hidden">
       <CenterTabs />
-      <div className="flex flex-1 overflow-hidden">
+      <div className="relative flex flex-1 overflow-hidden">
         {renderTabContent()}
+        {/* Плавающая панель поиска поверх контента (любая вкладка). */}
+        <ChatSearchLayer />
       </div>
     </main>
   )

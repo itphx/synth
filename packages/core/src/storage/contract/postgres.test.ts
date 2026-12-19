@@ -49,6 +49,7 @@ import {
   describeSecretPatternRepository,
   describeServiceKeyRepository,
   describeSessionRepository,
+  describeSessionSearchContract,
   describeSettingsRepository,
   describeSkillBundleRepository,
   describeSkillRepository,
@@ -196,6 +197,7 @@ describePg('контрактные тесты PostgreSQL-драйвера (ун�
   });
 
   describeSessionRepository('PG → SessionRepository', () => makePort('sessions'));
+  describeSessionSearchContract('PG → SessionRepository.searchMessages', () => makePort('sessions'));
   describeProjectRepository('PG → ProjectRepository', () => makePort('projects'));
   describeProfileRepository('PG → ProfileRepository', () => makePort('profiles'));
   describeSettingsRepository('PG → SettingsRepository', () => makePort('settings'));

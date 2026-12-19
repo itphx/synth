@@ -45,6 +45,12 @@ export type ChatDensity = 'normal' | 'compact'
 export type ChatViewMode = 'detailed' | 'feed'
 
 /**
+ * Область серверного поиска: текущая сессия, проект или весь инстанс.
+ * Персистится (последний выбор пользователя), по умолчанию — `session`.
+ */
+export type ChatSearchScope = 'session' | 'project' | 'all'
+
+/**
  * Ширина чтения markdown в просмотрщике файла.
  *
  * `column` — колонка ограниченной ширины (комфортная длина строки ~108 символов,
@@ -381,6 +387,23 @@ interface UIStore {
   /** Вид ленты чата (персистится; см. `ChatViewMode`). */
   chatViewMode: ChatViewMode
   setChatViewMode: (mode: ChatViewMode) => void
+
+  /** Рейлы-навигаторы по ленте чата (минимап; персистится, по умолчанию включены). */
+  chatNavigatorEnabled: boolean
+  setChatNavigatorEnabled: (enabled: boolean) => void
+
+  /** Плавающая панель поиска (runtime, не персистится). */
+  chatSearchOpen: boolean
+  /** Nonce запроса фокуса в поле поиска (растёт при каждом открытии). */
+  chatSearchFocusRequest: number
+  /** Область поиска (персистится; по умолчанию — текущая сессия). */
+  chatSearchScope: ChatSearchScope
+  openChatSearch: () => void
+  closeChatSearch: () => void
+  setChatSearchScope: (scope: ChatSearchScope) => void
+  /** «Перейти к сообщению после открытия сессии» (результат глобального поиска). */
+  pendingMessageFocus: { sessionId: string; messageId: string } | null
+  setPendingMessageFocus: (value: { sessionId: string; messageId: string } | null) => void
 
   /**
    * Рендер сообщений пользователя (персистится; см. `UserMessageMarkdown`).
@@ -834,6 +857,22 @@ export const useUIStore = create<UIStore>()(
         set({ chatViewMode: mode })
       },
 
+      chatNavigatorEnabled: true,
+      setChatNavigatorEnabled: (enabled) => set({ chatNavigatorEnabled: enabled }),
+
+      chatSearchOpen: false,
+      chatSearchFocusRequest: 0,
+      chatSearchScope: 'session',
+      openChatSearch: () =>
+        set((state) => ({
+          chatSearchOpen: true,
+          chatSearchFocusRequest: state.chatSearchFocusRequest + 1,
+        })),
+      closeChatSearch: () => set({ chatSearchOpen: false }),
+      setChatSearchScope: (scope) => set({ chatSearchScope: scope }),
+      pendingMessageFocus: null,
+      setPendingMessageFocus: (value) => set({ pendingMessageFocus: value }),
+
       userMessageMarkdown: 'markdown',
       setUserMessageMarkdown: (mode) => {
         explicitChatDisplay.userMessageMarkdown = true
@@ -970,6 +1009,8 @@ export const useUIStore = create<UIStore>()(
         settingsShowAdvanced: state.settingsShowAdvanced,
         chatDensity: state.chatDensity,
         chatViewMode: state.chatViewMode,
+        chatNavigatorEnabled: state.chatNavigatorEnabled,
+        chatSearchScope: state.chatSearchScope,
         userMessageMarkdown: state.userMessageMarkdown,
         mermaidRenderingMode: state.mermaidRenderingMode,
         fileViewerWidth: state.fileViewerWidth,
@@ -1003,6 +1044,13 @@ export const useUIStore = create<UIStore>()(
           chatDensity: p?.chatDensity === 'compact' ? 'compact' : 'normal',
           // `feed` — только явное сохранённое значение, иначе подробный вид.
           chatViewMode: p?.chatViewMode === 'feed' ? 'feed' : 'detailed',
+          // Рейлы-навигаторы: выключены только явным сохранённым `false`.
+          chatNavigatorEnabled: p?.chatNavigatorEnabled !== false,
+          // Область поиска: только явные сохранённые значения, иначе сессия.
+          chatSearchScope:
+            p?.chatSearchScope === 'project' || p?.chatSearchScope === 'all'
+              ? (p.chatSearchScope as ChatSearchScope)
+              : 'session',
           // Рендер сообщений пользователя: только явное сохранённое значение,
           // иначе разметка markdown (значение по умолчанию).
           userMessageMarkdown: p?.userMessageMarkdown === 'plain' ? 'plain' : 'markdown',

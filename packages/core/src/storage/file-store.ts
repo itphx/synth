@@ -5,6 +5,8 @@ import { atomicWrite, safeJsonParse, AsyncLock, generateId, makeTextPart, buildC
 import type {
   MessagesPage,
   MessagesPageOptions,
+  MessageSearchOptions,
+  MessageSearchPage,
   MutateHistoryOptions,
   MutateHistoryResult,
   MutateMessageOptions,
@@ -18,6 +20,7 @@ import type {
 import { findMessageIndex, isStaleDraftWrite, prepareMessageForAppend, prepareMessageForUpdate } from './message-write.js';
 import { assignMissingOrd, maxOrdOf, mergeSessionMeta, normalizeMessageSeq, toSessionMeta } from './session-meta.js';
 import { selectMessagePage } from '../sessions/message-page.js';
+import { normalizeSearchQuery, searchMessagesInList } from '../sessions/search.js';
 import {
   findMessageById,
   selectMessagesTail,
@@ -1462,6 +1465,20 @@ export class FileStore implements SessionRepository {
     const session = await this.load(sessionId);
     if (!session) return null;
     return selectMessagePage(session.messages, opts.limit, opts.before);
+  }
+
+  /**
+   * Поиск по истории сессии (порт `SessionRepository.searchMessages`):
+   * файловая реализация читает документ целиком и ищет в памяти
+   * (`searchMessagesInList`) — поведение то же, что у SQL-реализации.
+   */
+  async searchMessages(
+    sessionId: string,
+    opts: MessageSearchOptions,
+  ): Promise<MessageSearchPage | null> {
+    const session = await this.load(sessionId);
+    if (!session) return null;
+    return searchMessagesInList(session.messages, normalizeSearchQuery(opts.query), opts);
   }
 
   /**

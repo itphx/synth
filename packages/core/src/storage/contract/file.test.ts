@@ -44,6 +44,7 @@ import {
   describeSecretPatternRepository,
   describeServiceKeyRepository,
   describeSessionRepository,
+  describeSessionSearchContract,
   describeSettingsRepository,
   describeSkillBundleRepository,
   describeSkillRepository,
@@ -126,6 +127,9 @@ async function tmp(): Promise<string> {
 
 describe('контрактные тесты файловых реализаций портов', () => {
   describeSessionRepository('FileStore → SessionRepository', async () => ({
+    repo: new FileStore({ dataDir: await tmp() }),
+  }));
+  describeSessionSearchContract('FileStore → SessionRepository.searchMessages', async () => ({
     repo: new FileStore({ dataDir: await tmp() }),
   }));
 

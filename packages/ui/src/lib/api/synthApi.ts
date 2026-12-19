@@ -74,6 +74,7 @@ import { terminalsApi } from './terminals'
 import { terminalSettingsApi } from './terminalSettings'
 import { timersApi } from './timers'
 import { secretsApi } from './secrets'
+import { searchApi } from './search'
 
 export type { EntityOrigin } from './common'
 export type {
@@ -878,4 +879,7 @@ export const synthApi = {
   // PROP-154 (Ф2): per-user настройки UI (закреплённые сессии/избранные
   // проекты/режим сортировки дерева) — имена с префиксом домена.
   ...userSettingsApi,
+  // Серверный полнотекстовый поиск: имена домена уникальны
+  // (`searchSessionMessages`/`searchGlobal`).
+  ...searchApi,
 }

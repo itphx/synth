@@ -4,7 +4,7 @@
   "errorThreshold": 3000,
   "code": {
     "packages/backend/src/app/deps.ts": 1927,
-    "packages/backend/src/app/mount-routes.ts": 2517,
+    "packages/backend/src/app/mount-routes.ts": 2541,
     "packages/backend/src/app/orchestrator-services.ts": 957,
     "packages/backend/src/routes/sessions.ts": 1215,
     "packages/core/src/cli/memory-commands.ts": 944,
@@ -70,7 +70,7 @@
     "packages/core/src/execution/router.ts": 954,
     "packages/core/src/git/git-service.ts": 874,
     "packages/core/src/git/ssh-env.ts": 813,
-    "packages/core/src/index.ts": 4239,
+    "packages/core/src/index.ts": 4252,
     "packages/core/src/main.ts": 1959,
     "packages/core/src/maintenance/doctor.ts": 1819,
     "packages/core/src/maintenance/storage-migrate.ts": 1234,
@@ -85,7 +85,7 @@
     "packages/core/src/security/tls.ts": 839,
     "packages/core/src/server/app.ts": 972,
     "packages/core/src/server/app/deps.ts": 1893,
-    "packages/core/src/server/app/mount-routes.ts": 2177,
+    "packages/core/src/server/app/mount-routes.ts": 2192,
     "packages/core/src/server/app/orchestrator-services.ts": 951,
     "packages/core/src/server/app/ws-events.ts": 961,
     "packages/core/src/server/openapi/public-openapi.ts": 1324,
@@ -103,14 +103,14 @@
     "packages/core/src/server/routes/queue.ts": 894,
     "packages/core/src/server/routes/secrets.ts": 1106,
     "packages/core/src/server/routes/sessions-prompt.ts": 1524,
-    "packages/core/src/server/routes/sessions.ts": 2133,
+    "packages/core/src/server/routes/sessions.ts": 2155,
     "packages/core/src/server/routes/settings.ts": 2679,
     "packages/core/src/server/routes/terminals.ts": 945,
     "packages/core/src/server/serialize.ts": 948,
-    "packages/core/src/sessions/manager.ts": 2287,
+    "packages/core/src/sessions/manager.ts": 2308,
     "packages/core/src/sessions/move-service.ts": 1041,
     "packages/core/src/storage/contract/principals.ts": 2302,
-    "packages/core/src/storage/file-store.ts": 1715,
+    "packages/core/src/storage/file-store.ts": 1732,
     "packages/core/src/storage/memory/content.ts": 901,
     "packages/core/src/storage/memory/events.ts": 886,
     "packages/core/src/storage/memory/settings.ts": 976,
@@ -138,7 +138,7 @@
     "packages/shared/src/types/session.ts": 848,
     "packages/storage-postgres/src/ports/content.ts": 2386,
     "packages/storage-postgres/src/ports/sessions-mapping.ts": 937,
-    "packages/storage-postgres/src/ports/sessions.ts": 1551,
+    "packages/storage-postgres/src/ports/sessions.ts": 1712,
     "packages/storage-postgres/src/ports/vault-secrets.ts": 811,
     "packages/synth/src/cli.ts": 1474,
     "packages/ui/src/components/admin/AgentsPanel.tsx": 1213,
@@ -150,8 +150,8 @@
     "packages/ui/src/components/auth/LoginForm.tsx": 811,
     "packages/ui/src/components/chat/ChatInput.tsx": 1998,
     "packages/ui/src/components/chat/ChatMessage.tsx": 2349,
-    "packages/ui/src/components/chat/ChatTab.tsx": 1391,
-    "packages/ui/src/components/chat/MessageList.tsx": 1377,
+    "packages/ui/src/components/chat/ChatTab.tsx": 1465,
+    "packages/ui/src/components/chat/MessageList.tsx": 1332,
     "packages/ui/src/components/chat/ModelSelector.tsx": 1276,
     "packages/ui/src/components/panels/ProcessesTab.tsx": 1044,
     "packages/ui/src/components/panels/ProjectTab.tsx": 807,
@@ -177,9 +177,9 @@
     "packages/ui/src/contexts/ThemeSystemContext.tsx": 834,
     "packages/ui/src/lib/api/projects.ts": 967,
     "packages/ui/src/lib/api/sessions.ts": 1200,
-    "packages/ui/src/lib/api/synthApi.ts": 881,
-    "packages/ui/src/lib/i18n/messages/en.ts": 7485,
-    "packages/ui/src/lib/i18n/messages/ru.ts": 8396,
+    "packages/ui/src/lib/api/synthApi.ts": 885,
+    "packages/ui/src/lib/i18n/messages/en.ts": 7519,
+    "packages/ui/src/lib/i18n/messages/ru.ts": 8430,
     "packages/ui/src/lib/settings-catalog.ts": 3391,
     "packages/ui/src/lib/theme/cssGenerator.ts": 801,
     "packages/ui/src/stores/chatStore.ts": 1856,
@@ -187,16 +187,16 @@
     "packages/ui/src/stores/transport/history.ts": 728,
     "packages/ui/src/stores/transport/queue.ts": 432,
     "packages/ui/src/stores/transportStore.ts": 387,
-    "packages/ui/src/stores/useUIStore.ts": 1037,
+    "packages/ui/src/stores/useUIStore.ts": 1085,
     "scripts/offline-bundle.mjs": 1062,
     "scripts/security-gate.mjs": 927
   },
   "tests": {
-    "packages/backend/src/app/route-access-census.test.ts": 1040,
+    "packages/backend/src/app/route-access-census.test.ts": 1043,
     "packages/backend/src/routes/llm.test.ts": 1129,
     "packages/backend/src/routes/mcp-registry.test.ts": 1026,
     "packages/backend/src/routes/projects.test.ts": 857,
-    "packages/backend/src/routes/session-idor-matrix.test.ts": 2124,
+    "packages/backend/src/routes/session-idor-matrix.test.ts": 2127,
     "packages/backend/src/routes/sessions-access.test.ts": 864,
     "packages/backend/src/routes/sessions.test.ts": 1350,
     "packages/core/src/budgets/evaluator.test.ts": 851,
@@ -328,15 +328,15 @@
   "exceptions": {
     "packages/ui/src/lib/i18n/messages/ru.ts": {
       "reason": "Декларативный каталог переводов (плоская таблица ключ→строка), не логика. Делить по секциям можно, но тогда ключи перестанут быть видны одним поиском, а рост каталога и так виден в диффе.",
-      "ceiling": 8396
+      "ceiling": 8430
     },
     "packages/ui/src/lib/i18n/messages/en.ts": {
       "reason": "EN-пара каталога переводов: та же плоская таблица, что ru.ts, и должна оставаться с ним структурно симметричной (иначе расхождения переводов не видны при ревью).",
-      "ceiling": 7485
+      "ceiling": 7519
     },
     "packages/core/src/index.ts": {
       "reason": "Barrel публичного API пакета: список реэкспортов без логики. Делить на несколько barrel'ов — менять публичную точку входа @itphx/synth-core (ломающее изменение для потребителей).",
-      "ceiling": 4239
+      "ceiling": 4252
     },
     "packages/core/src/storage/runtime-settings.ts": {
       "reason": "Слой runtime-настроек: доменные секции + Zod-схемы + live-резолверы в одном модуле намеренно (единый источник приоритета env > runtime > config). Делится по секциям, но это отдельная волна по слою хранения.",
