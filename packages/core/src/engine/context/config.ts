@@ -887,6 +887,40 @@ export class ContextConfig implements ContextFileRepository {
   }
 
   /**
+   * Заголовок и инструкция блока `tools.catalog` (режим предъявления тулов
+   * `search`). Файлы: prompts/system/TOOLS_CATALOG.{lang}.md — только
+   * локализованные. Override через {userDataDir}/user/system/. Возвращает
+   * null, если файл не найден (неизвестный язык).
+   */
+  getToolsCatalog(language = 'ru'): string | null {
+    const stem = 'TOOLS_CATALOG';
+
+    // 1. Пользовательский override system-категории
+    const override = this._readOverridePair('system', `${stem}.md`, stem, language);
+    if (override) return override;
+
+    // 2. Встроенный prompts/system/TOOLS_CATALOG.{lang}.md
+    return this._readPrompt(stem, 'system', language);
+  }
+
+  /**
+   * Mode-заметка к каталогу для режима `plan` (поиск покажет только
+   * инструменты, доступные в этом режиме). Файлы:
+   * prompts/system/TOOLS_CATALOG_PLAN.{lang}.md — только локализованные.
+   * Override через {userDataDir}/user/system/. Возвращает null, если файла нет.
+   */
+  getToolsCatalogPlan(language = 'ru'): string | null {
+    const stem = 'TOOLS_CATALOG_PLAN';
+
+    // 1. Пользовательский override system-категории
+    const override = this._readOverridePair('system', `${stem}.md`, stem, language);
+    if (override) return override;
+
+    // 2. Встроенный prompts/system/TOOLS_CATALOG_PLAN.{lang}.md
+    return this._readPrompt(stem, 'system', language);
+  }
+
+  /**
    * ADR-034: инструкция классификации задачи (вызов `classify_conversation`).
    * Файлы: prompts/system/CLASSIFICATION.{lang}.md — только локализованные.
    * Override через {userDataDir}/user/system/ — стандартный механизм

@@ -18,7 +18,3 @@ Execute the task and make changes. If confirmation is required — request it vi
 and wait for the answer; do not perform denied (deny) actions.
 Plan when necessary right in act mode: the plan via `plan_write`, steps in the todo list via
 `todo_add`. After completing a step, update its status in the todo list (`todo_update`).
-
-[TOOL SEARCH]
-If `tool_search` is available, some tools are not loaded into the request: find the one you need via
-`tool_search` (by name or description). In act mode the search shows all tools available to the agent.

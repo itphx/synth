@@ -20,6 +20,7 @@ import type {
   PromptManifestStatus,
   PromptTier,
   Session,
+  SessionMode,
   StickyNote,
   ToolsMode,
   ToolsPolicy,
@@ -416,6 +417,11 @@ export interface ComposerContext {
    * `tools.catalog` не добавляется.
    */
   toolsCatalog?: ComposerToolsCatalog;
+  /**
+   * Режим сессии (`plan`/`act`/`yolo`): в `plan` к блоку `tools.catalog`
+   * добавляется mode-заметка (`TOOLS_CATALOG_PLAN`). Не задан — без заметки.
+   */
+  sessionMode?: SessionMode;
   /**
    * ADR-071 §2.1: описания MCP-инструментов активных серверов сессии (слой
    * `mcp.tools`, volatile). В system-текст не входят; входят в `totalChars`, но
@@ -999,7 +1005,7 @@ export class SystemPromptComposer {
         key: 'tools.catalog',
         tier: 'volatile',
         order: 60,
-        content: this._buildToolsCatalogBlock(ctx.toolsCatalog, lang),
+        content: this._buildToolsCatalogBlock(ctx.toolsCatalog, lang, ctx.sessionMode),
         provenance: 'tools.catalog',
       });
     }
@@ -1297,11 +1303,22 @@ export class SystemPromptComposer {
    * Группы с `usage = 0` (новая сессия) схлопываются первыми — это и есть
    * fallback на «размер».
    */
-  private _buildToolsCatalogBlock(catalog: ComposerToolsCatalog, lang: string): string {
+  private _buildToolsCatalogBlock(
+    catalog: ComposerToolsCatalog,
+    lang: string,
+    sessionMode?: SessionMode,
+  ): string {
     const en = lang === 'en';
-    const header = en
+    // Заголовок и инструкция — системный контекстный файл
+    // (`prompts/system/TOOLS_CATALOG.{lang}.md`); fallback — прежний текст.
+    const fallbackHeader = en
       ? '[TOOLS CATALOG]\n\nThe tools below are not loaded into the request. Use `tool_search` to find and load the one you need.'
       : '[КАТАЛОГ ИНСТРУМЕНТОВ]\n\nИнструменты ниже не загружены в запрос. Используй `tool_search`, чтобы найти и загрузить нужный.';
+    const baseHeader = this._contextConfig?.getToolsCatalog(lang) ?? fallbackHeader;
+    const planNote = sessionMode === 'plan'
+      ? this._contextConfig?.getToolsCatalogPlan(lang)
+      : null;
+    const header = planNote ? `${baseHeader}\n\n${planNote}` : baseHeader;
     const usageOf = (group: ComposerToolsCatalogGroup): number => group.usage ?? 0;
     // Порядок показа: чаще используемые — первыми; равенство — размер desc,
     // затем label asc (детерминизм).

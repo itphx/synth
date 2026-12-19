@@ -67,6 +67,8 @@ export function stubContextFiles(
     getPlanModePrompt: (): string | null => null,
     getPlanGuide: (): string | null => null,
     getModePolicy: (): string | null => null,
+    getToolsCatalog: (): string | null => null,
+    getToolsCatalogPlan: (): string | null => null,
     getClassificationInstructions: (): string => '',
     ...overrides,
   };

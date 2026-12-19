@@ -111,5 +111,16 @@ export interface ContextFileRepository {
   ): string | null;
   getPlanGuide(language?: string): string | null;
   getModePolicy(language?: string): string | null;
+  /**
+   * Заголовок и инструкция блока `tools.catalog` (режим предъявления тулов
+   * `search`): `prompts/system/TOOLS_CATALOG.{lang}.md`. `null` — файла нет
+   * (composer берёт встроенный fallback).
+   */
+  getToolsCatalog(language?: string): string | null;
+  /**
+   * Mode-заметка к каталогу для режима `plan`
+   * (`prompts/system/TOOLS_CATALOG_PLAN.{lang}.md`). `null` — файла нет.
+   */
+  getToolsCatalogPlan(language?: string): string | null;
   getClassificationInstructions(language?: string): string;
 }

@@ -410,6 +410,8 @@ export interface ProcessSetupDeps {
     mcpPolicy: Exclude<ToolsPolicy, 'auto'>;
     toolsMode?: Exclude<ToolsMode, 'auto'>;
     toolsCatalog?: ComposerToolsCatalog;
+    /** Режим сессии (`plan`/`act`/`yolo`) — mode-заметка каталога в `plan`. */
+    sessionMode?: SessionMode;
     tokenRatio: number;
     mcpServers?: ComposerMcpServer[];
     project?: Project | null;
@@ -986,7 +988,7 @@ export async function runProcessSetup(
     projectRoot,
     // ADR-071 §2.3: `toolsPolicy` влияет на тир `tools`, `mcpPolicy` — на
     // инструкцию `tools.guide`; MCP-блоки всегда volatile.
-    toolsPolicy, mcpPolicy, toolsMode, toolsCatalog, tokenRatio,
+    toolsPolicy, mcpPolicy, toolsMode, toolsCatalog, sessionMode, tokenRatio,
     // ADR-071 §2.2: блоки `mcp.servers`/`mcp.status` — все серверы эффективного набора.
     mcpServers: deps.collectComposerMcpServers(mcpDecisions),
     // ADR-071 §2.4: уже загруженный проект — Composer не читает хранилище.

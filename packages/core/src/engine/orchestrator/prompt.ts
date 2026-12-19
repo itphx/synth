@@ -304,7 +304,17 @@ export function buildToolSelection(
     : requestedMode;
   const loaded = new Set(session.settings.deferredToolsLoaded ?? []);
   const select = (): ReturnType<ToolRegistry['selectForSession']> => {
-    if (toolsMode === 'direct') return allowed;
+    if (toolsMode === 'direct') {
+      // В `direct` все тулы уже в запросе — `tool_search` бесполезен и не
+      // показывается модели (в `search` остаётся как always-on).
+      const keepDirect = (tool: { function: { name: string } }): boolean =>
+        tool.function.name !== 'tool_search';
+      return {
+        builtin: allowed.builtin.filter(keepDirect),
+        plugin: allowed.plugin.filter(keepDirect),
+        mcp: allowed.mcp.filter(keepDirect),
+      };
+    }
     // `search`: always-on набор остаётся, deferred — только загруженные.
     const keep = (tool: ToolDefinition): boolean =>
       isAlwaysOnTool(tool) || loaded.has(tool.name);
@@ -355,6 +365,8 @@ export function buildComposerContext(
     mcpPolicy: Exclude<ToolsPolicy, 'auto'>;
     toolsMode?: Exclude<ToolsMode, 'auto'>;
     toolsCatalog?: ComposerToolsCatalog;
+    /** Режим сессии (`plan`/`act`/`yolo`) — mode-заметка каталога в `plan`. */
+    sessionMode?: SessionMode;
     tokenRatio: number;
     mcpServers?: ComposerMcpServer[];
     project?: Project | null;
@@ -384,7 +396,7 @@ export function buildComposerContext(
 ): ComposerContext {
   const {
     session, agentDef, effectiveAgentRole, workingDir, projectRoot, language, summaryContent,
-    toolsPolicy, mcpPolicy, toolsMode, toolsCatalog, tokenRatio, mcpServers, project, toolSelection, debugCollector,
+    toolsPolicy, mcpPolicy, toolsMode, toolsCatalog, sessionMode, tokenRatio, mcpServers, project, toolSelection, debugCollector,
     skillsCatalog, instructions, schedulerActive, interviewEligible, schedulerCurrentTurn,
     query, turnId, backgroundAvailable,
   } = args;
@@ -447,6 +459,7 @@ export function buildComposerContext(
     mcpPolicy,
     ...(toolsMode ? { toolsMode } : {}),
     ...(toolsCatalog ? { toolsCatalog } : {}),
+    ...(sessionMode ? { sessionMode } : {}),
     // Долги Д3: бюджет символов плагинного блока (иначе — дефолт композера).
     ...(source.promptBlockMaxChars !== undefined
       ? { promptBlockMaxChars: source.promptBlockMaxChars }
@@ -750,7 +763,7 @@ export async function getPromptInfo(
   const schedulerActive = await source.resolveSchedulerActive(session);
   const ctx: ComposerContext = buildComposerContext(source, {
     session, agentDef, effectiveAgentRole, workingDir, projectRoot, language, summaryContent,
-    toolsPolicy, mcpPolicy, toolsMode, toolsCatalog, tokenRatio,
+    toolsPolicy, mcpPolicy, toolsMode, toolsCatalog, sessionMode, tokenRatio,
     // ADR-071 §2.2: блоки `mcp.servers`/`mcp.status` — все серверы эффективного набора.
     mcpServers: collectComposerMcpServers(source, mcpDecisions),
     project,

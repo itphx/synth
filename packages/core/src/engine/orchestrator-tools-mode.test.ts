@@ -251,6 +251,8 @@ describe('ChatOrchestrator — режим предъявления тулов (t
     expect(names).toContain('git_status');
     expect(names).toContain('web_fetch');
     expect(names).toContain('pipeline_list');
+    // `tool_search` в direct бесполезен (все тулы уже в запросе) — не показывается.
+    expect(names).not.toContain('tool_search');
   });
 
   it('auto: число допустимых тулов выше порога → search', async () => {
@@ -272,6 +274,7 @@ describe('ChatOrchestrator — режим предъявления тулов (t
     const names = toolNames();
     expect(names).toContain('git_status');
     expect(names).toContain('web_fetch');
+    expect(names).not.toContain('tool_search');
   });
 
   it('per-session override перекрывает глобальный режим', async () => {

@@ -401,6 +401,14 @@ export class MemoryContextFileRepository implements ContextFileRepository {
     return null;
   }
 
+  getToolsCatalog(): string | null {
+    return null;
+  }
+
+  getToolsCatalogPlan(): string | null {
+    return null;
+  }
+
   getClassificationInstructions(): string {
     return '';
   }

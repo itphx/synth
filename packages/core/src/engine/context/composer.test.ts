@@ -1087,6 +1087,45 @@ describe('SystemPromptComposer', () => {
       expect(composed.system).toContain('tool_search');
     });
 
+    it('заголовок каталога берётся из системного контекстного файла (TOOLS_CATALOG)', async () => {
+      const composer = makeComposer({
+        contextConfig: makeContextConfig({
+          getToolsCatalog: () => '[TOOLS CATALOG FILE]\n\nИщи через tool_search.',
+        }),
+      });
+      const session = makeSession();
+      const composed = await composer.compose(
+        makeCtx(session, { toolsMode: 'search', toolsCatalog: catalog }),
+      );
+      expect(composed.system).toContain('[TOOLS CATALOG FILE]');
+      expect(composed.system).not.toContain('[КАТАЛОГ ИНСТРУМЕНТОВ]');
+      expect(composed.system).toContain('## git_read');
+    });
+
+    it('plan: к каталогу добавляется mode-заметка (TOOLS_CATALOG_PLAN)', async () => {
+      const composer = makeComposer({
+        contextConfig: makeContextConfig({
+          getToolsCatalog: () => '[TOOLS CATALOG FILE]',
+          getToolsCatalogPlan: () => '[TOOLS CATALOG PLAN NOTE]',
+        }),
+      });
+      const session = makeSession();
+      const planComposed = await composer.compose(
+        makeCtx(session, { toolsMode: 'search', toolsCatalog: catalog, sessionMode: 'plan' }),
+      );
+      expect(planComposed.system).toContain('[TOOLS CATALOG PLAN NOTE]');
+      const block = planComposed.blocks.find((b) => b.key === 'tools.catalog')!.content;
+      expect(block.indexOf('[TOOLS CATALOG FILE]')).toBeLessThan(
+        block.indexOf('[TOOLS CATALOG PLAN NOTE]'),
+      );
+
+      // Вне plan mode-заметки нет.
+      const actComposed = await composer.compose(
+        makeCtx(session, { toolsMode: 'search', toolsCatalog: catalog, sessionMode: 'act' }),
+      );
+      expect(actComposed.system).not.toContain('[TOOLS CATALOG PLAN NOTE]');
+    });
+
     it('бюджет: длинный каталог деградирует до имён и «… N more; use tool_search»', async () => {
       const composer = makeComposer();
       const session = makeSession();

@@ -20,7 +20,3 @@ Be especially careful about the consequences of changes — no confirmation is r
 verify results yourself and do not perform explicitly denied (deny) operations.
 Maintain the todo list: plan when necessary, execute steps and update their statuses
 immediately (`todo_update`) — do not leave finished steps in their old state.
-
-[TOOL SEARCH]
-If `tool_search` is available, some tools are not loaded into the request: find the one you need via
-`tool_search` (by name or description). In yolo mode the search shows all tools available to the agent.

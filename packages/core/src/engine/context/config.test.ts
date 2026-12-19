@@ -397,6 +397,46 @@ describe('ContextConfig.getModePolicy (ADR-070 §3.1)', () => {
   });
 });
 
+describe('ContextConfig.getToolsCatalog / getToolsCatalogPlan', () => {
+  let userDataDir: string;
+
+  beforeEach(async () => {
+    userDataDir = await mkdtemp(join(tmpdir(), 'synth-tools-catalog-'));
+  });
+
+  afterEach(async () => {
+    await rm(userDataDir, { recursive: true, force: true });
+  });
+
+  it('getToolsCatalog: ru → [КАТАЛОГ ИНСТРУМЕНТОВ], en → [TOOLS CATALOG], fr → null', async () => {
+    const config = new ContextConfig({ userDataDir });
+    const ru = config.getToolsCatalog('ru');
+    expect(ru).not.toBeNull();
+    expect(ru!).toContain('[КАТАЛОГ ИНСТРУМЕНТОВ]');
+    expect(ru!).toContain('tool_search');
+    const en = config.getToolsCatalog('en');
+    expect(en).not.toBeNull();
+    expect(en!).toContain('[TOOLS CATALOG]');
+    expect(config.getToolsCatalog('fr')).toBeNull();
+  });
+
+  it('getToolsCatalogPlan: ru/en — mode-заметка, fr → null', async () => {
+    const config = new ContextConfig({ userDataDir });
+    expect(config.getToolsCatalogPlan('ru')).toContain('В режиме plan');
+    expect(config.getToolsCatalogPlan('en')).toContain('In plan mode');
+    expect(config.getToolsCatalogPlan('fr')).toBeNull();
+  });
+
+  it('override из system-категории приоритетнее встроенного', async () => {
+    await mkdir(join(userDataDir, 'user', 'system'), { recursive: true });
+    await writeFile(join(userDataDir, 'user', 'system', 'TOOLS_CATALOG.md'), 'СВОЙ КАТАЛОГ', 'utf-8');
+    await writeFile(join(userDataDir, 'user', 'system', 'TOOLS_CATALOG_PLAN.md'), 'СВОЯ ЗАМЕТКА', 'utf-8');
+    const config = new ContextConfig({ userDataDir });
+    expect(config.getToolsCatalog('ru')).toBe('СВОЙ КАТАЛОГ');
+    expect(config.getToolsCatalogPlan('ru')).toBe('СВОЯ ЗАМЕТКА');
+  });
+});
+
 describe('ContextConfig.getSchedulerNotice (ADR-051)', () => {
   let userDataDir: string;
 

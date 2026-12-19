@@ -282,6 +282,14 @@ export class PgContextFileRepository implements ContextFileRepository, ContextOv
     return this._config.getModePolicy(language);
   }
 
+  getToolsCatalog(language?: string): string | null {
+    return this._config.getToolsCatalog(language);
+  }
+
+  getToolsCatalogPlan(language?: string): string | null {
+    return this._config.getToolsCatalogPlan(language);
+  }
+
   getClassificationInstructions(language?: string): string {
     return this._config.getClassificationInstructions(language);
   }

@@ -133,10 +133,10 @@
 <!-- code-metrics: packages/core/src/engine/orchestrator/context-flow.ts = 419 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/grants.ts = 442 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/misc.ts = 803 -->
-<!-- code-metrics: packages/core/src/engine/orchestrator/prompt.ts = 822 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator/prompt.ts = 835 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/persistence-turn.ts = 506 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/media.ts = 630 -->
-<!-- code-metrics: packages/core/src/engine/orchestrator/deps-wiring.ts = 904 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator/deps-wiring.ts = 906 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/deps-wiring-turn.ts = 753 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/types.ts = 223 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/options.ts = 585 -->

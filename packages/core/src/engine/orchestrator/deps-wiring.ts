@@ -195,6 +195,8 @@ export interface OrchestratorDepsSource {
     mcpPolicy: Exclude<ToolsPolicy, 'auto'>;
     toolsMode?: Exclude<ToolsMode, 'auto'>;
     toolsCatalog?: ComposerToolsCatalog;
+    /** Режим сессии (`plan`/`act`/`yolo`) — mode-заметка каталога в `plan`. */
+    sessionMode?: SessionMode;
     tokenRatio: number;
     mcpServers?: ComposerMcpServer[];
     project?: Project | null;

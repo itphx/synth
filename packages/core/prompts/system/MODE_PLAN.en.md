@@ -20,8 +20,3 @@ compose a detailed project plan (via `plan_write` and `plan_read`) and finish pl
 to switch to act mode. The plan must be specific: steps, critical files, verification method.
 Compose the plan via `plan_write` and break the work into concrete steps in the todo list
 (`todo_add`/`todo_write`).
-
-[TOOL SEARCH]
-If `tool_search` is available, some tools are not loaded into the request: find the one you need via
-`tool_search` (by name or description). In plan mode the search shows only tools available in this mode —
-file writes remain blocked.
