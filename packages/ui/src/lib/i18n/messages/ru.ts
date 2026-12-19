@@ -5038,6 +5038,18 @@ export const dict = {
   'diagnostics.history.summary':
     'Хвост истории сессии {id} (последние {tail} из {total} сообщений):\n{json}',
   'diagnostics.history.empty': 'В истории сессии {id} нет сообщений.',
+  'diagnostics.debug.summary':
+    'Отладочные данные сообщения {message_id} (сессия {session_id}):\n{json}',
+  'diagnostics.debug.section':
+    'Секция отладки «{section}» сообщения {message_id}:\n{json}',
+  'diagnostics.debug.no_debug_data':
+    'У сообщения {message_id} нет отладочных данных (отладка выключена или сообщение создано без неё).',
+  'diagnostics.debug.no_debug_messages':
+    'В сессии {id} нет сообщений с отладочными данными (отладка выключена или ни одно сообщение не создано с ней).',
+  'diagnostics.debug.message_not_found':
+    'Сообщение {message_id} не найдено в сессии {session_id}',
+  'diagnostics.debug.section_missing':
+    'Секции «{section}» нет в отладочных данных сообщения {message_id}. Доступные секции: {sections}',
 
   // --- Секреты vault (ADR-151) ---
   // Тулы `synth_secret_*`: значение секрета не возвращается ни одним ответом —

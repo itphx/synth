@@ -255,7 +255,7 @@ export const TOOL_CAPABILITY_META: Record<string, { label: string; description: 
   [ToolCapability.DIAGNOSTICS]: {
     label: 'Диагностика сессий',
     description:
-      'synth_session_inspect, synth_permission_journal, synth_session_pending, synth_session_history (только чтение)',
+      'synth_session_inspect, synth_permission_journal, synth_session_pending, synth_session_history, synth_session_debug (только чтение)',
   },
   [ToolCapability.SECRETS]: {
     label: 'Секреты (vault)',

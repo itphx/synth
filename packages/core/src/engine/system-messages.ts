@@ -1175,6 +1175,18 @@ export const SYSTEM_MESSAGES = {
   'diagnostics.history.summary':
     'History tail of session {id} (last {tail} of {total} messages):\n{json}',
   'diagnostics.history.empty': 'Session {id} has no messages yet.',
+  'diagnostics.debug.summary':
+    'Debug data of message {message_id} (session {session_id}):\n{json}',
+  'diagnostics.debug.section':
+    'Debug section "{section}" of message {message_id}:\n{json}',
+  'diagnostics.debug.no_debug_data':
+    'Message {message_id} has no debug data (debug is disabled or the message was produced without debug enabled).',
+  'diagnostics.debug.no_debug_messages':
+    'Session {id} has no messages with debug data (debug is disabled or no message was produced with debug enabled).',
+  'diagnostics.debug.message_not_found':
+    'Error: message {message_id} not found in session {session_id}',
+  'diagnostics.debug.section_missing':
+    'Error: section "{section}" is not present in the debug data of message {message_id}. Available sections: {sections}',
 
   // --- Секреты vault из чата (ADR-151) ---
   // Значение секрета не возвращается ни одним ключом: наружу идут метаданные

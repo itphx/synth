@@ -48,13 +48,13 @@
     "packages/core/src/engine/processes/service.ts": 940,
     "packages/core/src/engine/security/shell-guard.ts": 1200,
     "packages/core/src/engine/skills/builtin.ts": 890,
-    "packages/core/src/engine/system-messages.ts": 1330,
+    "packages/core/src/engine/system-messages.ts": 1342,
     "packages/core/src/engine/terminal/runs.ts": 983,
     "packages/core/src/engine/terminal/service.ts": 2265,
     "packages/core/src/engine/timers/service.ts": 975,
     "packages/core/src/engine/tools/git.ts": 1195,
     "packages/core/src/engine/tools/instance-agents.ts": 917,
-    "packages/core/src/engine/tools/instance-diagnostics.ts": 902,
+    "packages/core/src/engine/tools/instance-diagnostics.ts": 1240,
     "packages/core/src/engine/tools/instance-maintenance.ts": 839,
     "packages/core/src/engine/tools/instance-mcp.ts": 1004,
     "packages/core/src/engine/tools/instance-secrets.ts": 1249,
@@ -129,7 +129,7 @@
     "packages/shared/src/config/proxy.ts": 1938,
     "packages/shared/src/config/resolve.ts": 805,
     "packages/shared/src/config/types.ts": 2697,
-    "packages/shared/src/i18n/index.ts": 1696,
+    "packages/shared/src/i18n/index.ts": 1708,
     "packages/shared/src/schemas/index.ts": 2011,
     "packages/shared/src/types/bus-events.ts": 1355,
     "packages/shared/src/types/mcp.ts": 1034,
@@ -179,7 +179,7 @@
     "packages/ui/src/lib/api/sessions.ts": 1200,
     "packages/ui/src/lib/api/synthApi.ts": 881,
     "packages/ui/src/lib/i18n/messages/en.ts": 7485,
-    "packages/ui/src/lib/i18n/messages/ru.ts": 8384,
+    "packages/ui/src/lib/i18n/messages/ru.ts": 8396,
     "packages/ui/src/lib/settings-catalog.ts": 3391,
     "packages/ui/src/lib/theme/cssGenerator.ts": 801,
     "packages/ui/src/stores/chatStore.ts": 1869,
@@ -236,7 +236,7 @@
     "packages/core/src/engine/tools/fs-write.test.ts": 1291,
     "packages/core/src/engine/tools/git.test.ts": 1124,
     "packages/core/src/engine/tools/instance-agents.test.ts": 841,
-    "packages/core/src/engine/tools/instance-diagnostics.test.ts": 1391,
+    "packages/core/src/engine/tools/instance-diagnostics.test.ts": 1633,
     "packages/core/src/engine/tools/instance-mcp.test.ts": 1265,
     "packages/core/src/engine/tools/instance-secrets.test.ts": 998,
     "packages/core/src/engine/tools/instance-sessions.test.ts": 839,
@@ -328,7 +328,7 @@
   "exceptions": {
     "packages/ui/src/lib/i18n/messages/ru.ts": {
       "reason": "Декларативный каталог переводов (плоская таблица ключ→строка), не логика. Делить по секциям можно, но тогда ключи перестанут быть видны одним поиском, а рост каталога и так виден в диффе.",
-      "ceiling": 8384
+      "ceiling": 8396
     },
     "packages/ui/src/lib/i18n/messages/en.ts": {
       "reason": "EN-пара каталога переводов: та же плоская таблица, что ru.ts, и должна оставаться с ним структурно симметричной (иначе расхождения переводов не видны при ревью).",

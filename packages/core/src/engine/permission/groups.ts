@@ -253,6 +253,7 @@ export const DIAGNOSTICS_TOOLS = [
   'synth_permission_journal',
   'synth_session_pending',
   'synth_session_history',
+  'synth_session_debug',
 ];
 
 /**

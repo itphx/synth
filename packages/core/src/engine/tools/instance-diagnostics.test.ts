@@ -40,6 +40,7 @@ import {
   synthPermissionJournalTool,
   synthSessionPendingTool,
   synthSessionHistoryTool,
+  synthSessionDebugTool,
   type DiagnosticsDeps,
 } from './instance-diagnostics.js';
 import { ALL_BUILTIN_TOOLS } from './index.js';
@@ -159,6 +160,10 @@ interface MessageOverrides {
   parts?: Array<{ type: string }>;
   toolCalls?: Array<Record<string, unknown>>;
   toolCallId?: string;
+  debugData?: Record<string, unknown>;
+  model?: string;
+  provider?: string;
+  usage?: Record<string, unknown>;
 }
 
 /** Сообщение истории: ровно те поля, которые читает сводка. */
@@ -178,6 +183,10 @@ function makeMessage(over: MessageOverrides): Message {
     hidden: false,
     author: over.author,
     metadata: over.metadata,
+    ...(over.debugData !== undefined ? { debugData: over.debugData } : {}),
+    ...(over.model !== undefined ? { model: over.model } : {}),
+    ...(over.provider !== undefined ? { provider: over.provider } : {}),
+    ...(over.usage !== undefined ? { usage: over.usage } : {}),
   } as unknown as Message;
 }
 
@@ -393,6 +402,7 @@ describe('регистрация и группы', () => {
     synthPermissionJournalTool,
     synthSessionPendingTool,
     synthSessionHistoryTool,
+    synthSessionDebugTool,
   ];
 
   it('все тулы зарегистрированы в ALL_BUILTIN_TOOLS с capability diagnostics', () => {
@@ -1286,6 +1296,236 @@ describe('synth_session_history', () => {
   });
 });
 
+// ──────────────────────────── synth_session_debug ────────────────────────────
+
+describe('synth_session_debug', () => {
+  const API_REQUEST = {
+    url: 'https://api.example/v1/chat',
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: {
+      model: 'gpt-test',
+      messages: [
+        { role: 'system', content: 'Ты — полезный ассистент.' },
+        { role: 'user', content: 'Привет, как дела?' },
+        { role: 'assistant', content: 'x'.repeat(300) },
+      ],
+      tools: [
+        { name: 'read_file', description: 'Read a file', parameters: { type: 'object' } },
+        { type: 'function', function: { name: 'grep_files', description: 'Search' } },
+      ],
+    },
+  };
+
+  const DEBUG_DATA = {
+    api_request: API_REQUEST,
+    api_response: { id: 'resp-1', choices: [] },
+    raw_model_response: '{"id":"resp-1"}',
+    reasoning: 'думаю...',
+    tool_calls: [{ name: 'read_file', arguments: { path: 'a.ts' }, result: { ok: true } }],
+  };
+
+  function debugSession(messages: Message[]): Session {
+    return makeSession({ id: 's1', ownerId: 'u1', messages });
+  }
+
+  function debugMessage(over: Partial<MessageOverrides> = {}): Message {
+    return makeMessage({
+      id: 'm1',
+      role: MessageRole.ASSISTANT,
+      model: 'gpt-test',
+      provider: 'openai',
+      usage: { inputTokens: 10, outputTokens: 20, totalTokens: 30 },
+      debugData: DEBUG_DATA,
+      ...over,
+    });
+  }
+
+  it('summary: поля сообщения и список секций с размерами (chars)', async () => {
+    const session = debugSession([debugMessage()]);
+    const { ctx } = makeCtx({ sessions: [session], principal: PRINCIPAL_USER });
+
+    const result = await synthSessionDebugTool.execute({}, ctx);
+
+    expect(result.isError, i18nKey(result)).toBeUndefined();
+    expect(i18nKey(result)).toBe('diagnostics.debug.summary');
+    const summary = result.metadata?.summary as Record<string, unknown>;
+    expect(summary).toMatchObject({
+      session_id: 's1',
+      message_id: 'm1',
+      role: 'assistant',
+      model: 'gpt-test',
+      provider: 'openai',
+      usage: { inputTokens: 10, outputTokens: 20, totalTokens: 30 },
+    });
+    const sections = summary.sections as Array<{ name: string; chars: number }>;
+    expect(sections.map((s) => s.name)).toEqual([
+      'api_request',
+      'api_response',
+      'raw_model_response',
+      'reasoning',
+      'tool_calls',
+    ]);
+    for (const section of sections) {
+      expect(section.chars).toBe(JSON.stringify(DEBUG_DATA[section.name as keyof typeof DEBUG_DATA]).length);
+    }
+    expect(result.metadata?.truncated).toBe(false);
+  });
+
+  it('дефолтный message_id — последнее сообщение с непустым debugData', async () => {
+    const session = debugSession([
+      debugMessage({ id: 'm1' }),
+      debugMessage({ id: 'm2', debugData: { reasoning: 'второе' } }),
+      makeMessage({ id: 'm3', role: MessageRole.USER, content: 'без отладки' }),
+    ]);
+    const { ctx } = makeCtx({ sessions: [session], principal: PRINCIPAL_USER });
+
+    const result = await synthSessionDebugTool.execute({}, ctx);
+
+    expect(result.isError, i18nKey(result)).toBeUndefined();
+    expect(result.metadata?.message_id).toBe('m2');
+    expect((result.metadata?.summary as Record<string, unknown>).message_id).toBe('m2');
+  });
+
+  it('api_request part=system: содержимое system-сообщения из body.messages', async () => {
+    const session = debugSession([debugMessage()]);
+    const { ctx } = makeCtx({ sessions: [session], principal: PRINCIPAL_USER });
+
+    const result = await synthSessionDebugTool.execute(
+      { section: 'api_request', part: 'system' },
+      ctx,
+    );
+
+    expect(result.isError, i18nKey(result)).toBeUndefined();
+    expect(i18nKey(result)).toBe('diagnostics.debug.section');
+    expect(result.metadata?.part).toBe('system');
+    expect(result.metadata?.system).toBe('Ты — полезный ассистент.');
+    expect(result.content).toContain('Ты — полезный ассистент.');
+  });
+
+  it('api_request part=tools: имена и размеры; полный JSON, если влезает в limit', async () => {
+    const session = debugSession([debugMessage()]);
+    const { ctx } = makeCtx({ sessions: [session], principal: PRINCIPAL_USER });
+
+    const compact = await synthSessionDebugTool.execute(
+      { section: 'api_request', part: 'tools', limit: 100 },
+      ctx,
+    );
+    expect(compact.isError, i18nKey(compact)).toBeUndefined();
+    expect(compact.metadata?.tools).toEqual([
+      { name: 'read_file', chars: JSON.stringify(API_REQUEST.body.tools[0]).length },
+      { name: 'grep_files', chars: JSON.stringify(API_REQUEST.body.tools[1]).length },
+    ]);
+    expect(compact.content).toContain('read_file');
+    expect(compact.content).toContain('grep_files');
+
+    const full = await synthSessionDebugTool.execute(
+      { section: 'api_request', part: 'tools', limit: 32_000 },
+      ctx,
+    );
+    expect(full.content).toContain('Read a file');
+    expect(full.metadata?.truncated).toBe(false);
+  });
+
+  it('api_request part=messages: role, chars, превью', async () => {
+    const session = debugSession([debugMessage()]);
+    const { ctx } = makeCtx({ sessions: [session], principal: PRINCIPAL_USER });
+
+    const result = await synthSessionDebugTool.execute(
+      { section: 'api_request', part: 'messages' },
+      ctx,
+    );
+
+    expect(result.isError, i18nKey(result)).toBeUndefined();
+    const messages = result.metadata?.messages as Array<Record<string, unknown>>;
+    expect(messages).toHaveLength(3);
+    expect(messages[0]).toMatchObject({ index: 0, role: 'system', chars: 'Ты — полезный ассистент.'.length });
+    expect(messages[1]).toMatchObject({ index: 1, role: 'user', chars: 'Привет, как дела?'.length });
+    expect(messages[2]).toMatchObject({ index: 2, role: 'assistant', chars: 300 });
+    expect((messages[2]!.preview as string).length).toBeLessThanOrEqual(120);
+    expect((messages[2]!.preview as string).endsWith('…')).toBe(true);
+  });
+
+  it('api_request part=all: всё тело запроса', async () => {
+    const session = debugSession([debugMessage()]);
+    const { ctx } = makeCtx({ sessions: [session], principal: PRINCIPAL_USER });
+
+    const result = await synthSessionDebugTool.execute(
+      { section: 'api_request', part: 'all' },
+      ctx,
+    );
+
+    expect(result.isError, i18nKey(result)).toBeUndefined();
+    expect(result.metadata?.part).toBe('all');
+    expect(result.content).toContain('gpt-test');
+    expect(result.content).toContain('read_file');
+  });
+
+  it('прочие секции — JSON, обрезанный по limit с маркером', async () => {
+    const session = debugSession([debugMessage()]);
+    const { ctx } = makeCtx({ sessions: [session], principal: PRINCIPAL_USER });
+
+    const result = await synthSessionDebugTool.execute(
+      { section: 'tool_calls', limit: 40 },
+      ctx,
+    );
+
+    expect(result.isError, i18nKey(result)).toBeUndefined();
+    expect(result.metadata?.truncated).toBe(true);
+    const total = JSON.stringify(DEBUG_DATA.tool_calls).length;
+    expect(result.metadata?.chars).toBe(total);
+    expect(result.content).toContain(`… (truncated, ${total} chars total)`);
+    // Сам JSON-фрагмент в content не длиннее limit.
+    const json = result.content.split('\n').slice(1).join('\n');
+    expect(json.length).toBeLessThanOrEqual(40);
+  });
+
+  it('сообщение без debugData → понятный ответ без ошибки', async () => {
+    const session = debugSession([makeMessage({ id: 'm1', content: 'без отладки' })]);
+    const { ctx } = makeCtx({ sessions: [session], principal: PRINCIPAL_USER });
+
+    const explicit = await synthSessionDebugTool.execute({ message_id: 'm1' }, ctx);
+    expect(explicit.isError).toBeUndefined();
+    expect(i18nKey(explicit)).toBe('diagnostics.debug.no_debug_data');
+
+    const auto = await synthSessionDebugTool.execute({}, ctx);
+    expect(auto.isError).toBeUndefined();
+    expect(i18nKey(auto)).toBe('diagnostics.debug.no_debug_messages');
+  });
+
+  it('message_id не найден → diagnostics.debug.message_not_found', async () => {
+    const session = debugSession([debugMessage()]);
+    const { ctx } = makeCtx({ sessions: [session], principal: PRINCIPAL_USER });
+
+    const result = await synthSessionDebugTool.execute({ message_id: 'nope' }, ctx);
+
+    expect(result.isError).toBe(true);
+    expect(i18nKey(result)).toBe('diagnostics.debug.message_not_found');
+  });
+
+  it('отсутствующая секция → diagnostics.debug.section_missing со списком доступных', async () => {
+    const session = debugSession([debugMessage()]);
+    const { ctx } = makeCtx({ sessions: [session], principal: PRINCIPAL_USER });
+
+    const result = await synthSessionDebugTool.execute({ section: 'subagents' }, ctx);
+
+    expect(result.isError).toBe(true);
+    expect(i18nKey(result)).toBe('diagnostics.debug.section_missing');
+    expect(result.content).toContain('api_request');
+  });
+
+  it('limit вне 1..32000 — ошибка аргументов', async () => {
+    const session = debugSession([debugMessage()]);
+    const { ctx } = makeCtx({ sessions: [session], principal: PRINCIPAL_USER });
+
+    const tooBig = await synthSessionDebugTool.execute({ limit: 32_001 }, ctx);
+    const zero = await synthSessionDebugTool.execute({ limit: 0 }, ctx);
+
+    expect(tooBig.isError).toBe(true);
+    expect(zero.isError).toBe(true);
+  });
+});
+
 // ─────────────────────────── матрица доступа ────────────────────────────────
 
 describe('матрица доступа: владелец / чужой / ADMIN / AUDITOR / без принципала', () => {
@@ -1299,6 +1539,7 @@ describe('матрица доступа: владелец / чужой / ADMIN /
     { tool: synthPermissionJournalTool, args: { session_id: 's1' } },
     { tool: synthSessionPendingTool, args: { session_id: 's1' } },
     { tool: synthSessionHistoryTool, args: { session_id: 's1' } },
+    { tool: synthSessionDebugTool, args: { session_id: 's1' } },
   ];
 
   const PRINCIPALS: Array<{ name: string; principal: ToolPrincipal | null; allowed: boolean }> = [
@@ -1366,6 +1607,7 @@ describe('plan-режим (ADR-025/ADR-029)', () => {
     synthPermissionJournalTool,
     synthSessionPendingTool,
     synthSessionHistoryTool,
+    synthSessionDebugTool,
   ];
 
   it('тулы диагностики в plan не блокируются и входят в группу diagnostics', () => {

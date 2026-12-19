@@ -893,10 +893,348 @@ export const synthSessionHistoryTool: ToolDefinition = {
   },
 };
 
+// ───────────────────────────── synth_session_debug ────────────────────────────
+
+/** Лимит ответа `synth_session_debug`: по умолчанию и потолок. */
+const DEFAULT_DEBUG_LIMIT = 8_000;
+const MAX_DEBUG_LIMIT = 32_000;
+/** Превью сообщения в списке `api_request` part=messages. */
+const DEBUG_MESSAGE_PREVIEW_CHARS = 120;
+
+const sessionDebugSchema = z.object({
+  session_id: z.string().optional()
+    .describe('Session id (default: the current session)'),
+  message_id: z.string().optional()
+    .describe('Message id (default: the last message with non-empty debugData)'),
+  section: z.enum([
+    'summary',
+    'api_request',
+    'api_response',
+    'raw_model_response',
+    'reasoning',
+    'system_prompt_parts',
+    'context_files',
+    'extra_context',
+    'subagents',
+    'tool_calls',
+    'mcp_calls',
+  ]).optional().describe('Debug section to show (default summary)'),
+  part: z.enum(['system', 'tools', 'messages', 'all']).optional()
+    .describe('Only for section=api_request: which part of the request body to show (default all)'),
+  limit: z.number().int().min(1).max(MAX_DEBUG_LIMIT).optional()
+    .describe(`Max characters in the answer (1..${MAX_DEBUG_LIMIT}, default ${DEFAULT_DEBUG_LIMIT})`),
+});
+
+/** Есть ли у сообщения непустые отладочные данные. */
+function hasDebugData(message: Message): boolean {
+  const data = message.debugData;
+  return Boolean(data && typeof data === 'object' && Object.keys(data).length > 0);
+}
+
+/** Размер секции debugData в символах (сериализованный JSON). */
+function debugChars(value: unknown): number {
+  try {
+    return JSON.stringify(value)?.length ?? 0;
+  } catch {
+    return 0;
+  }
+}
+
+/** Обрезка текста ответа с маркером `… (truncated, N chars total)`. */
+function truncateDebug(
+  text: string,
+  limit: number,
+): { text: string; truncated: boolean; totalChars: number } {
+  const totalChars = text.length;
+  if (totalChars <= limit) return { text, truncated: false, totalChars };
+  const marker = `… (truncated, ${totalChars} chars total)`;
+  if (marker.length >= limit) return { text: marker.slice(0, limit), truncated: true, totalChars };
+  return { text: `${text.slice(0, limit - marker.length)}${marker}`, truncated: true, totalChars };
+}
+
+/** Текст содержимого сообщения запроса (строка или массив блоков). */
+function contentText(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) {
+    return value.map((block) => {
+      if (typeof block === 'string') return block;
+      if (block && typeof block === 'object') {
+        const record = block as Record<string, unknown>;
+        if (typeof record.text === 'string') return record.text;
+        if (typeof record.content === 'string') return record.content;
+      }
+      return JSON.stringify(block);
+    }).join('\n');
+  }
+  if (value === undefined || value === null) return '';
+  return JSON.stringify(value);
+}
+
+/** Имя тула из определения в теле запроса (OpenAI/Anthropic/function-формат). */
+function toolNameOf(tool: unknown): string {
+  if (!tool || typeof tool !== 'object') return String(tool);
+  const record = tool as Record<string, unknown>;
+  if (typeof record.name === 'string') return record.name;
+  const fn = record.function;
+  if (fn && typeof fn === 'object') {
+    const name = (fn as Record<string, unknown>).name;
+    if (typeof name === 'string') return name;
+  }
+  if (typeof record.type === 'string') return record.type;
+  return 'unknown';
+}
+
+export const synthSessionDebugTool: ToolDefinition = {
+  name: 'synth_session_debug',
+  description:
+    'Debug data of a message (read-only): the debugData collected when session.settings.debugEnabled was on '
+    + '(api_request, api_response, raw_model_response, reasoning, system_prompt_parts, context_files, '
+    + 'extra_context, subagents, tool_calls, mcp_calls). Without message_id it picks the last message with '
+    + 'non-empty debugData; without section it returns a summary (message_id, role, model, provider, usage and '
+    + 'the list of debug sections with their sizes in chars). section=api_request supports part=system '
+    + '(system message content), part=tools (tool names + sizes, or full JSON when it fits), part=messages '
+    + '(role, chars, preview) and part=all (the whole request body). Other sections are returned as JSON. '
+    + `The answer is truncated to limit chars (default ${DEFAULT_DEBUG_LIMIT}, max ${MAX_DEBUG_LIMIT}) with a `
+    + 'truncation marker. Allowed to the session owner, an instance ADMIN or an AUDITOR.',
+  parameters: sessionDebugSchema,
+  capabilities: [ToolCapability.DIAGNOSTICS],
+  recovery: 'replay',
+  async execute(args, ctx) {
+    if (isAborted(ctx)) return abortedResult(this.name);
+    const parsed = this.parameters.safeParse(args);
+    if (!parsed.success) return argErrorResult(this.name, parsed.error.issues);
+    const params = parsed.data as {
+      session_id?: string;
+      message_id?: string;
+      section?: string;
+      part?: string;
+      limit?: number;
+    };
+    const manager = managerOf(ctx, this.name);
+    if (isResult(manager)) return manager;
+
+    const extra = getExtra(ctx);
+    const viewer = await resolveViewer(ctx, extra);
+    const sessionId = params.session_id?.trim() || ctx.sessionId;
+    const session = await manager.getSession(sessionId);
+    if (!session) return fail('session.not_found', { id: sessionId });
+    if (!canReadSession(ctx, session, viewer)) return fail('session.forbidden', { id: sessionId });
+
+    const messages = Array.isArray(session.messages) ? session.messages : [];
+    const messageId = params.message_id?.trim();
+    let message: Message | undefined;
+    if (messageId) {
+      message = messages.find((candidate) => candidate.id === messageId);
+      if (!message) {
+        return fail('diagnostics.debug.message_not_found', {
+          message_id: messageId,
+          session_id: sessionId,
+        });
+      }
+    } else {
+      for (let index = messages.length - 1; index >= 0; index -= 1) {
+        const candidate = messages[index]!;
+        if (hasDebugData(candidate)) {
+          message = candidate;
+          break;
+        }
+      }
+      if (!message) {
+        return {
+          content: sm('diagnostics.debug.no_debug_messages', { id: sessionId }),
+          metadata: {
+            session_id: sessionId,
+            messages: [],
+            i18n: i18nMeta('diagnostics.debug.no_debug_messages', { id: sessionId }),
+          },
+        };
+      }
+    }
+
+    const debugData = message.debugData && typeof message.debugData === 'object'
+      ? message.debugData
+      : undefined;
+    if (!debugData || Object.keys(debugData).length === 0) {
+      return {
+        content: sm('diagnostics.debug.no_debug_data', { message_id: message.id }),
+        metadata: {
+          session_id: sessionId,
+          message_id: message.id,
+          i18n: i18nMeta('diagnostics.debug.no_debug_data', { message_id: message.id }),
+        },
+      };
+    }
+
+    const limit = params.limit ?? DEFAULT_DEBUG_LIMIT;
+    const section = params.section ?? 'summary';
+    const sectionNames = Object.keys(debugData);
+
+    if (section === 'summary') {
+      const summary = {
+        session_id: sessionId,
+        message_id: message.id,
+        role: String(message.role),
+        model: message.model ?? null,
+        provider: message.provider ?? null,
+        usage: message.usage ?? null,
+        sections: sectionNames.map((name) => ({ name, chars: debugChars(debugData[name]) })),
+      };
+      const rendered = truncateDebug(JSON.stringify(summary), limit);
+      return ok(
+        'diagnostics.debug.summary',
+        { message_id: message.id, session_id: sessionId, json: rendered.text },
+        {
+          session_id: sessionId,
+          message_id: message.id,
+          section: 'summary',
+          summary,
+          truncated: rendered.truncated,
+          chars: rendered.totalChars,
+        },
+      );
+    }
+
+    if (section === 'api_request') {
+      const apiRequest = debugData.api_request;
+      if (apiRequest === undefined) {
+        return fail('diagnostics.debug.section_missing', {
+          message_id: message.id,
+          section,
+          sections: sectionNames.join(', '),
+        });
+      }
+      const part = params.part ?? 'all';
+      const bodyValue = apiRequest && typeof apiRequest === 'object' && !Array.isArray(apiRequest)
+        && 'body' in (apiRequest as Record<string, unknown>)
+        ? (apiRequest as Record<string, unknown>).body
+        : apiRequest;
+      const bodyRecord = bodyValue && typeof bodyValue === 'object' && !Array.isArray(bodyValue)
+        ? bodyValue as Record<string, unknown>
+        : {};
+      const rawMessages = Array.isArray(bodyRecord.messages) ? bodyRecord.messages : [];
+      const rawTools = Array.isArray(bodyRecord.tools) ? bodyRecord.tools : [];
+
+      if (part === 'system') {
+        const systemMessage = rawMessages.find(
+          (candidate) => candidate && typeof candidate === 'object'
+            && (candidate as Record<string, unknown>).role === 'system',
+        );
+        let systemText = systemMessage
+          ? contentText((systemMessage as Record<string, unknown>).content)
+          : '';
+        if (!systemMessage && bodyRecord.system !== undefined) {
+          systemText = contentText(bodyRecord.system);
+        }
+        const rendered = truncateDebug(systemText, limit);
+        return ok(
+          'diagnostics.debug.section',
+          { message_id: message.id, section: 'api_request:system', json: rendered.text },
+          {
+            session_id: sessionId,
+            message_id: message.id,
+            section: 'api_request',
+            part: 'system',
+            system: rendered.text,
+            truncated: rendered.truncated,
+            chars: rendered.totalChars,
+          },
+        );
+      }
+
+      if (part === 'tools') {
+        const tools = rawTools.map((tool) => ({ name: toolNameOf(tool), chars: debugChars(tool) }));
+        const fullJson = JSON.stringify(rawTools);
+        const payload = fullJson.length <= limit ? fullJson : JSON.stringify(tools);
+        const rendered = truncateDebug(payload, limit);
+        return ok(
+          'diagnostics.debug.section',
+          { message_id: message.id, section: 'api_request:tools', json: rendered.text },
+          {
+            session_id: sessionId,
+            message_id: message.id,
+            section: 'api_request',
+            part: 'tools',
+            tools,
+            truncated: rendered.truncated,
+            chars: rendered.totalChars,
+          },
+        );
+      }
+
+      if (part === 'messages') {
+        const list = rawMessages.map((raw, index) => {
+          const record = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
+          const text = contentText(record.content);
+          return {
+            index,
+            role: typeof record.role === 'string' ? record.role : String(record.role ?? 'unknown'),
+            chars: text.length,
+            preview: text.length > DEBUG_MESSAGE_PREVIEW_CHARS
+              ? `${text.slice(0, DEBUG_MESSAGE_PREVIEW_CHARS - 1)}…`
+              : text,
+          };
+        });
+        const rendered = truncateDebug(JSON.stringify(list), limit);
+        return ok(
+          'diagnostics.debug.section',
+          { message_id: message.id, section: 'api_request:messages', json: rendered.text },
+          {
+            session_id: sessionId,
+            message_id: message.id,
+            section: 'api_request',
+            part: 'messages',
+            messages: list,
+            truncated: rendered.truncated,
+            chars: rendered.totalChars,
+          },
+        );
+      }
+
+      // part === 'all': всё тело запроса.
+      const rendered = truncateDebug(JSON.stringify(bodyValue ?? {}), limit);
+      return ok(
+        'diagnostics.debug.section',
+        { message_id: message.id, section: 'api_request:all', json: rendered.text },
+        {
+          session_id: sessionId,
+          message_id: message.id,
+          section: 'api_request',
+          part: 'all',
+          truncated: rendered.truncated,
+          chars: rendered.totalChars,
+        },
+      );
+    }
+
+    // Прочие секции — JSON, обрезанный по limit.
+    const value = debugData[section];
+    if (value === undefined) {
+      return fail('diagnostics.debug.section_missing', {
+        message_id: message.id,
+        section,
+        sections: sectionNames.join(', '),
+      });
+    }
+    const rendered = truncateDebug(JSON.stringify(value), limit);
+    return ok(
+      'diagnostics.debug.section',
+      { message_id: message.id, section, json: rendered.text },
+      {
+        session_id: sessionId,
+        message_id: message.id,
+        section,
+        truncated: rendered.truncated,
+        chars: rendered.totalChars,
+      },
+    );
+  },
+};
+
 /** Все тулы диагностики сессии (регистрация — `engine/tools/index.ts`). */
 export const diagnosticsTools: ToolDefinition[] = [
   synthSessionInspectTool,
   synthPermissionJournalTool,
   synthSessionPendingTool,
   synthSessionHistoryTool,
+  synthSessionDebugTool,
 ];
