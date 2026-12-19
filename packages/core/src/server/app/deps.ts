@@ -417,7 +417,7 @@ export async function createStandaloneDeps(
   const runtimeToolsMode = await settingsStore.getToolsMode();
   const effectiveToolsMode: ToolsMode = runtimeToolsMode ?? config.toolsConfig?.mode ?? 'auto';
   const runtimeToolsModeThreshold = await settingsStore.getToolsModeThreshold();
-  const effectiveToolsModeThreshold = runtimeToolsModeThreshold ?? config.toolsConfig?.modeThreshold ?? 100;
+  const effectiveToolsModeThreshold = runtimeToolsModeThreshold ?? config.toolsConfig?.modeThreshold ?? 50_000;
   const runtimeToolsMaxLoaded = await settingsStore.getToolsMaxLoaded();
   const effectiveToolsMaxLoaded = runtimeToolsMaxLoaded ?? config.toolsConfig?.maxLoaded ?? 30;
   // ADR-071 §2.3: runtime-политика MCP-инструментов (админка) приоритетнее config.yaml mcp.policy

@@ -260,6 +260,8 @@ export function buildToolSelection(
     planApproved: boolean;
     /** ADR-075: задан ли рабочий каталог проекта (гейт `workspace` для file/shell/git). */
     workspaceReady: boolean;
+    /** ADR-071 §2.6: chars-per-token модели (калибровка); не задан — дефолт 4. */
+    tokenRatio?: number;
   },
 ): {
   toolsPolicy: Exclude<ToolsPolicy, 'auto'>;
@@ -293,14 +295,18 @@ export function buildToolSelection(
     (source.toolRegistry && agentDef && effectiveAgentRole
       ? source.toolRegistry.selectForSession(activeMcpServers, toolPredicates)
       : { builtin: [], plugin: [], mcp: [] });
-  // Режим предъявления: `auto` считает число допустимых тулов (политика +
-  // доступность, как в выборке) и выбирает `search` при превышении порога.
+  // Режим предъявления: `auto` оценивает объём допустимого набора тулов в
+  // токенах (политика + доступность, как в выборке) и выбирает `search` при
+  // превышении порога.
   const allowed = computeAllowed();
-  const allowedCount = allowed.builtin.length + allowed.plugin.length + allowed.mcp.length;
+  const allowedChars = JSON.stringify(allowed.builtin).length
+    + JSON.stringify(allowed.plugin).length
+    + JSON.stringify(allowed.mcp).length;
+  const allowedTokens = estimateTokens(allowedChars, args.tokenRatio ?? DEFAULT_CHARS_PER_TOKEN);
   const requestedMode = resolveToolsMode(source, session);
-  const threshold = source.toolsModeThreshold ?? 100;
+  const threshold = source.toolsModeThreshold ?? 50_000;
   const toolsMode: Exclude<ToolsMode, 'auto'> = requestedMode === 'auto'
-    ? (allowedCount > threshold ? 'search' : 'direct')
+    ? (allowedTokens > threshold ? 'search' : 'direct')
     : requestedMode;
   const loaded = new Set(session.settings.deferredToolsLoaded ?? []);
   const select = (): ReturnType<ToolRegistry['selectForSession']> => {
@@ -731,13 +737,13 @@ export async function getPromptInfo(
   const sessionMode: SessionMode = session.mode ?? 'act';
   const planApproved = Boolean(session.planApproved);
   const providerType = sessionProviderType(source, session);
-  const { toolsPolicy, mcpPolicy, toolsMode, toolsCatalog, select } = buildToolSelection(source, {
-    session, agentDef, effectiveAgentRole, activeMcpServers, providerType,
-    sessionMode, planMode, planApproved, workspaceReady,
-  });
-  const toolSelection = select();
   // ADR-071 §2.6: chars-per-token модели (калибровка) для оценок токенов.
   const tokenRatio = (await source.loadTokenRatio(session.settings.model)) ?? DEFAULT_CHARS_PER_TOKEN;
+  const { toolsPolicy, mcpPolicy, toolsMode, toolsCatalog, select } = buildToolSelection(source, {
+    session, agentDef, effectiveAgentRole, activeMcpServers, providerType,
+    sessionMode, planMode, planApproved, workspaceReady, tokenRatio,
+  });
+  const toolSelection = select();
 
   // ADR-070 §2.5 + ADR-071 §2.1/§2.3 + ADR-090: манифест отражает реальные
   // слои запроса — `tools` (встроенные), `plugin.tools` (плагинные тулы) и

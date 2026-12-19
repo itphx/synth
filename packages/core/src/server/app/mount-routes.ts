@@ -1155,7 +1155,7 @@ export function mountStandaloneRoutes(
     // Режим предъявления инструментов (`tools.mode`/`modeThreshold`/`maxLoaded`):
     // дефолты config.yaml + live-применение runtime-настройки из админки.
     fallbackToolsMode: config.toolsConfig?.mode ?? 'auto',
-    fallbackToolsModeThreshold: config.toolsConfig?.modeThreshold ?? 100,
+    fallbackToolsModeThreshold: config.toolsConfig?.modeThreshold ?? 50_000,
     fallbackToolsMaxLoaded: config.toolsConfig?.maxLoaded ?? 30,
     onToolsModeChange: async (settings) => {
       orchestrator.setToolsMode(settings.toolsMode);

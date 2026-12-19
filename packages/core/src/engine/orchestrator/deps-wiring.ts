@@ -236,6 +236,8 @@ export interface OrchestratorDepsSource {
     planApproved: boolean;
     /** ADR-075: задан ли рабочий каталог проекта (гейт `workspace` для file/shell/git). */
     workspaceReady: boolean;
+    /** ADR-071 §2.6: chars-per-token модели (калибровка); не задан — дефолт 4. */
+    tokenRatio?: number;
   }) => {
     toolsPolicy: Exclude<ToolsPolicy, 'auto'>;
     mcpPolicy: Exclude<ToolsPolicy, 'auto'>;
@@ -531,7 +533,7 @@ export interface OrchestratorDepsSource {
   readonly toolsPolicy: ToolsPolicy;
   /** Режим предъявления инструментов (`tools.mode`, дефолт `auto`). */
   readonly toolsMode: ToolsMode;
-  /** Порог `auto` (`tools.modeThreshold`, дефолт 100). */
+  /** Порог `auto` (`tools.modeThreshold`, дефолт 50 000 токенов). */
   readonly toolsModeThreshold: number;
   /** Потолок загруженных тулов (`tools.maxLoaded`, дефолт 30). */
   readonly toolsMaxLoaded: number;

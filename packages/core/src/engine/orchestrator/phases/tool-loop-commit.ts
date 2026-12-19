@@ -80,6 +80,8 @@ export interface ToolCallCommitArgs {
   runtime: ToolCallRuntime;
   /** ADR-102: коллектор вызовов шага (диагностика). */
   debugCollector: DebugCollector;
+  /** ADR-071 §2.6: chars-per-token модели хода (калибровка); не задан — дефолт 4. */
+  tokenRatio?: number;
 }
 
 /** Состояние хода после фиксации — те же переменные цикла, что и прежде. */
@@ -133,6 +135,8 @@ export interface ToolCallCommitDeps {
     planMode: PlanMode;
     planApproved: boolean;
     workspaceReady: boolean;
+    /** ADR-071 §2.6: chars-per-token модели (калибровка); не задан — дефолт 4. */
+    tokenRatio?: number;
   }) => {
     toolsPolicy: string;
     mcpPolicy: string;
@@ -219,6 +223,7 @@ export async function commitToolCall(
     const rebuilt = buildToolSelection({
       session, agentDef, effectiveAgentRole, activeMcpServers, providerType: provider.type,
       sessionMode, planMode, planApproved, workspaceReady,
+      ...(args.tokenRatio !== undefined ? { tokenRatio: args.tokenRatio } : {}),
     });
     const rebuiltSelection = rebuilt.select();
     // ADR-160: политика памяти проекта действует и после смены

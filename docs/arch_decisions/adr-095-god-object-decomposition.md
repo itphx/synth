@@ -123,7 +123,7 @@
 
 Метрики-гейт этих файлов (потолки — в `scripts/size-budget.json`, сверка — `scripts/adr-check.mjs`):
 
-<!-- code-metrics: packages/core/src/engine/orchestrator.ts = 2812 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator.ts = 2813 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/workspace.ts = 146 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/gateway.ts = 128 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/security.ts = 242 -->
@@ -133,10 +133,10 @@
 <!-- code-metrics: packages/core/src/engine/orchestrator/context-flow.ts = 419 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/grants.ts = 442 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/misc.ts = 803 -->
-<!-- code-metrics: packages/core/src/engine/orchestrator/prompt.ts = 835 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator/prompt.ts = 841 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/persistence-turn.ts = 506 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/media.ts = 630 -->
-<!-- code-metrics: packages/core/src/engine/orchestrator/deps-wiring.ts = 906 -->
+<!-- code-metrics: packages/core/src/engine/orchestrator/deps-wiring.ts = 908 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/deps-wiring-turn.ts = 753 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/types.ts = 223 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/options.ts = 585 -->

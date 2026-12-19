@@ -663,7 +663,7 @@ export class ChatOrchestrator {
   private _mcpPolicy: ToolsPolicy;
   /** Режим предъявления инструментов (`tools.mode`, дефолт `auto`). */
   private _toolsMode: ToolsMode;
-  /** Порог `auto` (`tools.modeThreshold`, дефолт 100). */
+  /** Порог `auto` (`tools.modeThreshold`, дефолт 50 000 токенов). */
   private _toolsModeThreshold: number;
   /** Потолок загруженных через `tool_search` тулов (`tools.maxLoaded`, дефолт 30). */
   private _toolsMaxLoaded: number;
@@ -1320,10 +1320,10 @@ export class ChatOrchestrator {
     // per-session override — в сессии.
     this._toolsPolicy = options.toolsPolicy ?? 'auto';
     this._mcpPolicy = options.mcpPolicy ?? 'auto';
-    // Режим предъявления инструментов (`tools.mode`): дефолт `auto` (порог 100,
-    // потолок загруженных 30).
+    // Режим предъявления инструментов (`tools.mode`): дефолт `auto` (порог
+    // 50 000 токенов, потолок загруженных 30).
     this._toolsMode = options.toolsMode ?? 'auto';
-    this._toolsModeThreshold = options.toolsModeThreshold ?? 100;
+    this._toolsModeThreshold = options.toolsModeThreshold ?? 50_000;
     this._toolsMaxLoaded = options.toolsMaxLoaded ?? 30;
     // ADR-071 §2.6: instance-wide отключение инструментов (admin) + калибровка ratio.
     this._toolsDisabled = options.toolsDisabled ?? { capabilities: [], tools: [] };
@@ -2382,6 +2382,7 @@ export class ChatOrchestrator {
           executionProfileResolution, browserProfileResolution, finalSystemPrompt,
           publishChunk, cancelToken, toolAbortController, debugCollector, maxIterations,
           turnPrincipal, authorityTurn,
+          ...(loadedTokenRatio !== undefined ? { tokenRatio: loadedTokenRatio } : {}),
         }, buildToolLoopExecuteDeps(this._depsSource()));
         // Решения батча, меняющие состояние хода (смена режима/проекта, грант
         // «Разрешить в сессии», пересборка набора тулов), — те же переменные

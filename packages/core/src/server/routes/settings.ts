@@ -1464,7 +1464,7 @@ export function createSettingsRoutes(
   /** Дефолты режима предъявления инструментов из config.yaml (без runtime). */
   const resolveToolsModeDefaults = (): ToolsModeSettings => ({
     toolsMode: deps.fallbackToolsMode ?? 'auto',
-    modeThreshold: deps.fallbackToolsModeThreshold ?? 100,
+    modeThreshold: deps.fallbackToolsModeThreshold ?? 50_000,
     maxLoaded: deps.fallbackToolsMaxLoaded ?? 30,
   });
 

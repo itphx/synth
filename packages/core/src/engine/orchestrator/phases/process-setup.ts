@@ -362,6 +362,8 @@ export interface ProcessSetupDeps {
     planMode: PlanMode;
     planApproved: boolean;
     workspaceReady: boolean;
+    /** ADR-071 §2.6: chars-per-token модели (калибровка); не задан — дефолт 4. */
+    tokenRatio?: number;
   }) => {
     toolsPolicy: Exclude<ToolsPolicy, 'auto'>;
     mcpPolicy: Exclude<ToolsPolicy, 'auto'>;
@@ -832,9 +834,15 @@ export async function runProcessSetup(
   // ленивой регистрации MCP-тулов сессии.
   // ADR-075: гейт `workspace` — если агент в ходе задаст workspace проекта,
   // выборку пересобираем тем же набором аргументов (см. ниже).
+  // ADR-071 §2.6: chars-per-token модели хода (калибровка) для оценок токенов.
+  // `loadedTokenRatio` (без дефолта) переиспользуется при калибровке после
+  // ответа — повторного чтения runtime-настроек нет. Читается до выбора режима
+  // предъявления: `auto` оценивает набор тулов в токенах.
+  const loadedTokenRatio = await deps.loadTokenRatio(provider.model || session.settings.model);
+  const tokenRatio = loadedTokenRatio ?? DEFAULT_CHARS_PER_TOKEN;
   const selectionArgs = {
     session, agentDef, effectiveAgentRole, activeMcpServers, providerType: provider.type,
-    sessionMode, planMode, planApproved, workspaceReady,
+    sessionMode, planMode, planApproved, workspaceReady, tokenRatio,
   };
   const { toolsPolicy, mcpPolicy, toolsMode, toolsCatalog, select } = deps.buildToolSelection(selectionArgs);
   const stateSync = syncStateMessages(session, {
@@ -886,12 +894,6 @@ export async function runProcessSetup(
     summaryContent: summaryContentRaw,
   });
   const summaryContent = historyNorm.summaryContent;
-
-  // ADR-071 §2.6: chars-per-token модели хода (калибровка) для оценок токенов.
-  // `loadedTokenRatio` (без дефолта) переиспользуется при калибровке после
-  // ответа — повторного чтения runtime-настроек нет.
-  const loadedTokenRatio = await deps.loadTokenRatio(provider.model || session.settings.model);
-  const tokenRatio = loadedTokenRatio ?? DEFAULT_CHARS_PER_TOKEN;
 
   // ADR-070 §2.1/§2.8: единая идемпотентная сборка системного промпта
   // Composer'ом. `session.settings.systemPrompt` override, classification/

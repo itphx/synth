@@ -5,7 +5,8 @@
  * Покрытие:
  * - `search`: always-on набор остаётся в `tools`, deferred скрыт, загруженный
  *   через `deferredToolsLoaded` появляется;
- * - `auto`: порог `tools.modeThreshold` — выше порога `search`, иначе `direct`;
+ * - `auto`: порог `tools.modeThreshold` (токены) — оценка объёма допустимых
+ *   тулов выше порога → `search`, иначе `direct`;
  * - `direct`: все допустимые тулы (прежнее поведение);
  * - per-session override `session.settings.toolsMode` перекрывает глобальный;
  * - `tool_search` в ходе: найденные имена попадают в `deferredToolsLoaded`, и
@@ -14,6 +15,7 @@
  *   `direct` — отсутствует.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { z } from 'zod';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -151,8 +153,19 @@ describe('ChatOrchestrator — режим предъявления тулов (t
     toolsMode?: ToolsMode;
     toolsModeThreshold?: number;
     toolsMaxLoaded?: number;
+    /** Доп. встроенные тулы с длинным описанием — раздувают оценку набора в токенах. */
+    extraTools?: number;
   } = {}): ChatOrchestrator {
     const toolRegistry = createToolRegistry();
+    for (let i = 0; i < (opts.extraTools ?? 0); i += 1) {
+      toolRegistry.register({
+        name: `bulk_tool_${i}`,
+        description: `Bulk tool ${i}. ${'x'.repeat(2000)}`,
+        parameters: z.object({}),
+        capabilities: [],
+        execute: async () => ({ content: 'ok' }),
+      });
+    }
     return new ChatOrchestrator({
       sessionManager,
       eventBus: new EventBus(),
@@ -255,8 +268,9 @@ describe('ChatOrchestrator — режим предъявления тулов (t
     expect(names).not.toContain('tool_search');
   });
 
-  it('auto: число допустимых тулов выше порога → search', async () => {
-    orchestrator = makeOrchestrator({ toolsMode: 'auto', toolsModeThreshold: 5 });
+  it('auto: оценка токенов допустимых тулов выше порога → search', async () => {
+    // Порог 50 000 токенов (дефолт): набор раздут доп. тулами (~75k токенов).
+    orchestrator = makeOrchestrator({ toolsMode: 'auto', toolsModeThreshold: 50_000, extraTools: 100 });
     const session = await createSession();
     await runTurn(session.id);
 
@@ -266,8 +280,9 @@ describe('ChatOrchestrator — режим предъявления тулов (t
     expect(names).not.toContain('web_fetch');
   });
 
-  it('auto: число допустимых тулов не выше порога → direct', async () => {
-    orchestrator = makeOrchestrator({ toolsMode: 'auto', toolsModeThreshold: 1000 });
+  it('auto: оценка токенов допустимых тулов не выше порога → direct', async () => {
+    // Порог по умолчанию — 50 000 токенов: обычный набор тулов (~25k) ниже.
+    orchestrator = makeOrchestrator({ toolsMode: 'auto' });
     const session = await createSession();
     await runTurn(session.id);
 

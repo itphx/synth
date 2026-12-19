@@ -77,17 +77,17 @@ export function ToolsDisabledSettings() {
   // Режим предъявления инструментов (`tools.mode`/`modeThreshold`/`maxLoaded`).
   const [toolsMode, setToolsMode] = useState<ToolsModeSettings>({
     toolsMode: 'auto',
-    modeThreshold: 100,
+    modeThreshold: 50_000,
     maxLoaded: 30,
   })
   const [savedToolsMode, setSavedToolsMode] = useState<ToolsModeSettings>({
     toolsMode: 'auto',
-    modeThreshold: 100,
+    modeThreshold: 50_000,
     maxLoaded: 30,
   })
   const [toolsModeDefault, setToolsModeDefault] = useState<ToolsModeSettings>({
     toolsMode: 'auto',
-    modeThreshold: 100,
+    modeThreshold: 50_000,
     maxLoaded: 30,
   })
   const [toolsModeLoading, setToolsModeLoading] = useState(true)

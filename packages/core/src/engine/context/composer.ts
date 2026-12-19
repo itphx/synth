@@ -44,6 +44,7 @@ import { warning } from '../../logger.js';
 import { truncateHeadTailWithMarker } from './instructions.js';
 import { buildWarnLine } from '../security/prompt-injection.js';
 import { substitutePluginToolPlaceholders } from './plugin-tool-placeholders.js';
+import { DEFAULT_CHARS_PER_TOKEN } from './token-ratio.js';
 
 /** Эвристика оценки токенов (ADR-070 §2.5, открытый вопрос 4 — chars/4). */
 const EST_TOKENS_DIVISOR = 4;
@@ -207,8 +208,8 @@ export interface ComposerToolsCatalog {
   groups: ComposerToolsCatalogGroup[];
 }
 
-/** Бюджет блока `tools.catalog` в символах (≈ 4000 токенов). */
-const TOOLS_CATALOG_BUDGET_CHARS = 16_000;
+/** Бюджет блока `tools.catalog` в токенах (оценка по chars-per-token модели). */
+const TOOLS_CATALOG_BUDGET_TOKENS = 16_000;
 
 /** Первое предложение описания тула (однострочно, с капом длины). */
 function catalogFirstSentence(text: string | undefined): string {
@@ -1005,7 +1006,7 @@ export class SystemPromptComposer {
         key: 'tools.catalog',
         tier: 'volatile',
         order: 60,
-        content: this._buildToolsCatalogBlock(ctx.toolsCatalog, lang, ctx.sessionMode),
+        content: this._buildToolsCatalogBlock(ctx.toolsCatalog, lang, ctx.sessionMode, ctx.tokenRatio),
         provenance: 'tools.catalog',
       });
     }
@@ -1291,7 +1292,8 @@ export class SystemPromptComposer {
   /**
    * Режим предъявления тулов `search`: volatile-блок `tools.catalog` —
    * deferred-тулы (имя + первое предложение описания), сгруппированные по
-   * capability или MCP-серверу. Бюджет — `TOOLS_CATALOG_BUDGET_CHARS`.
+   * capability или MCP-серверу. Бюджет — `TOOLS_CATALOG_BUDGET_TOKENS` (в
+   * символах: `TOOLS_CATALOG_BUDGET_TOKENS × chars-per-token`).
    *
    * Деградация по группам с приоритетом по частоте использования:
    *  1. порядок групп — `usage` desc, при равенстве размер группы desc, затем
@@ -1307,8 +1309,12 @@ export class SystemPromptComposer {
     catalog: ComposerToolsCatalog,
     lang: string,
     sessionMode?: SessionMode,
+    tokenRatio?: number,
   ): string {
     const en = lang === 'en';
+    // ADR-071 §2.6: бюджет в токенах → в символах по chars-per-token модели.
+    const ratio = tokenRatio && tokenRatio > 0 ? tokenRatio : DEFAULT_CHARS_PER_TOKEN;
+    const budgetChars = TOOLS_CATALOG_BUDGET_TOKENS * ratio;
     // Заголовок и инструкция — системный контекстный файл
     // (`prompts/system/TOOLS_CATALOG.{lang}.md`); fallback — прежний текст.
     const fallbackHeader = en
@@ -1356,7 +1362,7 @@ export class SystemPromptComposer {
     };
     const collapsed = new Set<ComposerToolsCatalogGroup>();
     const full = render(collapsed);
-    if (full.text.length <= TOOLS_CATALOG_BUDGET_CHARS) return full.text;
+    if (full.text.length <= budgetChars) return full.text;
     // Схлопывание в «только имена»: сначала группы с наименьшим usage, при
     // равенстве — самые большие (новая сессия: usage=0 у всех → по размеру).
     const collapseOrder = [...groups].sort((a, b) => {
@@ -1369,7 +1375,7 @@ export class SystemPromptComposer {
     for (const group of collapseOrder) {
       collapsed.add(group);
       const candidate = render(collapsed);
-      if (candidate.text.length <= TOOLS_CATALOG_BUDGET_CHARS) return candidate.text;
+      if (candidate.text.length <= budgetChars) return candidate.text;
     }
     // Все группы — только имена, и это не влезает: обрезка по числу тулов.
     const suffixFor = (shown: number): string =>
@@ -1381,7 +1387,7 @@ export class SystemPromptComposer {
     while (lo < hi) {
       const mid = Math.ceil((lo + hi) / 2);
       const candidate = render(collapsed, mid);
-      if (candidate.text.length + suffixFor(mid).length <= TOOLS_CATALOG_BUDGET_CHARS) {
+      if (candidate.text.length + suffixFor(mid).length <= budgetChars) {
         lo = mid;
       } else {
         hi = mid - 1;

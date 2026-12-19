@@ -6,6 +6,7 @@ import type { Project, Session, SessionSettings, TodoItem } from '@itphx/synth-s
 import { ContextConfig } from './config.js';
 import { ContextBuilder } from './builder.js';
 import { SystemPromptComposer, type ComposerContext, type ComposerMcpServer, type ComposerSessionLike } from './composer.js';
+import { DEFAULT_CHARS_PER_TOKEN } from './token-ratio.js';
 import { sortPromptBlocks } from './prompt-blocks.js';
 import { DebugCollector } from '../../debug.js';
 import { stubContextFiles } from '../../test-helpers/storage-stubs.js';
@@ -1023,6 +1024,8 @@ describe('SystemPromptComposer', () => {
   });
 
   describe('tools.mode (режим предъявления тулов)', () => {
+    /** Бюджет каталога в символах: 16 000 токенов × chars-per-token (дефолт 4). */
+    const CATALOG_BUDGET_CHARS = 16_000 * DEFAULT_CHARS_PER_TOKEN;
     const catalog = {
       groups: [
         {
@@ -1129,7 +1132,7 @@ describe('SystemPromptComposer', () => {
     it('бюджет: длинный каталог деградирует до имён и «… N more; use tool_search»', async () => {
       const composer = makeComposer();
       const session = makeSession();
-      const many = Array.from({ length: 2000 }, (_, i) => ({
+      const many = Array.from({ length: 6000 }, (_, i) => ({
         name: `tool_${String(i).padStart(4, '0')}`,
         description: `Description of tool ${i} that is fairly long to consume the budget.`,
       }));
@@ -1137,7 +1140,7 @@ describe('SystemPromptComposer', () => {
         makeCtx(session, { toolsMode: 'search', toolsCatalog: { groups: [{ label: 'web', tools: many }] } }),
       );
       const block = composed.blocks.find((b) => b.key === 'tools.catalog')!;
-      expect(block.content.length).toBeLessThanOrEqual(16_000);
+      expect(block.content.length).toBeLessThanOrEqual(CATALOG_BUDGET_CHARS);
       expect(block.content).toContain('tool_search');
       expect(block.content).toMatch(/… ещё \d+; используй tool_search/);
       // Полные описания не влезли — деградация до имён.
@@ -1178,7 +1181,7 @@ describe('SystemPromptComposer', () => {
     it('бюджет: группа с большим usage сохраняет описания, когда бюджет тесен', async () => {
       const composer = makeComposer();
       const session = makeSession();
-      const cold = Array.from({ length: 300 }, (_, i) => ({
+      const cold = Array.from({ length: 1000 }, (_, i) => ({
         name: `cold_${String(i).padStart(3, '0')}`,
         description: `Cold tool ${i} description that is long enough to consume the catalog budget.`,
       }));
@@ -1201,7 +1204,7 @@ describe('SystemPromptComposer', () => {
         }),
       );
       const block = composed.blocks.find((b) => b.key === 'tools.catalog')!.content;
-      expect(block.length).toBeLessThanOrEqual(16_000);
+      expect(block.length).toBeLessThanOrEqual(CATALOG_BUDGET_CHARS);
       // Горячая группа — полная (с описаниями), холодная схлопнута до имён.
       expect(block).toContain('- hot_a — Hot tool A description.');
       expect(block).toContain('- cold_000');
@@ -1213,7 +1216,7 @@ describe('SystemPromptComposer', () => {
     it('новая сессия (usage=0): схлопывается самая большая группа, маленькая сохраняет описания', async () => {
       const composer = makeComposer();
       const session = makeSession();
-      const big = Array.from({ length: 300 }, (_, i) => ({
+      const big = Array.from({ length: 1000 }, (_, i) => ({
         name: `big_${String(i).padStart(3, '0')}`,
         description: `Big tool ${i} description that is long enough to consume the catalog budget.`,
       }));
@@ -1233,7 +1236,7 @@ describe('SystemPromptComposer', () => {
         }),
       );
       const block = composed.blocks.find((b) => b.key === 'tools.catalog')!.content;
-      expect(block.length).toBeLessThanOrEqual(16_000);
+      expect(block.length).toBeLessThanOrEqual(CATALOG_BUDGET_CHARS);
       expect(block).toContain('- small_a — Small tool A description.');
       expect(block).toContain('- big_000');
       expect(block).not.toContain('Big tool 0 description');

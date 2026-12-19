@@ -637,16 +637,16 @@ describe('Settings API Routes (workspace)', () => {
       });
     });
 
-    it('GET по умолчанию auto / 100 / 30', async () => {
+    it('GET по умолчанию auto / 50 000 / 30', async () => {
       const { app } = createTestApp(tmpDir, FALLBACK);
       const res = await app.request('/api/v2/settings/tools-mode');
       const body: SettingsBody = (await res.json()) as SettingsBody;
       expect(body).toEqual({
         toolsMode: 'auto',
-        modeThreshold: 100,
+        modeThreshold: 50_000,
         maxLoaded: 30,
         isOverridden: false,
-        defaults: { toolsMode: 'auto', modeThreshold: 100, maxLoaded: 30 },
+        defaults: { toolsMode: 'auto', modeThreshold: 50_000, maxLoaded: 30 },
       });
     });
 
@@ -668,7 +668,7 @@ describe('Settings API Routes (workspace)', () => {
         modeThreshold: 25,
         maxLoaded: 12,
         isOverridden: true,
-        defaults: { toolsMode: 'auto', modeThreshold: 100, maxLoaded: 30 },
+        defaults: { toolsMode: 'auto', modeThreshold: 50_000, maxLoaded: 30 },
       });
 
       const restartedStore = new RuntimeSettingsStore({ dataDir: tmpDir });

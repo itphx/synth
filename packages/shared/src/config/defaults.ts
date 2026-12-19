@@ -231,7 +231,7 @@ export const defaultConfig: SynthConfig = {
     policy: 'auto',
     // Режим предъявления инструментов (`direct`/`search`/`auto`) и его пороги.
     mode: 'auto',
-    modeThreshold: 100,
+    modeThreshold: 50_000,
     maxLoaded: 30,
     disabled: {
       capabilities: [],

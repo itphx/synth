@@ -152,6 +152,8 @@ export interface ToolLoopExecuteArgs {
   turnPrincipal: AuthorityPrincipal;
   /** ADR-106 Ф4 (шаг B2): потолок хода — считается один раз на ход. */
   authorityTurn: AuthorityTurnContext;
+  /** ADR-071 §2.6: chars-per-token модели хода (калибровка); не задан — дефолт 4. */
+  tokenRatio?: number;
 }
 
 /** Состояние хода после батча — те же переменные цикла, что и прежде. */
@@ -373,6 +375,7 @@ export async function runToolLoopExecute(
       planMode, agentDef, provider, activeMcpServers,
       projectForState, workingDir, sessionWorktree, projectRoot, workspaceReady, allowedRoots,
       sessionMode, planApproved, modeChangePending, finalSystemPrompt, runtime, debugCollector,
+      ...(args.tokenRatio !== undefined ? { tokenRatio: args.tokenRatio } : {}),
     }, deps.commit);
     ({
       workingDir, sessionWorktree, projectForState, projectRoot, workspaceReady, allowedRoots,

@@ -962,12 +962,12 @@ export const toolsConfigSchema = z.object({
   /**
    * Режим предъявления инструментов модели (ортогонален `policy`):
    * `direct` — все допустимые схемы в `tools`; `search` — always-on набор +
-   * каталог + `tool_search`; `auto` — `search` при числе допустимых тулов
-   * больше `modeThreshold`.
+   * каталог + `tool_search`; `auto` — `search` при оценке объёма допустимых
+   * тулов (в токенах) больше `modeThreshold`.
    */
   mode: z.enum(TOOLS_MODES).default('auto'),
-  /** Порог `auto`: число допустимых тулов, выше которого выбирается `search`. */
-  modeThreshold: z.number().int().min(1).default(100),
+  /** Порог `auto`: оценка объёма допустимых тулов (токены), выше которого выбирается `search`. */
+  modeThreshold: z.number().int().min(1).default(50_000),
   /** Потолок загруженных через `tool_search` тулов (LRU-вытеснение старых). */
   maxLoaded: z.number().int().min(1).default(30),
   /** ADR-071 §2.6: instance-wide отключение инструментов (admin). */
