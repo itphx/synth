@@ -29,6 +29,7 @@
  */
 import type {
   AgentDefinition,
+  Message,
   PlanMode,
   Project,
   PromptToolDetail,
@@ -120,9 +121,34 @@ export function resolveToolsMode(
 }
 
 /**
+ * Частота использования инструментов по истории сессии: assistant-сообщения
+ * с `toolCalls` → `tc.function.name`. Отключённые (`disabled`) и скрытые
+ * (`hidden`) сообщения не учитываются. Новая сессия — пустая карта (все
+ * группы каталога получают `usage = 0`).
+ */
+export function countToolUsage(messages: readonly Message[]): Map<string, number> {
+  const usage = new Map<string, number>();
+  for (const message of messages) {
+    if (message.disabled || message.hidden) continue;
+    if (message.role !== MessageRole.ASSISTANT) continue;
+    const calls = message.toolCalls;
+    if (!Array.isArray(calls)) continue;
+    for (const call of calls) {
+      const fn = (call as { function?: { name?: unknown } } | undefined)?.function;
+      const name = typeof fn?.name === 'string' ? fn.name : '';
+      if (!name) continue;
+      usage.set(name, (usage.get(name) ?? 0) + 1);
+    }
+  }
+  return usage;
+}
+
+/**
  * Каталог deferred-тулов для блока `tools.catalog` (режим `search`):
  * допустимые политикой/доступностью тулы, кроме always-on и уже загруженных,
  * сгруппированные по capability (встроенные/плагинные) или MCP-серверу.
+ * В группу кладётся `usage` — суммарная частота использования её тулов по
+ * истории сессии (0, если не использовались): по ней каталог деградирует.
  */
 function buildToolsCatalog(
   source: OrchestratorDepsSource,
@@ -134,6 +160,8 @@ function buildToolsCatalog(
     };
     activeMcpServers: Iterable<string>;
     loaded: ReadonlySet<string>;
+    /** Частота использования тулов по истории сессии (`countToolUsage`). */
+    usage: ReadonlyMap<string, number>;
   },
 ): ComposerToolsCatalog | undefined {
   const registry = source.toolRegistry;
@@ -164,6 +192,7 @@ function buildToolsCatalog(
       .map(([label, tools]) => ({
         label,
         tools: tools.sort((a, b) => a.name.localeCompare(b.name)),
+        usage: tools.reduce((sum, tool) => sum + (args.usage.get(tool.name) ?? 0), 0),
       })),
   };
 }
@@ -289,7 +318,12 @@ export function buildToolSelection(
       : { builtin: [], plugin: [], mcp: [] };
   };
   const toolsCatalog = toolsMode === 'search'
-    ? buildToolsCatalog(source, { toolPredicates, activeMcpServers, loaded })
+    ? buildToolsCatalog(source, {
+      toolPredicates,
+      activeMcpServers,
+      loaded,
+      usage: countToolUsage(session.messages),
+    })
     : undefined;
   return {
     toolsPolicy,

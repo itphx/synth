@@ -35,6 +35,7 @@ import type {
   SshMode,
   ToolContext,
   ToolsDisabledConfig,
+  ToolsPolicy,
   WorkspaceOutsideRootPolicy,
 } from '@itphx/synth-shared';
 import { isAbsolute, relative } from 'node:path';
@@ -132,6 +133,14 @@ export interface ToolContextDeps {
   toolsDisabled: ToolsDisabledConfig;
   /** Потолок загруженных через `tool_search` тулов (`tools.maxLoaded`). */
   toolsMaxLoaded: number;
+  /**
+   * ADR-071 §2.3: эффективная политика **встроенных/плагинных** инструментов
+   * хода (`auto` уже разрешён) — `tool_search` в режиме `available` ищет
+   * только по доступным.
+   */
+  toolsPolicy: Exclude<ToolsPolicy, 'auto'>;
+  /** ADR-071 §2.3: эффективная политика **MCP**-инструментов хода (`auto` уже разрешён). */
+  mcpPolicy: Exclude<ToolsPolicy, 'auto'>;
   workspaceManaged: boolean;
   getWorkspaceOutsideRootPolicy: (() => WorkspaceOutsideRootPolicy | Promise<WorkspaceOutsideRootPolicy>) | null;
   sshKeyStore: SSHKeyRepository | null;
@@ -675,6 +684,10 @@ export function buildToolContext(params: ToolContextInput, deps: ToolContextDeps
       planApproved,
       toolsDisabled: deps.toolsDisabled,
       toolsMaxLoaded: deps.toolsMaxLoaded,
+      // ADR-071 §2.3: политики слоёв хода — `tool_search` в `available` ищет
+      // только по доступным (недоступные не возвращаются и не загружаются).
+      toolsPolicy: deps.toolsPolicy,
+      mcpPolicy: deps.mcpPolicy,
       getSshMode: deps.getSshMode ?? undefined,
       shellPolicy: deps.getProtectedPaths() ?? undefined,
       protectedPaths: deps.getProtectedPaths() ?? undefined,

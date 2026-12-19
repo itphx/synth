@@ -1104,6 +1104,101 @@ describe('SystemPromptComposer', () => {
       // Полные описания не влезли — деградация до имён.
       expect(block.content).not.toContain('Description of tool 0');
     });
+
+    it('порядок групп: usage desc, при равенстве — размер desc, затем label asc', async () => {
+      const composer = makeComposer();
+      const session = makeSession();
+      const composed = await composer.compose(
+        makeCtx(session, {
+          toolsMode: 'search',
+          toolsCatalog: {
+            groups: [
+              { label: 'low', usage: 0, tools: [{ name: 'low_a', description: 'Low tool.' }] },
+              { label: 'high', usage: 10, tools: [{ name: 'high_a', description: 'High tool.' }] },
+              { label: 'mid', usage: 3, tools: [{ name: 'mid_a', description: 'Mid tool.' }] },
+              { label: 'tie_small', usage: 5, tools: [{ name: 'tie_small_a', description: 'Tie small.' }] },
+              {
+                label: 'tie_big',
+                usage: 5,
+                tools: [
+                  { name: 'tie_big_a', description: 'Tie big A.' },
+                  { name: 'tie_big_b', description: 'Tie big B.' },
+                ],
+              },
+            ],
+          },
+        }),
+      );
+      const block = composed.blocks.find((b) => b.key === 'tools.catalog')!.content;
+      const order = ['high', 'tie_big', 'tie_small', 'mid', 'low']
+        .map((label) => block.indexOf(`## ${label}`));
+      expect(order.every((index) => index >= 0)).toBe(true);
+      expect([...order].sort((a, b) => a - b)).toEqual(order);
+    });
+
+    it('бюджет: группа с большим usage сохраняет описания, когда бюджет тесен', async () => {
+      const composer = makeComposer();
+      const session = makeSession();
+      const cold = Array.from({ length: 300 }, (_, i) => ({
+        name: `cold_${String(i).padStart(3, '0')}`,
+        description: `Cold tool ${i} description that is long enough to consume the catalog budget.`,
+      }));
+      const composed = await composer.compose(
+        makeCtx(session, {
+          toolsMode: 'search',
+          toolsCatalog: {
+            groups: [
+              { label: 'cold', usage: 0, tools: cold },
+              {
+                label: 'hot',
+                usage: 50,
+                tools: [
+                  { name: 'hot_a', description: 'Hot tool A description.' },
+                  { name: 'hot_b', description: 'Hot tool B description.' },
+                ],
+              },
+            ],
+          },
+        }),
+      );
+      const block = composed.blocks.find((b) => b.key === 'tools.catalog')!.content;
+      expect(block.length).toBeLessThanOrEqual(16_000);
+      // Горячая группа — полная (с описаниями), холодная схлопнута до имён.
+      expect(block).toContain('- hot_a — Hot tool A description.');
+      expect(block).toContain('- cold_000');
+      expect(block).not.toContain('Cold tool 0 description');
+      // Порядок: горячая группа первой.
+      expect(block.indexOf('## hot')).toBeLessThan(block.indexOf('## cold'));
+    });
+
+    it('новая сессия (usage=0): схлопывается самая большая группа, маленькая сохраняет описания', async () => {
+      const composer = makeComposer();
+      const session = makeSession();
+      const big = Array.from({ length: 300 }, (_, i) => ({
+        name: `big_${String(i).padStart(3, '0')}`,
+        description: `Big tool ${i} description that is long enough to consume the catalog budget.`,
+      }));
+      const composed = await composer.compose(
+        makeCtx(session, {
+          toolsMode: 'search',
+          toolsCatalog: {
+            groups: [
+              { label: 'big', usage: 0, tools: big },
+              {
+                label: 'small',
+                usage: 0,
+                tools: [{ name: 'small_a', description: 'Small tool A description.' }],
+              },
+            ],
+          },
+        }),
+      );
+      const block = composed.blocks.find((b) => b.key === 'tools.catalog')!.content;
+      expect(block.length).toBeLessThanOrEqual(16_000);
+      expect(block).toContain('- small_a — Small tool A description.');
+      expect(block).toContain('- big_000');
+      expect(block).not.toContain('Big tool 0 description');
+    });
   });
 
   it('compose с debugCollector заполняет system_prompt_parts', async () => {

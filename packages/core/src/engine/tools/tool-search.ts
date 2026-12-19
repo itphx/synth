@@ -19,6 +19,7 @@ import type {
   SshMode,
   ToolDefinition,
   ToolsDisabledConfig,
+  ToolsPolicy,
 } from '@itphx/synth-shared';
 import type { SessionManager } from '../../sessions/manager.js';
 import type { AgentRegistry } from '../agents/registry.js';
@@ -46,6 +47,15 @@ export interface ToolSearchExtra {
   toolsDisabled?: ToolsDisabledConfig;
   /** Потолок загруженных тулов (`tools.maxLoaded`, дефолт 30). */
   toolsMaxLoaded?: number;
+  /**
+   * ADR-071 §2.3: эффективная политика **встроенных/плагинных** тулов хода
+   * (`auto` уже разрешён). `available` — поиск только по доступным
+   * (недоступные не возвращаются и не загружаются); `consistency` — по всем,
+   * недоступные с пометкой.
+   */
+  toolsPolicy?: Exclude<ToolsPolicy, 'auto'>;
+  /** ADR-071 §2.3: эффективная политика **MCP**-тулов хода (`auto` уже разрешён). */
+  mcpPolicy?: Exclude<ToolsPolicy, 'auto'>;
   getSshMode?: () => SshMode;
   terminalService?: { isEnabled?: () => boolean };
 }
@@ -167,11 +177,33 @@ export const toolSearchTool: ToolDefinition = {
 
     const tokens = params.query.toLowerCase().split(/\s+/).filter(Boolean);
     const activeMcp = Array.isArray(extra.mcpServers) ? new Set(extra.mcpServers) : null;
+    const agentDef = ctx.agentRole ? extra.agentRegistry?.get(ctx.agentRole) : undefined;
+    const availabilityOf = (tool: ToolDefinition) => {
+      const adminDisabled = isAdminDisabledByConfig(tool, extra.toolsDisabled);
+      return adminDisabled
+        ? { available: false, reason: 'admin_disabled' as const }
+        : computeToolAvailability(tool.name, tool.capabilities, {
+          sessionMode: extra.sessionMode ?? 'act',
+          planMode: extra.planMode ?? 'auto',
+          planApproved: extra.planApproved ?? false,
+          mcpToolSettings: session.settings.mcpToolSettings,
+          agentCapabilities: agentDef?.capabilities,
+          runtimeDeps: extra.runtimeDeps,
+          workspaceReady: extra.workspaceReady,
+          getSshMode: extra.getSshMode,
+          getTerminalEnabled: () => extra.terminalService?.isEnabled?.() ?? true,
+        });
+    };
     const candidates = registry.list().filter((tool) => {
       if (isAlwaysOnTool(tool)) return false;
-      if ((tool.source ?? 'builtin') === 'mcp') {
+      const layer = tool.source ?? 'builtin';
+      if (layer === 'mcp') {
         if (activeMcp && (tool.mcpServer == null || !activeMcp.has(tool.mcpServer))) return false;
       }
+      // ADR-071 §2.3: политика слоя `available` — поиск только по доступным
+      // (недоступные не возвращаются и не попадают в `deferredToolsLoaded`).
+      const policy = layer === 'mcp' ? extra.mcpPolicy : extra.toolsPolicy;
+      if (policy === 'available' && !availabilityOf(tool).available) return false;
       return true;
     });
 
@@ -189,23 +221,9 @@ export const toolSearchTool: ToolDefinition = {
       };
     }
 
-    const agentDef = ctx.agentRole ? extra.agentRegistry?.get(ctx.agentRole) : undefined;
     const lines: string[] = [];
     for (const { tool } of matches) {
-      const adminDisabled = isAdminDisabledByConfig(tool, extra.toolsDisabled);
-      const availability = adminDisabled
-        ? { available: false, reason: 'admin_disabled' as const }
-        : computeToolAvailability(tool.name, tool.capabilities, {
-          sessionMode: extra.sessionMode ?? 'act',
-          planMode: extra.planMode ?? 'auto',
-          planApproved: extra.planApproved ?? false,
-          mcpToolSettings: session.settings.mcpToolSettings,
-          agentCapabilities: agentDef?.capabilities,
-          runtimeDeps: extra.runtimeDeps,
-          workspaceReady: extra.workspaceReady,
-          getSshMode: extra.getSshMode,
-          getTerminalEnabled: () => extra.terminalService?.isEnabled?.() ?? true,
-        });
+      const availability = availabilityOf(tool);
       const status = availability.available
         ? sm('tool_search.available')
         : sm('tool_search.unavailable', { reason: availability.reason ?? 'unknown' });

@@ -189,6 +189,86 @@ describe('tool_search', () => {
     expect((result.metadata?.matches as string[]).length).toBe(2);
   });
 
+  describe('политика available (ADR-071 §2.3)', () => {
+    it('available: недоступный по режиму тул не возвращается и не загружается', async () => {
+      const result = await toolSearchTool.execute(
+        { query: 'git_commit' },
+        makeCtx({ sessionMode: 'plan', toolsPolicy: 'available' }),
+      );
+      expect(result.isError).toBeUndefined();
+      expect(result.metadata?.matches).toBeUndefined();
+      expect(result.content).toContain('No tools matched');
+      expect(result.content).not.toContain('unavailable');
+      expect(await loaded()).toBeUndefined();
+    });
+
+    it('available: недоступный по роли тул не возвращается', async () => {
+      const result = await toolSearchTool.execute(
+        { query: 'pipeline_run' },
+        makeCtx({ toolsPolicy: 'available' }),
+      );
+      expect(result.metadata?.matches).toBeUndefined();
+      expect(result.content).toContain('No tools matched');
+      expect(result.content).not.toContain('unavailable');
+      expect(await loaded()).toBeUndefined();
+    });
+
+    it('available: доступный тул возвращается и загружается', async () => {
+      const result = await toolSearchTool.execute(
+        { query: 'git_status' },
+        makeCtx({ toolsPolicy: 'available' }),
+      );
+      expect(result.metadata?.matches).toEqual(['git_status']);
+      expect(result.content).toContain('git_status');
+      expect(await loaded()).toEqual(['git_status']);
+    });
+
+    it('consistency: недоступный тул возвращается с пометкой', async () => {
+      const result = await toolSearchTool.execute(
+        { query: 'git_commit' },
+        makeCtx({ sessionMode: 'plan', toolsPolicy: 'consistency' }),
+      );
+      expect(result.metadata?.matches).toEqual(['git_commit']);
+      expect(result.content).toContain('unavailable: mode');
+    });
+
+    it('MCP-слой — по своей политике (mcpPolicy), независимо от toolsPolicy', async () => {
+      const mcpTool: ToolDefinition = {
+        name: 'srvA_deploy',
+        description: 'Deploy the service to the cluster.',
+        parameters: z.object({}).passthrough(),
+        capabilities: [ToolCapability.MCP],
+        source: 'mcp',
+        mcpServer: 'srvA',
+        execute: async () => ({ content: 'ok' }),
+      };
+      registry.register(mcpTool);
+      // MCP-тул выключен в режиме act настройками сессии → unavailable(mode).
+      await sessionManager.mutateMeta(sessionId, (meta) => {
+        meta.settings.mcpToolSettings = {
+          srvA: { tools: { deploy: { plan: false, act: false } } },
+        };
+      });
+
+      // mcpPolicy=available → недоступный MCP-тул исключается из выдачи.
+      const excluded = await toolSearchTool.execute(
+        { query: 'deploy' },
+        makeCtx({ mcpServers: ['srvA'], toolsPolicy: 'available', mcpPolicy: 'available' }),
+      );
+      expect(excluded.metadata?.matches).toBeUndefined();
+      expect(excluded.content).not.toContain('srvA_deploy');
+      expect(await loaded()).toBeUndefined();
+
+      // toolsPolicy=available, mcpPolicy=consistency → MCP-тул остаётся с пометкой.
+      const included = await toolSearchTool.execute(
+        { query: 'deploy' },
+        makeCtx({ mcpServers: ['srvA'], toolsPolicy: 'available', mcpPolicy: 'consistency' }),
+      );
+      expect(included.metadata?.matches).toEqual(['srvA_deploy']);
+      expect(included.content).toContain('unavailable: mode');
+    });
+  });
+
   it('нет совпадений — понятный текст без ошибки', async () => {
     const result = await toolSearchTool.execute({ query: 'zzz-nonexistent' }, makeCtx());
     expect(result.isError).toBeUndefined();

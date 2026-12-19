@@ -908,7 +908,7 @@ export class ChatOrchestrator {
       buildCommandPolicyInput: bindSource(buildCommandPolicyInput, () => this._depsSource()),
       buildComposerContext: bindSource(buildComposerContext, () => this._depsSource()),
       buildPermissionPreview: bindSource(buildPermissionPreviewForTool, () => this._depsSource()),
-      buildToolContext: (params) => buildToolContext(params, buildToolContextDeps(this._depsSource(), params.session)),
+      buildToolContext: (params) => buildToolContext(params, buildToolContextDeps(this._depsSource(), params.session, params.provider.type)),
       buildToolSelection: bindSource(buildToolSelection, () => this._depsSource()),
       cachePolicy: this._cachePolicy,
       calibrateTokenRatio: bindSource(calibrateTokenRatio, () => this._depsSource()),

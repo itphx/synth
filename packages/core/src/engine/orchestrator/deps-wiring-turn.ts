@@ -36,6 +36,7 @@ import type { ToolLoopOutcomeDeps } from './phases/tool-loop-outcome.js';
 import type { ToolLoopPrepareDeps } from './phases/tool-loop-prepare.js';
 import type { ToolLoopStartDeps } from './phases/tool-loop-start.js';
 import { PermissionEvaluator } from '../permission/evaluator.js';
+import { resolveMcpPolicy, resolveToolsPolicy, sessionProviderType } from './prompt.js';
 
 ;
 
@@ -137,7 +138,11 @@ function resolveAllowedRoots(workingDir: string, projectRoot: string | null): st
 export function buildToolContextDeps(
   source: OrchestratorDepsSource,
   session: Session,
+  providerType?: string,
 ): ToolContextDeps {
+    // ADR-071 §2.3: эффективные политики слоёв хода (`auto` → по типу
+    // провайдера) — те же резолверы, что у выборки тулов/диагностики.
+    const resolvedProviderType = providerType ?? sessionProviderType(source, session);
     return {
       llmMaxRetries: source.llmMaxRetries,
       agentRegistry: source.agentRegistry,
@@ -157,6 +162,8 @@ export function buildToolContextDeps(
       toolOutputLimits: source.toolOutputLimits,
       toolsDisabled: source.toolsDisabled,
       toolsMaxLoaded: source.toolsMaxLoaded,
+      toolsPolicy: resolveToolsPolicy(source, session, resolvedProviderType),
+      mcpPolicy: resolveMcpPolicy(source, session, resolvedProviderType),
       workspaceManaged: source.workspaceManaged,
       getWorkspaceOutsideRootPolicy: source.getWorkspaceOutsideRootPolicy,
       sshKeyStore: source.sshKeyStore,

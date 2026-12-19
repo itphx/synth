@@ -192,6 +192,13 @@ export interface ComposerToolsCatalogTool {
 export interface ComposerToolsCatalogGroup {
   label: string;
   tools: ComposerToolsCatalogTool[];
+  /**
+   * Суммарная частота использования тулов группы по истории сессии
+   * (`countToolUsage`); 0/не задано — группа не использовалась (новая сессия).
+   * По ней каталог деградирует: чаще используемые группы дольше остаются
+   * полными и идут первыми.
+   */
+  usage?: number;
 }
 
 /** Каталог deferred-тулов для блока `tools.catalog` (режим `search`). */
@@ -1278,19 +1285,42 @@ export class SystemPromptComposer {
   /**
    * Режим предъявления тулов `search`: volatile-блок `tools.catalog` —
    * deferred-тулы (имя + первое предложение описания), сгруппированные по
-   * capability или MCP-серверу. Бюджет — `TOOLS_CATALOG_BUDGET_CHARS`;
-   * деградация: полные строки → только имена → «… N more; use tool_search».
+   * capability или MCP-серверу. Бюджет — `TOOLS_CATALOG_BUDGET_CHARS`.
+   *
+   * Деградация по группам с приоритетом по частоте использования:
+   *  1. порядок групп — `usage` desc, при равенстве размер группы desc, затем
+   *     label asc (детерминизм);
+   *  2. попытка «все полные»; не влезает — схлопываем в «только имена» группы
+   *     с наименьшим `usage` (при равенстве — самые большие), пока не влезет;
+   *  3. если и это не влезает — обрезка «… N more; use tool_search».
+   *
+   * Группы с `usage = 0` (новая сессия) схлопываются первыми — это и есть
+   * fallback на «размер».
    */
   private _buildToolsCatalogBlock(catalog: ComposerToolsCatalog, lang: string): string {
     const en = lang === 'en';
     const header = en
       ? '[TOOLS CATALOG]\n\nThe tools below are not loaded into the request. Use `tool_search` to find and load the one you need.'
       : '[КАТАЛОГ ИНСТРУМЕНТОВ]\n\nИнструменты ниже не загружены в запрос. Используй `tool_search`, чтобы найти и загрузить нужный.';
-    const total = catalog.groups.reduce((sum, group) => sum + group.tools.length, 0);
-    const render = (mode: 'full' | 'names', limit?: number): { text: string; shown: number } => {
+    const usageOf = (group: ComposerToolsCatalogGroup): number => group.usage ?? 0;
+    // Порядок показа: чаще используемые — первыми; равенство — размер desc,
+    // затем label asc (детерминизм).
+    const groups = [...catalog.groups].sort((a, b) => {
+      const byUsage = usageOf(b) - usageOf(a);
+      if (byUsage !== 0) return byUsage;
+      const bySize = b.tools.length - a.tools.length;
+      if (bySize !== 0) return bySize;
+      return a.label.localeCompare(b.label);
+    });
+    const total = groups.reduce((sum, group) => sum + group.tools.length, 0);
+    const render = (
+      collapsed: ReadonlySet<ComposerToolsCatalogGroup>,
+      limit?: number,
+    ): { text: string; shown: number } => {
       const lines: string[] = [header];
       let shown = 0;
-      for (const group of catalog.groups) {
+      for (const group of groups) {
+        const mode = collapsed.has(group) ? 'names' : 'full';
         const groupLines: string[] = [];
         for (const tool of group.tools) {
           if (limit !== undefined && shown >= limit) break;
@@ -1307,10 +1337,24 @@ export class SystemPromptComposer {
       }
       return { text: lines.join('\n'), shown };
     };
-    const full = render('full');
+    const collapsed = new Set<ComposerToolsCatalogGroup>();
+    const full = render(collapsed);
     if (full.text.length <= TOOLS_CATALOG_BUDGET_CHARS) return full.text;
-    const names = render('names');
-    if (names.text.length <= TOOLS_CATALOG_BUDGET_CHARS) return names.text;
+    // Схлопывание в «только имена»: сначала группы с наименьшим usage, при
+    // равенстве — самые большие (новая сессия: usage=0 у всех → по размеру).
+    const collapseOrder = [...groups].sort((a, b) => {
+      const byUsage = usageOf(a) - usageOf(b);
+      if (byUsage !== 0) return byUsage;
+      const bySize = b.tools.length - a.tools.length;
+      if (bySize !== 0) return bySize;
+      return a.label.localeCompare(b.label);
+    });
+    for (const group of collapseOrder) {
+      collapsed.add(group);
+      const candidate = render(collapsed);
+      if (candidate.text.length <= TOOLS_CATALOG_BUDGET_CHARS) return candidate.text;
+    }
+    // Все группы — только имена, и это не влезает: обрезка по числу тулов.
     const suffixFor = (shown: number): string =>
       en
         ? `\n… ${total - shown} more; use tool_search`
@@ -1319,14 +1363,14 @@ export class SystemPromptComposer {
     let hi = total;
     while (lo < hi) {
       const mid = Math.ceil((lo + hi) / 2);
-      const candidate = render('names', mid);
+      const candidate = render(collapsed, mid);
       if (candidate.text.length + suffixFor(mid).length <= TOOLS_CATALOG_BUDGET_CHARS) {
         lo = mid;
       } else {
         hi = mid - 1;
       }
     }
-    return render('names', lo).text + suffixFor(lo);
+    return render(collapsed, lo).text + suffixFor(lo);
   }
 
   /**
