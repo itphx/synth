@@ -193,6 +193,31 @@ describe('useChatAnchors', () => {
     expect(answers[0]!.messageId).toBe('a2')
   })
 
+  it('отключённые (исключённые из контекста) якоря помечаются disabled', async () => {
+    const groups = groupMessagesByTurn([
+      msg({ id: 'u1', index: 0, ord: 1, role: 'user', content: 'выключенный промпт', disabled: true }),
+      msg({ id: 'a1', index: 1, ord: 2, role: 'assistant', turn_id: 't1', content: 'ответ', disabled: true }),
+      msg({ id: 'u2', index: 2, ord: 3, role: 'user', content: 'живой промпт' }),
+      msg({
+        id: 'a2',
+        index: 3,
+        ord: 4,
+        role: 'assistant',
+        turn_id: 't2',
+        content: 'ошибочный ответ',
+        metadata: { status: 'error' },
+      }),
+    ])
+
+    const { current } = await renderAnchors(groups)
+    const { prompts, answers } = current()
+    expect(prompts[0]!.disabled).toBe(true)
+    expect(prompts[1]!.disabled).toBeUndefined()
+    expect(answers[0]!.disabled).toBe(true)
+    // error-ответ (исключён из контекста) — тоже зачёркнут
+    expect(answers[1]!.disabled).toBe(true)
+  })
+
   it('статус ответа — по последнему assistant-сообщению группы', async () => {
     const groups = groupMessagesByTurn([
       msg({ id: 'u1', index: 0, ord: 1, role: 'user', content: '1' }),

@@ -1175,6 +1175,14 @@ export const SYSTEM_MESSAGES = {
   'diagnostics.history.summary':
     'History tail of session {id} (last {tail} of {total} messages):\n{json}',
   'diagnostics.history.empty': 'Session {id} has no messages yet.',
+  // Поиск по истории (`synth_search`).
+  'search.tool.hits': 'Search "{query}" ({scope}): {count} hit(s).\n{json}',
+  'search.tool.empty': 'Search "{query}" ({scope}): nothing found.',
+  'search.tool.query_too_short':
+    'Error: query must contain at least one term of 3 or more characters',
+  'search.tool.project_required':
+    'Error: no project to search (pass project_id or use scope "all")',
+  'search.tool.project_not_found': 'Error: project {id} not found or not accessible',
   'diagnostics.debug.summary':
     'Debug data of message {message_id} (session {session_id}):\n{json}',
   'diagnostics.debug.section':

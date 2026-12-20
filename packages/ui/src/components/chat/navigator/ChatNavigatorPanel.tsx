@@ -288,6 +288,8 @@ export function ChatNavigatorPanel({
                   className={cn(
                     'flex h-12 cursor-pointer flex-col justify-center gap-0.5 px-3',
                     isCenter && 'bg-accent',
+                    // Отключённое (исключено из контекста) — как в ленте: зачёркнуто.
+                    anchor.disabled && 'line-through text-muted-foreground',
                   )}
                 >
                   <div className="truncate text-xs">{anchor.preview || '—'}</div>

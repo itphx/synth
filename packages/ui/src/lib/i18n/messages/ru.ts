@@ -5072,6 +5072,14 @@ export const dict = {
   'diagnostics.history.summary':
     'Хвост истории сессии {id} (последние {tail} из {total} сообщений):\n{json}',
   'diagnostics.history.empty': 'В истории сессии {id} нет сообщений.',
+  // Поиск по истории (`synth_search`).
+  'search.tool.hits': 'Поиск «{query}» ({scope}): найдено {count}.\n{json}',
+  'search.tool.empty': 'Поиск «{query}» ({scope}): ничего не найдено.',
+  'search.tool.query_too_short':
+    'Ошибка: в запросе нужен хотя бы один термин длиной 3 символа и больше',
+  'search.tool.project_required':
+    'Ошибка: не задан проект для поиска (передайте project_id или scope «all»)',
+  'search.tool.project_not_found': 'Ошибка: проект {id} не найден или недоступен',
   'diagnostics.debug.summary':
     'Отладочные данные сообщения {message_id} (сессия {session_id}):\n{json}',
   'diagnostics.debug.section':

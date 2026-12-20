@@ -43,6 +43,7 @@ import {
   synthSessionDebugTool,
   type DiagnosticsDeps,
 } from './instance-diagnostics.js';
+import { synthSearchTool } from './instance-search.js';
 import { ALL_BUILTIN_TOOLS } from './index.js';
 import { DIAGNOSTICS_TOOLS, PERMISSION_GROUPS, getToolGroups } from '../permission/groups.js';
 import { PermissionEvaluator, isPlanBlockedTool } from '../permission/evaluator.js';
@@ -403,6 +404,7 @@ describe('регистрация и группы', () => {
     synthSessionPendingTool,
     synthSessionHistoryTool,
     synthSessionDebugTool,
+    synthSearchTool,
   ];
 
   it('все тулы зарегистрированы в ALL_BUILTIN_TOOLS с capability diagnostics', () => {

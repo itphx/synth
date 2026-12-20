@@ -3,6 +3,7 @@ import { isServiceUserMessage } from '@itphx/synth-shared/types'
 import { userColor } from '@/lib/utils'
 import type { ActiveTurn, MessageData } from '@/stores/chatStore'
 import { isHumanReply, type MessageGroup } from '../messageGroups'
+import { isExcludedFromContext } from '../messageVisibility'
 
 /** Статус якоря ответа (для цвета полоски и подписи в панели). */
 export type ChatAnchorStatus = 'error' | 'limit' | 'stopped' | 'streaming' | null
@@ -34,6 +35,8 @@ export interface ChatAnchor {
   color?: string
   /** Для ответа: статус последнего assistant-сообщения группы. */
   status?: ChatAnchorStatus
+  /** Отключено (исключено из контекста модели) — в окне показываем зачёркнутым. */
+  disabled?: boolean
   agentRole?: string
   model?: string
   createdAt?: string
@@ -148,6 +151,7 @@ export function useChatAnchors(
           weight: contentWeight(group.messages),
           preview: firstLinePreview(group.messages),
           text: anchorText(group.messages, first),
+          ...(first.disabled === true ? { disabled: true } : {}),
           author,
           color: userColor(author || 'local'),
           createdAt: first.created_at,
@@ -170,6 +174,7 @@ export function useChatAnchors(
           preview: firstLinePreview(group.messages),
           text: anchorText(group.messages, lastAssistant),
           status: answerStatus(lastAssistant),
+          ...(isExcludedFromContext(lastAssistant) ? { disabled: true } : {}),
           agentRole: lastAssistant.agent_role ?? activeTurn?.agentRole ?? undefined,
           model: lastAssistant.model ?? activeTurn?.model ?? undefined,
           createdAt: first.created_at,

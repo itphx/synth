@@ -96,6 +96,7 @@ const REPLAY_TOOLS: readonly string[] = [
   'synth_session_pending',
   'synth_session_history',
   'synth_session_debug',
+  'synth_search',
   'synth_secret_list',
   'synth_secret_get',
   'synth_secret_refs',

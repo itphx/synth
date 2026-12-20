@@ -400,6 +400,27 @@ describe('ChatNavigatorPanel', () => {
     expect(answersHost.textContent).not.toContain('fixer')
   })
 
+  it('отключённые сообщения в окне — зачёркнуты (line-through)', async () => {
+    const anchors = [
+      anchor({ id: 'on', preview: 'живой' }),
+      anchor({ id: 'off', preview: 'выключенный', disabled: true }),
+    ]
+    const host = await render(
+      <ChatNavigatorPanel
+        side="end"
+        anchors={anchors}
+        centerId="on"
+        anchorY={100}
+        onSelect={() => {}}
+        onClose={() => {}}
+      />,
+    )
+    const off = host.querySelector<HTMLElement>('[role="option"][data-anchor-id="off"]')!
+    const on = host.querySelector<HTMLElement>('[role="option"][data-anchor-id="on"]')!
+    expect(off.className).toContain('line-through')
+    expect(on.className).not.toContain('line-through')
+  })
+
   it('тултип с полным текстом — при наведении на строку окна (для промпта — «автор: текст»)', async () => {
     const anchors = [
       anchor({ id: 'a1', preview: 'первая', text: 'Первое сообщение целиком', author: 'admin' }),

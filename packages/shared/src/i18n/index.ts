@@ -860,6 +860,12 @@ export const ENGINE_MESSAGE_KEYS = [
   'diagnostics.debug.no_debug_messages',
   'diagnostics.debug.message_not_found',
   'diagnostics.debug.section_missing',
+  // Поиск по истории (`synth_search` — паритет `GET /api/v2/search`).
+  'search.tool.hits',
+  'search.tool.empty',
+  'search.tool.query_too_short',
+  'search.tool.project_required',
+  'search.tool.project_not_found',
   // ADR-151: секреты vault из чата (`synth_secret_*`). Значение секрета не
   // возвращается ни одним ключом — только метаданные/маска/счётчики.
   'secrets.tool.deps_unavailable',
@@ -1663,6 +1669,11 @@ export const ENGINE_MESSAGE_PARAMS: Record<EngineMessageKey, readonly string[]> 
   'diagnostics.debug.no_debug_data': ["message_id"],
   'diagnostics.debug.no_debug_messages': ["id"],
   'diagnostics.debug.message_not_found': ["message_id","session_id"],
+  'search.tool.hits': ["count","json","query","scope"],
+  'search.tool.empty': ["query","scope"],
+  'search.tool.query_too_short': [],
+  'search.tool.project_required': [],
+  'search.tool.project_not_found': ["id"],
   'diagnostics.debug.section_missing': ["message_id","section","sections"],
   'secrets.tool.deps_unavailable': ["tool"],
   'secrets.forbidden': ["scope"],

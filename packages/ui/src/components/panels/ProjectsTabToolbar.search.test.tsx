@@ -98,4 +98,25 @@ describe('ProjectsTabToolbar: кнопка поиска', () => {
     expect(state.chatSearchOpen).toBe(true)
     expect(state.chatSearchFocusRequest).toBe(1)
   })
+
+  it('пока панель открыта, лупа подсвечена; повторный клик закрывает панель', async () => {
+    const host = await render(<ProjectsTabToolbar />)
+    const search = () => host.querySelector<HTMLButtonElement>('[data-testid="projects-search"]')!
+
+    await act(async () => {
+      search().click()
+    })
+    expect(useUIStore.getState().chatSearchOpen).toBe(true)
+    expect(search().getAttribute('data-active')).toBe('true')
+    expect(search().getAttribute('aria-pressed')).toBe('true')
+    expect(search().className).toContain('text-primary')
+
+    await act(async () => {
+      search().click()
+    })
+    expect(useUIStore.getState().chatSearchOpen).toBe(false)
+    expect(search().getAttribute('data-active')).toBeNull()
+    expect(search().getAttribute('aria-pressed')).toBe('false')
+    expect(search().className).toContain('text-muted-foreground')
+  })
 })

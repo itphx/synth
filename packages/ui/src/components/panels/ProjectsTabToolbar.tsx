@@ -28,6 +28,8 @@ export const ProjectsTabToolbar: React.FC = () => {
   const toggleSelectionMode = useSessionsTreeStore(s => s.toggleSelectionMode)
   const projects = useProjectsStore(s => s.projects)
   const collapsedProjects = useUIStore(s => s.collapsedProjects)
+  // Панель поиска открыта: кнопка-лупа подсвечена, повторный клик закрывает панель.
+  const chatSearchOpen = useUIStore(s => s.chatSearchOpen)
   // A3: создание проекта/сессии — запись в хранилище. При недоступном хранилище
   // кнопки неактивны, причина — в `title` (сервер всё равно ответил бы `503`).
   const storageBlocked = useStorageMutationsBlocked()
@@ -59,10 +61,20 @@ export const ProjectsTabToolbar: React.FC = () => {
   return (
     <div className="flex items-center gap-0.5 ml-auto">
       <button
-        onClick={() => useUIStore.getState().openChatSearch()}
-        className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-interactive-hover hover:text-foreground"
-        title={t('chat.search.open')}
-        aria-label={t('chat.search.open')}
+        onClick={() => {
+          const state = useUIStore.getState()
+          if (state.chatSearchOpen) state.closeChatSearch()
+          else state.openChatSearch()
+        }}
+        className={
+          chatSearchOpen
+            ? 'flex h-6 w-6 items-center justify-center rounded bg-interactive-hover text-primary transition-colors'
+            : 'flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-interactive-hover hover:text-foreground'
+        }
+        title={chatSearchOpen ? t('chat.search.close') : t('chat.search.open')}
+        aria-label={chatSearchOpen ? t('chat.search.close') : t('chat.search.open')}
+        aria-pressed={chatSearchOpen}
+        data-active={chatSearchOpen ? 'true' : undefined}
         data-testid="projects-search"
       >
         <Icon name="search" className="h-4 w-4" />

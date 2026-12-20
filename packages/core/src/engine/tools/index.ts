@@ -96,6 +96,7 @@ import {
   synthSessionHistoryTool,
   synthSessionDebugTool,
 } from './instance-diagnostics.js';
+import { synthSearchTool } from './instance-search.js';
 export type { DiagnosticsDeps, DiagnosticsExtra } from './instance-diagnostics.js';
 // ADR-151: секреты vault из чата — метаданные/ссылки (чтение) и
 // create/update/rotate/delete (запись; значение — только на вход).
@@ -303,6 +304,8 @@ export const ALL_BUILTIN_TOOLS: ToolDefinition[] = [
   synthSessionPendingTool,
   synthSessionHistoryTool,
   synthSessionDebugTool,
+  // Поиск по истории (чтение): сообщения, заголовки сессий, проекты.
+  synthSearchTool,
   // ADR-151: секреты vault (метаданные и ссылки; значение наружу не отдаётся).
   synthSecretListTool,
   synthSecretGetTool,
