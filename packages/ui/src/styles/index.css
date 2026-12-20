@@ -105,6 +105,32 @@ html.device-tablet .storage-overlay {
   background-color: color-mix(in srgb, var(--status-warning) 70%, transparent);
 }
 
+/* Короткая подсветка сообщения после перехода к нему (поиск, рейлы):
+   яркая рамка с плавным затуханием. Класс вешает `flashMessage`
+   (`components/chat/messageFlash.ts`) на пузырь/блок хода и снимает по таймеру. */
+@keyframes chat-message-flash {
+  0% {
+    box-shadow:
+      0 0 0 2px var(--ring),
+      0 0 0 6px color-mix(in srgb, var(--ring) 35%, transparent);
+  }
+  55% {
+    box-shadow:
+      0 0 0 2px var(--ring),
+      0 0 0 6px color-mix(in srgb, var(--ring) 18%, transparent);
+  }
+  100% {
+    box-shadow:
+      0 0 0 2px transparent,
+      0 0 0 6px transparent;
+  }
+}
+
+.chat-message-flash {
+  animation: chat-message-flash 1.6s ease-out;
+  border-radius: 0.5rem;
+}
+
 .synth-toast.Toastify__toast--success {
   border-left: 4px solid var(--toastify-color-success) !important;
 }

@@ -18,6 +18,8 @@ export interface ChatAnchor {
   weight: number
   /** Первая непустая строка, схлопнутые пробелы, ≤160 симв. */
   preview: string
+  /** Текст сообщения для тултипа окна (схлопнутые пробелы, ≤`ANCHOR_TEXT_MAX`). */
+  text: string
   /** Для промпта: `author` сообщения (как есть). */
   author?: string
   /** Для промпта: `userColor(author || 'local')`. */
@@ -41,6 +43,8 @@ export interface ChatAnchorsResult {
 /** Кап якорей на рейл: длинная лента не должна раздувать панель и DOM. */
 export const MAX_CHAT_ANCHORS = 300
 const PREVIEW_MAX = 160
+/** Потолок текста тултипа (символы): очень длинные сообщения не раздувают окно. */
+export const ANCHOR_TEXT_MAX = 1200
 
 function contentWeight(messages: MessageData[]): number {
   let total = 0
@@ -48,6 +52,28 @@ function contentWeight(messages: MessageData[]): number {
     if (typeof msg.content === 'string') total += msg.content.length
   }
   return Math.max(1, total)
+}
+
+function collapseForTooltip(raw: unknown): string {
+  if (typeof raw !== 'string') return ''
+  const collapsed = raw.replace(/\s+/g, ' ').trim()
+  if (collapsed.length <= ANCHOR_TEXT_MAX) return collapsed
+  return `${collapsed.slice(0, ANCHOR_TEXT_MAX).trimEnd()}…`
+}
+
+/**
+ * Текст якоря для тултипа окна: `preferred` (если у него есть текст), иначе —
+ * последнее непустое сообщение группы.
+ */
+function anchorText(messages: MessageData[], preferred?: MessageData): string {
+  if (preferred && typeof preferred.content === 'string' && preferred.content.trim()) {
+    return collapseForTooltip(preferred.content)
+  }
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i]!
+    if (typeof msg.content === 'string' && msg.content.trim()) return collapseForTooltip(msg.content)
+  }
+  return ''
 }
 
 function firstLinePreview(messages: MessageData[]): string {
@@ -112,6 +138,7 @@ export function useChatAnchors(
           messageId: first.id ?? '',
           weight: contentWeight(group.messages),
           preview: firstLinePreview(group.messages),
+          text: anchorText(group.messages, first),
           author,
           color: userColor(author || 'local'),
           createdAt: first.created_at,
@@ -130,6 +157,7 @@ export function useChatAnchors(
           messageId: first.id ?? '',
           weight: contentWeight(group.messages),
           preview: firstLinePreview(group.messages),
+          text: anchorText(group.messages, lastAssistant),
           status: answerStatus(lastAssistant),
           agentRole: lastAssistant.agent_role ?? activeTurn?.agentRole ?? undefined,
           model: lastAssistant.model ?? activeTurn?.model ?? undefined,

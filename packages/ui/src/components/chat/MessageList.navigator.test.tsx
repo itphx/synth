@@ -213,8 +213,27 @@ describe('MessageList — scrollToAnchor', () => {
     expect(env.scrollTopOf(scrollEl)).toBe(100 + 5 * 200 - 12)
   })
 
-  it('отсутствующая цель → false, позиция не меняется', async () => {
+  it('подсвечивает цель перехода: пузырь сообщения получает класс chat-message-flash', async () => {
     const handleRef = React.createRef<MessageListHandle | null>()
+    const container = await renderList(threeTurns(), handleRef)
+    const scrollEl = container.querySelector<HTMLElement>('.chat-scroll-container')!
+    env.setLayout(scrollEl, 2000, 500)
+    const groupEls = Array.from(container.querySelectorAll<HTMLElement>('[data-group-key]'))
+    groupEls.forEach((el, i) => env.setOffset(el, 100 + i * 200))
+
+    await act(async () => {
+      handleRef.current!.scrollToAnchor({ messageId: 'a2' })
+    })
+    // Класс вешается в requestAnimationFrame (элемент может дорисоваться позже).
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 80))
+    })
+    const bubble = container.querySelector('[data-message-id="a2"] [data-bubble]')
+    expect(bubble).not.toBeNull()
+    expect(bubble!.classList.contains('chat-message-flash')).toBe(true)
+  })
+
+  it('отсутствующая цель → false, позиция не меняется', async () => {    const handleRef = React.createRef<MessageListHandle | null>()
     const container = await renderList(threeTurns(), handleRef)
     const scrollEl = container.querySelector<HTMLElement>('.chat-scroll-container')!
     env.setLayout(scrollEl, 2000, 500)
@@ -240,8 +259,15 @@ describe('MessageList — scrollToAnchor', () => {
 })
 
 describe('MessageList — рейлы навигатора', () => {
-  it('при ≥3 якорях на рейл появляются оба рейла', async () => {
+  it('при ≥3 якорях на рейл и курсоре у границы чата появляются оба рейла', async () => {
     const container = await renderList(threeTurns())
+    // Шкалы появляются только при приближении курсора к границе области чата:
+    // в jsdom ширина контейнера нулевая, поэтому x=0 — и левая, и правая зоны.
+    const area = container.querySelector<HTMLElement>('.relative.flex-1.overflow-hidden')!
+    await act(async () => {
+      area.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 0, clientY: 100 }))
+      await new Promise((resolve) => setTimeout(resolve, 40))
+    })
 
     expect(container.querySelector('[data-testid="chat-navigator-rail-prompt"]')).not.toBeNull()
     expect(container.querySelector('[data-testid="chat-navigator-rail-answer"]')).not.toBeNull()

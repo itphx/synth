@@ -43,6 +43,7 @@ function anchor(partial: Partial<ChatAnchor> & { id: string }): ChatAnchor {
     messageId: `m-${partial.id}`,
     weight: 10,
     preview: `preview ${partial.id}`,
+    text: `text ${partial.id}`,
     ...partial,
   }
 }
@@ -183,19 +184,94 @@ describe('ChatNavigatorRail', () => {
     expect(cls('s')).toContain('bg-muted-foreground/30')
     expect(cls('n')).toContain('bg-muted-foreground')
   })
+
+  it('у полосок нет title — тултип показывается только у сообщений в окне', async () => {
+    const host = await render(
+      <ChatNavigatorRail
+        side="end"
+        anchors={[anchor({ id: 'a1' }), anchor({ id: 'a2' })]}
+        activeId={null}
+        onSelect={() => {}}
+        onOpenPanel={() => {}}
+      />,
+    )
+    for (const button of host.querySelectorAll('button[data-anchor-id]')) {
+      expect(button.getAttribute('title')).toBeNull()
+    }
+  })
 })
 
 describe('ChatNavigatorPanel', () => {
-  it('клавиатура: ↑↓/Home/End двигают подсветку, Enter выбирает, Esc закрывает', async () => {
+  it('окно: в центре — сообщение под курсором, выше и ниже по 3 соседа (до 7 строк)', async () => {
+    const anchors = Array.from({ length: 10 }, (_, i) => anchor({ id: `a${i}` }))
+    const host = await render(
+      <ChatNavigatorPanel
+        side="end"
+        anchors={anchors}
+        centerId="a5"
+        anchorY={200}
+        onSelect={() => {}}
+        onClose={() => {}}
+      />,
+    )
+    const rows = [...host.querySelectorAll('[role="option"]')]
+    expect(rows.map((r) => r.getAttribute('data-anchor-id'))).toEqual([
+      'a2',
+      'a3',
+      'a4',
+      'a5',
+      'a6',
+      'a7',
+      'a8',
+    ])
+    expect(host.querySelector('[data-center="true"]')?.getAttribute('data-anchor-id')).toBe('a5')
+  })
+
+  it('у краёв соседей меньше — окно короче (меньше 7 строк)', async () => {
+    const anchors = Array.from({ length: 10 }, (_, i) => anchor({ id: `a${i}` }))
+
+    const first = await render(
+      <ChatNavigatorPanel
+        side="end"
+        anchors={anchors}
+        centerId="a0"
+        anchorY={0}
+        onSelect={() => {}}
+        onClose={() => {}}
+      />,
+    )
+    expect(
+      [...first.querySelectorAll('[role="option"]')].map((r) => r.getAttribute('data-anchor-id')),
+    ).toEqual(['a0', 'a1', 'a2', 'a3'])
+
+    const last = await render(
+      <ChatNavigatorPanel
+        side="end"
+        anchors={anchors}
+        centerId="a9"
+        anchorY={0}
+        onSelect={() => {}}
+        onClose={() => {}}
+      />,
+    )
+    expect(
+      [...last.querySelectorAll('[role="option"]')].map((r) => r.getAttribute('data-anchor-id')),
+    ).toEqual(['a6', 'a7', 'a8', 'a9'])
+  })
+
+  it('клавиатура: ↑↓/Home/End двигают центр, Enter выбирает центр, Esc закрывает', async () => {
     const anchors = [anchor({ id: 'a1' }), anchor({ id: 'a2' }), anchor({ id: 'a3' })]
     const onSelect = vi.fn()
+    const onCenterChange = vi.fn()
     const onClose = vi.fn()
     await render(
       <ChatNavigatorPanel
         side="end"
         anchors={anchors}
-        activeId="a1"
+        centerId="a1"
+        anchorY={100}
         onSelect={onSelect}
+        onCenterChange={onCenterChange}
         onClose={onClose}
       />,
     )
@@ -207,68 +283,81 @@ describe('ChatNavigatorPanel', () => {
     }
 
     await press('ArrowDown')
-    await press('Enter')
-    expect(onSelect).toHaveBeenCalledTimes(1)
-    expect(onSelect.mock.calls[0]![0]).toMatchObject({ id: 'a2' })
+    expect(onCenterChange).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'a2' }))
 
     await press('End')
-    await press('Enter')
-    expect(onSelect.mock.calls[1]![0]).toMatchObject({ id: 'a3' })
+    expect(onCenterChange).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'a3' }))
+
+    await press('ArrowUp')
+    expect(onCenterChange).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'a3' }))
+    expect(onCenterChange).toHaveBeenCalledTimes(2)
 
     await press('Home')
+    expect(onCenterChange).toHaveBeenCalledTimes(2)
+
     await press('Enter')
-    expect(onSelect.mock.calls[2]![0]).toMatchObject({ id: 'a1' })
+    expect(onSelect).toHaveBeenCalledTimes(1)
+    expect(onSelect.mock.calls[0]![0]).toMatchObject({ id: 'a1' })
 
     await press('Escape')
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 
-  it('фильтр-инпут появляется только при >20 якорях и фильтрует список', async () => {
-    const few = [anchor({ id: 'a1' }), anchor({ id: 'a2' })]
-    const hostFew = await render(
+  it('тултип с полным текстом — при наведении на строку окна (для промпта — «автор: текст»)', async () => {
+    const anchors = [
+      anchor({ id: 'a1', preview: 'первая', text: 'Первое сообщение целиком', author: 'admin' }),
+      anchor({ id: 'a2', preview: 'вторая', text: 'Второе сообщение целиком', author: 'admin' }),
+    ]
+    const host = await render(
       <ChatNavigatorPanel
         side="end"
-        anchors={few}
-        activeId={null}
+        anchors={anchors}
+        centerId="a1"
+        anchorY={100}
         onSelect={() => {}}
         onClose={() => {}}
       />,
     )
-    expect(hostFew.querySelector('[data-testid="chat-navigator-filter"]')).toBeNull()
+    expect(host.querySelector('[data-testid="chat-navigator-tooltip"]')).toBeNull()
 
-    const many = Array.from({ length: 25 }, (_, i) =>
-      anchor({ id: `a${i}`, preview: i === 7 ? 'нужный якорь' : `preview ${i}` }),
-    )
-    const hostMany = await render(
-      <ChatNavigatorPanel
-        side="end"
-        anchors={many}
-        activeId={null}
-        onSelect={() => {}}
-        onClose={() => {}}
-      />,
-    )
-    const input = hostMany.querySelector<HTMLInputElement>('[data-testid="chat-navigator-filter"]')
-    expect(input).not.toBeNull()
-
+    const row = host.querySelector<HTMLElement>('[role="option"][data-anchor-id="a2"]')!
     await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
-      setter.call(input!, 'нужный')
-      input!.dispatchEvent(new Event('input', { bubbles: true }))
+      row.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
     })
-
-    const options = hostMany.querySelectorAll('[role="option"]')
-    expect(options).toHaveLength(1)
-    expect(options[0]!.textContent).toContain('нужный якорь')
+    const tooltip = host.querySelector('[data-testid="chat-navigator-tooltip"]')
+    expect(tooltip).not.toBeNull()
+    expect(tooltip!.textContent).toBe('admin: Второе сообщение целиком')
   })
 
-  it('«Загрузить старые» при hasOlder и пустой результат фильтра', async () => {
+  it('тултип ответа — без префикса автора', async () => {
+    const anchors = [anchor({ id: 'a1', text: 'Ответ агента целиком' })]
+    const host = await render(
+      <ChatNavigatorPanel
+        side="start"
+        anchors={anchors}
+        centerId="a1"
+        anchorY={100}
+        onSelect={() => {}}
+        onClose={() => {}}
+      />,
+    )
+    const row = host.querySelector<HTMLElement>('[role="option"][data-anchor-id="a1"]')!
+    await act(async () => {
+      row.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+    })
+    expect(host.querySelector('[data-testid="chat-navigator-tooltip"]')!.textContent).toBe(
+      'Ответ агента целиком',
+    )
+  })
+
+  it('«Загрузить старые» при hasOlder и пустой список', async () => {
     const onLoadOlder = vi.fn()
     const host = await render(
       <ChatNavigatorPanel
         side="end"
         anchors={[anchor({ id: 'a1' })]}
-        activeId={null}
+        centerId="a1"
+        anchorY={100}
         hasOlder
         onLoadOlder={onLoadOlder}
         onSelect={() => {}}
@@ -287,7 +376,8 @@ describe('ChatNavigatorPanel', () => {
       <ChatNavigatorPanel
         side="start"
         anchors={[]}
-        activeId={null}
+        centerId={null}
+        anchorY={100}
         onSelect={() => {}}
         onClose={() => {}}
       />,

@@ -2870,8 +2870,8 @@ export const dict = {
   'chat.loadOlder': 'Load older messages',
   'chat.loadingOlder': 'Loading…',
   // Chat feed navigator rails (minimap) and their panels.
-  'chat.navigator.promptsRail': 'Prompt navigation',
-  'chat.navigator.answersRail': 'Answer navigation',
+  'chat.navigator.promptsRail': 'Prompt scale — feed navigation',
+  'chat.navigator.answersRail': 'Answer scale — feed navigation',
   'chat.navigator.prompts': 'Prompts',
   'chat.navigator.answers': 'Answers',
   'chat.navigator.loadOlder': 'Load older',

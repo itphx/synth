@@ -2853,8 +2853,8 @@ export const dict = {
   'chat.loadOlder': 'Загрузить старые сообщения',
   'chat.loadingOlder': 'Загрузка…',
   // Рейлы-навигаторы по ленте чата (минимап) и их панели.
-  'chat.navigator.promptsRail': 'Навигация по промптам',
-  'chat.navigator.answersRail': 'Навигация по ответам',
+  'chat.navigator.promptsRail': 'Шкала промптов — навигация по ленте',
+  'chat.navigator.answersRail': 'Шкала ответов — навигация по ленте',
   'chat.navigator.prompts': 'Промпты',
   'chat.navigator.answers': 'Ответы',
   'chat.navigator.loadOlder': 'Загрузить старые',

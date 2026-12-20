@@ -177,6 +177,8 @@ describe('useChatAnchors', () => {
     const { prompts, answers } = current()
 
     expect(prompts[0]!.preview).toBe('первая строка')
+    // Текст для тултипа — сообщение целиком, пробелы схлопнуты.
+    expect(prompts[0]!.text).toBe('первая строка вторая')
     expect(prompts[0]!.weight).toBe('\n\n   первая   строка   \nвторая'.length)
     expect(prompts[1]!.preview).toHaveLength(160)
     // Пустой контент — вес всё равно минимум 1.
@@ -184,6 +186,8 @@ describe('useChatAnchors', () => {
     // Ретраи/продолжения склеены в один блок: вес — сумма обоих сегментов.
     expect(answers).toHaveLength(1)
     expect(answers[0]!.weight).toBe('abc'.length + 'defgh'.length)
+    // Текст ответа для тултипа — последнее assistant-сообщение блока.
+    expect(answers[0]!.text).toBe('defgh')
   })
 
   it('статус ответа — по последнему assistant-сообщению группы', async () => {

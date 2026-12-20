@@ -1,15 +1,18 @@
+import { useRef, type MouseEvent } from 'react'
 import { cn } from '@/lib/utils'
 import { useI18n } from '@/lib/i18n'
 import { useAuthStore } from '@/stores/authStore'
 import type { ChatAnchor } from './useChatAnchors'
 
 export interface ChatNavigatorRailProps {
-  /** `end` — правый рейл (промпты), `start` — левый (ответы). */
+  /** `end` — правая шкала (промпты), `start` — левая (ответы). */
   side: 'start' | 'end'
   anchors: ChatAnchor[]
   activeId: string | null
   onSelect: (anchor: ChatAnchor) => void
-  /** Клик по колонке — открыть/закрыть панель. */
+  /** Курсор движется по шкале — какой якорь под ним (центр окна). */
+  onHoverAnchor?: (anchor: ChatAnchor, index: number) => void
+  /** Клик по колонке — открыть/закрыть окно. */
   onOpenPanel: () => void
   onMouseEnter?: () => void
   onMouseLeave?: () => void
@@ -41,14 +44,18 @@ function answerBarClass(anchor: ChatAnchor, active: boolean): string {
 }
 
 /**
- * Один рейл-минимап: вертикальная колонка полосок, пропорциональных длине
- * блоков. Полоски — кнопки: клик прокручивает ленту к якорю.
+ * Шкала ленты — вертикальная колонка полосок, пропорциональных длине блоков
+ * (один минимап на сторону: промпты / ответы). Полоски — кнопки: клик
+ * прокручивает ленту к якорю; движение курсора по шкале задаёт центр окна
+ * (которое показывает соседние сообщения). Тултипа у полосок нет — текст
+ * показывается при наведении на сообщение в окне.
  */
 export function ChatNavigatorRail({
   side,
   anchors,
   activeId,
   onSelect,
+  onHoverAnchor,
   onOpenPanel,
   onMouseEnter,
   onMouseLeave,
@@ -56,9 +63,33 @@ export function ChatNavigatorRail({
   const { t } = useI18n()
   const isPrompts = side === 'end'
   const label = isPrompts ? t('chat.navigator.promptsRail') : t('chat.navigator.answersRail')
+  const railRef = useRef<HTMLDivElement>(null)
+
+  // Ближайшая к курсору полоска (между полосками 2px зазора): ищем по центру.
+  // Работает и на входе курсора (шкала появилась под ним у края чата — без
+  // движения центр окна должен сразу встать на ближайшую полоску).
+  const handlePointer = (event: MouseEvent<HTMLDivElement>) => {
+    if (!onHoverAnchor) return
+    const root = railRef.current
+    if (!root) return
+    const buttons = root.querySelectorAll<HTMLElement>('[data-anchor-id]')
+    let bestIndex = -1
+    let bestDistance = Infinity
+    buttons.forEach((button, index) => {
+      const rect = button.getBoundingClientRect()
+      const distance = Math.abs((rect.top + rect.bottom) / 2 - event.clientY)
+      if (distance < bestDistance) {
+        bestDistance = distance
+        bestIndex = index
+      }
+    })
+    const anchor = bestIndex >= 0 ? anchors[bestIndex] : undefined
+    if (anchor) onHoverAnchor(anchor, bestIndex)
+  }
 
   return (
     <div
+      ref={railRef}
       role="navigation"
       aria-label={label}
       data-testid={isPrompts ? 'chat-navigator-rail-prompt' : 'chat-navigator-rail-answer'}
@@ -66,8 +97,12 @@ export function ChatNavigatorRail({
         'pointer-events-auto flex h-full w-4 flex-col gap-[2px] overflow-hidden',
         isPrompts ? 'items-end' : 'items-start',
       )}
-      onMouseEnter={onMouseEnter}
+      onMouseEnter={(event) => {
+        onMouseEnter?.()
+        handlePointer(event)
+      }}
       onMouseLeave={onMouseLeave}
+      onMouseMove={handlePointer}
       onClick={onOpenPanel}
     >
       {anchors.map((anchor) => {
@@ -79,11 +114,6 @@ export function ChatNavigatorRail({
             data-anchor-id={anchor.id}
             data-active={active ? 'true' : undefined}
             aria-label={anchor.preview || label}
-            title={
-              isPrompts && anchor.author
-                ? `${anchor.author}: ${anchor.preview}`
-                : anchor.preview
-            }
             onClick={(event) => {
               event.stopPropagation()
               onSelect(anchor)

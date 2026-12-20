@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type RefObject } from 'react'
 import { useDevice } from '@/hooks/useDevice'
 import type { ActiveTurn } from '@/stores/chatStore'
 import type { MessageGroup } from '../messageGroups'
@@ -7,26 +7,40 @@ import { ChatNavigatorRail } from './ChatNavigatorRail'
 import { ChatNavigatorPanel } from './ChatNavigatorPanel'
 
 const EDITABLE_TAGS = new Set(['INPUT', 'TEXTAREA', 'SELECT'])
-/** Минимальный отступ рейла от края контейнера (0.75rem). */
-const MIN_EDGE_PX = 12
-/** Ширина колонки рейла (w-4). */
+/** Отступ шкалы от края области чата (0.75rem). */
+const RAIL_EDGE_PX = 12
+/** Ширина колонки шкалы (w-4). */
 const RAIL_WIDTH_PX = 16
-/** Зазор между колонкой сообщений и рейлом. */
-const RAIL_GAP_PX = 8
+/** Зазор между шкалой и окном (0.5rem). */
+const PANEL_GAP_PX = 8
+/** Зона у левой/правой границы области чата, в которой появляется шкала (px). */
+export const RAIL_HOT_ZONE_PX = 48
+/** Доля высоты области чата, которую занимает шкала (треть, по центру). */
+export const RAIL_HEIGHT_FRACTION = 1 / 3
 /** Порог «приклеен к низу» для активного якоря. */
 const BOTTOM_THRESHOLD_PX = 60
-/** Задержки hover-открытия/закрытия панели. */
+/** Задержки hover-открытия/закрытия окна. */
 const HOVER_OPEN_DELAY_MS = 120
 const HOVER_CLOSE_DELAY_MS = 180
-/** Пин активного якоря после клика — чтобы подсветка не мигала. */
+/** Пин активного якоря после выбора — чтобы подсветка не мигала. */
 const PIN_DURATION_MS = 1700
+
+/** Вертикальная раскладка шкалы: треть высоты области чата, по центру. */
+const RAIL_SLOT_VERTICAL: CSSProperties = {
+  top: `${((1 - RAIL_HEIGHT_FRACTION) / 2) * 100}%`,
+  height: `${RAIL_HEIGHT_FRACTION * 100}%`,
+}
+
+/** Горизонтальный отступ окна от края области чата (шкала + зазор). */
+const PANEL_OFFSET_PX = RAIL_EDGE_PX + RAIL_WIDTH_PX + PANEL_GAP_PX
+
+type Side = 'start' | 'end'
 
 export interface ChatNavigatorLayerProps {
   groups: MessageGroup[]
   turn?: ActiveTurn | null
   scrollRef: RefObject<HTMLElement | null>
   containerRef: RefObject<HTMLDivElement | null>
-  chatZoneRef: RefObject<HTMLDivElement | null>
   onSelectAnchor: (anchor: ChatAnchor) => void
   hasOlder?: boolean
   onLoadOlder?: () => void | Promise<void>
@@ -35,7 +49,7 @@ export interface ChatNavigatorLayerProps {
 }
 
 /**
- * Активный якорь рейла по позиции прокрутки.
+ * Активный якорь шкалы по позиции прокрутки.
  *
  * «Приклеен к низу» — последний якорь. Иначе — первый, чей верх ≥ scrollTop
  * (или ближайший к верху видимой области). Позиции берутся из DOM-обёрток
@@ -75,15 +89,16 @@ function computeActiveId(anchors: ChatAnchor[], scrollEl: HTMLElement | null): s
 }
 
 /**
- * Слой навигации поверх ленты: два рейла-минимапа (правый — промпты, левый —
- * ответы), панели-поповеры и шорткаты (`Alt+↑/↓`, `Alt+P`).
+ * Слой навигации поверх ленты: две шкалы (правый — промпты, левый — ответы),
+ * видны только когда курсор подходит к левой/правой границе области чата;
+ * окно шкалы — на уровне курсора (центр — сообщение под курсором, ±3 соседа);
+ * шорткаты `Alt+↑/↓`, `Alt+P`.
  */
 export function ChatNavigatorLayer({
   groups,
   turn,
   scrollRef,
   containerRef,
-  chatZoneRef,
   onSelectAnchor,
   hasOlder,
   onLoadOlder,
@@ -93,16 +108,23 @@ export function ChatNavigatorLayer({
   const isPhone = deviceType === 'phone'
   const { prompts, answers, promptsTruncated, answersTruncated } = useChatAnchors(groups, turn)
 
-  const [openSide, setOpenSide] = useState<'start' | 'end' | null>(null)
+  const [openSide, setOpenSide] = useState<Side | null>(null)
+  const [centerId, setCenterId] = useState<string | null>(null)
+  const [anchorY, setAnchorY] = useState(0)
+  const [nearStart, setNearStart] = useState(false)
+  const [nearEnd, setNearEnd] = useState(false)
   const [activePromptId, setActivePromptId] = useState<string | null>(null)
   const [activeAnswerId, setActiveAnswerId] = useState<string | null>(null)
-  const [pinned, setPinned] = useState<{ side: 'start' | 'end'; id: string } | null>(null)
-  const [leftPx, setLeftPx] = useState(MIN_EDGE_PX)
-  const [rightPx, setRightPx] = useState(MIN_EDGE_PX)
+  const [pinned, setPinned] = useState<{ side: Side; id: string } | null>(null)
 
   const openTimerRef = useRef<number | null>(null)
   const closeTimerRef = useRef<number | null>(null)
   const pinTimerRef = useRef<number | null>(null)
+  /** Открытая сторона для обработчиков без пересоздания колбэков. */
+  const openSideRef = useRef<Side | null>(null)
+  openSideRef.current = openSide
+  const anchorYRef = useRef(anchorY)
+  anchorYRef.current = anchorY
 
   const clearHoverTimers = useCallback(() => {
     if (openTimerRef.current != null) {
@@ -122,35 +144,70 @@ export function ChatNavigatorLayer({
     }
   }, [clearHoverTimers])
 
+  // Скрытый слой (развёрнутый ответ) — окно закрываем.
+  useEffect(() => {
+    if (!hidden) return
+    clearHoverTimers()
+    setOpenSide(null)
+  }, [hidden, clearHoverTimers])
+
   const scheduleOpen = useCallback(
-    (side: 'start' | 'end') => {
-      clearHoverTimers()
+    (side: Side) => {
+      if (closeTimerRef.current != null) {
+        window.clearTimeout(closeTimerRef.current)
+        closeTimerRef.current = null
+      }
+      if (openSideRef.current === side || openTimerRef.current != null) return
       openTimerRef.current = window.setTimeout(() => {
         openTimerRef.current = null
         setOpenSide(side)
       }, HOVER_OPEN_DELAY_MS)
     },
-    [clearHoverTimers],
+    [],
   )
 
   const scheduleClose = useCallback(() => {
-    clearHoverTimers()
+    if (closeTimerRef.current != null) return
     closeTimerRef.current = window.setTimeout(() => {
       closeTimerRef.current = null
       setOpenSide(null)
     }, HOVER_CLOSE_DELAY_MS)
-  }, [clearHoverTimers])
+  }, [])
 
-  const togglePanel = useCallback(
-    (side: 'start' | 'end') => {
-      clearHoverTimers()
-      setOpenSide((prev) => (prev === side ? null : side))
+  /** Курсор движется по шкале: якорь под ним — центр окна. */
+  const handleHoverAnchor = useCallback(
+    (side: Side, anchor: ChatAnchor) => {
+      setCenterId(anchor.id)
+      if (closeTimerRef.current != null) {
+        window.clearTimeout(closeTimerRef.current)
+        closeTimerRef.current = null
+      }
+      scheduleOpen(side)
     },
-    [clearHoverTimers],
+    [scheduleOpen],
   )
 
+  const togglePanel = (side: Side) => {
+    clearHoverTimers()
+    if (openSide === side) {
+      setOpenSide(null)
+      return
+    }
+    const list = side === 'end' ? prompts : answers
+    if (list.length < 3) return
+    // Без курсора у края (Alt+P) окно ставим по центру области чата.
+    const container = containerRef.current
+    const near = side === 'end' ? nearEnd : nearStart
+    if (!near && container) setAnchorY(container.clientHeight / 2)
+    const activeId = side === 'end' ? activePromptId : activeAnswerId
+    const center = list.find((anchor) => anchor.id === activeId) ?? list[list.length - 1]
+    if (center) setCenterId(center.id)
+    setOpenSide(side)
+  }
+
   const selectAnchor = useCallback(
-    (side: 'start' | 'end', anchor: ChatAnchor) => {
+    (side: Side, anchor: ChatAnchor) => {
+      setCenterId(anchor.id)
       onSelectAnchor(anchor)
       setPinned({ side, id: anchor.id })
       if (pinTimerRef.current != null) window.clearTimeout(pinTimerRef.current)
@@ -194,29 +251,46 @@ export function ChatNavigatorLayer({
     }
   }, [hidden, scrollRef, recomputeActive])
 
-  // Позиция рейлов у края колонки сообщений.
+  // Курсор у левой/правой границы области чата → показываем шкалу этой стороны.
   useEffect(() => {
-    if (hidden) return
+    if (hidden || isPhone) return
     const container = containerRef.current
-    const zone = chatZoneRef.current
-    if (!container || !zone) return
-    const update = () => {
-      const cw = container.clientWidth
-      const zw = zone.clientWidth
-      const zoneLeft = (cw - zw) / 2
-      const zoneRight = zoneLeft + zw
-      setLeftPx(Math.max(MIN_EDGE_PX, zoneLeft - RAIL_WIDTH_PX - RAIL_GAP_PX))
-      setRightPx(Math.max(MIN_EDGE_PX, cw - zoneRight - RAIL_WIDTH_PX - RAIL_GAP_PX))
+    if (!container) return
+    let raf: number | null = null
+    let last: MouseEvent | null = null
+    const apply = () => {
+      raf = null
+      const event = last
+      if (!event) return
+      const rect = container.getBoundingClientRect()
+      const x = event.clientX - rect.left
+      const start = x <= RAIL_HOT_ZONE_PX
+      const end = x >= rect.width - RAIL_HOT_ZONE_PX
+      // Уровень курсора — только пока он у края: движение по окну не должно
+      // утаскивать окно за собой.
+      if (start || end) setAnchorY(event.clientY - rect.top)
+      setNearStart(start)
+      setNearEnd(end)
     }
-    update()
-    if (typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(update)
-    observer.observe(container)
-    observer.observe(zone)
-    return () => observer.disconnect()
-  }, [hidden, containerRef, chatZoneRef])
+    const onMove = (event: MouseEvent) => {
+      last = event
+      if (raf == null) raf = requestAnimationFrame(apply)
+    }
+    const onLeave = () => {
+      last = null
+      setNearStart(false)
+      setNearEnd(false)
+    }
+    container.addEventListener('mousemove', onMove)
+    container.addEventListener('mouseleave', onLeave)
+    return () => {
+      container.removeEventListener('mousemove', onMove)
+      container.removeEventListener('mouseleave', onLeave)
+      if (raf != null) cancelAnimationFrame(raf)
+    }
+  }, [hidden, isPhone, containerRef])
 
-  // Шорткаты: Alt+↑/↓ — соседний промпт, Alt+P — панель правого рейла.
+  // Шорткаты: Alt+↑/↓ — соседний промпт, Alt+P — окно правой шкалы.
   useEffect(() => {
     if (hidden || isPhone) return
     const onKeyDown = (event: KeyboardEvent) => {
@@ -246,7 +320,16 @@ export function ChatNavigatorLayer({
 
       if (event.key.toLowerCase() === 'p' || event.code === 'KeyP') {
         event.preventDefault()
-        togglePanel('end')
+        if (openSideRef.current === 'end') {
+          setOpenSide(null)
+          return
+        }
+        const list = prompts
+        if (list.length < 3) return
+        const center = list.find((anchor) => anchor.id === activePromptId) ?? list[list.length - 1]
+        if (center) setCenterId(center.id)
+        setAnchorY(anchorYRef.current)
+        setOpenSide('end')
       }
     }
     document.addEventListener('keydown', onKeyDown)
@@ -259,84 +342,94 @@ export function ChatNavigatorLayer({
     pinned,
     containerRef,
     selectAnchor,
-    togglePanel,
   ])
 
   const activePrompt = pinned?.side === 'end' ? pinned.id : activePromptId
   const activeAnswer = pinned?.side === 'start' ? pinned.id : activeAnswerId
 
-  const showPrompts = !hidden && !isPhone && prompts.length >= 3
-  const showAnswers = !hidden && !isPhone && answers.length >= 3
-
   if (hidden || isPhone) return null
-  if (!showPrompts && !showAnswers) return null
+
+  const hasPromptRail = prompts.length >= 3
+  const hasAnswerRail = answers.length >= 3
+  const showPromptRail = hasPromptRail && (nearEnd || openSide === 'end')
+  const showAnswerRail = hasAnswerRail && (nearStart || openSide === 'start')
+  if (!hasPromptRail && !hasAnswerRail) return null
+
+  const promptCenter = openSide === 'end' ? (prompts.find((a) => a.id === centerId) ?? null) : null
+  const answerCenter = openSide === 'start' ? (answers.find((a) => a.id === centerId) ?? null) : null
 
   return (
     <div className="pointer-events-none absolute inset-0 z-10" data-testid="chat-navigator-layer">
-      {showAnswers && (
+      {showAnswerRail && (
         <div
-          className="pointer-events-none absolute inset-y-3 w-4"
-          style={{ left: leftPx }}
+          className="pointer-events-none absolute w-4"
+          style={{ left: RAIL_EDGE_PX, ...RAIL_SLOT_VERTICAL }}
           data-testid="chat-navigator-slot-answer"
         >
           <ChatNavigatorRail
             side="start"
             anchors={answers}
-            activeId={activeAnswer}
+            activeId={openSide === 'start' && centerId ? centerId : activeAnswer}
             onSelect={(anchor) => selectAnchor('start', anchor)}
+            onHoverAnchor={(anchor) => handleHoverAnchor('start', anchor)}
             onOpenPanel={() => togglePanel('start')}
             onMouseEnter={() => scheduleOpen('start')}
             onMouseLeave={scheduleClose}
           />
-          {openSide === 'start' && (
-            <ChatNavigatorPanel
-              side="start"
-              anchors={answers}
-              activeId={activeAnswer}
-              truncated={answersTruncated}
-              hasOlder={hasOlder}
-              onLoadOlder={onLoadOlder}
-              onSelect={(anchor) => selectAnchor('start', anchor)}
-              onClose={() => setOpenSide(null)}
-              onMouseEnter={clearHoverTimers}
-              onMouseLeave={scheduleClose}
-              className="absolute top-0 left-full ml-2"
-            />
-          )}
         </div>
       )}
+      {openSide === 'start' && hasAnswerRail && (
+        <ChatNavigatorPanel
+          side="start"
+          anchors={answers}
+          centerId={answerCenter?.id ?? centerId}
+          anchorY={anchorY}
+          truncated={answersTruncated}
+          hasOlder={hasOlder}
+          onLoadOlder={onLoadOlder}
+          onSelect={(anchor) => selectAnchor('start', anchor)}
+          onCenterChange={(anchor) => setCenterId(anchor.id)}
+          onClose={() => setOpenSide(null)}
+          onMouseEnter={clearHoverTimers}
+          onMouseLeave={scheduleClose}
+          style={{ left: PANEL_OFFSET_PX }}
+        />
+      )}
 
-      {showPrompts && (
+      {showPromptRail && (
         <div
-          className="pointer-events-none absolute inset-y-3 w-4"
-          style={{ right: rightPx }}
+          className="pointer-events-none absolute w-4"
+          style={{ right: RAIL_EDGE_PX, ...RAIL_SLOT_VERTICAL }}
           data-testid="chat-navigator-slot-prompt"
         >
           <ChatNavigatorRail
             side="end"
             anchors={prompts}
-            activeId={activePrompt}
+            activeId={openSide === 'end' && centerId ? centerId : activePrompt}
             onSelect={(anchor) => selectAnchor('end', anchor)}
+            onHoverAnchor={(anchor) => handleHoverAnchor('end', anchor)}
             onOpenPanel={() => togglePanel('end')}
             onMouseEnter={() => scheduleOpen('end')}
             onMouseLeave={scheduleClose}
           />
-          {openSide === 'end' && (
-            <ChatNavigatorPanel
-              side="end"
-              anchors={prompts}
-              activeId={activePrompt}
-              truncated={promptsTruncated}
-              hasOlder={hasOlder}
-              onLoadOlder={onLoadOlder}
-              onSelect={(anchor) => selectAnchor('end', anchor)}
-              onClose={() => setOpenSide(null)}
-              onMouseEnter={clearHoverTimers}
-              onMouseLeave={scheduleClose}
-              className="absolute top-0 right-full mr-2"
-            />
-          )}
         </div>
+      )}
+      {openSide === 'end' && hasPromptRail && (
+        <ChatNavigatorPanel
+          side="end"
+          anchors={prompts}
+          centerId={promptCenter?.id ?? centerId}
+          anchorY={anchorY}
+          truncated={promptsTruncated}
+          hasOlder={hasOlder}
+          onLoadOlder={onLoadOlder}
+          onSelect={(anchor) => selectAnchor('end', anchor)}
+          onCenterChange={(anchor) => setCenterId(anchor.id)}
+          onClose={() => setOpenSide(null)}
+          onMouseEnter={clearHoverTimers}
+          onMouseLeave={scheduleClose}
+          style={{ right: PANEL_OFFSET_PX }}
+        />
       )}
     </div>
   )

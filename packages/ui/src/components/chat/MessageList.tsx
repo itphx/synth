@@ -33,6 +33,8 @@ import {
 } from './messageGroups'
 import { ChatNavigatorLayer } from './navigator/ChatNavigatorLayer'
 import type { ChatAnchor } from './navigator/useChatAnchors'
+import { flashMessage } from './messageFlash'
+import { alignMessageInView, findGroupElement, SCROLL_TARGET_INSET, settleGroupScroll } from './scrollSettle'
 
 export {
   groupMessagesByTurn,
@@ -120,15 +122,6 @@ const TURN_BLOCK_CLASS_EXPANDED =
 
 /** Поля ввода со своим поведением `Esc` — панель ответа их не перехватывает. */
 const EDITABLE_TAGS = new Set(['INPUT', 'TEXTAREA', 'SELECT'])
-
-/** DOM-обёртка группы по ключу (для императивной прокрутки без CSS.escape). */
-function findGroupElement(root: HTMLElement, key: string): HTMLElement | null {
-  const nodes = root.querySelectorAll<HTMLElement>('[data-group-key]')
-  for (const node of nodes) {
-    if (node.dataset.groupKey === key) return node
-  }
-  return null
-}
 
 /** Сегмент, который обычно рисует собственный пузырь (assistant без системной команды). */
 function isBubbleSegment(msg: MessageData): boolean {
@@ -839,16 +832,23 @@ export function MessageList({
           (target.messageId != null && group.messages.some((m) => m.id === target.messageId)),
       )
       if (index < 0) return false
+      const group = groups[index]!
       setAutoScroll(false)
+      const scrollEl = scrollRef.current
       if (shouldVirtualize) {
         virtualizer.scrollToIndex(index, { align: 'start' })
-      } else {
-        const scrollEl = scrollRef.current
-        const groupEl = scrollEl ? findGroupElement(scrollEl, groups[index]!.key) : null
-        if (scrollEl && groupEl) {
-          scrollEl.scrollTop = Math.max(0, groupEl.offsetTop - 12)
-        }
+        // Виртуализатор считает позицию по оценкам высот — доводим скролл до
+        // фактического верха группы (или сообщения внутри неё) после замера.
+        if (scrollEl) settleGroupScroll(scrollEl, group.key, target.messageId)
+      } else if (scrollEl) {
+        const groupEl = findGroupElement(scrollEl, group.key)
+        if (groupEl) scrollEl.scrollTop = Math.max(0, groupEl.offsetTop - SCROLL_TARGET_INSET)
+        if (target.messageId) alignMessageInView(scrollEl, groupEl, target.messageId)
       }
+      // Короткая подсветка цели (рамка с затуханием): сообщение — по id,
+      // группа — по первому сообщению блока.
+      const flashId = target.messageId ?? group.messages[0]?.id
+      if (flashId) flashMessage(scrollEl, flashId)
       return true
     },
     [groups, shouldVirtualize, virtualizer, setAutoScroll],
@@ -1312,7 +1312,6 @@ export function MessageList({
           turn={turn}
           scrollRef={scrollRef}
           containerRef={containerRef}
-          chatZoneRef={chatZoneRef}
           onSelectAnchor={handleSelectAnchor}
           hasOlder={hasOlder}
           onLoadOlder={handleLoadOlder}

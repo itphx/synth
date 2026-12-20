@@ -1,28 +1,33 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { cn } from '@/lib/utils'
 import { useI18n } from '@/lib/i18n'
 import type { ChatAnchor, ChatAnchorStatus } from './useChatAnchors'
 
 const EDITABLE_TAGS = new Set(['INPUT', 'TEXTAREA', 'SELECT'])
-/** Фильтр-инпут появляется, когда якорей больше этого порога. */
-const FILTER_THRESHOLD = 20
+/** Сколько сообщений окна показывается выше и ниже центрального (якорь на курсоре). */
+export const CHAT_NAV_WINDOW_RADIUS = 3
+/** Вертикальный отступ окна от края области чата при прижатии (px). */
+const EDGE_PAD_PX = 8
 
 export interface ChatNavigatorPanelProps {
   side: 'start' | 'end'
   anchors: ChatAnchor[]
-  activeId: string | null
+  /** Якорь в центре окна — на который наведён курсор на шкале (или выбран с клавиатуры). */
+  centerId: string | null
+  /** Координата курсора по вертикали относительно области чата (px). */
+  anchorY: number
   truncated?: boolean
   hasOlder?: boolean
   onLoadOlder?: () => void | Promise<void>
   onSelect: (anchor: ChatAnchor) => void
+  /** Смена центра окна с клавиатуры (↑↓/Home/End). */
+  onCenterChange?: (anchor: ChatAnchor) => void
   onClose: () => void
   onMouseEnter?: () => void
   onMouseLeave?: () => void
+  /** Горизонтальная привязка окна (`left`/`right`) — задаёт слой. */
+  style?: CSSProperties
   className?: string
-}
-
-function optionId(side: 'start' | 'end', anchorId: string): string {
-  return `chat-nav-${side}-${anchorId.replace(/[^a-zA-Z0-9_-]/g, '-')}`
 }
 
 function statusLabel(status: ChatAnchorStatus, t: (key: string) => string): string {
@@ -38,58 +43,80 @@ function statusClass(status: ChatAnchorStatus): string {
   return 'text-muted-foreground'
 }
 
+/** Текст тултипа окна: для промпта — «автор: текст», для ответа — текст. */
+function tooltipText(anchor: ChatAnchor, isPrompts: boolean): string {
+  const text = anchor.text || anchor.preview
+  return isPrompts && anchor.author ? `${anchor.author}: ${text}` : text
+}
+
 /**
- * Панель-поповер рейла: список якорей с превью, фильтром (при >20), догрузкой
- * старых и клавиатурой (↑↓/Home/End/Enter/Esc).
+ * Окно шкалы ленты: показывается на уровне курсора; в центре — сообщение, на
+ * полоску которого наведён курсор (или выбранное с клавиатуры), выше и ниже по
+ * `CHAT_NAV_WINDOW_RADIUS` соседей (если есть — у краёв окно короче).
+ * Тултип с полным текстом — при наведении на сообщение в окне (не на полоску).
  */
 export function ChatNavigatorPanel({
   side,
   anchors,
-  activeId,
+  centerId,
+  anchorY,
   truncated,
   hasOlder,
   onLoadOlder,
   onSelect,
+  onCenterChange,
   onClose,
   onMouseEnter,
   onMouseLeave,
+  style,
   className,
 }: ChatNavigatorPanelProps) {
   const { t } = useI18n()
   const isPrompts = side === 'end'
   const title = isPrompts ? t('chat.navigator.prompts') : t('chat.navigator.answers')
-  const [filter, setFilter] = useState('')
-  const [highlight, setHighlight] = useState(() => {
-    const idx = anchors.findIndex((anchor) => anchor.id === activeId)
-    return idx >= 0 ? idx : 0
-  })
   const panelRef = useRef<HTMLDivElement>(null)
-  const listRef = useRef<HTMLDivElement>(null)
+  const [top, setTop] = useState(anchorY)
+  const [hover, setHover] = useState<{ index: number; centerY: number } | null>(null)
 
-  const showFilter = anchors.length > FILTER_THRESHOLD
-  const filtered = useMemo(() => {
-    const query = filter.trim().toLowerCase()
-    if (!query) return anchors
-    return anchors.filter((anchor) => {
-      const haystack = [anchor.preview, anchor.author, anchor.agentRole, anchor.model]
-        .filter((part): part is string => typeof part === 'string')
-        .join(' ')
-        .toLowerCase()
-      return haystack.includes(query)
-    })
-  }, [anchors, filter])
+  const centerIndex = (() => {
+    if (centerId) {
+      const index = anchors.findIndex((anchor) => anchor.id === centerId)
+      if (index >= 0) return index
+    }
+    return anchors.length - 1
+  })()
+  const centerAnchor = anchors[centerIndex]
+  const windowStart = Math.max(0, centerIndex - CHAT_NAV_WINDOW_RADIUS)
+  const windowEnd = Math.min(anchors.length, centerIndex + CHAT_NAV_WINDOW_RADIUS + 1)
+  const windowAnchors = anchors.slice(windowStart, windowEnd)
 
-  // Смена фильтра/состава — сброс подсветки на начало списка.
+  // Окно — на уровне курсора: строка-центр (сообщение под курсором) на `anchorY`,
+  // с прижатием к краям области чата (шапка окна выше центра не учитывается).
+  useLayoutEffect(() => {
+    const el = panelRef.current
+    if (!el) return
+    const host = (el.offsetParent as HTMLElement | null) ?? null
+    const hostHeight = host?.clientHeight ?? 0
+    const panelHeight = el.offsetHeight ?? 0
+    if (hostHeight <= 0 || panelHeight <= 0) {
+      setTop(anchorY)
+      return
+    }
+    const centerRow = el.querySelector<HTMLElement>('[data-center="true"]')
+    const panelRect = el.getBoundingClientRect()
+    const rowRect = centerRow?.getBoundingClientRect()
+    const rowCenter = rowRect ? rowRect.top - panelRect.top + rowRect.height / 2 : panelHeight / 2
+    const desired = anchorY - rowCenter
+    const max = Math.max(EDGE_PAD_PX, hostHeight - panelHeight - EDGE_PAD_PX)
+    setTop(Math.min(Math.max(desired, EDGE_PAD_PX), max))
+  }, [anchorY, windowAnchors.length, centerIndex, side])
+
+  // Центр сменился — наведение на строку сбрасываем (тултип — про свою строку).
   useEffect(() => {
-    setHighlight(0)
-  }, [filter, anchors])
+    setHover(null)
+  }, [centerIndex, anchors])
 
-  // Подсветка не должна выйти за пределы отфильтрованного списка.
-  useEffect(() => {
-    setHighlight((current) => Math.min(current, Math.max(0, filtered.length - 1)))
-  }, [filtered.length])
-
-  // Клавиатура панели: слушаем документ, чтобы работать и без фокуса в панели.
+  // Клавиатура окна: слушаем документ, чтобы работать и без фокуса в окне.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return
@@ -103,155 +130,136 @@ export function ChatNavigatorPanel({
         onClose()
         return
       }
-      if (filtered.length === 0) return
-      if (event.key === 'ArrowDown') {
+      if (anchors.length === 0) return
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault()
-        setHighlight((current) => Math.min(filtered.length - 1, current + 1))
+        const delta = event.key === 'ArrowDown' ? 1 : -1
+        const next = anchors[Math.min(anchors.length - 1, Math.max(0, centerIndex + delta))]
+        if (next && next.id !== centerAnchor?.id) onCenterChange?.(next)
         return
       }
-      if (event.key === 'ArrowUp') {
+      if (event.key === 'Home' || event.key === 'End') {
         event.preventDefault()
-        setHighlight((current) => Math.max(0, current - 1))
-        return
-      }
-      if (event.key === 'Home') {
-        event.preventDefault()
-        setHighlight(0)
-        return
-      }
-      if (event.key === 'End') {
-        event.preventDefault()
-        setHighlight(filtered.length - 1)
+        const next = event.key === 'Home' ? anchors[0] : anchors[anchors.length - 1]
+        if (next && next.id !== centerAnchor?.id) onCenterChange?.(next)
         return
       }
       if (event.key === 'Enter') {
-        const anchor = filtered[highlight]
-        if (anchor) {
+        if (centerAnchor) {
           event.preventDefault()
-          onSelect(anchor)
+          onSelect(centerAnchor)
         }
       }
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
-  }, [filtered, highlight, onClose, onSelect])
+  }, [anchors, centerAnchor, centerIndex, onCenterChange, onClose, onSelect])
 
-  // Подсвеченная строка — в видимую область списка.
-  useEffect(() => {
-    const node = listRef.current?.querySelector<HTMLElement>(
-      `[data-anchor-index="${highlight}"]`,
-    )
-    if (node && typeof node.scrollIntoView === 'function') {
-      node.scrollIntoView({ block: 'nearest' })
-    }
-  }, [highlight])
-
-  const activeOption = filtered[highlight]
+  const hoverAnchor = hover ? anchors[hover.index] : null
 
   return (
     <div
       ref={panelRef}
       data-testid={isPrompts ? 'chat-navigator-panel-prompt' : 'chat-navigator-panel-answer'}
-      className={cn(
-        'pointer-events-auto flex max-h-[min(100%,24rem)] w-80 flex-col overflow-hidden rounded-lg border border-border bg-popover text-popover-foreground shadow-lg',
-        className,
-      )}
+      className={cn('pointer-events-auto absolute w-80', className)}
+      style={{ ...style, top }}
       onMouseEnter={onMouseEnter}
       onMouseLeave={onMouseLeave}
     >
-      <div className="flex items-center justify-between gap-2 border-b border-border/50 px-3 py-2 text-xs font-medium text-muted-foreground">
-        <span>{title}</span>
-        {truncated && (
-          <span className="text-[11px] font-normal">
-            {t('chat.navigator.truncated', { count: anchors.length })}
-          </span>
-        )}
-      </div>
-
-      {hasOlder && onLoadOlder && (
-        <div className="border-b border-border/50 p-2">
-          <button
-            type="button"
-            data-testid="chat-navigator-load-older"
-            onClick={() => {
-              void onLoadOlder()
-            }}
-            className="w-full rounded-md border border-border/60 bg-card px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-          >
-            {t('chat.navigator.loadOlder')}
-          </button>
-        </div>
-      )}
-
-      {showFilter && (
-        <div className="border-b border-border/50 p-2">
-          <input
-            type="text"
-            value={filter}
-            onChange={(event) => setFilter(event.target.value)}
-            placeholder={t('chat.navigator.filterPlaceholder')}
-            aria-label={t('chat.navigator.filterPlaceholder')}
-            data-testid="chat-navigator-filter"
-            className="w-full rounded-md border border-border/60 bg-background px-2 py-1 text-xs outline-none focus:border-ring"
-          />
-        </div>
-      )}
-
-      <div
-        ref={listRef}
-        role="listbox"
-        aria-label={title}
-        aria-activedescendant={activeOption ? optionId(side, activeOption.id) : undefined}
-        className="min-h-0 flex-1 overflow-y-auto py-1"
-      >
-        {filtered.length === 0 ? (
-          <div className="px-3 py-4 text-center text-xs text-muted-foreground">
-            {t('chat.navigator.empty')}
-          </div>
-        ) : (
-          filtered.map((anchor, index) => {
-            const selected = anchor.id === activeId
-            const highlighted = index === highlight
-            return (
-              <div
-                key={anchor.id}
-                id={optionId(side, anchor.id)}
-                role="option"
-                aria-selected={selected}
-                data-anchor-id={anchor.id}
-                data-anchor-index={index}
-                data-highlighted={highlighted ? 'true' : undefined}
-                onMouseEnter={() => setHighlight(index)}
-                onClick={() => onSelect(anchor)}
-                className={cn(
-                  'cursor-pointer px-3 py-1.5 text-xs',
-                  highlighted && 'bg-accent',
-                  selected && 'font-medium text-foreground',
-                )}
+      <div className="overflow-hidden rounded-lg border border-border bg-popover text-popover-foreground shadow-lg">
+        <div className="flex items-center justify-between gap-2 border-b border-border/50 px-3 py-2 text-xs font-medium text-muted-foreground">
+          <span>{title}</span>
+          <span className="flex items-center gap-2 text-[11px] font-normal">
+            {truncated && (
+              <span>{t('chat.navigator.truncated', { count: anchors.length })}</span>
+            )}
+            {hasOlder && onLoadOlder && (
+              <button
+                type="button"
+                data-testid="chat-navigator-load-older"
+                onClick={() => {
+                  void onLoadOlder()
+                }}
+                className="rounded border border-border/60 px-1.5 py-0.5 transition-colors hover:bg-accent hover:text-foreground"
               >
-                <div className="truncate">{anchor.preview || '—'}</div>
-                <div className="mt-0.5 flex items-center gap-2 text-[11px] text-muted-foreground">
-                  {isPrompts ? (
-                    anchor.author ? (
-                      <span title={t('chat.navigator.author')}>{anchor.author}</span>
-                    ) : null
-                  ) : (
-                    <>
-                      {anchor.agentRole && <span>{anchor.agentRole}</span>}
-                      {anchor.model && <span>{anchor.model}</span>}
-                      {anchor.status && anchor.status !== 'streaming' && (
-                        <span className={statusClass(anchor.status)}>
-                          {statusLabel(anchor.status, t)}
-                        </span>
-                      )}
-                    </>
+                {t('chat.navigator.loadOlder')}
+              </button>
+            )}
+          </span>
+        </div>
+
+        <div
+          role="listbox"
+          aria-label={title}
+          className="py-1"
+          onMouseLeave={() => setHover(null)}
+        >
+          {windowAnchors.length === 0 ? (
+            <div className="px-3 py-4 text-center text-xs text-muted-foreground">
+              {t('chat.navigator.empty')}
+            </div>
+          ) : (
+            windowAnchors.map((anchor, offset) => {
+              const index = windowStart + offset
+              const isCenter = index === centerIndex
+              return (
+                <div
+                  key={anchor.id}
+                  role="option"
+                  aria-selected={isCenter}
+                  data-anchor-id={anchor.id}
+                  data-anchor-index={index}
+                  data-center={isCenter ? 'true' : undefined}
+                  onClick={() => onSelect(anchor)}
+                  onMouseEnter={(event) => {
+                    const panelRect = panelRef.current?.getBoundingClientRect()
+                    const rowRect = event.currentTarget.getBoundingClientRect()
+                    const centerY = panelRect ? rowRect.top - panelRect.top + rowRect.height / 2 : 0
+                    setHover({ index, centerY })
+                  }}
+                  className={cn(
+                    'flex h-12 cursor-pointer flex-col justify-center gap-0.5 px-3',
+                    isCenter && 'bg-accent',
                   )}
+                >
+                  <div className="truncate text-xs">{anchor.preview || '—'}</div>
+                  <div className="flex items-center gap-2 truncate text-[11px] text-muted-foreground">
+                    {isPrompts ? (
+                      anchor.author ? (
+                        <span title={t('chat.navigator.author')}>{anchor.author}</span>
+                      ) : null
+                    ) : (
+                      <>
+                        {anchor.agentRole && <span>{anchor.agentRole}</span>}
+                        {anchor.model && <span>{anchor.model}</span>}
+                        {anchor.status && anchor.status !== 'streaming' && (
+                          <span className={statusClass(anchor.status)}>
+                            {statusLabel(anchor.status, t)}
+                          </span>
+                        )}
+                      </>
+                    )}
+                  </div>
                 </div>
-              </div>
-            )
-          })
-        )}
+              )
+            })
+          )}
+        </div>
       </div>
+
+      {hoverAnchor && (
+        <div
+          data-testid="chat-navigator-tooltip"
+          role="tooltip"
+          className={cn(
+            'pointer-events-none absolute z-20 w-max max-w-[20rem] rounded-md border border-border bg-popover px-2.5 py-1.5 text-xs break-words text-popover-foreground shadow-lg',
+            isPrompts ? 'right-full mr-2' : 'left-full ml-2',
+          )}
+          style={{ top: hover?.centerY ?? 0, transform: 'translateY(-50%)' }}
+        >
+          {tooltipText(hoverAnchor, isPrompts)}
+        </div>
+      )}
     </div>
   )
 }
