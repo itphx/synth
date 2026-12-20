@@ -7,7 +7,10 @@
  *   идентификатор выдаёт исполнитель (`pty_<uuid>`), а в `PtyOpenRequest` его
  *   нет (клиентский `id` — ключ идемпотентности, его задаёт сервис терминалов);
  * - **читает** вывод терминала как **NDJSON** (`GET /pty/:id/stream?since=0`):
- *   кадр `{"seq":n,"data":"…"}` → `onData(data)`;
+ *   кадр `{"seq":n,"data":"…"}` → `onData(data)`; keepalive-строка
+ *   `{"hb":1}` (шлётся исполнителем раз в 15 с, чтобы поток не усыхал по
+ *   `bodyTimeout` undici/прокси) кадром не является и пропускается — поток
+ *   продолжает жить;
  * - **пишет** ввод (`POST /pty/:id/input`), **меняет** размер
  *   (`POST /pty/:id/resize`), **закрывает** (`POST /pty/:id/close`);
  * - **спрашивает передний план** (`GET /pty/:id/foreground`, протокол 9):
@@ -499,7 +502,7 @@ class RemotePtyHandle implements PtyHandle {
     return this._closePromise;
   }
 
-  /** Цикл чтения NDJSON-потока: кадр → `onData`, конец → `onExit`. */
+  /** Цикл чтения NDJSON-потока: кадр → `onData`, keepalive → пропуск, конец → `onExit`. */
   private async _readLoop(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<void> {
     const decoder = new TextDecoder();
     let buffer = '';
@@ -526,7 +529,12 @@ class RemotePtyHandle implements PtyHandle {
     }
   }
 
-  /** Разбор одной строки NDJSON (`{"seq":n,"data":"…"}`). */
+  /**
+   * Разбор одной строки NDJSON (`{"seq":n,"data":"…"}`).
+   *
+   * Keepalive `{"hb":1}` — не кадр: строкового `data` нет → пропускаем,
+   * поток не рвём и `onData` не зовём.
+   */
   private _handleLine(line: string): void {
     const trimmed = line.trim();
     if (trimmed.length === 0) return;

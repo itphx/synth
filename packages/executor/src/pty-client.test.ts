@@ -327,6 +327,28 @@ describe('клиент удалённого порта: PTY (протокол 8,
     expect(exits).toHaveLength(1);
   });
 
+  it('keepalive {"hb":1} игнорируется: onData не зовётся, поток живёт', async () => {
+    const { fetchImpl, calls } = createFakeExecutor({
+      frames: [frame(1, 'first'), '{"hb":1}\n', frame(2, 'second'), '{"hb":1}\n'],
+      keepOpen: true,
+    });
+    const port = createPort(fetchImpl);
+
+    const handle = await port.openPty!({ cwd: '/workspace', cols: 80, rows: 24 });
+    const chunks: string[] = [];
+    const exits: Array<{ exitCode?: number; signal?: string }> = [];
+    handle.onData((chunk) => chunks.push(chunk));
+    handle.onExit((info) => exits.push(info));
+
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(chunks).toEqual(['first', 'second']);
+    // Keepalive не закрыл поток: события выхода нет, сессия жива.
+    expect(exits).toHaveLength(0);
+    handle.write('ls\n');
+    expect(calls.some((call) => call.url.endsWith('/pty/pty_test/input'))).toBe(true);
+    await handle.close();
+  });
+
   it('вывод, пришедший до подписки, не теряется', async () => {
     const { fetchImpl } = createFakeExecutor({});
     const port = createPort(fetchImpl);

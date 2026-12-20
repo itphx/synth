@@ -120,7 +120,7 @@
     "packages/executor/src/background.ts": 964,
     "packages/executor/src/client.ts": 2438,
     "packages/executor/src/protocol.ts": 1963,
-    "packages/executor/src/server.ts": 1468,
+    "packages/executor/src/server.ts": 1435,
     "packages/plugin-memory/src/provider.ts": 842,
     "packages/provisioner/src/config.ts": 1008,
     "packages/provisioner/src/kubernetes-provider.ts": 1153,

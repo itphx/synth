@@ -122,7 +122,6 @@ import {
   type PtyOpenResponse,
   type PtyResizeBody,
   type PtyStatusBody,
-  type PtyStreamFrame,
   type SpawnExecResponse,
   type StopBackgroundResponse,
 } from './protocol.js';
@@ -132,6 +131,7 @@ import {
   PtyService,
   type PtyServiceFailureReason,
 } from './pty-service.js';
+import { createPtyStreamResponse } from './pty-stream.js';
 import { detectToolchain, type ToolchainInfo } from './toolchain.js';
 import { ExecutorMcpError, ExecutorMcpHost, type McpServerSpec } from './mcp.js';
 
@@ -199,6 +199,11 @@ export interface ExecutorAppOptions {
   ptyInputMaxBytes?: number;
   /** Готовый PTY-сервис (иначе создаётся из опций выше). */
   ptyService?: PtyService;
+  /**
+   * Протокол 8: интервал keepalive-строки потока `/pty/:id/stream`, мс
+   * (по умолчанию — `PTY_STREAM_HEARTBEAT_MS`; тесты подставляют короткий).
+   */
+  ptyStreamHeartbeatMs?: number;
 }
 
 /** Дефолты лимитов исполнителя (совпадают с `EXECUTOR_DEFAULTS`). */
@@ -1212,53 +1217,15 @@ export function createExecutorApp(opts: ExecutorAppOptions): Hono<ExecutorEnv> {
       return ptyFailure(c, 'pty_not_found', 'PTY-сессия не найдена');
     }
 
-    const encoder = new TextEncoder();
-    const stream = new ReadableStream<Uint8Array>({
-      start(controller) {
-        let closed = false;
-        let lastSeq = since;
-        const close = (): void => {
-          if (closed) return;
-          closed = true;
-          try {
-            controller.close();
-          } catch {
-            // Поток уже закрыт (клиент отключился) — не ошибка.
-          }
-        };
-        const enqueue = (frame: PtyStreamFrame): void => {
-          if (closed) return;
-          try {
-            controller.enqueue(encoder.encode(`${JSON.stringify(frame)}\n`));
-          } catch {
-            close();
-          }
-        };
-        // Подписка **до** снимка буфера повтора: кадр, выданный между
-        // снимком и подпиской, иначе потерялся бы.
-        const unsubscribe = pty.subscribe(id, (frame) => {
-          if (frame.seq <= lastSeq) return;
-          enqueue(frame);
-        });
-        const unsubscribeExit = pty.onExit(id, () => {
-          unsubscribe?.();
-          close();
-        });
-        for (const frame of pty.framesSince(id, since) ?? []) {
-          lastSeq = frame.seq;
-          enqueue(frame);
-        }
-        c.req.raw.signal?.addEventListener('abort', () => {
-          unsubscribe?.();
-          unsubscribeExit?.();
-          close();
-        });
-      },
-    });
-
-    return new Response(stream, {
-      status: 200,
-      headers: { 'content-type': 'application/x-ndjson; charset=utf-8' },
+    const signal = c.req.raw.signal;
+    return createPtyStreamResponse({
+      pty,
+      id,
+      since,
+      ...(signal ? { signal } : {}),
+      ...(opts.ptyStreamHeartbeatMs !== undefined
+        ? { heartbeatIntervalMs: opts.ptyStreamHeartbeatMs }
+        : {}),
     });
   });
 

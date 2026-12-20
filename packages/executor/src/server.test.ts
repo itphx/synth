@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, mkdir, realpath, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -123,6 +123,31 @@ async function readFirstFrame(res: Response, timeoutMs = 5_000): Promise<string>
     if (newline >= 0) return buffer.slice(0, newline);
   }
   throw new Error('поток вывода закрылся без кадра');
+}
+
+/** Читатель NDJSON-потока построчно: `null` — поток закрылся. */
+function createLineReader(res: Response, timeoutMs = 5_000): () => Promise<string | null> {
+  const reader = res.body?.getReader();
+  if (!reader) throw new Error('у ответа нет тела');
+  const decoder = new TextDecoder();
+  let buffer = '';
+  return async (): Promise<string | null> => {
+    for (;;) {
+      const newline = buffer.indexOf('\n');
+      if (newline >= 0) {
+        const line = buffer.slice(0, newline);
+        buffer = buffer.slice(newline + 1);
+        return line;
+      }
+      const timeout = new Promise<never>((_, reject) => {
+        const timer = setTimeout(() => reject(new Error('строка потока не получена')), timeoutMs);
+        timer.unref?.();
+      });
+      const { value, done } = await Promise.race([reader.read(), timeout]);
+      if (done) return buffer.length > 0 ? buffer : null;
+      buffer += decoder.decode(value, { stream: true });
+    }
+  };
 }
 
 describe('исполнитель: аутентификация', () => {
@@ -623,6 +648,62 @@ describe('исполнитель: PTY-сессии (протокол 8)', () => 
     });
     expect(disabled.status).toBe(501);
     expect((await readError(disabled)).reason).toBe('pty_unsupported');
+  });
+
+  it('молчащий PTY: поток отдаёт keepalive-строку {"hb":1}, seq не растёт', async () => {
+    const pty = makePtyService();
+    const app = makeApp({ ptyService: pty, ptyStreamHeartbeatMs: 20 });
+    const opened = await postPty(app, '/pty/open', { cwd: workspace, cols: 80, rows: 24 });
+    const session = (await opened.json()) as { id: string };
+
+    const stream = await app.request(`/pty/${session.id}/stream?since=0`, {
+      headers: { authorization: `Bearer ${TOKEN}` },
+    });
+    expect(stream.status).toBe(200);
+    const nextLine = createLineReader(stream);
+    const line = await nextLine();
+    expect(JSON.parse(line as string)).toEqual({ hb: 1 });
+
+    // Keepalive — не кадр вывода: `seq` не увеличился, повтора кадров нет.
+    const status = await app.request(`/pty/${session.id}/status`, {
+      headers: { authorization: `Bearer ${TOKEN}` },
+    });
+    expect(((await status.json()) as { seq: number }).seq).toBe(0);
+
+    await postPty(app, `/pty/${session.id}/close`, {});
+    await pty.dispose();
+  });
+
+  it('выход PTY закрывает поток и останавливает heartbeat-таймер', async () => {
+    const pty = makePtyService();
+    const app = makeApp({ ptyService: pty, ptyStreamHeartbeatMs: 15 });
+    const opened = await postPty(app, '/pty/open', { cwd: workspace, cols: 80, rows: 24 });
+    const session = (await opened.json()) as { id: string };
+
+    const setSpy = vi.spyOn(globalThis, 'setInterval');
+    const stream = await app.request(`/pty/${session.id}/stream?since=0`, {
+      headers: { authorization: `Bearer ${TOKEN}` },
+    });
+    const heartbeatTimer = setSpy.mock.results.at(-1)?.value;
+    setSpy.mockRestore();
+    expect(heartbeatTimer).toBeDefined();
+
+    const nextLine = createLineReader(stream);
+    expect(JSON.parse((await nextLine()) as string)).toEqual({ hb: 1 });
+
+    const clearSpy = vi.spyOn(globalThis, 'clearInterval');
+    const closed = await postPty(app, `/pty/${session.id}/close`, {});
+    expect(closed.status).toBe(200);
+    // Поток закрывается: дочитываем возможный остаток и получаем EOF.
+    let line: string | null;
+    do {
+      line = await nextLine();
+    } while (line !== null);
+    expect(line).toBeNull();
+    expect(clearSpy).toHaveBeenCalledWith(heartbeatTimer);
+    clearSpy.mockRestore();
+
+    await pty.dispose();
   });
 
   it('GET /pty/:id/foreground без токена — 401', async () => {

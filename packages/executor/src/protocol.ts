@@ -132,19 +132,17 @@
  *   `SIGKILL`);
  * - `GET /pty/:id/status` → `200 { id, pid?, cols, rows, exited, exitCode?,
  *   signal?, seq }`;
- * - `GET /pty/:id/stream?since=` → **NDJSON** поток кадров
- *   `{"seq":n,"data":"…"}`: сначала буфер повтора (256 КиБ), затем живые
- *   кадры; `since` — номер последнего кадра, который видел клиент;
+ * - `GET /pty/:id/stream?since=` → **NDJSON** потока: кадры
+ *   `{"seq":n,"data":"…"}` (буфер повтора 256 КиБ → живые кадры; `since` —
+ *   последний виденный кадр) и keepalive-строка `{"hb":1}` (не кадр) раз в 15 с;
  * - `GET /pty/:id/foreground` (протокол 9) → `200 { foreground }` —
  *   что сейчас на переднем плане терминала: оболочка или другая программа
  *   (`ssh`/`vim`/`top`); факт из ядра ОС (`tpgid`), а не эвристика по выводу
  *   (`PtyForeground` в core). `foreground: null` — «неизвестно» (проба не
  *   удалась), это не ошибка.
  *
- * Отказы: `501 pty_unsupported` (контур выключен — `SYNTH_EXECUTOR_PTY=0`, или
- * нативный модуль не загрузился), `404 pty_not_found` (сессии нет),
- * `429 pty_limit` (превышен лимит живых сессий), `400 cwd_outside_workspace`
- * (`cwd` вне workspace), `400 invalid_request` (невалидное тело/размеры).
+ * Отказы: `501 pty_unsupported` (контур выключен/нативный модуль не загрузился),
+ * `404 pty_not_found`, `429 pty_limit`, `400 cwd_outside_workspace`/`invalid_request`.
  */
 
 import type { ExecCommand, ExecSecret, PtyForeground } from '@itphx/synth-core';
@@ -1792,6 +1790,8 @@ export interface PtyStatusBody {
   seq: number;
 }
 
+/** Keepalive-строка потока терминала (`{"hb":1}`): не кадр, `seq` не занимает. */
+export interface PtyStreamHeartbeat { hb: 1; }
 /** Кадр вывода терминала (`GET /pty/:id/stream`, протокол 8). */
 export interface PtyStreamFrame {
   /** Номер кадра (монотонный, начиная с 1). */
