@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type RefObject } from 'react'
 import { useDevice } from '@/hooks/useDevice'
+import { useInstanceCapabilitiesStore } from '@/stores/instanceCapabilitiesStore'
 import type { ActiveTurn } from '@/stores/chatStore'
 import type { MessageGroup } from '../messageGroups'
 import { useChatAnchors, type ChatAnchor } from './useChatAnchors'
 import { ChatNavigatorRail } from './ChatNavigatorRail'
 import { ChatNavigatorPanel } from './ChatNavigatorPanel'
+import { loadAuthorDirectory, resolveAuthorDisplayName } from './authorLabels'
 
 const EDITABLE_TAGS = new Set(['INPUT', 'TEXTAREA', 'SELECT'])
 /** Отступ шкалы от края области чата (0.75rem). */
@@ -107,6 +109,30 @@ export function ChatNavigatorLayer({
   const { deviceType } = useDevice()
   const isPhone = deviceType === 'phone'
   const { prompts, answers, promptsTruncated, answersTruncated } = useChatAnchors(groups, turn)
+
+  // Отображаемые имена авторов промптов (не логины): каталог пользователей,
+  // если инстанс его объявляет (`features.users`; в standalone его нет).
+  const capabilities = useInstanceCapabilitiesStore((state) => state.capabilities)
+  const usersFeature = capabilities?.features?.users === true
+  const [authorDirectory, setAuthorDirectory] = useState<Record<string, string>>({})
+  useEffect(() => {
+    if (!capabilities) {
+      void useInstanceCapabilitiesStore.getState().load()
+      return
+    }
+    if (!usersFeature) return
+    let cancelled = false
+    void loadAuthorDirectory().then((map) => {
+      if (!cancelled) setAuthorDirectory(map)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [capabilities, usersFeature])
+  const resolveAuthorLabel = useCallback(
+    (author?: string) => resolveAuthorDisplayName(author, authorDirectory),
+    [authorDirectory],
+  )
 
   const [openSide, setOpenSide] = useState<Side | null>(null)
   const [centerId, setCenterId] = useState<string | null>(null)
@@ -392,6 +418,7 @@ export function ChatNavigatorLayer({
           onClose={() => setOpenSide(null)}
           onMouseEnter={clearHoverTimers}
           onMouseLeave={scheduleClose}
+          resolveAuthorLabel={resolveAuthorLabel}
           style={{ left: PANEL_OFFSET_PX }}
         />
       )}
@@ -428,6 +455,7 @@ export function ChatNavigatorLayer({
           onClose={() => setOpenSide(null)}
           onMouseEnter={clearHoverTimers}
           onMouseLeave={scheduleClose}
+          resolveAuthorLabel={resolveAuthorLabel}
           style={{ right: PANEL_OFFSET_PX }}
         />
       )}

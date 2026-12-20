@@ -32,8 +32,8 @@ import {
   type ServiceCounts,
 } from './messageGroups'
 import { ChatNavigatorLayer } from './navigator/ChatNavigatorLayer'
-import type { ChatAnchor } from './navigator/useChatAnchors'
-import { flashMessage } from './messageFlash'
+import type { ChatAnchor, ChatAnchorKind } from './navigator/useChatAnchors'
+import { flashAnswer, flashMessage } from './messageFlash'
 import { alignMessageInView, findGroupElement, SCROLL_TARGET_INSET, settleGroupScroll } from './scrollSettle'
 
 export {
@@ -45,8 +45,11 @@ export {
 
 /** Императивный API ленты для внешних навигаторов (минимап, поиск). */
 export interface MessageListHandle {
-  /** Прокрутить к группе по ключу или к сообщению по id. false — цели нет в загруженной ленте. */
-  scrollToAnchor(target: { groupKey?: string; messageId?: string }): boolean
+  /**
+   * Прокрутить к группе/сообщению и коротко подсветить цель (`kind: 'answer'` —
+   * пузырь в подробном виде / разделитель над последним шагом в «Ленте»).
+   */
+  scrollToAnchor(target: { groupKey?: string; messageId?: string; kind?: ChatAnchorKind }): boolean
 }
 
 interface MessageListProps {
@@ -820,12 +823,9 @@ export function MessageList({
   const shouldVirtualize = visibleMessages.length > VIRTUALIZE_THRESHOLD
   const virtualItems = virtualizer.getVirtualItems()
 
-  /**
-   * Императивная прокрутка к якорю (минимап/поиск): группа по ключу или
-   * сообщение по `id`. Автоскролл снимается, иначе лента утащила бы обратно.
-   */
+  /** Императивная прокрутка к якорю (шкала/поиск); автоскролл снимается. */
   const scrollToAnchor = useCallback(
-    (target: { groupKey?: string; messageId?: string }): boolean => {
+    (target: { groupKey?: string; messageId?: string; kind?: ChatAnchorKind }): boolean => {
       const index = groups.findIndex(
         (group) =>
           (target.groupKey != null && group.key === target.groupKey) ||
@@ -837,28 +837,29 @@ export function MessageList({
       const scrollEl = scrollRef.current
       if (shouldVirtualize) {
         virtualizer.scrollToIndex(index, { align: 'start' })
-        // Виртуализатор считает позицию по оценкам высот — доводим скролл до
-        // фактического верха группы (или сообщения внутри неё) после замера.
+        // Виртуализатор считает по оценкам высот — доводим до фактического верха.
         if (scrollEl) settleGroupScroll(scrollEl, group.key, target.messageId)
       } else if (scrollEl) {
         const groupEl = findGroupElement(scrollEl, group.key)
         if (groupEl) scrollEl.scrollTop = Math.max(0, groupEl.offsetTop - SCROLL_TARGET_INSET)
         if (target.messageId) alignMessageInView(scrollEl, groupEl, target.messageId)
       }
-      // Короткая подсветка цели (рамка с затуханием): сообщение — по id,
-      // группа — по первому сообщению блока.
+      // Подсветка цели: ответ агента — пузырь/разделитель (вид ленты), прочее — сообщение.
       const flashId = target.messageId ?? group.messages[0]?.id
-      if (flashId) flashMessage(scrollEl, flashId)
+      if (flashId) {
+        if (target.kind === 'answer') flashAnswer(scrollEl, flashId, chatViewMode)
+        else flashMessage(scrollEl, flashId)
+      }
       return true
     },
-    [groups, shouldVirtualize, virtualizer, setAutoScroll],
+    [groups, shouldVirtualize, virtualizer, setAutoScroll, chatViewMode],
   )
 
   useImperativeHandle(ref, () => ({ scrollToAnchor }), [scrollToAnchor])
 
   const handleSelectAnchor = useCallback(
     (anchor: ChatAnchor) => {
-      scrollToAnchor({ groupKey: anchor.groupKey })
+      scrollToAnchor({ groupKey: anchor.groupKey, messageId: anchor.messageId, kind: anchor.kind })
     },
     [scrollToAnchor],
   )

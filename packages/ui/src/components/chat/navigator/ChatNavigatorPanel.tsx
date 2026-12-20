@@ -1,13 +1,32 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { cn } from '@/lib/utils'
 import { useI18n } from '@/lib/i18n'
+import { useAgentsStore } from '@/stores/agentsStore'
 import type { ChatAnchor, ChatAnchorStatus } from './useChatAnchors'
 
 const EDITABLE_TAGS = new Set(['INPUT', 'TEXTAREA', 'SELECT'])
-/** Сколько сообщений окна показывается выше и ниже центрального (якорь на курсоре). */
-export const CHAT_NAV_WINDOW_RADIUS = 3
+/** Сколько строк окна видно одновременно: 3 выше центра, центр, 3 ниже. */
+export const CHAT_NAV_VISIBLE_ROWS = 7
+/** Высота строки сообщения в окне (px, `h-12`). */
+export const CHAT_NAV_ROW_HEIGHT_PX = 48
 /** Вертикальный отступ окна от края области чата при прижатии (px). */
 const EDGE_PAD_PX = 8
+
+/**
+ * Позиция прокрутки списка окна, при которой якорь `centerIndex` стоит в
+ * середине видимой части (при `visibleRows` строках). У краёв списка
+ * прокрутка прижимается к 0 / максимуму.
+ */
+export function computePanelListScrollTop(
+  centerIndex: number,
+  count: number,
+  visibleRows: number = CHAT_NAV_VISIBLE_ROWS,
+  rowHeight: number = CHAT_NAV_ROW_HEIGHT_PX,
+): number {
+  const max = Math.max(0, (count - visibleRows) * rowHeight)
+  const desired = centerIndex * rowHeight - Math.floor(visibleRows / 2) * rowHeight
+  return Math.min(Math.max(desired, 0), max)
+}
 
 export interface ChatNavigatorPanelProps {
   side: 'start' | 'end'
@@ -25,6 +44,8 @@ export interface ChatNavigatorPanelProps {
   onClose: () => void
   onMouseEnter?: () => void
   onMouseLeave?: () => void
+  /** Отображаемое имя автора промпта (вместо логина): задаёт слой. */
+  resolveAuthorLabel?: (author?: string) => string | undefined
   /** Горизонтальная привязка окна (`left`/`right`) — задаёт слой. */
   style?: CSSProperties
   className?: string
@@ -44,9 +65,16 @@ function statusClass(status: ChatAnchorStatus): string {
 }
 
 /** Текст тултипа окна: для промпта — «автор: текст», для ответа — текст. */
-function tooltipText(anchor: ChatAnchor, isPrompts: boolean): string {
+function tooltipText(
+  anchor: ChatAnchor,
+  isPrompts: boolean,
+  resolveAuthorLabel?: (author?: string) => string | undefined,
+): string {
   const text = anchor.text || anchor.preview
-  return isPrompts && anchor.author ? `${anchor.author}: ${text}` : text
+  const author = isPrompts
+    ? (resolveAuthorLabel ? (resolveAuthorLabel(anchor.author) ?? anchor.author) : anchor.author)
+    : undefined
+  return author ? `${author}: ${text}` : text
 }
 
 /**
@@ -68,13 +96,16 @@ export function ChatNavigatorPanel({
   onClose,
   onMouseEnter,
   onMouseLeave,
+  resolveAuthorLabel,
   style,
   className,
 }: ChatNavigatorPanelProps) {
   const { t } = useI18n()
+  const agents = useAgentsStore((state) => state.agents)
   const isPrompts = side === 'end'
   const title = isPrompts ? t('chat.navigator.prompts') : t('chat.navigator.answers')
   const panelRef = useRef<HTMLDivElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
   const [top, setTop] = useState(anchorY)
   const [hover, setHover] = useState<{ index: number; centerY: number } | null>(null)
 
@@ -86,15 +117,20 @@ export function ChatNavigatorPanel({
     return anchors.length - 1
   })()
   const centerAnchor = anchors[centerIndex]
-  const windowStart = Math.max(0, centerIndex - CHAT_NAV_WINDOW_RADIUS)
-  const windowEnd = Math.min(anchors.length, centerIndex + CHAT_NAV_WINDOW_RADIUS + 1)
-  const windowAnchors = anchors.slice(windowStart, windowEnd)
+  /** Высота видимой части списка: до 7 строк; если сообщений больше — скролл. */
+  const listHeight = Math.min(anchors.length, CHAT_NAV_VISIBLE_ROWS) * CHAT_NAV_ROW_HEIGHT_PX
 
   // Окно — на уровне курсора: строка-центр (сообщение под курсором) на `anchorY`,
   // с прижатием к краям области чата (шапка окна выше центра не учитывается).
   useLayoutEffect(() => {
     const el = panelRef.current
     if (!el) return
+    // 1) список прокручивается так, чтобы центр-якорь стоял в середине окна
+    //    (дальше его можно листать колесом — доступны все сообщения шкалы).
+    const list = listRef.current
+    if (list) list.scrollTop = computePanelListScrollTop(centerIndex, anchors.length)
+    // 2) окно — на уровне курсора: строка-центр (сообщение под курсором) на
+    //    `anchorY`, с прижатием к краям области чата.
     const host = (el.offsetParent as HTMLElement | null) ?? null
     const hostHeight = host?.clientHeight ?? 0
     const panelHeight = el.offsetHeight ?? 0
@@ -109,7 +145,7 @@ export function ChatNavigatorPanel({
     const desired = anchorY - rowCenter
     const max = Math.max(EDGE_PAD_PX, hostHeight - panelHeight - EDGE_PAD_PX)
     setTop(Math.min(Math.max(desired, EDGE_PAD_PX), max))
-  }, [anchorY, windowAnchors.length, centerIndex, side])
+  }, [anchorY, centerIndex, anchors.length, side])
 
   // Центр сменился — наведение на строку сбрасываем (тултип — про свою строку).
   useEffect(() => {
@@ -189,19 +225,31 @@ export function ChatNavigatorPanel({
         </div>
 
         <div
+          ref={listRef}
           role="listbox"
           aria-label={title}
-          className="py-1"
+          data-testid="chat-navigator-list"
+          className="overflow-y-auto overscroll-contain"
+          style={{ height: listHeight }}
+          onScroll={() => setHover(null)}
           onMouseLeave={() => setHover(null)}
         >
-          {windowAnchors.length === 0 ? (
+          {anchors.length === 0 ? (
             <div className="px-3 py-4 text-center text-xs text-muted-foreground">
               {t('chat.navigator.empty')}
             </div>
           ) : (
-            windowAnchors.map((anchor, offset) => {
-              const index = windowStart + offset
+            anchors.map((anchor, index) => {
               const isCenter = index === centerIndex
+              // Имена — отображаемые: автор промпта (не логин), агент ответа (не id).
+              const authorName = isPrompts
+                ? (resolveAuthorLabel ? (resolveAuthorLabel(anchor.author) ?? anchor.author) : anchor.author)
+                : undefined
+              const agentName = isPrompts
+                ? undefined
+                : (anchor.agentRole
+                    ? (agents.find((agent) => agent.id === anchor.agentRole)?.display_name || anchor.agentRole)
+                    : undefined)
               return (
                 <div
                   key={anchor.id}
@@ -225,12 +273,12 @@ export function ChatNavigatorPanel({
                   <div className="truncate text-xs">{anchor.preview || '—'}</div>
                   <div className="flex items-center gap-2 truncate text-[11px] text-muted-foreground">
                     {isPrompts ? (
-                      anchor.author ? (
-                        <span title={t('chat.navigator.author')}>{anchor.author}</span>
+                      authorName ? (
+                        <span title={t('chat.navigator.author')}>{authorName}</span>
                       ) : null
                     ) : (
                       <>
-                        {anchor.agentRole && <span>{anchor.agentRole}</span>}
+                        {agentName && <span>{agentName}</span>}
                         {anchor.model && <span>{anchor.model}</span>}
                         {anchor.status && anchor.status !== 'streaming' && (
                           <span className={statusClass(anchor.status)}>
@@ -257,7 +305,7 @@ export function ChatNavigatorPanel({
           )}
           style={{ top: hover?.centerY ?? 0, transform: 'translateY(-50%)' }}
         >
-          {tooltipText(hoverAnchor, isPrompts)}
+          {tooltipText(hoverAnchor, isPrompts, resolveAuthorLabel)}
         </div>
       )}
     </div>

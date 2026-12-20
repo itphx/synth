@@ -31,8 +31,9 @@ import { I18nProvider, useI18nStore } from '@/lib/i18n'
 import { dict as enDict } from '@/lib/i18n/messages/en'
 import { userColor } from '@/lib/utils'
 import { useAuthStore } from '@/stores/authStore'
+import { useAgentsStore } from '@/stores/agentsStore'
 import { ChatNavigatorRail } from './ChatNavigatorRail'
-import { ChatNavigatorPanel } from './ChatNavigatorPanel'
+import { ChatNavigatorPanel, CHAT_NAV_ROW_HEIGHT_PX, CHAT_NAV_VISIBLE_ROWS, computePanelListScrollTop } from './ChatNavigatorPanel'
 import type { ChatAnchor } from './useChatAnchors'
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -40,6 +41,7 @@ import type { ChatAnchor } from './useChatAnchors'
 function anchor(partial: Partial<ChatAnchor> & { id: string }): ChatAnchor {
   return {
     groupKey: partial.id,
+    kind: 'prompt',
     messageId: `m-${partial.id}`,
     weight: 10,
     preview: `preview ${partial.id}`,
@@ -75,6 +77,7 @@ afterEach(async () => {
     entry.host.remove()
   }
   document.body.innerHTML = ''
+  useAgentsStore.setState({ agents: [] })
   vi.clearAllMocks()
 })
 
@@ -202,7 +205,7 @@ describe('ChatNavigatorRail', () => {
 })
 
 describe('ChatNavigatorPanel', () => {
-  it('окно: в центре — сообщение под курсором, выше и ниже по 3 соседа (до 7 строк)', async () => {
+  it('окно: список из всех сообщений, видно 7 строк; центр — сообщение под курсором', async () => {
     const anchors = Array.from({ length: 10 }, (_, i) => anchor({ id: `a${i}` }))
     const host = await render(
       <ChatNavigatorPanel
@@ -214,49 +217,39 @@ describe('ChatNavigatorPanel', () => {
         onClose={() => {}}
       />,
     )
-    const rows = [...host.querySelectorAll('[role="option"]')]
-    expect(rows.map((r) => r.getAttribute('data-anchor-id'))).toEqual([
-      'a2',
-      'a3',
-      'a4',
-      'a5',
-      'a6',
-      'a7',
-      'a8',
-    ])
+    const list = host.querySelector<HTMLElement>('[data-testid="chat-navigator-list"]')!
+    expect(list).not.toBeNull()
+    // Все сообщения шкалы в списке (скролл колесом), видимая часть — 7 строк.
+    expect(list.querySelectorAll('[role="option"]')).toHaveLength(10)
+    expect(list.style.height).toBe(`${CHAT_NAV_VISIBLE_ROWS * CHAT_NAV_ROW_HEIGHT_PX}px`)
+    expect(list.style.overflowY).not.toBe('hidden')
     expect(host.querySelector('[data-center="true"]')?.getAttribute('data-anchor-id')).toBe('a5')
   })
 
-  it('у краёв соседей меньше — окно короче (меньше 7 строк)', async () => {
-    const anchors = Array.from({ length: 10 }, (_, i) => anchor({ id: `a${i}` }))
+  it('прокрутка списка: центр-якорь — в середине видимой части, у краёв прижимается', () => {
+    // 10 сообщений по 48px, видно 7 строк: центр на 5-м → (5 − 3) × 48.
+    expect(computePanelListScrollTop(5, 10)).toBe(2 * CHAT_NAV_ROW_HEIGHT_PX)
+    expect(computePanelListScrollTop(0, 10)).toBe(0)
+    expect(computePanelListScrollTop(9, 10)).toBe(3 * CHAT_NAV_ROW_HEIGHT_PX)
+    // ≤7 сообщений — прокрутки нет.
+    expect(computePanelListScrollTop(2, 4)).toBe(0)
+    expect(computePanelListScrollTop(3, 4)).toBe(0)
+  })
 
-    const first = await render(
+  it('≤7 сообщений: высота списка по числу строк (скролл не нужен)', async () => {
+    const anchors = [anchor({ id: 'a1' }), anchor({ id: 'a2' }), anchor({ id: 'a3' })]
+    const host = await render(
       <ChatNavigatorPanel
         side="end"
         anchors={anchors}
-        centerId="a0"
-        anchorY={0}
+        centerId="a2"
+        anchorY={100}
         onSelect={() => {}}
         onClose={() => {}}
       />,
     )
-    expect(
-      [...first.querySelectorAll('[role="option"]')].map((r) => r.getAttribute('data-anchor-id')),
-    ).toEqual(['a0', 'a1', 'a2', 'a3'])
-
-    const last = await render(
-      <ChatNavigatorPanel
-        side="end"
-        anchors={anchors}
-        centerId="a9"
-        anchorY={0}
-        onSelect={() => {}}
-        onClose={() => {}}
-      />,
-    )
-    expect(
-      [...last.querySelectorAll('[role="option"]')].map((r) => r.getAttribute('data-anchor-id')),
-    ).toEqual(['a6', 'a7', 'a8', 'a9'])
+    const list = host.querySelector<HTMLElement>('[data-testid="chat-navigator-list"]')!
+    expect(list.style.height).toBe(`${3 * CHAT_NAV_ROW_HEIGHT_PX}px`)
   })
 
   it('клавиатура: ↑↓/Home/End двигают центр, Enter выбирает центр, Esc закрывает', async () => {
@@ -301,6 +294,66 @@ describe('ChatNavigatorPanel', () => {
 
     await press('Escape')
     expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('имена: промпт — отображаемое имя пользователя, ответ — отображаемое имя агента', async () => {
+    useAgentsStore.setState({
+      agents: [
+        {
+          id: 'fixer',
+          display_name: 'Починщик',
+          capabilities: [],
+          enabled: true,
+          icon: null,
+          color: null,
+          description: null,
+          available: true,
+          mode: 'simple',
+          agent_mode: null,
+          max_steps: null,
+          provider: null,
+          model: null,
+          context_file: null,
+          is_builtin: true,
+          is_overridden: false,
+        },
+      ],
+    })
+
+    const promptsHost = await render(
+      <ChatNavigatorPanel
+        side="end"
+        anchors={[anchor({ id: 'a1', author: 'admin', text: 'Текст промпта' })]}
+        centerId="a1"
+        anchorY={100}
+        onSelect={() => {}}
+        onClose={() => {}}
+        resolveAuthorLabel={(author) => (author === 'admin' ? 'Дмитрий' : author)}
+      />,
+    )
+    expect(promptsHost.textContent).toContain('Дмитрий')
+    expect(promptsHost.textContent).not.toContain('admin')
+
+    const row = promptsHost.querySelector<HTMLElement>('[role="option"]')!
+    await act(async () => {
+      row.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+    })
+    expect(promptsHost.querySelector('[data-testid="chat-navigator-tooltip"]')!.textContent).toBe(
+      'Дмитрий: Текст промпта',
+    )
+
+    const answersHost = await render(
+      <ChatNavigatorPanel
+        side="start"
+        anchors={[anchor({ id: 'a2', agentRole: 'fixer', model: 'm1', text: 'Ответ' })]}
+        centerId="a2"
+        anchorY={100}
+        onSelect={() => {}}
+        onClose={() => {}}
+      />,
+    )
+    expect(answersHost.textContent).toContain('Починщик')
+    expect(answersHost.textContent).not.toContain('fixer')
   })
 
   it('тултип с полным текстом — при наведении на строку окна (для промпта — «автор: текст»)', async () => {

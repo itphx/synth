@@ -7,12 +7,20 @@ import { isHumanReply, type MessageGroup } from '../messageGroups'
 /** Статус якоря ответа (для цвета полоски и подписи в панели). */
 export type ChatAnchorStatus = 'error' | 'limit' | 'stopped' | 'streaming' | null
 
+/** Вид якоря: реплика человека (промпт) или блок ответа агента. */
+export type ChatAnchorKind = 'prompt' | 'answer'
+
 export interface ChatAnchor {
   /** Стабильный ключ (group.key). */
   id: string
   /** Ключ группы для `MessageListHandle.scrollToAnchor`. */
   groupKey: string
-  /** id первого сообщения группы. */
+  /** Вид якоря: от него зависит цель подсветки и прокрутки (`MessageList`). */
+  kind: ChatAnchorKind
+  /**
+   * id сообщения-цели: у промпта — сама реплика, у ответа — **последний шаг**
+   * блока (к нему прокручиваем и его подсвечиваем).
+   */
   messageId: string
   /** Вес полоски — сумма длин `content` сообщений блока (мин. 1). */
   weight: number
@@ -135,6 +143,7 @@ export function useChatAnchors(
         prompts.push({
           id: group.key,
           groupKey: group.key,
+          kind: 'prompt',
           messageId: first.id ?? '',
           weight: contentWeight(group.messages),
           preview: firstLinePreview(group.messages),
@@ -154,7 +163,9 @@ export function useChatAnchors(
         answers.push({
           id: group.key,
           groupKey: group.key,
-          messageId: first.id ?? '',
+          kind: 'answer',
+          // Цель ответа — последний шаг блока (скролл на его начало и подсветка).
+          messageId: lastAssistant.id ?? first.id ?? '',
           weight: contentWeight(group.messages),
           preview: firstLinePreview(group.messages),
           text: anchorText(group.messages, lastAssistant),

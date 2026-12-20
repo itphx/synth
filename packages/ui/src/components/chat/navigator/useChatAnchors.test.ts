@@ -161,6 +161,7 @@ describe('useChatAnchors', () => {
 
     expect(answers).toHaveLength(1)
     expect(answers[0]!.messageId).toBe('a1')
+    expect(answers[0]!.kind).toBe('answer')
   })
 
   it('вес — сумма длин content блока (мин. 1), превью — первая непустая строка ≤160', async () => {
@@ -188,6 +189,8 @@ describe('useChatAnchors', () => {
     expect(answers[0]!.weight).toBe('abc'.length + 'defgh'.length)
     // Текст ответа для тултипа — последнее assistant-сообщение блока.
     expect(answers[0]!.text).toBe('defgh')
+    // Цель ответа — последний шаг блока (скролл на его начало + подсветка).
+    expect(answers[0]!.messageId).toBe('a2')
   })
 
   it('статус ответа — по последнему assistant-сообщению группы', async () => {
