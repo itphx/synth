@@ -119,7 +119,17 @@ describe('useChatAnchors', () => {
         content: 'Вложение тула',
         metadata: { source: 'tool-attachment' },
       }),
-      msg({ id: 'u2', index: 5, ord: 6, role: 'user', content: 'Второй вопрос', author: 'bob' }),
+      // ADR-150: durable-запись причины остановки — служебная (не промпт).
+      msg({
+        id: 'n4',
+        index: 5,
+        ord: 6,
+        role: 'user',
+        content: '<execution_stopped reason="provider_error">…</execution_stopped>',
+        author: 'System',
+        metadata: { type: 'execution_stopped' },
+      }),
+      msg({ id: 'u2', index: 6, ord: 7, role: 'user', content: 'Второй вопрос', author: 'bob' }),
     ])
 
     const { current } = await renderAnchors(groups)

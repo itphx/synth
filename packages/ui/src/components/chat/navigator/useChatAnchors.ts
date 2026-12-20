@@ -1,4 +1,5 @@
 import { useMemo } from 'react'
+import { isServiceUserMessage } from '@itphx/synth-shared/types'
 import { userColor } from '@/lib/utils'
 import type { ActiveTurn, MessageData } from '@/stores/chatStore'
 import { isHumanReply, type MessageGroup } from '../messageGroups'
@@ -97,7 +98,12 @@ export function useChatAnchors(
       const first = group.messages[0]
       if (!first) continue
 
-      if (first.role === 'user' && isHumanReply(first)) {
+      // Реплика человека: `isHumanReply` (локальные исключения UI) + общий
+      // классификатор служебных user-сообщений ядра (`isServiceUserMessage`:
+      // `execution_stopped`, `question_answer_notice`, `resume_notice`, …) —
+      // иначе служебная запись вроде `<execution_stopped …>` становилась бы
+      // якорем-промптом.
+      if (first.role === 'user' && isHumanReply(first) && !isServiceUserMessage(first)) {
         const author =
           typeof first.author === 'string' && first.author.length > 0 ? first.author : undefined
         prompts.push({
