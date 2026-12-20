@@ -1,7 +1,9 @@
 import { useRef, type MouseEvent } from 'react'
-import { cn } from '@/lib/utils'
+import { cn, resolveColor } from '@/lib/utils'
 import { useI18n } from '@/lib/i18n'
 import { useAuthStore } from '@/stores/authStore'
+import { useAgentsStore } from '@/stores/agentsStore'
+import type { AgentInfo } from '@/lib/api/synthApi'
 import type { ChatAnchor } from './useChatAnchors'
 
 export interface ChatNavigatorRailProps {
@@ -36,7 +38,20 @@ function promptBarClass(anchor: ChatAnchor, active: boolean): string {
   return cn(own ? 'opacity-100' : 'opacity-45', active && 'opacity-100')
 }
 
-function answerBarClass(anchor: ChatAnchor, active: boolean): string {
+/** Цвет агента-автора ответа (тот же, что у бейджа агента в шапке сообщения). */
+function agentColorOf(agentRole: string | undefined, agents: readonly AgentInfo[]): string | undefined {
+  if (!agentRole) return undefined
+  const agent = agents.find((candidate) => candidate.id === agentRole)
+  return resolveColor(agent?.color ?? null)
+}
+
+/** Статус ответа, который красится своим цветом (важнее цвета агента). */
+function hasOwnStatusColor(anchor: ChatAnchor): boolean {
+  return anchor.status === 'error' || anchor.status === 'limit' || anchor.status === 'stopped'
+}
+
+function answerBarClass(anchor: ChatAnchor, active: boolean, colored: boolean): string {
+  if (colored) return active ? 'opacity-100' : 'opacity-60'
   if (anchor.status === 'error') return 'bg-destructive'
   if (anchor.status === 'limit') return 'bg-status-warning'
   if (anchor.status === 'stopped') return 'bg-muted-foreground/30'
@@ -64,6 +79,7 @@ export function ChatNavigatorRail({
   const isPrompts = side === 'end'
   const label = isPrompts ? t('chat.navigator.promptsRail') : t('chat.navigator.answersRail')
   const railRef = useRef<HTMLDivElement>(null)
+  const agents = useAgentsStore((state) => state.agents)
 
   // Ближайшая к курсору полоска (между полосками 2px зазора): ищем по центру.
   // Работает и на входе курсора (шкала появилась под ним у края чата — без
@@ -107,6 +123,11 @@ export function ChatNavigatorRail({
     >
       {anchors.map((anchor) => {
         const active = anchor.id === activeId
+        // Промпты — цвет автора (`userColor`), ответы — цвет отвечавшего агента
+        // (как у бейджа агента в шапке); статус ошибки/лимита/остановки — своим цветом.
+        const answerColor =
+          isPrompts || hasOwnStatusColor(anchor) ? undefined : agentColorOf(anchor.agentRole, agents)
+        const color = isPrompts ? anchor.color : answerColor
         return (
           <button
             key={anchor.id}
@@ -121,13 +142,13 @@ export function ChatNavigatorRail({
             className={cn(
               'block shrink-0 rounded-full transition-[width,background-color,opacity]',
               active ? 'w-4' : 'w-3',
-              isPrompts ? promptBarClass(anchor, active) : answerBarClass(anchor, active),
+              isPrompts ? promptBarClass(anchor, active) : answerBarClass(anchor, active, answerColor != null),
             )}
             style={{
               flexGrow: anchor.weight,
               flexBasis: 0,
               minHeight: 2,
-              ...(isPrompts && anchor.color ? { backgroundColor: anchor.color } : {}),
+              ...(color ? { backgroundColor: color } : {}),
             }}
           />
         )

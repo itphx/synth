@@ -33,7 +33,7 @@ import { userColor } from '@/lib/utils'
 import { useAuthStore } from '@/stores/authStore'
 import { useAgentsStore } from '@/stores/agentsStore'
 import { ChatNavigatorRail } from './ChatNavigatorRail'
-import { ChatNavigatorPanel, CHAT_NAV_ROW_HEIGHT_PX, CHAT_NAV_VISIBLE_ROWS, computePanelListScrollTop } from './ChatNavigatorPanel'
+import { ChatNavigatorPanel, CHAT_NAV_ROW_HEIGHT_PX, CHAT_NAV_ROW_HEIGHT_REM, CHAT_NAV_VISIBLE_ROWS, computePanelListScrollTop } from './ChatNavigatorPanel'
 import type { ChatAnchor } from './useChatAnchors'
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -188,6 +188,49 @@ describe('ChatNavigatorRail', () => {
     expect(cls('n')).toContain('bg-muted-foreground')
   })
 
+  it('цвет полоски ответа — цвет отвечавшего агента (как у бейджа агента); статус важнее', async () => {
+    useAgentsStore.setState({
+      agents: [
+        {
+          id: 'assistant',
+          display_name: 'Ассистент',
+          color: '--status-success',
+          capabilities: [],
+          enabled: true,
+          icon: null,
+          description: null,
+          available: true,
+          mode: 'simple',
+          agent_mode: null,
+          max_steps: null,
+          provider: null,
+          model: null,
+          context_file: null,
+          is_builtin: true,
+          is_overridden: false,
+        },
+      ],
+    })
+    const anchors = [
+      anchor({ id: 'ok', kind: 'answer', agentRole: 'assistant', status: null }),
+      anchor({ id: 'err', kind: 'answer', agentRole: 'assistant', status: 'error' }),
+    ]
+    const host = await render(
+      <ChatNavigatorRail
+        side="start"
+        anchors={anchors}
+        activeId="ok"
+        onSelect={() => {}}
+        onOpenPanel={() => {}}
+      />,
+    )
+    const ok = host.querySelector<HTMLButtonElement>('button[data-anchor-id="ok"]')!
+    expect(ok.style.backgroundColor).toBe('var(--status-success)')
+    const err = host.querySelector<HTMLButtonElement>('button[data-anchor-id="err"]')!
+    expect(err.className).toContain('bg-destructive')
+    expect(err.style.backgroundColor).toBe('')
+  })
+
   it('у полосок нет title — тултип показывается только у сообщений в окне', async () => {
     const host = await render(
       <ChatNavigatorRail
@@ -221,7 +264,8 @@ describe('ChatNavigatorPanel', () => {
     expect(list).not.toBeNull()
     // Все сообщения шкалы в списке (скролл колесом), видимая часть — 7 строк.
     expect(list.querySelectorAll('[role="option"]')).toHaveLength(10)
-    expect(list.style.height).toBe(`${CHAT_NAV_VISIBLE_ROWS * CHAT_NAV_ROW_HEIGHT_PX}px`)
+    // Высота в rem — окно масштабируется с UI (при 85% строк всё равно 7).
+    expect(list.style.height).toBe(`${CHAT_NAV_VISIBLE_ROWS * CHAT_NAV_ROW_HEIGHT_REM}rem`)
     expect(list.style.overflowY).not.toBe('hidden')
     expect(host.querySelector('[data-center="true"]')?.getAttribute('data-anchor-id')).toBe('a5')
   })
@@ -249,7 +293,7 @@ describe('ChatNavigatorPanel', () => {
       />,
     )
     const list = host.querySelector<HTMLElement>('[data-testid="chat-navigator-list"]')!
-    expect(list.style.height).toBe(`${3 * CHAT_NAV_ROW_HEIGHT_PX}px`)
+    expect(list.style.height).toBe(`${3 * CHAT_NAV_ROW_HEIGHT_REM}rem`)
   })
 
   it('клавиатура: ↑↓/Home/End двигают центр, Enter выбирает центр, Esc закрывает', async () => {

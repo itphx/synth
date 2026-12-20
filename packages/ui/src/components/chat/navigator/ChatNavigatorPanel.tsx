@@ -7,8 +7,14 @@ import type { ChatAnchor, ChatAnchorStatus } from './useChatAnchors'
 const EDITABLE_TAGS = new Set(['INPUT', 'TEXTAREA', 'SELECT'])
 /** Сколько строк окна видно одновременно: 3 выше центра, центр, 3 ниже. */
 export const CHAT_NAV_VISIBLE_ROWS = 7
-/** Высота строки сообщения в окне (px, `h-12`). */
-export const CHAT_NAV_ROW_HEIGHT_PX = 48
+/**
+ * Высота строки сообщения в окне (`h-12` = 3rem): в rem, чтобы окно
+ * масштабировалось вместе с UI (`--ui-scale` → font-size html) и всегда
+ * вмещало ровно 7 строк.
+ */
+export const CHAT_NAV_ROW_HEIGHT_REM = 3
+/** Та же высота в px при масштабе 100% — фоллбек там, где вёрстку не измерить. */
+export const CHAT_NAV_ROW_HEIGHT_PX = CHAT_NAV_ROW_HEIGHT_REM * 16
 /** Вертикальный отступ окна от края области чата при прижатии (px). */
 const EDGE_PAD_PX = 8
 
@@ -117,8 +123,11 @@ export function ChatNavigatorPanel({
     return anchors.length - 1
   })()
   const centerAnchor = anchors[centerIndex]
-  /** Высота видимой части списка: до 7 строк; если сообщений больше — скролл. */
-  const listHeight = Math.min(anchors.length, CHAT_NAV_VISIBLE_ROWS) * CHAT_NAV_ROW_HEIGHT_PX
+  /**
+   * Видимая часть списка: до 7 строк в rem (масштабируется с UI — при 85%
+   * окно ниже, но строк всё равно не больше 7).
+   */
+  const listHeight = `${Math.min(anchors.length, CHAT_NAV_VISIBLE_ROWS) * CHAT_NAV_ROW_HEIGHT_REM}rem`
 
   // Окно — на уровне курсора: строка-центр (сообщение под курсором) на `anchorY`,
   // с прижатием к краям области чата (шапка окна выше центра не учитывается).
@@ -128,7 +137,18 @@ export function ChatNavigatorPanel({
     // 1) список прокручивается так, чтобы центр-якорь стоял в середине окна
     //    (дальше его можно листать колесом — доступны все сообщения шкалы).
     const list = listRef.current
-    if (list) list.scrollTop = computePanelListScrollTop(centerIndex, anchors.length)
+    if (list) {
+      // Фактическая высота строки (зависит от масштаба UI: rem), фоллбек — 48px.
+      const rowHeight =
+        list.querySelector<HTMLElement>('[role="option"]')?.getBoundingClientRect().height ||
+        CHAT_NAV_ROW_HEIGHT_PX
+      list.scrollTop = computePanelListScrollTop(
+        centerIndex,
+        anchors.length,
+        CHAT_NAV_VISIBLE_ROWS,
+        rowHeight,
+      )
+    }
     // 2) окно — на уровне курсора: строка-центр (сообщение под курсором) на
     //    `anchorY`, с прижатием к краям области чата.
     const host = (el.offsetParent as HTMLElement | null) ?? null
