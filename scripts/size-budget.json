@@ -187,7 +187,7 @@
     "packages/ui/src/stores/transport/history.ts": 728,
     "packages/ui/src/stores/transport/queue.ts": 432,
     "packages/ui/src/stores/transportStore.ts": 387,
-    "packages/ui/src/stores/useUIStore.ts": 1085,
+    "packages/ui/src/stores/useUIStore.ts": 1089,
     "scripts/offline-bundle.mjs": 1062,
     "scripts/security-gate.mjs": 927
   },
@@ -323,7 +323,7 @@
     "packages/ui/src/components/vault/SecretCard.test.tsx": 829,
     "packages/ui/src/stores/chatStore.test.ts": 875,
     "packages/ui/src/stores/processesStore.test.ts": 898,
-    "packages/ui/src/stores/useUIStore.test.ts": 1008
+    "packages/ui/src/stores/useUIStore.test.ts": 1039
   },
   "exceptions": {
     "packages/ui/src/lib/i18n/messages/ru.ts": {

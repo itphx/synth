@@ -8,6 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Icon } from '@/components/icon/Icon'
 import { cn } from '@/lib/utils'
 import { useI18n } from '@/lib/i18n'
+import { useDevice } from '@/hooks/useDevice'
 import { synthApi } from '@/lib/api/synthApi'
 import type {
   GlobalSearchMessageHit,
@@ -72,6 +73,10 @@ export function ChatSearchPanel({
   getContainer = defaultGetContainer,
 }: ChatSearchPanelProps) {
   const { t } = useI18n()
+  // Телефон: панель узкая — поле ввода выносится на отдельную строку над
+  // кнопками (в одну строку оно сжималось до нуля и его не было видно).
+  const { deviceType } = useDevice()
+  const isPhone = deviceType === 'phone'
   const scope = useUIStore((s) => s.chatSearchScope)
   const setScope = useUIStore((s) => s.setChatSearchScope)
   const focusRequest = useUIStore((s) => s.chatSearchFocusRequest)
@@ -393,6 +398,19 @@ export function ChatSearchPanel({
   const showDropdown = effectiveScope !== 'session' && status === 'ready' && rows.length > 0
   const truncated = effectiveScope === 'session' ? sessionHasMore : globalResult?.has_more === true
 
+  const closeButton = (
+    <button
+      type="button"
+      aria-label={t('chat.search.close')}
+      title={t('chat.search.close')}
+      data-testid="chat-search-close"
+      onClick={close}
+      className={ICON_BUTTON_CLASS}
+    >
+      <Icon name="close" className="h-4 w-4" />
+    </button>
+  )
+
   return (
     <div
       role="search"
@@ -400,101 +418,101 @@ export function ChatSearchPanel({
       onKeyDown={handleKeyDown}
       className="pointer-events-auto w-[min(44rem,calc(100vw-2rem))] rounded-lg border border-border bg-popover text-popover-foreground shadow-lg"
     >
-      <div className="flex items-center gap-1.5 px-2 py-1.5">
-        <Icon name="search" className="h-4 w-4 shrink-0 text-muted-foreground" />
-        <input
-          ref={inputRef}
-          type="text"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          placeholder={t('chat.search.placeholder')}
-          aria-label={t('chat.search.aria')}
-          data-testid="chat-search-input"
-          className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
-        />
-
-        <div
-          role="group"
-          aria-label={t('chat.search.scope.aria')}
-          className="flex shrink-0 items-center rounded-md border border-border/60 p-0.5"
-        >
-          {SCOPES.map((candidate) => {
-            const available = isScopeAvailable(candidate)
-            const active = effectiveScope === candidate
-            return (
-              <button
-                key={candidate}
-                type="button"
-                data-testid={`chat-search-scope-${candidate}`}
-                aria-pressed={active}
-                disabled={!available}
-                onClick={() => setScope(candidate)}
-                className={cn(
-                  'rounded px-1.5 py-0.5 text-[11px] transition-colors',
-                  active
-                    ? 'bg-interactive-hover text-foreground'
-                    : 'text-muted-foreground hover:text-foreground',
-                  !available && 'cursor-default opacity-40 hover:text-muted-foreground',
-                )}
-              >
-                {t(`chat.search.scope.${candidate}`)}
-              </button>
-            )
-          })}
+      <div className={cn('flex gap-1.5 px-2 py-1.5', isPhone ? 'flex-col' : 'items-center')}>
+        {/* Строка ввода: на телефоне — своя строка во всю ширину (в одну строку
+            с кнопками поле сжималось до нуля и его не было видно). */}
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          <Icon name="search" className="h-4 w-4 shrink-0 text-muted-foreground" />
+          <input
+            ref={inputRef}
+            type="text"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder={t('chat.search.placeholder')}
+            aria-label={t('chat.search.aria')}
+            data-testid="chat-search-input"
+            className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
+          />
+          {isPhone && closeButton}
         </div>
 
-        <span
-          role="status"
-          aria-live="polite"
-          data-testid="chat-search-status"
-          className="shrink-0 whitespace-nowrap text-[11px] text-muted-foreground"
-        >
-          {statusText}
-        </span>
-
-        {truncated && status === 'ready' && (
-          <span
-            data-testid="chat-search-truncated"
-            className="shrink-0 whitespace-nowrap text-[11px] text-muted-foreground/70"
+        <div className={cn('flex items-center gap-1.5', isPhone ? 'flex-wrap' : 'shrink-0')}>
+          <div
+            role="group"
+            aria-label={t('chat.search.scope.aria')}
+            className="flex shrink-0 items-center rounded-md border border-border/60 p-0.5"
           >
-            {t('chat.search.truncated', {
-              count: effectiveScope === 'session' ? occurrences.length : rows.length,
+            {SCOPES.map((candidate) => {
+              const available = isScopeAvailable(candidate)
+              const active = effectiveScope === candidate
+              return (
+                <button
+                  key={candidate}
+                  type="button"
+                  data-testid={`chat-search-scope-${candidate}`}
+                  aria-pressed={active}
+                  disabled={!available}
+                  onClick={() => setScope(candidate)}
+                  className={cn(
+                    'rounded px-1.5 py-0.5 text-[11px] transition-colors',
+                    active
+                      ? 'bg-interactive-hover text-foreground'
+                      : 'text-muted-foreground hover:text-foreground',
+                    !available && 'cursor-default opacity-40 hover:text-muted-foreground',
+                  )}
+                >
+                  {t(`chat.search.scope.${candidate}`)}
+                </button>
+              )
             })}
-          </span>
-        )}
+          </div>
 
-        <button
-          type="button"
-          aria-label={t('chat.search.prev')}
-          title={t('chat.search.prev')}
-          data-testid="chat-search-prev"
-          onClick={goPrev}
-          disabled={!canNavigate}
-          className={ICON_BUTTON_CLASS}
-        >
-          <Icon name="arrow-up-s" className="h-4 w-4" />
-        </button>
-        <button
-          type="button"
-          aria-label={t('chat.search.next')}
-          title={t('chat.search.next')}
-          data-testid="chat-search-next"
-          onClick={goNext}
-          disabled={!canNavigate}
-          className={ICON_BUTTON_CLASS}
-        >
-          <Icon name="arrow-down-s" className="h-4 w-4" />
-        </button>
-        <button
-          type="button"
-          aria-label={t('chat.search.close')}
-          title={t('chat.search.close')}
-          data-testid="chat-search-close"
-          onClick={close}
-          className={ICON_BUTTON_CLASS}
-        >
-          <Icon name="close" className="h-4 w-4" />
-        </button>
+          <span
+            role="status"
+            aria-live="polite"
+            data-testid="chat-search-status"
+            className="shrink-0 whitespace-nowrap text-[11px] text-muted-foreground"
+          >
+            {statusText}
+          </span>
+
+          {truncated && status === 'ready' && (
+            <span
+              data-testid="chat-search-truncated"
+              className="shrink-0 whitespace-nowrap text-[11px] text-muted-foreground/70"
+            >
+              {t('chat.search.truncated', {
+                count: effectiveScope === 'session' ? occurrences.length : rows.length,
+              })}
+            </span>
+          )}
+
+          <div className={cn('flex shrink-0 items-center gap-1.5', isPhone && 'ml-auto')}>
+            <button
+              type="button"
+              aria-label={t('chat.search.prev')}
+              title={t('chat.search.prev')}
+              data-testid="chat-search-prev"
+              onClick={goPrev}
+              disabled={!canNavigate}
+              className={ICON_BUTTON_CLASS}
+            >
+              <Icon name="arrow-up-s" className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              aria-label={t('chat.search.next')}
+              title={t('chat.search.next')}
+              data-testid="chat-search-next"
+              onClick={goNext}
+              disabled={!canNavigate}
+              className={ICON_BUTTON_CLASS}
+            >
+              <Icon name="arrow-down-s" className="h-4 w-4" />
+            </button>
+            {!isPhone && closeButton}
+          </div>
+        </div>
       </div>
 
       {showDropdown && (

@@ -1006,3 +1006,34 @@ describe('useUIStore — персист раскрытых сводок и ра�
     expect(revealed[0]).toBe('turn:50')
   })
 })
+
+describe('useUIStore.openChatSearch', () => {
+  beforeEach(() => {
+    storage.clear()
+    useUIStore.setState({
+      chatSearchOpen: false,
+      chatSearchFocusRequest: 0,
+      mobileLeftOpen: true,
+      mobileLeftPinned: false,
+    })
+  })
+
+  it('открывает поиск и закрывает мобильный дровер левой панели (оверлей поверх чата)', () => {
+    useUIStore.getState().openChatSearch()
+
+    const s = useUIStore.getState()
+    expect(s.chatSearchOpen).toBe(true)
+    expect(s.chatSearchFocusRequest).toBe(1)
+    expect(s.mobileLeftOpen).toBe(false)
+  })
+
+  it('закреплённый док левой панели не закрывает (он часть раскладки)', () => {
+    useUIStore.setState({ mobileLeftPinned: true, mobileLeftOpen: true })
+
+    useUIStore.getState().openChatSearch()
+
+    const s = useUIStore.getState()
+    expect(s.chatSearchOpen).toBe(true)
+    expect(s.mobileLeftOpen).toBe(true)
+  })
+})

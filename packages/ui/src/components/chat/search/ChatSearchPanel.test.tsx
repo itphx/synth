@@ -346,4 +346,32 @@ describe('ChatSearchPanel', () => {
     expect(state.pendingMessageFocus).toBeNull()
     expect(onClose).toHaveBeenCalledTimes(1)
   })
+
+  it('телефон: поле ввода — отдельной строкой над кнопками (не сжимается в одну строку)', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(max-width: 768px)',
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    }))
+    try {
+      const host = await render(<ChatSearchPanel sessionId="s1" projectId="p1" />)
+      const input = host.querySelector<HTMLInputElement>('[data-testid="chat-search-input"]')!
+      const inputRow = input.parentElement!
+      const scope = host.querySelector<HTMLElement>('[data-testid="chat-search-scope-session"]')!
+      // Поле ввода и кнопки области — в разных строках: в строке ввода кнопок области нет.
+      expect(inputRow.contains(scope)).toBe(false)
+      // Закрытие — в строке ввода (на телефоне), навигация — в строке кнопок.
+      expect(inputRow.querySelector('[data-testid="chat-search-close"]')).not.toBeNull()
+      const controlsRow = scope.parentElement!.parentElement!
+      expect(controlsRow.contains(input)).toBe(false)
+      expect(controlsRow.querySelector('[data-testid="chat-search-next"]')).not.toBeNull()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
 })

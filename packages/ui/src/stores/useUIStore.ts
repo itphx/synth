@@ -867,6 +867,10 @@ export const useUIStore = create<UIStore>()(
         set((state) => ({
           chatSearchOpen: true,
           chatSearchFocusRequest: state.chatSearchFocusRequest + 1,
+          // Мобильный дровер левой панели — оверлей поверх чата: открывая поиск
+          // (иконка в шапке левой панели), закрываем его, иначе панель поиска
+          // остаётся под дровером. Закреплённый док — часть раскладки, его не трогаем.
+          mobileLeftOpen: state.mobileLeftPinned ? state.mobileLeftOpen : false,
         })),
       closeChatSearch: () => set({ chatSearchOpen: false }),
       setChatSearchScope: (scope) => set({ chatSearchScope: scope }),
