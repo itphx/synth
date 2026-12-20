@@ -1,6 +1,6 @@
 {
   "name": "@itphx/synth",
-  "version": "0.14.8",
+  "version": "0.14.9",
   "description": "AI-платформа для командной работы",
   "license": "MIT",
   "type": "module",
