@@ -26,6 +26,16 @@ const HOVER_OPEN_DELAY_MS = 120
 const HOVER_CLOSE_DELAY_MS = 180
 /** Пин активного якоря после выбора — чтобы подсветка не мигала. */
 const PIN_DURATION_MS = 1700
+/**
+ * Сколько страниц истории шкала догружает сама, чтобы набрать якорей.
+ *
+ * Якоря строятся только по загруженному окну ленты (последняя страница).
+ * В сессиях, где хвост — длинный автопрогон (таймеры/инструменты, без
+ * реплик человека), в окне может не быть ни одного промпта → правая шкала
+ * пропадала бы. Тогда шкала догружает старые страницы (с капом), пока не
+ * наберётся по 3 якоря на сторону или история не кончится.
+ */
+export const NAV_AUTOLOAD_MAX_PAGES = 6
 
 /** Вертикальная раскладка шкалы: треть высоты области чата, по центру. */
 const RAIL_SLOT_VERTICAL: CSSProperties = {
@@ -369,6 +379,20 @@ export function ChatNavigatorLayer({
     containerRef,
     selectAnchor,
   ])
+
+  // Догрузка старых страниц, если в загруженном окне не набралось якорей
+  // (хвост сессии — автопрогон без реплик человека и т.п.): с капом страниц.
+  // Следующая страница — когда предзагрузка изменила число якорей (эффект
+  // перезапускается по их длине); счётчик не даёт зациклиться.
+  const autoLoadedPagesRef = useRef(0)
+  useEffect(() => {
+    if (hidden || isPhone) return
+    if (!hasOlder || !onLoadOlder) return
+    if (prompts.length >= 3 && answers.length >= 3) return
+    if (autoLoadedPagesRef.current >= NAV_AUTOLOAD_MAX_PAGES) return
+    autoLoadedPagesRef.current += 1
+    void onLoadOlder()
+  }, [hidden, isPhone, hasOlder, onLoadOlder, prompts.length, answers.length])
 
   const activePrompt = pinned?.side === 'end' ? pinned.id : activePromptId
   const activeAnswer = pinned?.side === 'start' ? pinned.id : activeAnswerId

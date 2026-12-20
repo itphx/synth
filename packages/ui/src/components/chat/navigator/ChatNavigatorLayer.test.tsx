@@ -4,7 +4,7 @@
  * шкалу и показывает окрестность наведённого сообщения.
  */
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
-import React, { act, useMemo, useRef } from 'react'
+import React, { act, useCallback, useMemo, useRef, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 
 vi.hoisted(() => {
@@ -31,7 +31,7 @@ import { I18nProvider, useI18nStore } from '@/lib/i18n'
 import { dict as enDict } from '@/lib/i18n/messages/en'
 import type { MessageData } from '@/stores/chatStore'
 import { groupMessagesByTurn } from '../messageGroups'
-import { ChatNavigatorLayer, RAIL_HEIGHT_FRACTION } from './ChatNavigatorLayer'
+import { ChatNavigatorLayer, NAV_AUTOLOAD_MAX_PAGES, RAIL_HEIGHT_FRACTION } from './ChatNavigatorLayer'
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -79,6 +79,34 @@ function LayerHarness({ messages }: { messages: MessageData[] }) {
         scrollRef={scrollRef}
         containerRef={containerRef}
         onSelectAnchor={() => {}}
+      />
+    </div>
+  )
+}
+
+/** Харнесс с автодогрузкой: `onLoadOlder` добавляет ещё один ход (промпт + ответ). */
+function AutoLoadHarness({ initial, nextTurn }: { initial: MessageData[]; nextTurn: (n: number) => MessageData[] }) {
+  const [messages, setMessages] = useState(initial)
+  const callsRef = useRef(0)
+  const containerRef = useRef<HTMLDivElement>(null)
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const groups = useMemo(() => groupMessagesByTurn(messages), [messages])
+  const loadOlder = useCallback(() => {
+    callsRef.current += 1
+    const older = nextTurn(callsRef.current)
+    setMessages((prev) => [...older, ...prev])
+  }, [nextTurn])
+  ;(globalThis as unknown as { __navCalls?: { current: number } }).__navCalls = callsRef
+  return (
+    <div ref={containerRef} data-testid="chat-area">
+      <div ref={scrollRef} />
+      <ChatNavigatorLayer
+        groups={groups}
+        scrollRef={scrollRef}
+        containerRef={containerRef}
+        onSelectAnchor={() => {}}
+        hasOlder
+        onLoadOlder={loadOlder}
       />
     </div>
   )
@@ -184,5 +212,36 @@ describe('ChatNavigatorLayer', () => {
     // Центр окна — наведённое сообщение (первая полоска шкалы), строки — окрестность.
     expect(panel.querySelector('[data-center="true"]')).not.toBeNull()
     expect(panel.querySelectorAll('[role="option"]').length).toBeLessThanOrEqual(7)
+  })
+
+  it('догружает старые страницы, пока не наберётся по 3 якоря (хвост — автопрогон без реплик)', async () => {
+    const initial = [
+      msg({ id: 'u0', index: 0, ord: 1, role: 'user', content: 'промпт 0', author: 'alice' }),
+      msg({ id: 'a0', index: 1, ord: 2, role: 'assistant', turn_id: 't0', content: 'ответ 0' }),
+    ]
+    // Старые ходы — с ord меньше (лента сортирует по ord): u{n}, a{n} перед текущими.
+    const nextTurn = (n: number): MessageData[] => [
+      msg({ id: `u${n}`, index: 0, ord: -2 * n, role: 'user', content: `промпт ${n}`, author: 'alice' }),
+      msg({ id: `a${n}`, index: 1, ord: -2 * n + 1, role: 'assistant', turn_id: `t${n}`, content: `ответ ${n}` }),
+    ]
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    mounted.push({ root, host })
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <AutoLoadHarness initial={initial} nextTurn={nextTurn} />
+        </I18nProvider>,
+      )
+    })
+    await act(async () => {
+      await sleep(30)
+    })
+
+    // 1 ход → 2 догрузки → 3 хода: дальше не грузит (якорей уже по 3).
+    const calls = (globalThis as unknown as { __navCalls?: { current: number } }).__navCalls
+    expect(calls?.current).toBe(2)
+    expect(NAV_AUTOLOAD_MAX_PAGES).toBeGreaterThanOrEqual(2)
   })
 })
