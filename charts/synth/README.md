@@ -221,7 +221,7 @@ ingress:
 | `provisioner.executorCommandPolicy.token.existingSecret` / `.key` | `""` / `token` | Secret с bearer-токеном чекера: значение идёт в env provisioner'а, затем в Secret пула (файл в поде); в values не хранится |
 | `provisioner.idleTimeoutMs` / `.sessionIdleTimeoutMs` / `.maxLifetimeMs` | `900000` / `300000` / `43200000` | Idle-таймауты проектного/сессионного пула и предельное время жизни |
 | `provisioner.drainGraceMs` / `.maxPools` / `.reaperIntervalMs` | `30000` / `50` / `30000` | Пауза drain→release, лимит живых пулов (сверх — 429), период уборщика |
-| `provisioner.timeoutMs` | `10000` | Таймаут обращения backend'а к provisioner'у (env `SYNTH_EXECUTION_PROVISIONER_TIMEOUT_MS`) |
+| `provisioner.timeoutMs` | `150000` | Таймаут обращения backend'а к provisioner'у (env `SYNTH_EXECUTION_PROVISIONER_TIMEOUT_MS`); должен быть больше `provisioner.kubernetes.startTimeoutMs` |
 | `provisioner.networkPolicy.enabled` | `false` | NetworkPolicy provisioner'а: ingress только от backend, egress — DNS (+ API при `kubernetes`) |
 | `provisioner.networkPolicy.apiServerCidrs` | `[]` | CIDR'ы API Kubernetes для egress (обязательны при `provider: kubernetes` и включённой политике) |
 | `provisioner.resources` | limits `500m`/256Mi, requests `50m`/64Mi | Ресурсы provisioner'а (пулы он не исполняет) |

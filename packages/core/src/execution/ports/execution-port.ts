@@ -467,6 +467,20 @@ export interface ExecutionPort {
    * — best-effort: она не должна ломать ресурс, ради которого шлётся heartbeat.
    */
   readonly touch?: () => Promise<void>;
+
+  /**
+   * Рекомендуемый интервал heartbeat пула, мс (1/3 idle-таймаута пула).
+   *
+   * Владелец долгоживущего ресурса (терминальный сервис) шлёт `touch` с этим
+   * интервалом, чтобы между heartbeat'ами оставался запас на тик реапера
+   * provisioner'а. Считается из лимитов provisioner'а (`GET /v1/capabilities`)
+   * для скоупа ключа пула: `session` → `sessionIdleTimeoutMs`, иначе
+   * `idleTimeoutMs`.
+   *
+   * Необязательное: `undefined` — интервал неизвестен (провайдер без лимитов,
+   * capabilities недоступны, inline-порт) — вызывающий берёт свой дефолт.
+   */
+  readonly touchIntervalMs?: number;
 }
 
 /**

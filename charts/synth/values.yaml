@@ -936,7 +936,9 @@ provisioner:
 
   # Таймаут обращения backend'а к provisioner'у, мс (env
   # SYNTH_EXECUTION_PROVISIONER_TIMEOUT_MS; отдельно от таймаута exec-вызова).
-  timeoutMs: 10000
+  # Должен быть больше `provisioner.kubernetes.startTimeoutMs` (120 с) +
+  # запас: provisioner ждёт готовности пода пула внутри запроса.
+  timeoutMs: 150000
 
   # Provisioner — лёгкий процесс: пулы он не исполняет, только создаёт объекты.
   resources:

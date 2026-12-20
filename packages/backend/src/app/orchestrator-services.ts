@@ -144,10 +144,10 @@ import {
   buildApprovalResponderProfile,
   createApprovalCoverageResolver,
   createSessionRepositoryHistorySource,
-  detectRuntimeDeps,
   enqueueUserMessage,
   modelProvidersOf,
 } from '@itphx/synth-core';
+import { detectRuntimeDepsFailOpen } from './runtime-deps.js';
 import type { BackendConfig } from '../lib/app-config.js';
 import type { createSessionLifecycle } from './session-lifecycle.js';
 import type { createQueueServices } from './queue-services.js';
@@ -840,8 +840,8 @@ export async function createOrchestratorServices(input: CreateOrchestratorInput)
     // ADR-126 §11: системный hard-gate скиллов (runtime-настройка).
     skillsDisabled,
     // ADR-070 §2.9.1: зависимости окружения (git/rg/sh) — детекция при старте.
-    // Проба бинарников — через тот же порт исполнения (ADR-077).
-    runtimeDeps: await detectRuntimeDeps(executionPort),
+    // Проба — порт исполнения (ADR-077); ошибка детекта — fail-open (`runtime-deps.ts`).
+    runtimeDeps: await detectRuntimeDepsFailOpen(executionPort),
     // ADR-071 §2.6: калибровка chars-per-token по модели (runtime-настройки).
     tokenRatioLoader: (model) => settingsStore.getTokenRatio(model),
     onTokenRatioCalibrated: (model, ratio) => settingsStore.setTokenRatio(model, ratio),

@@ -16,6 +16,7 @@
 
 import { describe, it, expect, vi } from 'vitest';
 import { createPooledExecutionPort } from './pooled-port.js';
+import { ExecutionPoolProviderError, StaticExecutionPoolProvider } from './pool-provider.js';
 import type { ExecutionPoolKey, ExecutionPoolRef } from './pool-provider.js';
 import {
   ExecutionFsUnavailableError,
@@ -685,6 +686,429 @@ describe('PROP-135: пере-резолв пула на каждой попыт�
     // «Не умеет PTY» — fail-closed и не повторяется (в отличие от смены адреса).
     expect((err as { code?: unknown }).code).toBe('EPTY');
     expect(ensure).toHaveBeenCalledTimes(1);
+  });
+});
+
+/* ---------------------------------------------------------------------------
+ * Холодный старт: `ensure` вне withWarmup повторяется на временных ошибках
+ * создания пула (сеть/таймаут/5xx), но не на 4xx и не на ошибках операции.
+ * ------------------------------------------------------------------------ */
+describe('PROP-135: ретрай ensure при холодном старте', () => {
+  const okResult = { stdout: 'ok', stderr: '', exitCode: 0, truncated: false, durationMs: 1 };
+
+  it('500 → повтор и успех после двух сбоев', async () => {
+    vi.useFakeTimers();
+    try {
+      let attempt = 0;
+      const ensure = vi.fn(async (_key: ExecutionPoolKey): Promise<ExecutionPoolRef> => {
+        attempt += 1;
+        if (attempt <= 2) {
+          throw new ExecutionPoolProviderError('request failed (POST /v1/pools): status 500', {
+            status: 500,
+          });
+        }
+        return { url: 'http://pool:8080' };
+      });
+      const port = createPooledExecutionPort({
+        key: KEY,
+        provider: { ensure },
+        createPort: async () => fakePort(),
+      });
+
+      const call = port.execute({ command: { kind: 'shell', command: 'echo hi' } });
+      await vi.advanceTimersByTimeAsync(2000 + 5000);
+      await expect(call).resolves.toMatchObject({ stdout: okResult.stdout });
+      expect(ensure).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('сетевая ошибка без статуса → повтор и успех', async () => {
+    vi.useFakeTimers();
+    try {
+      let attempt = 0;
+      const ensure = vi.fn(async (_key: ExecutionPoolKey): Promise<ExecutionPoolRef> => {
+        attempt += 1;
+        if (attempt === 1) {
+          throw new ExecutionPoolProviderError('request failed (POST /v1/pools)', {
+            cause: new Error('fetch failed'),
+          });
+        }
+        return { url: 'http://pool:8080' };
+      });
+      const port = createPooledExecutionPort({
+        key: KEY,
+        provider: { ensure },
+        createPort: async () => fakePort(),
+      });
+
+      const call = port.execute({ command: { kind: 'shell', command: 'echo hi' } });
+      await vi.advanceTimersByTimeAsync(2000);
+      await expect(call).resolves.toMatchObject({ stdout: okResult.stdout });
+      expect(ensure).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('TimeoutError / AbortError → повтор', async () => {
+    vi.useFakeTimers();
+    try {
+      for (const name of ['TimeoutError', 'AbortError']) {
+        let attempt = 0;
+        const ensure = vi.fn(async (_key: ExecutionPoolKey): Promise<ExecutionPoolRef> => {
+          attempt += 1;
+          if (attempt === 1) {
+            const err = new Error('aborted');
+            err.name = name;
+            throw err;
+          }
+          return { url: 'http://pool:8080' };
+        });
+        const port = createPooledExecutionPort({
+          key: KEY,
+          provider: { ensure },
+          createPort: async () => fakePort(),
+        });
+        const call = port.execute({ command: { kind: 'shell', command: 'echo hi' } });
+        await vi.advanceTimersByTimeAsync(2000);
+        await expect(call).resolves.toMatchObject({ stdout: okResult.stdout });
+        expect(ensure).toHaveBeenCalledTimes(2);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('400/401/404/429 → без повтора (4xx не временный сбой)', async () => {
+    for (const status of [400, 401, 404, 429]) {
+      const ensure = vi.fn(async (_key: ExecutionPoolKey): Promise<ExecutionPoolRef> => {
+        throw new ExecutionPoolProviderError(`request failed: status ${status}`, { status });
+      });
+      const port = createPooledExecutionPort({
+        key: KEY,
+        provider: { ensure },
+        createPort: async () => fakePort(),
+      });
+      await expect(
+        port.execute({ command: { kind: 'shell', command: 'echo hi' } }),
+      ).rejects.toThrow(new RegExp(`status ${status}`));
+      expect(ensure).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('постоянный 500 → ограниченное число повторов (1 + 3) и ошибка', async () => {
+    vi.useFakeTimers();
+    try {
+      const ensure = vi.fn(async (_key: ExecutionPoolKey): Promise<ExecutionPoolRef> => {
+        throw new ExecutionPoolProviderError('request failed: status 500', { status: 500 });
+      });
+      const port = createPooledExecutionPort({
+        key: KEY,
+        provider: { ensure },
+        createPort: async () => fakePort(),
+      });
+      const outcome = port
+        .execute({ command: { kind: 'shell', command: 'echo hi' } })
+        .catch((err: unknown) => err);
+      await vi.advanceTimersByTimeAsync(15000);
+      const err = await outcome;
+      expect(err).toBeInstanceOf(ExecutionPoolProviderError);
+      expect(ensure).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('конфигурационная ошибка (профиль без адреса) → ensure вызван один раз, без повторов', async () => {
+    vi.useFakeTimers();
+    try {
+      const staticProvider = new StaticExecutionPoolProvider({});
+      const ensure = vi.fn((key: ExecutionPoolKey) => staticProvider.ensure(key));
+      const port = createPooledExecutionPort({
+        key: KEY,
+        provider: { ensure },
+        createPort: async () => fakePort(),
+      });
+      const outcome = port
+        .execute({ command: { kind: 'shell', command: 'echo hi' } })
+        .catch((err: unknown) => err);
+      // Без повторов: ошибка всплывает сразу (таймеры двигать не нужно).
+      const err = await outcome;
+      expect(err).toBeInstanceOf(ExecutionPoolProviderError);
+      expect((err as Error).message).toMatch(/has no address for profile/);
+      expect((err as ExecutionPoolProviderError).retryable).toBe(false);
+      expect(ensure).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('таймаут-ошибка не даёт долгих попыток подряд — не больше 2 попыток', async () => {
+    vi.useFakeTimers();
+    try {
+      const timeoutError = (): ExecutionPoolProviderError => {
+        const cause = new Error('The operation was aborted due to timeout');
+        cause.name = 'TimeoutError';
+        return new ExecutionPoolProviderError(
+          'execution pool provider "http" request failed (POST /v1/pools)',
+          { cause },
+        );
+      };
+      const ensure = vi.fn(async (_key: ExecutionPoolKey): Promise<ExecutionPoolRef> => {
+        throw timeoutError();
+      });
+      const port = createPooledExecutionPort({
+        key: KEY,
+        provider: { ensure },
+        createPort: async () => fakePort(),
+      });
+      const outcome = port
+        .execute({ command: { kind: 'shell', command: 'echo hi' } })
+        .catch((err: unknown) => err);
+      await vi.advanceTimersByTimeAsync(10_000);
+      const err = await outcome;
+      expect(err).toBeInstanceOf(ExecutionPoolProviderError);
+      // 1 попытка + один повтор (а не 1 + 3).
+      expect(ensure).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('долгая попытка (≥ 10 с) → тоже не больше одного повтора', async () => {
+    vi.useFakeTimers();
+    try {
+      const ensure = vi.fn(async (_key: ExecutionPoolKey): Promise<ExecutionPoolRef> => {
+        // «Долгий» запрос: попытка сама занимает 12 с (близко к таймауту).
+        await new Promise((resolve) => setTimeout(resolve, 12_000));
+        throw new ExecutionPoolProviderError('request failed: status 500', { status: 500 });
+      });
+      const port = createPooledExecutionPort({
+        key: KEY,
+        provider: { ensure },
+        createPort: async () => fakePort(),
+      });
+      const outcome = port
+        .execute({ command: { kind: 'shell', command: 'echo hi' } })
+        .catch((err: unknown) => err);
+      // 12 с (попытка) + 2 с (пауза) + 12 с (попытка) — дальше ошибка.
+      await vi.advanceTimersByTimeAsync(40_000);
+      const err = await outcome;
+      expect(err).toBeInstanceOf(ExecutionPoolProviderError);
+      expect(ensure).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('повтор ensure логируется (номер попытки, ключ пула, причина — без токена)', async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      let attempt = 0;
+      const ensure = vi.fn(async (_key: ExecutionPoolKey): Promise<ExecutionPoolRef> => {
+        attempt += 1;
+        if (attempt === 1) {
+          throw new ExecutionPoolProviderError('request failed: status 503', { status: 503 });
+        }
+        return { url: 'http://pool:8080' };
+      });
+      const port = createPooledExecutionPort({
+        key: KEY,
+        provider: { ensure },
+        createPort: async () => fakePort(),
+      });
+      const call = port.execute({ command: { kind: 'shell', command: 'echo hi' } });
+      await vi.advanceTimersByTimeAsync(2000);
+      await expect(call).resolves.toMatchObject({ stdout: 'ok' });
+
+      const logged = warn.mock.calls.map((args) => args.join(' ')).join('\n');
+      expect(logged).toMatch(/ensure pool retry 1\/3/);
+      expect(logged).toMatch(/pool=project:prj_1:exec:default/);
+      expect(logged).toMatch(/status 503/);
+    } finally {
+      warn.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('ошибка самой операции после успешного ensure не повторяет ensure', async () => {
+    const ensure = vi.fn(async (_key: ExecutionPoolKey): Promise<ExecutionPoolRef> => ({
+      url: 'http://pool:8080',
+    }));
+    let executed = 0;
+    const inner = fakePort({
+      execute: async () => {
+        executed += 1;
+        throw new Error('command failed');
+      },
+    });
+    const port = createPooledExecutionPort({
+      key: KEY,
+      provider: { ensure },
+      createPort: async () => inner,
+    });
+    await expect(
+      port.execute({ command: { kind: 'shell', command: 'echo hi' } }),
+    ).rejects.toThrow(/command failed/);
+    expect(ensure).toHaveBeenCalledTimes(1);
+    expect(executed).toBe(1);
+  });
+});
+
+/* ---------------------------------------------------------------------------
+ * Контракт heartbeat пула: `touchIntervalMs` = 1/3 idle-таймаута из лимитов
+ * provisioner'а (`GET /v1/capabilities` → `limits`). До получения лимитов —
+ * `undefined`; горячий путь не блокируется.
+ * ------------------------------------------------------------------------ */
+describe('PROP-135: touchIntervalMs из лимитов provisioner\'а', () => {
+  const limits = { idleTimeoutMs: 900_000, sessionIdleTimeoutMs: 300_000 };
+
+  it('project-пул: 1/3 idleTimeoutMs, лимиты подтягиваются лениво', async () => {
+    const port = createPooledExecutionPort({
+      key: KEY,
+      provider: {
+        ensure: async () => ({ url: 'http://pool:8080' }),
+        limits: async () => limits,
+      },
+      createPort: async () => fakePort(),
+    });
+    expect(port.touchIntervalMs).toBeUndefined();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(port.touchIntervalMs).toBe(300_000);
+  });
+
+  it('session-пул: 1/3 sessionIdleTimeoutMs (после ensure тоже запускает загрузку)', async () => {
+    const sessionKey: ExecutionPoolKey = { ...KEY, scope: 'session', id: 'ses_1' };
+    const port = createPooledExecutionPort({
+      key: sessionKey,
+      provider: {
+        ensure: async () => ({ url: 'http://pool:8080' }),
+        limits: async () => limits,
+      },
+      createPort: async () => fakePort(),
+    });
+    await port.execute({ command: { kind: 'shell', command: 'echo hi' } });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(port.touchIntervalMs).toBe(100_000);
+  });
+
+  it('лимитов нет → touchIntervalMs undefined', async () => {
+    const port = createPooledExecutionPort({
+      key: KEY,
+      provider: { ensure: async () => ({ url: 'http://pool:8080' }) },
+      createPort: async () => fakePort(),
+    });
+    await port.execute({ command: { kind: 'shell', command: 'echo hi' } });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(port.touchIntervalMs).toBeUndefined();
+  });
+
+  it('провайдер вернул undefined → touchIntervalMs undefined', async () => {
+    const port = createPooledExecutionPort({
+      key: KEY,
+      provider: {
+        ensure: async () => ({ url: 'http://pool:8080' }),
+        limits: async () => undefined,
+      },
+      createPort: async () => fakePort(),
+    });
+    await port.execute({ command: { kind: 'shell', command: 'echo hi' } });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(port.touchIntervalMs).toBeUndefined();
+  });
+
+  it('кэш провайдера (cachedLimits) доступен синхронно без limits()', () => {
+    const port = createPooledExecutionPort({
+      key: KEY,
+      provider: {
+        ensure: async () => ({ url: 'http://pool:8080' }),
+        cachedLimits: () => limits,
+      },
+      createPort: async () => fakePort(),
+    });
+    expect(port.touchIntervalMs).toBe(300_000);
+  });
+
+  it('openPty: к возврату touchIntervalMs уже задан (лимиты успели получить)', async () => {
+    const port = createPooledExecutionPort({
+      key: KEY,
+      provider: {
+        ensure: async () => ({ url: 'http://pool:8080' }),
+        limits: async () => {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          return limits;
+        },
+      },
+      createPort: async () =>
+        fakePort({ openPty: async () => ({ id: 'pty_1' }) as unknown as PtyHandle }),
+    });
+    const handle = await port.openPty!({ cwd: '/workspace', cols: 80, rows: 24 });
+    expect(handle).toMatchObject({ id: 'pty_1' });
+    expect(port.touchIntervalMs).toBe(300_000);
+  });
+
+  it('сбой загрузки лимитов → повтор при следующем обращении (кулдаун)', async () => {
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      const port = createPooledExecutionPort({
+        key: KEY,
+        provider: {
+          ensure: async () => ({ url: 'http://pool:8080' }),
+          limits: async () => {
+            calls += 1;
+            if (calls === 1) throw new Error('provisioner down');
+            return limits;
+          },
+        },
+        createPort: async () => fakePort(),
+      });
+      expect(port.touchIntervalMs).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls).toBe(1);
+      // В кулдауне повторного запроса сразу нет.
+      expect(port.touchIntervalMs).toBeUndefined();
+      expect(calls).toBe(1);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(port.touchIntervalMs).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calls).toBe(2);
+      expect(port.touchIntervalMs).toBe(300_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('зависший /v1/capabilities не держит openPty дольше ~3 с', async () => {
+    vi.useFakeTimers();
+    try {
+      const port = createPooledExecutionPort({
+        key: KEY,
+        provider: {
+          ensure: async () => ({ url: 'http://pool:8080' }),
+          limits: () => new Promise(() => {}),
+        },
+        createPort: async () =>
+          fakePort({ openPty: async () => ({ id: 'pty_hung' }) as unknown as PtyHandle }),
+      });
+      let settled = false;
+      const call = port
+        .openPty!({ cwd: '/workspace', cols: 80, rows: 24 })
+        .then((handle) => {
+          settled = true;
+          return handle;
+        });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(2_100);
+      await expect(call).resolves.toMatchObject({ id: 'pty_hung' });
+      expect(port.touchIntervalMs).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

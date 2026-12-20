@@ -148,12 +148,12 @@
 | `execution.remote.provider` | `static` \| `http` | `static` | Провайдер пулов (ADR-135 Ф4b-1): `static` — пулы из конфигурации (адрес профиля, порт на старте); `http` — пулы запрашиваются у provisioner'а (адрес/токен из ответа, порт ленивый). |
 | `execution.remote.provisioner.url` | строка (адрес) | `''` | Адрес provisioner'а пулов; пусто при `provider: http` → fail-closed на старте. |
 | `execution.remote.provisioner.tokenSecret` | путь/ссылка на токен | — | **Путь/ссылка, не значение** (инвариант 13): путь к файлу с токеном provisioner'а. |
-| `execution.remote.provisioner.timeoutMs` | число | 10 000 | Таймаут обращения к provisioner'у (отделен от таймаута exec-вызова). |
+| `execution.remote.provisioner.timeoutMs` | число | 150 000 | Таймаут обращения к provisioner'у (отделен от таймаута exec-вызова). Provisioner сам ждёт готовности пода пула до `startTimeoutMs` (120 с по умолчанию), поэтому дефолт — 150 с (120 + запас 30 с); должен быть больше `provisioner.kubernetes.startTimeoutMs`. |
 
 Фактические дефолты (как в `packages/shared/src/config/defaults.ts`): `mode: inline`,
 `remote.url: []`, `remote.timeoutMs: 30000`, `remote.concurrency` — число CPU процесса
 (`availableParallelism()`), `remote.failMode: fail`, `remote.tokenSecret: ''` (пусто),
-`remote.provider: 'static'`, `remote.provisioner: { url: '', tokenSecret: '', timeoutMs: 10000 }`.
+`remote.provider: 'static'`, `remote.provisioner: { url: '', tokenSecret: '', timeoutMs: 150000 }`.
 
 Env-имена (по одному на поле; **зафиксированы и реализованы**): `SYNTH_EXECUTION_MODE`,
 `SYNTH_EXECUTION_REMOTE_URL` (список через запятую), `SYNTH_EXECUTION_TOKEN` (путь/ссылка на
@@ -250,6 +250,25 @@ session:ses_1:sandbox:default
 запрос (пул мог появиться позже). Порт удалённый (`isRemote = true`), `executorMcp` не
 выставляется (MCP на динамических пулах — остаток).
 
+**Холодный старт (`ensure`).** Получение/создание пула у provisioner'а повторяется на временных
+ошибках — сеть/таймаут (`ExecutionPoolProviderError` без статуса, `AbortError`/`TimeoutError`) и
+`5xx` — до 3 повторов с паузами 2, 5 и 5 с (≈ 12 с сверх самого запроса; общий бюджет пауз 30 с).
+`4xx` (`400`/`401`/`404`/`429` — валидация/авторизация/capacity), конфигурационные ошибки
+(`retryable: false`: профиль без адреса, ответ без адреса пула) и ошибки самой операции (`execute`
+и др.) **не** повторяются. «Долгая» попытка (≥ 10 с) или таймаут сети — не больше **одного**
+повтора (≈ 2 × таймаут вместо 4 подряд); каждый повтор пишется в лог (`warning('EXECUTION', …)`:
+номер попытки, ключ пула, профиль, причина — без токена). `ensure` у provisioner'а идемпотентен по
+ключу пула.
+
+**Heartbeat пула (`touchIntervalMs`).** Ленивый порт отдаёт синхронное свойство
+`ExecutionPort.touchIntervalMs` — 1/3 idle-таймаута пула из лимитов provisioner'а
+(`GET /v1/capabilities` → `limits`): для `session`-пула — `sessionIdleTimeoutMs`, иначе
+`idleTimeoutMs`. Лимиты подтягиваются лениво/фоново (при `ensure` и при первом обращении к
+свойству; запрос `GET /v1/capabilities` идёт с коротким таймаутом 5 с, сбой не защёлкивается —
+повтор после кулдауна) и кэшируются на процесс; до получения — `undefined` (владелец берёт свой
+дефолт). `openPty` best-effort ждёт лимиты не дольше ~3 с, чтобы терминал получил интервал сразу;
+`execute`/fs не блокируются.
+
 **Протокол provisioner'а** (клиент — `HttpExecutionPoolProvider`; сам сервис — Ф4b-2):
 
 | Метод | Путь | Тело / ответ | Смысл |
@@ -258,12 +277,17 @@ session:ses_1:sandbox:default
 | `POST` | `/v1/pools/{key}/touch` | — | Продлить жизнь пула (best-effort) |
 | `POST` | `/v1/pools/{key}/drain` | — | Слить пул (best-effort) |
 | `DELETE` | `/v1/pools/{key}` | — | Удалить пул (best-effort) |
-| `GET` | `/v1/capabilities` | → `{provider, profiles}` | Диагностика |
+| `GET` | `/v1/capabilities` | → `{provider, profiles, protocol, limits}` | Диагностика; `limits` — `idleTimeoutMs`/`sessionIdleTimeoutMs` и др. (по ним — 1/3 idle для heartbeat) |
 
-`{key}` — **URL-encoded** канонический ключ пула. Запросы — с `Authorization: Bearer <токен>`;
-токен provisioner'а — **путь/ссылка** (`execution.remote.provisioner.tokenSecret`), значение
-читается из файла в момент обращения, **не** попадает в логи и тексты ошибок (инвариант 13).
-Таймаут — `execution.remote.provisioner.timeoutMs` (по умолчанию 10 с).
+`{key}` — **URL-encoded** канонический ключ пула. Все запросы — включая `touch`/`drain`/`release` —
+идут с `Authorization: Bearer <токен>`; токен provisioner'а — **путь/ссылка**
+(`execution.remote.provisioner.tokenSecret`), значение читается из файла в момент обращения, **не**
+попадает в логи и тексты ошибок (инвариант 13). `touch`/`drain`/`release` — best-effort: сбой
+**логируется** (метод, путь, статус/ошибка — без секретов и эха токена) и не ломает ход. Таймаут —
+`execution.remote.provisioner.timeoutMs` (по умолчанию 150 с: provisioner сам ждёт под до
+`startTimeoutMs` + запас). При `!response.ok` текст ошибки несёт `status` и — если тело
+`{error:{reason,message}}` — также `reason` и `message` (≤ 300 символов; значение токена и
+`Bearer …` вырезаются); при невалидном/пустом теле — прежний текст.
 
 **Fail-closed:** `provider: http` без `execution.remote.provisioner.url` — ошибка конфигурации
 на старте; неизвестное значение `provider` — тоже ошибка (как `mode`/`pooling`). При `provider: http`
@@ -285,8 +309,9 @@ session:ses_1:sandbox:default
 `ctx.extra.executionRouter` (`resolveExecutionRouter`, `execution/tool-port.ts`) — тул выбирает порт
 сам, а не берёт порт сессии (`executionPort`), и без роутера отказывает (inline-фолбэк запрещён).
 Жизненный цикл пула — тот же, что у остальных: TTL/idle/`maxLifetimeMs` считает **provisioner**
-(`idleTimeoutMs`/`sessionIdleTimeoutMs`, drain → release), `touch`/`drain`/`release` из core пока
-best-effort (остаток). Границы: группа прав `shell`, plan-режим блокирует целиком, shell-guard/
+(`idleTimeoutMs`/`sessionIdleTimeoutMs`, drain → release), `touch`/`drain`/`release` из core —
+best-effort по смыслу (сбой логируется и не ломает ход), но идут **с** `Authorization: Bearer`
+(без токена provisioner отвечал 401: `lastUsedAt` не продлевался, пул снимался по idle). Границы: группа прав `shell`, plan-режим блокирует целиком, shell-guard/
 protected-paths `execute_shell` **не применяются** (команда идёт в другой образ/пул), containment
 `cwd` — лексический (реальный — на исполнителе). Аудит исполнений песочного профиля — ADR-136a
 (§9.1, общий журнал control plane); внешний чекер команд — 136b (проверка на исполнителе — §9.2,
@@ -515,9 +540,11 @@ core подключает пакет `@itphx/synth-executor` **динамиче�
 Ленивый порт (`execution/pooled-port.ts`) повторяет **connect-ошибки**
 (`EUNREACHABLE`, «не ответили на /capabilities», `ECONNREFUSED`, `503`, а для read-only — и `fetch failed`) с паузой
 1, 2, 4 и затем четыре раза по 5 с (всего ~27 с); ошибки самой операции не повторяются (команда могла уже
-выполниться). После исчерпания — `ExecutionError` с профилем, ключом пула и
-причиной: «исполнитель профиля … не ответил за N с… повторите запрос; если
-повторяется — проверьте provisioner и образ».
+выполниться). До прогрева порт получает адрес пула: `ensure` повторяется на сетевых/таймаутах и
+`5xx` (до 3 повторов, ≈ 12 с; `4xx`, конфигурационные ошибки и «долгие»/таймаут-попытки — не более
+одного повтора — см. «Ленивый порт» выше). После исчерпания —
+`ExecutionError` с профилем, ключом пула и причиной: «исполнитель профиля … не ответил за N с…
+повторите запрос; если повторяется — проверьте provisioner и образ».
 
 ### Ф4b-2b: provisioner пулов — сервис, контракт, развёртывание
 
@@ -553,6 +580,8 @@ LLM он не знает; конфигурация — **только env** (к�
 времени, `packages/provisioner/src/auth.ts`); `{key}` — URL-encoded
 канонический ключ пула (`poolKeyString`). Сверх лимита живых пулов —
 `429` с причиной `capacity`; битый запрос — `400` (`invalid_request`).
+Тело ошибки — `{error:{reason,message}}`; клиент core включает `reason` и
+`message` в текст ошибки (обрезано до 300 символов, значение токена вырезано).
 
 **Метаданные профилей (`GET /v1/profiles`).** `description` — человекочитаемое
 описание профиля (≤500 символов, задаётся оператором в
@@ -2536,7 +2565,7 @@ Split-топология технически возможна и при одн�
 - 2026-11-12 — **Ф4b-1 (ADR-135), слайс 4b-1: провайдер пулов и ленивый порт.**
   Конфиг (`packages/shared`): в `execution.remote` аддитивно `provider`
   (`static`|`http`, дефолт `static`) и `provisioner: { url, tokenSecret, timeoutMs }`
-  (дефолт `10000`); env — `SYNTH_EXECUTION_PROVIDER`,
+  (дефолт `10000`; сейчас — `150000`, см. §2); env — `SYNTH_EXECUTION_PROVIDER`,
   `SYNTH_EXECUTION_PROVISIONER_URL`, `SYNTH_EXECUTION_PROVISIONER_TOKEN` (путь/ссылка,
   **НЕ значение**), `SYNTH_EXECUTION_PROVISIONER_TIMEOUT_MS`. **Fail-closed:**
   неизвестное значение `provider` — ошибка конфигурации; `provider: http` без

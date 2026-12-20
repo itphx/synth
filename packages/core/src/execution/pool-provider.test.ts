@@ -10,7 +10,7 @@
  * - секреты: значение токена **не** попадает ни в текст ошибки, ни в лог.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -134,11 +134,13 @@ describe('PROP-135 Ф4b-1: статический провайдер', () => {
     expect(ref.token).toBeUndefined();
   });
 
-  it('профиль без адреса → понятная ошибка', async () => {
+  it('профиль без адреса → понятная ошибка, не повторяемая (retryable=false)', async () => {
     const provider = new StaticExecutionPoolProvider({});
-    await expect(
-      provider.ensure({ scope: 'instance', class: 'exec', profile: 'nope' }),
-    ).rejects.toBeInstanceOf(ExecutionPoolProviderError);
+    const error = await provider
+      .ensure({ scope: 'instance', class: 'exec', profile: 'nope' })
+      .catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(ExecutionPoolProviderError);
+    expect((error as ExecutionPoolProviderError).retryable).toBe(false);
   });
 
   it('capabilities: имя провайдера и список профилей', async () => {
@@ -582,16 +584,19 @@ describe('PROP-135 Ф4b-1: HTTP-провайдер', () => {
     ]);
   });
 
-  it('ensure: ответ без адреса → понятная ошибка', async () => {
+  it('ensure: ответ без адреса → понятная ошибка, не повторяемая (retryable=false)', async () => {
     const provider = new HttpExecutionPoolProvider({
       url: 'http://provisioner:8080',
       tokenSecret: tokenPath,
       timeoutMs: 5_000,
       fetchImpl: async () => jsonResponse({ token: 'pool-token' }),
     });
-    await expect(
-      provider.ensure({ scope: 'instance', class: 'exec', profile: 'default' }),
-    ).rejects.toThrow(/returned no pool address/);
+    const error = await provider
+      .ensure({ scope: 'instance', class: 'exec', profile: 'default' })
+      .catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(ExecutionPoolProviderError);
+    expect((error as Error).message).toMatch(/returned no pool address/);
+    expect((error as ExecutionPoolProviderError).retryable).toBe(false);
   });
 
   it('touch/drain/release: URL-encoded ключ, best-effort (сбой не ломает вызов)', async () => {
@@ -621,6 +626,37 @@ describe('PROP-135 Ф4b-1: HTTP-провайдер', () => {
       `POST http://provisioner:8080/v1/pools/${encoded}/drain`,
       `DELETE http://provisioner:8080/v1/pools/${encoded}`,
     ]);
+    // Все три вызова идут с bearer-токеном: provisioner требует авторизацию.
+    for (const call of calls) {
+      expect(call.headers.authorization).toBe(`Bearer ${PROVIDER_TOKEN}`);
+    }
+  });
+
+  it('touch/drain/release: сбой (401) логируется и не бросает (best-effort)', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const provider = new HttpExecutionPoolProvider({
+        url: 'http://provisioner:8080',
+        tokenSecret: tokenPath,
+        timeoutMs: 5_000,
+        fetchImpl: async () =>
+          jsonResponse(
+            { error: { reason: 'unauthorized', message: `bad token ${PROVIDER_TOKEN}` } },
+            401,
+          ),
+      });
+      const key: ExecutionPoolKey = { scope: 'instance', class: 'exec', profile: 'default' };
+      await expect(provider.touch(key)).resolves.toBeUndefined();
+      await expect(provider.drain(key)).resolves.toBeUndefined();
+      await expect(provider.release(key)).resolves.toBeUndefined();
+      expect(warn).toHaveBeenCalled();
+      const logged = warn.mock.calls.map((args) => args.join(' ')).join('\n');
+      expect(logged).toMatch(/POST \/v1\/pools\/instance%3Aexec%3Adefault\/touch/);
+      expect(logged).toMatch(/status 401/);
+      expect(logged).not.toContain(PROVIDER_TOKEN);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('touch: сетевой сбой проглатывается (best-effort)', async () => {
@@ -657,6 +693,115 @@ describe('PROP-135 Ф4b-1: HTTP-провайдер', () => {
       profiles: ['default', 'devops'],
     });
     expect(calls[0]?.url).toBe('http://provisioner:8080/v1/capabilities');
+  });
+
+  it('limits: разбирает лимиты /v1/capabilities и кэширует их (с токеном)', async () => {
+    const calls: Call[] = [];
+    const provider = new HttpExecutionPoolProvider({
+      url: 'http://provisioner:8080',
+      tokenSecret: tokenPath,
+      timeoutMs: 5_000,
+      fetchImpl: async (input, init) => {
+        calls.push({
+          url: String(input),
+          method: init?.method ?? 'GET',
+          headers: (init?.headers ?? {}) as Record<string, string>,
+        });
+        return jsonResponse({
+          provider: 'http',
+          profiles: ['default'],
+          protocol: 1,
+          limits: {
+            maxPools: 50,
+            idleTimeoutMs: 900_000,
+            sessionIdleTimeoutMs: 300_000,
+            maxLifetimeMs: 43_200_000,
+            drainGraceMs: 30_000,
+          },
+        });
+      },
+    });
+    expect(provider.cachedLimits()).toBeUndefined();
+    expect(await provider.limits()).toEqual({
+      idleTimeoutMs: 900_000,
+      sessionIdleTimeoutMs: 300_000,
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe('http://provisioner:8080/v1/capabilities');
+    expect(calls[0]?.headers.authorization).toBe(`Bearer ${PROVIDER_TOKEN}`);
+    expect(provider.cachedLimits()).toEqual({
+      idleTimeoutMs: 900_000,
+      sessionIdleTimeoutMs: 300_000,
+    });
+    // Повторный вызов — из кэша, без нового запроса.
+    expect(await provider.limits()).toEqual({
+      idleTimeoutMs: 900_000,
+      sessionIdleTimeoutMs: 300_000,
+    });
+    expect(calls).toHaveLength(1);
+  });
+
+  it('limits: запрос /v1/capabilities идёт с коротким таймаутом 5 с (не общим)', async () => {
+    const timeoutSpy = vi.spyOn(AbortSignal, 'timeout');
+    try {
+      const provider = new HttpExecutionPoolProvider({
+        url: 'http://provisioner:8080',
+        tokenSecret: tokenPath,
+        timeoutMs: 150_000,
+        fetchImpl: async () =>
+          jsonResponse({
+            provider: 'http',
+            profiles: ['default'],
+            limits: { idleTimeoutMs: 600_000, sessionIdleTimeoutMs: 300_000 },
+          }),
+      });
+      await provider.limits();
+      expect(timeoutSpy).toHaveBeenCalledWith(5_000);
+    } finally {
+      timeoutSpy.mockRestore();
+    }
+  });
+
+  it('limits: capabilities без limits → undefined (лимиты неизвестны)', async () => {
+    const provider = new HttpExecutionPoolProvider({
+      url: 'http://provisioner:8080',
+      tokenSecret: tokenPath,
+      timeoutMs: 5_000,
+      fetchImpl: async () => jsonResponse({ provider: 'http', profiles: [] }),
+    });
+    await expect(provider.limits()).resolves.toBeUndefined();
+    expect(provider.cachedLimits()).toBeUndefined();
+  });
+
+  it('limits: ошибка capabilities → undefined (не бросает)', async () => {
+    const provider = new HttpExecutionPoolProvider({
+      url: 'http://provisioner:8080',
+      tokenSecret: tokenPath,
+      timeoutMs: 5_000,
+      fetchImpl: async () =>
+        jsonResponse({ error: { reason: 'internal_error', message: 'boom' } }, 500),
+    });
+    await expect(provider.limits()).resolves.toBeUndefined();
+    expect(provider.cachedLimits()).toBeUndefined();
+  });
+
+  it('capabilities: парсит limits в кэш', async () => {
+    const provider = new HttpExecutionPoolProvider({
+      url: 'http://provisioner:8080',
+      tokenSecret: tokenPath,
+      timeoutMs: 5_000,
+      fetchImpl: async () =>
+        jsonResponse({
+          provider: 'kubernetes',
+          profiles: ['default'],
+          limits: { idleTimeoutMs: 600_000, sessionIdleTimeoutMs: 300_000 },
+        }),
+    });
+    await provider.capabilities();
+    expect(provider.cachedLimits()).toEqual({
+      idleTimeoutMs: 600_000,
+      sessionIdleTimeoutMs: 300_000,
+    });
   });
 
   it('profilesInfo: GET /v1/profiles, разбор метаданных и отбрасывание битых записей', async () => {
@@ -729,6 +874,109 @@ describe('PROP-135 Ф4b-1: HTTP-провайдер', () => {
     expect((error as Error).message).toMatch(/status 502/);
     // Секрет в текст ошибки не попадает.
     expect((error as Error).message).not.toContain(PROVIDER_TOKEN);
+  });
+
+  it('ensure: 500 с телом {error:{reason,message}} → reason и message в тексте ошибки', async () => {
+    const provider = new HttpExecutionPoolProvider({
+      url: 'http://provisioner:8080',
+      tokenSecret: tokenPath,
+      timeoutMs: 5_000,
+      fetchImpl: async () =>
+        jsonResponse(
+          {
+            error: {
+              reason: 'internal_error',
+              message: 'не удалось создать под пула: ImagePullBackOff',
+            },
+          },
+          500,
+        ),
+    });
+    const error = await provider
+      .ensure({ scope: 'instance', class: 'exec', profile: 'default' })
+      .catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(ExecutionPoolProviderError);
+    const message = (error as Error).message;
+    expect(message).toMatch(/status 500/);
+    expect(message).toContain('internal_error');
+    expect(message).toContain('ImagePullBackOff');
+    expect((error as ExecutionPoolProviderError).status).toBe(500);
+    expect((error as ExecutionPoolProviderError).reason).toBe('internal_error');
+  });
+
+  it('ensure: 500 без тела → прежний текст ошибки', async () => {
+    const provider = new HttpExecutionPoolProvider({
+      url: 'http://provisioner:8080',
+      tokenSecret: tokenPath,
+      timeoutMs: 5_000,
+      fetchImpl: async () => new Response('', { status: 500 }),
+    });
+    const error = await provider
+      .ensure({ scope: 'instance', class: 'exec', profile: 'default' })
+      .catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(ExecutionPoolProviderError);
+    expect((error as Error).message).toBe(
+      'execution pool provider "http" request failed (POST /v1/pools): status 500',
+    );
+  });
+
+  it('ensure: 500 с невалидным телом → прежний текст ошибки', async () => {
+    const provider = new HttpExecutionPoolProvider({
+      url: 'http://provisioner:8080',
+      tokenSecret: tokenPath,
+      timeoutMs: 5_000,
+      fetchImpl: async () => new Response('not json at all', { status: 500 }),
+    });
+    const error = await provider
+      .ensure({ scope: 'instance', class: 'exec', profile: 'default' })
+      .catch((err: unknown) => err);
+    expect((error as Error).message).toBe(
+      'execution pool provider "http" request failed (POST /v1/pools): status 500',
+    );
+  });
+
+  it('ensure: токен из тела ошибки вырезается (без эха секрета)', async () => {
+    const provider = new HttpExecutionPoolProvider({
+      url: 'http://provisioner:8080',
+      tokenSecret: tokenPath,
+      timeoutMs: 5_000,
+      fetchImpl: async () =>
+        jsonResponse(
+          {
+            error: {
+              reason: 'internal_error',
+              message: `provisioner rejected token ${PROVIDER_TOKEN} (Bearer ${PROVIDER_TOKEN})`,
+            },
+          },
+          500,
+        ),
+    });
+    const error = await provider
+      .ensure({ scope: 'instance', class: 'exec', profile: 'default' })
+      .catch((err: unknown) => err);
+    const message = (error as Error).message;
+    expect(message).not.toContain(PROVIDER_TOKEN);
+    expect(message).toContain('***');
+    expect(message).toMatch(/status 500/);
+  });
+
+  it('ensure: длинное message в теле ошибки обрезается (≤ 300 символов)', async () => {
+    const provider = new HttpExecutionPoolProvider({
+      url: 'http://provisioner:8080',
+      tokenSecret: tokenPath,
+      timeoutMs: 5_000,
+      fetchImpl: async () =>
+        jsonResponse(
+          { error: { reason: 'internal_error', message: 'x'.repeat(2000) } },
+          500,
+        ),
+    });
+    const error = await provider
+      .ensure({ scope: 'instance', class: 'exec', profile: 'default' })
+      .catch((err: unknown) => err);
+    const message = (error as Error).message;
+    expect(message.length).toBeLessThan(500);
+    expect(message).toContain('internal_error');
   });
 
   it('ensure: без читаемого токена → понятная ошибка, токен в тексте нет', async () => {

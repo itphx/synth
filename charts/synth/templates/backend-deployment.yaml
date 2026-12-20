@@ -225,7 +225,7 @@ spec:
             - name: SYNTH_EXECUTION_PROVISIONER_TOKEN
               value: {{ include "synth.provisioner.tokenFilePath" . | quote }}
             - name: SYNTH_EXECUTION_PROVISIONER_TIMEOUT_MS
-              value: {{ $provisioner.timeoutMs | default 10000 | int64 | quote }}
+              value: {{ $provisioner.timeoutMs | default 150000 | int64 | quote }}
             {{- end }}
             {{- if $executionRemote }}
             - name: SYNTH_EXECUTION_MODE

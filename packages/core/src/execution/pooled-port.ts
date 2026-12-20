@@ -18,7 +18,10 @@
  *   и продолжал бы отвечать «адрес недоступен»;
  * - адрес пула запрашивается **один раз**: кэшируется промис; при ошибке
  *   кэш **сбрасывается**, и следующий вызов повторяет `ensure` (пул мог
- *   появиться позже);
+ *   появиться позже). Сам `ensure` повторяется ограниченно на временных
+ *   ошибках (сеть/таймаут/5xx; не 4xx) — см. `pool-ensure-retry.ts`;
+ * - `touchIntervalMs` — 1/3 idle-таймаута пула из лимитов provisioner'а
+ *   (`GET /v1/capabilities` → `limits`, лениво/фоново; до получения — `undefined`);
  * - `executorMcp` **не выставляется**: состав MCP-серверов пула на динамике
  *   не разбирается (остаток слайсов) — порт без этого поля работает, но
  *   MCP-серверы исполнителя через него не подключаются;
@@ -67,7 +70,16 @@ import type {
   PtyOpenRequest,
 } from './ports/index.js';
 import { poolKeyString } from './pool-provider.js';
-import type { ExecutionPoolKey, ExecutionPoolRef } from './pool-provider.js';
+import type {
+  ExecutionPoolKey,
+  ExecutionPoolProviderLimits,
+  ExecutionPoolRef,
+} from './pool-provider.js';
+import {
+  ensureWithRetry,
+  poolTouchIntervalMs,
+  sleep,
+} from './pool-ensure-retry.js';
 
 /** Опции ленивого порта на пул. */
 export interface PooledExecutionPortOptions {
@@ -87,6 +99,14 @@ export interface PooledExecutionPortOptions {
      * (поведение прежнее: понятная ошибка после цикла прогрева).
      */
     release?(key: ExecutionPoolKey): Promise<void>;
+    /**
+     * Лимиты provisioner'а (idle-таймауты пулов) — для расчёта интервала
+     * heartbeat (`touchIntervalMs`). Best-effort: сбой/отсутствие метода —
+     * лимиты неизвестны (`undefined`).
+     */
+    limits?(): Promise<ExecutionPoolProviderLimits | undefined>;
+    /** Синхронный кэш лимитов (провайдер мог получить их через `capabilities`). */
+    cachedLimits?(): ExecutionPoolProviderLimits | undefined;
   };
   /** Приёмник метрик исполнения (ADR-094) — достаётся до клиента порта. */
   metricsSink?: ExecutionMetricsSink;
@@ -119,7 +139,26 @@ function isWarmupRetryable(err: unknown, allowNetwork = false): boolean {
   return allowNetwork && /fetch failed|ECONNRESET|socket hang up|network error/i.test(message);
 }
 
-const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+/** Срок кулдауна между повторами загрузки лимитов после сбоя, мс. */
+const LIMITS_RETRY_COOLDOWN_MS = 5_000;
+
+/** Бюджет ожидания лимитов в `openPty` (терминал читает `touchIntervalMs` сразу после), мс. */
+const LIMITS_WAIT_MS = 3_000;
+
+/** Дождаться промиса не дольше `ms`; таймер снимается, если промис успел раньше. */
+async function waitWithTimeout(promise: Promise<void>, ms: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      promise,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, ms);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
 
 /**
  * Повторить операцию, пока пул прогревается (под создан, процесс ещё не
@@ -204,6 +243,72 @@ export function createPooledExecutionPort(opts: PooledExecutionPortOptions): Exe
   let pending: Promise<ExecutionPort> | null = null;
   let readyPromise: Promise<void> | null = null;
 
+  /**
+   * Интервал heartbeat пула (1/3 idle-таймаута) — заполняется лениво из
+   * лимитов provisioner'а; до получения `undefined`.
+   */
+  let touchInterval: number | undefined;
+  /** Идущая загрузка лимитов (дедупликация одновременных обращений). */
+  let limitsInFlight: Promise<void> | null = null;
+  /** Момент последнего неуспешного получения лимитов (кулдаун повтора), мс. */
+  let limitsFailedAt: number | null = null;
+
+  const applyLimits = (limits: ExecutionPoolProviderLimits | undefined): void => {
+    const interval = poolTouchIntervalMs(key, limits);
+    if (interval !== undefined) touchInterval = interval;
+  };
+
+  /**
+   * Загрузка лимитов: горячий путь не блокируется, ошибка проглатывается.
+   * Сбой не защёлкивается навсегда — следующая попытка после кулдауна (иначе
+   * транзиентный сбой provisioner'а оставил бы порт без `touchIntervalMs`).
+   */
+  const loadLimits = (): Promise<void> => {
+    if (touchInterval !== undefined) return Promise.resolve();
+    if (typeof provider.limits !== 'function') return Promise.resolve();
+    if (limitsInFlight !== null) return limitsInFlight;
+    if (
+      limitsFailedAt !== null &&
+      Date.now() - limitsFailedAt < LIMITS_RETRY_COOLDOWN_MS
+    ) {
+      return Promise.resolve();
+    }
+    const request: Promise<void> = Promise.resolve()
+      .then(() => provider.limits?.())
+      .then((limits) => {
+        if (limits === undefined) {
+          limitsFailedAt = Date.now();
+          return;
+        }
+        limitsFailedAt = null;
+        applyLimits(limits);
+        if (touchInterval === undefined) limitsFailedAt = Date.now();
+      })
+      .catch(() => {
+        limitsFailedAt = Date.now();
+      })
+      .finally(() => {
+        if (limitsInFlight === request) limitsInFlight = null;
+      });
+    limitsInFlight = request;
+    return request;
+  };
+
+  /** Синхронное чтение интервала: из локального кэша или кэша провайдера. */
+  const readTouchInterval = (): number | undefined => {
+    if (touchInterval !== undefined) return touchInterval;
+    if (typeof provider.cachedLimits === 'function') {
+      const fromCache = poolTouchIntervalMs(key, provider.cachedLimits());
+      if (fromCache !== undefined) {
+        touchInterval = fromCache;
+        return touchInterval;
+      }
+    }
+    // Ленивая загрузка при первом обращении: не ждём, вернём на следующем.
+    void loadLimits();
+    return touchInterval;
+  };
+
   /** Сбросить кэш порта (пул мог быть пересоздан). */
   const resetPort = (): void => {
     pending = null;
@@ -217,7 +322,9 @@ export function createPooledExecutionPort(opts: PooledExecutionPortOptions): Exe
   const resolve = (): Promise<ExecutionPort> => {
     if (!pending) {
       const promise = (async (): Promise<ExecutionPort> => {
-        const ref = await provider.ensure(key);
+        const ref = await ensureWithRetry(provider, key);
+        // Лимиты для heartbeat пула — фоново (горячий путь не блокируем).
+        void loadLimits();
         return createPort(ref);
       })();
       pending = promise;
@@ -336,6 +443,10 @@ export function createPooledExecutionPort(opts: PooledExecutionPortOptions): Exe
     // Пул динамический — команды уходят за пределы control plane (ADR-077).
     isRemote: true,
     fs,
+    // Интервал heartbeat пула (1/3 idle-таймаута из лимитов provisioner'а).
+    get touchIntervalMs(): number | undefined {
+      return readTouchInterval();
+    },
 
     async execute(req: ExecRequest): Promise<ExecResult> {
       // Первый резолв — fail-fast при ошибке provisioner'а (пул не выдан).
@@ -477,6 +588,12 @@ export function createPooledExecutionPort(opts: PooledExecutionPortOptions): Exe
         resetPool,
         healPool,
       );
+      // Терминал читает `touchIntervalMs` сразу после возврата `openPty` -
+      // best-effort дожидаемся лимитов с ограниченным бюджетом (ошибка/таймаут
+      // не ломают открытие PTY; `execute`/fs не блокируются).
+      if (touchInterval === undefined) {
+        await waitWithTimeout(loadLimits(), LIMITS_WAIT_MS);
+      }
       markActive();
       return handle;
     },

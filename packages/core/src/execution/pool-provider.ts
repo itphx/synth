@@ -39,140 +39,31 @@ import type {
   ResolvedExecutionRemoteConfig,
 } from '@itphx/synth-shared';
 import { egressFetch, type FetchLike } from '../security/tls.js';
+import { warning } from '../logger.js';
 import { readExecutorToken } from './remote.js';
 
-/** Область пула: общий пул инстанса, проектный или сессионный. */
-export type ExecutionPoolScope = 'instance' | 'project' | 'session';
+import {
+  parseProviderLimits,
+  poolKeyString,
+  readProvisionerErrorDetail,
+  toDefinedLimits,
+} from './pool-provider-codec.js';
+import type {
+  ExecutionPoolKey,
+  ExecutionPoolProviderLimits,
+  PoolInfo,
+} from './pool-provider-codec.js';
 
-/**
- * Класс пула: обычные команды, браузерная сессия либо разовый песочный запуск.
- *
- * `sandbox` (PROP-135 слайс 5a) — отдельный профиль исполнения для
- * `sandbox_exec`: другой образ/набор программ, отдельный пул и собственная
- * политика провижининга. Ключ пула поэтому различает классы — иначе
- * песочный запуск занял бы порт обычного пула.
- */
-export type ExecutionPoolClass = 'exec' | 'browser' | 'sandbox';
-
-/**
- * Ключ пула исполнения.
- *
- * `id` обязателен для `project`/`session` (иначе ключи разных проектов
- * совпали бы — это ломало бы изоляцию пулов).
- */
-export interface ExecutionPoolKey {
-  /** Область пула. */
-  scope: ExecutionPoolScope;
-  /** Идентификатор области (id проекта/сессии); у `instance` — нет. */
-  id?: string;
-  /** Класс пула. */
-  class: ExecutionPoolClass;
-  /** Имя профиля исполнения. */
-  profile: string;
-  /**
-   * Относительный путь внутри PVC workspace (`proj-slug`,
-   * `proj-slug/.worktrees/feature`) — что монтировать в пул как рабочее
-   * дерево (PROP-135 Ф4b-2b-2a).
-   *
-   * В ключ пула (`poolKeyString`) **не** входит: пул остаётся один на
-   * область (проект/сессию), а subPath — свойство монтирования тома, которое
-   * provisioner получает из тела `POST /v1/pools`. Не задан — монтируется
-   * корень тома (поведение для standalone-проектов вне `workspacesRoot`).
-   */
-  workspaceSubPath?: string;
-}
-
-/**
- * Каноническая строка ключа пула: `project:<id>:exec:<profile>`,
- * `session:<id>:browser:<profile>`, `session:<id>:sandbox:<profile>`,
- * `instance:exec:<profile>`.
- *
- * Единое представление нужно в двух местах: провод к provisioner'у (путь
- * `POST /v1/pools/{key}`) и кэш портов роутера (один порт на ключ).
- *
- * @throws Error — у `project`/`session` без `id` (fail-closed: ключ без
- *   идентификатора совпал бы с ключом чужого пула).
- */
-export function poolKeyString(key: ExecutionPoolKey): string {
-  const profile = (key.profile ?? '').trim() || 'default';
-  const cls = key.class;
-  if (key.scope === 'instance') {
-    return `instance:${cls}:${profile}`;
-  }
-  const id = (key.id ?? '').trim();
-  if (id === '') {
-    throw new Error(
-      `execution pool key for scope "${key.scope}" requires an id (project/session pool isolation)`,
-    );
-  }
-  return `${key.scope}:${id}:${cls}:${profile}`;
-}
-
-/**
- * Публичное описание пула исполнения (PROP-135 Ф6b-1) — диагностика для
- * admin-API/UI.
- *
- * **Без адреса и токена**: `url` пула и его токен — секреты доступа к
- * исполнителю (инвариант 13), наружу они не отдаются. Ключ пула — только если
- * его знает провайдер (у `static` пулы адресуются профилем — ключа нет).
- */
-export interface PoolInfo {
-  /** Канонический ключ пула (`poolKeyString`); у `static` — отсутствует. */
-  key?: string;
-  /** Имя профиля исполнения пула. */
-  profile: string;
-  /** Состояние: задан профилем (`configured`), готов (`ready`), снимается (`draining`). */
-  state: 'configured' | 'ready' | 'draining';
-  /** Когда пул выдан (ISO-8601). */
-  createdAt?: string;
-  /** Когда пул последний раз использовался (ISO-8601). */
-  lastUsedAt?: string;
-}
-
-/**
- * Разбор канонического ключа пула (`poolKeyString`) обратно в ключ.
- *
- * Нужен admin-API (`POST /pools/:key/drain`, `DELETE /pools/:key`): клиент
- * присылает **строку** ключа (как в протоколе provisioner'а), а методы
- * провайдера принимают объект. Формат: `instance:<class>:<profile>` либо
- * `<scope>:<id>:<class>:<profile>`; профиль — остаток после класса (имя может
- * содержать `:`).
- *
- * @throws Error — пустая строка, неизвестная область/класс, пустой id или профиль.
- */
-export function parsePoolKey(key: string): ExecutionPoolKey {
-  const raw = (key ?? '').trim();
-  const parts = raw.split(':');
-  const scope = parts[0];
-  let parsed: ExecutionPoolKey | null = null;
-  if (scope === 'instance' && parts.length >= 3) {
-    parsed = {
-      scope: 'instance',
-      class: toPoolClass(parts[1]),
-      profile: parts.slice(2).join(':'),
-    };
-  } else if ((scope === 'project' || scope === 'session') && parts.length >= 4) {
-    const id = parts[1] ?? '';
-    if (id.trim() === '') throw new Error(`execution pool key "${raw}" has no scope id`);
-    parsed = {
-      scope,
-      id,
-      class: toPoolClass(parts[2]),
-      profile: parts.slice(3).join(':'),
-    };
-  }
-  if (!parsed) throw new Error(`invalid execution pool key "${raw}"`);
-  if (parsed.profile.trim() === '') {
-    throw new Error(`execution pool key "${raw}" has no profile`);
-  }
-  return parsed;
-}
-
-/** Класс пула из сегмента ключа; неизвестный — ошибка (fail-closed). */
-function toPoolClass(value: string | undefined): ExecutionPoolClass {
-  if (value === 'exec' || value === 'browser' || value === 'sandbox') return value;
-  throw new Error(`invalid execution pool class "${value ?? ''}"`);
-}
+// Публичная поверхность кодек-модуля (`pool-provider-codec.ts`) — реэкспорт:
+// импорты из `pool-provider.js` продолжают работать.
+export { parsePoolKey, poolKeyString } from './pool-provider-codec.js';
+export type {
+  ExecutionPoolClass,
+  ExecutionPoolKey,
+  ExecutionPoolProviderLimits,
+  ExecutionPoolScope,
+  PoolInfo,
+} from './pool-provider-codec.js';
 
 /**
  * Метка времени provisioner'а (мс epoch либо ISO-строка) → ISO-8601.
@@ -440,6 +331,14 @@ export interface ExecutionPoolProvider {
   /** Диагностика: имя провайдера и известные профили. */
   capabilities?(): Promise<{ provider: string; profiles: string[] }>;
   /**
+   * Лимиты provisioner'а (idle-таймауты пулов) — для расчёта интервала
+   * heartbeat (`ExecutionPort.touchIntervalMs`). Best-effort: ошибка не
+   * бросается, `undefined` — лимиты неизвестны.
+   */
+  limits?(): Promise<ExecutionPoolProviderLimits | undefined>;
+  /** Синхронно: уже полученные лимиты из кэша процесса либо `undefined`. */
+  cachedLimits?(): ExecutionPoolProviderLimits | undefined;
+  /**
    * Метаданные профилей (образ/сеть/ресурсы/runtimeClass, имена MCP-серверов)
    * для admin-API/UI. Не задан — провайдер их не умеет (admin-API покажет
    * только имена из каталога конфигурации).
@@ -472,10 +371,31 @@ export function isExecutionPoolProvider(value: unknown): value is ExecutionPoolP
  * Отдельный класс (как `ExecutionProfileUnavailableError` в роутере): вызывающий
  * отличает «provisioner недоступен» от «исполнитель не отвечает».
  */
+/** Опции ошибки провайдера пулов. */
+export interface ExecutionPoolProviderErrorOptions {
+  cause?: unknown;
+  /** HTTP-статус ответа provisioner'а (ошибка ответа, а не сетевая). */
+  status?: number;
+  /** Причина ошибки из тела ответа (`error.reason`), если provisioner её прислал. */
+  reason?: string;
+  /** Явная классификация повторяемости `ensure` (по умолчанию — из статуса). */
+  retryable?: boolean;
+}
+
 export class ExecutionPoolProviderError extends Error {
-  constructor(message: string, options?: { cause?: unknown }) {
-    super(message, options);
+  /** HTTP-статус ответа provisioner'а, если ошибка пришла с кодом. */
+  readonly status?: number;
+  /** Причина ошибки из тела (`error.reason`), если разобрана. */
+  readonly reason?: string;
+  /** Явная классификация повторяемости `ensure` (`true`/`false`). */
+  readonly retryable?: boolean;
+
+  constructor(message: string, options?: ExecutionPoolProviderErrorOptions) {
+    super(message, options?.cause !== undefined ? { cause: options.cause } : undefined);
     this.name = 'ExecutionPoolProviderError';
+    this.status = options?.status;
+    this.reason = options?.reason;
+    this.retryable = options?.retryable;
   }
 }
 
@@ -504,9 +424,12 @@ export class StaticExecutionPoolProvider implements ExecutionPoolProvider {
     const profile = this._profiles[key.profile];
     const url = profile?.url?.[0]?.trim() ?? '';
     if (url === '') {
+      // Конфигурационная ошибка: повтор `ensure` бессмыслен (адрес не появится)
+      // — `retryable: false`, иначе ленивый порт ждал бы бюджет ретраев.
       throw new ExecutionPoolProviderError(
         `execution pool provider "static" has no address for profile "${key.profile}" ` +
           `(execution.remote.profiles.${key.profile}.url / execution.remote.url)`,
+        { retryable: false },
       );
     }
     // Токена нет: адрес и токен исполнителя читает фабрика порта (токен —
@@ -772,11 +695,12 @@ export function executionPoolProfileSpec(
  *   (+ `workspaceSubPath`, если задан — per-project монтирование PVC,
  *   + `profileSpec`, если эффективный профиль инстанца задал образ),
  *   ответ `{ url, token }`; адрес и токен пула приходят **из ответа**;
- * - `POST {url}/v1/pools/{key}/touch` — продлить жизнь пула (best-effort);
- * - `POST {url}/v1/pools/{key}/drain` — слить пул (best-effort);
- * - `DELETE {url}/v1/pools/{key}` — удалить пул (best-effort);
+ * - `POST {url}/v1/pools/{key}/touch` — продлить жизнь пула (best-effort, с токеном);
+ * - `POST {url}/v1/pools/{key}/drain` — слить пул (best-effort, с токеном);
+ * - `DELETE {url}/v1/pools/{key}` — удалить пул (best-effort, с токеном);
  * - `GET {url}/v1/pools` — список пулов (диагностика, без адресов и токенов);
- * - `GET {url}/v1/capabilities` — диагностика (`{ provider, profiles }`).
+ * - `GET {url}/v1/capabilities` — диагностика (`{ provider, profiles, limits }`;
+ *   `limits` кэшируются на процесс для расчёта `touchIntervalMs`).
  *
  * `{key}` — **URL-encoded** канонический ключ пула (`poolKeyString`).
  *
@@ -784,8 +708,12 @@ export function executionPoolProfileSpec(
  *
  * Bearer-токен читается из файла (`provisioner.tokenSecret`) и **кэшируется
  * на процесс**: значение токена не попадает ни в логи, ни в текст ошибок
- * (в ошибку идёт только путь и техническая причина).
+ * (в ошибку идёт только путь и техническая причина; из `{error:{reason,message}}`
+ * тела ошибки значение токена вырезается, длина детали ограничена).
  */
+/** Короткий таймаут фонового запроса лимитов (`GET /v1/capabilities`), мс. */
+const POOL_PROVIDER_LIMITS_TIMEOUT_MS = 5_000;
+
 export class HttpExecutionPoolProvider implements ExecutionPoolProvider {
   private readonly _url: string;
   private readonly _tokenSecret: string;
@@ -795,6 +723,10 @@ export class HttpExecutionPoolProvider implements ExecutionPoolProvider {
   private readonly _fetchImpl: FetchLike | undefined;
   /** Кэш значения токена на процесс (`null` — ещё не читали). */
   private _token: Promise<string> | null = null;
+  /** Кэш лимитов (`null` — ещё не получали; `{}` — получены пустыми/без лимитов). */
+  private _limits: ExecutionPoolProviderLimits | null = null;
+  /** Идущий запрос лимитов (дедупликация одновременных обращений). */
+  private _limitsPending: Promise<ExecutionPoolProviderLimits | undefined> | null = null;
 
   constructor(opts: HttpExecutionPoolProviderOptions) {
     this._url = opts.url.replace(/\/+$/, '');
@@ -829,8 +761,10 @@ export class HttpExecutionPoolProvider implements ExecutionPoolProvider {
     } | null;
     const url = typeof payload?.url === 'string' ? payload.url.trim() : '';
     if (url === '') {
+      // Ответ без адреса — не временный сбой (повтор не поможет): `retryable: false`.
       throw new ExecutionPoolProviderError(
         `execution pool provider "http" returned no pool address for key "${body.key}"`,
+        { retryable: false },
       );
     }
     const token = typeof payload?.token === 'string' ? payload.token.trim() : '';
@@ -888,11 +822,20 @@ export class HttpExecutionPoolProvider implements ExecutionPoolProvider {
   }
 
   async capabilities(): Promise<{ provider: string; profiles: string[] }> {
-    const response = await this._request('GET', '/v1/capabilities', undefined, true);
+    return this._capabilities(this._timeoutMs);
+  }
+
+  /** `GET /v1/capabilities` с явным таймаутом (лимиты — короткий таймаут). */
+  private async _capabilities(timeoutMs: number): Promise<{ provider: string; profiles: string[] }> {
+    const response = await this._request('GET', '/v1/capabilities', undefined, true, timeoutMs);
     const payload = (await response.json().catch(() => null)) as {
       provider?: unknown;
       profiles?: unknown;
+      limits?: unknown;
     } | null;
+    // Лимиты кэшируем на процесс: даже пустые (старый provisioner без `limits`)
+    // помечаем как полученные (`{}`), чтобы не дёргать `/v1/capabilities` снова.
+    this._limits = parseProviderLimits(payload?.limits) ?? {};
     const profiles = Array.isArray(payload?.profiles)
       ? payload.profiles.filter((p): p is string => typeof p === 'string')
       : [];
@@ -900,6 +843,36 @@ export class HttpExecutionPoolProvider implements ExecutionPoolProvider {
       provider: typeof payload?.provider === 'string' ? payload.provider : 'http',
       profiles,
     };
+  }
+
+  /**
+   * Лимиты provisioner'а (`GET /v1/capabilities`, кэш на процесс).
+   *
+   * Best-effort: ошибка/таймаут запроса не бросается — `undefined` (лимиты
+   * неизвестны). Запрос идёт с **коротким** таймаутом (не общим 150 с): это
+   * фоновый вызов, он не должен держать горячий путь. Кэшируется только
+   * успешный ответ, чтобы после сбоя можно было повторить попытку позже.
+   */
+  async limits(): Promise<ExecutionPoolProviderLimits | undefined> {
+    if (this._limits !== null) return toDefinedLimits(this._limits);
+    if (this._limitsPending === null) {
+      this._limitsPending = (async (): Promise<ExecutionPoolProviderLimits | undefined> => {
+        try {
+          await this._capabilities(POOL_PROVIDER_LIMITS_TIMEOUT_MS);
+        } catch {
+          return undefined;
+        } finally {
+          this._limitsPending = null;
+        }
+        return this._limits === null ? undefined : toDefinedLimits(this._limits);
+      })();
+    }
+    return this._limitsPending;
+  }
+
+  /** Уже полученные лимиты (синхронно, из кэша процесса) либо `undefined`. */
+  cachedLimits(): ExecutionPoolProviderLimits | undefined {
+    return this._limits === null ? undefined : toDefinedLimits(this._limits);
   }
 
   /**
@@ -926,7 +899,7 @@ export class HttpExecutionPoolProvider implements ExecutionPoolProvider {
    *
    * Запрос **долгий**: provisioner ждёт готовности DaemonSet'а на всех нодах
    * (до 300 с на образ), поэтому таймаут запроса считается от числа образов,
-   * а не берётся из общего таймаута provisioner'а (10 с по умолчанию).
+   * а не берётся из общего таймаута provisioner'а (150 с по умолчанию).
    */
   async warmImages(images: string[]): Promise<ExecutionImageWarmResult[]> {
     const timeoutMs = Math.max(
@@ -961,14 +934,20 @@ export class HttpExecutionPoolProvider implements ExecutionPoolProvider {
   }
 
   /**
-   * Best-effort вызов: сбой не ломает ход (смысл `touch`/`drain`/`release` —
-   * подчистка, а не условие работы).
+   * Best-effort вызов: сбой не ломает ход (смысл `touch`/`drain`/`release` -
+   * подчистка, а не условие работы), но причина сбоя пишется в лог.
+   *
+   * Запрос идёт **с** bearer-токеном: provisioner требует авторизацию на всех
+   * `/v1/*`, кроме `/health` (без токена `touch`/`drain`/`release` получали
+   * 401 и молча не работали: `lastUsedAt` не продлевался, пул снимался по
+   * idle).
    */
   private async _bestEffort(method: string, path: string): Promise<void> {
     try {
-      await this._request(method, path, undefined, false);
-    } catch {
-      // Намеренно проглочено: best-effort.
+      await this._request(method, path, undefined, true);
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      warning('EXECUTION', `provisioner best-effort request failed (${method} ${path}): ${reason}`);
     }
   }
 
@@ -988,8 +967,10 @@ export class HttpExecutionPoolProvider implements ExecutionPoolProvider {
   ): Promise<Response> {
     const headers: Record<string, string> = { accept: 'application/json' };
     if (body !== undefined) headers['content-type'] = 'application/json';
+    let token = '';
     if (requireAuth) {
-      headers.authorization = `Bearer ${await this._readToken()}`;
+      token = await this._readToken();
+      headers.authorization = `Bearer ${token}`;
     }
     const init: RequestInit = {
       method,
@@ -1006,14 +987,22 @@ export class HttpExecutionPoolProvider implements ExecutionPoolProvider {
     } catch (err) {
       throw new ExecutionPoolProviderError(
         `execution pool provider "http" request failed (${method} ${path})`,
-        { cause: err },
+        { cause: err, retryable: true },
       );
     }
     if (!response.ok) {
-      // Тело ответа **не** включаем в текст ошибки: provisioner мог бы
-      // вернуть эхо токена.
+      // Тело разбираем безопасно: только `{error:{reason,message}}`, с
+      // ограничением длины и вырезанием значения токена (эхо секрета в текст
+      // ошибки не попадёт). Невалидное/пустое тело — прежний текст.
+      const parsed = await readProvisionerErrorDetail(response, token);
+      const suffix = parsed.detail !== '' ? ` (${parsed.detail})` : '';
       throw new ExecutionPoolProviderError(
-        `execution pool provider "http" request failed (${method} ${path}): status ${response.status}`,
+        `execution pool provider "http" request failed (${method} ${path}): status ${response.status}${suffix}`,
+        {
+          status: response.status,
+          ...(parsed.reason !== undefined ? { reason: parsed.reason } : {}),
+          retryable: response.status >= 500,
+        },
       );
     }
     return response;
@@ -1029,7 +1018,7 @@ export class HttpExecutionPoolProvider implements ExecutionPoolProvider {
         throw new ExecutionPoolProviderError(
           'execution pool provider "http" could not read its token ' +
             '(execution.remote.provisioner.tokenSecret / SYNTH_EXECUTION_PROVISIONER_TOKEN)',
-          { cause: err },
+          { cause: err, retryable: false },
         );
       });
     }

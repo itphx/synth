@@ -568,7 +568,7 @@ execution:                         # ADR-077: execution topology (startup parame
                                   # SYNTH_EXECUTION_PROVISIONER_URL
       tokenSecret: ""             # path/reference to the provisioner token (NOT a value — invariant 13);
                                   # SYNTH_EXECUTION_PROVISIONER_TOKEN
-      timeoutMs: 10000            # provisioner request timeout; SYNTH_EXECUTION_PROVISIONER_TIMEOUT_MS
+      timeoutMs: 150000           # provisioner request timeout (pod startTimeoutMs + margin); SYNTH_EXECUTION_PROVISIONER_TIMEOUT_MS
 
 ssh:                             # PROP-124: instance-wide mode for SSH keys
   mode: "tools"                  # tools (default, fail-closed) | agent (ephemeral ssh-agent);
@@ -997,7 +997,16 @@ setting: switching the mode requires a process restart (invariant 24). The speci
 | `execution.remote.provider` | `static` \| `http` | `static` | `SYNTH_EXECUTION_PROVIDER` | Pool provider (ADR-135 F4b-1): `static` — pools from the configuration (profile addresses, the port is built at startup — the F4a behaviour); `http` — pools are requested from the provisioner (the pool address and token come from the response, the port is built lazily) |
 | `execution.remote.provisioner.url` | string (address) | `''` | `SYNTH_EXECUTION_PROVISIONER_URL` | Address of the pool provisioner (`http://…`); **empty with `provider: http` → fail-closed at startup** ("where to ask" is not set) |
 | `execution.remote.provisioner.tokenSecret` | path/reference | `''` | `SYNTH_EXECUTION_PROVISIONER_TOKEN` | **A path/reference to the provisioner token, NOT the value** (invariant 13). The value is read from the file at request time and never reaches logs/error texts |
-| `execution.remote.provisioner.timeoutMs` | number | `10000` | `SYNTH_EXECUTION_PROVISIONER_TIMEOUT_MS` | Timeout of a provisioner request (10 s) — separate from the exec-call timeout |
+| `execution.remote.provisioner.timeoutMs` | number | `150000` | `SYNTH_EXECUTION_PROVISIONER_TIMEOUT_MS` | Timeout of a provisioner request (150 s = 120 s pod `startTimeoutMs` + 30 s margin) — separate from the exec-call timeout; must be greater than `provisioner.kubernetes.startTimeoutMs` |
+
+**Pool cold start.** `ensure` (acquiring/creating the pool at the provisioner) is retried on transient
+errors — network/timeout and `5xx` (up to 3 retries with 2, 5 and 5 s pauses; total pause budget 30 s);
+`4xx` (`400`/`401`/`404`/`429`), configuration errors (no profile address / no pool address in the
+response) and operation errors are not retried; a "slow" attempt (≥ 10 s) or a network timeout is
+retried at most once; every retry is logged (attempt number, pool key, profile, reason — no token);
+`ensure` is idempotent by pool key. Pool limits are read from `GET /v1/capabilities`: the pool
+heartbeat interval (`touchIntervalMs`) is 1/3 of the idle timeout (`sessionIdleTimeoutMs` for
+`session`, otherwise `idleTimeoutMs`).
 
 **Priority** ([ADR-023](../arch_decisions/adr-023-configuration.md)): CLI flag `--execution-mode inline|remote` >
 env `SYNTH_EXECUTION_*` > `config.yaml` > default. Resolver — `resolveExecutionConfig`
@@ -1142,7 +1151,7 @@ execution:
                                    # SYNTH_EXECUTION_PROVISIONER_URL
       tokenSecret: ""              # path/reference to the provisioner token (NOT a value!);
                                    # SYNTH_EXECUTION_PROVISIONER_TOKEN
-      timeoutMs: 10000             # provisioner request timeout; SYNTH_EXECUTION_PROVISIONER_TIMEOUT_MS
+      timeoutMs: 150000            # provisioner request timeout; SYNTH_EXECUTION_PROVISIONER_TIMEOUT_MS
     profiles:                      # profile catalogue (config.yaml only)
       devops:
         url: ["http://synth-executor-devops:8080"]   # empty → inherits remote.url
@@ -1173,7 +1182,7 @@ execution:
     provisioner:
       url: "http://synth-provisioner:8080"
       tokenSecret: "/etc/synth/secrets/provisioner-token"   # path/reference, NOT a value
-      timeoutMs: 10000
+      timeoutMs: 150000
     profiles:
       default:
         timeoutMs: 60000            # profile parameters — on top of the common ones
@@ -1445,7 +1454,7 @@ stored in values or `config.yaml` (invariant 13).
 | `provisioner.kubernetes.fsGroup` | `1000` | `…_FS_GROUP`; `null` → `none` (not set: NFS) |
 | `provisioner.idleTimeoutMs` / `.sessionIdleTimeoutMs` / `.maxLifetimeMs` | `900000` / `300000` / `43200000` | `SYNTH_PROVISIONER_*_TIMEOUT_MS` |
 | `provisioner.drainGraceMs` / `.maxPools` / `.reaperIntervalMs` | `30000` / `50` / `30000` | `SYNTH_PROVISIONER_*` |
-| `provisioner.timeoutMs` | `10000` | Backend timeout → `SYNTH_EXECUTION_PROVISIONER_TIMEOUT_MS` |
+| `provisioner.timeoutMs` | `150000` | Backend timeout → `SYNTH_EXECUTION_PROVISIONER_TIMEOUT_MS`; must be greater than `provisioner.kubernetes.startTimeoutMs` (120000 by default) |
 | `provisioner.serviceAccount.create` / `.name` | `true` / `""` | Provisioner ServiceAccount (Role — pods/secrets in the namespace) |
 | `provisioner.networkPolicy.enabled` / `.apiServerCidrs` | `false` / `[]` | NetworkPolicy: ingress from the backend only; egress DNS + API (CIDRs required for `kubernetes`) |
 
@@ -3616,12 +3625,14 @@ SYNTH_TERMINAL_AUDIT_INPUT=false
   (`executionRouter.portFor`: the profile comes from the binding `session → agent → project → default`,
   the pool scope is `projectId`/`sessionId`, and `workspaceSubPath` is derived from the working
   directory; ADR-135) — a terminal lives on the same execution point as the session turn.
-- **Pool heartbeat.** While a terminal is alive, the control plane pings the pool every 5 minutes
-  (`ExecutionPort.touch` → `POST /v1/pools/{key}/touch`): the pool lives by **its own** idle timeout,
-  and without the heartbeat the provisioner would remove it together with the live PTY. Therefore
-  `provisioner.idleTimeoutMs` (`SYNTH_PROVISIONER_IDLE_TIMEOUT_MS`) must be **greater than 5 minutes**
-  (15 minutes by default, 10 minutes on test). The heartbeat does not extend the terminal idle time:
-  `terminal.idleMinutes` is counted by the input/output activity.
+- **Pool heartbeat.** While a terminal is alive, the control plane sends pool `touch`
+  (`ExecutionPort.touch` → `POST /v1/pools/{key}/touch`) at the `ExecutionPort.touchIntervalMs`
+  interval: the pool lives by **its own** idle timeout, and without the heartbeat the provisioner
+  would remove it together with the live PTY. The interval = 1/3 of the pool idle timeout from the
+  provisioner limits (`GET /v1/capabilities` → `limits`: `idleTimeoutMs` for `project`/`instance`,
+  `sessionIdleTimeoutMs` for `session`); the limits are fetched lazily and cached per process, until
+  then `touchIntervalMs` = `undefined` (the owner picks its own default). The heartbeat does not
+  extend the terminal idle time: `terminal.idleMinutes` is counted by the input/output activity.
 - Metrics — `synth_terminal_sessions{status}` / `synth_terminal_bytes_total{op}`
   ([OBSERVABILITY.md](../OBSERVABILITY.md) (RU)); terminal actions are audited as
   `terminal.open`/`terminal.input`/`terminal.close` in the command-execution log (ADR-136, metadata

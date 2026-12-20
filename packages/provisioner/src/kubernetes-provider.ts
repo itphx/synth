@@ -45,6 +45,8 @@ import type {
 } from './config.js';
 import { PoolProvisionerError } from './errors.js';
 import type { KubernetesClient, KubernetesManifest, KubernetesPod, KubernetesSecret } from './kubernetes.js';
+import { executorReadinessProbe, isPodReady } from './kubernetes-probes.js';
+export { isPodReady };
 import type { ProviderErrorMetricReason, ProvisionerMetrics } from './metrics.js';
 import {
   isValidWorkspaceSubPath,
@@ -225,27 +227,6 @@ function profileInfoFromConfig(
     ...(profile.runtimeClass !== undefined ? { runtimeClass: profile.runtimeClass } : {}),
     ...(mcpServers.length > 0 ? { mcpServers } : {}),
   };
-}
-
-/** Готов ли под принимать трафик: Running, есть IP, Ready и не удаляется. */
-export function isPodReady(pod: KubernetesPod): boolean {
-  const status = pod.status;
-  if (status === undefined) return false;
-  // Terminating-под ещё может отдавать Ready, но это ресурс «на выход».
-  if (pod.metadata?.deletionTimestamp !== undefined) return false;
-  if (status.phase !== 'Running') return false;
-  if ((status.podIP ?? '').trim() === '') return false;
-  const conditions = status.conditions;
-  if (Array.isArray(conditions)) {
-    const ready = conditions.find((condition) => condition.type === 'Ready');
-    if (ready !== undefined && ready.status !== 'True') return false;
-  }
-  const containers = status.containerStatuses;
-  if (Array.isArray(containers)) {
-    if (containers.length === 0) return false;
-    if (!containers.every((container) => container.ready === true)) return false;
-  }
-  return true;
 }
 
 /** Токен из секрета (`data.token`, base64) либо `null`. */
@@ -547,6 +528,7 @@ export function buildPoolPodManifest(opts: PoolPodManifestOptions): KubernetesMa
           image: profile.image ?? '',
           imagePullPolicy: 'IfNotPresent',
           ports: [{ name: 'http', containerPort: port, protocol: 'TCP' }],
+          readinessProbe: executorReadinessProbe(port),
           env,
           volumeMounts,
           ...(resources !== undefined ? { resources } : {}),

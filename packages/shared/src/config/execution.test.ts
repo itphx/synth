@@ -635,13 +635,13 @@ describe('пулы и профили (PROP-135 Ф4a)', () => {
  * PROP-135 Ф4b-1: провайдер пулов (`static`|`http`) и параметры provisioner'а.
  */
 describe('провайдер пулов (PROP-135 Ф4b-1)', () => {
-  it('дефолты: provider=static, provisioner пустой, таймаут 10 с', () => {
+  it('дефолты: provider=static, provisioner пустой, таймаут 150 с', () => {
     const resolved = resolveExecutionConfig(cfg, {});
     expect(resolved.remote.provider).toBe('static');
     expect(resolved.remote.provisioner.url).toBe('');
     expect(resolved.remote.provisioner.tokenSecret).toBe('');
     expect(resolved.remote.provisioner.timeoutMs).toBe(DEFAULT_EXECUTION_PROVISIONER_TIMEOUT_MS);
-    expect(resolved.remote.provisioner.timeoutMs).toBe(10_000);
+    expect(resolved.remote.provisioner.timeoutMs).toBe(150_000);
   });
 
   it('provider: env важнее config.yaml', () => {

@@ -36,7 +36,6 @@ import {
   SkillService, resolveProjectSkillSeed,
   CommandService,
   SnippetService,
-  detectRuntimeDeps,
   assertInstanceDataNotTooNew,
   // PROP-137 Ф1: fail-closed проверка записи в каталог данных — до сборки
   // хранилища (общая реализация в core, ADR-096: хранилище — только порты).
@@ -190,6 +189,7 @@ import { createPluginServices } from './plugin-services.js';
 // funnel создания сессии, медиа/вложения, хаб подписок) — доменный сборщик
 // (`app/event-ingress.ts`).
 import { createEventIngress } from './event-ingress.js';
+import { detectRuntimeDepsFailOpen } from './runtime-deps.js';
 
 /**
  * ADR-096 (W2.4): единая точка сборки слоя хранения backend — `app.ts` строит
@@ -1207,7 +1207,7 @@ export async function createBackendDeps(
   // ADR-077: проба бинарников идёт **через порт исполнения** — в split-режиме
   // они ищутся в окружении исполнителя. Порт передаётся здесь: кэш детекции
   // модульный, порт берётся из первого вызова (fail-closed в remote-режиме).
-  const runtimeDeps = await detectRuntimeDeps(executionPort);
+  const runtimeDeps = await detectRuntimeDepsFailOpen(executionPort);
 
   // ADR-106 Ф1/Ф2: Authority-слой. Решение считается и пишется в журнал
   // (`{dataDir}/audit/authority.jsonl` через порт). При `authority.enabled`

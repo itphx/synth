@@ -544,7 +544,7 @@ execution:                         # ADR-077: топология исполне�
                                   # SYNTH_EXECUTION_PROVISIONER_URL
       tokenSecret: ""             # путь/ссылка на токен provisioner'а (НЕ значение — инвариант 13);
                                   # SYNTH_EXECUTION_PROVISIONER_TOKEN
-      timeoutMs: 10000            # таймаут обращения к provisioner'у; SYNTH_EXECUTION_PROVISIONER_TIMEOUT_MS
+      timeoutMs: 150000           # таймаут обращения к provisioner'у (120 с ожидания пода + запас); SYNTH_EXECUTION_PROVISIONER_TIMEOUT_MS
 
 ssh:                             # PROP-124: режим работы инстанса с SSH-ключами
   mode: "tools"                  # tools (по умолчанию, fail-closed) | agent (эфемерный ssh-agent);
@@ -986,7 +986,14 @@ runtime-настройки у секции нет — применяется п�
 | `execution.remote.provider` | `static` \| `http` | `static` | `SYNTH_EXECUTION_PROVIDER` | Провайдер пулов (ADR-135 Ф4b-1): `static` — пулы из конфигурации (адреса профиля, порт на старте — поведение Ф4a); `http` — пулы запрашиваются у provisioner'а (адрес и токен пула приходят ответом, порт собирается лениво) |
 | `execution.remote.provisioner.url` | строка (адрес) | `''` | `SYNTH_EXECUTION_PROVISIONER_URL` | Адрес provisioner'а пулов (`http://…`); **пусто при `provider: http` → fail-closed на старте** («куда обращаться» не задано) |
 | `execution.remote.provisioner.tokenSecret` | путь/ссылка | `''` | `SYNTH_EXECUTION_PROVISIONER_TOKEN` | **Путь/ссылка на токен provisioner'а, НЕ значение** (инвариант 13). Значение читается из файла в момент обращения и не попадает в логи/тексты ошибок |
-| `execution.remote.provisioner.timeoutMs` | число | `10000` | `SYNTH_EXECUTION_PROVISIONER_TIMEOUT_MS` | Таймаут обращения к provisioner'у (10 с) — отдельный от таймаута exec-вызова |
+| `execution.remote.provisioner.timeoutMs` | число | `150000` | `SYNTH_EXECUTION_PROVISIONER_TIMEOUT_MS` | Таймаут обращения к provisioner'у (150 с = 120 с ожидания пода `startTimeoutMs` + запас 30 с) — отдельный от таймаута exec-вызова; должен быть больше `provisioner.kubernetes.startTimeoutMs` |
+
+**Холодный старт пула.** `ensure` (получение/создание пула у provisioner'а) повторяется на временных ошибках — сеть/таймаут и `5xx` (до 3 повторов с паузами 2, 5 и 5 с; общий бюджет пауз 30 с); `4xx`
+(`400`/`401`/`404`/`429`), конфигурационные ошибки (профиль/ответ без адреса) и ошибки самой
+операции не повторяются; «долгая» попытка (≥ 10 с) или таймаут сети — не больше одного повтора;
+каждый повтор логируется (номер попытки, ключ пула, профиль, причина — без токена); `ensure`
+идемпотентен по ключу пула. По `GET /v1/capabilities` берутся лимиты: интервал heartbeat пула
+(`touchIntervalMs`) = 1/3 idle-таймаута (`sessionIdleTimeoutMs` для `session`, иначе `idleTimeoutMs`).
 
 **Приоритет** ([ADR-023](./arch_decisions/adr-023-configuration.md)): CLI-флаг `--execution-mode inline|remote` >
 env `SYNTH_EXECUTION_*` > `config.yaml` > дефолт. Резолвер — `resolveExecutionConfig`
@@ -1115,7 +1122,7 @@ execution:
                                    # SYNTH_EXECUTION_PROVISIONER_URL
       tokenSecret: ""              # путь/ссылка на токен provisioner'а (НЕ значение!);
                                    # SYNTH_EXECUTION_PROVISIONER_TOKEN
-      timeoutMs: 10000             # таймаут обращения к provisioner'у; SYNTH_EXECUTION_PROVISIONER_TIMEOUT_MS
+      timeoutMs: 150000            # таймаут обращения к provisioner'у; SYNTH_EXECUTION_PROVISIONER_TIMEOUT_MS
     profiles:                      # каталог профилей (только config.yaml)
       devops:
         url: ["http://synth-executor-devops:8080"]   # пусто → наследует remote.url
@@ -1146,7 +1153,7 @@ execution:
     provisioner:
       url: "http://synth-provisioner:8080"
       tokenSecret: "/etc/synth/secrets/provisioner-token"   # путь/ссылка, НЕ значение
-      timeoutMs: 10000
+      timeoutMs: 150000
     profiles:
       default:
         timeoutMs: 60000            # параметры профиля — «поверх» общих
@@ -1415,7 +1422,7 @@ plane адрес и токен пула (`POST /v1/pools`). Включается
 | `provisioner.kubernetes.fsGroup` | `1000` | `…_FS_GROUP`; `null` → `none` (не выставлять: NFS) |
 | `provisioner.idleTimeoutMs` / `.sessionIdleTimeoutMs` / `.maxLifetimeMs` | `900000` / `300000` / `43200000` | `SYNTH_PROVISIONER_*_TIMEOUT_MS` |
 | `provisioner.drainGraceMs` / `.maxPools` / `.reaperIntervalMs` | `30000` / `50` / `30000` | `SYNTH_PROVISIONER_*` |
-| `provisioner.timeoutMs` | `10000` | Таймаут backend'а → `SYNTH_EXECUTION_PROVISIONER_TIMEOUT_MS` |
+| `provisioner.timeoutMs` | `150000` | Таймаут backend'а → `SYNTH_EXECUTION_PROVISIONER_TIMEOUT_MS`; должен быть больше `provisioner.kubernetes.startTimeoutMs` (120000 по умолчанию) |
 | `provisioner.serviceAccount.create` / `.name` | `true` / `""` | ServiceAccount provisioner'а (Role — поды/секреты в namespace) |
 | `provisioner.networkPolicy.enabled` / `.apiServerCidrs` | `false` / `[]` | NetworkPolicy: ingress только от backend; egress DNS + API (CIDR'ы обязательны для `kubernetes`) |
 
@@ -3816,13 +3823,18 @@ SYNTH_TERMINAL_AUDIT_INPUT=false
   (`executionRouter.portFor`: профиль по binding'у `сессия → агент → проект →
   дефолт`, область пула `projectId`/`sessionId`, `workspaceSubPath`; ADR-135) —
   терминал живёт на той же точке исполнения, что и ход сессии.
-- **Heartbeat пула.** Пока терминал жив, control plane раз в 5 мин дергает
-  `touch` пула (`ExecutionPort.touch` → `POST /v1/pools/{key}/touch`): пул живёт
-  по **своему** idle-таймауру, и без heartbeat'а provisioner снимал бы его
-  вместе с живым PTY. Поэтому `provisioner.idleTimeoutMs`
-  (`SYNTH_PROVISIONER_IDLE_TIMEOUT_MS`) должен быть **больше 5 мин** (дефолт
-  15 мин, на test — 10 мин). Heartbeat не продлевает простой терминала:
-  `terminal.idleMinutes` считается по вводу/выводу.
+- **Heartbeat пула.** Пока терминал жив, control plane с интервалом
+  `ExecutionPort.touchIntervalMs` шлёт `touch` пула (`ExecutionPort.touch` →
+  `POST /v1/pools/{key}/touch`): пул живёт по **своему** idle-таймауту, и без
+  heartbeat'а provisioner снимал бы его вместе с живым PTY. Интервал = 1/3
+  idle-таймаута пула из лимитов provisioner'а (`GET /v1/capabilities` →
+  `limits`: для `project`/`instance` — `idleTimeoutMs`, для `session` —
+  `sessionIdleTimeoutMs`); лимиты лениво подтягиваются (запрос с коротким
+  таймаутом 5 с, сбой повторяется после кулдауна) и кэшируются на процесс,
+  до получения `touchIntervalMs` = `undefined` (владелец берёт свой дефолт);
+  `openPty` best-effort ждёт лимиты до ~3 с.
+  Heartbeat не продлевает простой терминала: `terminal.idleMinutes` считается по
+  вводу/выводу.
 - Метрики — `synth_terminal_sessions{status}` / `synth_terminal_bytes_total{op}`
   ([OBSERVABILITY.md](./OBSERVABILITY.md)); аудит действий терминала —
   `terminal.open`/`terminal.input`/`terminal.close` в журнале исполнений

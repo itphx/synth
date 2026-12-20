@@ -43,6 +43,7 @@ import {
   commandPolicyFingerprint,
   imageHash,
   imageWarmerName,
+  isPodReady,
   mcpServersFingerprint,
   poolHash,
   poolObjectName,
@@ -424,6 +425,82 @@ describe('provisioner: kubernetes-провайдер', () => {
       mountPath: `${KUBERNETES.workspaceMount}/proj/.worktrees/x`,
       subPath: 'proj/.worktrees/x',
     });
+  });
+
+  /**
+   * Готовность пода пула = готовность исполнителя: без readinessProbe
+   * `isPodReady` истинно сразу после старта контейнера, хотя процесс ещё не
+   * слушает порт, и provisioner отдаёт адрес до подъёма исполнителя.
+   */
+  it('pod spec: readinessProbe — GET /health исполнителя на порту пула', () => {
+    const manifest = buildPoolPodManifest({
+      key: 'project:p1:exec:default',
+      hash: poolHash('project:p1:exec:default'),
+      profileName: 'default',
+      profile: PROFILES.default!,
+      kubernetes: { ...KUBERNETES, executorPort: 6123 },
+      secretName: 'synth-pool-abc',
+    });
+    const spec = manifest.spec as {
+      containers: Array<{
+        ports: Array<{ containerPort: number }>;
+        readinessProbe?: Record<string, unknown>;
+        livenessProbe?: Record<string, unknown>;
+      }>;
+    };
+    const container = spec.containers[0]!;
+    expect(container.ports[0]?.containerPort).toBe(6123);
+    expect(container.readinessProbe).toEqual({
+      httpGet: { path: '/health', port: 6123 },
+      initialDelaySeconds: 1,
+      periodSeconds: 2,
+      timeoutSeconds: 2,
+      successThreshold: 1,
+      failureThreshold: 15,
+    });
+    // liveness не ставим: риск убить холодный под (pull/старт), restartPolicy Never.
+    expect(container.livenessProbe).toBeUndefined();
+  });
+
+  it('isPodReady: под не готов, пока readiness-проба контейнера не прошла', () => {
+    expect(
+      isPodReady({
+        metadata: { name: 'synth-pool-x' },
+        status: { phase: 'Pending' },
+      }),
+    ).toBe(false);
+    expect(
+      isPodReady({
+        metadata: { name: 'synth-pool-x' },
+        status: {
+          phase: 'Running',
+          podIP: '10.0.0.5',
+          conditions: [{ type: 'Ready', status: 'False' }],
+        },
+      }),
+    ).toBe(false);
+    expect(
+      isPodReady({
+        metadata: { name: 'synth-pool-x' },
+        status: {
+          phase: 'Running',
+          podIP: '10.0.0.5',
+          conditions: [{ type: 'Ready', status: 'True' }],
+          containerStatuses: [{ name: 'executor', ready: false }],
+        },
+      }),
+    ).toBe(false);
+    expect(
+      isPodReady({
+        metadata: { name: 'synth-pool-x' },
+        status: {
+          phase: 'Running',
+          podIP: '10.0.0.5',
+          conditions: [{ type: 'Ready', status: 'True' }],
+          containerStatuses: [{ name: 'executor', ready: true }],
+        },
+      }),
+    ).toBe(true);
   });
 
   it('pod spec: labels, annotations, securityContext, ресурсы, сеть, runtimeClass, pull secrets', () => {

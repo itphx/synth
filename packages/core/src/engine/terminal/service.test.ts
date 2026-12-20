@@ -184,9 +184,15 @@ class FakeExecutionPort implements ExecutionPort {
    * терминальный сервис тогда не создаёт heartbeat-таймер.
    */
   touch: Mock<() => Promise<void>> | undefined;
+  /**
+   * Рекомендуемый интервал heartbeat (`ExecutionPort.touchIntervalMs`, 1/3
+   * idle-таймаута пула). Не задан — сервис берёт свой фоллбэк (5 мин).
+   */
+  touchIntervalMs?: number;
 
-  constructor(options: { touch?: boolean } = {}) {
+  constructor(options: { touch?: boolean; touchIntervalMs?: number } = {}) {
     this.touch = options.touch === false ? undefined : vi.fn(async () => {});
+    if (options.touchIntervalMs !== undefined) this.touchIntervalMs = options.touchIntervalMs;
   }
 
   async execute(_req: ExecRequest): Promise<ExecResult> {
@@ -981,6 +987,38 @@ describe('Терминальный сервис', () => {
   });
 
   describe('Heartbeat пула (PROP-135)', () => {
+    it('touchIntervalMs порта задаёт интервал heartbeat (1/3 idle пула)', async () => {
+      port = new FakeExecutionPort({ touchIntervalMs: 60_000 });
+      const service = createService();
+      await service.create(createInput());
+
+      expect(port.touch).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(59_000);
+      expect(port.touch).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(port.touch).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(port.touch).toHaveBeenCalledTimes(2);
+
+      service.dispose();
+    });
+
+    it('touchIntervalMs не задан или не положительный — фоллбэк 5 минут', async () => {
+      port = new FakeExecutionPort({ touchIntervalMs: 0 });
+      const service = createService();
+      await service.create(createInput());
+
+      await vi.advanceTimersByTimeAsync(4 * 60_000 + 59_000);
+      expect(port.touch).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(port.touch).toHaveBeenCalledTimes(1);
+
+      service.dispose();
+    });
+
     it('раз в 5 минут сообщает провайдеру об активности пула', async () => {
       const service = createService();
       await service.create(createInput());

@@ -17,7 +17,7 @@
  *   запрещает создание (`TerminalDisabledError`);
  * - **idle-reaper**: терминал без подписчиков и без привязки к активной
  *   сессии дольше `idleMs` (по умолчанию 2 дня) закрывается; таймер `unref`;
- * - **heartbeat пула**: пока терминал жив, control plane раз в 5 минут
+ * - **heartbeat пула**: пока терминал жив, control plane периодически
  *   сообщает provisioner'у об активности пула (`ExecutionPort.touch`) — иначе
  *   пул снимался бы по **своему** idle-таймауру (15 мин по умолчанию, 10 мин
  *   на test) вместе с живым PTY. Простой терминала heartbeat не продлевает;
@@ -55,6 +55,7 @@ import {
   isRemoteShellCommand,
   normalizeForegroundCommand,
 } from './foreground-class.js';
+import { keepaliveIntervalMs } from './keepalive.js';
 import type { TerminalMetricsHooks } from './metrics.js';
 import { TerminalRingBuffer } from './ring-buffer.js';
 import {
@@ -109,32 +110,6 @@ import {
  * только когда он действительно изменился.
  */
 const TERMINAL_SNAPSHOT_INTERVAL_MS = 60_000;
-
-/**
- * Период heartbeat'а пула для живого терминала, мс (5 минут).
- *
- * ## Зачем
- *
- * Пул исполнителей живёт по **своему** idle-таймауту (`provisioner.idleTimeoutMs`:
- * дефолт 15 минут, на test — 10 минут), а терминал — по своему
- * (`terminal.idleMinutes`, дефолт 2 дня). Терминал без единой команды — это
- * «пустой» пул с точки зрения provisioner'а: тот снимает его вместе с PTY, и
- * терминал умирает, хотя пользователь его не закрывал.
- *
- * Heartbeat закрывает разрыв: пока терминал жив, control plane раз в 5 минут
- * сообщает provisioner'у об активности пула (`ExecutionPort.touch`).
- *
- * ## Требование к provisioner'у
- *
- * `provisioner.idleTimeoutMs` должен быть **больше 5 минут** (дефолт 15 мин,
- * на test — 10 мин): иначе пул снимается между двумя heartbeat'ами.
- *
- * ## Простой терминала
- *
- * Heartbeat **не** продлевает простой терминала: `lastActivityAt` он не
- * трогает — иначе 2-дневный idle не наступил бы никогда.
- */
-const TERMINAL_KEEPALIVE_MS = 5 * 60_000;
 
 /**
  * `ETX` (Ctrl+C) — прерывание текущей строки/команды в интерактивной оболочке.
@@ -2131,6 +2106,10 @@ export class TerminalService {
    * 2 дня). Без heartbeat'а пул уходил бы под нож вместе с PTY, хотя
    * пользователь терминал не закрывал.
    *
+   * Интервал — `keepaliveIntervalMs` порта (`touchIntervalMs` — 1/3 idle
+   * пула), иначе фоллбэк 5 мин (`keepalive.ts`). Перечитывается при каждом
+   * старте таймера (рестарт/восстановление возьмут актуальный).
+   *
    * Heartbeat **не** трогает `lastActivityAt`: простой терминала считается
    * по вводу/выводу, иначе 2-дневный idle не наступил бы никогда.
    *
@@ -2151,7 +2130,7 @@ export class TerminalService {
       void Promise.resolve()
         .then(() => touch.call(port))
         .catch(() => {});
-    }, TERMINAL_KEEPALIVE_MS);
+    }, keepaliveIntervalMs(port));
     timer.unref?.();
     this._keepalives.set(id, timer);
   }

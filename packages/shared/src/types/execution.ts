@@ -201,8 +201,13 @@ export interface ExecutionProfileResources {
 /** Таймаут exec-вызова по умолчанию (30 с — как у нынешних тулов). */
 export const DEFAULT_EXECUTION_TIMEOUT_MS = 30_000;
 
-/** Таймаут обращения к provisioner'у пулов по умолчанию (10 с). */
-export const DEFAULT_EXECUTION_PROVISIONER_TIMEOUT_MS = 10_000;
+/**
+ * Таймаут обращения к provisioner'у пулов по умолчанию (150 с).
+ *
+ * Provisioner сам ждёт готовности пода пула до `startTimeoutMs` (120 с по
+ * умолчанию), поэтому 10 с не хватало на холодный старт: 120 с + запас 30 с.
+ */
+export const DEFAULT_EXECUTION_PROVISIONER_TIMEOUT_MS = 150_000;
 
 /**
  * Таймаут одного вызова браузерного MCP-инструмента по умолчанию (2 мин).
