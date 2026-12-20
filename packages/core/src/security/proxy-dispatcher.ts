@@ -111,6 +111,12 @@ export interface EgressDispatcherOptions {
    * используется для TLS к цели; нет совпадений — `tls` (default).
    */
   tlsProfiles?: EgressTlsProfile[];
+  /**
+   * Таймауты undici агентов (`headersTimeout`/`bodyTimeout`, мс; `0` — отключены).
+   * Не задано — дефолты undici (300 с). Длинный транспорт
+   * (`LONG_EGRESS_TIMEOUTS`) передаёт нули — предел задаёт `AbortSignal` клиента.
+   */
+  timeouts?: { headersTimeout: number; bodyTimeout: number };
   /** Логгер предупреждений (fallbackDirect). */
   warn?: (message: string) => void;
 }
@@ -130,6 +136,7 @@ export class EgressDispatcher extends Dispatcher {
   /** Прямые агенты — кэш по `origin+profile.id`. */
   readonly #directAgents = new Map<string, Agent>();
   readonly #proxies = new Map<string, Dispatcher>();
+  readonly #timeouts: { headersTimeout: number; bodyTimeout: number } | undefined;
   readonly #warn: (message: string) => void;
 
   constructor(options: EgressDispatcherOptions) {
@@ -137,6 +144,7 @@ export class EgressDispatcher extends Dispatcher {
     this.#proxy = options.proxy;
     this.#defaultTls = options.tls ?? { rejectUnauthorized: true };
     this.#profiles = options.tlsProfiles ?? [];
+    this.#timeouts = options.timeouts;
     this.#warn = options.warn ?? ((message) => console.warn(message));
   }
 
@@ -251,7 +259,7 @@ export class EgressDispatcher extends Dispatcher {
     const key = `${originKey}|${profile.id}`;
     const cached = this.#directAgents.get(key);
     if (cached) return cached;
-    const agent = new Agent({ connect: connectOptions(profile.tls) });
+    const agent = new Agent({ connect: connectOptions(profile.tls), ...(this.#timeouts ?? {}) });
     this.#directAgents.set(key, agent);
     return agent;
   }
@@ -293,6 +301,7 @@ export class EgressDispatcher extends Dispatcher {
       const socks = new Socks5ProxyAgent(proxyUrl, {
         ...(credentials ? { username: credentials.username, password: credentials.password } : {}),
         connectTimeout: this.#proxy.connectTimeoutMs,
+        ...(this.#timeouts ?? {}),
       });
       this.#proxies.set(key, socks);
       return socks;
@@ -309,6 +318,7 @@ export class EgressDispatcher extends Dispatcher {
       proxyTls: proxyTls as unknown as Record<string, unknown>,
       // Соединение с прокси — только таймаут; target-CA/mTLS сюда не попадают.
       connect: { timeout: this.#proxy.connectTimeoutMs },
+      ...(this.#timeouts ?? {}),
       // Basic — именно `token` (undici кладёт `Proxy-Authorization` сразу
       // в CONNECT-заголовки; `auth`/ручной заголовок запрещены undici).
       ...(credentials

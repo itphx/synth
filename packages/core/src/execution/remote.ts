@@ -34,6 +34,7 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import type { ResolvedExecutionConfig } from '@itphx/synth-shared';
+import { egressFetchLong } from '../security/tls.js';
 import type { ExecutionFs, ExecutionMetricsSink, ExecutionPort } from './ports/index.js';
 
 /**
@@ -61,6 +62,11 @@ interface ExecutorClientModule {
     browserMcpServer?: string;
     /** Таймаут одного вызова браузерного MCP-инструмента, мс. */
     browserTimeoutMs?: number;
+    /**
+     * Транспорт клиента: длинный egress-fetch (undici-таймауты отключены) —
+     * иначе дефолтные 300 с рвут `/exec` (>5 мин) и PTY-поток.
+     */
+    fetchImpl?: (input: string, init?: RequestInit) => Promise<Response>;
   }): ExecutionPort;
 }
 
@@ -379,6 +385,9 @@ async function createRemoteExecutionPort(opts: {
       ...(opts.browserTimeoutMs !== undefined
         ? { browserTimeoutMs: opts.browserTimeoutMs }
         : {}),
+      // Единый egress-транспорт (ADR-099), но без undici-таймаутов: долгие
+      // `/exec` (до 600 с), фоновые/PTY-запросы ограничивает AbortSignal клиента.
+      fetchImpl: egressFetchLong,
       // ADR-094: приёмник метрик достаётся до клиента удалённого порта.
       // Обёртка (`RemoteExecutionPortWithExecutorMcp`) делегирует `execute`
       // внутреннему порту — поэтому метрики считает именно он, второй раз

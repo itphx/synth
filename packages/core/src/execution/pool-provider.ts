@@ -38,7 +38,7 @@ import type {
   ResolvedExecutionProfile,
   ResolvedExecutionRemoteConfig,
 } from '@itphx/synth-shared';
-import { egressFetch, type FetchLike } from '../security/tls.js';
+import { egressFetchLong, type FetchLike } from '../security/tls.js';
 import { warning } from '../logger.js';
 import { readExecutorToken } from './remote.js';
 
@@ -981,7 +981,7 @@ export class HttpExecutionPoolProvider implements ExecutionPoolProvider {
 
     let response: Response;
     try {
-      response = await egressFetch(`${this._url}${path}`, init, {
+      response = await egressFetchLong(`${this._url}${path}`, init, {
         ...(this._fetchImpl ? { fetchImpl: this._fetchImpl } : {}),
       });
     } catch (err) {

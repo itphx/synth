@@ -1027,8 +1027,19 @@ interface ExecutionPort {
 ### 4.2. Транспорт и exec-API
 
 Транспорт — **HTTP/1.1 + JSON**: тот же стек, что весь Synth (сервер — Hono,
-клиент — исходящие вызовы через `egressFetch`,
+клиент — исходящие вызовы через egress-слой,
 [ADR-099](./arch_decisions/adr-099-egress-tls-trust.md)). Без gRPC и без новых зависимостей.
+
+**Таймауты транспорта.** Клиент исполнителя (и `HttpExecutionPoolProvider` для provisioner'а)
+ходит через `egressFetchLong` (`packages/core/src/security/egress-request.ts`) — тот же egress-слой
+(доверие `security.tls` + прокси), но с отключёнными undici-таймаутами
+`headersTimeout`/`bodyTimeout` (`0`). Дефолт undici в 300 с рвал долгие запросы: `POST /exec`
+дольше 5 минут (таймаут `execute_shell` — до 600 с) и `POST /v1/pools` при холодном старте
+пула (pull образа может занять 28–280 с и больше 300 с; `startTimeoutMs=300000`,
+`provisioner.timeoutMs=360000`). Предел запроса задаёт только прикладной `AbortSignal` клиента;
+глобальный диспетчер прочих egress-вызовов остаётся с дефолтами undici (`egressFetch`). Длинный
+диспетчер строится **лениво** из той же конфигурации доверия/прокси и сбрасывается при
+повторном `initTlsTrust`.
 
 | Метод | Путь | Назначение |
 |---|---|---|
@@ -1361,12 +1372,14 @@ MCP-серверы исполнитель — у него и toolchain, и Chrom
   abort запроса, отмена чтения, ошибка постановки в поток). Heartbeat — **не
   кадр вывода**: `seq` не увеличивает, буфер повтора и `lastSeq` не трогает,
   клиент (`RemotePtyClient._handleLine`) его пропускает. Зачем: core читает
-  поток через `egressFetch` → undici `fetch` с глобальным `Agent`
-  (`packages/core/src/security/tls.ts`), у которого `bodyTimeout` по умолчанию
-  **300 с**; молчащий терминал не шлёт ни байта — через 5 минут undici
-  абортит чтение тела, `RemotePtyClient._readLoop` уходит в `finally` и шлёт
-  `onExit({ signal: 'stream_lost' })`, а сервис терминалов помечает живой
-  терминал завершённым. Поток UI←backend имеет свой heartbeat (15 с,
+  поток через egress-слой; раньше это был глобальный `Agent` с дефолтным
+  `bodyTimeout` **300 с** — молчащий терминал не шлёт ни байта, через 5 минут
+  undici абортил чтение тела, `RemotePtyClient._readLoop` уходил в `finally`
+  и слал `onExit({ signal: 'stream_lost' })`, а сервис терминалов помечал
+  живой терминал завершённым. Сейчас поток идёт `egressFetchLong` (undici
+  `headersTimeout`/`bodyTimeout` отключены, см. §4.2), но heartbeat
+  остаётся как признак живости и страховка от промежуточных прокси. Поток
+  UI←backend имеет свой heartbeat (15 с,
   `packages/core/src/server/routes/terminals.ts`).
 - **Лимит живых сессий** — `SYNTH_EXECUTOR_PTY_MAX` (по умолчанию **4**):
   превышение → `429 pty_limit`. Закрытые сессии слот не занимают.
@@ -1521,6 +1534,9 @@ pod'ов вовсе, не требует CRD и не добавляет в кл�
 
 - **TLS.** Общий транспорт исходящих вызовов — `egressFetch` (`packages/core/src/security/tls.ts`),
   глобальный undici-диспетчер, `initTlsTrust` при старте (`packages/core/src/security/tls.ts`).
+  Для исполнителя и provisioner'а — `egressFetchLong` (`packages/core/src/security/egress-request.ts`):
+  тот же транспорт доверия/прокси, но undici `headersTimeout`/`bodyTimeout` отключены (`0`) —
+  долгие `/exec` и `/v1/pools` ограничивает только `AbortSignal` клиента.
   Подсистема **не создаёт** собственных
   HTTP-агентов и не полагается на `NODE_EXTRA_CA_CERTS` как на конфигурацию (инвариант 22).
   Доверие к сертификату исполнителя — секция `security.tls` + per-host mapping для его адреса

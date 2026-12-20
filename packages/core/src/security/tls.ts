@@ -40,7 +40,6 @@ import {
   certificateSubjectFromFile,
   certificateSubjectsFromPem,
   countCertificates,
-  emptyResolvedProxyConfig,
   readTlsRuntimeSettings,
   resolveProxyConfig,
   resolveTlsConfig,
@@ -61,12 +60,21 @@ import {
   gitProxyConfig as gitProxyConfigFromState,
   resetEgressProxyState,
   setEgressProxyConfig,
-  wrapDispatcherWithVia,
-  type EgressVia,
 } from './proxy-state.js';
+import {
+  buildEgressDispatcher,
+  resetEgressTransport,
+  setEgressTransport,
+  undiciUnavailableError,
+  type LoadUndici,
+} from './egress-request.js';
 
-/** Транспорт с явным dispatcher (undici-совместимый `fetch`). */
-export type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
+export {
+  egressFetch,
+  egressFetchLong,
+  TlsDependencyUnavailableError,
+} from './egress-request.js';
+export type { EgressFetchDeps, FetchLike, LoadUndici } from './egress-request.js';
 
 /** Эффективное доверие для undici `Agent({ connect })`. */
 export interface TlsTrust {
@@ -103,9 +111,6 @@ export interface TlsProfileTrust {
   rejectUnauthorized: boolean;
 }
 
-/** Ленивая загрузка undici (инъекция — тесты на отсутствие зависимости). */
-export type LoadUndici = () => Promise<typeof import('undici')>;
-
 export interface ApplyTlsTrustDeps {
   loadUndici?: LoadUndici;
   /** ADR-099 (D1): эффективная конфигурация прокси (по умолчанию — активная). */
@@ -123,31 +128,6 @@ export interface ApplyTlsTrustDeps {
 export interface ApplyEgressProxyDeps extends ApplyTlsTrustDeps {
   /** Runtime-override (`RuntimeSettings.proxy`) поверх `config.yaml proxy`. */
   runtime?: Partial<ProxyConfig> | undefined;
-}
-
-export interface EgressFetchDeps {
-  /** Явный транспорт (тесты) — по умолчанию глобальный `fetch`. */
-  fetchImpl?: FetchLike;
-  /** Явный undici-dispatcher (тесты) — по умолчанию dispatcher доверия процесса. */
-  dispatcher?: unknown;
-  /**
-   * Ленивая загрузка undici (тесты на отсутствие зависимости). По умолчанию —
-   * `import('undici')`: пакет, из которого построен dispatcher доверия.
-   */
-  loadUndici?: LoadUndici;
-  /**
-   * ADR-099 (D1): фактический маршрут запроса (`proxy`/`direct`/`fallback`) —
-   * для журнала egress. Вызывается dispatcher'ом; без прокси не вызывается.
-   */
-  onVia?: (via: EgressVia) => void;
-}
-
-/** Ошибка отсутствия зависимости: доверие задано, но применить его нечем (ADR-078-подобно). */
-export class TlsDependencyUnavailableError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'TlsDependencyUnavailableError';
-  }
 }
 
 /**
@@ -218,7 +198,7 @@ export async function applyGlobalTlsTrust(
   _trust = trust;
   const proxy = deps.proxy !== undefined ? deps.proxy : getEgressProxyConfig();
   if (!isTlsTrustConfigured(trust) && !proxy?.enabled) {
-    _dispatcher = null;
+    setEgressTransport({ dispatcher: null, trust, proxy });
     return;
   }
 
@@ -231,40 +211,20 @@ export async function applyGlobalTlsTrust(
     throw undiciUnavailableError(reason);
   }
 
-  const profiles = trust.profiles ?? [];
-  if (proxy?.enabled || profiles.length > 0) {
-    // Прокси и/или per-host профили — единый dispatcher egress-слоя.
-    const { EgressDispatcher } = await import('./proxy-dispatcher.js');
-    _dispatcher = new EgressDispatcher({
-      proxy: proxy ?? emptyResolvedProxyConfig(),
-      tls: {
-        ca: trust.ca,
-        cert: trust.cert,
-        key: trust.key,
-        rejectUnauthorized: trust.rejectUnauthorized,
-      },
-      tlsProfiles: profiles.map((profile) => ({
-        id: profile.id,
-        hosts: profile.hosts,
-        tls: {
-          ca: profile.ca,
-          cert: profile.cert,
-          key: profile.key,
-          rejectUnauthorized: profile.rejectUnauthorized,
-        },
-      })),
-    });
-  } else {
-    _dispatcher = new undici.Agent({
-      connect: {
-        ca: trust.ca,
-        cert: trust.cert,
-        key: trust.key,
-        rejectUnauthorized: trust.rejectUnauthorized,
-      },
-    });
-  }
-  undici.setGlobalDispatcher(_dispatcher as never);
+  const dispatcher = await buildEgressDispatcher({
+    loadUndici: async () => undici,
+    trust,
+    proxy: proxy ?? undefined,
+  });
+  // Длинный диспетчер строится лениво из этого же снимка доверия/прокси
+  // (egressFetchLong); смена доверия сбрасывает его.
+  setEgressTransport({
+    dispatcher,
+    trust,
+    proxy,
+    ...(deps.loadUndici ? { loadUndici: deps.loadUndici } : {}),
+  });
+  undici.setGlobalDispatcher(dispatcher as never);
 }
 
 /**
@@ -331,89 +291,6 @@ export async function applyEgressProxyConfig(
   const proxy = resolveProxyConfig(config, env, { dataDir: deps.dataDir, runtime: deps.runtime });
   await configureEgressProxy(proxy, deps);
   return proxy;
-}
-
-/**
- * `fetch` с **явным** dispatcher доверия процесса (если задано) — не зависит от
- * глобального состояния `setGlobalDispatcher`. Без заданного доверия — обычный
- * `fetch`. Тесты инжектят `fetchImpl`/`dispatcher`.
- *
- * ADR-099 (фикс egress): при заданном dispatcher'е используется `fetch` из **того
- * же** пакета `undici`, из которого dispatcher построен. Глобальный `fetch` Node —
- * это встроенный undici другой версии (Node 22 → 6.x, Node 26 → 8.x), и его
- * контракт диспетчера несовместим с диспетчером из `undici@7`: ответ приходит
- * **без заголовков** (`content-type: null`). На этом ломались HTTP-MCP-серверы
- * (ADR-071, «Unexpected content type: null») и любые потребители заголовков
- * ответа. Dispatcher и fetch одного происхождения — заголовки на месте.
- */
-export function egressFetch(
-  input: string | URL | Request,
-  init?: RequestInit,
-  deps: EgressFetchDeps = {},
-): Promise<Response> {
-  // PROP-100: явный диспетчер можно передать и через `init` — так пиннинг-транспорт
-  // доезжает до call-site'ов, передающих `egressFetch` как `FetchLike`.
-  const fromInit = (init as { dispatcher?: unknown } | undefined)?.dispatcher;
-  const dispatcher =
-    deps.dispatcher !== undefined ? deps.dispatcher : fromInit !== undefined ? fromInit : _dispatcher;
-  if (dispatcher === null || dispatcher === undefined) {
-    // Диспетчер не задан — прежнее поведение: системный `fetch` без dispatcher.
-    const impl = deps.fetchImpl ?? (globalThis.fetch as FetchLike);
-    return impl(input, init);
-  }
-  // ADR-099 (D1): при запросе фактического маршрута (`onVia`) dispatcher
-  // оборачивается лёгким шимом, который передаёт колбэк в DispatchOptions.
-  const effective = deps.onVia ? wrapDispatcherWithVia(dispatcher, deps.onVia) : dispatcher;
-  const requestInit = { ...(init ?? {}), dispatcher: effective } as unknown as RequestInit;
-  if (deps.fetchImpl) {
-    // Явный транспорт (тесты) — используется он; dispatcher уходит в init как раньше.
-    return deps.fetchImpl(input, requestInit);
-  }
-  // ADR-099: dispatcher задан → `fetch` из ТОГО ЖЕ пакета `undici` (иначе теряются
-  // заголовки ответа — см. докстринг выше).
-  return loadUndiciForEgress(deps).then((undici) =>
-    (undici.fetch as unknown as FetchLike)(input, requestInit),
-  );
-}
-
-/**
- * Кэш загруженного модуля `undici` для `egressFetch` (ленивый импорт; при ошибке
- * кэш сбрасывается, чтобы следующий вызов мог повторить попытку).
- */
-let _undiciModule: Promise<typeof import('undici')> | null = null;
-
-/**
- * Ленивая загрузка `undici` для `egressFetch` — пакета, из которого построен
- * dispatcher доверия. Отсутствие пакета → `TlsDependencyUnavailableError`
- * (ADR-078-подобно), а не тихий фоллбэк на недоверенный транспорт.
- */
-function loadUndiciForEgress(deps: EgressFetchDeps): Promise<typeof import('undici')> {
-  if (deps.loadUndici) return safeLoadUndici(deps.loadUndici);
-  if (!_undiciModule) {
-    _undiciModule = safeLoadUndici(() => import('undici')).catch((err: unknown) => {
-      _undiciModule = null;
-      throw err;
-    });
-  }
-  return _undiciModule;
-}
-
-/** Импорт `undici` с понятной ошибкой отсутствия зависимости. */
-async function safeLoadUndici(load: LoadUndici): Promise<typeof import('undici')> {
-  try {
-    return await load();
-  } catch (err) {
-    throw undiciUnavailableError(err instanceof Error ? err.message : String(err));
-  }
-}
-
-/** Понятная ошибка: доверие/прокси заданы, а применить их нечем (ADR-078-подобно). */
-function undiciUnavailableError(reason: string): TlsDependencyUnavailableError {
-  return new TlsDependencyUnavailableError(
-    'security.tls/proxy задан, но пакет undici недоступен: без него нельзя применить ' +
-      'ca/cert/key/rejectUnauthorized и HTTP-прокси к исходящим https-запросам. ' +
-      `Установите undici@^7 (${reason})`,
-  );
 }
 
 /**
@@ -604,7 +481,7 @@ export function _resetTlsTrustForTests(): void {
   _trust = null;
   _runtime = null;
   _appliedFingerprint = null;
-  _dispatcher = null;
+  resetEgressTransport();
   _baseCaCache = null;
   _defaultCaApplied = false;
   resetEgressProxyState();
@@ -737,7 +614,6 @@ let _resolved: ResolvedTlsConfig | null = null;
 let _trust: TlsTrust | null = null;
 let _runtime: TlsRuntimeSettings | null = null;
 let _appliedFingerprint: string | null = null;
-let _dispatcher: unknown | null = null;
 
 interface TrustBundle {
   resolved: ResolvedTlsConfig;
