@@ -214,34 +214,55 @@ describe('ChatNavigatorLayer', () => {
     expect(panel.querySelectorAll('[role="option"]').length).toBeLessThanOrEqual(7)
   })
 
-  it('догружает старые страницы, пока не наберётся по 3 якоря (хвост — автопрогон без реплик)', async () => {
-    const initial = [
+  it('догружает старые страницы, пока не наберётся по 1 якорю на сторону (хвост — автопрогон без реплик)', async () => {
+    const renderAuto = async (
+      initial: MessageData[],
+      nextTurn: (n: number) => MessageData[],
+    ): Promise<number> => {
+      const host = document.createElement('div')
+      document.body.appendChild(host)
+      const root = createRoot(host)
+      mounted.push({ root, host })
+      await act(async () => {
+        root.render(
+          <I18nProvider>
+            <AutoLoadHarness initial={initial} nextTurn={nextTurn} />
+          </I18nProvider>,
+        )
+      })
+      await act(async () => {
+        await sleep(30)
+      })
+      return (globalThis as unknown as { __navCalls?: { current: number } }).__navCalls?.current ?? 0
+    }
+
+    // Старые ходы — с ord меньше (лента сортирует по ord): перед текущими.
+    const nextTurn = (n: number): MessageData[] => [
+      msg({ id: `ou${n}`, index: 0, ord: -2 * n, role: 'user', content: `промпт ${n}`, author: 'alice' }),
+      msg({
+        id: `oa${n}`,
+        index: 1,
+        ord: -2 * n + 1,
+        role: 'assistant',
+        turn_id: `ot${n}`,
+        content: `ответ ${n}`,
+      }),
+    ]
+
+    // 1 ход → есть по 1 якорю на сторону → догрузок нет.
+    const oneTurn = [
       msg({ id: 'u0', index: 0, ord: 1, role: 'user', content: 'промпт 0', author: 'alice' }),
       msg({ id: 'a0', index: 1, ord: 2, role: 'assistant', turn_id: 't0', content: 'ответ 0' }),
     ]
-    // Старые ходы — с ord меньше (лента сортирует по ord): u{n}, a{n} перед текущими.
-    const nextTurn = (n: number): MessageData[] => [
-      msg({ id: `u${n}`, index: 0, ord: -2 * n, role: 'user', content: `промпт ${n}`, author: 'alice' }),
-      msg({ id: `a${n}`, index: 1, ord: -2 * n + 1, role: 'assistant', turn_id: `t${n}`, content: `ответ ${n}` }),
-    ]
-    const host = document.createElement('div')
-    document.body.appendChild(host)
-    const root = createRoot(host)
-    mounted.push({ root, host })
-    await act(async () => {
-      root.render(
-        <I18nProvider>
-          <AutoLoadHarness initial={initial} nextTurn={nextTurn} />
-        </I18nProvider>,
-      )
-    })
-    await act(async () => {
-      await sleep(30)
-    })
+    expect(await renderAuto(oneTurn, nextTurn)).toBe(0)
 
-    // 1 ход → 2 догрузки → 3 хода: дальше не грузит (якорей уже по 3).
-    const calls = (globalThis as unknown as { __navCalls?: { current: number } }).__navCalls
-    expect(calls?.current).toBe(2)
-    expect(NAV_AUTOLOAD_MAX_PAGES).toBeGreaterThanOrEqual(2)
+    // Хвост без реплик человека: 2 ответа (легаси-без хода — отдельные группы), промптов нет
+    // → одна догрузка → промпт появился → дальше не грузит.
+    const answersOnly = [
+      msg({ id: 'ans0', index: 0, ord: 1, role: 'assistant', content: 'ответ 0' }),
+      msg({ id: 'ans1', index: 1, ord: 2, role: 'assistant', content: 'ответ 1' }),
+    ]
+    expect(await renderAuto(answersOnly, nextTurn)).toBe(1)
+    expect(NAV_AUTOLOAD_MAX_PAGES).toBeGreaterThanOrEqual(1)
   })
 })

@@ -19,6 +19,8 @@ const PANEL_GAP_PX = 8
 export const RAIL_HOT_ZONE_PX = 48
 /** Доля высоты области чата, которую занимает шкала (треть, по центру). */
 export const RAIL_HEIGHT_FRACTION = 1 / 3
+/** Минимум якорей на сторону, чтобы шкала (и окно) показывались: с первого якоря. */
+export const MIN_RAIL_ANCHORS = 1
 /** Порог «приклеен к низу» для активного якоря. */
 const BOTTOM_THRESHOLD_PX = 60
 /** Задержки hover-открытия/закрытия окна. */
@@ -33,7 +35,7 @@ const PIN_DURATION_MS = 1700
  * В сессиях, где хвост — длинный автопрогон (таймеры/инструменты, без
  * реплик человека), в окне может не быть ни одного промпта → правая шкала
  * пропадала бы. Тогда шкала догружает старые страницы (с капом), пока не
- * наберётся по 3 якоря на сторону или история не кончится.
+ * наберётся по 1 якорю на сторону или история не кончится.
  */
 export const NAV_AUTOLOAD_MAX_PAGES = 6
 
@@ -230,7 +232,7 @@ export function ChatNavigatorLayer({
       return
     }
     const list = side === 'end' ? prompts : answers
-    if (list.length < 3) return
+    if (list.length < MIN_RAIL_ANCHORS) return
     // Без курсора у края (Alt+P) окно ставим по центру области чата.
     const container = containerRef.current
     const near = side === 'end' ? nearEnd : nearStart
@@ -361,7 +363,7 @@ export function ChatNavigatorLayer({
           return
         }
         const list = prompts
-        if (list.length < 3) return
+        if (list.length < MIN_RAIL_ANCHORS) return
         const center = list.find((anchor) => anchor.id === activePromptId) ?? list[list.length - 1]
         if (center) setCenterId(center.id)
         setAnchorY(anchorYRef.current)
@@ -388,7 +390,7 @@ export function ChatNavigatorLayer({
   useEffect(() => {
     if (hidden || isPhone) return
     if (!hasOlder || !onLoadOlder) return
-    if (prompts.length >= 3 && answers.length >= 3) return
+    if (prompts.length >= MIN_RAIL_ANCHORS && answers.length >= MIN_RAIL_ANCHORS) return
     if (autoLoadedPagesRef.current >= NAV_AUTOLOAD_MAX_PAGES) return
     autoLoadedPagesRef.current += 1
     void onLoadOlder()
@@ -399,8 +401,8 @@ export function ChatNavigatorLayer({
 
   if (hidden || isPhone) return null
 
-  const hasPromptRail = prompts.length >= 3
-  const hasAnswerRail = answers.length >= 3
+  const hasPromptRail = prompts.length >= MIN_RAIL_ANCHORS
+  const hasAnswerRail = answers.length >= MIN_RAIL_ANCHORS
   const showPromptRail = hasPromptRail && (nearEnd || openSide === 'end')
   const showAnswerRail = hasAnswerRail && (nearStart || openSide === 'start')
   if (!hasPromptRail && !hasAnswerRail) return null

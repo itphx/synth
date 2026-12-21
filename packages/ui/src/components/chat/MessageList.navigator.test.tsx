@@ -1,7 +1,7 @@
 /**
  * Императивный `scrollToAnchor` ленты и рейлы-навигаторы: прокрутка к группе по
  * ключу и к сообщению по id (невиртуализированная лента — меняет `scrollTop`),
- * `false` при отсутствии цели, появление рейлов при ≥3 якорях.
+ * `false` при отсутствии цели, появление рейлов с 1 якоря на рейл (MIN_RAIL_ANCHORS).
  *
  * jsdom не считает лэйаут: `scrollTop`/`scrollHeight`/`clientHeight`/`offsetTop`
  * задаются моком (как в `MessageList.scroll-memory.test.tsx`).
@@ -259,8 +259,11 @@ describe('MessageList — scrollToAnchor', () => {
 })
 
 describe('MessageList — рейлы навигатора', () => {
-  it('при ≥3 якорях на рейл и курсоре у границы чата появляются оба рейла', async () => {
-    const container = await renderList(threeTurns())
+  it('при ≥1 якоре на рейл и курсоре у границы чата появляются оба рейла', async () => {
+    const container = await renderList([
+      msg({ id: 'u0', index: 0, ord: 1, role: 'user', content: 'вопрос 0', author: 'alice' }),
+      msg({ id: 'a0', index: 1, ord: 2, role: 'assistant', turn_id: 't0', content: 'ответ 0' }),
+    ])
     // Шкалы появляются только при приближении курсора к границе области чата:
     // в jsdom ширина контейнера нулевая, поэтому x=0 — и левая, и правая зоны.
     const area = container.querySelector<HTMLElement>('.relative.flex-1.overflow-hidden')!
@@ -273,21 +276,28 @@ describe('MessageList — рейлы навигатора', () => {
     expect(container.querySelector('[data-testid="chat-navigator-rail-answer"]')).not.toBeNull()
     expect(
       container.querySelectorAll('[data-testid="chat-navigator-rail-prompt"] button[data-anchor-id]'),
-    ).toHaveLength(3)
+    ).toHaveLength(1)
     expect(
       container.querySelectorAll('[data-testid="chat-navigator-rail-answer"] button[data-anchor-id]'),
-    ).toHaveLength(3)
+    ).toHaveLength(1)
   })
 
-  it('при <3 якорях рейл скрыт', async () => {
+  it('пустая лента — рейлов нет; при 1 ходе видны оба рейла', async () => {
+    const empty = await renderList([])
+    expect(empty.querySelector('[data-testid="chat-navigator-rail-prompt"]')).toBeNull()
+    expect(empty.querySelector('[data-testid="chat-navigator-rail-answer"]')).toBeNull()
+
     const container = await renderList([
       msg({ id: 'u0', index: 0, ord: 1, role: 'user', content: 'вопрос 0' }),
       msg({ id: 'a0', index: 1, ord: 2, role: 'assistant', turn_id: 't0', content: 'ответ 0' }),
-      msg({ id: 'u1', index: 2, ord: 3, role: 'user', content: 'вопрос 1' }),
-      msg({ id: 'a1', index: 3, ord: 4, role: 'assistant', turn_id: 't1', content: 'ответ 1' }),
     ])
+    const area = container.querySelector<HTMLElement>('.relative.flex-1.overflow-hidden')!
+    await act(async () => {
+      area.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 0, clientY: 100 }))
+      await new Promise((resolve) => setTimeout(resolve, 40))
+    })
 
-    expect(container.querySelector('[data-testid="chat-navigator-rail-prompt"]')).toBeNull()
-    expect(container.querySelector('[data-testid="chat-navigator-rail-answer"]')).toBeNull()
+    expect(container.querySelector('[data-testid="chat-navigator-rail-prompt"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="chat-navigator-rail-answer"]')).not.toBeNull()
   })
 })
