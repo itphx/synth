@@ -5,8 +5,8 @@ import type {
   SettingsRepository, McpRegistryRepository, EventBus, SecurityAuditRepository,
   ProjectChangeKind,
 } from '@itphx/synth-core';
-import { createProjectRoutes as createCoreProjectRoutes, resolveProjectSkillSeed, publishProjectChanged } from '@itphx/synth-core';
-import type { ExecutionProfileCatalog, ProjectRoutesOptions } from '@itphx/synth-core';
+import { createProjectRoutes as createCoreProjectRoutes, resolveProjectSkillSeed, publishProjectChanged, connectMcpServers } from '@itphx/synth-core';
+import type { ExecutionProfileCatalog, ProjectRoutesOptions, ToolRegistry } from '@itphx/synth-core';
 // ADR-052: шов проектной проекции service-key (`allowedProjects`).
 // ADR-071 §2.4: хук «MCP-скоуп проекта изменился» — тот же шов, что у роутов реестра.
 import type { ArchiveBlocker, McpChangedHook, UserSettingsRepository } from '@itphx/synth-core';
@@ -181,6 +181,13 @@ export function createProjectRoutes(
    * доступа пропускаются (структура тела валидируется всегда).
    */
   llmCatalog?: ProjectRoutesOptions['llmCatalog'],
+  /**
+   * Живое обновление статусов MCP (паритет со standalone): `PUT /:id/mcp` —
+   * серверы из `project.mcp.defaultOn` подключаются сразу (best-effort, вне
+   * хода) — панель показывает «подключён» без ожидания первого хода. Нужен
+   * вместе с `mcpManager`/`mcpRegistryStore`; не задан — поведение прежнее.
+   */
+  toolRegistry?: ToolRegistry,
 ): Hono {
   const { canManageProject, canEditProjectContent, canReadProject } = createProjectAccess(kit);
 
@@ -189,6 +196,18 @@ export function createProjectRoutes(
     store,
     undefined,
     {
+      // Живое обновление статусов MCP (паритет со standalone): серверы из
+      // `project.mcp.defaultOn` подключаются сразу после `PUT /:id/mcp`.
+      ...(mcpManager && mcpRegistryStore && toolRegistry
+        ? {
+            connectMcpServers: (names: readonly string[]) => {
+              void connectMcpServers(
+                { mcpManager, mcpRegistryStore, projectStore: store, toolRegistry },
+                names,
+              );
+            },
+          }
+        : {}),
       canManage: canManageProject,
       canEditContent: canEditProjectContent,
       canRead: canReadProject,

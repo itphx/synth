@@ -220,3 +220,9 @@ if (config.auth.debugMode) {
 }
 
 const { server, wss } = await handle.listen(port, host);
+
+// Прогрев MCP-соединений (паритет со standalone): серверы, включённые по
+// умолчанию, подключаются сразу после старта (best-effort) — панель
+// «MCP-серверы» показывает «подключён», а не «не подключён» до первого хода;
+// статусы уходят событием `mcp.updated` (`action: 'status'`).
+void handle.warmupMcpServers();

@@ -43,6 +43,9 @@ import {
   resolvePluginServerPolicy,
   setProjectForbiddenMessage,
   setSynthReady,
+  // Прогрев MCP-соединений при старте — тот же шов, что у standalone
+  // (`server/app/mcp-warmup.ts` в core).
+  warmupMcpServers as runMcpWarmup,
 } from '@itphx/synth-core';
 import type {
   EventBus, SessionManager, QueueProcessorManager, ChatOrchestrator, ProjectRepository,
@@ -133,6 +136,16 @@ export interface BackendAppHandle {
    * (в т.ч. после привязки внешнего доступа к коннектору, ADR-105 Ф4).
    */
   mcpManager: McpManager;
+  /**
+   * Прогрев MCP-соединений (паритет со standalone): подключает серверы,
+   * включённые по умолчанию (instance `enabledByDefault` + проектные
+   * `project.mcp.defaultOn`, только системно включённые), — панель
+   * «MCP-серверы» после рестарта показывает `подключён`, а не `не подключён`
+   * до первого хода. Best-effort, не бросает. Запускается из `main.ts` после
+   * `listen` (чтобы тесты, создающие приложение без `listen`, не поднимали
+   * MCP-процессов).
+   */
+  warmupMcpServers: () => Promise<string[]>;
   // ADR-051 (срез) / ADR-089: реестр расписаний и планировщик (cron/interval).
   scheduleStore: ScheduleRepository;
   scheduler: SchedulerService;
@@ -594,6 +607,15 @@ export async function createBackendApp(opts: CreateBackendAppOptions = {}): Prom
       // хоста (старт-вызов после старт-активации в `main.ts`).
       syncPluginPipelines: deps.syncPluginPipelines,
       mcpManager: deps.mcpManager,
+      // Прогрев MCP-соединений (паритет со standalone): см. комментарий у
+      // `BackendAppHandle.warmupMcpServers`; запуск — в `main.ts` после `listen`.
+      warmupMcpServers: () =>
+        runMcpWarmup({
+          mcpManager: deps.mcpManager,
+          mcpRegistryStore: deps.mcpRegistryStore,
+          projectStore: deps.projectStore,
+          toolRegistry: deps.toolRegistry,
+        }),
       // ADR-051 (срез) / ADR-089: реестр расписаний и планировщик.
       scheduleStore: deps.scheduleStore,
       scheduler: deps.schedulerService,

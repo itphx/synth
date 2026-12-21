@@ -368,7 +368,10 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
       ...(deps.secretAuthority ? { authority: deps.secretAuthority } : {}),
     }),
     // п.13: каталог агентов/пар/ACL для валидации `project.llm`.
-    projectLlmCatalog));
+    projectLlmCatalog,
+    // Живое обновление статусов MCP (паритет со standalone): подключает
+    // серверы из `project.mcp.defaultOn` сразу после `PUT /:id/mcp`.
+    toolRegistry));
 
   // PROP-054: точечные операции плана проекта (`/projects/:id/plan*`) —
   // core-фабрика, RBAC — те же правила проекта (чтение — право чтения,

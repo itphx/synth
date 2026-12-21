@@ -167,6 +167,11 @@ export type { CredentialsChangedInfo, CredentialsChangedHook } from './events/cr
 // (инстансный канал) — общий шов HTTP-контура `createSecretsRoutes` и тулов
 // `synth_secret_*`.
 export { publishSecretsUpdated, secretsChangedPublisher } from './events/secrets-events.js';
+// Прогрев MCP-соединений при старте (`warmupMcpServers`) и подключение
+// по включению (`connectMcpServers`) — общий шов standalone и managed backend
+// (точка сборки backend вызывает тот же `warmupMcpServers`).
+export { warmupMcpServers, connectMcpServers, collectWarmupMcpServerNames } from './server/app/mcp-warmup.js';
+export type { McpWarmupDeps } from './server/app/mcp-warmup.js';
 export type { SecretsChangedInfo, SecretsChangedHook } from './events/secrets-events.js';
 // Каталог профилей исполнения (ADR-135): единое событие `execution.updated`
 // (инстансный канал) — общий шов роутов настроек исполнения и роутов пулов.
