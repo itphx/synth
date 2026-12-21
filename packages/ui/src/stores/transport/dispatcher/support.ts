@@ -353,19 +353,26 @@ export function isSessionActive(sessionId: string): boolean {
   return activeTab?.data?.sessionId === sessionId
 }
 
-/** Область уровневой операции из payload событий `mcp.updated`/`skills.updated`. */
+/**
+ * Область уровневой операции и вид мутации из payload событий
+ * `mcp.updated`/`skills.updated`. `action` нужна стору MCP, чтобы отличить
+ * `status` (меняется только соединение, реестр не трогаем) от мутации реестра.
+ */
 export function updatedEventScope(payload: Record<string, unknown>): {
   scope?: 'instance' | 'project' | 'session'
   projectId?: string
   sessionId?: string
+  action?: string
 } {
   const scope = payload.scope
   const projectId = typeof payload.projectId === 'string' ? payload.projectId : undefined
   const sessionId = typeof payload.sessionId === 'string' ? payload.sessionId : undefined
+  const action = typeof payload.action === 'string' ? payload.action : undefined
   return {
     ...(scope === 'instance' || scope === 'project' || scope === 'session' ? { scope } : {}),
     ...(projectId ? { projectId } : {}),
     ...(sessionId ? { sessionId } : {}),
+    ...(action ? { action } : {}),
   }
 }
 

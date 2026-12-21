@@ -18,8 +18,8 @@ import { FieldTooltip, InfoField as Field } from '@/components/ui/settings'
 import { PanelBlock, PanelSection } from '@/components/panels/PanelSection'
 import { PanelTab, usePanelTabLoading } from '@/components/panels/PanelTab'
 import { useWorktreesStore } from '@/stores/worktreesStore'
-import { mcpRevisionForSession, useMcpStore } from '@/stores/mcpStore'
-import { skillsRevisionForSession, useSkillsStore } from '@/stores/skillsStore'
+import { mcpRevisionForSessionScope, useMcpStore } from '@/stores/mcpStore'
+import { skillsRevisionForSessionScope, useSkillsStore } from '@/stores/skillsStore'
 import {
   AUTOSAVE_DEBOUNCE_MS,
   IMMEDIATE_FORM_KEYS,
@@ -221,8 +221,12 @@ export function SessionSettingsTab() {
    *   двигает — её события эту вкладку не перечитывают.
    */
   const sessionUpdatedAt = session?.updated_at ?? ''
-  const sessionMcpRevision = useMcpStore((s) => mcpRevisionForSession(s, sessionId))
-  const sessionSkillsRevision = useSkillsStore((s) => skillsRevisionForSession(s, sessionId))
+  const sessionMcpRevision = useMcpStore((s) =>
+    mcpRevisionForSessionScope(s, sessionId, session?.project_id),
+  )
+  const sessionSkillsRevision = useSkillsStore((s) =>
+    skillsRevisionForSessionScope(s, sessionId, session?.project_id),
+  )
 
   useEffect(() => {
     if (sessionId) {

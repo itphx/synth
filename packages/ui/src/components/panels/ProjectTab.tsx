@@ -24,8 +24,8 @@ import { canEditSessionContent } from '@/lib/sessionAccess'
 import { PlanSummary, type PlanItemDraft } from '@/components/panels/work/PlanSummary'
 import { WorkModal, type WorkTab } from '@/components/panels/work/WorkModal'
 import { PanelTab } from '@/components/panels/PanelTab'
-import { mcpRevisionForProject, useMcpStore } from '@/stores/mcpStore'
-import { skillsRevisionForProject, useSkillsStore } from '@/stores/skillsStore'
+import { mcpRevisionForProjectScope, useMcpStore } from '@/stores/mcpStore'
+import { skillsRevisionForProjectScope, useSkillsStore } from '@/stores/skillsStore'
 import { ProjectLlmBlock } from '@/components/panels/ProjectLlmSection'
 import { ProjectInstructionsLimits } from '@/components/panels/project/ProjectInstructionsLimits'
 import { confirm } from '@/lib/confirm'
@@ -112,8 +112,8 @@ export function ProjectTab() {
    * сбрасываются: перечитывается только серверный скоуп.
    */
   const projectUpdatedAt = storeProject?.updated_at ?? ''
-  const projectMcpRevision = useMcpStore((s) => mcpRevisionForProject(s, projectId))
-  const projectSkillsRevision = useSkillsStore((s) => skillsRevisionForProject(s, projectId))
+  const projectMcpRevision = useMcpStore((s) => mcpRevisionForProjectScope(s, projectId))
+  const projectSkillsRevision = useSkillsStore((s) => skillsRevisionForProjectScope(s, projectId))
 
   // Право управления проектными скоупами (MCP и скиллы). Учитывает локальный
   // мир standalone/гибрида (`deployment === 'standalone'`), где личность

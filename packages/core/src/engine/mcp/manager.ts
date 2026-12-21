@@ -25,6 +25,16 @@ const CIRCUIT_BREAKER_COOLDOWN_MS = 60_000;
 /** Кап совпадений на запись флагов (как в IPI-слое). */
 const MAX_CONTENT_FLAG_MATCHES = 5;
 
+/** Транспортный статус MCP-сервера (см. `McpManager.getServerStatus`). */
+export type McpServerStatus = 'connected' | 'error' | 'circuit-open' | 'disconnected';
+
+/**
+ * Слушатель смены транспортного статуса сервера. Вызывается при фактической
+ * смене статуса (одно и то же значение дважды не приходит). Payload события
+ * несёт только имя и статус — ни конфига, ни секретов.
+ */
+export type McpStatusListener = (name: string, status: McpServerStatus) => void;
+
 /**
  * Поле MCP-контента, в котором найдены признаки prompt injection.
  * `name` — только имена инструментов (имена серверов в промпт как данные не идут).
@@ -100,8 +110,6 @@ export function hiddenMcpServersForExecution(
 interface ServerEntry {
   client: McpClientLike;
   registeredToolNames: string[];
-  errorCount: number;
-  lastErrorTime: number;
   /** Время установления текущего соединения (ISO) — для «Подробнее» в UI. */
   connectedAt?: string;
 }
@@ -197,6 +205,19 @@ export class McpManager {
   private readonly _suspiciousServers = new Map<string, McpServerContentFlags>();
   /** Advisory-флаги инструментов: полное имя `server_tool` → совпадения. */
   private readonly _suspiciousTools = new Map<string, McpToolContentFlags>();
+  /**
+   * Ошибки подключения по имени сервера (счётчик + время последней).
+   *
+   * Отдельная карта, а не поле `ServerEntry`: при неудачном `connectServer`
+   * запись в `_servers` не создаётся (и при подключённом сервере ошибки тоже
+   * должны считаться), поэтому иначе circuit breaker никогда не открывался
+   * бы, а статус упавшего сервера был бы `disconnected` вместо `error`.
+   */
+  private readonly _failures = new Map<string, { count: number; lastAt: number }>();
+  /** Слушатель смены транспортного статуса (событие `mcp.updated` `action: 'status'`). */
+  private _statusListener: McpStatusListener | undefined;
+  /** Последний известный статус по имени — дедуп уведомлений слушателя. */
+  private readonly _lastStatus = new Map<string, McpServerStatus>();
 
   constructor(opts: McpManagerOptions = {}) {
     this._createClientFactory = opts.createClient;
@@ -209,6 +230,44 @@ export class McpManager {
           ['source', 'kind'],
         )
       : null;
+  }
+
+  /**
+   * Слушатель смены транспортного статуса сервера (подключён / ошибка /
+   * circuit-open / не подключался) — провод события `mcp.updated` со
+   * `action: 'status'` в шину (`server/app/deps.ts`). `null` — снять.
+   */
+  setStatusListener(listener: McpStatusListener | null): void {
+    this._statusListener = listener ?? undefined;
+  }
+
+  /**
+   * Уведомить слушателя, если статус сервера фактически изменился.
+   * Ошибки слушателя не должны ронять подключение/отключение — best-effort.
+   */
+  private _notifyStatus(name: string): void {
+    const status = this.getServerStatus(name);
+    if (this._lastStatus.get(name) === status) return;
+    this._lastStatus.set(name, status);
+    try {
+      this._statusListener?.(name, status);
+    } catch (err) {
+      warning('MCP', `Слушатель статуса "${name}" бросил исключение: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  /**
+   * Транспорт клиента закрылся сам (stdio-процесс умер, HTTP-сессия закрыта):
+   * запись в `_servers` больше не жива — уведомляем о смене статуса (`error`).
+   * Счётчик ошибок не трогаем: это не отказ подключения (circuit breaker — про
+   * повторные неудачные `connectServer`).
+   */
+  private _onClientTransportClose(name: string): void {
+    const entry = this._servers.get(name);
+    if (!entry) return;
+    // Клиент ещё считает себя подключённым — закрытие было нашим (disconnect).
+    if (entry.client.isConnected) return;
+    this._notifyStatus(name);
   }
 
   /**
@@ -611,6 +670,9 @@ export class McpManager {
       // не использует проектный секрет» — правило в `secret-auth.ts`).
       secretSource: this._secretSource,
       recordScope: this._recordScopeOf(name),
+      // Обрыв транспорта (умер stdio-процесс, закрыта HTTP-сессия) — статус
+      // должен смениться на `error` и уйти клиентам событием `mcp.updated`.
+      onTransportClose: () => this._onClientTransportClose(name),
       ...(policyScoped ? { networkPolicy: () => this._resolveNetworkPolicy() } : {}),
     });
   }
@@ -894,20 +956,23 @@ export class McpManager {
    * знает только транспортное состояние. Возвращает:
    * - `circuit-open` — сервер заблокирован circuit breaker'ом;
    * - `connected` — клиент подключён;
-   * - `error` — сервер известен, но не подключён (ошибка/отключён);
-   * - `disconnected` — сервер не создавался (ещё ни разу не подключался).
+   * - `error` — сервер известен, но не подключён (ошибка подключения/обрыв);
+   * - `disconnected` — сервер не подключался (ещё ни разу, либо штатно отключён).
    */
-  getServerStatus(name: string): 'connected' | 'error' | 'circuit-open' | 'disconnected' {
+  getServerStatus(name: string): McpServerStatus {
     // PROP-125 (решение 4): серверный MCP-сервер, помеченный источником как
     // `down`, — это ошибка с причиной (`getServerError`), а не «неизвестен».
     if (this._remoteServers.has(name)) {
       const snapshot = this._remoteSource?.getServer(name);
       if (snapshot?.status === 'down') return 'error';
     }
-    const entry = this._servers.get(name);
-    if (!entry) return 'disconnected';
     if (this._isCircuitOpen(name)) return 'circuit-open';
-    return entry.client.isConnected ? 'connected' : 'error';
+    const entry = this._servers.get(name);
+    if (entry) return entry.client.isConnected ? 'connected' : 'error';
+    // Записи соединения нет: если была неудачная попытка подключения — `error`,
+    // иначе сервер ещё не подключался (`disconnected` — норма после рестарта:
+    // соединения MCP поднимаются лениво, в начале первого хода).
+    return this._failures.has(name) ? 'error' : 'disconnected';
   }
 
   async connectServer(name: string): Promise<void> {
@@ -941,12 +1006,14 @@ export class McpManager {
       this._servers.set(name, {
         client,
         registeredToolNames: [],
-        errorCount: 0,
-        lastErrorTime: 0,
         connectedAt: new Date().toISOString(),
       });
+      // Успешное подключение снимает прошлые ошибки (счётчик circuit breaker'а).
+      this._failures.delete(name);
+      this._notifyStatus(name);
     } catch (err) {
       this._recordError(name);
+      this._notifyStatus(name);
       throw err;
     }
   }
@@ -957,6 +1024,7 @@ export class McpManager {
 
     await entry.client.disconnect();
     this._servers.delete(name);
+    this._notifyStatus(name);
   }
 
   /**
@@ -1212,35 +1280,36 @@ export class McpManager {
   }
 
   private _recordError(serverName: string): void {
-    const entry = this._servers.get(serverName);
-    if (entry) {
-      entry.errorCount++;
-      entry.lastErrorTime = Date.now();
-    }
+    const current = this._failures.get(serverName);
+    this._failures.set(serverName, {
+      count: (current?.count ?? 0) + 1,
+      lastAt: Date.now(),
+    });
   }
 
   /** Чистая проверка «сервер сейчас заблокирован» (без сброса счётчика и логов). */
   private _isCircuitOpen(serverName: string): boolean {
-    const entry = this._servers.get(serverName);
-    if (!entry || entry.errorCount < CIRCUIT_BREAKER_THRESHOLD) return false;
-    return Date.now() - entry.lastErrorTime < CIRCUIT_BREAKER_COOLDOWN_MS;
+    const failure = this._failures.get(serverName);
+    if (!failure || failure.count < CIRCUIT_BREAKER_THRESHOLD) return false;
+    return Date.now() - failure.lastAt < CIRCUIT_BREAKER_COOLDOWN_MS;
   }
 
   private _isCircuitBroken(serverName: string): boolean {
-    const entry = this._servers.get(serverName);
-    if (!entry || entry.errorCount < CIRCUIT_BREAKER_THRESHOLD) return false;
+    const failure = this._failures.get(serverName);
+    if (!failure || failure.count < CIRCUIT_BREAKER_THRESHOLD) return false;
 
-    const elapsed = Date.now() - entry.lastErrorTime;
+    const elapsed = Date.now() - failure.lastAt;
     if (elapsed < CIRCUIT_BREAKER_COOLDOWN_MS) {
       warning(
         `MCP`,
-        `Сервер "${serverName}" заблокирован circuit breaker'ом (${entry.errorCount} ошибок, осталось ~${Math.ceil((CIRCUIT_BREAKER_COOLDOWN_MS - elapsed) / 1000)}c)`,
+        `Сервер "${serverName}" заблокирован circuit breaker'ом (${failure.count} ошибок, осталось ~${Math.ceil((CIRCUIT_BREAKER_COOLDOWN_MS - elapsed) / 1000)}c)`,
       );
       return true;
     }
 
-    // Cooldown истёк — сбрасываем счётчик
-    entry.errorCount = 0;
+    // Cooldown истёк — сбрасываем счётчик ошибок (статус меняется с circuit-open)
+    this._failures.delete(serverName);
+    this._notifyStatus(serverName);
     return false;
   }
 

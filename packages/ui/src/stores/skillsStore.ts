@@ -51,7 +51,10 @@ export interface CommandInvokedEvent {
  * (`{action, name?, scope?, projectId?, sessionId?}`), а компоненты/тесты могут
  * дать только область. Обязательным остаётся сам сигнал — вызов `applyEvent()`.
  */
-export type SkillsEventScope = Partial<SkillsUpdatedEventData>
+export type SkillsEventScope = Partial<Omit<SkillsUpdatedEventData, 'action'>> & {
+  /** Вид мутации (строка из payload события). */
+  action?: string
+}
 
 /** Дефолт instance-отключений (пусто) и политики (`auto`) — для Reset/`isDefault`. */
 export const EMPTY_SKILLS_DISABLED: SkillsDisabledRequest = { categories: [], groups: [], skills: [] }
@@ -121,6 +124,14 @@ export interface SkillsStore {
   projectRevisions: Record<string, number>
   /** Счётчики изменений по сессиям (`skills.updated` со `scope: 'session'`). */
   sessionRevisions: Record<string, number>
+  /**
+   * Счётчик изменений **инстансного уровня** (`skills.updated` без
+   * `projectId`/`sessionId`): скилл/бандл/настройки добавлены, удалены или
+   * изменены в реестре инстанса (в т.ч. другим клиентом/пользователем). По нему
+   * перечитывают свой скоуп панели сессии и проекта: раньше они слушали только
+   * scoped-события и пропускали инстансные изменения.
+   */
+  instanceRevision: number
 
   fetchSkills: (params?: { projectId?: string; diagnostics?: boolean }) => Promise<void>
   selectSkill: (name: string, opts?: { projectId?: string }) => Promise<void>
@@ -204,6 +215,7 @@ export const useSkillsStore = create<SkillsStore>((set, get) => ({
   revision: 0,
   projectRevisions: {},
   sessionRevisions: {},
+  instanceRevision: 0,
 
   fetchSkills: async (params) => {
     set({ skillsLoading: true, skillsError: null })
@@ -517,6 +529,8 @@ export const useSkillsStore = create<SkillsStore>((set, get) => ({
   applyEvent: (info) => {
     const projectId = info?.projectId
     const sessionId = info?.sessionId
+    // Инстансный уровень: событие без projectId/sessionId (реестр/бандлы/настройки).
+    const instanceLevel = !projectId && !sessionId
     // Счётчики поднимаются всегда (общий `revision`), scoped — только когда в
     // событии есть соответствующий id: панель чужого проекта/сессии не должна
     // перечитываться (её селектор не меняется).
@@ -528,6 +542,7 @@ export const useSkillsStore = create<SkillsStore>((set, get) => ({
       sessionRevisions: sessionId
         ? { ...s.sessionRevisions, [sessionId]: (s.sessionRevisions[sessionId] ?? 0) + 1 }
         : s.sessionRevisions,
+      instanceRevision: instanceLevel ? s.instanceRevision + 1 : s.instanceRevision,
     }))
     // Перечитываем **только загруженное**: событие — сигнал «состав изменился»,
     // а не приказ тянуть админские разделы впервые (без прав они ответили бы
@@ -572,6 +587,33 @@ export function useSkillsRevisionForProject(projectId: string | null | undefined
 /** Хук-обёртка над `skillsRevisionForSession` (подписка точечная). */
 export function useSkillsRevisionForSession(sessionId: string | null | undefined): number {
   return useSkillsStore((s) => skillsRevisionForSession(s, sessionId))
+}
+
+/**
+ * Revision скоупа скиллов **сессии** с учётом инстансных событий и событий
+ * проекта сессии: `instanceRevision + sessionRevisions[sessionId] + projectRevisions[projectId]`.
+ */
+export function skillsRevisionForSessionScope(
+  store: Pick<SkillsStore, 'instanceRevision' | 'sessionRevisions' | 'projectRevisions'>,
+  sessionId: string | null | undefined,
+  projectId: string | null | undefined,
+): number {
+  return (
+    store.instanceRevision +
+    (sessionId ? (store.sessionRevisions[sessionId] ?? 0) : 0) +
+    (projectId ? (store.projectRevisions[projectId] ?? 0) : 0)
+  )
+}
+
+/**
+ * Revision скоупа скиллов **проекта** с учётом инстансных событий:
+ * `instanceRevision + projectRevisions[projectId]`.
+ */
+export function skillsRevisionForProjectScope(
+  store: Pick<SkillsStore, 'instanceRevision' | 'projectRevisions'>,
+  projectId: string | null | undefined,
+): number {
+  return store.instanceRevision + (projectId ? (store.projectRevisions[projectId] ?? 0) : 0)
 }
 
 /**

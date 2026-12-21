@@ -150,6 +150,34 @@ describe('McpClient (stdio)', () => {
     expect(client.tools).toEqual([]);
   });
 
+  it('обрыв транспорта (onclose): isConnected = false и уведомление onTransportClose', async () => {
+    const onTransportClose = vi.fn();
+    const closing = new McpClient('test-close', config, { onTransportClose });
+    await closing.connect();
+    expect(closing.isConnected).toBe(true);
+
+    // SDK вызывает `client.onclose`, когда транспорт закрылся сам (умер процесс и т.п.).
+    const inner = (closing as unknown as { _client: { onclose?: () => void } | null })._client;
+    inner?.onclose?.();
+
+    expect(closing.isConnected).toBe(false);
+    expect(onTransportClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('наш disconnect() не считается обрывом (onTransportClose не вызывается)', async () => {
+    const onTransportClose = vi.fn();
+    const closing = new McpClient('test-close', config, { onTransportClose });
+    await closing.connect();
+    const inner = (closing as unknown as { _client: { onclose?: () => void } | null })._client;
+    // Настоящий Protocol зовёт onclose и при нашем client.close() — эмулируем это.
+    mockClose.mockImplementationOnce(async () => {
+      inner?.onclose?.();
+    });
+    await closing.disconnect();
+    expect(onTransportClose).not.toHaveBeenCalled();
+    expect(closing.isConnected).toBe(false);
+  });
+
   it('callTool возвращает результат', async () => {
     await client.connect();
     mockCallTool.mockResolvedValueOnce({

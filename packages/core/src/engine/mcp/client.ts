@@ -119,6 +119,13 @@ export interface McpClientOptions {
    * Не задан — прежнее поведение (`egressFetch`, адресная проверка до коннекта).
    */
   networkPolicy?: (() => Promise<McpNetworkPolicy | undefined>) | undefined;
+  /**
+   * Транспорт закрылся **сам** (stdio-процесс умер, HTTP-сессия закрыта) — не
+   * из-за нашего `disconnect()`. Клиент к этому моменту уже помечен
+   * `isConnected = false`; `McpManager` по этому сигналу обновляет статус
+   * сервера и публикует `mcp.updated` (`action: 'status'`).
+   */
+  onTransportClose?: (() => void) | undefined;
 }
 
 /**
@@ -346,6 +353,10 @@ export class McpClient {
   private readonly _fetch: typeof fetch | undefined;
   /** PROP-100: живой резолвер сетевой политики для пиннинга адреса (MCP-HTTP). */
   private readonly _networkPolicy: (() => Promise<McpNetworkPolicy | undefined>) | undefined;
+  /** Обрыв транспорта (см. `McpClientOptions.onTransportClose`). */
+  private readonly _onTransportClose: (() => void) | undefined;
+  /** Идёт наш собственный `disconnect()` — `onclose` транспорта не считаем обрывом. */
+  private _closing = false;
   /**
    * Workstream C: общий in-flight reconnect после истечения MCP-сессии.
    * Параллельные вызовы ждут один и тот же цикл disconnect→connect.
@@ -364,6 +375,7 @@ export class McpClient {
     this._attachmentLimits = opts.attachmentLimits ?? {};
     this._fetch = opts.fetch;
     this._networkPolicy = opts.networkPolicy;
+    this._onTransportClose = opts.onTransportClose;
   }
 
   get name(): string {
@@ -417,10 +429,30 @@ export class McpClient {
   }
 
   async disconnect(): Promise<void> {
-    await this._cleanup();
+    this._closing = true;
+    try {
+      await this._cleanup();
+    } finally {
+      this._closing = false;
+    }
     this._tools = [];
     this._connected = false;
     info(`MCP`, `Отключён сервер "${this._name}"`);
+  }
+
+  /**
+   * Транспорт закрыт не нами (stdio-процесс умер, HTTP-сессия закрыта SDK):
+   * клиент больше не подключён. Сообщаем наружу (`McpManager` обновит статус).
+   */
+  private _handleTransportClose(): void {
+    if (this._closing || !this._connected) return;
+    this._connected = false;
+    warning('MCP', `Соединение с сервером "${this._name}" закрыто транспортом`);
+    try {
+      this._onTransportClose?.();
+    } catch (err) {
+      warning('MCP', `onTransportClose "${this._name}": ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
 
   async callTool(
@@ -576,6 +608,10 @@ export class McpClient {
     });
 
     const client = new Client({ name: 'synth-core', version: SYNTH_VERSION }, { capabilities: {} });
+    // Обрыв транспорта (умер процесс / закрылась HTTP-сессия) — фиксируем
+    // `isConnected = false` и уведомляем менеджер. `onclose` при нашем
+    // `disconnect()` отсекается флагом `_closing`.
+    client.onclose = () => this._handleTransportClose();
 
     await client.connect(transport);
     this._client = client;
@@ -723,6 +759,7 @@ export class McpClient {
     });
 
     const client = new Client({ name: 'synth-core', version: SYNTH_VERSION }, { capabilities: {} });
+    client.onclose = () => this._handleTransportClose();
 
     await client.connect(transport);
     this._client = client;

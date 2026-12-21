@@ -18,7 +18,8 @@
   текстовую заглушку-счётчик (`mcpAttachmentsOnlyText`, пока литеральная строка — ключ
   `tool.mcp_attachments_only` зарезервирован в комментарии). Текст результата по-прежнему
   проходит матрицу доверия/IPI, а байты — нет (как пользовательские вложения).
-- Circuit breaker: 5 ошибок → блокировка на 60 c (`engine/mcp/manager.ts`).
+- Circuit breaker: 5 ошибок подключения → блокировка на 60 c (`engine/mcp/manager.ts`; счётчик — отдельная карта `_failures`, поэтому учитываются и неудачные `connectServer`, когда записи в `_servers` ещё нет).
+- **Статус сервера и его живое обновление.** `getServerStatus` — `connected` | `error` | `circuit-open` | `disconnected` (`disconnected` — ещё не подключался или штатно отключён; после рестарта инстанса это норма, не ошибка). Слушатель `setStatusListener` (провод — `server/app/deps.ts`) публикует `mcp.updated { action: 'status', name, status }` в инстансный канал при фактической смене статуса (connect/disconnect/ошибка/breaker/обрыв транспорта — `McpClient` зовёт `onTransportClose` на `onclose` SDK, не на нашем `disconnect()`).
 - Тулы регистрируются с префиксом `{serverName}_{toolName}` и capability
   `ToolCapability.MCP`; деобфускация аргументов — в `execute` через `ObfuscationMapStore`.
 - **Advisory-скан описаний (ADR-146).** При регистрации тулов `registerTools` прогоняет словарный

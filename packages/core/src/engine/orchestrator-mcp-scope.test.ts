@@ -379,7 +379,9 @@ describe('ChatOrchestrator — per-session MCP scope (ADR-071 §2.1)', () => {
     const srvB = servers.find((s) => s.name === 'srvB')!;
 
     expect(srvA).toMatchObject({ level: 'system', enabled: false, reason: 'session_optout', status: 'disabled' });
-    expect(srvB).toMatchObject({ level: 'system', enabled: true, status: 'error' });
+    // Сервер ещё не подключался (соединения MCP поднимаются лениво, в начале хода) —
+    // это `disconnected`, а не `error`.
+    expect(srvB).toMatchObject({ level: 'system', enabled: true, status: 'disconnected' });
     // ADR-071 §2.6: поля для таблицы «MCP» в статистике (автор/тулы).
     expect(srvA.author).toBeNull();
     expect(srvA.tools).toEqual([]);
@@ -514,7 +516,7 @@ describe('ChatOrchestrator — per-session MCP scope (ADR-071 §2.1)', () => {
     const ownServers = await orchestrator.resolveMcpServers(own);
     const projSrv = ownServers.find((s) => s.name === 'projSrv');
     // Свой проект: уровень `project`, включён без сессионного сида и явного включения.
-    expect(projSrv).toMatchObject({ level: 'project', enabled: true, origin: 'project', status: 'error' });
+    expect(projSrv).toMatchObject({ level: 'project', enabled: true, origin: 'project', status: 'disconnected' });
     expect(projSrv!.reason).toBeUndefined();
     // В промпт/API сервер идёт коротким именем (оно же — ключ менеджера соединений).
     expect(projSrv!.name).toBe('projSrv');

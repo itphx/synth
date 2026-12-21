@@ -1,5 +1,9 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { useMcpStore } from './mcpStore'
+import {
+  useMcpStore,
+  mcpRevisionForProjectScope,
+  mcpRevisionForSessionScope,
+} from './mcpStore'
 import { synthApi } from '@/lib/api/synthApi'
 import type { McpRegistryEntry } from '@itphx/synth-shared'
 
@@ -36,6 +40,9 @@ beforeEach(() => {
     loading: false,
     error: null,
     revision: 0,
+    projectRevisions: {},
+    sessionRevisions: {},
+    instanceRevision: 0,
     toolSettings: null,
     toolSettingsLoading: false,
     toolSettingsError: null,
@@ -103,6 +110,56 @@ describe('mcpStore.applyEvent (событие шины `mcp.updated`)', () => {
     })
     expect(useMcpStore.getState().revision).toBe(1)
     expect(useMcpStore.getState().error).toBe('network')
+  })
+})
+
+/**
+ * Транспортный статус MCP-сервера (`mcp.updated` с `action: 'status'`):
+ * подключился/упал/заблокирован circuit breaker'ом/ещё не подключался.
+ *
+ * Реестр при этом не меняется — перечитывать `GET /mcp/registry` не нужно;
+ * панели перечитывают эффективный скоуп по `instanceRevision`.
+ */
+describe('mcpStore.applyEvent — транспортный статус (`action: "status"`)', () => {
+  it('не перечитывает реестр, но поднимает instanceRevision и revision', () => {
+    useMcpStore.getState().applyEvent({ action: 'status', name: 'srv', status: 'connected' })
+
+    expect(synthApi.getMcpRegistry).not.toHaveBeenCalled()
+    expect(useMcpStore.getState().instanceRevision).toBe(1)
+    expect(useMcpStore.getState().revision).toBe(1)
+  })
+
+  it('инстансное событие (без projectId/sessionId) поднимает instanceRevision', () => {
+    vi.mocked(synthApi.getMcpRegistry).mockResolvedValue({ entries: [] })
+    useMcpStore.getState().applyEvent({ action: 'add', name: 'srv' })
+
+    expect(useMcpStore.getState().instanceRevision).toBe(1)
+  })
+
+  it('событие чужой сессии/проекта не поднимает instanceRevision', () => {
+    vi.mocked(synthApi.getMcpRegistry).mockResolvedValue({ entries: [] })
+    useMcpStore.getState().applyEvent({ action: 'enable', scope: 'session', sessionId: 's1' })
+    useMcpStore.getState().applyEvent({ action: 'enable', scope: 'project', projectId: 'p1' })
+
+    expect(useMcpStore.getState().instanceRevision).toBe(0)
+    expect(useMcpStore.getState().sessionRevisions.s1).toBe(1)
+    expect(useMcpStore.getState().projectRevisions.p1).toBe(1)
+  })
+
+  it('скоупные селекторы включают инстансные события (статус/реестр)', () => {
+    useMcpStore.getState().applyEvent({ action: 'status', name: 'srv', status: 'error' })
+    useMcpStore.getState().applyEvent({ action: 'enable', scope: 'session', sessionId: 's1' })
+    useMcpStore.getState().applyEvent({ action: 'enable', scope: 'project', projectId: 'p1' })
+
+    const state = useMcpStore.getState()
+    // Сессия s1 в проекте p1 видит все три события.
+    expect(mcpRevisionForSessionScope(state, 's1', 'p1')).toBe(3)
+    // Сессия s2 (без проекта) — только инстансное.
+    expect(mcpRevisionForSessionScope(state, 's2', null)).toBe(1)
+    // Проект p1 — инстансное + своё проектное.
+    expect(mcpRevisionForProjectScope(state, 'p1')).toBe(2)
+    // Чужой проект p2 — только инстансное.
+    expect(mcpRevisionForProjectScope(state, 'p2')).toBe(1)
   })
 })
 

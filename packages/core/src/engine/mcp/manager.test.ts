@@ -434,6 +434,56 @@ describe('McpManager', () => {
     expect(manager.getServerStatus('test-server')).toBe('error');
   });
 
+  it('слушатель статуса: connected при подключении и disconnected при отключении', async () => {
+    const events: Array<[string, string]> = [];
+    manager.setStatusListener((name, status) => events.push([name, status]));
+
+    mockClientConnected = true;
+    await manager.connectServer('test-server');
+    expect(events).toEqual([['test-server', 'connected']]);
+
+    // Повторное подключение (уже подключён) статус не меняет — события нет.
+    await manager.connectServer('test-server');
+    expect(events).toHaveLength(1);
+
+    mockClientConnected = false;
+    await manager.disconnectServer('test-server');
+    expect(manager.getServerStatus('test-server')).toBe('disconnected');
+    expect(events.at(-1)).toEqual(['test-server', 'disconnected']);
+  });
+
+  it('ошибка подключения: статус error, с 5-й попытки — circuit-open (breaker считает и без записи в _servers)', async () => {
+    const events: Array<[string, string]> = [];
+    manager.setStatusListener((name, status) => events.push([name, status]));
+    mockClientConnect.mockRejectedValue(new Error('boom'));
+
+    for (let i = 0; i < 4; i++) {
+      await expect(manager.connectServer('test-server')).rejects.toThrow('boom');
+      expect(manager.getServerStatus('test-server')).toBe('error');
+    }
+    await expect(manager.connectServer('test-server')).rejects.toThrow('boom');
+    expect(manager.getServerStatus('test-server')).toBe('circuit-open');
+    expect(events).toEqual([
+      ['test-server', 'error'],
+      ['test-server', 'circuit-open'],
+    ]);
+
+    // Открытый breaker не даёт снова дёргать connectServer в ходе.
+    const callsBefore = mockClientConnect.mock.calls.length;
+    await manager.ensureToolsLoaded(['test-server'], registry);
+    expect(mockClientConnect.mock.calls.length).toBe(callsBefore);
+  });
+
+  it('успешное подключение сбрасывает счётчик ошибок после серии неудач', async () => {
+    mockClientConnect.mockRejectedValueOnce(new Error('boom'));
+    await expect(manager.connectServer('test-server')).rejects.toThrow('boom');
+    expect(manager.getServerStatus('test-server')).toBe('error');
+
+    mockClientConnected = true;
+    await manager.connectServer('test-server');
+    expect(manager.getServerStatus('test-server')).toBe('connected');
+  });
+
   it('callTool вызывает инструмент по полному имени', async () => {
     mockClientConnected = true;
     mockClientCallTool.mockResolvedValueOnce({ content: 'result from tool1', isError: false });

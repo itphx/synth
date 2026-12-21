@@ -1590,6 +1590,7 @@ export const dict = {
   'rightPanel.stats.mcpLevel.session': 'сессионный',
   'rightPanel.stats.mcpStatus.connected': 'подключён',
   'rightPanel.stats.mcpStatus.error': 'ошибка',
+  'rightPanel.stats.mcpStatus.disconnected': 'не подключён',
   'rightPanel.stats.mcpStatus.disabled': 'отключён',
   'rightPanel.stats.mcpStatus.circuit-open': 'circuit-open',
   'rightPanel.stats.mcpReason.session_optout': 'opt-out в сессии',

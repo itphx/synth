@@ -176,7 +176,7 @@ beforeEach(() => {
   useProjectsStore.setState({ projects: [project()] as never })
   useAuthStore.setState({ user: { id: 'u1', username: 'owner', roles: [] } as never })
   // Сторы событий — в исходное состояние.
-  useMcpStore.setState({ revision: 0, projectRevisions: {}, sessionRevisions: {} })
+  useMcpStore.setState({ revision: 0, projectRevisions: {}, sessionRevisions: {}, instanceRevision: 0 })
   useSkillsStore.setState({
     skills: null,
     bundles: null,
@@ -184,6 +184,7 @@ beforeEach(() => {
     revision: 0,
     projectRevisions: {},
     sessionRevisions: {},
+    instanceRevision: 0,
   })
 })
 
@@ -245,6 +246,30 @@ describe('ProjectTab — событие шины обновляет скоуп �
     await act(async () => {})
 
     expect(mocks.getProjectMcp.mock.calls.length).toBe(mcpBefore)
+  })
+
+  it('mcp.updated инстансного уровня (статус/реестр) перечитывает MCP-скоуп проекта', async () => {
+    await renderTab()
+    const mcpBefore = mocks.getProjectMcp.mock.calls.length
+
+    await act(async () => {
+      useMcpStore.getState().applyEvent({ action: 'status', name: 'srvB', status: 'connected' })
+    })
+    await act(async () => {})
+
+    expect(mocks.getProjectMcp.mock.calls.length).toBe(mcpBefore + 1)
+  })
+
+  it('skills.updated инстансного уровня перечитывает проектный скоуп скиллов', async () => {
+    await renderTab()
+    const before = mocks.getProjectSkills.mock.calls.length
+
+    await act(async () => {
+      useSkillsStore.getState().applyEvent({ action: 'create', name: 'new-skill' })
+    })
+    await act(async () => {})
+
+    expect(mocks.getProjectSkills.mock.calls.length).toBe(before + 1)
   })
 
   it('project.updated своего проекта (новый updated_at) перечитывает оба скоупа', async () => {

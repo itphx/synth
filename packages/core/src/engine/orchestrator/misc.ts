@@ -106,16 +106,20 @@ export function toolPredicate(
 
 /**
  * ADR-071 §2.2: статус MCP-сервера для API/промпта. Отключённый сервер —
- * `disabled`; иначе — состояние менеджера (`circuit-open`/`connected`/`error`).
+ * `disabled`; иначе — состояние менеджера (`circuit-open`/`connected`/`error`/
+ * `disconnected`). `disconnected` (сервер ещё ни разу не подключался — после
+ * рестарта инстанса это норма) — отдельный статус, а не `error`: иначе UI
+ * рисует «ошибка» у здорового сервера до первого хода.
  */
 export function resolveMcpServerStatus(
   source: OrchestratorDepsSource,
   name: string,
   enabled: boolean,
-): 'disabled' | 'circuit-open' | 'connected' | 'error' {
+): 'disabled' | 'circuit-open' | 'connected' | 'error' | 'disconnected' {
   if (!enabled) return 'disabled';
   const raw = source.mcpManager?.getServerStatus(name);
-  return raw === 'circuit-open' ? 'circuit-open' : raw === 'connected' ? 'connected' : 'error';
+  if (raw === 'circuit-open' || raw === 'connected' || raw === 'disconnected') return raw;
+  return 'error';
 }
 
 /**

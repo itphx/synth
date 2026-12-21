@@ -87,6 +87,9 @@ import {
   proxyPasswordProfileNames,
 } from '../../security/instance-secrets-bootstrap.js';
 import { warning } from '../../logger.js';
+// Событие реестра MCP (`mcp.updated`): смена транспортного статуса сервера
+// (`action: 'status'`) публикуется тем же швом, что и мутации реестра.
+import { publishMcpUpdated } from '../../events/mcp-events.js';
 import { SkillService } from '../../engine/skills/service.js';
 import { SnippetService } from '../../engine/snippets/service.js';
 import { resolveProjectSkillSeed } from '../../engine/skills/seed.js';
@@ -545,6 +548,13 @@ export async function createStandaloneDeps(
   // F-P4: хук удаления сессии опубликует `session.updated` детям (ссылка
   // late-bound — шина создаётся после менеджера сессий).
   sessionDeleteEventBusRef.bus = eventBus;
+  // Смена транспортного статуса MCP-сервера (подключён / ошибка / circuit-open
+  // / не подключался) → `mcp.updated` (`action: 'status'`, инстансный канал):
+  // панели «Сессия» / «Проект» / «Статистика» перечитывают эффективный скоуп
+  // без перезагрузки страницы. Payload — только имя и статус (без секретов).
+  mcpManager.setStatusListener((name, status) => {
+    publishMcpUpdated(eventBus, { action: 'status', name, status });
+  });
 
   // ADR-095 (шаг 6): фоновые прогоны и уведомления — отдельный доменный
   // сборщик (`app/background-runs.ts`): доставка завершения фонового прогона

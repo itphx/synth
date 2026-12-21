@@ -68,6 +68,8 @@ export interface McpChangedInfo {
    * `undefined` — скоуп в событие не передан (изменение целиком/`policy`).
    */
   scopeId?: string | null;
+  /** Транспортный статус сервера — только для `action: 'status'` (без секретов). */
+  status?: 'connected' | 'error' | 'circuit-open' | 'disconnected';
 }
 
 /**
@@ -97,6 +99,9 @@ export function publishMcpUpdated(
   // PROP-146: скоуп записи — `null` (instance) тоже значимо, поэтому проверяем
   // именно `undefined`.
   if (info.scopeId !== undefined) data.scopeId = info.scopeId;
+  // Транспортный статус (`action: 'status'`) — только состояние соединения,
+  // никакого конфига/секретов.
+  if (info.status !== undefined) data.status = info.status;
   bus.publishInstance('mcp.updated', data);
 }
 

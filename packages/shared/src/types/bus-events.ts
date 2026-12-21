@@ -555,9 +555,13 @@ export type AgentsUpdatedEventData = {
  * - `policy` — изменена **политика** MCP (`PUT`/`DELETE /settings/mcp-policy`,
  *   `/settings/mcp-network-policy`, `/settings/tools-policy`,
  *   `/settings/tools-disabled`): состав реестра тот же, изменился эффективный
- *   MCP-скоуп — что уходит модели и куда разрешён сетевой доступ.
+ *   MCP-скоуп — что уходит модели и куда разрешён сетевой доступ;
+ * - `status` — изменился транспортный статус сервера (подключён / ошибка /
+ *   circuit-open / ещё не подключался): состав реестра тот же, меняется
+ *   состояние соединения (`status` в payload). Публикует `McpManager` через
+ *   слушатель статусов (`server/app/deps.ts`), а не путь мутации реестра.
  */
-export type McpChangeAction = 'add' | 'update' | 'remove' | 'enable' | 'import' | 'policy';
+export type McpChangeAction = 'add' | 'update' | 'remove' | 'enable' | 'import' | 'policy' | 'status';
 
 /**
  * Область уровневой операции MCP — поле `scope` события `mcp.updated`.
@@ -595,6 +599,12 @@ export type McpUpdatedEventData = {
    * целиком) или источник ещё не различает скоуп.
    */
   scopeId?: string | null;
+  /**
+   * Транспортный статус сервера — только для `action: 'status'` (смена
+   * состояния соединения). Значение то же, что у `McpServerEffective.status`:
+   * `connected` | `error` | `circuit-open` | `disconnected`.
+   */
+  status?: 'connected' | 'error' | 'circuit-open' | 'disconnected';
 };
 
 /**

@@ -163,7 +163,7 @@ beforeEach(() => {
     selectedProviderName: null,
     selectedModelName: null,
   })
-  useMcpStore.setState({ revision: 0, projectRevisions: {}, sessionRevisions: {} })
+  useMcpStore.setState({ revision: 0, projectRevisions: {}, sessionRevisions: {}, instanceRevision: 0 })
   useSkillsStore.setState({
     skills: null,
     bundles: null,
@@ -171,6 +171,7 @@ beforeEach(() => {
     revision: 0,
     projectRevisions: {},
     sessionRevisions: {},
+    instanceRevision: 0,
   })
 })
 
@@ -232,6 +233,42 @@ describe('SessionSettingsTab — событие шины обновляет ск
     await act(async () => {})
 
     expect(mocks.getSessionMcpEffective.mock.calls.length).toBe(before)
+  })
+
+  it('mcp.updated — смена транспортного статуса сервера — перечитывает список (instance)', async () => {
+    await renderTab()
+    const before = mocks.getSessionMcpEffective.mock.calls.length
+
+    await act(async () => {
+      useMcpStore.getState().applyEvent({ action: 'status', name: 'gitea', status: 'connected' })
+    })
+    await act(async () => {})
+
+    expect(mocks.getSessionMcpEffective.mock.calls.length).toBe(before + 1)
+  })
+
+  it('mcp.updated инстансного уровня (сервер добавили/включили в реестре) — перечитывает список', async () => {
+    await renderTab()
+    const before = mocks.getSessionMcpEffective.mock.calls.length
+
+    await act(async () => {
+      useMcpStore.getState().applyEvent({ action: 'add', name: 'new-srv' })
+    })
+    await act(async () => {})
+
+    expect(mocks.getSessionMcpEffective.mock.calls.length).toBe(before + 1)
+  })
+
+  it('skills.updated инстансного уровня (скилл добавлен в реестр) — перечитывает список', async () => {
+    await renderTab()
+    const before = mocks.getSessionSkills.mock.calls.length
+
+    await act(async () => {
+      useSkillsStore.getState().applyEvent({ action: 'create', name: 'new-skill' })
+    })
+    await act(async () => {})
+
+    expect(mocks.getSessionSkills.mock.calls.length).toBe(before + 1)
   })
 
   it('session.updated этой сессии (новый updated_at) перечитывает оба списка', async () => {

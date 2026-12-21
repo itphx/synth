@@ -101,6 +101,9 @@ describe('transportStore dispatcher: mcp.updated', () => {
       loading: false,
       error: null,
       revision: 0,
+      projectRevisions: {},
+      sessionRevisions: {},
+      instanceRevision: 0,
     })
   })
 
@@ -165,5 +168,14 @@ describe('transportStore dispatcher: mcp.updated', () => {
 
     expect(useUIStore.getState().toolsDisabledTick).toBe(0)
     expect(useMcpStore.getState().revision).toBe(2)
+  })
+
+  it('`action: "status"` (смена транспортного статуса) — без перечитывания реестра, но instanceRevision растёт', () => {
+    dispatch(makeEvent('mcp.updated', { action: 'status', name: 'srv', status: 'connected' }, 'instance'))
+
+    expect(useMcpStore.getState().revision).toBe(1)
+    expect(useMcpStore.getState().instanceRevision).toBe(1)
+    // Реестр не менялся — лишнего запроса нет.
+    expect(apiMocks.getMcpRegistry).not.toHaveBeenCalled()
   })
 })

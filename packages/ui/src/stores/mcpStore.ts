@@ -73,6 +73,15 @@ interface McpStore {
   projectRevisions: Record<string, number>
   /** Счётчики изменений MCP **по сессиям** (`mcp.updated` со `scope: 'session'`). */
   sessionRevisions: Record<string, number>
+  /**
+   * Счётчик изменений **инстансного уровня**: событие `mcp.updated` без
+   * `projectId`/`sessionId` — реестр, политика или **транспортный статус**
+   * сервера (`action: 'status'`). По нему перечитывают эффективный скоуп
+   * панели сессии и проекта: добавление/удаление/включение сервера в реестре
+   * (другим пользователем/клиентом) и смена статуса подключения — тоже повод
+   * обновить список, а не только `scope: 'session'/'project'`.
+   */
+  instanceRevision: number
 
   fetchRegistry: () => Promise<void>
   /**
@@ -163,7 +172,10 @@ function mcpErrorText(err: unknown, fallbackKey: string): string {
  * (`{action, name?, scope?, projectId?, sessionId?}`), а компоненты/тесты могут
  * дать только область. Обязательным остаётся сам сигнал — вызов `applyEvent()`.
  */
-export type McpEventScope = Partial<McpUpdatedEventData>
+export type McpEventScope = Partial<Omit<McpUpdatedEventData, 'action'>> & {
+  /** Вид мутации (строка из payload события; `'status'` — только статус сервера). */
+  action?: string
+}
 
 export const useMcpStore = create<McpStore>((set, get) => ({
   registry: null,
@@ -187,6 +199,7 @@ export const useMcpStore = create<McpStore>((set, get) => ({
   revision: 0,
   projectRevisions: {},
   sessionRevisions: {},
+  instanceRevision: 0,
 
   fetchRegistry: async () => {
     set({ loading: true, error: null })
@@ -201,6 +214,9 @@ export const useMcpStore = create<McpStore>((set, get) => ({
   applyEvent: (info) => {
     const projectId = info?.projectId
     const sessionId = info?.sessionId
+    // Инстансный уровень: событие без projectId/sessionId (реестр, политика,
+    // status сервера). Не-инстансные события scoped идут только в свои счётчики.
+    const instanceLevel = !projectId && !sessionId
     // Счётчики поднимаются всегда (общий `revision`), scoped — только когда в
     // событии есть соответствующий id: панель чужого проекта/сессии не должна
     // перечитываться (её селектор не меняется).
@@ -212,7 +228,11 @@ export const useMcpStore = create<McpStore>((set, get) => ({
       sessionRevisions: sessionId
         ? { ...s.sessionRevisions, [sessionId]: (s.sessionRevisions[sessionId] ?? 0) + 1 }
         : s.sessionRevisions,
+      instanceRevision: instanceLevel ? s.instanceRevision + 1 : s.instanceRevision,
     }))
+    // Транспортный статус (`action: 'status'`) реестр не меняет — перечитывать
+    // `/mcp/registry` не нужно; панели ориентируются на `instanceRevision`.
+    if (info?.action === 'status') return
     // В событии нет тяжёлых данных (в конфиге MCP бывают секреты) — сигнал
     // означает «перечитай реестр». Отдельного «выбранного/редактируемого»
     // элемента у стора нет: `editing`/`deleteTarget` живут в
@@ -415,4 +435,35 @@ export function useMcpRevisionForProject(projectId: string | null | undefined): 
 /** Хук-обёртка над `mcpRevisionForSession` (подписка точечная). */
 export function useMcpRevisionForSession(sessionId: string | null | undefined): number {
   return useMcpStore((s) => mcpRevisionForSession(s, sessionId))
+}
+
+/**
+ * Revision MCP-скоупа **сессии** с учётом инстансных событий и событий проекта
+ * сессии: `instanceRevision + sessionRevisions[sessionId] + projectRevisions[projectId]`.
+ *
+ * Нужен панелям сессии: эффективный список серверов зависит и от реестра
+ * инстанса (сервер добавили/удалили/включили/подключили), и от скоупа проекта,
+ * и от собственного скоупа сессии.
+ */
+export function mcpRevisionForSessionScope(
+  store: Pick<McpStore, 'instanceRevision' | 'sessionRevisions' | 'projectRevisions'>,
+  sessionId: string | null | undefined,
+  projectId: string | null | undefined,
+): number {
+  return (
+    store.instanceRevision +
+    (sessionId ? (store.sessionRevisions[sessionId] ?? 0) : 0) +
+    (projectId ? (store.projectRevisions[projectId] ?? 0) : 0)
+  )
+}
+
+/**
+ * Revision MCP-скоупа **проекта** с учётом инстансных событий:
+ * `instanceRevision + projectRevisions[projectId]`.
+ */
+export function mcpRevisionForProjectScope(
+  store: Pick<McpStore, 'instanceRevision' | 'projectRevisions'>,
+  projectId: string | null | undefined,
+): number {
+  return store.instanceRevision + (projectId ? (store.projectRevisions[projectId] ?? 0) : 0)
 }

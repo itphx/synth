@@ -221,7 +221,7 @@ function catalogFirstSentence(text: string | undefined): string {
 }
 
 /** ADR-071 §2.2: статус MCP-сервера в блоке `mcp.status`. */
-export type ComposerMcpServerStatus = 'connected' | 'error' | 'disabled' | 'circuit-open';
+export type ComposerMcpServerStatus = 'connected' | 'error' | 'disabled' | 'circuit-open' | 'disconnected';
 
 /**
  * ADR-071 §2.2: данные инструмента MCP-сервера. В блок `mcp.servers` не
@@ -1248,9 +1248,9 @@ export class SystemPromptComposer {
 
   /**
    * ADR-071 §2.2: volatile-блок `mcp.status` — статус подключения по каждому
-   * серверу (`connected`/`error`/`disabled`/`circuit-open`). Для `disabled`
-   * добавляется причина (opt-out сессии / не разрешён проектом / не включён
-   * по умолчанию).
+   * серверу (`connected`/`error`/`disabled`/`circuit-open`/`disconnected`). Для
+   * `disabled` добавляется причина (opt-out сессии / не разрешён проектом / не
+   * включён по умолчанию).
    */
   private _buildMcpStatusBlock(servers: ComposerMcpServer[], lang: string): string {
     const en = lang === 'en';

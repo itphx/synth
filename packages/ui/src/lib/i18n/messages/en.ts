@@ -1617,6 +1617,7 @@ export const dict = {
   'rightPanel.stats.mcpLevel.session': 'session',
   'rightPanel.stats.mcpStatus.connected': 'connected',
   'rightPanel.stats.mcpStatus.error': 'error',
+  'rightPanel.stats.mcpStatus.disconnected': 'not connected',
   'rightPanel.stats.mcpStatus.disabled': 'disabled',
   'rightPanel.stats.mcpStatus.circuit-open': 'circuit-open',
   'rightPanel.stats.mcpReason.session_optout': 'session opt-out',

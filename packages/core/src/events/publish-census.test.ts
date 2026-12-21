@@ -104,9 +104,11 @@ const RESOURCES: Readonly<Record<Resource, ResourceSpec>> = {
     event: 'mcp.updated',
     identifiers: ['publishMcpUpdated', 'mcpChangedPublisher', 'McpChangedHook'],
     markers: ['onMcpChanged?.', 'publishMcpUpdated(', 'mcpChangedPublisher('],
-    infrastructure: ['events/mcp-events.ts', 'index.ts'],
+    infrastructure: ['events/mcp-events.ts', 'index.ts', 'server/app/deps.ts'],
     // 3 точки: реестр MCP, проектный скоуп и политика/доступность инструментов
     // (`settings/tools-policy|mcp-policy|mcp-network-policy|tools-disabled`).
+    // `server/app/deps.ts` — провод транспортного статуса (`action: 'status'`)
+    // со слушателя `McpManager` в шину.
     wiring: { snippet: 'mcpChangedPublisher(eventBus)', count: 3 },
   },
   skills: {
