@@ -66,6 +66,7 @@ type Resource =
   | 'models'
   | 'execution'
   | 'credentials'
+  | 'secrets'
   | 'memory'
   | 'webhooks'
   | 'dictionaries'
@@ -165,6 +166,23 @@ const RESOURCES: Readonly<Record<Resource, ResourceSpec>> = {
     // HTTP-контур слоя внешних доступов (`/api/v2/oauth`) монтируется ровно
     // один раз на приложение.
     wiring: { snippet: 'credentialsChangedPublisher(eventBus)', count: 1 },
+  },
+  secrets: {
+    event: 'secretsupdated',
+    identifiers: ['publishSecretsUpdated', 'secretsChangedPublisher', 'SecretsChangedHook'],
+    markers: [
+      'onSecretsChanged?.',
+      'publishSecretsUpdated(',
+      'secretsChangedPublisher(',
+      // Локальный помощник мутаций (`notifySecretsChanged`): есть и в
+      // HTTP-фабрике (`createSecretsRoutes`), и в каждом write-туле
+      // `synth_secret_*` — внутри вызывает `publishSecretsUpdated`.
+      'notifySecretsChanged(',
+    ],
+    infrastructure: ['events/secrets-events.ts', 'index.ts'],
+    // Одна точка в каждой точке сборки (core standalone + managed backend):
+    // HTTP-контур слоя секретов (`/api/v2/secrets`) монтируется ровно один раз.
+    wiring: { snippet: 'secretsChangedPublisher(eventBus)', count: 1 },
   },
   memory: {
     event: 'memory.updated',
@@ -446,6 +464,23 @@ const WRITE_PATHS: readonly WritePath[] = [
   { file: 'server/routes/oauth.ts', key: 'createOAuthRoutes DELETE /credentials/:id', resource: 'credentials' },
   { file: 'server/routes/oauth.ts', key: 'createOAuthRoutes POST /credentials/:id/bind', resource: 'credentials' },
 
+  // ── Слой секретов vault: `secretsupdated` (инстансный канал) ──────────
+  // ADR-151/PROP-145: мутации vault — HTTP-контур и тулы `synth_secret_*`;
+  // ротация мастер-ключа в контур не входит (перешифровка, состав vault не
+  // меняется — OUT_OF_SCOPE_WRITE_PATHS).
+  { file: 'server/routes/secrets.ts', key: 'createSecretsRoutes POST /', resource: 'secrets' },
+  { file: 'server/routes/secrets.ts', key: 'createSecretsRoutes PATCH /:id', resource: 'secrets' },
+  { file: 'server/routes/secrets.ts', key: 'createSecretsRoutes POST /:id/rotate', resource: 'secrets' },
+  { file: 'server/routes/secrets.ts', key: 'createSecretsRoutes POST /:id/revoke', resource: 'secrets' },
+  { file: 'server/routes/secrets.ts', key: 'createSecretsRoutes POST /:id/restore', resource: 'secrets' },
+  { file: 'server/routes/secrets.ts', key: 'createSecretsRoutes DELETE /:id', resource: 'secrets' },
+  { file: 'engine/tools/instance-secrets.ts', key: 'tool synth_secret_create', resource: 'secrets' },
+  { file: 'engine/tools/instance-secrets.ts', key: 'tool synth_secret_update', resource: 'secrets' },
+  { file: 'engine/tools/instance-secrets.ts', key: 'tool synth_secret_rotate', resource: 'secrets' },
+  { file: 'engine/tools/instance-secrets.ts', key: 'tool synth_secret_revoke', resource: 'secrets' },
+  { file: 'engine/tools/instance-secrets.ts', key: 'tool synth_secret_restore', resource: 'secrets' },
+  { file: 'engine/tools/instance-secrets.ts', key: 'tool synth_secret_delete', resource: 'secrets' },
+
   // ── Память инстанса: `memory.updated` (инстансный канал) ────────────────
   // Писателей у памяти два: **портал** (`createMemoryRoutes`) и **плагин**
   // (`facade.memory` — тулы `memory_write`/`memory_forget`/`memory_consolidate`/
@@ -575,6 +610,12 @@ const OUT_OF_SCOPE_WRITE_PATHS: readonly SkippedWritePath[] = [
   // Провайдеры: загрузка иконки и проба — записи нет.
   { file: 'server/routes/providers.ts', key: 'createProviderRoutes POST /fetch-icon', why: 'загрузка иконки провайдера, в каталог не пишет' },
   { file: 'server/routes/providers.ts', key: 'createProviderRoutes POST /:name/test', why: 'проба соединения (POST по природе операции), записи нет' },
+
+  // Секреты: чтения и ротация мастер-ключа — не мутация состава vault.
+  { file: 'engine/tools/instance-secrets.ts', key: 'tool synth_secret_list', why: 'только чтение' },
+  { file: 'engine/tools/instance-secrets.ts', key: 'tool synth_secret_get', why: 'только чтение' },
+  { file: 'engine/tools/instance-secrets.ts', key: 'tool synth_secret_refs', why: 'только чтение' },
+  { file: 'server/routes/secrets.ts', key: 'createSecretsRoutes POST /rotate-master-key', why: 'перешифровка мастер-ключом: метаданные и состав vault не меняются' },
 
   // Плагины: выдача server-scoped токена пишет **реестр service-key** и отдаёт
   // секрет (`synth_svc_…`) — реестр плагинов при этом не меняется (состав

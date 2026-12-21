@@ -163,6 +163,11 @@ export type { ModelsChangedInfo, ModelsChangedHook } from './events/models-event
 // (инстансный канал) — общий шов write-путей `createOAuthRoutes`.
 export { publishCredentialsUpdated, credentialsChangedPublisher } from './events/credentials-events.js';
 export type { CredentialsChangedInfo, CredentialsChangedHook } from './events/credentials-events.js';
+// Слой секретов vault (ADR-151/PROP-145): единое событие `secrets.updated`
+// (инстансный канал) — общий шов HTTP-контура `createSecretsRoutes` и тулов
+// `synth_secret_*`.
+export { publishSecretsUpdated, secretsChangedPublisher } from './events/secrets-events.js';
+export type { SecretsChangedInfo, SecretsChangedHook } from './events/secrets-events.js';
 // Каталог профилей исполнения (ADR-135): единое событие `execution.updated`
 // (инстансный канал) — общий шов роутов настроек исполнения и роутов пулов.
 export { publishExecutionUpdated, executionChangedPublisher } from './events/execution-events.js';

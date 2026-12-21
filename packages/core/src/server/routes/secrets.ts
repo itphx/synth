@@ -75,6 +75,7 @@ import {
 } from '@itphx/synth-shared';
 import type {
   SecurityAuditAction,
+  SecretsChangeAction,
   VaultSecretKind,
   VaultSecretMeta,
   VaultSecretScopeRef,
@@ -119,6 +120,9 @@ import type {
 } from '../../security/secret-rename.js';
 import { paginate, parseBoundedInt } from '../pagination.js';
 import { checkServiceProjectProjection } from '../service-scope.js';
+// Событие `secrets.updated` (инстансный канал): единый шов с тулами
+// `synth_secret_*` — панель «Секреты» перечитывает списки без перезагрузки.
+import type { SecretsChangedHook } from '../../events/secrets-events.js';
 
 /** Тип middleware, совпадающий с core/backend AuthKit (оба на createMiddleware). */
 type Middleware = ReturnType<typeof createMiddleware>;
@@ -294,6 +298,13 @@ export interface SecretsRoutesOptions {
     preview(request: SecretRenameRequest): Promise<SecretRenamePreview>;
     propagate(request: SecretRenameRequest): Promise<SecretRenameResult>;
   };
+  /**
+   * ADR-151/PROP-145: слой секретов изменён (создание/правка/ротация/отзыв/
+   * возврат/удаление) — хук публикации `secrets.updated` в инстансный канал
+   * шины. В payload — только вид мутации, скоуп и id записи (ни значения, ни
+   * маски, ни имени); не задан — событие не публикуется.
+   */
+  onSecretsChanged?: SecretsChangedHook;
 }
 
 /**
@@ -410,6 +421,20 @@ export function createSecretsRoutes(
     if (options.resolveActor) return options.resolveActor(c);
     const user = c.get('user' as never) as { id?: string } | undefined;
     return user?.id ?? 'local';
+  };
+
+  /**
+   * Уведомить подписчиков о мутации vault (`secrets.updated`, инстансный
+   * канал): только вид мутации, скоуп и id записи — ни значения, ни маски,
+   * ни имени секрета в событие не идёт (инвариант 13).
+   */
+  const notifySecretsChanged = (action: SecretsChangeAction, meta: VaultSecretMeta): void => {
+    options.onSecretsChanged?.({
+      action,
+      scope: meta.scope,
+      projectId: meta.projectId,
+      secretId: meta.id,
+    });
   };
 
   const forbidden = (c: Context) =>
@@ -780,6 +805,7 @@ export function createSecretsRoutes(
     }
 
     await recordAudit(c, 'create', null, auditSnapshot(meta));
+    notifySecretsChanged('create', meta);
     return c.json(meta, 201);
   });
 
@@ -904,6 +930,7 @@ export function createSecretsRoutes(
     if (!meta) return notFound(c, id);
 
     await recordAudit(c, 'update', auditSnapshot(before), auditSnapshot(meta));
+    notifySecretsChanged('update', meta);
 
     // ADR-153 §5: распространение переименования на историю сессий (значений
     // в ответе и журнале нет — только имена/id и числа). Лимит уже проверен.
@@ -989,6 +1016,7 @@ export function createSecretsRoutes(
 
     // `rotate` — замена материала: в журнале только адрес записи (значения нет).
     await recordAudit(c, 'rotate', auditSnapshot(before), auditSnapshot(meta));
+    notifySecretsChanged('rotate', meta);
     return c.json(meta);
   });
 
@@ -1018,6 +1046,7 @@ export function createSecretsRoutes(
 
     // Журнал: `revoke` — состояние меняется, значения в записи нет.
     await recordAudit(c, 'revoke', auditSnapshot(before), auditSnapshot(meta));
+    notifySecretsChanged('revoke', meta);
     return c.json(meta);
   });
 
@@ -1050,6 +1079,7 @@ export function createSecretsRoutes(
       ...(auditSnapshot(meta) as Record<string, unknown>),
       reason: 'restore',
     });
+    notifySecretsChanged('restore', meta);
     return c.json(meta);
   });
 
@@ -1089,6 +1119,7 @@ export function createSecretsRoutes(
     if (!removed) return notFound(c, id);
 
     await recordAudit(c, 'remove', auditSnapshot(meta), null);
+    notifySecretsChanged('delete', meta);
     return c.body(null, 204);
   });
 

@@ -1707,3 +1707,83 @@ describe('Secrets API (PROP-145 шаг 2b)', () => {
     expect(stranger.status).toBe(403);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Событие `secrets.updated` (ADR-151/PROP-145): мутация vault → хук публикации
+// ---------------------------------------------------------------------------
+
+describe('Secrets API — onSecretsChanged (событие secrets.updated)', () => {
+  it('create/update/rotate/revoke/restore/delete зовут хук; значения и маски в payload нет', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'synth-secrets-events-'));
+    try {
+      const repo = new MemoryVaultSecretRepository();
+      const calls: Array<Record<string, unknown>> = [];
+      const app = new Hono();
+      app.route('/api/v2/secrets', createSecretsRoutes(
+        createMockAuth(),
+        repo,
+        {
+          dataDir: dir,
+          env: {},
+          onSecretsChanged: (info) => { calls.push(info as unknown as Record<string, unknown>); },
+        },
+      ));
+      const jsonReq = (path: string, method: string, body?: unknown) =>
+        app.request(path, {
+          method,
+          headers: {
+            Authorization: 'Bearer admin-key',
+            ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+          },
+          ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        });
+
+      const created = await jsonReq('/api/v2/secrets', 'POST', {
+        name: 'evt-secret',
+        scope: 'instance',
+        kind: 'token',
+        value: SECRET_VALUE,
+      });
+      expect(created.status).toBe(201);
+      const meta = await created.json() as { id: string; mask: string };
+
+      expect((await jsonReq(`/api/v2/secrets/${meta.id}?scope=instance`, 'PATCH', { description: 'd' })).status).toBe(200);
+      expect((await jsonReq(`/api/v2/secrets/${meta.id}/rotate?scope=instance`, 'POST', { value: ROTATED_VALUE })).status).toBe(200);
+      expect((await jsonReq(`/api/v2/secrets/${meta.id}/revoke?scope=instance`, 'POST')).status).toBe(200);
+      expect((await jsonReq(`/api/v2/secrets/${meta.id}/restore?scope=instance`, 'POST')).status).toBe(200);
+      expect((await jsonReq(`/api/v2/secrets/${meta.id}?scope=instance`, 'DELETE')).status).toBe(204);
+
+      expect(calls.map((c) => c.action)).toEqual(['create', 'update', 'rotate', 'revoke', 'restore', 'delete']);
+      for (const call of calls) {
+        expect(call).toMatchObject({ scope: 'instance', projectId: null, secretId: meta.id });
+      }
+      // В payload события — только вид мутации, скоуп и id записи: ни значения,
+      // ни маски, ни имени секрета там нет (инвариант 13).
+      const serialized = JSON.stringify(calls);
+      expect(serialized).not.toContain(SECRET_VALUE);
+      expect(serialized).not.toContain(ROTATED_VALUE);
+      expect(serialized).not.toContain(meta.mask);
+      expect(serialized).not.toContain('evt-secret');
+      expect(Object.keys(calls[0]!).sort()).toEqual(['action', 'projectId', 'scope', 'secretId']);
+    } finally {
+      await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  it('без onSecretsChanged мутации работают как раньше (хук необязателен)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'synth-secrets-events-'));
+    try {
+      const repo = new MemoryVaultSecretRepository();
+      const app = new Hono();
+      app.route('/api/v2/secrets', createSecretsRoutes(createMockAuth(), repo, { dataDir: dir, env: {} }));
+      const res = await app.request('/api/v2/secrets', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer admin-key', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'no-hook', scope: 'instance', kind: 'token', value: SECRET_VALUE }),
+      });
+      expect(res.status).toBe(201);
+    } finally {
+      await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+});

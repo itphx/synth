@@ -178,6 +178,8 @@ describe('Пользовательские инстансные события �
       'pipeline.run.node_finished',
       'pipeline.run.node_started',
       'pipeline.run.started',
+      // Слой секретов vault (ADR-151/PROP-145): payload — только действие/скоуп/id записи.
+      'secrets.updated',
       'skills.updated',
       'snippets.updated',
       // A2 «Живой обрыв связи с БД»: состояние хранилища — плашку видит любой

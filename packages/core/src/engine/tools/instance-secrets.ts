@@ -101,11 +101,16 @@ import type {
   SecretRenameResult,
 } from '../../security/secret-rename.js';
 import { formatVaultSecretToken } from '@itphx/synth-shared';
+import type { SecretsChangeAction } from '@itphx/synth-shared';
 import { paginate } from '../../server/pagination.js';
 import { isAborted, abortedResult } from './abort.js';
 import { t as sm, i18n as i18nMeta } from '../system-messages.js';
 import { argErrorResult } from './arg-error.js';
 import { isInstanceAdmin, principalOf, type InstanceAuthExtra } from './instance-auth.js';
+// Событие `secrets.updated` (инстансный канал) — тот же шов, что у HTTP-контура
+// `createSecretsRoutes`: панель «Секреты» перечитывает списки без перезагрузки.
+import { publishSecretsUpdated } from '../../events/secrets-events.js';
+import type { InstanceEventPublisherLike } from '../../events/agents-events.js';
 import { LOCAL_USER_ID } from '../../server/local-owner.js';
 import type { PrincipalExtra } from './project-resolve.js';
 import { resolveViewer } from './project-resolve.js';
@@ -137,7 +142,7 @@ export interface InstanceSecretsExtra extends PrincipalExtra, InstanceAuthExtra 
    */
   sessionManager?: SessionManager;
   /** Шина событий — `message.updated` при распространении переименования. */
-  eventBus?: SecretRenameEventSink;
+  eventBus?: SecretRenameEventSink & InstanceEventPublisherLike;
 }
 
 /** Роли сквозного чтения vault (`ADMIN`/`LEAD`/`AUDITOR`) — как у HTTP-фабрики. */
@@ -156,6 +161,24 @@ const MAX_REFS_IN_TEXT = 10;
 
 function getExtra(ctx: ToolContext): InstanceSecretsExtra {
   return (ctx.extra ?? {}) as InstanceSecretsExtra;
+}
+
+/**
+ * Опубликовать `secretsupdated` (инстансный канал) после успешной мутации vault.
+ * В payload — только вид мутации, скоуп и id записи: ни значения, ни маски,
+ * ни имени секрета в событие не идёт (инвариант 13).
+ */
+function notifySecretsChanged(
+  extra: InstanceSecretsExtra,
+  action: SecretsChangeAction,
+  meta: VaultSecretMeta,
+): void {
+  publishSecretsUpdated(extra.eventBus, {
+    action,
+    scope: meta.scope,
+    projectId: meta.projectId,
+    secretId: meta.id,
+  });
 }
 
 /** Отказ тула с машинным кодом в `metadata.code` (текст — тоже с кодом). */
@@ -768,6 +791,7 @@ export const synthSecretCreateTool: ToolDefinition = {
       before: null,
       after: vaultAuditSnapshot(meta),
     });
+    notifySecretsChanged(extra, 'create', meta);
 
     const textParams = { name: meta.name, id: meta.id, scope: meta.scope, state: meta.state };
     const key = meta.state === 'pending' ? 'secrets.create.pending' : 'secrets.create.created';
@@ -896,6 +920,7 @@ export const synthSecretUpdateTool: ToolDefinition = {
       before: vaultAuditSnapshot(before),
       after: vaultAuditSnapshot(meta),
     });
+    notifySecretsChanged(extra, 'update', meta);
 
     // ADR-153 §5: имя изменилось — токены в истории затронутых сессий
     // переписываются точечными мутациями, ссылки re-key, журнал с числами.
@@ -1006,6 +1031,7 @@ export const synthSecretRotateTool: ToolDefinition = {
       before: vaultAuditSnapshot(before),
       after: vaultAuditSnapshot(meta),
     });
+    notifySecretsChanged(extra, 'rotate', meta);
 
     const textParams = { name: meta.name, id: meta.id, rotatedAt: meta.rotatedAt ?? '—' };
     return {
@@ -1072,6 +1098,7 @@ export const synthSecretRevokeTool: ToolDefinition = {
       before: vaultAuditSnapshot(before),
       after: vaultAuditSnapshot(meta),
     });
+    notifySecretsChanged(extra, 'revoke', meta);
 
     const textParams = { name: meta.name, id: meta.id, state: meta.state };
     return {
@@ -1138,6 +1165,7 @@ export const synthSecretRestoreTool: ToolDefinition = {
       before: vaultAuditSnapshot(before),
       after: { ...(vaultAuditSnapshot(meta) as Record<string, unknown>), reason: 'restore' },
     });
+    notifySecretsChanged(extra, 'restore', meta);
 
     const textParams = { name: meta.name, id: meta.id, state: meta.state };
     return {
@@ -1220,6 +1248,7 @@ export const synthSecretDeleteTool: ToolDefinition = {
       before: vaultAuditSnapshot(meta),
       after: null,
     });
+    notifySecretsChanged(extra, 'delete', meta);
 
     const textParams = { name: meta.name, id: meta.id };
     return {

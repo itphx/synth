@@ -109,6 +109,9 @@ import {
   // Внешние доступы инстанса изменились — `credentials.updated` (шов write-путей
   // `createOAuthRoutes`, `events/credentials-events.ts`).
   credentialsChangedPublisher,
+  // Слой секретов vault изменился — `secrets.updated` (шов write-путей
+  // `createSecretsRoutes`, `events/secrets-events.ts`).
+  secretsChangedPublisher,
   // Память инстанса изменилась — `memory.updated` (шов портала памяти и записи
   // плагина памяти, `events/memory-events.ts`).
   memoryChangedPublisher,
@@ -1900,6 +1903,10 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
         eventBus,
         ...(securityAudit ? { audit: securityAudit } : {}),
       }),
+      // ADR-151/PROP-145: слой секретов изменился (`secrets.updated`, инстансный
+      // канал) — панель «Секреты» перечитывает списки без перезагрузки страницы.
+      // В payload — только вид мутации, скоуп и id записи.
+      onSecretsChanged: secretsChangedPublisher(eventBus),
     },
   }));
 

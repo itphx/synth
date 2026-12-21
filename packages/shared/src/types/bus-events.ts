@@ -228,6 +228,16 @@ export type EventType =
   // не попадают никогда** (инвариант 13 `AGENTS.md`), это свойство типа
   // payload'а, а не соглашение вызывающих.
   | 'credentials.updated'
+  // Слой секретов vault (ADR-151/PROP-145) изменился: запись создана,
+  // обновлена, повёрнута, отозвана, возвращена в строй, переименована или
+  // удалена. Ресурс **инстанса** (vault — общий слой секретов), поэтому
+  // событие идёт в инстансный канал шины (ADR-118; новых транспортных каналов
+  // не заводим, инвариант 6 `AGENTS.md`). Реагирует панель «Секреты»
+  // (`SecretsTab`): списки проектных и инстансных секретов перечитываются без
+  // перезагрузки страницы. Payload — только вид мутации, скоуп и id записи:
+  // **ни значения, ни маски секрета в событие не попадают никогда**
+  // (инвариант 13 `AGENTS.md`), это свойство типа payload'а.
+  | 'secrets.updated'
   // Память инстанса (ADR-107) изменилась: факт записан/исправлен/снят, индекс
   // создан/пересобран/удалён, консолидация слила дубликаты. Память — ресурс
   // **инстанса** (портал `/api/v2/memory`, плагин памяти), поэтому событие идёт
@@ -826,6 +836,42 @@ export type CredentialsUpdatedEventData = {
   provider?: string;
   /** Что произошло. */
   action: CredentialChangeAction;
+};
+
+/**
+ * Вид мутации слоя секретов vault — поле `action` события `secrets.updated`
+ * (ADR-151/PROP-145).
+ *
+ * - `create` — запись создана (`POST /secrets`, `synth_secret_create`);
+ * - `update` — метаданные записи изменены (`PATCH /secrets/:id`,
+ *   `synth_secret_update`);
+ * - `rotate` — значение заменено (`POST /secrets/:id/rotate`,
+ *   `synth_secret_rotate`);
+ * - `revoke` — запись отозвана (`POST /secrets/:id/revoke`,
+ *   `synth_secret_revoke`);
+ * - `restore` — отозванная запись возвращена в строй (`POST /secrets/:id/restore`,
+ *   `synth_secret_restore`);
+ * - `delete` — запись удалена (`DELETE /secrets/:id`, `synth_secret_delete`).
+ */
+export type SecretsChangeAction = 'create' | 'update' | 'rotate' | 'revoke' | 'restore' | 'delete';
+
+/**
+ * Payload события `secrets.updated` — слой секретов vault изменился.
+ *
+ * Минимальный **по построению**: вид мутации, скоуп записи и её id. Ни
+ * значения, ни маски, ни имени секрета в событие не кладётся (инвариант 13
+ * `AGENTS.md`: секреты — только через vault, наружу не отдаются); клиент
+ * перечитывает списки своим обычным запросом (`GET /api/v2/secrets`).
+ */
+export type SecretsUpdatedEventData = {
+  /** Что произошло. */
+  action: SecretsChangeAction;
+  /** Скоуп записи (`instance` — общая для инстанса, `project` — проекта). */
+  scope?: 'instance' | 'project';
+  /** Проект записи (`scope: 'project'`). */
+  projectId?: string;
+  /** id записи vault, которой коснулась мутация. */
+  secretId?: string;
 };
 
 /**

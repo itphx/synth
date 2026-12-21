@@ -6,6 +6,7 @@ import { useEventsStore } from '../../eventsStore'
 import { useExecutionProfilesStore } from '../../executionProfilesStore'
 import { useIdentitiesStore } from '../../identitiesStore'
 import { useMcpStore } from '../../mcpStore'
+import { useSecretsStore } from '../../secretsStore'
 import { useMemoryStore } from '../../memoryStore'
 import { usePipelinesStore } from '../../pipelinesStore'
 import { usePluginsStore } from '../../pluginsStore'
@@ -288,6 +289,17 @@ export function createDispatcher(): EventDispatcher {
     // список и статусы без перезагрузки страницы.
     if (type === 'credentials.updated') {
       useCredentialsStore.getState().applyEvent()
+      return
+    }
+
+    // Слой секретов vault изменился (`secretsupdated`, инстансный канал шины,
+    // ADR-151/PROP-145) — тот же путь и та же причина: vault — ресурс инстанса,
+    // `sid` у события нет. Стор поднимает `revision`, панель «Секреты»
+    // (`SecretsTab`) и сводка перечитывают списки без перезагрузки страницы.
+    // Payload `{action, scope?, projectId?, secretId?}` для перечитывания не
+    // нужен; значения/маски секрета в событии нет по построению (инвариант 13).
+    if (type === 'secrets.updated') {
+      useSecretsStore.getState().applyEvent()
       return
     }
 

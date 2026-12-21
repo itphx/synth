@@ -4859,6 +4859,16 @@ HTTP-контур единого слоя секретов (vault; единая 
 | DELETE | `/api/v2/secrets/:id` | как у создания | Удаление → 204; со ссылками потребителей → 409 `SECRET_IN_USE` + `details.refs[]` |
 | POST | `/api/v2/secrets/rotate-master-key` | **только `ADMIN`** | Ротация мастер-ключа (SSH-ключи, внешние доступы, вебхуки, vault) — **storage-aware через порты слоя хранения** (ADR-151), поэтому работает во всех backend'ах (`file`/`memory`/`postgres`, раннего `409 ROTATION_UNSUPPORTED` больше нет); без `{confirm:true}` → 400 `VALIDATION_ERROR`; → 200 `{rotated, skipped, points?}` (значений в ответе нет; `points` — счётчики точек хранения: `vault`/`sshKeys`/`externalCredentials`/`webhooks` + `supported`) |
 
+> **Событие `secrets.updated` (инстансный канал шины).** Каждая мутация vault
+> (создание, правка метаданных, ротация значения, отзыв, возврат в строй,
+> удаление — HTTP и тулы `synth_secret_*`) публикует `secrets.updated { action:
+> 'create'|'update'|'rotate'|'revoke'|'restore'|'delete', scope?: 'instance'|'project',
+> projectId?, secretId? }` в инстансный канал; панель «Секреты» перечитывает
+> списки без перезагрузки страницы. В payload — только вид мутации, скоуп и id
+> записи: ни значения, ни маски, ни имени секрета в событии нет (инвариант 13).
+> Ротация мастер-ключа (`rotate-master-key`) событие не публикует: метаданные и
+> состав vault не меняются.
+
 **Поля значения по видам (ADR-151, UI «Секреты»).** Набор полей формы зависит
 от `kind`, а в тело запроса попадает:
 

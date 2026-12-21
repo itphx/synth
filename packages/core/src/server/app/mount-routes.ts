@@ -96,6 +96,9 @@ import {
   // Внешние доступы инстанса изменились — `credentials.updated` (шов write-путей
   // `createOAuthRoutes`, см. `events/credentials-events.ts`).
   credentialsChangedPublisher,
+  // Слой секретов vault изменился — `secrets.updated` (шов write-путей
+  // `createSecretsRoutes`, см. `events/secrets-events.ts`).
+  secretsChangedPublisher,
   // Память инстанса изменилась — `memory.updated` (шов портала памяти и записи
   // плагина памяти, `events/memory-events.ts`).
   memoryChangedPublisher,
@@ -1675,6 +1678,10 @@ export function mountStandaloneRoutes(
         eventBus,
         ...(securityAudit ? { audit: securityAudit } : {}),
       }),
+      // ADR-151/PROP-145: слой секретов изменился (`secrets.updated`, инстансный
+      // канал) — панель «Секреты» перечитывает списки у всех клиентов без
+      // перезагрузки страницы. В payload — только вид мутации, скоуп и id записи.
+      onSecretsChanged: secretsChangedPublisher(eventBus),
     },
   ));
 

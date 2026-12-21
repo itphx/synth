@@ -107,6 +107,13 @@ interface SecretsStore {
    */
   revision: number
 
+  /**
+   * Слой секретов изменился на сервере (событие шины `secrets.updated` —
+   * другой клиент/пользователь или тул `synth_secret_*`): поднять `revision`,
+   * чтобы открытые списки и сводка перечитались без перезагрузки страницы.
+   */
+  applyEvent: () => void
+
   fetchSecrets: (ref: VaultSecretScopeRef) => Promise<void>
   /**
    * Догрузить следующую страницу списка скоупа (`offset = nextOffset`).
@@ -348,6 +355,10 @@ export const useSecretsStore = create<SecretsStore>((set, get) => ({
     // После ротации меняется и сводка (источник/состояние ключа) — перечитываем.
     void get().fetchStatus()
     return result
+  },
+
+  applyEvent: () => {
+    set((s) => ({ revision: s.revision + 1 }))
   },
 
   reset: () =>
