@@ -525,6 +525,11 @@ program
     server.listen(port, host, () => {
       console.log(`\n  Откройте http://${host}:${port} в браузере`);
       console.log(`  API-ключ: ${apiKey.slice(0, 8)}...`);
+      // Прогрев MCP-соединений: серверы, включённые по умолчанию, подключаются
+      // сразу после старта (best-effort) — панель «MCP-серверы» показывает
+      // «подключён» без ожидания первого хода; статусы уходят событием
+      // `mcp.updated` (`action: 'status'`).
+      void appHandle.warmupMcpServers?.();
       if (remoteEnabled) {
         console.log(`  Удалённый backend: ${remoteBackendUrl}. Если сервер не подключён — войдите в UI (адрес сервера + логин/пароль).`);
       }

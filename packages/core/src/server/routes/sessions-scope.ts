@@ -234,7 +234,17 @@ export function createSessionScopeRoutes(deps: SessionScopeRoutesDeps): Hono {
     // Свежий снимок — для события и ответа (запись могла пройти после чтения).
     const updatedSession = (await sessionManager.getSession(id)) ?? session;
     eventBus.publish(updatedSession.id, 'session.updated', serializeSession(updatedSession, { agentRegistry, ...SUMMARY_SERIALIZE_OPTS }));
-    return c.json(await buildSessionMcpPayload(updatedSession));
+    const payload = await buildSessionMcpPayload(updatedSession);
+    // Живое обновление: включённые в сессии серверы подключаются сразу
+    // (best-effort, вне хода) — панель показывает «подключён» без ожидания
+    // первого сообщения; статусы уходят событием `mcp.updated` (`status`).
+    // try/catch — моки/встраивания без метода не должны валить PUT.
+    try {
+      void orchestrator.ensureMcpServersConnected(payload.enabled).catch(() => {});
+    } catch {
+      /* необязательный шов: без него сервер подключится в начале хода */
+    }
+    return c.json(payload);
   });
 
   // ===== ADR-036: карта обфускации сессии (вкладка «Безопасность») =====

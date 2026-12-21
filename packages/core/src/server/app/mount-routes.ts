@@ -153,6 +153,9 @@ import type { PluginsChangedHook, PluginsChangedInfo } from '../../events/plugin
 import { syncMcpManagerFromRegistry } from '../../engine/mcp/manager-sync.js';
 import { createMcpSecretGuard } from '../mcp-secret-guard.js';
 import { mergeMcpSeedDefaults } from './remote-mcp-seed.js';
+// Живое обновление статусов MCP: подключение серверов, включённых по умолчанию
+// (после `PUT /projects/:id/mcp`), — общий шов с прогревом при старте.
+import { connectMcpServers } from './mcp-warmup.js';
 import { mergeLlmGatewayConfig, mergeSecurityConfig, mergePluginsConfig } from '../../storage/runtime-settings.js';
 // Проверка провайдера (`POST /providers/:name/test`) делает пробный LLM-вызов
 // через LLM Gateway (инвариант 3) — лимитер тот же по смыслу, что у прокси.
@@ -582,6 +585,15 @@ export function mountStandaloneRoutes(
     // ADR-071 §2.4: MCP-скоуп проекта изменился (`PUT /:id/mcp`) — инстансное
     // `mcp.updated` со `scope: 'project'` (панели MCP перечитывают состав).
     onMcpChanged: mcpChangedPublisher(eventBus),
+    // Живое обновление статусов MCP: серверы из `project.mcp.defaultOn`
+    // подключаются сразу после `PUT /:id/mcp` (best-effort, вне хода) —
+    // панель показывает «подключён» без ожидания первого сообщения.
+    connectMcpServers: (names) => {
+      void connectMcpServers(
+        { mcpManager, mcpRegistryStore: deps.mcpRegistryStore, projectStore, toolRegistry },
+        names,
+      );
+    },
     // PROP-145 (шаг 2a): включение MCP-записи в проект делает проект
     // потребителем её секрета — проверка тем же швом `canUseSecret`, что у
     // реестра (standalone: единственный пользователь — ADMIN, инвариант 19).

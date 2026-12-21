@@ -305,6 +305,11 @@ program
       // Инвариант 13: секрет не попадает в stdout/journal — показываем префикс и путь.
       const keyHint = apiKeyPath ? ` (полный — в ${apiKeyPath})` : '';
       console.log(`  API-ключ: ${apiKey.slice(0, 8)}…${keyHint}`);
+      // Прогрев MCP-соединений: серверы, включённые по умолчанию (instance
+      // `enabledByDefault` + проектные `defaultOn`), подключаются сразу после
+      // старта (best-effort) — панель «MCP-серверы» показывает «подключён»,
+      // а не «не подключён» до первого хода.
+      void appHandle.warmupMcpServers?.();
       if (apiKeyCreated && apiKeyPath) {
         console.log(`  (ключ создан при первом запуске)`);
       }

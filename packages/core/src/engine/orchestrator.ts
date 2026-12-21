@@ -1960,6 +1960,24 @@ export class ChatOrchestrator {
     return resolveMcpServers(this._depsSource(), session);
   }
 
+  /**
+   * Подключить MCP-серверы (best-effort, вне хода) — например, сразу после
+   * включения сервера в сессии (`PUT /sessions/:id/mcp`) или появления его в
+   * `project.mcp.defaultOn`: панель «MCP-серверы» показывает `подключён`
+   * сразу, а не после первого хода. Статусы уходят клиентам слушателем
+   * `McpManager` (`mcp.updated`, `action: 'status'`).
+   */
+  async ensureMcpServersConnected(names: readonly string[]): Promise<void> {
+    const source = this._depsSource();
+    const { mcpManager, toolRegistry } = source;
+    if (!mcpManager || !toolRegistry || names.length === 0) return;
+    try {
+      await mcpManager.ensureToolsLoaded([...names], toolRegistry);
+    } catch (err) {
+      warning('MCP', `Подключение MCP-серверов по запросу не удалось: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
   async getPromptInfo(session: Session): Promise<PromptDiagnostics> {
     return getPromptInfoFn(this._depsSource(), session);
   }

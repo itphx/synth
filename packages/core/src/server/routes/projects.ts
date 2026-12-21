@@ -307,6 +307,13 @@ export interface ProjectRoutesOptions {
    */
   onMcpChanged?: McpChangedHook;
   /**
+   * Живое обновление статусов MCP: `PUT /:id/mcp` — серверы, попавшие в
+   * `project.mcp.defaultOn` (включённые по умолчанию), подключаются сразу
+   * (best-effort, вне хода), чтобы панель показывала `подключён` без ожидания
+   * первого сообщения. Не задан — поведение прежнее (ленивое подключение в ходу).
+   */
+  connectMcpServers?: (names: readonly string[]) => void;
+  /**
    * PROP-145 (шаг 2a): граница «секрет vault, на который ссылается
    * включаемая MCP-запись, доступен запросившему».
    *
@@ -1252,6 +1259,9 @@ export function createProjectRoutes(
         projectId: project.id,
         scopeId: project.id,
       });
+      // Живое обновление: серверы, включённые по умолчанию в проекте,
+      // подключаются сразу (best-effort) — статус в панели без ожидания хода.
+      opts.connectMcpServers?.(project.mcp.defaultOn);
 
       return c.json({
         enabled: project.mcp.enabled,

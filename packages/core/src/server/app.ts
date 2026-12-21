@@ -42,6 +42,10 @@ import { createStandaloneDeps, createStandaloneStorage } from './app/deps.js';
 import { createHybridRemoteState } from './app/hybrid-remote.js';
 import { RemoteMcpSource } from '../engine/mcp/remote-mcp-source.js';
 import { mountStandaloneRoutes } from './app/mount-routes.js';
+// Прогрев MCP-соединений при старте (`warmupMcpServers`) — подключает серверы,
+// включённые по умолчанию, чтобы панель «MCP-серверы» после рестарта показала
+// «подключён», а не «не подключён» до первого хода.
+import { warmupMcpServers as runMcpWarmup } from './app/mcp-warmup.js';
 import { registerEventsSse } from './app/sse-events.js';
 import { attachEventWebSocket, EventWebSocketSubscriptions } from './app/ws-events.js';
 import { createStandaloneHttpServer } from './app/http-server.js';
@@ -896,6 +900,22 @@ export async function createStandaloneApp(config: StandaloneConfig) {
     // gracefulShutdown), чтобы тесты app не держали фоновых интервалов.
     startConnectionWatcher: () => connectionWatcher?.start(),
     stopConnectionWatcher: () => connectionWatcher?.stop(),
+    /**
+     * Прогрев MCP-соединений (см. `server/app/mcp-warmup.ts`): подключает
+     * серверы, включённые по умолчанию (`enabledByDefault` + проектные
+     * `defaultOn`), сразу после старта — панель «MCP-серверы» показывает
+     * `подключён`, а не `не подключён` до первого хода. Best-effort, не бросает.
+     * Запускается из `main.ts`/`cli.ts` после `server.listen` (как
+     * `startConnectionWatcher`) — чтобы тесты приложения не поднимали
+     * MCP-процессов.
+     */
+    warmupMcpServers: () =>
+      runMcpWarmup({
+        mcpManager: deps.mcpManager,
+        mcpRegistryStore: deps.mcpRegistryStore,
+        projectStore: deps.projectStore,
+        toolRegistry: deps.toolRegistry,
+      }),
     getHybridStatus: hybrid.getHybridState,
     eventBus: deps.eventBus,
     // ADR-133: порт runtime-настроек — планировщик обновлений перечитывает
