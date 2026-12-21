@@ -133,6 +133,9 @@ import {
   sessionArchiveBlockers,
   projectArchiveBlockers,
   disableProjectBindings,
+  // Смена транспортного статуса MCP-сервера → `mcp.updated` (`action: 'status'`):
+  // тот же шов публикации реестра MCP, что и у мутаций (инвариант 27).
+  publishMcpUpdated,
 } from '@itphx/synth-core';
 import type { BootRecoveryPlan } from '@itphx/synth-core';
 import type { MemoryProviderSource } from '@itphx/synth-core';
@@ -475,6 +478,13 @@ export async function createBackendDeps(
   // F-P4: хук удаления сессии опубликует `session.updated` детям (ссылка
   // late-bound — шина создаётся после менеджера сессий).
   sessionDeleteEventBusRef.bus = eventBus;
+  // Смена транспортного статуса MCP-сервера (подключён / ошибка / circuit-open
+  // / не подключался) → `mcp.updated` (`action: 'status'`, инстансный канал):
+  // панели «Сессия» / «Проект» / «Статистика» перечитывают эффективный скоуп
+  // без перезагрузки страницы. Payload — только имя и статус (без секретов).
+  mcpManager.setStatusListener((name, status) => {
+    publishMcpUpdated(eventBus, { action: 'status', name, status });
+  });
 
   // ADR-095 (шаг B10): контекст сессии и бюджеты — доменный сборщик
   // `app/budget-services.ts`: `ContextBuilder` (ADR-070), метрика отказов приёма
