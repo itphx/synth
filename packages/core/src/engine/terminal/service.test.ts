@@ -1206,6 +1206,63 @@ describe('Терминальный сервис', () => {
       service.dispose();
     });
 
+    it('без активного запуска «@» сразу попадает в буфер (не удерживается)', async () => {
+      const service = createService();
+      const record = await service.create(createInput({ sessionId: 'sess-1' }));
+
+      port.lastHandle.emitData('@');
+
+      const buffered = service.output(record.id)?.chunks.map((piece) => piece.data).join('');
+      expect(buffered).toBe('@');
+
+      service.dispose();
+    });
+
+    it('с активным запуском «@» удерживается до следующего чанка', async () => {
+      const service = createService();
+      const record = await service.create(createInput({ sessionId: 'sess-1' }));
+      await service.startRun({ terminalId: record.id, command: 'ls', timeoutMs: 30_000 });
+
+      port.lastHandle.emitData('@');
+      expect(service.output(record.id)?.chunks ?? []).toHaveLength(0);
+
+      port.lastHandle.emitData('x');
+      const buffered = service.output(record.id)?.chunks.map((piece) => piece.data).join('');
+      expect(buffered).toBe('@x');
+
+      service.dispose();
+    });
+
+    it('с активным запуском удержанный «@» сбрасывается в буфер по таймауту', async () => {
+      const service = createService();
+      const record = await service.create(createInput({ sessionId: 'sess-1' }));
+      await service.startRun({ terminalId: record.id, command: 'ls', timeoutMs: 30_000 });
+
+      port.lastHandle.emitData('@');
+      expect(service.output(record.id)?.chunks ?? []).toHaveLength(0);
+
+      await vi.advanceTimersByTimeAsync(50);
+      const buffered = service.output(record.id)?.chunks.map((piece) => piece.data).join('');
+      expect(buffered).toBe('@');
+
+      service.dispose();
+    });
+
+    it('выход терминала с удержанным «@» отдаёт хвост в буфер, а не теряет', async () => {
+      const service = createService();
+      const record = await service.create(createInput({ sessionId: 'sess-1' }));
+      await service.startRun({ terminalId: record.id, command: 'ls', timeoutMs: 30_000 });
+
+      port.lastHandle.emitData('@');
+      expect(service.output(record.id)?.chunks ?? []).toHaveLength(0);
+
+      port.lastHandle.emitExit({ exitCode: 0 });
+      const buffered = service.output(record.id)?.chunks.map((piece) => piece.data).join('');
+      expect(buffered).toBe('@');
+
+      service.dispose();
+    });
+
     it('tmux-подобный поток: эхо printf не завершает запуск, маркер завершает', async () => {
       const service = createService();
       const record = await service.create(createInput({ sessionId: 'sess-1' }));

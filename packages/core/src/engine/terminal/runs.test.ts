@@ -173,6 +173,24 @@ describe('Маркер завершения запуска', () => {
     expect(scan.pending).toBe(partial);
   });
 
+  it('без удержания хвоста «@» отдаётся как обычный текст', () => {
+    const scan = scanRunMarkers('@', '', { holdPartialMarker: false });
+    expect(scan.parts).toEqual([{ kind: 'text', text: '@' }]);
+    expect(scan.pending).toBe('');
+  });
+
+  it('по умолчанию незавершённый префикс маркера удерживается', () => {
+    const scan = scanRunMarkers('@', '');
+    expect(scan.parts).toEqual([]);
+    expect(scan.pending).toBe('@');
+  });
+
+  it('без удержания хвоста «@@» отдаётся как обычный текст', () => {
+    const scan = scanRunMarkers('@@', '', { holdPartialMarker: false });
+    expect(scan.parts).toEqual([{ kind: 'text', text: '@@' }]);
+    expect(scan.pending).toBe('');
+  });
+
   it('чужой текст с префиксом маркера не удерживается бесконечно', () => {
     const scan = scanRunMarkers(`${TERMINAL_RUN_MARKER_PREFIX}`.repeat(200), '');
     expect(scan.pending.length).toBeLessThanOrEqual(512);
@@ -228,6 +246,29 @@ describe('Реестр запусков', () => {
     expect(() =>
       registry.start({ terminalId: 'term_1', command: 'pwd', timeoutMs: 30_000 }),
     ).not.toThrow();
+    registry.dispose();
+  });
+
+  it('hasActiveRun: false до старта, true во время запуска, false после завершения', () => {
+    const registry = createRegistry();
+    expect(registry.hasActiveRun('term_1')).toBe(false);
+
+    const run = registry.start({ terminalId: 'term_1', command: 'ls', timeoutMs: 30_000 });
+    expect(registry.hasActiveRun('term_1')).toBe(true);
+    expect(registry.hasActiveRun('term_2')).toBe(false);
+
+    registry.handleData('term_1', [{ kind: 'marker', nonce: run.nonce, code: '0' }]);
+    expect(registry.hasActiveRun('term_1')).toBe(false);
+
+    const second = registry.start({ terminalId: 'term_1', command: 'pwd', timeoutMs: 30_000 });
+    expect(registry.hasActiveRun('term_1')).toBe(true);
+    registry.cancel(second.runId);
+    expect(registry.hasActiveRun('term_1')).toBe(false);
+
+    registry.start({ terminalId: 'term_1', command: 'sleep 1', timeoutMs: 30_000 });
+    expect(registry.hasActiveRun('term_1')).toBe(true);
+    registry.interrupt('term_1');
+    expect(registry.hasActiveRun('term_1')).toBe(false);
     registry.dispose();
   });
 

@@ -120,6 +120,16 @@ const TERMINAL_SNAPSHOT_INTERVAL_MS = 60_000;
  */
 const ETX = '\u0003';
 
+/**
+ * Таймаут сброса удержанного хвоста маркера, мс.
+ *
+ * Незавершённый хвост (`@`, `@@`, `@@s`, `@@sr`, `@@srn`) удерживается только
+ * при активном запуске — на случай, когда маркер разорван границей чанка.
+ * Если вывода больше нет, хвост сбрасывается в буфер как обычный текст: иначе
+ * «@» в интерактивном вводе «залип» бы до следующего символа.
+ */
+const MARKER_PENDING_FLUSH_MS = 50;
+
 /** Живой терминал: запись реестра + хэндл PTY + буфер и подписчики. */
 interface TerminalRuntime {
   /** Запись реестра (единственный источник правды по метаданным). */
@@ -156,6 +166,8 @@ interface TerminalRuntime {
    * может прийти несколькими чанками (граница внутри ESC-последовательности).
    */
   markerPending: string;
+  /** Таймер сброса удержанного хвоста `markerPending` (null — не запланирован). */
+  pendingFlushTimer: TerminalTimerHandle | null;
   /** Счётчик изменений вывода (для снимка «вывод менялся»). */
   outputVersion: number;
   /** Значение `outputVersion` на момент последнего снимка. */
@@ -851,6 +863,7 @@ export class TerminalService {
     runtime.closeReason = undefined;
     runtime.closeActor = undefined;
     runtime.markerPending = '';
+    this._clearPendingFlush(runtime);
     runtime.tokens = this._limits.inputRatePerSecond;
     runtime.tokensUpdatedAt = this._now();
     runtime.handle = handle;
@@ -963,6 +976,7 @@ export class TerminalService {
           tokensUpdatedAt: now,
           finished: false,
           markerPending: '',
+          pendingFlushTimer: null,
           outputVersion: 0,
           snapshotVersion: 0,
           pendingSnapshot: null,
@@ -1406,6 +1420,7 @@ export class TerminalService {
       // Снимок — состояние **до** закрытия PTY (`runningAtSave: true`).
       // Завершённые терминалы снимок уже получили при выходе.
       if (!runtime.finished) void this._writeSnapshot(runtime);
+      this._clearPendingFlush(runtime);
       try {
         const closing = runtime.handle?.close({ signal: 'SIGTERM' });
         // Закрытие не удалось — процесс убьёт supervisor; ошибку глушим.
@@ -1584,6 +1599,8 @@ export class TerminalService {
       const handle = await this._spawnPty(port, record);
       runtime.handle = handle;
       runtime.port = port;
+      runtime.markerPending = '';
+      this._clearPendingFlush(runtime);
       handle.onData((chunk: string) => this._onData(runtime, chunk));
       handle.onExit((info: { exitCode?: number; signal?: string }) => {
         this._finish(runtime, info, runtime.closeReason ?? 'exited', runtime.closeActor);
@@ -1734,6 +1751,7 @@ export class TerminalService {
       tokensUpdatedAt: now,
       finished: false,
       markerPending: '',
+      pendingFlushTimer: null,
       outputVersion: 0,
       snapshotVersion: 0,
       pendingSnapshot: null,
@@ -1762,9 +1780,14 @@ export class TerminalService {
   private _onData(runtime: TerminalRuntime, chunk: string): void {
     if (runtime.finished || chunk === '') return;
     // Строка-маркер завершения запуска (`@@srn-…@@`) в буфер и в вывод модели
-    // не попадает: вырезаем её до записи в кольцевой буфер.
-    const scan = scanRunMarkers(chunk, runtime.markerPending);
+    // не попадает: вырезаем её до записи в кольцевой буфер. Незавершённый хвост
+    // маркера удерживаем только при активном запуске: без него «@» — обычный
+    // ввод пользователя, и он должен попасть в буфер сразу.
+    const holdPartialMarker = this._runs.hasActiveRun(runtime.record.id);
+    const scan = scanRunMarkers(chunk, runtime.markerPending, { holdPartialMarker });
     runtime.markerPending = scan.pending;
+    if (scan.pending !== '') this._schedulePendingFlush(runtime);
+    else this._clearPendingFlush(runtime);
     const text = scan.parts
       .filter((part): part is { kind: 'text'; text: string } => part.kind === 'text')
       .map((part) => part.text)
@@ -1772,6 +1795,12 @@ export class TerminalService {
     // Запуски: текст до маркера — в вывод запуска, маркер — его завершение.
     this._runs.handleData(runtime.record.id, scan.parts);
     if (text === '') return;
+    this._emitOutput(runtime, text);
+  }
+
+  /** Записать текст вывода в кольцевой буфер и очередь подписчиков. */
+  private _emitOutput(runtime: TerminalRuntime, text: string): void {
+    if (runtime.finished || text === '') return;
     const pieces = runtime.buffer.append(text);
     if (pieces.length === 0) return;
     runtime.record.lastActivityAt = this._now();
@@ -1784,6 +1813,32 @@ export class TerminalService {
     }
     this._trimPending(runtime);
     this._scheduleFlush(runtime);
+  }
+
+  /** Запланировать сброс удержанного хвоста маркера (страховка от «залипания»). */
+  private _schedulePendingFlush(runtime: TerminalRuntime): void {
+    if (runtime.pendingFlushTimer !== null) return;
+    runtime.pendingFlushTimer = this._timers.setTimeout(() => {
+      runtime.pendingFlushTimer = null;
+      this._flushPendingMarker(runtime);
+    }, MARKER_PENDING_FLUSH_MS);
+    runtime.pendingFlushTimer.unref?.();
+  }
+
+  /** Снять таймер сброса удержанного хвоста (хвост разобран или сброшен). */
+  private _clearPendingFlush(runtime: TerminalRuntime): void {
+    if (runtime.pendingFlushTimer === null) return;
+    this._timers.clearTimeout(runtime.pendingFlushTimer);
+    runtime.pendingFlushTimer = null;
+  }
+
+  /** Сбросить удержанный хвост маркера в обычный вывод (по таймауту). */
+  private _flushPendingMarker(runtime: TerminalRuntime): void {
+    const text = runtime.markerPending;
+    runtime.markerPending = '';
+    if (text === '' || runtime.finished) return;
+    this._runs.handleData(runtime.record.id, [{ kind: 'text', text }]);
+    this._emitOutput(runtime, text);
   }
 
   /**
@@ -1844,6 +1899,9 @@ export class TerminalService {
     actorId?: string,
   ): void {
     if (runtime.finished) return;
+    // Удержанный хвост маркера (например, «@» в конце вывода) при выходе
+    // терминала уже не дождётся продолжения — отдаём его как обычный текст.
+    this._flushPendingMarker(runtime);
     runtime.finished = true;
     runtime.record.status = 'exited';
     // Терминал завершён — heartbeat пула больше не нужен (пул можно снимать).
@@ -1858,6 +1916,7 @@ export class TerminalService {
       this._timers.clearTimeout(runtime.flushTimer);
       runtime.flushTimer = null;
     }
+    this._clearPendingFlush(runtime);
     this._flush(runtime);
     for (const subscriber of runtime.subscribers.values()) {
       try {
@@ -1931,6 +1990,7 @@ export class TerminalService {
     }
     if (options.remove && this._terminals.get(runtime.record.id) === runtime) {
       this._terminals.delete(runtime.record.id);
+      this._clearPendingFlush(runtime);
       // Терминал удалён из реестра — heartbeat пула не нужен.
       this._stopKeepalive(runtime.record.id);
       this._publish(runtime, 'terminal.deleted', { reason: options.reason });

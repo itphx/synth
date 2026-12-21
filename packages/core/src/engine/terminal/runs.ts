@@ -314,6 +314,20 @@ function parseMarkerPayload(payload: string): { kind: 'marker'; nonce: string; c
   return { kind: 'marker', nonce, code };
 }
 
+/** Опции разбора потока вывода на текст и маркеры. */
+export interface TerminalRunMarkerScanOptions {
+  /**
+   * Удерживать ли незавершённый хвост, похожий на начало маркера
+   * (`@`, `@@`, `@@s`, `@@sr`, `@@srn`).
+   *
+   * `true` (по умолчанию) — маркер мог разорваться границей чанка: хвост
+   * удерживается до следующего чанка. `false` — активного запуска нет, маркер
+   * не ожидается: такой хвост отдаётся как обычный текст (иначе «@» в
+   * интерактивном вводе не отображался бы до следующего символа).
+   */
+  holdPartialMarker?: boolean;
+}
+
 /**
  * Разобрать поток вывода на текст и маркеры завершения запусков.
  *
@@ -327,8 +341,18 @@ function parseMarkerPayload(payload: string): { kind: 'marker'; nonce: string; c
  * удерживается незавершённый маркер (в пределах `MAX_MARKER_PENDING`) и
  * недописанная escape-последовательность; «мусор без конца» сбрасывается в
  * текст.
+ *
+ * `options.holdPartialMarker` (по умолчанию `true`) управляет удержанием
+ * хвоста, похожего на начало маркера: при `false` (активного запуска нет)
+ * `partialMarkerPrefixLength` не применяется — хвост уходит в текст, а
+ * удерживается только незавершённая escape-последовательность (она невидима).
  */
-export function scanRunMarkers(data: string, pending: string): TerminalRunMarkerScan {
+export function scanRunMarkers(
+  data: string,
+  pending: string,
+  options: TerminalRunMarkerScanOptions = {},
+): TerminalRunMarkerScan {
+  const holdPartialMarker = options.holdPartialMarker !== false;
   const buf = pending + data;
   const parts: TerminalRunMarkerPart[] = [];
   let text = '';
@@ -383,7 +407,10 @@ export function scanRunMarkers(data: string, pending: string): TerminalRunMarker
   }
 
   const rest = buf.slice(cursor);
-  const keep = Math.max(partialMarkerPrefixLength(rest), partialEscapeSuffixLength(rest));
+  const keep = Math.max(
+    holdPartialMarker ? partialMarkerPrefixLength(rest) : 0,
+    partialEscapeSuffixLength(rest),
+  );
   text += rest.slice(0, rest.length - keep);
   if (text !== '') parts.push({ kind: 'text', text });
 
@@ -609,6 +636,17 @@ export class TerminalRunRegistry {
   get(runId: string): TerminalRunRecord | null {
     const entry = this._runs.get(runId);
     return entry ? { ...entry.record } : null;
+  }
+
+  /**
+   * Есть ли у терминала активный запуск.
+   *
+   * Активный запуск — `running` или `timeout` без убийства команды (запись
+   * есть в `_activeByTerminal`): только тогда в потоке ожидается строка-маркер
+   * завершения, и незавершённый хвост маркера имеет смысл удерживать.
+   */
+  hasActiveRun(terminalId: string): boolean {
+    return this._activeByTerminal.has(terminalId);
   }
 
   /**
