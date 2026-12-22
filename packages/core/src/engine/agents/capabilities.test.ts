@@ -388,8 +388,9 @@ describe('Дефолтные агенты — capability sessions (обзор и
  * capability (`registry.test.ts` — «leader: все capability, кроме user»,
  * `orchestrator-unknown-role.test.ts` — «assistant умеет всё»). Прочим ролям не
  * выдаётся: разбор чужих сессий — операция инстанса, а не рядовая задача
- * исполнителя (доступ к самим данным всё равно проверяет тул: владелец /
- * `ADMIN` / `AUDITOR`).
+ * исполнителя (доступ к самим данным всё равно проверяет тул по правилу чтения
+ * HTTP-границы: владелец, проектное чтение, сессия без владельца, ADMIN/LEAD;
+ * `AUDITOR` не elevated).
  */
 describe('Дефолтные агенты — capability diagnostics (диагностика сессии)', () => {
   const agents = loadSystemAgentDefinitions();

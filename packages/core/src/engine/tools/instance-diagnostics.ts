@@ -19,19 +19,24 @@
  *   портом `securityAudit.list`, ожидания — портом `pendingApprovals.list`,
  *   история — из документа сессии. Запись в хранилище отсюда невозможна по
  *   конструкции, поэтому в plan-режиме группа доступна целиком.
- * - **Доступ (fail-closed).** Читать диагностику сессии может её владелец
- *   (`ownerId`/`userId` = принципал хода), `ADMIN` инстанса (`isInstanceAdmin`:
- *   роль `ADMIN` либо локальный владелец standalone) или роль `AUDITOR` (роль
- *   аудита инстанса — тот же набор, что у полного экспорта сессии,
- *   `server/session-export-guard.ts`). Иначе — `session.forbidden` (тот же код,
- *   что у `instance-sessions.ts`); сначала читаем сессию, потом решаем: нет
- *   сессии → `session.not_found`, чужая → `session.forbidden`.
+ * - **Доступ (fail-closed) — как у HTTP-границы.** Чтение диагностики сессии
+ *   решает единое правило видимости `isSessionVisible` (`server/session-visibility.ts`,
+ *   тонкая обёртка — `session-read.ts`): `elevated` — `ADMIN`/`LEAD` либо
+ *   локальный владелец standalone (`isInstanceAdmin`), владелец сессии
+ *   (`ownerId`/`userId`), сессия без владельца, участник проекта сессии с
+ *   правом чтения (`VIEWER`/`EDITOR`/`OWNER`, грант по группе, режим «всем
+ *   пользователям»). Роль `AUDITOR` — **не** elevated: чужие сессии закрыты,
+ *   как и на HTTP (для аудита есть `/api/v2/audit*`, `GET /:id/export`
+ *   (очищенный) и `GET /:id/secrets` (маски)). Иначе — `session.forbidden`
+ *   (тот же код, что у `instance-sessions.ts`); сначала читаем сессию, потом
+ *   решаем: нет сессии → `session.not_found`, чужая → `session.forbidden`.
  * - **Журнал без `session_id` — только по доступным сессиям.** Записи
  *   `scope:'permission'` содержат `after.sessionId`; показывать журнал целиком
- *   значило бы раскрыть чужие сессии. Поэтому не-`ADMIN`/не-`AUDITOR`
- *   получает лишь записи сессий, которыми владеет (запись без `sessionId` —
- *   только если её `actor` совпадает с вызывающим). Правило сказано и в
- *   описании тула: «журнал фильтруется по доступным вам сессиям».
+ *   значило бы раскрыть чужие сессии. Поэтому не-elevated получает лишь записи
+ *   сессий, которые ему видны (то же правило видимости: владелец или проектное
+ *   чтение); запись без `sessionId` — только если её `actor` совпадает с
+ *   вызывающим. Правило сказано и в описании тула: «журнал фильтруется по
+ *   доступным вам сессиям».
  * - **Текста сообщений в снимках нет.** `synth_session_inspect`/
  *   `synth_session_pending`/`synth_permission_journal` отдают метаданные и
  *   решения; полный текст — только `synth_session_history` с явным
@@ -46,6 +51,7 @@ import type {
   Message,
   PermissionConfig,
   PermissionRule,
+  Project,
   SecurityAuditEntry,
   Session,
   ToolContext,
@@ -54,17 +60,16 @@ import type {
 } from '@itphx/synth-shared';
 import { z } from 'zod';
 import type { SessionManager } from '../../sessions/manager.js';
+import type { ProjectStoreContract } from '../../storage/project-store.js';
 import type { SecurityAuditRepository } from '../../storage/ports/security-audit-repository.js';
 import type {
   PendingApprovalRecord,
   PendingApprovalRepository,
 } from '../../storage/ports/pending-approval-repository.js';
 import { MAX_PERMISSION_PARENT_DEPTH, resolveEffectivePermission } from '../permission/effective.js';
-import { STOP_MESSAGE_TYPE } from '../stop-reason.js';
 import { isAborted, abortedResult } from './abort.js';
 import { t as sm, i18n as i18nMeta } from '../system-messages.js';
 import { argErrorResult } from './arg-error.js';
-import { isInstanceAdmin, principalOf } from './instance-auth.js';
 import type { InstanceRuntimeMeta } from '../instance/meta.js';
 import {
   type PrincipalExtra,
@@ -72,6 +77,13 @@ import {
   resolveViewer,
 } from './project-resolve.js';
 import { listVisibleSessions } from './session-manage.js';
+import { canReadSession, isSessionReadElevated } from './session-read.js';
+import {
+  messageCounters,
+  pendingBrief,
+  statusOf,
+  stopReasonOf,
+} from './instance-diagnostics-snapshot.js';
 
 /**
  * Прокладка зависимостей диагностики (`ToolContext.extra.diagnostics`).
@@ -100,6 +112,12 @@ export interface DiagnosticsExtra extends PrincipalExtra {
   sessionManager?: SessionManager;
   /** Снимок метаданных инстанса (режим — для ADMIN-паритета standalone). */
   instanceMeta?: InstanceRuntimeMeta;
+  /**
+   * Хранилище проектов — проектное чтение сессии (то же правило, что у
+   * HTTP-границы: `isSessionVisible`). Не задано — проектная ветка закрыта
+   * (fail-closed).
+   */
+  projectStore?: ProjectStoreContract;
 }
 
 /** Сколько сессий максимум показывает `synth_session_inspect` в режиме списка. */
@@ -170,24 +188,6 @@ function managerOf(ctx: ToolContext, toolName: string): SessionManager | ToolRes
 /** Владелец сессии (legacy-поле `userId` — фоллбек, как у DTO/списков). */
 function sessionOwnerId(session: Session): string | undefined {
   return session.ownerId || session.userId || undefined;
-}
-
-/** Роль аудита инстанса (`AUDITOR`) у принципала хода. */
-function isInstanceAuditor(ctx: ToolContext): boolean {
-  const roles = principalOf(ctx)?.roles ?? [];
-  return roles.some((role) => role.toUpperCase() === 'AUDITOR');
-}
-
-/**
- * Доступ к чтению диагностики сессии (fail-closed): владелец сессии, `ADMIN`
- * инстанса или `AUDITOR`. Нет принципала — только владелец по фоллбеку
- * идентичности (`resolveViewer`), ADMIN/AUDITOR не выводятся.
- */
-function canReadSession(ctx: ToolContext, session: Session, viewer: ProjectViewer): boolean {
-  if (isInstanceAdmin(ctx)) return true;
-  if (isInstanceAuditor(ctx)) return true;
-  const owner = sessionOwnerId(session);
-  return owner !== undefined && owner === viewer.userId;
 }
 
 /**
@@ -304,60 +304,6 @@ function askTimeoutSource(
   return 'default';
 }
 
-/** Последняя durable-запись причины остановки хода (ADR-150) — метаданные. */
-function stopReasonOf(session: Session): Record<string, unknown> | null {
-  for (let index = session.messages.length - 1; index >= 0; index -= 1) {
-    const message = session.messages[index]!;
-    if (message.metadata?.type !== STOP_MESSAGE_TYPE) continue;
-    const meta = message.metadata ?? {};
-    const str = (key: string): string | undefined =>
-      typeof meta[key] === 'string' ? (meta[key] as string) : undefined;
-    return {
-      reason: str('reason') ?? null,
-      stopped_at: str('stopped_at') ?? message.createdAt ?? null,
-      ...(str('error_type') !== undefined ? { error_type: str('error_type') } : {}),
-      ...(str('finish_reason') !== undefined ? { finish_reason: str('finish_reason') } : {}),
-      ...(typeof meta.retryable === 'boolean' ? { retryable: meta.retryable } : {}),
-      ...(typeof meta.attempts === 'number' ? { attempts: meta.attempts } : {}),
-      turn_id: str('turn_id') ?? null,
-    };
-  }
-  return null;
-}
-
-/** Счётчики сообщений истории: всего и по ролям (без текста). */
-function messageCounters(session: Session): { total: number; by_role: Record<string, number> } {
-  const byRole: Record<string, number> = {};
-  const messages = Array.isArray(session.messages) ? session.messages : [];
-  for (const message of messages) {
-    const role = String(message.role);
-    byRole[role] = (byRole[role] ?? 0) + 1;
-  }
-  return { total: messages.length, by_role: byRole };
-}
-
-/** Краткая запись ожидания подтверждения (без аргументов вызова). */
-function pendingBrief(record: PendingApprovalRecord): Record<string, unknown> {
-  return {
-    approval_id: record.approvalId,
-    tool_name: record.toolName,
-    reason: record.reason,
-    asked_at: record.askedAt,
-    timeout_ms: record.timeoutMs,
-    ...(record.trigger?.matchedRule ? { matched_rule: record.trigger.matchedRule } : {}),
-    ...(record.trigger?.askKind ? { ask_kind: record.trigger.askKind } : {}),
-  };
-}
-
-/** Компактный статус сессии (без истории). */
-function statusOf(session: Session): Record<string, unknown> {
-  return {
-    blocked: session.status?.blocked ?? null,
-    cancel_requested: Boolean(session.status?.cancelRequested),
-    queue_stopped: Boolean(session.status?.queueStopped),
-  };
-}
-
 /** Полный снимок одной сессии: режим, агент, модель, статус, причина остановки. */
 async function sessionSnapshot(
   ctx: ToolContext,
@@ -424,20 +370,6 @@ async function sessionSnapshot(
     updated_at: session.updatedAt ?? null,
     viewer_id: viewer.userId,
   };
-}
-
-/** Может ли вызывающий видеть записи журнала этой сессии (по её документу). */
-async function ownerOfSession(
-  manager: SessionManager,
-  sessionId: string,
-): Promise<string | undefined> {
-  try {
-    // ADR-148: нужен только владелец — метаданные без истории.
-    const session = await manager.getSessionMeta(sessionId);
-    return session ? sessionOwnerId(session) : undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 /** Снимок записи журнала решений — только перечисленные поля (без секретов). */
@@ -516,9 +448,12 @@ export const synthSessionInspectTool: ToolDefinition = {
     + 'queued/steering counts, pending approvals (count and a short list) and the EFFECTIVE permission rules '
     + 'with the source of each rule (session = this session, parent = inherited through the parentId chain, '
     + 'instance = instance base) plus the source of askTimeoutMs. Without session_id it lists such snapshots '
-    + 'for the sessions visible to you (optionally filtered by project_id, limit 1..25). Allowed to the session '
-    + "owner, an instance ADMIN or an AUDITOR; message text and secrets are never included (use "
-    + 'synth_session_history with include_text for text).',
+    + 'for the sessions visible to you (optionally filtered by project_id, limit 1..25). Allowed by the same '
+    + "readability rule as the HTTP boundary: the session owner, a member of the session's project with read "
+    + 'access (VIEWER/EDITOR/OWNER, group grant, everyone mode), a session without an owner, ADMIN/LEAD (and '
+    + 'the standalone local owner). An instance AUDITOR is NOT elevated here (as on HTTP: use /api/v2/audit*, '
+    + "GET /:id/export (cleansed) and GET /:id/secrets (masks)); message text and secrets are never "
+    + 'included (use synth_session_history with include_text for text).',
   parameters: sessionInspectSchema,
   capabilities: [ToolCapability.DIAGNOSTICS],
   recovery: 'replay',
@@ -537,7 +472,7 @@ export const synthSessionInspectTool: ToolDefinition = {
     if (sessionId) {
       const session = await manager.getSession(sessionId);
       if (!session) return fail('session.not_found', { id: sessionId });
-      if (!canReadSession(ctx, session, viewer)) return fail('session.forbidden', { id: sessionId });
+      if (!(await canReadSession(ctx, session, viewer))) return fail('session.forbidden', { id: sessionId });
       const snapshot = await sessionSnapshot(ctx, session, manager, viewer);
       return ok('diagnostics.session.inspect', { id: sessionId, json: JSON.stringify(snapshot) }, {
         session: snapshot,
@@ -545,14 +480,18 @@ export const synthSessionInspectTool: ToolDefinition = {
     }
 
     // Режим списка: только сессии, которые вызывающему разрешено читать.
-    // Elevated (ADMIN/AUDITOR) видит всё — тот же объём, что и по `session_id`
-    // (иначе AUDITOR мог прочитать любую сессию точечно, но не перечислить их).
+    // Elevated (ADMIN/LEAD и локальный владелец standalone) видит всё — тот же
+    // объём, что и по `session_id`; иначе — свои и проектные с правом чтения.
     const limit = params.limit ?? 10;
     const projectFilter = params.project_id?.trim();
-    const all = isInstanceAdmin(ctx) || isInstanceAuditor(ctx)
+    const all = isSessionReadElevated(ctx, viewer)
       ? await manager.listSessions()
       : await listVisibleSessions(extra, viewer);
-    const accessible = all.filter((session) => canReadSession(ctx, session, viewer));
+    const projectCache = new Map<string, Project | null>();
+    const accessible: Session[] = [];
+    for (const session of all) {
+      if (await canReadSession(ctx, session, viewer, projectCache)) accessible.push(session);
+    }
     const scoped = projectFilter
       ? accessible.filter((session) => session.projectId === projectFilter)
       : accessible;
@@ -596,8 +535,9 @@ export const synthPermissionJournalTool: ToolDefinition = {
     + 'actor, action (allow/deny/revoke/update), tool_name, outcome (user/timeout/cascade/cancelled/rule), '
     + 'matched_rule, ask_kind, once and granted (the rules actually written to the session). Use it to answer '
     + '"why did it ask" and "why was it denied". Without session_id the journal is filtered to sessions you may '
-    + 'read (owner, ADMIN or AUDITOR) — an entry without a session is shown only to its actor; ADMIN/AUDITOR see '
-    + 'everything. Filters are applied to the returned page (newest first). No command lines, paths or secrets '
+    + 'read (owner, project member with read access, session without an owner, ADMIN/LEAD; an instance AUDITOR '
+    + 'is NOT elevated) — an entry without a session is shown only to its actor; elevated roles (ADMIN/LEAD) '
+    + 'see everything. Filters are applied to the returned page (newest first). No command lines, paths or secrets '
     + 'are included.',
   parameters: permissionJournalSchema,
   capabilities: [ToolCapability.DIAGNOSTICS],
@@ -623,7 +563,7 @@ export const synthPermissionJournalTool: ToolDefinition = {
       // ADR-148: доступ решает владелец — метаданные без истории.
       const session = await manager.getSessionMeta(sessionId);
       if (!session) return fail('session.not_found', { id: sessionId });
-      if (!canReadSession(ctx, session, viewer)) return fail('session.forbidden', { id: sessionId });
+      if (!(await canReadSession(ctx, session, viewer))) return fail('session.forbidden', { id: sessionId });
     }
 
     let entries: SecurityAuditEntry[];
@@ -640,8 +580,10 @@ export const synthPermissionJournalTool: ToolDefinition = {
       ? filtered
       : filtered.filter((entry) => entry.action === action);
 
-    // Видимость: elevated (ADMIN/AUDITOR) — всё; иначе только свои сессии.
-    const elevated = isInstanceAdmin(ctx) || isInstanceAuditor(ctx);
+    // Видимость: elevated (ADMIN/LEAD и локальный владелец standalone) — всё;
+    // иначе только сессии, которые видны по HTTP-правилу чтения (владелец или
+    // проектное чтение). AUDITOR — не elevated.
+    const elevated = isSessionReadElevated(ctx, viewer);
     let visible: SecurityAuditEntry[];
     if (elevated) {
       visible = byAction;
@@ -652,15 +594,24 @@ export const synthPermissionJournalTool: ToolDefinition = {
       const sessionIds = [...new Set(
         byAction.map((entry) => journalSessionId(entry)).filter((id): id is string => id !== undefined),
       )];
-      const owners = new Map<string, string | undefined>();
+      const projectCache = new Map<string, Project | null>();
+      const visibleSessions = new Set<string>();
       for (const id of sessionIds) {
-        owners.set(id, await ownerOfSession(manager, id));
+        let session: Session | null | undefined;
+        try {
+          // ADR-148: для видимости нужны только метаданные без истории.
+          session = await manager.getSessionMeta(id);
+        } catch {
+          session = null;
+        }
+        if (session && (await canReadSession(ctx, session, viewer, projectCache))) {
+          visibleSessions.add(id);
+        }
       }
       visible = byAction.filter((entry) => {
         const entrySessionId = journalSessionId(entry);
         if (!entrySessionId) return entry.actor === viewer.userId;
-        const owner = owners.get(entrySessionId);
-        return owner !== undefined && owner === viewer.userId;
+        return visibleSessions.has(entrySessionId);
       });
     }
 
@@ -692,7 +643,8 @@ export const synthSessionPendingTool: ToolDefinition = {
     'Approvals waiting for a decision (read-only): entries of the pending-approval port with approval_id, '
     + 'tool_name, reason, trigger (matched_rule / ask_kind / params) and asked_at/timeout_ms. Use it to see what '
     + 'is blocking a turn right now (nothing pending is not an error). Without session_id only approvals of '
-    + 'sessions you may read are returned (owner, ADMIN or AUDITOR), optionally filtered by project_id. Tool '
+    + 'sessions you may read are returned (owner, project member with read access, session without an owner, '
+    + 'ADMIN/LEAD; an instance AUDITOR is NOT elevated), optionally filtered by project_id. Tool '
     + 'arguments are not included: no command lines or secrets.',
   parameters: sessionPendingSchema,
   capabilities: [ToolCapability.DIAGNOSTICS],
@@ -716,7 +668,7 @@ export const synthSessionPendingTool: ToolDefinition = {
       // ADR-148: доступ решает владелец — метаданные без истории.
       const session = await manager.getSessionMeta(sessionId);
       if (!session) return fail('session.not_found', { id: sessionId });
-      if (!canReadSession(ctx, session, viewer)) return fail('session.forbidden', { id: sessionId });
+      if (!(await canReadSession(ctx, session, viewer))) return fail('session.forbidden', { id: sessionId });
     }
 
     let records: PendingApprovalRecord[];
@@ -726,12 +678,28 @@ export const synthSessionPendingTool: ToolDefinition = {
       return fail('diagnostics.tool.deps_unavailable', { tool: this.name });
     }
 
-    const elevated = isInstanceAdmin(ctx) || isInstanceAuditor(ctx);
+    const elevated = isSessionReadElevated(ctx, viewer);
     let visible = records;
     if (!sessionId && !elevated) {
-      // Владелец записи известен из самой записи — без чтения сессии (её нет
-      // в записи — fail-closed: чужие ожидания не показываем).
-      visible = records.filter((record) => record.ownerId !== undefined && record.ownerId === viewer.userId);
+      // Видимость записи — по её сессии (то же правило чтения, что у HTTP):
+      // сессия не найдена → fail-closed (чужие ожидания не показываем).
+      const projectCache = new Map<string, Project | null>();
+      const visibility = new Map<string, boolean>();
+      for (const record of records) {
+        if (visibility.has(record.sessionId)) continue;
+        let session: Session | null | undefined;
+        try {
+          // ADR-148: для видимости нужны только метаданные без истории.
+          session = await manager.getSessionMeta(record.sessionId);
+        } catch {
+          session = null;
+        }
+        visibility.set(
+          record.sessionId,
+          session ? await canReadSession(ctx, session, viewer, projectCache) : false,
+        );
+      }
+      visible = records.filter((record) => visibility.get(record.sessionId) === true);
     }
     if (projectFilter) {
       const projectSessions = new Set<string>();
@@ -837,8 +805,11 @@ export const synthSessionHistoryTool: ToolDefinition = {
     + 'calls. Message TEXT is not returned by default: pass include_text: true to get it, capped per message '
     + `(${MAX_HISTORY_TEXT_CHARS} chars) and for the whole answer (${MAX_HISTORY_TOTAL_TEXT_CHARS} chars); the `
     + `tail is capped at ${MAX_HISTORY_TAIL} messages. Use it to see what shape a turn had (tool calls, stop `
-    + 'reason, empty answers) without dumping the conversation. Allowed to the session owner, an instance ADMIN '
-    + 'or an AUDITOR.',
+    + 'reason, empty answers) without dumping the conversation. Allowed by the same readability rule as the '
+    + "HTTP boundary: the session owner, a member of the session's project with read access (VIEWER/EDITOR/"
+    + 'OWNER, group grant, everyone mode), a session without an owner, ADMIN/LEAD (and the standalone local '
+    + 'owner); an instance AUDITOR is NOT elevated here (as on HTTP: use /api/v2/audit*, GET /:id/export '
+    + '(cleansed) and GET /:id/secrets (masks)).',
   parameters: sessionHistorySchema,
   capabilities: [ToolCapability.DIAGNOSTICS],
   recovery: 'replay',
@@ -855,7 +826,7 @@ export const synthSessionHistoryTool: ToolDefinition = {
     const sessionId = params.session_id.trim();
     const session = await manager.getSession(sessionId);
     if (!session) return fail('session.not_found', { id: sessionId });
-    if (!canReadSession(ctx, session, viewer)) return fail('session.forbidden', { id: sessionId });
+    if (!(await canReadSession(ctx, session, viewer))) return fail('session.forbidden', { id: sessionId });
 
     const messages = Array.isArray(session.messages) ? session.messages : [];
     if (messages.length === 0) {
@@ -995,7 +966,10 @@ export const synthSessionDebugTool: ToolDefinition = {
     + '(system message content), part=tools (tool names + sizes, or full JSON when it fits), part=messages '
     + '(role, chars, preview) and part=all (the whole request body). Other sections are returned as JSON. '
     + `The answer is truncated to limit chars (default ${DEFAULT_DEBUG_LIMIT}, max ${MAX_DEBUG_LIMIT}) with a `
-    + 'truncation marker. Allowed to the session owner, an instance ADMIN or an AUDITOR.',
+    + 'truncation marker. Allowed by the same readability rule as the HTTP boundary: the session owner, a member '
+    + "of the session's project with read access (VIEWER/EDITOR/OWNER, group grant, everyone mode), a session "
+    + 'without an owner, ADMIN/LEAD (and the standalone local owner); an instance AUDITOR is NOT elevated here '
+    + '(as on HTTP: use /api/v2/audit*, GET /:id/export (cleansed) and GET /:id/secrets (masks)).',
   parameters: sessionDebugSchema,
   capabilities: [ToolCapability.DIAGNOSTICS],
   recovery: 'replay',
@@ -1018,7 +992,7 @@ export const synthSessionDebugTool: ToolDefinition = {
     const sessionId = params.session_id?.trim() || ctx.sessionId;
     const session = await manager.getSession(sessionId);
     if (!session) return fail('session.not_found', { id: sessionId });
-    if (!canReadSession(ctx, session, viewer)) return fail('session.forbidden', { id: sessionId });
+    if (!(await canReadSession(ctx, session, viewer))) return fail('session.forbidden', { id: sessionId });
 
     const messages = Array.isArray(session.messages) ? session.messages : [];
     const messageId = params.message_id?.trim();

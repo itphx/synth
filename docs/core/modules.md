@@ -1421,8 +1421,10 @@
   `engine/permission/effective.ts`), журнал решений `scope:'permission'` (читается
   `before` **и** `after`: `revoke` пишет данные в `before`), ожидания из порта
   `pendingApprovals`, сводка хвоста истории (текст — только по `include_text`, с лимитами).
-  Доступ — владелец сессии **или** `isInstanceAdmin` **или** роль `AUDITOR`; список снимков
-  для elevated идёт через `SessionManager.listSessions`, иначе — `listVisibleSessions`;
+  Доступ — единое правило видимости сессии `isSessionVisible` (как у HTTP-границы:
+  elevated = `isInstanceAdmin` или `ADMIN`/`LEAD`, владелец, сессия без владельца,
+  проектное чтение; роль `AUDITOR` не elevated); список снимков для elevated идёт
+  через `SessionManager.listSessions`, иначе — `listVisibleSessions`;
   секретов и текста сообщений в снимках нет.
   Атомарная мультифайловая правка — `patch` (`patch.ts`):
   JSON-массив `edits[]`, 1..50 правок за вызов, **всё-или-ничего** — все правки

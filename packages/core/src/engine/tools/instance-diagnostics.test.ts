@@ -9,13 +9,14 @@
  *   капом), режим списка по `project_id`/`limit`, отсутствие текста сообщений и
  *   аргументов вызова в снимке;
  * - `journal`: порядок «свежие первыми» (как отдал порт), фильтры по
- *   `session_id`/`action`, видимость для не-elevated (свои сессии; запись без
- *   сессии — только её актору), elevated (ADMIN/AUDITOR) видит всё;
+ *   `session_id`/`action`, видимость для не-elevated (доступные сессии по HTTP-правилу;
+ *   запись без сессии — только её актору), elevated (ADMIN/LEAD) видит всё; AUDITOR — не elevated;
  * - `pending`: пустой список, несколько ожиданий с `trigger`, чужое ожидание не
  *   видно (fail-closed, в том числе при отсутствии `ownerId`), кап, проект;
  * - `history`: сводка без текста, текст по `include_text` с лимитами на
  *   сообщение и на ответ, `tail` с потолком;
- * - матрица доступа на всех четырёх тулах: владелец / чужой / ADMIN / AUDITOR /
+ * - матрица доступа (как у HTTP-границы): владелец / viewer / editor / projectOwner /
+ *   admin / lead / auditor / stranger × сессии (чужие в проекте и без проекта) × все тулы,
  *   без принципала (fail-closed), плюс `session.not_found`;
  * - plan-режим: группа `diagnostics` не блокируется (ADR-025/ADR-029).
  *
@@ -50,6 +51,7 @@ import { PermissionEvaluator, isPlanBlockedTool } from '../permission/evaluator.
 import { DEFAULT_ASK_TIMEOUT_MS } from '../permission/derive.js';
 import { STOP_MESSAGE_TYPE, buildStopRecord } from '../stop-reason.js';
 import type { SessionManager } from '../../sessions/manager.js';
+import type { ProjectStoreContract } from '../../storage/project-store.js';
 import type {
   SecurityAuditListOptions,
   SecurityAuditRepository,
@@ -312,6 +314,8 @@ interface CtxOptions {
    * принципала нет: `resolveViewer` берёт владельца именно этой сессии.
    */
   currentSessionId?: string;
+  /** Хранилище проектов (правило чтения сессии — как у HTTP-границы). */
+  projectStore?: ProjectStoreContract;
 }
 
 interface FakeCtx {
@@ -328,7 +332,8 @@ function makeCtx(opts: CtxOptions = {}): FakeCtx {
 
   const listSessions = vi.fn(async (filter?: { userId?: string; projectIds?: string[] }) => {
     if (!filter?.userId) return sessions;
-    return sessions.filter((session) => (session.ownerId || session.userId) === filter.userId);
+    return sessions.filter((session) => (session.ownerId || session.userId) === filter.userId
+      || (session.projectId !== undefined && filter.projectIds?.includes(session.projectId) === true));
   });
   const getSession = vi.fn(async (id: string) => sessions.find((session) => session.id === id) ?? null);
   // ADR-148: метаданные без истории (для фейков без истории — тот же объект,
@@ -339,7 +344,13 @@ function makeCtx(opts: CtxOptions = {}): FakeCtx {
     if (!found.messages?.length) return found;
     return { ...found, messages: [], checkpoints: [], references: [], stickyNotes: [] };
   });
-  const sessionManager = { listSessions, getSession, getSessionMeta } as unknown as SessionManager;
+  const searchMessages = vi.fn(async () => ({ hits: [], hasMore: false }));
+  const sessionManager = {
+    listSessions,
+    getSession,
+    getSessionMeta,
+    searchMessages,
+  } as unknown as SessionManager;
 
   const diagnostics = opts.withDeps === false
     ? undefined
@@ -357,6 +368,7 @@ function makeCtx(opts: CtxOptions = {}): FakeCtx {
       ...(principal ? { principal } : {}),
       sessionId: currentSessionId,
       sessionManager,
+      ...(opts.projectStore ? { projectStore: opts.projectStore } : {}),
       ...(diagnostics ? { diagnostics } : {}),
     },
   } as unknown as ToolContext;
@@ -860,23 +872,30 @@ describe('synth_permission_journal', () => {
     expect(items(result).map((entry) => entry.id)).toEqual(['e1', 'e3', 'no-session-own']);
   });
 
-  it('ADMIN и AUDITOR видят журнал целиком', async () => {
+  it('ADMIN видит журнал целиком; AUDITOR — не elevated (только свои сессии)', async () => {
     const entries = [
       ...ENTRIES,
       makeAuditEntry({ id: 'no-session-foreign', actor: 'u9', action: 'revoke', after: null }),
+      makeAuditEntry({ id: 'e-aud', sessionId: 's-aud', actor: 'auditor' }),
     ];
-    for (const principal of [
-      { userId: 'admin', roles: ['ADMIN'] },
-      { userId: 'auditor', roles: ['AUDITOR'] },
-    ] as ToolPrincipal[]) {
-      const fake = makeDeps({ audit: entries });
-      const { ctx } = makeCtx({ sessions: SESSIONS, principal, fake });
+    const sessions = [...SESSIONS, makeSession({ id: 's-aud', ownerId: 'auditor' })];
+    const adminFake = makeDeps({ audit: entries });
+    const admin = await synthPermissionJournalTool.execute(
+      {},
+      makeCtx({ sessions, principal: { userId: 'admin', roles: ['ADMIN'] }, fake: adminFake }).ctx,
+    );
+    expect(admin.isError).toBeUndefined();
+    expect(items(admin).map((entry) => entry.id)).toEqual(['e1', 'e2', 'e3', 'no-session-foreign', 'e-aud']);
 
-      const result = await synthPermissionJournalTool.execute({}, ctx);
-
-      expect(result.isError, principal.userId).toBeUndefined();
-      expect(items(result).map((entry) => entry.id)).toEqual(['e1', 'e2', 'e3', 'no-session-foreign']);
-    }
+    // AUDITOR: сквозного доступа нет — видит только свою сессию (и запись
+    // без сессии — только если он её актор).
+    const auditorFake = makeDeps({ audit: entries });
+    const auditor = await synthPermissionJournalTool.execute(
+      {},
+      makeCtx({ sessions, principal: { userId: 'auditor', roles: ['AUDITOR'] }, fake: auditorFake }).ctx,
+    );
+    expect(auditor.isError).toBeUndefined();
+    expect(items(auditor).map((entry) => entry.id)).toEqual(['e-aud']);
   });
 
   it('чужая сессия в фильтре → session.forbidden, журнал не читается', async () => {
@@ -1054,8 +1073,10 @@ describe('synth_session_pending', () => {
     const approvals = [
       makeApproval({ approvalId: 'own', sessionId: 's1', ownerId: 'u1' }),
       makeApproval({ approvalId: 'foreign', sessionId: 's2', ownerId: 'u2' }),
-      // Владелец записи неизвестен — тоже не показываем (fail-closed).
+      // Владелец в записи не указан — принадлежность берётся из сессии (s1 — своя).
       makeApproval({ approvalId: 'no-owner', sessionId: 's1' }),
+      // Сессии нет в хранилище — принадлежность неизвестна (fail-closed).
+      makeApproval({ approvalId: 'missing-session', sessionId: 's-missing', ownerId: 'u1' }),
     ];
     const fake = makeDeps({ approvals });
 
@@ -1063,13 +1084,15 @@ describe('synth_session_pending', () => {
       {},
       makeCtx({ sessions: SESSIONS, principal: PRINCIPAL_USER, fake }).ctx,
     );
-    expect(items(userView).map((item) => item.approval_id)).toEqual(['own']);
+    expect(items(userView).map((item) => item.approval_id)).toEqual(['own', 'no-owner']);
 
     const adminView = await synthSessionPendingTool.execute(
       {},
       makeCtx({ sessions: SESSIONS, principal: { userId: 'admin', roles: ['ADMIN'] }, fake }).ctx,
     );
-    expect(items(adminView).map((item) => item.approval_id)).toEqual(['own', 'foreign', 'no-owner']);
+    expect(items(adminView).map((item) => item.approval_id)).toEqual([
+      'own', 'foreign', 'no-owner', 'missing-session',
+    ]);
   });
 
   it('фильтр по project_id: только ожидания сессий проекта', async () => {
@@ -1525,79 +1548,6 @@ describe('synth_session_debug', () => {
 
     expect(tooBig.isError).toBe(true);
     expect(zero.isError).toBe(true);
-  });
-});
-
-// ─────────────────────────── матрица доступа ────────────────────────────────
-
-describe('матрица доступа: владелец / чужой / ADMIN / AUDITOR / без принципала', () => {
-  const OWN = makeSession({ id: 's1', ownerId: 'u1', messages: [makeMessage({ id: 'm1', content: 'hi' })] });
-  /** Сессия разговора без принципала: её владелец становится «viewer». */
-  const CONVERSATION = makeSession({ id: 'conv', ownerId: 'u3' });
-  const SESSIONS = [OWN, CONVERSATION];
-
-  const CASES: Array<{ tool: ToolDefinition; args: Record<string, unknown> }> = [
-    { tool: synthSessionInspectTool, args: { session_id: 's1' } },
-    { tool: synthPermissionJournalTool, args: { session_id: 's1' } },
-    { tool: synthSessionPendingTool, args: { session_id: 's1' } },
-    { tool: synthSessionHistoryTool, args: { session_id: 's1' } },
-    { tool: synthSessionDebugTool, args: { session_id: 's1' } },
-  ];
-
-  const PRINCIPALS: Array<{ name: string; principal: ToolPrincipal | null; allowed: boolean }> = [
-    { name: 'владелец', principal: { userId: 'u1', roles: ['USER'] }, allowed: true },
-    { name: 'чужой', principal: { userId: 'u2', roles: ['USER'] }, allowed: false },
-    { name: 'ADMIN', principal: { userId: 'admin', roles: ['ADMIN'] }, allowed: true },
-    { name: 'AUDITOR', principal: { userId: 'auditor', roles: ['AUDITOR'] }, allowed: true },
-    // Без принципала идентичность — фоллбек на владельца сессии разговора
-    // (`conv` → u3): чужая сессия → отказ (fail-closed).
-    { name: 'без принципала', principal: null, allowed: false },
-  ];
-
-  for (const { tool, args } of CASES) {
-    for (const { name, principal, allowed } of PRINCIPALS) {
-      it(`${tool.name}: ${name} → ${allowed ? 'разрешено' : 'session.forbidden'}`, async () => {
-        const fake = makeDeps();
-        const { ctx } = makeCtx({ sessions: SESSIONS, principal, fake, currentSessionId: 'conv' });
-
-        const result = await tool.execute(args, ctx);
-
-        if (allowed) {
-          expect(result.isError, i18nKey(result)).toBeUndefined();
-        } else {
-          expect(result.isError).toBe(true);
-          expect(i18nKey(result)).toBe('session.forbidden');
-        }
-      });
-    }
-
-    it(`${tool.name}: нет сессии → session.not_found (сначала чтение, потом решение)`, async () => {
-      const fake = makeDeps();
-      const { ctx } = makeCtx({ sessions: SESSIONS, principal: { userId: 'admin', roles: ['ADMIN'] }, fake });
-
-      const result = await tool.execute({ session_id: 'nope' }, ctx);
-
-      expect(result.isError).toBe(true);
-      expect(i18nKey(result)).toBe('session.not_found');
-    });
-  }
-
-  it('без sessionManager → diagnostics.tool.deps_unavailable (источник данных обязателен)', async () => {
-    for (const { tool, args } of CASES) {
-      const ctx = {
-        sessionId: 's1',
-        messageId: 'm1',
-        abortSignal: new AbortController().signal,
-        workingDir: '/work',
-        dataDir: '/data',
-        extra: { principal: { userId: 'u1', roles: ['ADMIN'] }, diagnostics: makeDeps().deps },
-      } as unknown as ToolContext;
-
-      const result = await tool.execute(args, ctx);
-
-      expect(result.isError, tool.name).toBe(true);
-      expect(i18nKey(result), tool.name).toBe('diagnostics.tool.deps_unavailable');
-    }
   });
 });
 

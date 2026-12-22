@@ -18,8 +18,11 @@
  * - **Видимость — как у списков.** `scope: 'all'` — только видимые сессии и
  *   проекты (`listVisibleSessions`/`listVisibleProjects`: elevated — все, иначе
  *   свои + проекты участия). `scope: 'project'` — проект должен быть видим.
- *   `scope: 'session'` — доступ к чтению сессии: владелец, `ADMIN` инстанса
- *   или `AUDITOR` (как у остальных тулов диагностики; `session.forbidden`).
+ *   `scope: 'session'` — доступ к чтению сессии по единому правилу HTTP-границы
+ *   (`isSessionVisible`, обёртка — `session-read.ts`): владелец, участник
+ *   проекта с правом чтения, сессия без владельца, `ADMIN`/`LEAD` (и локальный
+ *   владелец standalone); `AUDITOR` не elevated — чужие сессии закрыты
+ *   (`session.forbidden`), как и на HTTP.
  * - **Что ищется** — ровно как в серверном поиске (`sessions/search.ts`):
  *   реплики людей (не служебные) и текст ответов агента; термины ≥ 3 символов,
  *   все термины AND, без регистра; `snippet` — фрагмент вокруг совпадения.
@@ -27,7 +30,7 @@
  *   сообщений: полный текст — `synth_session_history` с `include_text: true`.
  */
 import { ToolCapability } from '@itphx/synth-shared';
-import type { Session, ToolContext, ToolDefinition, ToolResult } from '@itphx/synth-shared';
+import type { ToolContext, ToolDefinition, ToolResult } from '@itphx/synth-shared';
 import { z } from 'zod';
 import type { SessionManager } from '../../sessions/manager.js';
 import { normalizeSearchQuery, searchGlobal } from '../../sessions/search.js';
@@ -35,14 +38,13 @@ import type { ProjectStoreContract } from '../../storage/project-store.js';
 import { t as sm, i18n as i18nMeta } from '../system-messages.js';
 import { argErrorResult } from './arg-error.js';
 import { isAborted, abortedResult } from './abort.js';
-import { isInstanceAdmin, principalOf } from './instance-auth.js';
 import {
   listVisibleProjects,
   resolveViewer,
   type PrincipalExtra,
-  type ProjectViewer,
 } from './project-resolve.js';
 import { listVisibleSessions } from './session-manage.js';
+import { canReadSession } from './session-read.js';
 
 /** Размер выдачи по умолчанию и потолок. */
 export const DEFAULT_SEARCH_TOOL_LIMIT = 20;
@@ -94,23 +96,6 @@ function ok(
   return { content: sm(key, params), metadata: { ...metadata, i18n: i18nMeta(key, params) } };
 }
 
-/** Владелец сессии (legacy-поле `userId` — фоллбек, как у DTO/списков). */
-function sessionOwnerId(session: Session): string | undefined {
-  return session.ownerId || session.userId || undefined;
-}
-
-/**
- * Доступ к чтению сессии (fail-closed): владелец, `ADMIN` инстанса или
- * `AUDITOR` — как у остальных тулов диагностики.
- */
-function canReadSession(ctx: ToolContext, session: Session, viewer: ProjectViewer): boolean {
-  if (isInstanceAdmin(ctx)) return true;
-  const roles = principalOf(ctx)?.roles ?? [];
-  if (roles.some((role) => role.toUpperCase() === 'AUDITOR')) return true;
-  const owner = sessionOwnerId(session);
-  return owner !== undefined && owner === viewer.userId;
-}
-
 function clip(snippet: string): string {
   return snippet.length > MAX_SNIPPET_CHARS ? `${snippet.slice(0, MAX_SNIPPET_CHARS).trimEnd()}…` : snippet;
 }
@@ -157,7 +142,7 @@ export const synthSearchTool: ToolDefinition = {
       const sessionId = (params.session_id ?? ctx.sessionId ?? extra.sessionId ?? '').trim();
       const session = sessionId ? await manager.getSessionMeta(sessionId) : null;
       if (!session) return fail('session.not_found', { id: sessionId || '(empty)' });
-      if (!canReadSession(ctx, session, viewer)) return fail('session.forbidden', { id: sessionId });
+      if (!(await canReadSession(ctx, session, viewer))) return fail('session.forbidden', { id: sessionId });
       const page = await manager.searchMessages(sessionId, { query: params.query, limit });
       const hits = (page?.hits ?? []).map((hit) => ({
         session_id: sessionId,

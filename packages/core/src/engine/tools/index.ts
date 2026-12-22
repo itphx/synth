@@ -88,7 +88,8 @@ export type {
 // Диагностика сессии (только чтение): эффективные права с источником,
 // журнал решений, ожидающие подтверждения, сводка хвоста истории
 // (`synth_session_inspect`/`synth_permission_journal`/`synth_session_pending`/
-// `synth_session_history`). Доступ — владелец сессии, ADMIN или AUDITOR.
+// `synth_session_history`). Доступ — по правилу чтения HTTP-границы (`isSessionVisible`):
+// владелец, проектное чтение, сессия без владельца, ADMIN/LEAD; AUDITOR не elevated.
 import {
   synthSessionInspectTool,
   synthPermissionJournalTool,

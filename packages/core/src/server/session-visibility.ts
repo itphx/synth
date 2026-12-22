@@ -13,6 +13,11 @@ export interface SessionOwnerCtx {
   /** Сквозной обзор (ADMIN/LEAD) — видно всё. */
   elevated: boolean;
   /**
+   * PROP-133: группы пользователя (гранты по группам). Не заданы — групп нет
+   * (fail-closed, как в `resolveProjectAccess`).
+   */
+  groups?: readonly string[];
+  /**
    * ADR-089 (standalone): нормализация legacy-владельца локального профиля к
    * `local` (UUID профиля до фикса резолвера внешней идентичности). Managed не
    * задаёт — id пользователей реальные, поведение не меняется.
@@ -75,5 +80,8 @@ export async function isSessionVisible(
   if (!project) return false;
   // PROP-133 §1: роль доступа к проекту — из единого резолвера (владелец,
   // участник, грант по группе, режим «всем пользователям»).
-  return resolveProjectAccess(project, { userId: ctx.userId }).read;
+  return resolveProjectAccess(project, {
+    userId: ctx.userId,
+    ...(ctx.groups && ctx.groups.length > 0 ? { groups: ctx.groups } : {}),
+  }).read;
 }

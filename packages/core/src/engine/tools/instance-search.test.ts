@@ -1,10 +1,22 @@
 /**
  * `synth_search` — поиск по истории (только чтение; паритет с серверным поиском
  * `GET /api/v2/search`): scope session / project / all, видимость как у списков,
- * доступ к чужой сессии — fail-closed (владелец / ADMIN / AUDITOR).
+ * доступ к чужой сессии — fail-closed по правилу HTTP-границы (`isSessionVisible`):
+ * владелец, участник проекта с правом чтения, сессия без владельца, ADMIN/LEAD;
+ * `AUDITOR` не elevated — чужие сессии закрыты.
  */
 import { describe, expect, it, vi } from 'vitest';
-import { MessageRole, ToolCapability, type Message, type Session, type ToolContext, type ToolResult } from '@itphx/synth-shared';
+import {
+  MessageRole,
+  ProjectRole,
+  ToolCapability,
+  resolveProjectAccess,
+  type Message,
+  type Project,
+  type Session,
+  type ToolContext,
+  type ToolResult,
+} from '@itphx/synth-shared';
 import { synthSearchTool } from './instance-search.js';
 import { ALL_BUILTIN_TOOLS } from './index.js';
 import { DIAGNOSTICS_TOOLS, PERMISSION_GROUPS } from '../permission/groups.js';
@@ -74,13 +86,26 @@ function makeWorld(sessions: FakeSession[]) {
     }),
   } as unknown as SessionManager;
 
-  const projects = [
-    { id: 'p1', name: 'Alpha', description: 'проект про прокси и сеть', ownerId: 'u1', members: [] },
-    { id: 'p2', name: 'Beta', description: 'чужой проект', ownerId: 'u2', members: [] },
-  ];
+  const projects: Project[] = [
+    {
+      id: 'p1',
+      name: 'Alpha',
+      description: 'проект про прокси и сеть',
+      ownerId: 'u1',
+      members: { u3: ProjectRole.VIEWER },
+    },
+    { id: 'p2', name: 'Beta', description: 'чужой проект', ownerId: 'u2', members: {} },
+  ] as unknown as Project[];
   const projectStore = {
-    list: vi.fn(async (filter?: { userId?: string }) =>
-      filter?.userId ? projects.filter((p) => p.ownerId === filter.userId) : projects),
+    load: vi.fn(async (id: string) => projects.find((p) => p.id === id) ?? null),
+    list: vi.fn(async (filter?: { userId?: string; groups?: readonly string[] }) => {
+      const userId = filter?.userId;
+      if (!userId) return projects;
+      return projects.filter((p) => resolveProjectAccess(p, {
+        userId,
+        ...(filter?.groups ? { groups: filter.groups } : {}),
+      }).read);
+    }),
   } as unknown as ProjectStoreContract;
 
   return { sessionManager, projectStore };
@@ -147,7 +172,7 @@ describe('synth_search', () => {
     expect(i18nKey(result)).toBe('search.tool.query_too_short');
   });
 
-  it('чужую сессию читают только ADMIN/AUDITOR; владелец — свою', async () => {
+  it('чужую сессию читают только ADMIN/LEAD; AUDITOR — не elevated; владелец — свою', async () => {
     const world = WORLD();
     const foreign = await synthSearchTool.execute(
       { query: 'прокси', session_id: 's2' },
@@ -156,17 +181,33 @@ describe('synth_search', () => {
     expect(foreign.isError).toBe(true);
     expect(i18nKey(foreign)).toBe('session.forbidden');
 
-    const admin = await synthSearchTool.execute(
-      { query: 'прокси', session_id: 's2' },
-      ctxOf(world, { userId: 'u1', roles: ['ADMIN'] }),
-    );
-    expect(admin.isError).toBeUndefined();
+    for (const roles of [['ADMIN'], ['LEAD']]) {
+      const elevated = await synthSearchTool.execute(
+        { query: 'прокси', session_id: 's2' },
+        ctxOf(world, { userId: 'u1', roles }),
+      );
+      expect(elevated.isError, roles.join(',')).toBeUndefined();
+    }
 
-    const auditor = await synthSearchTool.execute(
+    // AUDITOR — как на HTTP: чужая сессия закрыта, своя — доступна.
+    const auditorForeign = await synthSearchTool.execute(
       { query: 'прокси', session_id: 's2' },
       ctxOf(world, { userId: 'u1', roles: ['AUDITOR'] }),
     );
-    expect(auditor.isError).toBeUndefined();
+    expect(auditorForeign.isError).toBe(true);
+    expect(i18nKey(auditorForeign)).toBe('session.forbidden');
+    const auditorOwn = await synthSearchTool.execute(
+      { query: 'прокси', session_id: 's2' },
+      ctxOf(world, { userId: 'u2', roles: ['AUDITOR'] }),
+    );
+    expect(auditorOwn.isError).toBeUndefined();
+
+    // Участник проекта сессии с правом чтения (VIEWER) — доступен (как на HTTP).
+    const viewer = await synthSearchTool.execute(
+      { query: 'прокси', session_id: 's1' },
+      ctxOf(world, { userId: 'u3' }),
+    );
+    expect(viewer.isError).toBeUndefined();
 
     const missing = await synthSearchTool.execute({ query: 'прокси', session_id: 'nope' }, ctxOf(world));
     expect(i18nKey(missing)).toBe('session.not_found');

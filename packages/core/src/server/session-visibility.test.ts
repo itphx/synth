@@ -190,4 +190,24 @@ describe('isSessionVisible (PROP-133: режимы доступа к проек�
     const privateStore = storeOf({ p2: project('p2', 'u9', {}, { everyoneRole: null }) });
     expect(await isSessionVisible(session({ ownerId: 'u9', projectId: 'p2' }), privateStore, ctx())).toBe(false);
   });
+
+  it('грант по группе (`groupMembers`) — сессия проекта видна участнику группы', async () => {
+    const store = storeOf({
+      p1: project('p1', 'u9', {}, { groupMembers: { team: ProjectRole.VIEWER } }),
+    });
+    expect(
+      await isSessionVisible(
+        session({ ownerId: 'u9', projectId: 'p1' }),
+        store,
+        ctx({ groups: ['team'] }),
+      ),
+    ).toBe(true);
+    expect(
+      await isSessionVisible(
+        session({ ownerId: 'u9', projectId: 'p1' }),
+        store,
+        ctx({ groups: ['other'] }),
+      ),
+    ).toBe(false);
+  });
 });
