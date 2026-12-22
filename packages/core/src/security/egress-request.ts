@@ -47,6 +47,21 @@ export class TlsDependencyUnavailableError extends Error {
   }
 }
 
+/**
+ * Инвариант «длинный транспорт — только с прикладным `AbortSignal`»:
+ * `egressFetchLong` снимает undici `headersTimeout`/`bodyTimeout`, поэтому без
+ * `signal` ожидание ответа не ограничено ничем. Ошибка — не синхронный throw,
+ * а rejected Promise (сигнатура `egressFetchLong` — `Promise<Response>`).
+ */
+export class EgressLongSignalRequiredError extends Error {
+  constructor(
+    message = 'egressFetchLong без AbortSignal: длинный транспорт дольше не имеет таймаута — передайте signal',
+  ) {
+    super(message);
+    this.name = 'EgressLongSignalRequiredError';
+  }
+}
+
 /** Понятная ошибка: доверие/прокси заданы, а применить их нечем (ADR-078-подобно). */
 export function undiciUnavailableError(reason: string): TlsDependencyUnavailableError {
   return new TlsDependencyUnavailableError(
@@ -217,6 +232,11 @@ export function egressFetch(
  * `bodyTimeout` отключены (`0`). Явный dispatcher/транспорт (тесты, пиннинг) —
  * семантика `egressFetch` без изменений. Без доверия/прокси (тесты) — фоллбэк
  * как у `egressFetch`.
+ *
+ * **Инвариант:** production-путь (без инъекций `deps.fetchImpl`/`deps.dispatcher`
+ * /`init.dispatcher`) требует прикладной `init.signal` — иначе rejected Promise
+ * с `EgressLongSignalRequiredError`: длинный транспорт не имеет собственного
+ * таймаута заголовков/тела, и без `signal` ожидание было бы неограниченным.
  */
 export function egressFetchLong(
   input: string | URL | Request,
@@ -226,6 +246,9 @@ export function egressFetchLong(
   const fromInit = (init as { dispatcher?: unknown } | undefined)?.dispatcher;
   if (deps.dispatcher !== undefined || fromInit !== undefined || deps.fetchImpl) {
     return egressFetch(input, init, deps);
+  }
+  if (init?.signal == null) {
+    return Promise.reject(new EgressLongSignalRequiredError());
   }
   if (_dispatcher === null) return egressFetch(input, init, deps);
   return longDispatcher(deps).then((dispatcher) =>

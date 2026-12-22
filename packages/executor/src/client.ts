@@ -58,6 +58,9 @@
  *   (300 мс), отрезки приходят по смещениям (`stdoutOffset`/`stderrOffset`);
  * - состояние — `GET /exec/:processId` каждые `REMOTE_BACKGROUND_STATUS_POLL_MS`
  *   (500 мс) до терминального статуса;
+ * - каждый запрос опроса несёт прикладной `AbortSignal` с таймаутом
+ *   `REMOTE_BACKGROUND_POLL_TIMEOUT_MS` (транспорт `egressFetchLong` без
+ *   сигнала запрос не принимает);
  * - остановка — `POST /exec/:processId/stop` (best-effort, без исключений).
  * - перестановка срока — `POST /exec/:processId/timeout` (протокол 10): метод
  *   `retime` есть у хэндла **только** при признаке `features.backgroundRetime`
@@ -235,6 +238,16 @@ export const REMOTE_BACKGROUND_LOG_POLL_MS = 300;
  * читается чаще: отсюда разные интервалы.
  */
 export const REMOTE_BACKGROUND_STATUS_POLL_MS = 500;
+
+/**
+ * Таймаут одного HTTP-запроса опроса фонового процесса (статуса и журнала), мс.
+ *
+ * Не путать с интервалом опроса (`REMOTE_BACKGROUND_STATUS_POLL_MS` /
+ * `REMOTE_BACKGROUND_LOG_POLL_MS`): интервал — пауза между тиками, а таймаут —
+ * предел ожидания ответа на один запрос (прикладной `AbortSignal`; длинный
+ * транспорт `egressFetchLong` без сигнала запрос не принимает).
+ */
+export const REMOTE_BACKGROUND_POLL_TIMEOUT_MS = 10_000;
 
 /** Таймаут запроса остановки фонового процесса, мс (best-effort). */
 export const REMOTE_BACKGROUND_STOP_TIMEOUT_MS = 5_000;
@@ -2171,7 +2184,9 @@ class InterruptibleWait {
  * Процесс живёт **на исполнителе**; control plane наблюдает его опросом:
  * журнал — `GET /exec/:processId/logs` (каждые 300 мс, отрезки по смещениям),
  * состояние — `GET /exec/:processId` (каждые 500 мс) до терминального статуса.
- * Стриминга на проводе нет, поэтому поток вывода собирается из отрезков.
+ * Каждый запрос опроса несёт прикладной `AbortSignal` с таймаутом
+ * `REMOTE_BACKGROUND_POLL_TIMEOUT_MS`. Стриминга на проводе нет, поэтому
+ * поток вывода собирается из отрезков.
  *
  * Оговорка: журнал дублируется — он лежит на исполнителе (до `prune`) и
  * одновременно пишется в control plane через `BlobStore` (реестр фоновых
@@ -2340,6 +2355,7 @@ class RemoteBackgroundProcess implements ExecBackgroundProcess {
       {
         method: 'GET',
         headers: { authorization: `Bearer ${this._token}` },
+        signal: AbortSignal.timeout(REMOTE_BACKGROUND_POLL_TIMEOUT_MS),
       },
     );
     if (!response.ok) {
@@ -2393,6 +2409,7 @@ class RemoteBackgroundProcess implements ExecBackgroundProcess {
       {
         method: 'GET',
         headers: { authorization: `Bearer ${this._token}` },
+        signal: AbortSignal.timeout(REMOTE_BACKGROUND_POLL_TIMEOUT_MS),
       },
     );
     if (!response.ok) {

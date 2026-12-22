@@ -1202,6 +1202,44 @@ describe('клиент удалённого порта: фоновый запу�
     expect(exit.signal).toBeNull();
   });
 
+  /**
+   * Инвариант egress-транспорта (`egressFetchLong`): без прикладного
+   * `AbortSignal` запрос отклоняется. Опрос статуса и журнала фонового процесса
+   * обязан передавать `signal` — иначе мониторинг фоновых прогонов в remote-режиме
+   * молча теряется (`exited` → -1, поток вывода пуст).
+   */
+  it('опрос статуса и журнала передаёт AbortSignal в fetchImpl', async () => {
+    const handle = await startExecutor();
+    const statusSignals: Array<RequestInit['signal']> = [];
+    const logSignals: Array<RequestInit['signal']> = [];
+    const capturing: ExecutorFetch = async (url, init) => {
+      const { pathname } = new URL(url);
+      if (pathname.endsWith('/logs')) logSignals.push(init?.signal);
+      else if (/^\/exec\/[^/]+$/.test(pathname) && pathname !== '/exec/spawn') {
+        statusSignals.push(init?.signal);
+      }
+      return egressFetch(url, init);
+    };
+    const port = createRemoteExecutionPort({
+      urls: [handle.url],
+      token: TOKEN,
+      fetchImpl: capturing,
+    });
+
+    const bg = await spawnBackground(port, 'printf hi');
+    const chunks: string[] = [];
+    for await (const chunk of bg.output) chunks.push(chunk.data);
+    const exit = await bg.exited;
+    expect(exit.exitCode).toBe(0);
+    expect(chunks.join('')).toContain('hi');
+
+    expect(statusSignals.length).toBeGreaterThan(0);
+    expect(logSignals.length).toBeGreaterThan(0);
+    for (const signal of [...statusSignals, ...logSignals]) {
+      expect(signal).toBeInstanceOf(AbortSignal);
+    }
+  });
+
   it('ненулевой код завершения — в exitCode', async () => {
     const handle = await startExecutor();
     const port = createRemoteExecutionPort({ urls: [handle.url], token: TOKEN });

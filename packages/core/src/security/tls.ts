@@ -72,6 +72,7 @@ import {
 export {
   egressFetch,
   egressFetchLong,
+  EgressLongSignalRequiredError,
   TlsDependencyUnavailableError,
 } from './egress-request.js';
 export type { EgressFetchDeps, FetchLike, LoadUndici } from './egress-request.js';

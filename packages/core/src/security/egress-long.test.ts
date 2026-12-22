@@ -17,6 +17,7 @@ import {
   applyGlobalTlsTrust,
   egressFetch,
   egressFetchLong,
+  EgressLongSignalRequiredError,
 } from './tls.js';
 import type { FetchLike } from './tls.js';
 import { EgressDispatcher } from './proxy-dispatcher.js';
@@ -159,7 +160,7 @@ describe('egressFetchLong: длинный диспетчер', () => {
     expect(rec.agents).toHaveLength(1);
 
     // Первый длинный запрос создаёт длинный Agent (0/0).
-    const long = await egressFetchLong(`${target.url}/long`, {});
+    const long = await egressFetchLong(`${target.url}/long`, { signal: AbortSignal.timeout(10_000) });
     expect(long.status).toBe(200);
     expect(rec.agents).toHaveLength(2);
     expect(rec.agents[1]).toMatchObject({
@@ -169,7 +170,7 @@ describe('egressFetchLong: длинный диспетчер', () => {
     });
 
     // Повторный длинный запрос переиспользует тот же диспетчер.
-    const again = await egressFetchLong(`${target.url}/long-2`, {});
+    const again = await egressFetchLong(`${target.url}/long-2`, { signal: AbortSignal.timeout(10_000) });
     expect(again.status).toBe(200);
     expect(rec.agents).toHaveLength(2);
   });
@@ -178,12 +179,12 @@ describe('egressFetchLong: длинный диспетчер', () => {
     const target = await startFakeTarget();
     cleanups.push(() => target.close());
     await applyGlobalTlsTrust({ ca: CERT_PEM, rejectUnauthorized: true }, {});
-    await egressFetchLong(`${target.url}/a`, {});
+    await egressFetchLong(`${target.url}/a`, { signal: AbortSignal.timeout(10_000) });
     expect(rec.agents).toHaveLength(2);
 
     await applyGlobalTlsTrust({ ca: CERT_PEM, rejectUnauthorized: true }, {});
     expect(rec.agents).toHaveLength(3);
-    await egressFetchLong(`${target.url}/b`, {});
+    await egressFetchLong(`${target.url}/b`, { signal: AbortSignal.timeout(10_000) });
     expect(rec.agents).toHaveLength(4);
     expect(rec.agents[3]).toMatchObject({ headersTimeout: 0, bodyTimeout: 0 });
   });
@@ -201,7 +202,7 @@ describe('egressFetchLong: длинный диспетчер', () => {
     expect(rec.proxies[0]?.headersTimeout).toBeUndefined();
     expect(rec.proxies[0]?.bodyTimeout).toBeUndefined();
 
-    const long = await egressFetchLong(`${target.url}/b`, {});
+    const long = await egressFetchLong(`${target.url}/b`, { signal: AbortSignal.timeout(10_000) });
     expect(long.status).toBe(200);
     expect(rec.proxies).toHaveLength(2);
     expect(rec.proxies[1]).toMatchObject({ headersTimeout: 0, bodyTimeout: 0 });
@@ -230,5 +231,56 @@ describe('egressFetchLong: длинный диспетчер', () => {
     await egressFetchLong('https://example.test/', undefined, { fetchImpl: impl });
     expect(called).toBe(1);
     expect(rec.agents).toHaveLength(1);
+  });
+
+  it('инъекция dispatcher в deps без signal работает как прежде (egressFetch)', async () => {
+    const target = await startFakeTarget();
+    cleanups.push(() => target.close());
+    const dispatcher = new EgressDispatcher({
+      proxy: resolveProxyConfig({ proxy: { fromEnv: false } }, {}),
+    });
+    cleanups.push(() => dispatcher.close());
+
+    const res = await egressFetchLong(`${target.url}/x`, {}, { dispatcher });
+    expect(res.status).toBe(200);
+  });
+});
+
+describe('egressFetchLong: обязательный AbortSignal (production-путь)', () => {
+  it('без signal и без инъекций — rejected Promise с EgressLongSignalRequiredError', async () => {
+    const target = await startFakeTarget();
+    cleanups.push(() => target.close());
+    await applyGlobalTlsTrust({ ca: CERT_PEM, rejectUnauthorized: true }, {});
+    expect(rec.agents).toHaveLength(1);
+
+    let caught: unknown;
+    try {
+      await egressFetchLong(`${target.url}/no-signal`, {});
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(EgressLongSignalRequiredError);
+    expect((caught as Error).message).toContain('AbortSignal');
+    // Длинный диспетчер не построен — запрос отвергнут до обращения к сети.
+    expect(rec.agents).toHaveLength(1);
+  });
+
+  it('без signal возвращает rejected Promise (не синхронный throw) и без доверия', async () => {
+    const promise = egressFetchLong('https://example.test/', undefined);
+    expect(promise).toBeInstanceOf(Promise);
+    await expect(promise).rejects.toBeInstanceOf(EgressLongSignalRequiredError);
+    expect(rec.agents).toHaveLength(0);
+  });
+
+  it('с signal идёт через длинный диспетчер (0/0) как раньше', async () => {
+    const target = await startFakeTarget();
+    cleanups.push(() => target.close());
+    await applyGlobalTlsTrust({ ca: CERT_PEM, rejectUnauthorized: true }, {});
+    const res = await egressFetchLong(`${target.url}/with-signal`, {
+      signal: AbortSignal.timeout(10_000),
+    });
+    expect(res.status).toBe(200);
+    expect(rec.agents).toHaveLength(2);
+    expect(rec.agents[1]).toMatchObject({ headersTimeout: 0, bodyTimeout: 0 });
   });
 });
