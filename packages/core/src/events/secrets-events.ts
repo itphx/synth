@@ -18,9 +18,9 @@
  * - канал — **инстансный** (`EventBus.publishInstance`, `INSTANCE_EVENT_CHANNEL`,
  *   ADR-118): vault — общий слой секретов инстанса (с проектной областью
  *   записей); новых транспортных каналов не заводим (инвариант 6 `AGENTS.md`);
- * - payload минимальный — `{ action, scope?, projectId?, secretId? }`
- *   (`SecretsUpdatedEventData`): клиент перечитывает списки своим обычным
- *   запросом (`GET /api/v2/secrets`);
+ * - payload минимальный **по построению** — только `{ action }`
+ *   (`SecretsUpdatedEventData`): без адресации объекта (`scope`, `projectId`,
+ *   `secretId`), событие — лишь сигнал «перечитать списки» (`GET /api/v2/secrets`);
  * - **значения и маски секретов в событие не попадают никогда** (инвариант 13
  *   `AGENTS.md`). Это свойство типа payload'а, а не соглашение вызывающих;
  * - хук публикации **необязателен**: без шины (тесты, сторонние потребители)
@@ -33,7 +33,13 @@ import type { InstanceEventPublisherLike } from './agents-events.js';
 
 export type { InstanceEventPublisherLike };
 
-/** Что изменилось в слое секретов (payload события `secrets.updated`). */
+/**
+ * Что изменилось в слое секретов — информация **входного** хука публикации.
+ *
+ * Адресация записи (`scope`, `projectId`, `secretId`) остаётся у вызывающего и
+ * в событие шины **не публикуется**: payload `secrets.updated` — только
+ * `{ action }` (см. `SecretsUpdatedEventData`).
+ */
 export interface SecretsChangedInfo {
   /** Вид мутации. */
   action: SecretsChangeAction;
@@ -56,8 +62,8 @@ export type SecretsChangedHook = (info: SecretsChangedInfo) => void;
  * Опубликовать `secrets.updated` в инстансный канал шины.
  *
  * `bus` не задан — no-op (хук необязателен, поведение прежнее). В payload
- * уходят только вид мутации, скоуп и id записи: ни значения, ни маски секрета
- * в событие не попадают.
+ * уходит **только** вид мутации (`{ action }`): ни адресации объекта, ни
+ * значения, ни маски секрета в событие не попадают.
  */
 export function publishSecretsUpdated(
   bus: InstanceEventPublisherLike | undefined | null,
@@ -67,9 +73,6 @@ export function publishSecretsUpdated(
   // для `message.updated`) — без `publishInstance` событие пропускаем, не падаем.
   if (!bus || typeof bus.publishInstance !== 'function') return;
   const data: SecretsUpdatedEventData = { action: info.action };
-  if (info.scope) data.scope = info.scope;
-  if (info.projectId) data.projectId = info.projectId;
-  if (info.secretId) data.secretId = info.secretId;
   bus.publishInstance('secrets.updated', data);
 }
 

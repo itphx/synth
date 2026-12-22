@@ -8,7 +8,7 @@ function makeBus() {
 }
 
 describe('publishSecretsUpdated (событие `secrets.updated`)', () => {
-  it('публикует в инстансный канал минимальный payload: action/scope/projectId/secretId', () => {
+  it('публикует в инстансный канал минимальный payload: только action', () => {
     const bus = makeBus();
     publishSecretsUpdated(bus, {
       action: 'rotate',
@@ -18,21 +18,24 @@ describe('publishSecretsUpdated (событие `secrets.updated`)', () => {
     });
 
     expect(bus.publishInstance).toHaveBeenCalledTimes(1);
-    expect(bus.publishInstance).toHaveBeenCalledWith('secrets.updated', {
-      action: 'rotate',
-      scope: 'project',
-      projectId: 'p1',
-      secretId: 'sec_1',
-    });
+    expect(bus.publishInstance).toHaveBeenCalledWith('secrets.updated', { action: 'rotate' });
   });
 
-  it('instance-запись: пустой projectId не попадает в payload', () => {
+  it('адресация объекта (scope/projectId/secretId) и значения секрета в payload не попадают', () => {
     const bus = makeBus();
-    publishSecretsUpdated(bus, { action: 'create', scope: 'instance', projectId: null, secretId: 'sec_2' });
+    publishSecretsUpdated(bus, {
+      action: 'create',
+      scope: 'project',
+      projectId: 'p1',
+      secretId: 'sec_2',
+    });
 
     const [, data] = bus.publishInstance.mock.calls[0] as [string, Record<string, unknown>];
-    expect(data).toEqual({ action: 'create', scope: 'instance', secretId: 'sec_2' });
+    expect(data).toEqual({ action: 'create' });
+    expect('scope' in data).toBe(false);
     expect('projectId' in data).toBe(false);
+    expect('secretId' in data).toBe(false);
+    expect(Object.keys(data)).toEqual(['action']);
   });
 
   it('без шины — no-op (хук необязателен)', () => {
@@ -45,10 +48,6 @@ describe('publishSecretsUpdated (событие `secrets.updated`)', () => {
     const hook = secretsChangedPublisher(bus);
     hook({ action: 'revoke', scope: 'instance', secretId: 'sec_4' });
 
-    expect(bus.publishInstance).toHaveBeenCalledWith('secrets.updated', {
-      action: 'revoke',
-      scope: 'instance',
-      secretId: 'sec_4',
-    });
+    expect(bus.publishInstance).toHaveBeenCalledWith('secrets.updated', { action: 'revoke' });
   });
 });

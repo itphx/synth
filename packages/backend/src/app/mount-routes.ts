@@ -1908,7 +1908,7 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
       }),
       // ADR-151/PROP-145: слой секретов изменился (`secrets.updated`, инстансный
       // канал) — панель «Секреты» перечитывает списки без перезагрузки страницы.
-      // В payload — только вид мутации, скоуп и id записи.
+      // В payload события — только вид мутации (`{ action }`), без адресации.
       onSecretsChanged: secretsChangedPublisher(eventBus),
     },
   }));

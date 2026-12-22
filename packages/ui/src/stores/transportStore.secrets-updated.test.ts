@@ -46,13 +46,13 @@ describe('transportStore dispatcher: secrets.updated', () => {
   })
 
   it('без sessionId: поднимает revision в сторе секретов', () => {
-    dispatch(makeEvent('secrets.updated', { action: 'create', scope: 'instance' }))
+    dispatch(makeEvent('secrets.updated', { action: 'create' }))
 
     expect(useSecretsStore.getState().revision).toBe(1)
   })
 
   it('инстансный канал (`session_id: "instance"`) обрабатывается так же', () => {
-    dispatch(makeEvent('secrets.updated', { action: 'revoke', scope: 'project', projectId: 'p1' }, 'instance'))
+    dispatch(makeEvent('secrets.updated', { action: 'revoke' }, 'instance'))
 
     expect(useSecretsStore.getState().revision).toBe(1)
   })
@@ -65,7 +65,7 @@ describe('transportStore dispatcher: secrets.updated', () => {
 
   it('каждое событие — новый тик (панель перечитывает списки по revision)', () => {
     dispatch(makeEvent('secrets.updated', { action: 'create' }, 'instance'))
-    dispatch(makeEvent('secrets.updated', { action: 'rotate', secretId: 'sec_1' }, 'instance'))
+    dispatch(makeEvent('secrets.updated', { action: 'rotate' }, 'instance'))
 
     expect(useSecretsStore.getState().revision).toBe(2)
   })

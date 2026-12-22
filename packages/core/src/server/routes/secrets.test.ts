@@ -1757,8 +1757,9 @@ describe('Secrets API — onSecretsChanged (событие secrets.updated)', ()
       for (const call of calls) {
         expect(call).toMatchObject({ scope: 'instance', projectId: null, secretId: meta.id });
       }
-      // В payload события — только вид мутации, скоуп и id записи: ни значения,
-      // ни маски, ни имени секрета там нет (инвариант 13).
+      // Входной хук получает адресацию записи (нужна вызывающему), но в
+      // событие шины уходит только `{ action }` (см. secrets-events.test.ts);
+      // ни значения, ни маски, ни имени секрета нет (инвариант 13).
       const serialized = JSON.stringify(calls);
       expect(serialized).not.toContain(SECRET_VALUE);
       expect(serialized).not.toContain(ROTATED_VALUE);

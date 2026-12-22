@@ -1692,7 +1692,7 @@ export function mountStandaloneRoutes(
       }),
       // ADR-151/PROP-145: слой секретов изменился (`secrets.updated`, инстансный
       // канал) — панель «Секреты» перечитывает списки у всех клиентов без
-      // перезагрузки страницы. В payload — только вид мутации, скоуп и id записи.
+      // перезагрузки страницы. В payload события — только вид мутации (`{ action }`).
       onSecretsChanged: secretsChangedPublisher(eventBus),
     },
   ));

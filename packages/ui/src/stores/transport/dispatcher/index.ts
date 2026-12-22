@@ -296,8 +296,9 @@ export function createDispatcher(): EventDispatcher {
     // ADR-151/PROP-145) — тот же путь и та же причина: vault — ресурс инстанса,
     // `sid` у события нет. Стор поднимает `revision`, панель «Секреты»
     // (`SecretsTab`) и сводка перечитывают списки без перезагрузки страницы.
-    // Payload `{action, scope?, projectId?, secretId?}` для перечитывания не
-    // нужен; значения/маски секрета в событии нет по построению (инвариант 13).
+    // Payload — только `{action}`: ни адресации записи/проекта, ни значения,
+    // ни маски секрета в событии нет по построению (инвариант 13); для
+    // перечитывания списков payload не используется.
     if (type === 'secrets.updated') {
       useSecretsStore.getState().applyEvent()
       return

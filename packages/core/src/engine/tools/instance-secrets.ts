@@ -164,9 +164,9 @@ function getExtra(ctx: ToolContext): InstanceSecretsExtra {
 }
 
 /**
- * Опубликовать `secretsupdated` (инстансный канал) после успешной мутации vault.
- * В payload — только вид мутации, скоуп и id записи: ни значения, ни маски,
- * ни имени секрета в событие не идёт (инвариант 13).
+ * Опубликовать `secrets.updated` (инстансный канал) после успешной мутации vault.
+ * В payload события — только вид мутации (`{ action }`): ни адресации
+ * записи/проекта, ни значения, ни маски, ни имени секрета (инвариант 13).
  */
 function notifySecretsChanged(
   extra: InstanceSecretsExtra,
