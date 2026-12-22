@@ -155,11 +155,11 @@
 <!-- code-metrics: packages/core/src/engine/orchestrator/command-handlers.ts = 657 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/resume-open-calls.ts = 256 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/subagent-resume.ts = 630 -->
-<!-- code-metrics: packages/core/src/server/routes/sessions.ts = 2155 -->
+<!-- code-metrics: packages/core/src/server/routes/sessions.ts = 2157 -->
 <!-- code-metrics: packages/ui/src/stores/transportStore.ts = 387 -->
 <!-- code-metrics: packages/ui/src/stores/transport/connection.ts = 486 -->
 <!-- code-metrics: packages/ui/src/stores/transport/event-seq.ts = 34 -->
-<!-- code-metrics: packages/ui/src/stores/transport/dispatcher/index.ts = 432 -->
+<!-- code-metrics: packages/ui/src/stores/transport/dispatcher/index.ts = 433 -->
 <!-- code-metrics: packages/ui/src/stores/transport/dispatcher/context.ts = 371 -->
 <!-- code-metrics: packages/ui/src/stores/transport/dispatcher/support.ts = 378 -->
 <!-- code-metrics: packages/ui/src/stores/transport/dispatcher/background.ts = 240 -->
