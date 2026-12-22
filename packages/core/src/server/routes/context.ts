@@ -102,7 +102,8 @@ export function createContextRoutes(auth: AuthKit, opts: ContextRoutesOptions): 
   const canAccess = async (session: Session, c: Context, userId: string): Promise<boolean> => {
     if (opts.canAccess) return opts.canAccess(session, c, userId);
     const owner = session.ownerId ?? session.userId;
-    if (!owner || owner === LOCAL_USER_ID) return true;
+    // ADR-043 (гибрид): «своя» сессия доступна самому пользователю (owner === userId).
+    if (!owner || owner === LOCAL_USER_ID || owner === userId) return true;
     // ADR-089 (standalone): legacy-владелец (UUID профиля `local`) — доступен.
     return opts.localOwnerResolver ? opts.localOwnerResolver.isLocalOwner(owner) : false;
   };

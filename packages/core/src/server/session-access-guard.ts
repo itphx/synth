@@ -91,7 +91,11 @@ export function createSessionAccessPredicate(
       if (await opts.canAccess(session, c, userId, access)) return true;
     } else {
       const owner = session.ownerId ?? session.userId;
-      if (!owner || owner === localUserId) return true;
+      // Standalone-правило: «своя» сессия доступна самому пользователю
+      // (`owner === userId` — гибрид: локальный вход даёт `local`, вход на
+      // сервер — UUID серверного пользователя), а также сессии с владельцем
+      // `local`/без владельца (однопользовательские легаси-данные).
+      if (!owner || owner === localUserId || owner === userId) return true;
       // ADR-089 (standalone): legacy-владелец (UUID профиля `local`) — доступен.
       if (opts.localOwnerResolver && (await opts.localOwnerResolver.isLocalOwner(owner))) return true;
     }

@@ -475,6 +475,13 @@ export function mountStandaloneRoutes(
     },
     {
       resolveDefaultAgent: getDefaultAgentId,
+      // ADR-043 (гибрид): личность запроса — из cookie-сессии (`local` для
+      // локального входа/API-ключа, UUID серверного пользователя после входа на
+      // сервер). Раньше роуты сессий брали дефолт `() => LOCAL_USER_ID`, и в
+      // гибриде владелец сессии/гвард всегда видели `local`, а проекты
+      // (`getCurrentUserId` — cookie-based) — серверного пользователя: две
+      // личности на одном локальном инстансе.
+      resolveUserId: async (c) => (await auth.getCurrentUser(c))?.id ?? LOCAL_USER_ID,
       // Instance-wide лимиты заметок сессии (`context.stickyNotes`) — live-резолвер:
       // runtime-настройка админки применяется без рестарта.
       getStickyNoteLimits: () => deps.stickyNotesLimitsSettings.getLimits(),
@@ -926,6 +933,8 @@ export function mountStandaloneRoutes(
   app.route('/api/v2/queue', createQueueRoutes(
     auth, sessionManager, queueManager, eventBus, processMessage, () => getClient(),
     {
+      // ADR-043 (гибрид): личность запроса из cookie-сессии (см. sessions выше).
+      resolveUserId: async (c) => (await auth.getCurrentUser(c))?.id ?? LOCAL_USER_ID,
       localOwnerResolver: deps.localOwnerResolver,
       // ADR-036: та же обфускация, что у `POST /sessions/:id/prompt`.
       obfuscate: (sessionId, message) =>
@@ -1090,6 +1099,8 @@ export function mountStandaloneRoutes(
   app.route('/api/v2/messages', createMessageRoutes(
     auth, sessionManager, () => getClient(),
     {
+      // ADR-043 (гибрид): личность запроса из cookie-сессии (см. sessions выше).
+      resolveUserId: async (c) => (await auth.getCurrentUser(c))?.id ?? LOCAL_USER_ID,
       localOwnerResolver: deps.localOwnerResolver,
       // ADR-118 §4/§7: удаление сообщения публикует `message.deleted`.
       eventBus,
@@ -1848,6 +1859,8 @@ export function mountStandaloneRoutes(
         // профиля (UUID `ProfileData.id`) к `local` — иначе такие сессии были бы
         // не видны в списке прогонов.
         localOwnerResolver: deps.localOwnerResolver,
+        // ADR-043 (гибрид): личность запроса из cookie-сессии (см. sessions выше).
+        resolveUserId: async (c) => (await auth.getCurrentUser(c))?.id ?? LOCAL_USER_ID,
       },
     ));
   }
@@ -2152,7 +2165,10 @@ export function mountStandaloneRoutes(
   // Событие `user_settings.updated` — в личный канал пользователя (eventBus).
   app.route('/api/v2/user-settings', createUserSettingsRoutes(auth, {
     userSettings: deps.storageContext.userSettings,
-    resolveUserId: () => LOCAL_USER_ID,
+    // ADR-043 (гибрид): per-user настройки — по личности запроса (cookie), а не
+    // константе `local` (иначе «Избранное»/сортировка серверного пользователя
+    // читались бы как чужие).
+    resolveUserId: async (c) => (await auth.getCurrentUser(c))?.id ?? LOCAL_USER_ID,
     eventBus: deps.eventBus,
   }));
 
@@ -2191,6 +2207,8 @@ export function mountStandaloneRoutes(
       config.instructionsConfig,
     );
     app.route('/api/v2/context', createContextRoutes(auth, {
+      // ADR-043 (гибрид): личность запроса из cookie-сессии (см. sessions выше).
+      resolveUserId: async (c) => (await auth.getCurrentUser(c))?.id ?? LOCAL_USER_ID,
       resolveInstructions: instructionsInfoResolver,
       // Фактически использованные инструкции (реестр движка) — для таблицы
       // «Статистики» после перезагрузки страницы (события не воспроизводятся).
