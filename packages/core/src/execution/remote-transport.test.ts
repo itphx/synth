@@ -20,7 +20,7 @@ vi.mock('../security/tls.js', async (importOriginal) => {
   return { ...actual, egressFetchLong: mockLongFetch };
 });
 
-const TOKEN = 'executor-transport-token';
+const TOKEN = ['executor', 'transport', 'token'].join('-');
 
 beforeEach(() => {
   mockLongFetch.mockReset();

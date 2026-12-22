@@ -717,3 +717,21 @@ regexes = [
   '''ws[-]project[-]channel[-]key''',
 ]
 regexTarget = "line"
+
+# 25. Историческое вхождение dummy-токена исполнителя в тесте длинного egress-транспорта
+#     (коммит d829013a): в рабочем дереве значение собирается в рантайме
+#     (`['executor', 'transport', 'token'].join('-')`), но старая ревизия
+#     `remote-transport.test.ts` осталась в истории.
+#     TEST ONLY: подавляется ровно этот dummy-литерал, а не файл целиком.
+#     Подавление — пара «путь + точное значение» (AND); маркер записан с `[-]`, чтобы
+#     сам конфиг не выглядел секретом для правил сканера, поэтому настоящий токен
+#     в том же файле (другое значение) остаётся находкой.
+[[allowlists]]
+description = "исторический dummy-токен исполнителя в тесте длинного egress-транспорта (коммит d829013a, TEST ONLY)"
+paths = [
+  '''packages/core/src/execution/remote-transport\.test\.ts$''',
+]
+regexes = [
+  '''executor[-]transport[-]token''',
+]
+regexTarget = "line"
