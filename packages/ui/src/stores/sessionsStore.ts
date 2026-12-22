@@ -8,6 +8,7 @@ import { useChatStore } from './chatStore'
 import { isTransportConnected } from './transportStore'
 import { notifyPendingActionSessions } from '@/hooks/useNotification'
 import { useHybridStore } from './hybridStore'
+import { useUserSettingsStore } from './userSettingsStore'
 import { i18nText } from '@/lib/i18n/text'
 import { confirm } from '@/lib/confirm'
 
@@ -46,6 +47,15 @@ interface SessionsStore {
    * `key` — `projectId` либо `'__none__'`.
    */
   loadSessionScope: (key: string) => Promise<void>
+  /**
+   * PROP-154 (Ф2): догрузить **закреплённые** сессии пользователя
+   * (`GET /sessions?pinned=true`) в порядке списка закрепа.
+   *
+   * Нужно дереву: закреплённая сессия могла не попасть в глобальную первую
+   * страницу (`limit=100`) — тогда её не было среди первых строк группы. Мёрж
+   * по `id` в `sessions`, курсоры групп/`total`/`listProjectId` не трогаем.
+   */
+  loadPinnedSessions: () => Promise<void>
   /** PROP-154 (Ф1): архив сессии (read-only). `force` — ADMIN/LEAD, пропускает preflight. */
   archiveSession: (sessionId: string, force?: boolean) => Promise<SessionData | null>
   /** PROP-154 (Ф1): выход сессии из архива (без preflight). */
@@ -225,6 +235,8 @@ export const useSessionsStore = create<SessionsStore>((set, get) => ({
       })
       const remoteOffline = page.remote_offline === true
       useHybridStore.getState().markRemoteDegraded(remoteOffline)
+      // Заменился ли список целиком (ветка offline, где список сохранён, — нет).
+      let replaced = !remoteOffline
       set((s) => {
         // Список DTO без `pending_approvals` (старый сервер) — прежние
         // счётчики ожиданий сохраняем: отсутствие поля не значит «ожиданий нет».
@@ -235,6 +247,10 @@ export const useSessionsStore = create<SessionsStore>((set, get) => ({
             sessions: incoming,
             total: typeof page.total === 'number' ? page.total : incoming.length,
             listProjectId: projectId ?? null,
+            // Список заменён — курсоры групп (собранные по прежнему составу) инвалидируются:
+            // иначе группа с `nextOffset: null` считала себя исчерпанной и не показывала
+            // ни строк, ни кнопок. Группы заново догрузят свои страницы.
+            scopes: {},
             loading: false,
             stale: false,
           }
@@ -244,16 +260,23 @@ export const useSessionsStore = create<SessionsStore>((set, get) => ({
         const hadRemote = s.sessions.some((sess) => sess.origin === 'remote')
         const hasRemote = incoming.some((sess) => sess.origin === 'remote')
         if (hadRemote && !hasRemote) {
+          replaced = false
           return { listProjectId: projectId ?? null, loading: false, stale: true }
         }
         return {
           sessions: incoming,
           total: typeof page.total === 'number' ? page.total : incoming.length,
           listProjectId: projectId ?? null,
+          scopes: {},
           loading: false,
           stale: true,
         }
       })
+      // PROP-154 (Ф2): закреплённые сессии вне первой страницы — одним запросом,
+      // чтобы закреплённая сессия стала первой строкой своей группы.
+      if (replaced && useUserSettingsStore.getState().pinnedSessions.length > 0) {
+        await get().loadPinnedSessions()
+      }
       // Второй путь доставки «требуется действие»: страница была закрыта, и
       // ожидание (`pending_approvals`/`queue_stopped`) уже висело — событие
       // `permission.asked` клиент не увидит вовсе. Один сводный тост на сессию;
@@ -336,6 +359,31 @@ export const useSessionsStore = create<SessionsStore>((set, get) => ({
           },
         },
       }))
+    }
+  },
+
+  /**
+   * PROP-154 (Ф2): догрузка закреплённых сессий (`GET /sessions?pinned=true`).
+   *
+   * Один запрос вместо чтения страниц: сервер отдаёт только закреплённые и в
+   * порядке списка закрепа. Записи **смешиваются** по `id` с уже загруженными
+   * (приоритет — пришедшая запись); курсоры групп, `total` и `listProjectId` не
+   * меняются — это дополнение к списку, а не новая страница. Ошибки — тихие:
+   * без закреплённых сессий дерево остаётся рабочим.
+   */
+  loadPinnedSessions: async () => {
+    try {
+      const page = await synthApi.getSessionsPage({ pinned: true, include_archived: true })
+      const incoming = page.sessions ?? []
+      if (incoming.length === 0) return
+      set((s) => {
+        const byId = new Map(s.sessions.map((sess) => [sess.id, sess] as const))
+        for (const sess of incoming) byId.set(sess.id, mergeSession(byId.get(sess.id), sess))
+        return { sessions: [...byId.values()] }
+      })
+    } catch {
+      // Тихо: закреплённые сессии — дополнение к списку, его ошибка не должна
+      // выглядеть как «дерево не загрузилось».
     }
   },
 

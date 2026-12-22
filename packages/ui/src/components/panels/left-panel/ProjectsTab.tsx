@@ -365,6 +365,25 @@ export function ProjectsTab() {
   }, [loadUserSettings])
 
   /**
+   * PROP-154 (Ф2): закреплённые сессии и избранные проекты вне первой страницы
+   * списков (`limit=100`) — догружаются одним запросом по списку настроек.
+   *
+   * Эффект срабатывает и при загрузке настроек на маунте, и на `user_settings.updated`
+   * из другого клиента, и после toggle. Цикла нет: `loadPinnedSessions` меняет
+   * `sessions`, а `loadFavoriteProjects` — `projects`, но не `pinnedSessions`/`favoriteProjects`.
+   */
+  const loadPinnedSessions = useSessionsStore(s => s.loadPinnedSessions)
+  useEffect(() => {
+    if (pinnedSessions.length === 0) return
+    void loadPinnedSessions()
+  }, [pinnedSessions, loadPinnedSessions])
+  const loadFavoriteProjects = useProjectsStore(s => s.loadFavoriteProjects)
+  useEffect(() => {
+    if (favoriteProjects.length === 0) return
+    void loadFavoriteProjects()
+  }, [favoriteProjects, loadFavoriteProjects])
+
+  /**
    * Группа «Без проекта»: одна адресная страница (`project_id=none`) при маунте
    * панели.
    *

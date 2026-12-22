@@ -572,6 +572,11 @@ export interface SessionListParams {
   offset?: number
   /** PROP-154 (Ф1): включить архивные сессии (`GET /sessions?include_archived=true`). */
   include_archived?: boolean
+  /**
+   * PROP-154 (Ф2): только **закреплённые** сессии пользователя
+   * (`GET /sessions?pinned=true`) — в порядке списка закрепа, одной страницей.
+   */
+  pinned?: boolean
 }
 
 // --- ToDo сессии (PROP-054, волна 1) ---
@@ -626,6 +631,7 @@ export const sessionsApi = {
     if (params?.limit !== undefined) query.set('limit', String(params.limit))
     if (params?.offset !== undefined) query.set('offset', String(params.offset))
     if (params?.include_archived === true) query.set('include_archived', 'true')
+    if (params?.pinned === true) query.set('pinned', 'true')
     const qs = query.toString()
     return fetchJSON<SessionListResponse>(`${BASE_URL}/sessions${qs ? `?${qs}` : ''}`)
   },

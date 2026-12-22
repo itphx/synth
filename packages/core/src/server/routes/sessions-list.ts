@@ -28,12 +28,15 @@ import type { ChatOrchestrator } from '../../index.js';
 // контракт на все списки с пагинацией (сессии, проекты, пайплайны).
 import { paginate, parseBoundedInt } from '../pagination.js';
 import type { SessionManager } from '../../sessions/manager.js';
-import { isRemoteRef, mergeItems, toLocalId } from '../../remote/aggregate.js';
+import { isRemoteRef, mergeItems, toLocalId, toRemote } from '../../remote/aggregate.js';
 // Гибридный merge списков: общий порядок миров + нарезка страницы после merge.
 import { localEntries, remoteEntries, sortHybridList } from './hybrid-list.js';
 import type { HybridListEntry } from './hybrid-list.js';
 import { RemoteError } from '../../remote/types.js';
 import type { LocalOwnerResolver } from '../local-owner.js';
+// PROP-154 (Ф2): per-user настройки UI — источник списка закреплённых сессий
+// для `GET /?pinned=true` (порядок списка = порядок отображения).
+import type { UserSettingsRepository } from '../../storage/ports/user-settings-repository.js';
 // Общий минимум зависимостей под-фабрик группы и счётчики подтверждений
 // (их читают список и сводка `GET /:id` — единственные потребители).
 import { pendingApprovalCount, pendingApprovalCounts } from './sessions-common.js';
@@ -67,6 +70,11 @@ export interface SessionListRoutesDeps extends SessionRoutesCommonDeps {
   resolveMemberProjectIds?: (c: Context, userId: string) => Promise<string[]> | string[];
   /** ADR-089 (standalone): нормализация legacy-владельца при чтении. */
   localOwnerResolver?: LocalOwnerResolver;
+  /**
+   * PROP-154 (Ф2): per-user настройки UI. Нужны `GET /?pinned=true` — список
+   * закреплённых сессий в порядке `pinnedSessions`. Не задан — пустая страница.
+   */
+  userSettings?: UserSettingsRepository;
 }
 
 /**
@@ -87,6 +95,7 @@ export function createSessionListRoutes(deps: SessionListRoutesDeps): Hono {
     resolveElevated,
     resolveMemberProjectIds,
     localOwnerResolver,
+    userSettings,
   } = deps;
 
   /**
@@ -165,6 +174,12 @@ export function createSessionListRoutes(deps: SessionListRoutesDeps): Hono {
     // (фильтр живёт в `SessionManager.listSessions`, пагинация — после него).
     const includeArchivedRaw = c.req.query('include_archived');
     const includeArchived = includeArchivedRaw === 'true' || includeArchivedRaw === '1';
+    // PROP-154 (Ф2): `pinned=true`/`1` — список закреплённых сессий текущего
+    // пользователя в порядке `pinnedSessions` (per-user документ настроек).
+    // Нужен дереву: закреплённая сессия могла не попасть в глобальную первую
+    // страницу (`limit=100`), и её не было среди первых строк группы.
+    const pinnedRaw = c.req.query('pinned');
+    const pinnedOnly = pinnedRaw === 'true' || pinnedRaw === '1';
     // Без параметра вызов остаётся прежним (один аргумент): архив скрыт самим
     // `SessionManager.listSessions`.
     const listSessions = (filter: Parameters<SessionManager['listSessions']>[0]) =>
@@ -225,6 +240,79 @@ export function createSessionListRoutes(deps: SessionListRoutesDeps): Hono {
           pendingApprovals: pendingApprovalCount(s, pendingCounts),
         })),
       );
+
+    if (pinnedOnly) {
+      // PROP-154 (Ф2): закреплённые сессии — **один запрос** вместо чтения
+      // страниц, пока закреплённая не попадёт в загруженное. Порядок ответа =
+      // порядок `pinnedSessions` (порядок отображения), а не `updated_at`.
+      //
+      // Видимость — тот же набор, что у обычного списка (`visible`: свои +
+      // проекты-участия либо все для elevated, фильтр `project_id`, архив по
+      // `include_archived`). Закреплённые id, которых пользователь не видит,
+      // молча выпадают (список закрепа per-user и ресурсы не проверяет).
+      //
+      // `userSettings` не задан (старая сборка/тесты) — пустая страница, не 500.
+      const record = userSettings ? await userSettings.get(userId) : null;
+      const pinnedIds = record?.settings.pinnedSessions ?? [];
+      if (pinnedIds.length === 0) {
+        return c.json(listPage([], 0, 0, 0, 0, null));
+      }
+
+      const localById = new Map(visible.map((s) => [s.id, s] as const));
+      // Гибрид: удалённая сторона нужна только для id вида `remote:<uuid>`.
+      const pinnedRemoteClient = hasRemoteGetter ? resolveClient() : undefined;
+      type PinnedEntry =
+        | { kind: 'local'; session: Session }
+        | { kind: 'remote'; dto: Record<string, unknown> };
+      const ordered: PinnedEntry[] = [];
+      // Удалённая сторона недоступна (RemoteError) — дальше только локальные.
+      let remoteBroken = false;
+      // Дедуп защитный: документ настроек нормализуется сервисом, но запись
+      // могла быть сделана в обход (repo.put) — дубль id не должен дать дубль строки.
+      const seen = new Set<string>();
+      for (const id of pinnedIds) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        if (isRemoteRef(id)) {
+          if (!pinnedRemoteClient || remoteBroken) continue;
+          try {
+            const remote = (await pinnedRemoteClient.getSession(toLocalId(id))) as Record<string, unknown>;
+            if (!remote) continue;
+            const dto = toRemote(remote) as Record<string, unknown>;
+            // Фильтр проекта — тот же, что у обычного списка (`project_id`).
+            if (projectId) {
+              const pid = typeof dto.project_id === 'string' ? dto.project_id : undefined;
+              const matches = projectId === NO_PROJECT_FILTER ? pid === undefined : pid === projectId;
+              if (!matches) continue;
+            }
+            ordered.push({ kind: 'remote', dto });
+          } catch (err) {
+            // Недоступность/ошибка удалённой записи не валит запрос: запись
+            // пропускается (при RemoteError — только локальные записи).
+            if (err instanceof RemoteError) remoteBroken = true;
+            console.warn(
+              `[hybrid] закреплённая сессия ${id} не прочитана: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+          continue;
+        }
+        const local = localById.get(id);
+        if (local) ordered.push({ kind: 'local', session: local });
+      }
+
+      const items = await Promise.all(
+        ordered.map(async (entry) => (entry.kind === 'local'
+          ? serializeForReader(c, entry.session, userId, {
+            ...LIST_SERIALIZE_OPTS,
+            pendingApprovals: pendingApprovalCount(entry.session, pendingCounts),
+          })
+          : entry.dto)),
+      );
+      const mainTotal = ordered.filter((entry) => (entry.kind === 'local'
+        ? entry.session.sessionOrigin !== 'subagent'
+        : entry.dto.session_origin !== 'subagent')).length;
+      return c.json(listPage(items, items.length, mainTotal, 0, items.length, null));
+    }
 
     if (!hasRemoteGetter) {
       // Локальный мир: страница нарезается сразу (сериализуем только страницу).

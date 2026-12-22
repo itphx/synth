@@ -271,6 +271,11 @@ export interface ProjectListParams {
    * проект пропадал бы из секции «Архив» вовсе.
    */
   include_archived?: boolean
+  /**
+   * PROP-154 (Ф2): только **избранные** проекты пользователя
+   * (`GET /projects?favorite=true`) — в порядке списка «Избранного».
+   */
+  favorite?: boolean
 }
 
 /**
@@ -588,6 +593,7 @@ async function fetchProjectsPage(params?: ProjectListParams): Promise<ProjectLis
   if (params?.limit !== undefined) query.set('limit', String(params.limit))
   if (params?.offset !== undefined) query.set('offset', String(params.offset))
   if (params?.include_archived === true) query.set('include_archived', 'true')
+  if (params?.favorite === true) query.set('favorite', 'true')
   const qs = query.toString()
   return fetchJSON<ProjectListPage>(`${BASE_URL}/projects${qs ? `?${qs}` : ''}`)
 }

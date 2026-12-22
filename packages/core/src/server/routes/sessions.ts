@@ -1598,6 +1598,8 @@ export function createSessionRoutes(
     ...(opts.resolveElevated ? { resolveElevated: opts.resolveElevated } : {}),
     ...(opts.resolveMemberProjectIds ? { resolveMemberProjectIds: opts.resolveMemberProjectIds } : {}),
     ...(opts.localOwnerResolver ? { localOwnerResolver: opts.localOwnerResolver } : {}),
+    // PROP-154 (Ф2): per-user настройки — источник списка `GET /?pinned=true`.
+    ...(opts.userSettings ? { userSettings: opts.userSettings } : {}),
     ...(opts.onSessionCreated ? { onSessionCreated: opts.onSessionCreated } : {}),
     ...(opts.onSessionDeleted ? { onSessionDeleted: opts.onSessionDeleted } : {}),
   };

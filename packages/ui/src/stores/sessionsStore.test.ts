@@ -37,6 +37,7 @@ import { useSessionsStore } from './sessionsStore'
 import { useHybridStore } from './hybridStore'
 import { useUIStore, type CenterTab } from './useUIStore'
 import { isTransportConnected } from './transportStore'
+import { useUserSettingsStore } from './userSettingsStore'
 
 function session(id: string, name: string | null): SessionData {
   return {
@@ -552,5 +553,156 @@ describe('sessionsStore: счётчик pending_approvals', () => {
     await useSessionsStore.getState().loadSessions()
 
     expect(useSessionsStore.getState().sessions[0]!.pending_approvals).toBe(0)
+  })
+})
+
+/**
+ * PROP-154 (Ф2): закреплённые сессии вне глобальной первой страницы.
+ *
+ * `loadPinnedSessions()` тянет `GET /sessions?pinned=true` и **смешивает**
+ * записи по `id` в сторе; курсоры групп, `total` и `listProjectId` не меняет.
+ * `loadSessions()`, заменяя список, сбрасывает `scopes` — курсоры групп собраны
+ * по прежнему составу (регресс: группа считала себя исчерпанной и оставалась
+ * пустой без кнопок); в offline-ветке, где список не заменяется, `scopes` не
+ * трогаются.
+ */
+describe('sessionsStore: закреплённые сессии и инвалидация курсоров групп', () => {
+  beforeEach(() => {
+    mocks.getSessionsPage.mockReset()
+    useUserSettingsStore.setState({ pinnedSessions: [], favoriteProjects: [], treeSortMode: 'updated' })
+    useSessionsStore.setState({
+      sessions: [],
+      total: 0,
+      scopes: {},
+      listProjectId: null,
+      error: null,
+    })
+  })
+
+  it('loadPinnedSessions запрашивает pinned=true и смешивает записи по id (пришедшая — приоритетнее)', async () => {
+    useSessionsStore.setState({
+      sessions: [session('s1', 'Старое имя'), { ...session('s9', 'Другая'), project_id: 'p1' }],
+      total: 250,
+      scopes: { p1: { nextOffset: 100, total: 250, mainTotal: 250, loading: false } },
+      listProjectId: 'p1',
+    })
+    mocks.getSessionsPage.mockResolvedValue({
+      sessions: [session('s1', 'Новое имя'), session('s-old', 'Закреплённая из старой страницы')],
+      total: 2,
+      main_total: 2,
+      offset: 0,
+      limit: 2,
+      next_offset: null,
+    })
+
+    await useSessionsStore.getState().loadPinnedSessions()
+
+    expect(mocks.getSessionsPage).toHaveBeenLastCalledWith({ pinned: true, include_archived: true })
+    const state = useSessionsStore.getState()
+    expect(state.sessions.map((s) => s.id).sort()).toEqual(['s-old', 's1', 's9'])
+    expect(state.sessions.find((s) => s.id === 's1')!.name).toBe('Новое имя')
+    // Курсоры групп, total и фильтр проекта — не тронуты.
+    expect(state.scopes).toEqual({ p1: { nextOffset: 100, total: 250, mainTotal: 250, loading: false } })
+    expect(state.total).toBe(250)
+    expect(state.listProjectId).toBe('p1')
+  })
+
+  it('loadPinnedSessions: ошибка тихая — список и error в сторе не портятся', async () => {
+    useSessionsStore.setState({ sessions: [session('s1', 'Сессия')], total: 1, error: null })
+    mocks.getSessionsPage.mockRejectedValue(new Error('сеть'))
+
+    await expect(useSessionsStore.getState().loadPinnedSessions()).resolves.toBeUndefined()
+
+    const state = useSessionsStore.getState()
+    expect(state.sessions.map((s) => s.id)).toEqual(['s1'])
+    expect(state.error).toBeNull()
+  })
+
+  it('loadSessions заменяет список — scopes сбрасываются', async () => {
+    useSessionsStore.setState({
+      sessions: [session('p1-s1', 'Старая')],
+      total: 10,
+      scopes: {
+        p1: { nextOffset: null, total: 1, mainTotal: 1, loading: false },
+        __none__: { nextOffset: 5, total: 7, mainTotal: 7, loading: false },
+      },
+    })
+    mocks.getSessionsPage.mockResolvedValue({
+      sessions: [session('s2', 'Новая')],
+      total: 1,
+      offset: 0,
+      limit: 100,
+      next_offset: null,
+    })
+
+    await useSessionsStore.getState().loadSessions()
+
+    const state = useSessionsStore.getState()
+    expect(state.sessions.map((s) => s.id)).toEqual(['s2'])
+    expect(state.scopes).toEqual({})
+  })
+
+  it('loadSessions с непустым списком закрепа догружает закреплённые', async () => {
+    useUserSettingsStore.setState({ pinnedSessions: ['pin1'], favoriteProjects: [], treeSortMode: 'updated' })
+    mocks.getSessionsPage.mockImplementation(async (params?: { pinned?: boolean }) => {
+      if (params?.pinned === true) {
+        return {
+          sessions: [session('pin1', 'Закреплённая')],
+          total: 1,
+          main_total: 1,
+          offset: 0,
+          limit: 1,
+          next_offset: null,
+        }
+      }
+      return {
+        sessions: [session('s1', 'Обычная')],
+        total: 1,
+        offset: 0,
+        limit: 100,
+        next_offset: null,
+      }
+    })
+
+    await useSessionsStore.getState().loadSessions()
+
+    expect(mocks.getSessionsPage).toHaveBeenCalledWith({ pinned: true, include_archived: true })
+    expect(useSessionsStore.getState().sessions.map((s) => s.id)).toEqual(['s1', 'pin1'])
+  })
+
+  it('loadSessions без закрепа не делает лишнего запроса pinned', async () => {
+    mocks.getSessionsPage.mockResolvedValue({
+      sessions: [session('s1', 'Обычная')],
+      total: 1,
+      offset: 0,
+      limit: 100,
+      next_offset: null,
+    })
+
+    await useSessionsStore.getState().loadSessions()
+
+    expect(mocks.getSessionsPage).toHaveBeenCalledTimes(1)
+  })
+
+  it('loadSessions в offline-ветке, где список НЕ заменяется, scopes не трогает', async () => {
+    const remoteSession: SessionData = { ...session('remote:r1', 'Удалённая'), origin: 'remote' }
+    useSessionsStore.setState({
+      sessions: [remoteSession],
+      total: 1,
+      scopes: { p1: { nextOffset: 0, total: 1, mainTotal: 1, loading: false } },
+    })
+    mocks.getSessionsPage.mockResolvedValue({
+      sessions: [],
+      total: 0,
+      offset: 0,
+      limit: 100,
+      next_offset: null,
+      remote_offline: true,
+    })
+
+    await useSessionsStore.getState().loadSessions()
+
+    const state = useSessionsStore.getState()
+    expect(state.scopes).toEqual({ p1: { nextOffset: 0, total: 1, mainTotal: 1, loading: false } })
   })
 })

@@ -512,6 +512,13 @@ const SessionsListQuery = z.object({
   project_id: z.string().optional().openapi({ description: 'Фильтр по проекту' }),
   limit: z.coerce.number().int().positive().optional().openapi({ description: 'Размер страницы: default 100, max 500' }),
   offset: z.coerce.number().int().nonnegative().optional().openapi({ description: 'Смещение страницы: default 0' }),
+  pinned: z
+    .enum(['true', '1'])
+    .optional()
+    .openapi({
+      description:
+        'ADR-154 (Ф2): только закреплённые сессии текущего пользователя (`pinned_sessions`), в порядке списка закрепа; одна страница без курсора.',
+    }),
 });
 const SessionMessagesQuery = z.object({
   limit: z.coerce.number().int().positive().optional().openapi({ description: 'Размер страницы: default 200, max 500' }),

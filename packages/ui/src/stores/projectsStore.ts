@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import type { ProjectData, GitRepoConfigData, EntityOrigin, PublishProjectResult, ProjectAccessRole } from '@/lib/api/synthApi'
 import { synthApi } from '@/lib/api/synthApi'
 import { useSessionsStore } from './sessionsStore'
+import { useUserSettingsStore } from './userSettingsStore'
 import { useHybridStore } from './hybridStore'
 import { runSingleFlight } from './single-flight'
 import type { SingleFlightSlot } from './single-flight'
@@ -35,6 +36,15 @@ interface ProjectsStore {
   loadProjects: () => Promise<void>
   /** Догрузить следующую страницу списка проектов (кнопка «Показать ещё»). */
   loadMoreProjects: () => Promise<void>
+  /**
+   * PROP-154 (Ф2): догрузить **избранные** проекты пользователя
+   * (`GET /projects?favorite=true`) в порядке списка «Избранного».
+   *
+   * Нужно дереву: избранный проект мог не попасть в первую страницу списка
+   * (`limit=100`) — тогда «Избранное» его не показывало. Мёрж по `id` в
+   * `projects`, `total`/`nextOffset` не трогаем.
+   */
+  loadFavoriteProjects: () => Promise<void>
   getProject: (id: string) => Promise<ProjectData | null>
   createProject: (data: {
     name: string
@@ -206,8 +216,35 @@ export const useProjectsStore = create<ProjectsStore>((set, get) => ({
           stale: true,
         }
       })
+      // PROP-154 (Ф2): избранные проекты вне первой страницы — одним запросом.
+      if (useUserSettingsStore.getState().favoriteProjects.length > 0) {
+        await get().loadFavoriteProjects()
+      }
     } catch (e) {
       set({ error: (e as Error).message, loading: false })
+    }
+  },
+
+  /**
+   * PROP-154 (Ф2): догрузка избранных проектов (`GET /projects?favorite=true`).
+   *
+   * Записи **смешиваются** по `id` с уже загруженными (новые — в конец; слияние
+   * `mergeProjectSummary`, чтобы сводка не затёрла загруженную деталь/план).
+   * `total` и `nextOffset` не меняются: это дополнение к списку, а не страница.
+   * Ошибки — тихие.
+   */
+  loadFavoriteProjects: async () => {
+    try {
+      const page = await synthApi.getProjectsPage({ favorite: true, include_archived: true })
+      const incoming = page.projects ?? []
+      if (incoming.length === 0) return
+      set((s) => {
+        const byId = new Map(s.projects.map((p) => [p.id, p] as const))
+        for (const item of incoming) byId.set(item.id, mergeProjectSummary(byId.get(item.id), item))
+        return { projects: [...byId.values()] }
+      })
+    } catch {
+      // Тихо: избранные проекты — дополнение к списку.
     }
   },
 

@@ -150,6 +150,15 @@ export function GroupNode<T extends GroupSessionLike>({
    * страницу незачем, запрос уйдёт при раскрытии.
    */
   const autoScopeLoadedRef = useRef(false)
+  /**
+   * Сброс ref-гарда: `scopeNextOffset === undefined` — курсор группы
+   * инвалидирован (список сессий заменился целиком — `sessionsStore.loadSessions`
+   * сбрасывает `scopes`). Без сброса автодогрузка не повторилась бы и группа
+   * осталась бы пустой без кнопок.
+   */
+  useEffect(() => {
+    if (scopeNextOffset === undefined) autoScopeLoadedRef.current = false
+  }, [scopeNextOffset])
   // Колбэк — в ref: в `ProjectsTab` он создаётся инлайном на каждый рендер, и
   // зависимость от него перезапускала бы эффект без нужды.
   const onLoadScopePageRef = useRef(onLoadScopePage)

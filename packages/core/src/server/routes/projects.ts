@@ -901,6 +901,11 @@ export function createProjectRoutes(
     // отдельный раздел UI: `include_archived=true`/`1`). Фильтр применяется до
     // пагинации, иначе `total`/`next_offset` считались бы по невидимым записям.
     const includeArchived = c.req.query('include_archived') === 'true' || c.req.query('include_archived') === '1';
+    // PROP-154 (Ф2): `favorite=true`/`1` — «Избранное» текущего пользователя
+    // (`favoriteProjects` per-user документа) **в порядке списка**. Один запрос
+    // вместо чтения страниц списка проектов, пока избранный проект не окажется
+    // в загруженном (дерево берёт первую страницу `limit=100`).
+    const favoriteOnly = c.req.query('favorite') === 'true' || c.req.query('favorite') === '1';
     const visible = (projects: Project[]): Project[] =>
       includeArchived ? projects : projects.filter((p) => !p.archivedAt);
     const remoteClient = resolveClient();
@@ -950,6 +955,54 @@ export function createProjectRoutes(
         archived_session_count: counts?.archived ?? 0,
       };
     };
+    if (favoriteOnly) {
+      // Видимость — тот же набор, что у обычного списка (`projects`: доступ по
+      // роли, архив по `include_archived`, проекция `allowedProjects`).
+      // `opts.userSettings` не задан (старая сборка/тесты) — пустая страница.
+      const record = opts.userSettings ? await opts.userSettings.get(userId) : null;
+      const favoriteIds = record?.settings.favoriteProjects ?? [];
+      if (favoriteIds.length === 0) {
+        return c.json({ projects: [], total: 0, offset: 0, limit: 0, next_offset: null });
+      }
+      const localById = new Map(projects.map((p) => [p.id, p] as const));
+      type FavoriteEntry =
+        | { kind: 'local'; project: Project }
+        | { kind: 'remote'; dto: Record<string, unknown> };
+      const ordered: FavoriteEntry[] = [];
+      // Удалённая сторона недоступна (RemoteError) — дальше только локальные.
+      let remoteBroken = false;
+      // Дедуп защитный: документ настроек нормализуется сервисом, но запись
+      // могла быть сделана в обход (repo.put) — дубль id не должен дать дубль строки.
+      const seen = new Set<string>();
+      for (const id of favoriteIds) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        if (isRemoteRef(id)) {
+          if (!remoteClient || remoteBroken) continue;
+          try {
+            const remote = (await remoteClient.getProject(toLocalId(id))) as Record<string, unknown>;
+            if (!remote) continue;
+            const dto = toRemote(remote) as Record<string, unknown>;
+            // Тот же фильтр архива, что у локального мира (`include_archived`).
+            if (!includeArchived && typeof dto.archived_at === 'string' && dto.archived_at !== '') continue;
+            // ADR-052: проекция ключа действует и на удалённый мир.
+            if (projectionDenied(c, typeof dto.id === 'string' ? dto.id : undefined)) continue;
+            ordered.push({ kind: 'remote', dto });
+          } catch (err) {
+            if (err instanceof RemoteError) remoteBroken = true;
+            console.warn(
+              `[hybrid] избранный проект ${id} не прочитан: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+          continue;
+        }
+        const local = localById.get(id);
+        if (local) ordered.push({ kind: 'local', project: local });
+      }
+      const items = ordered.map((entry) => (entry.kind === 'local' ? localSummary(entry.project) : entry.dto));
+      return c.json({ projects: items, total: items.length, offset: 0, limit: items.length, next_offset: null });
+    }
+
     if (!remoteClient) {
       const { page, total, next_offset } = paginate(projects, offset, limit);
       const localDto = page.map(localSummary);
