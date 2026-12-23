@@ -97,7 +97,7 @@
     "@modelcontextprotocol/server": "^2.4.0",
     "@xterm/headless": "6.0.0",
     "commander": "^14.0.3",
-    "hono": "^4.13.19",
+    "hono": "^4.13.28",
     "parse5": "^8.1.1",
     "undici": "^7.0.0",
     "ws": "^8.23.1",

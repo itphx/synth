@@ -29,7 +29,7 @@
   "dependencies": {
     "@itphx/synth-shared": "workspace:*",
     "@modelcontextprotocol/client": "^2.4.0",
-    "hono": "^4.13.19",
+    "hono": "^4.13.28",
     "zod": "^4.6.7"
   },
   "peerDependencies": {

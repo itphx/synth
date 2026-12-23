@@ -163,7 +163,7 @@
 <!-- code-metrics: packages/ui/src/stores/transport/dispatcher/context.ts = 371 -->
 <!-- code-metrics: packages/ui/src/stores/transport/dispatcher/support.ts = 378 -->
 <!-- code-metrics: packages/ui/src/stores/transport/dispatcher/background.ts = 240 -->
-<!-- code-metrics: packages/ui/src/stores/transport/dispatcher/messages.ts = 297 -->
+<!-- code-metrics: packages/ui/src/stores/transport/dispatcher/messages.ts = 305 -->
 <!-- code-metrics: packages/ui/src/stores/transport/dispatcher/turn.ts = 378 -->
 <!-- code-metrics: packages/ui/src/stores/transport/dispatcher/stream.ts = 373 -->
 <!-- code-metrics: packages/ui/src/stores/transport/dispatcher/approvals.ts = 181 -->
@@ -171,7 +171,7 @@
 <!-- code-metrics: packages/ui/src/stores/transport/dispatcher/tools.ts = 377 -->
 <!-- code-metrics: packages/ui/src/stores/transport/history.ts = 728 -->
 <!-- code-metrics: packages/ui/src/stores/transport/live-turn.ts = 752 -->
-<!-- code-metrics: packages/ui/src/stores/transport/queue.ts = 432 -->
+<!-- code-metrics: packages/ui/src/stores/transport/queue.ts = 425 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/run-cycle.ts = 1998 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/phases/execute-tools.ts = 99 -->
 <!-- code-metrics: packages/core/src/engine/tools/task/phases/tools/input.ts = 87 -->
