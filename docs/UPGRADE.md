@@ -431,3 +431,87 @@
   env и runtime-override заменяют список целиком.
 - `GET /api/v2/plugins` отдаёт поле `serverPolicy` (`allowed`/`denied`/`unverified`) только в
   гибриде; вне гибрида оно отсутствует.
+
+## 0.14.11 (2026-12-23)
+
+Кумулятивная запись после 0.14.6: 0.14.7–0.14.10 выпускались без отдельных записей UPGRADE
+(их содержимое — режим предъявления тулов `tools.mode` и `tool_search`, рейлы-минимапы и
+серверный поиск по истории, тулы `synth_session_debug`/`synth_search`, устойчивость
+терминалов и пулов к простою, холодный старт экзекьютора — вошло в волну 0.14.11).
+Заметки: [0.14.11.md](./releases/0.14.11.md) · [0.14.11.en.md](./releases/0.14.11.en.md)
+
+### Требуется действие
+
+- `[!]` **Перезапуск инстанса после обновления.** Миграций схемы нет (последняя — `066`),
+  перелогин не нужен, cookie-сессия не менялась. `npm i -g @itphx/synth@0.14.11` (или
+  обновить образы и чарт) → перезапуск; после старта — `synth doctor`, `GET /health`,
+  `GET /ready`.
+- `[!]` **`secrets.updated` — payload сужен до `{ action }`.** Внешние подписчики события,
+  читавшие `scope`/`projectId`/`secretId`, получают только вид мутации; адресация убрана
+  (аудит F-2) — перечитывайте списки по событию (`GET /api/v2/secrets`).
+- `[!]` **`AUDITOR` больше не elevated в тулах диагностики.** `synth_session_inspect`,
+  `synth_permission_journal`, `synth_session_pending`, `synth_session_history`,
+  `synth_session_debug`, `synth_search` подчиняются правилу чтения HTTP-границы (владелец,
+  участник проекта с правом чтения, сессия без владельца, `ADMIN`/`LEAD`); для аудита —
+  `/api/v2/audit*`, очищенный экспорт и маски секретов (аудит F-1).
+- `[!]` **`egressFetchLong` требует `AbortSignal`** на production-пути (без инъекций
+  `fetchImpl`/`dispatcher`) — иначе `EgressLongSignalRequiredError`.
+- `[!]` **Сессии с агентом с фиксированной моделью:** `PATCH /sessions/:id` с
+  `provider`/`model` игнорируется, `modelSource`/`modelBeforeAgent` — server-managed поля.
+- `[!]` **Гибрид: локальные данные под `local` при входе под UUID серверного пользователя**
+  — разовая перепривязка `scripts/reown-user.mjs` (`--dry-run`, затем `--yes` на
+  остановленном инстансе; бэкап в `{dataDir}/backups/reown-<ts>/`).
+- `[!]` **Зависимости:** `parse5` 8.1.1 (high `GHSA-wp8c-jm64-5g84`) и `hono` 4.13.19 →
+  4.13.28 (low advisory, только AWS Lambda adapter; `pnpm audit --prod` — 0/0/0/0) —
+  переустановить пакеты или пересобрать образы.
+- После старта проверить: «MCP-серверы» (статусы после рестарта и живые обновления),
+  «Секреты» (обновление у второго клиента), терминал (живёт дольше 5 минут простоя),
+  шкала ленты в сессии с одной репликой.
+
+### Автоматически / миграции
+
+- Миграций схемы нет (последняя — `066`); перелогин не нужен.
+- **MCP:** прогрев соединений при старте (`warmupMcpServers` — instance `enabledByDefault`
+  + проектные `project.mcp.defaultOn`, best-effort) в standalone и managed backend;
+  подключение по включению — `PUT /sessions/:id/mcp` и `PUT /projects/:id/mcp`; статусы
+  приходят событием `mcp.updated { action: 'status', name, status }` (значения
+  `connected` | `error` | `circuit-open` | `disconnected`).
+- **Транспорт исполнителя и provisioner'а** идёт через `egressFetchLong` (undici
+  `headersTimeout`/`bodyTimeout` = 0); PTY-поток шлёт keepalive `{"hb":1}` раз в 15 с.
+- **Событие `secrets.updated`** публикуется на каждую мутацию vault (HTTP и тулы
+  `synth_secret_*`), кроме ротации мастер-ключа; UI перечитывает списки по `revision`.
+- **Фиксированная модель агента** сохраняется в `settings.provider`/`settings.model`
+  (`modelSource: 'agent'`, прежняя пара — `modelBeforeAgent`), возвращается при смене
+  агента; `modelGroup` не очищается.
+- **Закреплённые сессии и избранные проекты** — адресные запросы `?pinned=true` /
+  `?favorite=true`; `loadSessions()` сбрасывает `scopes`, `GroupNode` заново автодогружает
+  страницу группы.
+- **Гибрид:** личность запроса берётся из cookie-сессии в роутах сессий/очереди/сообщений/
+  процессов/user-settings/context; standalone-предикат пускает «свою» сессию
+  (`owner === userId`).
+
+### Ломающие изменения API и поведения
+
+- **`secrets.updated`:** payload — только `{ action: 'create'|'update'|'rotate'|'revoke'|
+  'restore'|'delete' }`; `scope`/`projectId`/`secretId` удалены (аудит F-2).
+- **Тулы диагностики:** `AUDITOR` не elevated — доступ по правилу чтения HTTP-границы
+  (владелец, проектное чтение, сессия без владельца, `ADMIN`/`LEAD`).
+- **`egressFetchLong`:** без `init.signal` на production-пути — отклонённый Promise
+  (`EgressLongSignalRequiredError`).
+- **`PATCH /api/v2/sessions/:id`:** при агенте с фиксированной моделью `provider`/`model`
+  из тела игнорируются; `modelSource`/`modelBeforeAgent` — server-managed (из тела
+  игнорируются). В DTO настроек сессии добавлены аддитивные поля `modelSource` и
+  `modelBeforeAgent`.
+- **`mcp.updated`:** новое значение `action: 'status'` и аддитивное поле `status`
+  (`connected` | `error` | `circuit-open` | `disconnected`); `McpServerEffective.status`
+  получил значение `disconnected`.
+- **`GET /api/v2/sessions` / `GET /api/v2/projects`:** аддитивные параметры `pinned=true` /
+  `favorite=true` (одна страница: `offset: 0`, `next_offset: null`).
+- **Волна 0.14.7–0.14.10 (без отдельных записей UPGRADE):** режим предъявления тулов
+  `tools.mode` (`direct`|`search`|`auto`, дефолт `auto`) и порог `modeThreshold` в
+  **токенах** (50 000 вместо 100 тулов), бюджет каталога тулов 16 000 токенов,
+  runtime-настройка `GET/PUT/DELETE /api/v2/settings/tools-mode` и per-session `toolsMode`;
+  новые маршруты `GET /api/v2/sessions/:id/messages/search` и `GET /api/v2/search`; новые
+  тулы `synth_session_debug` и `synth_search`; дефолт
+  `execution.remote.provisioner.timeoutMs` 10 000 → 150 000 (и `provisioner.timeoutMs` в
+  чарте); блок `mcp.servers` промпта больше не перечисляет тулы серверов.
