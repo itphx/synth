@@ -1,0 +1,135 @@
+{
+  "schema": "synth.security.audit/v1",
+  "version": "0.14.11",
+  "commit": "981864ed4e7b72309d2fc86a27f4efdc74e70f73",
+  "date": "2026-12-23",
+  "auditor": {
+    "name": "security-auditor (внутренний аудит, роль AUDITOR, read-only; два прохода) + машинные проверки лида",
+    "role": "AUDITOR",
+    "mode": "read-only"
+  },
+  "status": "approved_with_exceptions",
+  "summary": "Предрелизный аудит 0.14.11 — патч-релиз после v0.14.10 (21 коммит; 0.14.7–0.14.10 вошли кумулятивно после последней записи 0.14.6). Аудит в два прохода: (1) кумулятивная дельта abb3ae55..d4587e31 (30 коммитов) — security-auditor (роль AUDITOR, read-only) + машинные проверки лида; найдено и закрыто: secret-scan (dummy-токен в remote-transport.test.ts → рантайм-сборка + узкий allowlist-блок 25), parse5 8.0.1→8.1.1 (high, GHSA-wp8c-jm64-5g84, прямая зависимость core + dev-путь jsdom), метрики ADR-095, версия в README; находки F-1 (MEDIUM: тулы диагностики пускали AUDITOR к любой сессии — сужено до правила HTTP-границы, единый шов session-read.ts), F-2 (LOW: secrets.updated нёс scope/projectId/secretId любому USER — payload сведён к {action}), остаточный риск egressFetchLong без AbortSignal (инвариант + signal в опросе фонового процесса исполнителя). (2) повторный аудит дельты d4587e31..75214aa8 (5 коммитов: гибрид — личность из cookie-сессии, reown-user, панель очереди UI, фиксированная модель агента, bump 0.14.11) — новых находок нет; закрыты блокеры CI: README 0.14.11, метрики ADR-095, hono 4.13.19→4.13.28 (low advisory, prod-аудит 0/0/0/0), заметки релиза 0.14.11. Остаточные риски — в exceptions[].",
+  "checks": {
+    "secret-scan": {
+      "status": "pass",
+      "command": "node scripts/secret-scan.mjs --mode worktree,commits,blobs --report tmp/security/secret-scan-01411-r2.json; node scripts/security-gate.mjs --version 0.14.11 --report tmp/security/evidence.json",
+      "result": "ЧИСТО — находок нет (findings_count 0, exit 0); просканировано worktree=4650 commits=1749834 blobs=31620, подавлено allowlist 210, allowlist-блоков 33. В ходе аудита было 1 находка medium generic-credential-literal (packages/core/src/execution/remote-transport.test.ts:23 — dummy-токен теста, коммит d829013a): в дереве значение собирается в рантайме (['executor','transport','token'].join('-')), историческое вхождение подавлено узким allowlist-блоком 25 (.gitleaks.toml: path + точное значение, TEST ONLY). Широких path-only блоков не добавлялось.",
+      "date": "2026-12-23"
+    },
+    "auth-matrix": {
+      "status": "pass",
+      "command": "node scripts/security-gate.mjs --version 0.14.11 --report tmp/security/evidence.json (шаг auth-matrix: vitest sessions-access + session-idor-matrix); pnpm --filter @itphx/synth-backend exec vitest run src/routes/sessions-access.test.ts src/routes/session-idor-matrix.test.ts src/app/route-access-census.test.ts; pnpm --filter @itphx/synth-core exec vitest run src/server/service-projection-census.test.ts src/server/session-access-guard.test.ts src/engine/tools/instance-diagnostics-access.test.ts",
+      "result": "Гейт: негативная матрица авторизации сессий пройдена — 176 проверок (минимум политики 8). Отдельный прогон backend: 190 passed (3 файла: session-idor-matrix 138, sessions-access 38, route-access-census 14); core: 84 passed (service-projection-census 16, session-access-guard 4, instance-diagnostics-access 64). Новые маршруты поиска (GET /api/v2/search, GET /api/v2/sessions/:id/messages/search) закрыты requireAuth + scope('sessions:read') + проекция service-key checkServiceProjectProjection; видимость — как у списков, невидимый проект — fail-closed. Тулы диагностики переведены на единый шов session-read.ts поверх isSessionVisible (правило HTTP-границы чтения; AUDITOR не elevated — чужие сессии закрыты, матрица instance-diagnostics-access 64). Гибрид: resolveUserId из cookie-сессии в роутах сессий/очереди/сообщений/процессов/user-settings/context; standalone-предикат пускает owner === userId (session-access-guard.test.ts).",
+      "date": "2026-12-23"
+    },
+    "ci-baseline": {
+      "status": "pass",
+      "command": "ci.yaml run 2745889 (refs/heads/master, commit 981864ed) — 14/14 success; ci-docs.yaml run 2744869 на f3a59cd4 — success (на 981864ed ci-docs не запускался: paths-фильтр, коммит меняет только UI-тесты); локальный эквивалент: pnpm typecheck; pnpm lint; node scripts/warnings-gate.mjs; node scripts/readme-version-check.mjs; node scripts/image-pin-check.mjs; node scripts/layers-check.mjs; node scripts/plugin-host-check.mjs; node scripts/size-budget.mjs; node scripts/adr-check.mjs; node scripts/docs-link-check.mjs; node scripts/agents-md-budget.mjs; node --test scripts/*.test.mjs; node scripts/release-notes-check.mjs --require-version --version 0.14.11",
+      "result": "CI GitVerse на коммите 981864ed4e7b72309d2fc86a27f4efdc74e70f73: ci.yaml run 2745889 — success (14/14 джоб): Линтинг+Typecheck (typecheck, eslint, warnings, readme-version, image-pin, layers, plugin-host, size-budget, Бюджет AGENTS.md, тесты гейтов скриптов, adr-check), тесты shared/core/executor/storage-postgres/backend/sdk/ui/plugin-memory, контрактный suite на PostgreSQL, secret-scan, аудит зависимостей (report-only), Helm-чарт, образы (flavor-сборка + docker smoke). Локально на 981864ed: typecheck exit 0, lint exit 0, warnings 0/0, readme-version OK (0.14.11), image-pin OK (13 FROM с digest), layers OK, plugin-host OK (0.14.11), size-budget OK (превышений 0), adr-check OK (142 документа, 0 ошибок), docs-link OK (116 файлов, 1457 ссылок, 0 ошибок), agents-md-budget OK, release-notes OK (0.14.11.md 22593 байт, 0.14.11.en.md 16493 байт, раздел «Требуется действие»). Предыдущий прогон 2744870 на f3a59cd4 падал на тестах core (remote-transport.test.ts — не собирался @itphx/synth-executor в джобе test-core) и ui (8 падений ChatTab.child-history/load-older — автодогрузка шкалы ленты) — закрыто коммитами aefaae5a (сборка executor в ci.yaml) и 981864ed (навигатор выключен в тестах пагинации).",
+      "date": "2026-12-23"
+    },
+    "dependencies": {
+      "status": "pass",
+      "command": "pnpm audit --json; pnpm audit --prod --json; node scripts/security-gate.mjs --version 0.14.11 --report tmp/security/evidence.json (шаг dependencies)",
+      "result": "Профиль ратчета post-upgrade. pnpm audit --json: critical 0, high 0, moderate 3 (minimatch ×2, semver — dev), low 1 (esbuild — dev); pnpm audit --prod --json: 0/0/0/0; прямых уязвимых runtime-модулей 0. В ходе аудита: advisory 1253787 (GHSA-wp8c-jm64-5g84, high) по parse5 >=7.0.0 <8.1.1 (прямая зависимость packages/core и dev-путь jsdom@29.1.1) — закрыто апгрейдом parse5 ^8.0.1 → ^8.1.1 + override parse5 ^8.1.1 (pnpm-workspace.yaml), lock: parse5 8.1.1 (+ entities 9.0.0); advisory 1254461 (low) по hono <4.13.26 (AWS Lambda adapter, не наш сценарий) — закрыто обновлением hono 4.13.19 → 4.13.28 (в пределах ^4.13.19, lockfile). Гейт: critical 0/0, high 0/1 — OK (предупреждение «ратчет ослаблен»: baseline.high=1 выше факта 0).",
+      "date": "2026-12-23",
+      "counts": {
+        "critical": 0,
+        "high": 0
+      }
+    },
+    "security-review": {
+      "status": "pass_with_exceptions",
+      "command": "docs/security/AUDIT-CHECKLIST.md §3; git log --oneline abb3ae55..HEAD; git diff --stat abb3ae55..HEAD; security-auditor (роль AUDITOR, read-only) ×2 + машинные проверки лида",
+      "result": "(1) Новые внешние входы: GET /api/v2/search, GET /api/v2/sessions/:id/messages/search (requireAuth + scope sessions:read + проекция service-key; видимость как у списков; невидимый проект — fail-closed пустой результат; саб-агентские сессии в глобальный поиск не попадают); GET/PUT/DELETE /api/v2/settings/tools-mode (settingsWriteGuard = ADMIN); тулы synth_search, synth_session_debug, synth_secret_*; GET /api/v2/sessions?pinned=true и GET /api/v2/projects?favorite=true (per-user user-settings, видимость как у списков, projectionDenied для проектов); allowlist публичных путей не расширялся. (2) Авторизация/IDOR: тулы диагностики переведены на единый шов session-read.ts поверх isSessionVisible (правило HTTP-границы чтения; AUDITOR не elevated — чужие сессии закрыты; для аудита остаются /api/v2/audit*, очищенный /:id/export, маски /:id/secrets) — закрыта находка F-1 (MEDIUM); isSessionVisible получил groups (грант по группе); гибрид — resolveUserId из cookie-сессии (роуты сессий/очереди/сообщений/процессов/user-settings/context), standalone-предикат пускает owner === userId; матрица instance-diagnostics-access (64) + session-access-guard (4); негативная матрица 176/190 passed. (3) Containment: новых файловых/шелл-тулов нет; reown-user.mjs — валидация userId (без слэшей/..), --dry-run/--yes обязательны, бэкап изменённых файлов, атомарная запись, белый список полей; git-контуры не менялись (TOCTOU — exception). (4) SSRF/egress: egressFetchLong строит диспетчер из той же конфигурации доверия/прокси (сняты только undici headersTimeout/bodyTimeout); введён инвариант — production-путь без init.signal → rejected Promise EgressLongSignalRequiredError; опрос фонового процесса исполнителя (_fetchStatus/_fetchLogs) получил AbortSignal.timeout(10_000); сетевая политика MCP не ослаблена. (5) Секреты и ключи: payload secrets.updated сведён к {action} (без scope/projectId/secretId) — закрыта находка F-2 (LOW); значения/маски/имена в событие не попадают; synth_secret_* значения не отдают; secret-scan чисто. (6) Supply-chain: audit critical 0/high 0, prod 0/0/0/0; parse5 8.1.1, hono 4.13.28; .dockerignore исключает .env/secrets/.docker-gitea; теги без latest. (7) Доки vs факт: docs/TOOLS.md (правило доступа диагностики — HTTP-граница), docs/core/modules.md, роли KEEPER ru/en, docs/API_V2.md (поиск), docs/UPGRADE.md (0.14.11), заметки 0.14.11 — соответствуют коду. Повторный аудит дельты d4587e31..75214aa8 (5 коммитов: гибрид-личность, reown-user, панель очереди UI, фиксированная модель агента, bump 0.14.11) — новых находок нет. Остаточные риски — в exceptions[].",
+      "date": "2026-12-23"
+    }
+  },
+  "exceptions": [
+    {
+      "id": "ask-card-vault-placeholder-test-missing",
+      "scope": "Исключение 0.13.11 ask-card-shows-vault-value-instead-of-placeholder: код-причина закрыта (аргументы в approval/preview несут плейсхолдеры; деобфускация — только в точках потребления), но парный тест «в ask-карточке нет значения vault, есть плейсхолдер» из followUp отсутствует.",
+      "justification": "Утечка значения в UI-превью не воспроизводится по коду (preview/approval получают сырые аргументы с плейсхолдерами); тест — долг.",
+      "followUp": "Добавить тест «в ask-карточке нет значения vault, есть плейсхолдер» (preview/approval) и маскирование vault-ссылок в preview.ts.",
+      "owner": "владелец подсистемы permissions (core)",
+      "dueRelease": "0.14.12"
+    },
+    {
+      "id": "audit-classes-containment-egress-detailed-probe",
+      "scope": "Исключение 0.13.11: probe-тест containment для materializeSecretFile отсутствует; containment/egress проверены чтением кода, тестами и grep.",
+      "justification": "materializeSecretFile пишет по пути из дескриптора потребителя (не из пользовательского ввода), в дельте не менялся; egress-контур плагинов — egressFetch + https-only.",
+      "followUp": "Добавить probe-тест containment для materializeSecretFile (симлинк/выход за каталог) и egress-политики плагинного установщика.",
+      "owner": "владелец релиза + владелец подсистемы хранения",
+      "dueRelease": "0.14.12"
+    },
+    {
+      "id": "deps-baseline-drift-high",
+      "scope": "baseline профиля post-upgrade = {critical 0, high 1} (picomatch), факт pnpm audit --json: critical 0, high 0, moderate 3, low 1; --prod 0/0/0/0. Гейт печатает «ратчет ослаблен» (предупреждение).",
+      "justification": "baseline = факт последнего аудита, ослабление ратчета не допущено (counts записи ниже baseline); dev-only advisories (minimatch ×2, semver, esbuild) в поставляемые артефакты не входят; новый critical (vite dev) закрыт апгрейдом.",
+      "followUp": "Синхронизировать baseline с фактом (high 0) отдельным осознанным изменением policy.json через profileSwitch.",
+      "owner": "владелец задачи апгрейда зависимостей",
+      "dueRelease": "0.14.12"
+    },
+    {
+      "id": "dev-only-advisories",
+      "scope": "pnpm audit full: moderate 3 (minimatch ×2, semver — dev), low 1 (esbuild — dev); --prod 0/0/0/0.",
+      "justification": "dev-инструментарий (eslint/typescript-eslint, vitest/istanbul, tsup/vite) в поставляемые артефакты не входит; прямых runtime-уязвимостей 0.",
+      "followUp": "Обновить dev-зависимости при появлении совместимых патчей (minimatch >=11.0.8, semver >=7.8.6, esbuild >=0.28.1).",
+      "owner": "владелец задачи апгрейда зависимостей",
+      "dueRelease": "0.14.12"
+    },
+    {
+      "id": "plugin-image-no-integrity-pin",
+      "scope": "docker/Dockerfile.backend тянет @itphx/synth-plugin-memory@<версия из package.json> из npm-реестра Gitea (npm pack) на этапе сборки образа; integrity/sha-пин пакета в репозитории не зафиксирован, ARG PLUGIN_REGISTRY допускает http://-схему.",
+      "justification": "Плагин публикуется из этого же репозитория (ADR-161), реестр — внутренний; в рантайме установщик Synth требует https и проверяет SRI sha512.",
+      "followUp": "Зафиксировать integrity (sha512) плагина для сборки образа (dist-lock/ARG с хешем) и запретить http:// в PLUGIN_REGISTRY на сборке.",
+      "owner": "владелец релизной инфраструктуры + владелец подсистемы плагинов",
+      "dueRelease": "0.14.12"
+    },
+    {
+      "id": "plugin-registry-egress-no-private-blocklist",
+      "scope": "Плагинный установщик (sources.ts) проверяет только схему https: и редиректы; блок-листа приватных диапазонов/IPv4-mapped IPv6 нет (в отличие от сетевой политики MCP).",
+      "justification": "plugins.registry/trustedRegistries задаются админом/конфигом, HTTP-запрос поле registry не принимает; запросы идут через egressFetch (TLS-шов ADR-099).",
+      "followUp": "Распространить блок-лист приватных диапазонов на плагинный установщик (общая egress-политика).",
+      "owner": "владелец подсистемы плагинов",
+      "dueRelease": "0.14.12"
+    },
+    {
+      "id": "git-containment-toctou",
+      "scope": "Исключение 0.13.11 git-containment-toctou остаётся: проверка пути и последующая git-операция разделены (TOCTOU).",
+      "justification": "Класс известен, в дельте git-контуры не менялись; shell/fs-периметр — guardrail, не граница (ADR-136).",
+      "followUp": "Закрыть TOCTOU через открытие по дескриптору/повторную проверку realpath после операции.",
+      "owner": "владелец подсистемы git-тулов (core)",
+      "dueRelease": "0.14.12"
+    },
+    {
+      "id": "audit-records-missing-for-0142-0143",
+      "scope": "У тегов v0.14.2 и v0.14.3 нет записей аудита в docs/security/releases/ (последняя перед 0.14.6 — 0.13.11.json); релизный run 348 по v0.14.3 упал на security-gate (release-record + secret-scan) и release-notes.",
+      "justification": "Релизы 0.14.2/0.14.3 не выпускались через зелёный релизный пайплайн; аудит задним числом не оформляется (записи для версий до внедрения гейта не создаются — здесь долг процессный).",
+      "followUp": "Восстановить дисциплину релиза: тег только после зелёного security-gate и пары заметок; проверить, что публикация 0.14.2/0.14.3 не выполнялась с обходом гейта.",
+      "owner": "релиз-менеджер",
+      "dueRelease": "0.14.12"
+    },
+    {
+      "id": "audit-records-missing-for-0147-01410",
+      "scope": "У тегов v0.14.7, v0.14.8, v0.14.9, v0.14.10 нет записей аудита в docs/security/releases/ (последняя перед 0.14.11 — 0.14.6.json); релиз v0.14.11 (run 2740164) упал на security-gate (release-record) и release-notes.",
+      "justification": "Релизы 0.14.7–0.14.10 выпускались без полного релизного пайплайна (записи задним числом не оформляются); аудит 0.14.11 кумулятивен после 0.14.6 и покрывает всю дельту abb3ae55..981864ed.",
+      "followUp": "Восстановить дисциплину релиза: тег только после зелёного security-gate и пары заметок; перевыпустить v0.14.11 с записью (тег перенаправить на коммит с записью) или выпустить 0.14.12.",
+      "owner": "релиз-менеджер",
+      "dueRelease": "0.14.12"
+    },
+    {
+      "id": "session-debug-api-request-body-no-secret-test",
+      "scope": "synth_session_debug отдаёт debugData (api_request body: system prompt, context_files, messages, api_response); отсутствие значений секретов там опирается на инвариант обфускации Gateway (ADR-036/ADR-151), парного теста «в debugData нет значений секретов» в дельте нет.",
+      "justification": "Значения секретов в LLM-запрос не попадают по конструкции (обфускация Gateway до отправки провайдеру); доступ к тулу — по правилу чтения HTTP-границы (владелец/проектное чтение/ADMIN/LEAD; AUDITOR не elevated — закрыто F-1).",
+      "followUp": "Добавить тест «в debugData нет значений секретов (только плейсхолдеры)» на фикстуре с vault-ссылкой.",
+      "owner": "владелец подсистемы диагностики (core)",
+      "dueRelease": "0.14.12"
+    }
+  ],
+  "artifacts": {
+    "evidence": "tmp/security/evidence.json",
+    "ci_run": "ci.yaml run 2745889 (refs/heads/master), commit 981864ed4e7b72309d2fc86a27f4efdc74e70f73, success (14/14)"
+  }
+}
