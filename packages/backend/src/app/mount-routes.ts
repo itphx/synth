@@ -142,6 +142,9 @@ import {
   // DTO сессии: поле `agent_model` (какая модель задана агентом) — тот же
   // резолвер, ставится один раз при сборке приложения (см. core `serialize.ts`).
   setAgentModelResolver,
+  // DTO сессии: fallback реестра агентов (`agent_model`/`mode_applicable`) —
+  // сводки `session.updated` без `opts.agentRegistry`.
+  setSerializeAgentRegistry,
   // ADR-156: модель-группы (балансиры) — та же core-фабрика, что в standalone.
   createModelGroupRoutes,
   publishProjectChanged,
@@ -517,6 +520,9 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
     providerLoader: (name: string) => providerCache.get(name) ?? null,
     resolveModelProviders: (modelName: string) => modelProvidersOf(modelCache.values(), modelName),
   }));
+  // Fallback реестра агентов для DTO сессии: сводки `session.updated` без
+  // `opts.agentRegistry` тоже отдают `agent_model`.
+  setSerializeAgentRegistry(agentRegistry);
   app.route('/api/v2/sessions', createSessionRoutes(
     auth, sessionManager, eventBus, queueManager, processMessage, orchestrator, eventHub,
     contextOptimizer, projectStore, profilesStore, getDefaultAgentId, requestSessionService, analytics,

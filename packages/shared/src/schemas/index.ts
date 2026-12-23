@@ -221,6 +221,20 @@ export const projectInstructionsUpdateSchema = z.object({
 export const sessionSettingsSchema = z.object({
   provider: z.string().optional(),
   model: z.string().optional(),
+  /**
+   * Кто выставил эффективную пару `provider`/`model` (`agent` — агентом с
+   * фиксированной моделью, `user` — пользователем). Server-managed: PATCH
+   * игнорирует входящее значение.
+   */
+  modelSource: z.enum(['agent', 'user']).optional(),
+  /**
+   * Прежняя пользовательская пара, сохранённая при фиксации модели агентом.
+   * Server-managed: PATCH игнорирует входящее значение.
+   */
+  modelBeforeAgent: z.object({
+    provider: z.string().optional(),
+    model: z.string().optional(),
+  }).optional(),
   reasoningLevel: z.enum(['default', 'none', 'low', 'medium', 'high']).optional(),
   /**
    * ADR-117: явный тир усилия (effort) — `xhigh`/`max` задаются только так.

@@ -12,7 +12,7 @@
  * последовательностью шагов, а не полотном на семьсот строк.
  */
 import type { Context } from 'hono';
-import type { Session, SessionUpdateRequest, SessionWorktree } from '@itphx/synth-shared';
+import type { Session, SessionSettings, SessionUpdateRequest, SessionWorktree } from '@itphx/synth-shared';
 import type { ChatOrchestrator, ContextOptimizer } from '../../index.js';
 import type { ProjectStoreLike } from '../../storage/project-store.js';
 import type { ExecutionProfileCatalog } from '../../execution/profile-binding.js';
@@ -416,7 +416,7 @@ export function normalizeSessionPolicyPatch(
  */
 export function resolveContextCacheRecompute(args: {
   session: Session;
-  settings: SessionUpdateRequest['settings'];
+  settings: Partial<SessionSettings> | undefined;
   contextOptimizer?: ContextOptimizer;
 }): { tokens: number; windowTokens: number } | undefined {
   const { session, settings, contextOptimizer } = args;

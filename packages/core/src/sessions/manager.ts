@@ -446,6 +446,12 @@ export class SessionManager {
         skillsDisabled: data.settings?.skillsDisabled,
         provider: data.settings?.provider,
         model: data.settings?.model,
+        // Политика пары агента: маркер источника и прежняя пользовательская
+        // пара (server-managed) + выбранная модель-группа (ADR-156) — не
+        // теряются при создании сессии.
+        modelSource: data.settings?.modelSource,
+        modelBeforeAgent: data.settings?.modelBeforeAgent,
+        modelGroup: data.settings?.modelGroup,
         systemPrompt: data.settings?.systemPrompt,
         agentRole: data.settings?.agentRole,
         // PROP-135 Ф4a: имя профиля исполнения сессии — порт тулов выбирает

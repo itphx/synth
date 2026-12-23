@@ -46,6 +46,12 @@ import type { LazyInstructionsLoader } from '../../context/lazy-instructions.js'
 import type { InstructionsUsageRegistry } from '../../context/instructions-usage.js';
 import type { RoutingDecision } from '../../router/router.js';
 import { agentModelPairFailureText } from '../routing.js';
+import {
+  applyAgentModelPolicy,
+  assignAgentModelSettings,
+  sameAgentModelFields,
+} from '../../agents/agent-model-policy.js';
+import { resolveAgentRoleAlias } from '../../agents/migrations.js';
 import type {
   AgentModelPairInput,
   AgentModelPairResolution,
@@ -523,6 +529,46 @@ export async function runProcessSetup(
     ...(agentDef?.topP && agentDef.topP > 0 ? { topP: agentDef.topP } : {}),
     ...(agentDef?.topK && agentDef.topK > 0 ? { topK: agentDef.topK } : {}),
   };
+  // Политика пары агента: если ход идёт агентом сессии (не `@agent`-упоминанием
+  // другой роли), фиксированная модель агента сохраняется в настройках сессии
+  // (`provider`/`model` + `modelSource`), прежняя пользовательская пара — в
+  // `modelBeforeAgent`. Делается до возврата отказа по паре, чтобы объявленные
+  // половины сохранялись и при неразрешимой паре.
+  const messageAgentRole = message.agentRole?.trim() || undefined;
+  const sessionAgentRole = session.settings.agentRole?.trim() || undefined;
+  const sameAgentRole = (a: string | undefined, b: string | undefined): boolean => {
+    if (!a || !b) return a === b;
+    if (a === b) return true;
+    return resolveAgentRoleAlias(a) === b || resolveAgentRoleAlias(b) === a;
+  };
+  const isSessionAgentTurn = !messageAgentRole || sameAgentRole(messageAgentRole, sessionAgentRole);
+  if (isSessionAgentTurn) {
+    const policy = applyAgentModelPolicy({
+      current: session.settings,
+      agent: agentDef,
+      resolvePair: deps.resolveAgentPair,
+    });
+    if (!sameAgentModelFields(session.settings, policy.settings)) {
+      const prevProvider = session.settings.provider;
+      const prevModel = session.settings.model;
+      assignAgentModelSettings(session.settings, policy.settings);
+      try {
+        await deps.sessionManager.mutateMeta(session.id, (meta) => {
+          assignAgentModelSettings(meta.settings, policy.settings);
+          if (meta.settings.provider !== prevProvider || meta.settings.model !== prevModel) {
+            delete meta.contextTokens;
+            delete meta.contextWindow;
+          }
+          return true;
+        }, { touchUpdatedAt: false, shouldWrite: () => true });
+      } catch (err) {
+        warning(
+          'ORCHESTRATOR',
+          `не удалось сохранить пару модели агента в настройках сессии: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+  }
   // Пара агента авторитетна: заданную половину достраиваем **по каталогу/
   // реестру** (провайдер без модели → его `defaultModel`; модель без
   // провайдера → однозначное совпадение по каталогу), а не из сессии/сообщения.

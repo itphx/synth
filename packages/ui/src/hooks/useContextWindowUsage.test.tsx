@@ -518,6 +518,65 @@ describe('useContextWindowUsage — окно из полного каталог�
   })
 })
 
+describe('useContextWindowUsage — модель агента (agent_model)', () => {
+  it('agent_model важнее настроек сессии и глобального выбора: окно модели агента', async () => {
+    useSessionsStore.setState({
+      sessions: [{
+        id: 's1',
+        name: 'S',
+        project_id: 'p1',
+        settings: { model: 'deepseek-flash', provider: 'deepseek' },
+        agent_model: { provider: 'nvidia', model: 'nemotron', failure: null },
+      }],
+    } as never)
+    useProvidersStore.setState({
+      models: [
+        { id: 'deepseek-flash', name: 'deepseek-flash', provider: 'deepseek', context_window: 1_000_000 },
+        { id: 'nemotron', name: 'nemotron', provider: 'nvidia', context_window: 128_000 },
+      ],
+      selectedModelName: 'deepseek-flash',
+      catalogModels: [],
+      catalogLoaded: true,
+      loadCatalogModels: async () => {},
+    } as never)
+    // Серверный context_usage ещё со старым окном (deepseek-flash, 1M).
+    setContextUsage('s1', { tokens: 40_000, limit: 1_000_000, estimated: false })
+    setMessages([withUsage('m1', 40_000, { model: 'nemotron', provider: 'nvidia' })])
+    await render(<Probe sessionId="s1" />)
+    expect(usage.windowTokens).toBe(128_000)
+    expect(usage.isEstimated).toBe(false)
+    expect(usage.inputTokens).toBe(40_010)
+  })
+
+  it('замер assistant-сообщения с моделью агента не отсекается', async () => {
+    useSessionsStore.setState({
+      sessions: [{
+        id: 's1',
+        name: 'S',
+        project_id: 'p1',
+        settings: { model: 'deepseek-flash', provider: 'deepseek' },
+        agent_model: { provider: 'nvidia', model: 'nemotron', failure: null },
+      }],
+    } as never)
+    useProvidersStore.setState({
+      models: [
+        { id: 'deepseek-flash', name: 'deepseek-flash', provider: 'deepseek', context_window: 1_000_000 },
+        { id: 'nemotron', name: 'nemotron', provider: 'nvidia', context_window: 128_000 },
+      ],
+      selectedModelName: 'deepseek-flash',
+      catalogModels: [],
+      catalogLoaded: true,
+      loadCatalogModels: async () => {},
+    } as never)
+    setContextUsage('s1', { tokens: 10_000, limit: 1_000_000, estimated: false })
+    setMessages([withUsage('m1', 50_000, { model: 'nemotron', provider: 'nvidia' })])
+    await render(<Probe sessionId="s1" />)
+    // Замер снят моделью агента — он применим и важнее серверной оценки.
+    expect(usage.inputTokens).toBe(50_010)
+    expect(usage.windowTokens).toBe(128_000)
+  })
+})
+
 describe('contextLevel — пороги', () => {
   it('ok < 50, notice 50..74, warning 75..89, critical ≥ 90', () => {
     expect(contextLevel(0)).toBe('ok')

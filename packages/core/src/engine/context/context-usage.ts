@@ -78,9 +78,10 @@ function effectiveSession(session: Session): Session {
 export function computeContextUsage(
   source: ContextUsageSource,
   session: Session,
+  modelId?: string,
 ): ContextUsage {
   const window = typeof source.getContextWindow === 'function'
-    ? source.getContextWindow(session.settings.model)
+    ? source.getContextWindow(modelId ?? session.settings.model)
     : 0;
   const limit = window > 0 ? window : DEFAULT_CONTEXT_WINDOW;
   const rawTokens = typeof source.estimatePromptTokens === 'function'

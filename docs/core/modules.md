@@ -1049,6 +1049,18 @@
   `setSummaryRecoveryBudget`: `session.updated` публикуется из десятка мест без доступа к
   сторам провайдеров/моделей, и опция на каждом вызове давала бы «то есть поле, то нет»
   (пропало → селектор снова «включился»). Второй экземпляр правила в клиенте не заводить.
+  **Реестр агентов — тоже модульный fallback** (`setSerializeAgentRegistry` в тех же
+  `mount-routes.ts`): `serializeSession` берёт `opts?.agentRegistry ?? serializeAgentRegistry`,
+  поэтому сводки `session.updated` с `SUMMARY_SERIALIZE_OPTS` без `opts.agentRegistry`
+  больше не отдают `agent_model: null`. Агент ищется через
+  `resolveAgentDefinitionForRole(registry, agentRole, { fallbackDefault: true })` — по id,
+  затем по алиасу прежней роли (`resolveAgentRoleAlias`), затем агент по умолчанию
+  (`assistant`), как в движке. **`context_usage` считается по эффективной модели**:
+  `agentModel?.model ?? session.settings.model` (необязательный `modelId` у
+  `resolveContextUsage`/`computeContextUsage` → `getContextWindow`), иначе окно чужой
+  модели (1M у deepseek-flash вместо окна агента). Эффективная пара агента при этом
+  сохраняется и в `settings.provider`/`model` с маркером `modelSource`/`modelBeforeAgent`
+  (`engine/agents/agent-model-policy.ts`) — см. `docs/ROUTING.md` §«Пара модели агента».
   **Жизненный цикл записи:** появляется при публикации запроса (`permission.asked`),
   снимается при ответе, таймауте, отмене хода и каскадном отказе (тот же путь `finish`).
   **Вид ожидания** — `ChatOrchestrator.resolvePendingApproval(session, approvalId)`:

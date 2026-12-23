@@ -4113,9 +4113,8 @@ export {
   // ADR-149: бюджет автовосстановления для сводок (boot-контур задаёт один раз).
   setSummaryRecoveryBudget,
   getSummaryRecoveryBudget,
-  // DTO сессии: резолвер пары агента (`agent_model`) — boot-контур задаёт один раз.
-  setAgentModelResolver,
-  getAgentModelResolver,
+  // DTO сессии: резолвер пары агента и fallback реестра (`agent_model`) — boot-контур.
+  setAgentModelResolver, getAgentModelResolver, setSerializeAgentRegistry,
   serializeMessage,
   serializeProject,
   serializeProjectArchive,

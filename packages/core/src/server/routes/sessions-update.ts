@@ -28,6 +28,8 @@ import type { Context } from 'hono';
 import { SESSION_MODES, nowISO, sessionUpdateSchema } from '@itphx/synth-shared';
 import type { Session, SessionWorktree } from '@itphx/synth-shared';
 import { reconcilePermissionRuleMeta } from '../../engine/permission/rule-meta.js';
+import { applySessionSettingsPatch } from '../../engine/agents/agent-model-policy.js';
+import { resolveAgentPairForPolicy } from '../session-agent-model.js';
 import type { ChatOrchestrator, ContextOptimizer } from '../../index.js';
 import { serializeSession, SUMMARY_SERIALIZE_OPTS } from '../serialize.js';
 import type { SerializeSessionOptions } from '../serialize.js';
@@ -212,36 +214,43 @@ export function createSessionUpdateRoutes(deps: SessionUpdateRoutesDeps): Hono {
     // половины пары: «эхо» текущего значения (UI присылает `settings`
     // снимком) — не повод для 403.
     //
-    // п.13: здесь же — ограничения проекта (allowlist агента/модели). Пару из
-    // проекта PATCH **не** подставляет: только явная смена значения.
-    let nextAgentRole: string | undefined;
-    let nextProvider: string | undefined;
-    let nextModel: string | undefined;
+    // Политика пары агента (`applySessionSettingsPatch`): фиксированная модель
+    // агента сохраняется в `settings.provider`/`model` с маркером `modelSource`,
+    // прежняя пользовательская пара — в `modelBeforeAgent`; переключение на
+    // агента без фиксированной модели возвращает прежнюю пару. Проверки ACL и
+    // проектных ограничений идут по **эффективной** паре/роли после политики.
+    let policyPreview: ReturnType<typeof applySessionSettingsPatch<Session['settings']>> | undefined;
+    let nextSettings: Session['settings'] = session.settings;
+    let pairChanged = false;
+    let agentChanged = false;
     if (parsed.data.settings !== undefined) {
-      const changedProvider = parsed.data.settings.provider;
-      const changedModel = parsed.data.settings.model;
-      const pairChanged = (changedProvider !== undefined && changedProvider !== session.settings.provider)
-        || (changedModel !== undefined && changedModel !== session.settings.model);
-      if (pairChanged) {
-        nextProvider = changedProvider ?? session.settings.provider;
-        nextModel = changedModel ?? session.settings.model;
+      const incomingSettings = { ...parsed.data.settings } as Partial<Session['settings']>;
+      delete incomingSettings.permissionRuleMeta;
+      delete incomingSettings.modelSource;
+      delete incomingSettings.modelBeforeAgent;
+      policyPreview = applySessionSettingsPatch({
+        current: session.settings,
+        incoming: incomingSettings,
+        agentRegistry,
+        resolvePair: resolveAgentPairForPolicy,
+      });
+      nextSettings = policyPreview.settings;
+      pairChanged = policyPreview.pairChanged;
+      agentChanged = policyPreview.agentChanged;
+      if (pairChanged || agentChanged) {
         const pairDenied = await ensureModelAccess(c, session, [{
-          provider: nextProvider,
-          model: nextModel,
+          provider: nextSettings.provider,
+          model: nextSettings.model,
         }]);
         if (pairDenied) return pairDenied;
       }
-      // Агент: проверяем фактическую смену (UI присылает `settings` снимком).
-      const changedAgent = parsed.data.settings.agentRole;
-      if (changedAgent !== undefined && changedAgent !== session.settings.agentRole) {
-        nextAgentRole = changedAgent;
-      }
     }
-    if ((nextProvider !== undefined || nextAgentRole !== undefined) && session.projectId) {
+    if ((pairChanged || agentChanged) && session.projectId) {
       const constraintDenied = await ensureProjectLlmConstraints(c, {
         projectId: session.projectId,
-        ...(nextAgentRole !== undefined ? { agentRole: nextAgentRole } : {}),
-        ...(nextProvider !== undefined ? { provider: nextProvider, model: nextModel } : {}),
+        agentRole: nextSettings.agentRole,
+        provider: nextSettings.provider,
+        model: nextSettings.model,
       });
       if (constraintDenied) return constraintDenied;
     }
@@ -443,7 +452,7 @@ export function createSessionUpdateRoutes(deps: SessionUpdateRoutesDeps): Hono {
     // читает вовсе.
     const contextCacheRecompute = resolveContextCacheRecompute({
       session,
-      settings: parsed.data.settings,
+      settings: policyPreview?.settings ?? parsed.data.settings,
       contextOptimizer: deps.contextOptimizer,
     });
     const outcome = await sessionManager.mutateMeta<{
@@ -554,13 +563,22 @@ export function createSessionUpdateRoutes(deps: SessionUpdateRoutesDeps): Hono {
         // уровня), а не замена объекта целиком.
         const prevModel = s.settings.model;
         const prevProvider = s.settings.provider;
-        // `permissionRuleMeta` — server-managed: клиент шлёт `settings`
-        // снимком (эхо), и его устаревшая мета не должна затирать свежую.
-        const incoming = { ...parsed.data.settings };
-        delete (incoming as { permissionRuleMeta?: unknown }).permissionRuleMeta;
+        // `permissionRuleMeta`/`modelSource`/`modelBeforeAgent` — server-managed:
+        // клиент шлёт `settings` снимком (эхо), и его устаревшие значения не
+        // должны затирать свежие.
+        const incoming = { ...parsed.data.settings } as Partial<Session['settings']>;
+        delete incoming.permissionRuleMeta;
+        delete incoming.modelSource;
+        delete incoming.modelBeforeAgent;
         const prevPermission = s.settings.permission;
         const prevPermissionMeta = s.settings.permissionRuleMeta;
-        s.settings = { ...s.settings, ...incoming };
+        const policy = applySessionSettingsPatch({
+          current: s.settings,
+          incoming,
+          agentRegistry,
+          resolvePair: resolveAgentPairForPolicy,
+        });
+        s.settings = policy.settings;
         for (const key of resetPolicyKeys) delete s.settings[key];
         // ADR-029: метаданные allow-правил пересобираются по факту замены
         // `permission`: снятые удаляются, новые получают автора/время,

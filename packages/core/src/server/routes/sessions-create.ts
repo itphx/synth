@@ -25,9 +25,21 @@ import {
   PROJECT_COLOR_KEYS,
   PROJECT_ICON_KEYS,
 } from '@itphx/synth-shared';
+import type { SessionSettings } from '@itphx/synth-shared';
 import type { ContextOptimizer, RequestSessionService } from '../../index.js';
 import { serializeSession, SUMMARY_SERIALIZE_OPTS } from '../serialize.js';
 import type { SerializeSessionOptions } from '../serialize.js';
+import {
+  applyAgentModelPolicy,
+  assignAgentModelSettings,
+  resolveAgentDefinitionForRole,
+} from '../../engine/agents/agent-model-policy.js';
+import { resolveAgentPairForPolicy } from '../session-agent-model.js';
+import {
+  projectDefaultAgentIfAllowed,
+  resolveProjectConstraints,
+} from '../../models/project-llm.js';
+import type { ProjectStoreLike } from '../../storage/project-store.js';
 // Инвариант 31 (проекция service-key): доступ к проекту сессии — до порта и RBAC.
 import { checkServiceProjectProjection } from '../service-scope.js';
 import { toLocalId, toRemote } from '../../remote/aggregate.js';
@@ -47,6 +59,8 @@ export interface SessionCreateRoutesDeps extends SessionRoutesCommonDeps {
   /** Реестр агентов для сериализации сводки созданной сессии. */
   agentRegistry?: SerializeSessionOptions['agentRegistry'];
   contextOptimizer?: ContextOptimizer;
+  /** Хранилище проектов (дефолтный агент проекта при создании сессии). */
+  projectStore?: ProjectStoreLike;
   /** ADR-089: единый funnel создания сессий (не задан — прямой `createSession`). */
   requestSessionService?: RequestSessionService;
   /** Владелец при создании сессии (по умолчанию `resolveUserId`). */
@@ -162,27 +176,62 @@ export function createSessionCreateRoutes(deps: SessionCreateRoutesDeps): Hono {
     );
     if (createProjectDenied) return createProjectDenied;
 
-    // ACL модели: создаваемая сессия сразу адресует пару `provider/model` из
-    // тела (владелец известен — сама сессия ещё нет). Проверка — до создания:
-    // иначе сессия была бы создана с парой, которой владелец не вправе
+    // Политика пары агента: фиксированная модель агента сохраняется в
+    // `settings.provider`/`model` с маркером `modelSource`, прежняя
+    // пользовательская пара — в `modelBeforeAgent`. Эффективная роль агента:
+    // явный `settings.agentRole` → дефолтный агент проекта → дефолт инстанса.
+    const incomingSettings: Partial<SessionSettings> = {
+      ...((body.settings && typeof body.settings === 'object'
+        ? body.settings
+        : {}) as Partial<SessionSettings>),
+    };
+    delete incomingSettings.modelSource;
+    delete incomingSettings.modelBeforeAgent;
+    const createProjectId = typeof createProjectIdRaw === 'string' && createProjectIdRaw !== ''
+      ? createProjectIdRaw
+      : undefined;
+    let effectiveAgentRole = typeof incomingSettings.agentRole === 'string'
+      && incomingSettings.agentRole.trim() !== ''
+      ? incomingSettings.agentRole.trim()
+      : undefined;
+    if (!effectiveAgentRole) {
+      let projectDefaultAgent: string | undefined;
+      if (deps.projectStore && createProjectId) {
+        const project = await deps.projectStore.load(createProjectId).catch(() => null);
+        projectDefaultAgent = projectDefaultAgentIfAllowed(resolveProjectConstraints(project));
+      }
+      effectiveAgentRole = projectDefaultAgent ?? await resolveDefaultAgent();
+    }
+    const agentDef = resolveAgentDefinitionForRole(agentRegistry, effectiveAgentRole, {
+      fallbackDefault: true,
+    });
+    const policy = applyAgentModelPolicy({
+      current: { ...incomingSettings, agentRole: effectiveAgentRole },
+      agent: agentDef,
+      resolvePair: resolveAgentPairForPolicy,
+    });
+    const explicitSettings: Partial<SessionSettings> = {
+      ...policy.settings,
+      agentRole: effectiveAgentRole,
+    };
+
+    // ACL модели: создаваемая сессия сразу адресует эффективную пару
+    // `provider/model` (владелец известен — сама сессия ещё нет). Проверка — до
+    // создания: иначе сессия была бы создана с парой, которой владелец не вправе
     // пользоваться, и первый же ход упал бы в движке.
     const createModelDenied = await ensureModelAccess(c, { ownerId: owner }, [{
-      provider: body.settings?.provider,
-      model: body.settings?.model,
+      provider: explicitSettings.provider,
+      model: explicitSettings.model,
     }]);
     if (createModelDenied) return createModelDenied;
 
     // п.13: ограничения проекта (allowlist агента/модели) — до создания: иначе
     // сессия появилась бы с парой/агентом, которых в проекте быть не может.
-    // Проверяются **явные** значения тела (дефолты проекта валидируются при
-    // записи проекта и входят в собственные списки).
     const createProjectLlmDenied = await ensureProjectLlmConstraints(c, {
-      projectId: typeof createProjectIdRaw === 'string' && createProjectIdRaw !== ''
-        ? createProjectIdRaw
-        : undefined,
-      agentRole: body.settings?.agentRole,
-      provider: body.settings?.provider,
-      model: body.settings?.model,
+      projectId: createProjectId,
+      agentRole: effectiveAgentRole,
+      provider: explicitSettings.provider,
+      model: explicitSettings.model,
     });
     if (createProjectLlmDenied) return createProjectLlmDenied;
 
@@ -208,7 +257,6 @@ export function createSessionCreateRoutes(deps: SessionCreateRoutesDeps): Hono {
     //
     // Прямой путь (`createSession` без funnel — деградированный инстанс/тесты)
     // сохраняет прежнее поведение: агент инстанса проставляется здесь.
-    const explicitSettings = { ...body.settings };
     const created = deps.requestSessionService
       ? await deps.requestSessionService.request(
           {
@@ -249,6 +297,20 @@ export function createSessionCreateRoutes(deps: SessionCreateRoutesDeps): Hono {
     session.ownerId = owner;
     const owned = await sessionManager.mutateMeta(session.id, (meta) => {
       meta.ownerId = owner;
+      // Повторно применяем политику к сохранённым настройкам: funnel мог
+      // добрать дефолтную пару, а при неразрешимой паре агента должны
+      // сохраниться именно объявленные половины.
+      const finalPolicy = applyAgentModelPolicy({
+        current: meta.settings,
+        agent: resolveAgentDefinitionForRole(
+          agentRegistry,
+          meta.settings.agentRole ?? effectiveAgentRole,
+          { fallbackDefault: true },
+        ),
+        resolvePair: resolveAgentPairForPolicy,
+      });
+      assignAgentModelSettings(meta.settings, finalPolicy.settings);
+      assignAgentModelSettings(session.settings, finalPolicy.settings);
     });
     if (owned.found) session.updatedAt = owned.session.updatedAt;
     // Хук подписки EventHub вызываем ДО publish: EventBus не буферизует события,

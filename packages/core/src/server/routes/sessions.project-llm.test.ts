@@ -207,9 +207,11 @@ describe('routes/sessions: проектные дефолты и allowlist LLM', 
     it('дефолт проекта, выпавший из его allowlist, не применяется (дефолт инстанса)', async () => {
       // Такое состояние возможно только правкой файла руками: роут проекта
       // такую запись отклоняет (`400`). Резолвер обязан быть устойчивым.
+      // Дефолт инстанса в allowlist входит — иначе создание сессии с ним
+      // отклоняется границей (`403 AGENT_FORBIDDEN`).
       const projectId = await makeProject({
         defaultAgent: 'ghost-agent',
-        allowedAgents: ['keeper'],
+        allowedAgents: ['keeper', 'instance-default-agent'],
       });
 
       const session = await createSessionOk({ project_id: projectId });

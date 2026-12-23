@@ -34,11 +34,9 @@
  * Зависимости переданы явным объектом (`SessionPromptRoutesDeps`). Хелперы
  * роут-фабрики поделены по потребителям:
  * - **уехали вместе с роутом** (единственный потребитель — приём сообщения):
- *   `resolveSessionAgentDefinition`, `resolveSessionUserMentions`,
- *   `normalizeClientMessageId`, `isMessageAccepted`, `normalizeAttachmentPaths`,
- *   `dropTerminalContextFromSteer`, `dropTerminalContextFromHistory`
- *   (последний реэкспортируется из `routes/sessions.ts` — импорт тестов не
- *   менялся);
+ *   `resolveSessionUserMentions`, `normalizeClientMessageId`, `isMessageAccepted`,
+ *   `normalizeAttachmentPaths`, `dropTerminalContextFromSteer`,
+ *   `dropTerminalContextFromHistory` (реэкспорт из `routes/sessions.ts`);
  * - **переданы явно** (у них есть другие потребители в фабрике сессий либо они
  *   замыкаются на её локальное состояние): `chainMiddleware` (короткое
  *   замыкание middleware — одна семантика на S7/S10), `resolveCanRevealSecrets`
@@ -68,7 +66,6 @@ import {
   nowISO,
 } from '@itphx/synth-shared';
 import type {
-  AgentDefinition,
   AttachmentsConfig,
   Message,
   Part,
@@ -92,8 +89,7 @@ import type { ScopeGuardFactory } from '../service-scope.js';
 // Инвариант 7: id удалённых сущностей — `remote:` (запрос снимает префикс).
 import { isRemoteRef, remoteErrorToHttp, toLocalId } from '../../remote/aggregate.js';
 import type { RemoteBackendClient } from '../../remote/client.js';
-import { resolveAgentRoleAlias } from '../../engine/agents/migrations.js';
-import type { AgentRegistry } from '../../engine/agents/registry.js';
+import { resolveAgentDefinitionForRole } from '../../engine/agents/agent-model-policy.js';
 // ADR-157: отказ приёма по hard-бюджету (`429 BUDGET_EXHAUSTED`).
 import { BudgetExhaustedError } from '../../budgets/types.js';
 // ADR-156: модель-группы (балансиры) — текст отказа `model_group_exhausted`.
@@ -336,22 +332,6 @@ function normalizeAttachmentPaths(value: unknown): string[] | null | undefined {
     paths.push(item.trim());
   }
   return Array.from(new Set(paths));
-}
-
-/**
- * Определение **эффективного** агента сессии (`settings.agentRole` с алиасами
- * прежнего набора ролей). Не задан/нет реестра — `undefined`.
- *
- * Нужно приёму сообщения: пара агента авторитетна, поэтому пред-проверка
- * доступности модели смотрит **её**, а не пару сессии/тела.
- */
-function resolveSessionAgentDefinition(
-  session: Pick<SessionMeta, 'settings'>,
-  registry: AgentRegistry | null,
-): AgentDefinition | undefined {
-  const role = session.settings.agentRole;
-  if (!registry || !role) return undefined;
-  return registry.get(role) ?? (resolveAgentRoleAlias(role) ? registry.get(resolveAgentRoleAlias(role)!) : undefined);
 }
 
 /**
@@ -682,48 +662,35 @@ export function createSessionPromptRoutes(deps: SessionPromptRoutesDeps): Hono {
       return c.json({ messageId: requestedMessageId, mode, position: null }, 202);
     }
 
-    // Отключённые провайдер/модель не должны доходить до очереди: запрос
-    // отклоняется **до** вложений и постановки (иначе ход падал бы в движке,
-    // а сообщение уже стояло бы в очереди). Проверка — по эффективной паре
-    // (тело запроса перекрывает настройки сессии). Нет записи в каталоге —
-    // не блокируем (каталог может быть неполным/удалённым).
+    // Эффективный агент хода: `@agent`-упоминание (`body.agent`) сильнее роли
+    // сессии; при фиксированной паре агента ход идёт ею (не парой сессии/тела).
+    const effectiveAgentRole = (typeof body.agent === 'string' ? body.agent.trim() : '')
+      || session.settings.agentRole;
+    const effectiveAgentDef = resolveAgentDefinitionForRole(agentRegistry, effectiveAgentRole, {
+      fallbackDefault: true,
+    });
+    const agentPairInput = {
+      ...(effectiveAgentDef?.provider?.trim() ? { provider: effectiveAgentDef.provider.trim() } : {}),
+      ...(effectiveAgentDef?.model?.trim() ? { model: effectiveAgentDef.model.trim() } : {}),
+    };
+    const agentFixed = Boolean(agentPairInput.provider || agentPairInput.model);
+
+    // Пара сессии/тела (используется, только когда агент пару не объявляет).
     const effectiveProviderName = (body.provider as string | undefined) || session.settings.provider;
     const effectiveModelName = (body.model as string | undefined) || session.settings.model;
     const llmAvailability = deps.llmAvailability;
-    if (effectiveProviderName && llmAvailability?.isProviderEnabled
-      && llmAvailability.isProviderEnabled(effectiveProviderName) === false) {
-      return c.json({
-        error: {
-          code: 'PROVIDER_DISABLED',
-          message: messages.providerDisabled(c, effectiveProviderName),
-          details: { provider: effectiveProviderName },
-        },
-      }, 400);
-    }
-    if (effectiveProviderName && effectiveModelName && llmAvailability?.isModelEnabled
-      && llmAvailability.isModelEnabled(effectiveProviderName, effectiveModelName) === false) {
-      return c.json({
-        error: {
-          code: 'MODEL_DISABLED',
-          message: messages.modelDisabled(c, effectiveProviderName, effectiveModelName),
-          details: { provider: effectiveProviderName, model: effectiveModelName },
-        },
-      }, 400);
-    }
-    // Пара **агента** авторитетна: если у эффективного агента сессии задана
-    // половина пары, ход пойдёт именно этой парой — её и проверяем (резолв
-    // половины — по каталогу/реестру, не из сессии/тела). Проверка пары
-    // сессии/тела выше остаётся: она про другой случай (сессия без пары агента).
-    const sessionAgentDef = resolveSessionAgentDefinition(session, agentRegistry);
+
     /** Разрешённая пара агента (её же проверяет ACL модели ниже). */
     let resolvedAgentPair: ModelPairRef | undefined;
-    const agentPairInput = {
-      ...(sessionAgentDef?.provider?.trim() ? { provider: sessionAgentDef.provider.trim() } : {}),
-      ...(sessionAgentDef?.model?.trim() ? { model: sessionAgentDef.model.trim() } : {}),
-    };
-    if ((agentPairInput.provider || agentPairInput.model) && llmAvailability?.resolvePair) {
-      const agentPair = llmAvailability.resolvePair(agentPairInput);
-      const agentLabel = session.settings.agentRole || sessionAgentDef?.id || '';
+    let turnProvider: string | undefined = effectiveProviderName;
+    let turnModel: string | undefined = effectiveModelName;
+
+    if (agentFixed) {
+      // Пара агента разрешается по каталогу/реестру (как в движке).
+      const agentPair: AgentModelPairResolution = llmAvailability?.resolvePair
+        ? llmAvailability.resolvePair(agentPairInput)
+        : { provider: agentPairInput.provider, model: agentPairInput.model };
+      const agentLabel = effectiveAgentRole || effectiveAgentDef?.id || '';
       const pairLabel = `${agentPairInput.provider ?? '—'}/${agentPairInput.model ?? '—'}`;
       if (agentPair.failure) {
         return c.json({
@@ -736,9 +703,9 @@ export function createSessionPromptRoutes(deps: SessionPromptRoutesDeps): Hono {
           },
         }, 400);
       }
-      const agentProvider = agentPair.provider ?? '';
-      const agentModel = agentPair.model ?? '';
-      if (agentProvider && llmAvailability.isProviderEnabled
+      const agentProvider = (agentPair.provider ?? agentPairInput.provider ?? '').trim();
+      const agentModel = (agentPair.model ?? agentPairInput.model ?? '').trim();
+      if (agentProvider && llmAvailability?.isProviderEnabled
         && llmAvailability.isProviderEnabled(agentProvider) === false) {
         return c.json({
           error: {
@@ -748,7 +715,7 @@ export function createSessionPromptRoutes(deps: SessionPromptRoutesDeps): Hono {
           },
         }, 400);
       }
-      if (agentProvider && agentModel && llmAvailability.isModelEnabled
+      if (agentProvider && agentModel && llmAvailability?.isModelEnabled
         && llmAvailability.isModelEnabled(agentProvider, agentModel) === false) {
         return c.json({
           error: {
@@ -758,25 +725,52 @@ export function createSessionPromptRoutes(deps: SessionPromptRoutesDeps): Hono {
           },
         }, 400);
       }
-      // Пара агента разрешилась — она участвует и в проверке ACL (ниже).
-      if (agentProvider && agentModel) {
-        resolvedAgentPair = { provider: agentProvider, model: agentModel };
+      resolvedAgentPair = {
+        ...(agentProvider ? { provider: agentProvider } : {}),
+        ...(agentModel ? { model: agentModel } : {}),
+      };
+      turnProvider = agentProvider || undefined;
+      turnModel = agentModel || undefined;
+    } else {
+      // Отключённые провайдер/модель не должны доходить до очереди: запрос
+      // отклоняется **до** вложений и постановки (иначе ход падал бы в движке,
+      // а сообщение уже стояло бы в очереди). Проверка — по эффективной паре
+      // (тело запроса перекрывает настройки сессии). Нет записи в каталоге —
+      // не блокируем (каталог может быть неполным/удалённым).
+      if (effectiveProviderName && llmAvailability?.isProviderEnabled
+        && llmAvailability.isProviderEnabled(effectiveProviderName) === false) {
+        return c.json({
+          error: {
+            code: 'PROVIDER_DISABLED',
+            message: messages.providerDisabled(c, effectiveProviderName),
+            details: { provider: effectiveProviderName },
+          },
+        }, 400);
+      }
+      if (effectiveProviderName && effectiveModelName && llmAvailability?.isModelEnabled
+        && llmAvailability.isModelEnabled(effectiveProviderName, effectiveModelName) === false) {
+        return c.json({
+          error: {
+            code: 'MODEL_DISABLED',
+            message: messages.modelDisabled(c, effectiveProviderName, effectiveModelName),
+            details: { provider: effectiveProviderName, model: effectiveModelName },
+          },
+        }, 400);
       }
     }
-    // ACL модели: проверяются **обе** пары — сессии/тела и авторитетная пара
-    // агента: та же проверка стоит в движке (шаг подготовки хода), поэтому
-    // сообщение, которое ход всё равно отверг бы, не попадает в очередь.
-    const modelAccessDenied = await ensureModelAccess(c, session, [
-      { provider: effectiveProviderName, model: effectiveModelName },
-      ...(resolvedAgentPair ? [resolvedAgentPair] : []),
-    ]);
+
+    // ACL модели: при фиксированной паре агента проверяется только она (пара
+    // сессии/тела в ходе не участвует); иначе — прежняя пара сессии/тела.
+    const modelAccessDenied = await ensureModelAccess(c, session, agentFixed
+      ? [resolvedAgentPair ?? { provider: turnProvider, model: turnModel }]
+      : [{ provider: effectiveProviderName, model: effectiveModelName }]);
     if (modelAccessDenied) return modelAccessDenied;
 
     // ADR-156: модель-группа (балансир) — на приёме проверяем, что жив хоть
     // один вариант: иначе сообщение встало бы в очередь, а ход упал бы в
     // движке (тот же порядок, что у disabled/ACL-проверок выше). Явная пара
     // агента сильнее группы — при ней группа не проверяется и не применяется.
-    const modelGroupId = resolvedAgentPair ? '' : (session.settings.modelGroup?.trim() ?? '');
+    const modelGroupId = agentFixed ? '' : (session.settings.modelGroup?.trim() ?? '');
     if (modelGroupId && deps.resolveModelGroupVariant) {
       const resolution = await deps.resolveModelGroupVariant({ groupId: modelGroupId, session });
       if (!resolution.ok) {
@@ -1028,14 +1022,19 @@ export function createSessionPromptRoutes(deps: SessionPromptRoutesDeps): Hono {
     // → `QueueProcessor` + `retry_suppressed` в durable-записи причины).
     const allowOverContext = body.allowOverContext === true;
     if (!allowOverContext && content && typeof orchestrator.checkContextFit === 'function') {
-      const fit = await orchestrator.checkContextFit({ session, incomingChars: content.length });
+      // Окно модели хода: при фиксированной паре агента — её модель (пара
+      // сессии/тела в ходе не участвует).
+      const fitSession = agentFixed
+        ? { ...session, settings: { ...session.settings, ...(turnProvider ? { provider: turnProvider } : {}), ...(turnModel ? { model: turnModel } : {}) } }
+        : session;
+      const fit = await orchestrator.checkContextFit({ session: fitSession, incomingChars: content.length });
       if (!fit.ok) {
         return c.json({
           error: {
             code: fit.code,
             message: sm('session.context_window_exceeded', {
               estimated: String(fit.details.estimatedTokens),
-              model: fit.details.model ?? effectiveModelName ?? '-',
+              model: fit.details.model ?? turnModel ?? '-',
               window: String(fit.details.windowTokens),
               needed: String(fit.details.allowLimit),
             }),
@@ -1269,9 +1268,9 @@ export function createSessionPromptRoutes(deps: SessionPromptRoutesDeps): Hono {
       pinned: false,
       hidden: false,
       author,
-      agentRole: (body.agent as string | undefined) || session.settings.agentRole,
-      provider: (body.provider as string | undefined) || session.settings.provider,
-      model: (body.model as string | undefined) || session.settings.model,
+      agentRole: effectiveAgentRole,
+      provider: turnProvider,
+      model: turnModel,
       metadata: {
         ...stripServerOwnedMetadata(body.metadata),
         stream_id: streamId,
@@ -1323,9 +1322,9 @@ export function createSessionPromptRoutes(deps: SessionPromptRoutesDeps): Hono {
         hidden: false,
         author,
         ...(turnPrincipal ? { principal: turnPrincipal } : {}),
-        agentRole: (body.agent as string | undefined) || session.settings.agentRole,
-        provider: (body.provider as string | undefined) || session.settings.provider,
-        model: (body.model as string | undefined) || session.settings.model,
+        agentRole: effectiveAgentRole,
+        provider: turnProvider,
+        model: turnModel,
         // ADR-126 §2: упоминания пользователей (span'ы — в тексте хвоста).
         mentions: mentionSplit.mentions,
         metadata: {

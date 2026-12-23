@@ -292,6 +292,23 @@ export interface SessionSettings {
   provider?: string;
   model?: string;
   /**
+   * Кто выставил эффективную пару `provider`/`model`:
+   * - `'agent'` — пара зафиксирована агентом с фиксированной моделью
+   *   (`AgentDefinition.provider`/`model`), прежняя пользовательская пара
+   *   сохранена в `modelBeforeAgent`;
+   * - `'user'` — пара выбрана пользователем (или восстановлена из
+   *   `modelBeforeAgent` при переключении на агента без фиксированной модели).
+   *
+   * Server-managed: клиент это поле не задаёт (PATCH его игнорирует).
+   */
+  modelSource?: 'agent' | 'user';
+  /**
+   * Прежняя пользовательская пара `provider`/`model`, сохранённая при
+   * фиксации модели агентом (для возврата при переключении на агента без
+   * фиксированной модели). Server-managed.
+   */
+  modelBeforeAgent?: { provider?: string; model?: string };
+  /**
    * ADR-156: id модель-группы (балансира), выбранной в чате.
    *
    * Группа задана — пара `provider`/`model` хранит **фактический результат**

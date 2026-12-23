@@ -167,7 +167,7 @@ import { modelProvidersOf } from '../../engine/router/model-lookup.js';
 import { resolveAgentModelPair } from '../../engine/orchestrator/routing.js';
 // DTO сессии: поле `agent_model` (какая модель задана агентом) — резолвер тот
 // же, что у движка, ставится один раз при сборке приложения (см. `serialize.ts`).
-import { setAgentModelResolver } from '../serialize.js';
+import { setAgentModelResolver, setSerializeAgentRegistry } from '../serialize.js';
 import { LOCAL_USER_ID } from '../local-owner.js';
 // ACL моделей: тот же резолвер принципала и шов, что у сессий/WS/движка.
 import { resolveSessionModelAccessPrincipal } from '../../models/model-access.js';
@@ -341,6 +341,10 @@ export function mountStandaloneRoutes(
     providerLoader: (name) => providerCache.get(name) ?? null,
     resolveModelProviders: (modelName) => modelProvidersOf(modelCache.values(), modelName),
   }));
+  // Fallback реестра агентов для DTO сессии: сводки `session.updated` без
+  // `opts.agentRegistry` тоже отдают `agent_model` (иначе UI разблокирует
+  // селектор модели и показывает чужую модель).
+  setSerializeAgentRegistry(agentRegistry);
   app.route('/api/v2/sessions', createSessionRoutes(
     auth,
     {

@@ -1056,10 +1056,15 @@ describe('runProcessSetup', () => {
       expect.objectContaining({ onModelGroupExhausted: expect.any(Function) }),
     );
 
-    // Настройки сессии — источник для следующих ходов, агент их не перетирает.
+    // Политика пары агента: фиксированная модель агента сохраняется в
+    // настройках сессии (`provider`/`model` + `modelSource`), прежняя
+    // пользовательская пара — в `modelBeforeAgent`. Сэмплинг агента в
+    // настройки не пишется.
     const stored = (await sessionManager.getSession(id))!;
-    expect(stored.settings.provider).toBe('setup-provider');
-    expect(stored.settings.model).toBe('set-model');
+    expect(stored.settings.provider).toBe('agent-provider');
+    expect(stored.settings.model).toBe('agent-model');
+    expect(stored.settings.modelSource).toBe('agent');
+    expect(stored.settings.modelBeforeAgent).toEqual({ provider: 'setup-provider', model: 'set-model' });
     expect(stored.settings.temperature).toBeUndefined();
     expect(stored.settings).not.toHaveProperty('topP');
     expect(stored.settings).not.toHaveProperty('topK');
@@ -1347,6 +1352,87 @@ describe('runProcessSetup', () => {
       // ADR-156: колбэк отказа по модель-группе уходит в вызов всегда.
       expect.objectContaining({ onModelGroupExhausted: expect.any(Function) }),
     );
+  });
+
+  // ── Политика пары агента в настройках сессии ────────────────────────────
+  // Фиксированная модель агента сохраняется в `settings.provider`/`model` с
+  // маркером `modelSource='agent'`, прежняя пользовательская пара — в
+  // `modelBeforeAgent`; переключение на агента без фиксированной модели
+  // возвращает прежнюю пару. `@agent`-упоминание другой роли настройки сессии
+  // не меняет.
+
+  it('агент с фиксированной моделью → настройки сессии обновляются (provider/model/modelSource)', async () => {
+    const { id, message } = await makeSession();
+    const routeProvider = vi.fn(async () => ({
+      provider: new SetupProvider({ url: '', apiKey: '', model: 'agent-model', name: 'agent-provider', type: 'setup-provider' }),
+      providerName: 'agent-provider',
+      modelName: 'agent-model',
+    }));
+    const deps = makeDeps({
+      routeProvider: routeProvider as never,
+      resolveAgentPair: resolveAgentPairDep(),
+    });
+    const agentDef = agentDefWith({ provider: 'agent-provider', model: 'agent-model' });
+
+    const outcome = await runProcessSetup(await makeArgs(id, message, { agentDef }), deps);
+
+    expect(outcome.failed).toBe(false);
+    const stored = (await sessionManager.getSession(id))!;
+    expect(stored.settings.provider).toBe('agent-provider');
+    expect(stored.settings.model).toBe('agent-model');
+    expect(stored.settings.modelSource).toBe('agent');
+    expect(stored.settings.modelBeforeAgent).toEqual({ provider: 'setup-provider', model: 'set-model' });
+  });
+
+  it('смена на агента без фиксированной модели → возвращается прежняя пользовательская пара', async () => {
+    const { id, message } = await makeSession({
+      provider: 'agent-provider',
+      model: 'agent-model',
+      modelSource: 'agent',
+      modelBeforeAgent: { provider: 'setup-provider', model: 'set-model' },
+    });
+    const routeProvider = vi.fn(async () => ({
+      provider: new SetupProvider({ url: '', apiKey: '', model: 'set-model', name: 'setup-provider', type: 'setup-provider' }),
+      providerName: 'setup-provider',
+      modelName: 'set-model',
+    }));
+    const deps = makeDeps({ routeProvider: routeProvider as never });
+
+    const outcome = await runProcessSetup(await makeArgs(id, message, { agentDef: agentDefWith({}) }), deps);
+
+    expect(outcome.failed).toBe(false);
+    const stored = (await sessionManager.getSession(id))!;
+    expect(stored.settings.provider).toBe('setup-provider');
+    expect(stored.settings.model).toBe('set-model');
+    expect(stored.settings.modelSource).toBe('user');
+    expect(stored.settings.modelBeforeAgent).toBeUndefined();
+  });
+
+  it('message.agentRole другого агента (@agent) → настройки сессии не меняются', async () => {
+    const { id, message } = await makeSession();
+    const otherAgentMessage = { ...message, agentRole: 'tester' } as unknown as Message;
+    const routeProvider = vi.fn(async () => ({
+      provider: new SetupProvider({ url: '', apiKey: '', model: 'agent-model', name: 'agent-provider', type: 'setup-provider' }),
+      providerName: 'agent-provider',
+      modelName: 'agent-model',
+    }));
+    const deps = makeDeps({
+      routeProvider: routeProvider as never,
+      resolveAgentPair: resolveAgentPairDep(),
+    });
+    const agentDef = agentDefWith({ provider: 'agent-provider', model: 'agent-model' });
+
+    const outcome = await runProcessSetup(
+      await makeArgs(id, otherAgentMessage, { agentDef, effectiveAgentRole: 'tester' }),
+      deps,
+    );
+
+    expect(outcome.failed).toBe(false);
+    const stored = (await sessionManager.getSession(id))!;
+    expect(stored.settings.provider).toBe('setup-provider');
+    expect(stored.settings.model).toBe('set-model');
+    expect(stored.settings.modelSource).toBeUndefined();
+    expect(stored.settings.modelBeforeAgent).toBeUndefined();
   });
 
   /**

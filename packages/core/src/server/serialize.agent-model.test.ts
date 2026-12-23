@@ -8,12 +8,14 @@
  * (`setAgentModelResolver`), потому что `session.updated` публикуется из мест
  * без доступа к сторам провайдеров/моделей.
  */
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { nowISO, type Session } from '@itphx/synth-shared';
 import {
   serializeSession,
   setAgentModelResolver,
   getAgentModelResolver,
+  setSerializeAgentRegistry,
+  getSerializeAgentRegistry,
   type SerializeAgentRegistry,
 } from './serialize.js';
 
@@ -61,6 +63,7 @@ function dto(agent: { provider?: string; model?: string } | null): Record<string
 
 afterEach(() => {
   setAgentModelResolver(undefined);
+  setSerializeAgentRegistry(undefined);
 });
 
 describe('serializeSession — agent_model', () => {
@@ -125,5 +128,80 @@ describe('serializeSession — agent_model', () => {
       model: null,
       failure: null,
     });
+  });
+});
+
+describe('serializeSession — глобальный fallback реестра агентов', () => {
+  it('без opts.agentRegistry используется setSerializeAgentRegistry и отдаёт agent_model', () => {
+    setSerializeAgentRegistry(registry({ provider: 'agent-p', model: 'agent-m' }));
+    expect(getSerializeAgentRegistry()).toBeDefined();
+    const s = session({ settings: { agentRole: 'fixer' } as Session['settings'] });
+    const dto = serializeSession(s, { includeMessages: false }) as Record<string, unknown>;
+    expect(dto.agent_model).toEqual({ provider: 'agent-p', model: 'agent-m', failure: null });
+  });
+
+  it('opts.agentRegistry приоритетнее глобального', () => {
+    setSerializeAgentRegistry(registry({ provider: 'global-p', model: 'global-m' }));
+    const s = session({ settings: { agentRole: 'fixer' } as Session['settings'] });
+    const dto = serializeSession(s, {
+      includeMessages: false,
+      agentRegistry: registry({ provider: 'local-p', model: 'local-m' }),
+    }) as Record<string, unknown>;
+    expect(dto.agent_model).toEqual({ provider: 'local-p', model: 'local-m', failure: null });
+  });
+
+  it('алиас роли и fallback на агента по умолчанию (assistant)', () => {
+    const reg: SerializeAgentRegistry = {
+      get: (id: string) => {
+        if (id === 'leader') return { provider: 'lead-p', model: 'lead-m' };
+        if (id === 'assistant') return { provider: 'assistant-p', model: 'assistant-m' };
+        return undefined;
+      },
+    };
+    setSerializeAgentRegistry(reg);
+    // Алиас прежней роли pm → leader.
+    const aliasDto = serializeSession(
+      session({ settings: { agentRole: 'pm' } as Session['settings'] }),
+      { includeMessages: false },
+    ) as Record<string, unknown>;
+    expect(aliasDto.agent_model).toEqual({ provider: 'lead-p', model: 'lead-m', failure: null });
+    // Неизвестная роль → агент по умолчанию.
+    const fallbackDto = serializeSession(
+      session({ settings: { agentRole: 'ghost' } as Session['settings'] }),
+      { includeMessages: false },
+    ) as Record<string, unknown>;
+    expect(fallbackDto.agent_model).toEqual({ provider: 'assistant-p', model: 'assistant-m', failure: null });
+  });
+});
+
+describe('serializeSession — context_usage по модели агента', () => {
+  it('окно считается по модели агента, а не по settings.model', () => {
+    setSerializeAgentRegistry(registry({ provider: 'agent-p', model: 'agent-m' }));
+    const getContextWindow = vi.fn((modelId?: string) => (modelId === 'agent-m' ? 200_000 : 1_000_000));
+    const optimizer = {
+      estimatePromptTokens: vi.fn(() => 1000),
+      getContextWindow,
+    };
+    const s = session({
+      settings: { agentRole: 'fixer', provider: 'user-p', model: 'user-m' } as Session['settings'],
+    });
+    const dto = serializeSession(s, { includeMessages: false, contextOptimizer: optimizer }) as Record<string, unknown>;
+    expect(dto.context_usage).toEqual({ tokens: 1000, limit: 200_000, estimated: false });
+    expect(getContextWindow).toHaveBeenCalledWith('agent-m');
+  });
+
+  it('агент без пары → окно по settings.model (прежнее поведение)', () => {
+    setSerializeAgentRegistry(registry({}));
+    const getContextWindow = vi.fn((modelId?: string) => (modelId === 'user-m' ? 1_000_000 : 0));
+    const optimizer = {
+      estimatePromptTokens: vi.fn(() => 1000),
+      getContextWindow,
+    };
+    const s = session({
+      settings: { agentRole: 'fixer', provider: 'user-p', model: 'user-m' } as Session['settings'],
+    });
+    const dto = serializeSession(s, { includeMessages: false, contextOptimizer: optimizer }) as Record<string, unknown>;
+    expect(dto.context_usage).toEqual({ tokens: 1000, limit: 1_000_000, estimated: false });
+    expect(getContextWindow).toHaveBeenCalledWith('user-m');
   });
 });

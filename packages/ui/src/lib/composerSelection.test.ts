@@ -63,6 +63,48 @@ describe('resolveComposerSelection — приоритет источников',
     expect(result.provider).toBeUndefined()
     expect(result.model).toBeUndefined()
   })
+
+  it('agentModel перекрывает настройки сессии и глобальный выбор', () => {
+    const result = resolveComposerSelection(
+      {
+        agentRole: 'leader',
+        agentModel: { provider: 'agent-provider', model: 'agent-model' },
+        provider: 'sess-provider',
+        model: 'sess-model',
+      },
+      global,
+    )
+    expect(result.agentRole).toBe('leader')
+    expect(result.provider).toBe('agent-provider')
+    expect(result.model).toBe('agent-model')
+  })
+
+  it('agentModel перекрывает глобальный выбор, когда настроек сессии нет', () => {
+    const result = resolveComposerSelection(
+      { agentModel: { provider: 'agent-provider', model: 'agent-model' } },
+      global,
+    )
+    expect(result.provider).toBe('agent-provider')
+    expect(result.model).toBe('agent-model')
+  })
+
+  it('пустые/нестроковые значения agentModel не считаются заданными', () => {
+    const result = resolveComposerSelection(
+      {
+        agentModel: { provider: '   ', model: 42 },
+        provider: 'sess-provider',
+        model: 'sess-model',
+      },
+      global,
+    )
+    expect(result.provider).toBe('sess-provider')
+    expect(result.model).toBe('sess-model')
+  })
+
+  it('agentModel null/пустой — фоллбек на настройки сессии и глобальный выбор', () => {
+    expect(resolveComposerSelection({ agentModel: null }, global).model).toBe('global-model')
+    expect(resolveComposerSelection({ agentModel: {} }, global).provider).toBe('global-provider')
+  })
 })
 
 describe('resolveComposerSelection — уровень и режим', () => {

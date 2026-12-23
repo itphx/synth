@@ -154,11 +154,23 @@ LLM
 
 Если пару разрешить нельзя (модели нет в каталоге, она есть у нескольких провайдеров, провайдер не найден или у него нет модели по умолчанию), ход **не начинается**: пользователь получает отказ с причиной, а не ответ чужой моделью Те же правила действуют для саб-агента (`task`) и для приёма сообщения — проверка идёт до постановки в очередь. **Шаг пайплайна** (`node.agent`, ADR-101) следует тому же правилу (`packages/core/src/engine/pipelines/step-provider.ts`): дефолты инстанса участвуют только когда агент шага не объявил пару вовсе, а нерезрешимая пара — ошибка шага с кодом причины (`agent_model_unknown`/`agent_model_ambiguous`/`agent_provider_unknown`), а не тихий уход на дефолтную модель.
 
+**Эффективная пара сохраняется в настройках сессии** (`engine/agents/agent-model-policy.ts`):
+
+- `settings.provider`/`settings.model` получают пару агента (при отказе резолва — объявленные половины как есть), маркер источника — `settings.modelSource = 'agent'`;
+- прежняя пользовательская пара сохраняется в `settings.modelBeforeAgent` (при повторной фиксации — исходная пользовательская);
+- `settings.modelGroup` **не очищается** (пара агента сильнее группы, но выбор группы остаётся);
+- переключение на агента **без** фиксированной модели возвращает прежнюю пользовательскую пару (`modelSource = 'user'`, `modelBeforeAgent` удаляется);
+- при `PATCH /sessions/:id` server-managed поля `modelSource`/`modelBeforeAgent` из тела игнорируются; при фиксированном агенте входящие `provider`/`model` игнорируются — его пара всегда побеждает;
+- изменение определения агента в админке отражается в DTO `agent_model` сразу, а настройки сессии обновляются на следующем ходе (и при `PATCH` настроек);
+- `@agent`-упоминание другой роли (`message.agentRole`) настройки сессии **не меняет** — пара живёт только в overrides хода; приём сообщения проверяет пару **эффективного** агента (упомянутого `body.agent` или агента сессии) и пишет её в `message.provider`/`message.model`.
+
+Благодаря этому статистика/контекстное окно, оптимизатор, context-fit, ручная компактизация и UI композера видят ту же модель, что и ход (DTO `agent_model` + `context_usage` по модели агента).
+
 С объявленной парой агента Быстрые ответы (микро-слой) ход не перехватывают — ответ даёт выбранная модель Локальные ответы `/`-команды, `!`-скрипта и `$`-скилла остаются: это действие пользователя, а не ответ модели.
 
 При `task-resume` (продолжение работы саб-агента) пара берётся из сохранённых настроек ребёнка — фактической пары его прогона (если у агента пара объявлена, она авторитетна и здесь и резолвится по правилу выше), — поэтому продолжение не меняет модель посреди работы; явные `provider`/`model` в аргументах `task` сильнее пары агента (осознанный выбор вызывающего).
 
-Код: `packages/core/src/engine/orchestrator/routing.ts` (`resolveAgentModelPair`, `routeProvider`), `packages/core/src/engine/orchestrator/phases/process-early.ts` (микро-слой), `packages/core/src/engine/tools/task/tool.ts` (саб-агент и продолжение), `packages/core/src/server/routes/agents.ts` (запись пары), `packages/core/src/server/routes/sessions.ts` (пред-проверка на приёме сообщения).
+Код: `packages/core/src/engine/orchestrator/routing.ts` (`resolveAgentModelPair`, `routeProvider`), `packages/core/src/engine/agents/agent-model-policy.ts` (политика пары в настройках сессии), `packages/core/src/engine/orchestrator/phases/process-setup.ts` (применение политики на ходе), `packages/core/src/engine/orchestrator/phases/process-early.ts` (микро-слой), `packages/core/src/engine/tools/task/tool.ts` (саб-агент и продолжение), `packages/core/src/server/routes/agents.ts` (запись пары), `packages/core/src/server/routes/sessions-create.ts`/`sessions-update.ts`/`sessions-prompt.ts` (создание, PATCH и пред-проверка на приёме сообщения).
 
 ### Балансиры: выбор варианта на границе хода (ADR-156)
 

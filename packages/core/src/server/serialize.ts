@@ -7,6 +7,7 @@ import {
   normalizeProjectInvariants,
 } from '@itphx/synth-shared';
 import { isModeApplicable } from '../engine/agents/mode.js';
+import { resolveAgentDefinitionForRole } from '../engine/agents/agent-model-policy.js';
 import { getLiveStreamSnapshot } from '../engine/live-stream-snapshot.js';
 import { evaluateRecovery, type RecoveryBudgetConfig } from '../sessions/recovery.js';
 // ADR-118 §4: состояние элемента очереди (`pending_messages[].queue_status`) —
@@ -69,15 +70,19 @@ function cachedContextUsage(session: Session): ContextUsage | null {
  * Токены при этом берутся из кэша — они посчитаны тем же счётчиком, что и
  * триггер сжатия, и пересчитывать их «на лету» нельзя.
  */
-function resolveContextUsage(source: ContextUsageSource, session: Session): ContextUsage {
+function resolveContextUsage(
+  source: ContextUsageSource,
+  session: Session,
+  modelId?: string,
+): ContextUsage {
   const cached = cachedContextUsage(session);
   // Кэша нет — прежний расчёт по истории.
-  if (!cached) return computeContextUsage(source, session);
+  if (!cached) return computeContextUsage(source, session, modelId);
   // Окно в кэше известно — значение авторитетно, не пересчитываем.
   if (!cached.estimated) return cached;
   // Окно неизвестно: пробуем досчитать его живым источником (историю не читаем).
   const window = typeof source.getContextWindow === 'function'
-    ? source.getContextWindow(session.settings.model)
+    ? source.getContextWindow(modelId ?? session.settings.model)
     : 0;
   if (!(Number.isFinite(window) && window > 0)) return cached;
   return { tokens: cached.tokens, limit: window, estimated: false };
@@ -257,6 +262,29 @@ export function getAgentModelResolver(): AgentModelResolver | undefined {
 }
 
 /**
+ * Модульный fallback реестра агентов для DTO сессии (`agent_model`,
+ * `mode_applicable`).
+ *
+ * Зачем: `session.updated` публикуется из десятка мест с
+ * `SUMMARY_SERIALIZE_OPTS` без `opts.agentRegistry` — без fallback
+ * `serializeSession` отдавал `agent_model: null`, UI разблокировал селектор
+ * модели и показывал чужую модель. Значение задаёт boot-контур один раз при
+ * старте (`setSerializeAgentRegistry` в `server/app/mount-routes.ts` core и
+ * backend), как `setAgentModelResolver`/`setSummaryRecoveryBudget`.
+ */
+let serializeAgentRegistry: SerializeAgentRegistry | undefined;
+
+/** Задать fallback реестра агентов для DTO сессии. Boot-контур. */
+export function setSerializeAgentRegistry(registry?: SerializeAgentRegistry): void {
+  serializeAgentRegistry = registry;
+}
+
+/** Текущий fallback реестра агентов (для тестов/диагностики). */
+export function getSerializeAgentRegistry(): SerializeAgentRegistry | undefined {
+  return serializeAgentRegistry;
+}
+
+/**
  * Поле DTO `agent_model`: какая модель задана **агентом** сессии.
  *
  * `null` — агент пару не задаёт (композер работает как прежде: модель сессии
@@ -350,7 +378,9 @@ export function redactSessionSecretValues(session: Session): Session {
 
 export function serializeSession(session: Session, opts?: SerializeSessionOptions) {
   const agentId = session.settings.agentRole;
-  const agent = agentId && opts?.agentRegistry ? opts.agentRegistry.get(agentId) : undefined;
+  const registry = opts?.agentRegistry ?? serializeAgentRegistry;
+  const agent = resolveAgentDefinitionForRole(registry, agentId, { fallbackDefault: true });
+  const agentModel = agentModelDto(agent);
   const messageOpts: SerializeMessageOptions = { redactSecrets: opts?.redactSecrets === true };
   /**
    * ADR-118 §4: состояния элементов очереди (`starting`/`queued`) — общий хелпер
@@ -387,7 +417,7 @@ export function serializeSession(session: Session, opts?: SerializeSessionOption
      * показывать именно её, а селектор модели — отключать. `null` — агент пару
      * не задаёт. Форма и правила — `agentModelDto`.
      */
-    agent_model: agentModelDto(agent),
+    agent_model: agentModel,
     todos: session.todos || null,
     session_origin: session.sessionOrigin,
     user_id: session.userId || null,
@@ -606,7 +636,13 @@ export function serializeSession(session: Session, opts?: SerializeSessionOption
      * (`opts.contextOptimizer`) — в списочных сводках сессий его нет.
      */
     ...(opts?.contextOptimizer
-      ? { context_usage: resolveContextUsage(opts.contextOptimizer, session) }
+      ? {
+          context_usage: resolveContextUsage(
+            opts.contextOptimizer,
+            session,
+            agentModel?.model ?? session.settings.model,
+          ),
+        }
       : {}),
     /**
      * ADR-029: число неотвеченных запросов подтверждения прав сессии.

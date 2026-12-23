@@ -133,6 +133,28 @@ function findModelId(
 }
 
 /**
+ * Пара «модель/провайдер» **модели агента** сессии (`agent_model` DTO).
+ *
+ * Пара агента авторитетна: движок перекрывает ею настройки сессии, поэтому
+ * эффективная модель и фильтр применимости замера — по ней.
+ */
+function findAgentModelPair(
+  sessions: ReadonlyArray<{ id: string; agent_model?: unknown }>,
+  sessionId: string | undefined,
+): { model?: string; provider?: string } {
+  if (!sessionId) return {}
+  const raw = sessions.find((s) => s.id === sessionId)?.agent_model as
+    | { provider?: unknown; model?: unknown }
+    | null
+    | undefined
+  const model = typeof raw?.model === 'string' && raw.model.trim() !== '' ? raw.model.trim() : undefined
+  const provider = typeof raw?.provider === 'string' && raw.provider.trim() !== ''
+    ? raw.provider.trim()
+    : undefined
+  return { model, provider }
+}
+
+/**
  * Пара «модель/провайдер» **из настроек сессии** (без глобального выбора).
  *
  * Нужна проверке применимости клиентского замера: `usage` сообщения снят на
@@ -276,10 +298,16 @@ function catalogWindowTokens(
 export function useContextWindowUsage(sessionId?: string): ContextWindowUsage {
   const sessions = useSessionsStore((s) => s.sessions)
   const selectedModelName = useProvidersStore((s) => s.selectedModelName)
-  const modelId = findModelId(sessions, sessionId, selectedModelName)
+  // Модель агента сессии (`agent_model` DTO) — авторитетная пара.
+  const agentModel = useSessionsStore((s) => findAgentModelPair(s.sessions, sessionId).model)
+  const agentProvider = useSessionsStore((s) => findAgentModelPair(s.sessions, sessionId).provider)
+  const modelId = agentModel ?? findModelId(sessions, sessionId, selectedModelName)
   // Настройки модели/провайдера самой сессии — фильтр применимости замера.
   const sessionModel = useSessionsStore((s) => findSessionModelPair(s.sessions, sessionId).model)
   const sessionProvider = useSessionsStore((s) => findSessionModelPair(s.sessions, sessionId).provider)
+  // Эффективная пара: модель агента перекрывает настройки сессии.
+  const effectiveModel = agentModel ?? sessionModel
+  const effectiveProvider = agentProvider ?? sessionProvider
 
   // Каталог моделей постраничный: модель сессии может быть не на загруженной
   // странице — догружаем её, иначе окно контекста неизвестно (оценка).
@@ -294,7 +322,7 @@ export function useContextWindowUsage(sessionId?: string): ContextWindowUsage {
   // Два примитивных селектора: изменение числа перерисовывает компонент,
   // изменение не относящихся к делу сообщений — нет.
   const lastTokens = useChatStore((s) =>
-    lastAssistantContextTokens(sessionId ? s.messagesBySession[sessionId] : undefined, sessionModel, sessionProvider),
+    lastAssistantContextTokens(sessionId ? s.messagesBySession[sessionId] : undefined, effectiveModel, effectiveProvider),
   )
   /**
    * Прежнее поведение — замер без учёта модели.
@@ -366,12 +394,19 @@ export function useContextWindowUsage(sessionId?: string): ContextWindowUsage {
    */
   const serverWindowEstimated = serverUsage?.estimated === true
   const serverWindowKnown = !!serverUsage && !serverWindowEstimated
-  const windowTokens = serverWindowKnown
-    ? serverUsage.limit
-    : catalogWindow > 0
-      ? catalogWindow
-      : (serverUsage?.limit ?? DEFAULT_CONTEXT_WINDOW)
-  const isEstimated = serverWindowKnown ? false : catalogWindow <= 0
+  /**
+   * Модель задана агентом: серверный `context_usage` мог быть посчитан по
+   * старой модели сессии (окно другое) — окно каталога модели агента главнее.
+   */
+  const agentWindowKnown = !!agentModel && catalogWindow > 0
+  const windowTokens = agentWindowKnown
+    ? catalogWindow
+    : serverWindowKnown
+      ? serverUsage.limit
+      : catalogWindow > 0
+        ? catalogWindow
+        : (serverUsage?.limit ?? DEFAULT_CONTEXT_WINDOW)
+  const isEstimated = agentWindowKnown ? false : serverWindowKnown ? false : catalogWindow <= 0
   const percent = windowTokens > 0
     ? Math.min(100, Math.max(0, Math.round((inputTokens / windowTokens) * 100)))
     : 0

@@ -417,6 +417,66 @@ describe('POST /api/v2/sessions/:id/prompt — пара эффективного
 
     expect(res.status).toBe(202);
   });
+
+  it('body.agent с фиксированной моделью: проверяется пара упомянутого агента, а не сессии', async () => {
+    const { app, sessionManager } = createTestApp(tmpDir, {
+      agentRegistry: agentRegistryWith('p-agent', 'm-agent'),
+      llmAvailability: {
+        // Пара сессии отключена, пара упомянутого агента доступна.
+        isProviderEnabled: (name) => name !== 'off-provider',
+        isModelEnabled: (provider, model) => !(provider === 'off-provider' && model === 'off-model'),
+        resolvePair,
+      },
+    });
+    const session = await sessionManager.createSession({
+      title: 'F',
+      userId: 'local',
+      settings: { provider: 'off-provider', model: 'off-model', agentRole: 'plain' } as never,
+    });
+
+    const res = await app.request(`/api/v2/sessions/${session.id}/prompt`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: 'привет', agent: 'pinned' }),
+    });
+
+    expect(res.status).toBe(202);
+    const fresh = (await sessionManager.getSession(session.id))!;
+    expect(fresh.pendingMessages).toHaveLength(1);
+    // Метаданные сообщения — пара упомянутого агента, а не сессии.
+    expect(fresh.pendingMessages[0]!.provider).toBe('p-agent');
+    expect(fresh.pendingMessages[0]!.model).toBe('m-agent');
+    expect(fresh.pendingMessages[0]!.agentRole).toBe('pinned');
+  });
+
+  it('body.agent с фиксированной моделью: отключённая пара агента → 400 MODEL_DISABLED', async () => {
+    const { app, sessionManager } = createTestApp(tmpDir, {
+      agentRegistry: agentRegistryWith('p-agent', 'm-agent'),
+      llmAvailability: {
+        isProviderEnabled: () => true,
+        isModelEnabled: (provider, model) => !(provider === 'p-agent' && model === 'm-agent'),
+        resolvePair,
+      },
+    });
+    const session = await sessionManager.createSession({
+      title: 'G',
+      userId: 'local',
+      settings: { provider: 'p-ok', model: 'm-ok', agentRole: 'plain' } as never,
+    });
+
+    const res = await app.request(`/api/v2/sessions/${session.id}/prompt`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: 'привет', agent: 'pinned' }),
+    });
+
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as ErrorBody;
+    expect(body.error.code).toBe('MODEL_DISABLED');
+    expect(body.error.details).toEqual({ provider: 'p-agent', model: 'm-agent' });
+    const fresh = (await sessionManager.getSession(session.id))!;
+    expect(fresh.pendingMessages).toHaveLength(0);
+  });
 });
 
 describe('POST /api/v2/sessions/:id/prompt — гибрид (remote-сессия)', () => {
@@ -488,9 +548,9 @@ describe('POST /api/v2/sessions/:id/prompt — гибрид (remote-сессия
  * пользователю**. Код отказа другой намеренно: клиенту нужно различать «позовите
  * администратора» и «выберите модель, которая вам доступна».
  *
- * Проверяются **обе** пары — сессии/тела и авторитетная пара агента: ход пойдёт
- * парой агента, но тело/настройки сессии тоже адресуют модель, и «202, а потом
- * отказ движка» недопустим ни в одну сторону.
+ * При фиксированной паре агента проверяется **только** она: пара сессии/тела в
+ * ходе не участвует (решение владельца). Без фиксированной пары — прежняя пара
+ * сессии/тела.
  */
 describe('POST /api/v2/sessions/:id/prompt — ACL модели (403 MODEL_FORBIDDEN)', () => {
   /** Владелец сессии = запросивший (managed-сценарий: ACL — про пользователей). */
@@ -619,7 +679,7 @@ describe('POST /api/v2/sessions/:id/prompt — ACL модели (403 MODEL_FORBI
     expect(fresh.messages).toHaveLength(0);
   });
 
-  it('пара сессии запрещена при разрешённой паре агента → 403 с details пары сессии', async () => {
+  it('пара сессии запрещена при разрешённой паре агента → 202 (пара сессии в ходе не участвует)', async () => {
     const { app, sessionManager } = createAclApp({
       // Пара агента доступна (в каталоге её нет), пара сессии — отобрана у USER.
       gate: catalogGate({ 'p-locked/m-locked': { denyRoles: ['USER'] } }),
@@ -638,12 +698,10 @@ describe('POST /api/v2/sessions/:id/prompt — ACL модели (403 MODEL_FORBI
 
     const res = await prompt(app, session.id);
 
-    expect(res.status).toBe(403);
-    const body = (await res.json()) as ErrorBody;
-    expect(body.error.code).toBe('MODEL_FORBIDDEN');
-    expect(body.error.details).toEqual({ provider: 'p-locked', model: 'm-locked' });
+    // Ход пойдёт парой агента — пара сессии не проверяется.
+    expect(res.status).toBe(202);
     const fresh = (await sessionManager.getSession(session.id))!;
-    expect(fresh.pendingMessages).toHaveLength(0);
+    expect(fresh.pendingMessages).toHaveLength(1);
   });
 
   it('ADMIN владельца — bypass: та же запрещённая пара проходит (202)', async () => {

@@ -54,6 +54,11 @@ export interface ComposerSelection {
 /** Настройки сессии, участвующие в выборе (снимок из стора). */
 export interface ComposerSessionSettings {
   agentRole?: unknown
+  /**
+   * Разрешённая пара модели агента сессии (`agent_model` DTO): авторитетна —
+   * движок перекрывает ею настройки сессии и глобальный выбор.
+   */
+  agentModel?: { provider?: unknown; model?: unknown } | null
   provider?: unknown
   model?: unknown
   modelGroup?: unknown
@@ -89,8 +94,9 @@ export function resolveComposerSelection(
   const s = session ?? {}
   return {
     agentRole: str(s.agentRole) ?? str(global.agentRole) ?? str(global.defaultAgentId),
-    provider: str(s.provider) ?? str(global.provider),
-    model: str(s.model) ?? str(global.model),
+    // Пара агента авторитетна: движок перекрывает ею настройки сессии.
+    provider: str(s.agentModel?.provider) ?? str(s.provider) ?? str(global.provider),
+    model: str(s.agentModel?.model) ?? str(s.model) ?? str(global.model),
     // Группа — только из сессии (см. `ComposerSelection.modelGroup`).
     ...(str(s.modelGroup) ? { modelGroup: str(s.modelGroup) } : {}),
     // У глобального аналога нет: уровень размышлений — свойство сессии.
@@ -113,6 +119,7 @@ export function composerSessionSettings(sessionId: string): ComposerSessionSetti
   const settings = (session.settings ?? {}) as Record<string, unknown>
   return {
     agentRole: settings.agentRole,
+    agentModel: session.agent_model,
     provider: settings.provider,
     model: settings.model,
     modelGroup: settings.modelGroup,
@@ -144,6 +151,12 @@ export function useComposerSelection(sessionId?: string): ComposerSelection {
   const sessionAgentRole = useSessionsStore(
     (s) => (sessionId ? (s.sessions.find((x) => x.id === sessionId)?.settings as Record<string, unknown> | undefined)?.agentRole : undefined),
   )
+  const sessionAgentModelProvider = useSessionsStore(
+    (s) => (sessionId ? s.sessions.find((x) => x.id === sessionId)?.agent_model?.provider : undefined),
+  )
+  const sessionAgentModelModel = useSessionsStore(
+    (s) => (sessionId ? s.sessions.find((x) => x.id === sessionId)?.agent_model?.model : undefined),
+  )
   const sessionProvider = useSessionsStore(
     (s) => (sessionId ? (s.sessions.find((x) => x.id === sessionId)?.settings as Record<string, unknown> | undefined)?.provider : undefined),
   )
@@ -173,6 +186,7 @@ export function useComposerSelection(sessionId?: string): ComposerSelection {
     () => resolveComposerSelection(
       {
         agentRole: sessionAgentRole,
+        agentModel: { provider: sessionAgentModelProvider, model: sessionAgentModelModel },
         provider: sessionProvider,
         model: sessionModel,
         modelGroup: sessionModelGroup,
@@ -190,6 +204,8 @@ export function useComposerSelection(sessionId?: string): ComposerSelection {
     [
       sessionId,
       sessionAgentRole,
+      sessionAgentModelProvider,
+      sessionAgentModelModel,
       sessionProvider,
       sessionModel,
       sessionModelGroup,
