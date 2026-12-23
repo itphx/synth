@@ -1161,6 +1161,17 @@ jobs:
           echo "Offline-ассеты: $ASSETS"
           RELEASE_ASSETS="$ASSETS" node scripts/publish-release.mjs
 
+      - name: Синхронизировать one-liner установщики в synth-landing
+        # Исходники — scripts/install/ (канон); раздача — synth.itphx.ru
+        # (репо synth-landing через Gitea API). Ошибка синхронизации НЕ роняет
+        # релиз (continue-on-error), но шаг печатает предупреждение — установщики
+        # остаются предыдущей версии, релиз не блокируется.
+        continue-on-error: true
+        env:
+          GITEA_TOKEN: ${{ secrets.GT_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: node scripts/ci-sync-installers.mjs
+
   # --- Публикация Helm-чарта ---
   # Чарт лежит в charts/synth, версия чарта = версии релиза.
   # Публикуется в нативный Helm-реестр Gitea (не OCI):
