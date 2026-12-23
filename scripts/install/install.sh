@@ -395,6 +395,39 @@ start_instance() {
     Darwin) start_instance_macos ;;
     *) warn "неизвестная ОС '$OS' — пропускаю автозапуск" ;;
   esac
+
+  wait_for_health
+}
+
+# Best-effort ожидание готовности инстанса (/health): сервер создаёт API-ключ
+# на старте, поэтому итоговая сводка должна печатать реальный ключ, а не
+# «будет создан». Таймаут 30 с; недоступность /health НЕ валит установку
+# (warning) — инстанс мог стартовать медленнее или порт занят другим процессом.
+wait_for_health() {
+  local i
+  if ! command -v curl >/dev/null 2>&1; then
+    # Без curl ждём появления файла ключа (сервер создаёт его на старте).
+    info "Ожидаю создания API-ключа (до 30 с)..."
+    local key_path
+    key_path="$(resolve_data_dir)/secrets/api-key"
+    # shellcheck disable=SC2034  # счётчик нужен только для итерации
+    for i in $(seq 1 30); do
+      [ -s "$key_path" ] && return 0
+      sleep 1
+    done
+    return 0
+  fi
+  info "Ожидаю готовности инстанса (до 30 с)..."
+  # shellcheck disable=SC2034  # счётчик нужен только для итерации
+  for i in $(seq 1 30); do
+    if curl -sf "http://127.0.0.1:$PORT/health" >/dev/null 2>&1; then
+      info "Инстанс готов: http://127.0.0.1:$PORT"
+      return 0
+    fi
+    sleep 1
+  done
+  warn "Инстанс не ответил на /health за 30 с — проверьте лог или synth service status."
+  return 0
 }
 
 start_instance_linux() {
@@ -530,13 +563,26 @@ main() {
   start_instance
 
   # --- итог -------------------------------------------------------------------
-  local data_dir api_key_path
+  local data_dir api_key_path api_key
   data_dir="$(resolve_data_dir)"
   api_key_path="$data_dir/secrets/api-key"
+  # Ключ генерирует сервер при первом запуске; если инстанс уже стартовал —
+  # печатаем само значение (инстанс локальный, 127.0.0.1 — это удобно: скопировал
+  # и вошёл в UI). Если ещё не создан (--no-start и т.п.) — путь и пояснение.
+  api_key=""
+  if [ -f "$api_key_path" ]; then
+    api_key="$(tr -d '\n' < "$api_key_path" 2>/dev/null || true)"
+  fi
   info ""
   info "=== Готово ==="
   info "  URL:          http://$HOST:$PORT"
-  info "  API-ключ:     $api_key_path"
+  if [ -n "$api_key" ]; then
+    info "  API-ключ:     $api_key"
+    info "                (файл: $api_key_path)"
+  else
+    info "  API-ключ:     будет создан при первом запуске сервера"
+    info "                (файл: $api_key_path)"
+  fi
   info "  Данные:       $data_dir"
   info "  Документация: $DOCS_URL"
   info ""
