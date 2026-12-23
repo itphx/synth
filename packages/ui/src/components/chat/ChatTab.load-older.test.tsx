@@ -10,6 +10,27 @@ import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vite
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 
+// persist (zustand) в useUIStore пишет в localStorage — в Node/vitest его нет.
+vi.hoisted(() => {
+  const data = new Map<string, string>()
+  const ls = {
+    getItem: (k: string) => data.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      data.set(k, v)
+    },
+    removeItem: (k: string) => {
+      data.delete(k)
+    },
+    clear: () => {
+      data.clear()
+    },
+  }
+  Object.defineProperty(globalThis, 'localStorage', { value: ls, configurable: true })
+  if (typeof window !== 'undefined') {
+    Object.defineProperty(window, 'localStorage', { value: ls, configurable: true })
+  }
+})
+
 import { I18nProvider, useI18nStore } from '@/lib/i18n'
 import { dict as enDict } from '@/lib/i18n/messages/en'
 import { ChatTab } from './ChatTab'
@@ -18,7 +39,7 @@ import { applyHistoryPage, createDispatcher } from '@/stores/transportStore'
 import { resetChatStore } from '@/stores/testUtils'
 import { synthApi, type AgentInfo } from '@/lib/api/synthApi'
 import type { WSEvent } from '@/lib/api/transport'
-import type { CenterTab } from '@/stores/useUIStore'
+import { useUIStore, type CenterTab } from '@/stores/useUIStore'
 import type { MessageData } from '@/stores/chatStore'
 
 vi.mock('@/lib/api/synthApi', async (importOriginal) => {
@@ -106,6 +127,11 @@ beforeAll(() => {
 beforeEach(() => {
   vi.clearAllMocks()
   resetChatStore()
+  // Шкала ленты (навигатор) сама догружает старые страницы, когда в окне нет
+  // якорей (реплик человека/ответов) — у неё свои тесты
+  // (`navigator/ChatNavigatorLayer.test.tsx`). Здесь проверяется пагинация
+  // истории, поэтому навигатор выключен.
+  useUIStore.setState({ chatNavigatorEnabled: false })
   vi.mocked(synthApi.getSessionMessages).mockResolvedValue({
     messages: [serverMsg('m2', 2, 2)],
     session_id: SESSION,

@@ -47,6 +47,7 @@ vi.hoisted(() => {
 import { I18nProvider, useI18nStore } from '@/lib/i18n'
 import { dict as enDict } from '@/lib/i18n/messages/en'
 import { MessageList } from './MessageList'
+import { useUIStore } from '@/stores/useUIStore'
 import type { MessageData } from '@/stores/chatStore'
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -106,6 +107,11 @@ function loadOlderButton(container: ParentNode): HTMLButtonElement | null {
 
 beforeEach(() => {
   useI18nStore.setState({ locale: 'en', dictionary: enDict, loadingLocale: null })
+  // Шкала ленты (навигатор) сама догружает старые страницы, когда в окне нет
+  // якорей (реплик человека/ответов) — у неё свои тесты
+  // (`navigator/ChatNavigatorLayer.test.tsx`). Здесь проверяется кнопка
+  // «Загрузить старые», поэтому навигатор выключен.
+  useUIStore.setState({ chatNavigatorEnabled: false })
 })
 
 afterEach(async () => {
