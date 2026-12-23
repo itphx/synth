@@ -148,6 +148,12 @@ jobs:
         run: pnpm --filter @itphx/synth-shared build
       - name: Сборка @itphx/synth-core
         run: pnpm --filter @itphx/synth-core build
+      # Тесты длинного egress-транспорта (remote-transport.test.ts) динамически
+      # импортируют `@itphx/synth-executor/client` (createRemoteExecutionPort*),
+      # поэтому dist исполнителя должен быть собран до прогона тестов core —
+      # как и у драйвера хранилища ниже (порядок: shared → core → исполнитель → драйвер).
+      - name: Сборка @itphx/synth-executor
+        run: pnpm --filter @itphx/synth-executor build
       # Тесты деградации хранилища (storage-context.degraded.test.ts) не гейтятся
       # SYNTH_TEST_POSTGRES_DSN и динамически импортируют драйвер, поэтому его
       # dist должен быть собран до прогона тестов core.
