@@ -35,6 +35,14 @@ export function handleMessagesEvents(scope: SessionEventScope): boolean {
           reconcileQueueFromApi(sid)
           return true
         }
+        // Реплика уже в ленте (отправлена из этого клиента в idle-сессии и
+        // показана оптимистично): строка очереди для неё не нужна — иначе
+        // `message.accepted` (ядро всегда шлёт `mode: 'queue'`) заводил бы
+        // строку панели поверх активного хода. Если сервер всё же поставил её
+        // в очередь, состав принесёт `queue.state`.
+        if (useChatStore.getState().messagesBySession[sid]?.some((m) => m.id === messageId)) {
+          return true
+        }
         // Строка очереди: id известен; текст берём из уже показанной
         // оптимистичной строки (сервер его в событии не присылает — утечка снята).
         // Неизвестной строки нет — заполнится из истории при доставке.

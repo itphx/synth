@@ -15,8 +15,9 @@ import { useI18n } from '@/lib/i18n'
 import { restoreAttachmentsFromMessage } from '@/lib/attachments/restore'
 import { useNotification } from '@/hooks/useNotification'
 import { composerGlobalDefaults, composerSessionSettings, resolveComposerSelection, useComposerSelection } from '@/lib/composerSelection'
-import { useChatStore, type MessageData, type QueuedMessage, type QueueState } from '@/stores/chatStore'
+import { useChatStore, type QueuedMessage, type QueueState } from '@/stores/chatStore'
 import { useTransportStore } from '@/stores/transportStore'
+import { reconcileQueueFromApi } from '@/stores/transport/queue'
 import { synthApi } from '@/lib/api/synthApi'
 import { confirm } from '@/lib/confirm'
 import type { TerminalPromptContext } from '@/lib/api/sessions'
@@ -24,8 +25,6 @@ import { isQueueChangedError, isMessageRunningError, isQueueItemNotFoundError } 
 import { isContextWindowExceededError } from '@/lib/api/errors'
 import { stickyNoteErrorKey, useStickyNotesLimits } from '@/lib/api/stickyNotesLimits'
 import { sendBlockedFromError, type SendBlockedState } from './SendBlockedPanel'
-import { toQueuedMessage } from './queueMessages'
-import { splitQueueRows } from '@/lib/queueRows'
 
 /** Стабильная пустая очередь: иначе каждый рендер создаёт новый массив. */
 const EMPTY_PENDING: QueuedMessage[] = []
@@ -286,30 +285,12 @@ export function useSessionComposer(sessionId: string): SessionComposerController
   /**
    * Полный рефреш очереди с сервера: после отказа steer (409 `NO_ACTIVE_TURN`,
    * 429 лимит инъекций) локальное состояние могло разойтись с серверным.
-   * Семантика та же, что у первичной загрузки: при живом стриме первый
-   * pending-элемент — текущее сообщение хода, в списке очереди его нет.
+   * Один путь со сверкой транспорта (`reconcileQueueFromApi`): правило «какой
+   * элемент взят в работу» и сохранение маркера `starting` не должны
+   * разъезжаться между композером и стором.
    */
   const refreshQueueFromApi = useCallback(async () => {
-    try {
-      const session = await synthApi.getSession(sessionId)
-      const data = session as unknown as Record<string, unknown>
-      const pendingMsgs = data.pending_messages as MessageData[] | undefined
-      if (!pendingMsgs || pendingMsgs.length === 0) {
-        useChatStore.getState().clearQueueState(sessionId)
-        return
-      }
-      // ADR-118 §4: «в работе» — по `queue_status` с сервера, а не по позиции
-      // (in-flight может отсутствовать в очереди или стоять не первым).
-      const { rows, starting } = splitQueueRows(pendingMsgs)
-      if (rows.length === 0) {
-        useChatStore.getState().clearQueueState(sessionId)
-        return
-      }
-      useChatStore.getState().setQueueRows(sessionId, rows.map(toQueuedMessage), starting?.id ?? null)
-      useChatStore.getState().updateQueueCount(sessionId, rows.length)
-    } catch {
-      // Сеть/сервер недоступны — оставляем UI как есть, ошибку показал вызывающий.
-    }
+    await reconcileQueueFromApi(sessionId)
   }, [sessionId])
 
   const handleResumeQueue = useCallback(async () => {

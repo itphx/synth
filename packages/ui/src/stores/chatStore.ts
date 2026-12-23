@@ -5,6 +5,9 @@ import type { StickyNoteData } from '@/lib/api/synthApi'
 import type { ContextUsage } from '@/lib/api/sessions'
 import { partToToolCall } from '@/lib/messageParts'
 import { aggregateLiveSubagentUsage } from './liveSubagentUsage'
+// Типы очереди вынесены в `queueTypes.ts` (ADR-095: бюджет размера файла);
+// реэкспорт ниже сохраняет прежнюю точку импорта для потребителей.
+import type { QueueState, QueueStateItem, QueuedMessage, QueueItemStatus } from './queueTypes'
 
 /**
  * ADR-118 §5: статус сообщения-хода (`streaming` → терминальный) — контракт
@@ -393,83 +396,7 @@ export interface HistoryPageState {
   expanded?: boolean
 }
 
-export interface QueueState {
-  pendingCount: number
-  /** ADR-118 §4: сообщений-вмешательств (`steer`/`interrupt`), ждущих применения. */
-  steerCount: number
-  isStalled: boolean
-  /**
-   * Счётчики сервера (`queue.state`): обычная очередь + очередь вмешательств.
-   *
-   * `pendingCount` выше — счётчик **показанных строк** панели (без сообщения
-   * текущего хода), а серверный счётчик включает и его. По `serverCounts` видно,
-   * изменился ли состав очереди (и нужно ли перечитывать его у API).
-   */
-  serverCounts?: { pendingCount: number; steerCount: number }
-}
-
-/** Статус элемента очереди из `queue.state` (ADR-118 §4). */
-export type QueueItemStatus = 'queued' | 'starting'
-
-/**
- * Элемент `queue.state.items` (ADR-118 §4) в том виде, в каком его применяет стор.
- *
- * `id` — идентификатор **элемента очереди** (`Message.id`, как
- * `pending_messages[].id`), и он же — идентификатор строки панели очереди.
- *
- * `streamId` (`metadata.stream_id`) — **второй адрес** той же строки: по нему
- * её снимает `stream.start` (событие называет поток, а не элемент очереди), и
- * в сторе он нужен как уточнение адреса — событие `queue.state` может обогнать
- * ответ API, из которого поток строки берётся (`pending_messages[].metadata`).
- * Старое ядро поля не присылает вовсе (`streamId` нет, а в `id` лежит
- * `stream_id`) — тогда у строки остаётся тот адрес, что уже известен.
- */
-export interface QueueStateItem {
-  id: string
-  /** Поток строки (`metadata.stream_id`) — второй адрес снятия, см. выше. */
-  streamId?: string
-  status?: QueueItemStatus
-  /**
-   * Синтетический элемент состава: живой стрим без сообщения в очереди.
-   * Строки панели у него нет — при применении состава пропускается.
-   */
-  synthetic?: true
-}
-
-export interface QueuedMessage {
-  /** Серверный id pending-сообщения (`pending_messages[].id`) — адресация по id. */
-  id?: string
-  /**
-   * ADR-118 §4: поток этого сообщения (`metadata.stream_id`).
-   *
-   * Строку панели снимает `stream.start` — событие называет **поток**, поэтому
-   * строке нужен свой `stream_id`: адресов два (`id` элемента и поток), и
-   * `dropQueueRowById` пробует оба. Совпадение `id` и `streamId` — случайность
-   * реплики, принятой по HTTP (клиент присылает `streamId: messageId`); у
-   * служебных сообщений (`background_run_result` — отчёт фонового саб-агента,
-   * `requeue` steer-остатка) `stream_id` выдаёт
-   * `enqueueUserMessage`/`requeueMessages` через `generateStreamId()`, и без
-   * этого поля строку не снять событием вовсе (оставалось ждать сверки состава,
-   * а переход `queued → starting` счётчики не меняет).
-   *
-   * Заполняется из DTO (`pending_messages[].metadata.stream_id`) и уточняется
-   * событием (`queue.state.items[].streamId`). Пусто — старое ядро/нет данных:
-   * снятие идёт по `id`, как прежде.
-   */
-  streamId?: string
-  content: string
-  agentRole?: string | null
-  /** ADR-115: число вложений сообщения (для строки очереди); нет данных — 0. */
-  attachmentCount?: number
-  /** Статус в очереди (`queue.state.items`): `queued` — ждёт, `starting` — уже запускается. */
-  status?: QueueItemStatus
-  /**
-   * Оптимистичная строка: сообщение отправлено, серверное подтверждение
-   * (`message.accepted`) ещё не пришло. Строка показывается сразу при отправке
-   * и «подтверждается» тем же id.
-   */
-  sending?: boolean
-}
+export type { QueueState, QueueStateItem, QueuedMessage, QueueItemStatus }
 
 /**
  * Ключи порядка сообщения (ADR-118 §2).
@@ -894,16 +821,24 @@ interface ChatStore {
 
   setPendingMessages: (sessionId: string, pending: QueuedMessage[]) => void
   /**
-   * ADR-118 §4: состав панели очереди из DTO сессии — строки **и** id элемента
-   * «в работе» (`queue_status: 'starting'`).
+   * ADR-118 §4: состав панели очереди — строки **и** id элемента «в работе»
+   * (`queue_status: 'starting'`).
    *
-   * Один экшен на все точки загрузки: правило «какой элемент взят в работу»
-   * приходит с сервера, а не выводится из позиции в массиве (позиционная
-   * эвристика теряла реальную строку очереди).
+   * Один экшен на все точки загрузки и живые события: правило «какой элемент
+   * взят в работу» приходит с сервера, а не выводится из позиции в массиве
+   * (позиционная эвристика теряла реальную строку очереди).
    */
   setQueueRows: (sessionId: string, rows: QueuedMessage[], startingId: string | null) => void
   setQueueStalled: (sessionId: string, pendingCount: number) => void
+  /** Полный сброс очереди сессии: строки, счётчики **и** маркер «в работе». */
   clearQueueState: (sessionId: string) => void
+  /**
+   * Снять строки и счётчики очереди, **сохранив** маркер «в работе»
+   * (`startingBySession`): сверка со снимком, где остался только элемент
+   * «в работе», не должна стирать маркер — он нужен фильтру `splitQueueRows`
+   * (устаревший снимок не воскресит строку) и реордеру (полный порядок).
+   */
+  clearQueueRows: (sessionId: string) => void
   resetQueueStalled: (sessionId: string) => void
   updateQueueCount: (sessionId: string, pendingCount: number) => void
   /** ADR-118 §4: счётчики очереди из события `queue.state`. */
@@ -938,12 +873,21 @@ interface ChatStore {
    * вызывающий по этому признаку один раз перечитывает DTO за текстами.
    * Смена статуса (`queued → starting`) составом не считается: она
    * применяется локально, без запроса.
+   *
+   * Маркер «в работе» (`startingBySession`) — авторитетный источник: сервер
+   * всегда шлёт `items`. Элемент `starting` (не `synthetic`) ставит маркер,
+   * его отсутствие — сбрасывает. Синтетический элемент (живой стрим без
+   * сообщения в очереди, восстановлено после рестарта) маркер не ставит: его
+   * id в реордере дал бы `409 QUEUE_CHANGED`.
    */
   setQueueItems: (sessionId: string, items: QueueStateItem[]) => boolean
   addPendingMessage: (sessionId: string, msg: QueuedMessage) => void
   /**
    * Подтверждение строки очереди серверным событием: строка с тем же `id`
    * заменяется (дедуп оптимистичной и серверной записи), иначе добавляется.
+   *
+   * Элемент, уже известный как «в работе» (`startingBySession`), строкой панели
+   * не становится: поздний `message.accepted`/ответ `202` не воскрешает её.
    */
   upsertPendingMessage: (sessionId: string, msg: QueuedMessage) => void
   /**
@@ -1272,6 +1216,10 @@ export const useChatStore = create<ChatStore>((set) => ({
             toolsRunning: false,
           },
         },
+        // Терминал хода: элемент «в работе» больше не в работе — маркер
+        // сбрасывается, иначе устаревший снимок сверки вернул бы его в панель
+        // (и реордер подставил бы его первым в следующий ход).
+        startingBySession: { ...s.startingBySession, [sessionId]: null },
         ...(liveSubagentUsageBySession !== s.liveSubagentUsageBySession
           ? { liveSubagentUsageBySession }
           : {}),
@@ -1460,6 +1408,15 @@ export const useChatStore = create<ChatStore>((set) => ({
       return { queueBySession, pendingBySession, startingBySession }
     }),
 
+  clearQueueRows: (sessionId) =>
+    set((s) => {
+      const queueBySession = { ...s.queueBySession }
+      delete queueBySession[sessionId]
+      const pendingBySession = { ...s.pendingBySession }
+      delete pendingBySession[sessionId]
+      return { queueBySession, pendingBySession }
+    }),
+
   resetQueueStalled: (sessionId) =>
     set((s) => {
       const prev = s.queueBySession[sessionId]
@@ -1561,20 +1518,37 @@ export const useChatStore = create<ChatStore>((set) => ({
           ...(item.streamId ? { streamId: item.streamId } : {}),
         })
       }
-      if (!changed && !compositionChanged) return s
-      return { pendingBySession: { ...s.pendingBySession, [sessionId]: kept } }
+      // 3. Маркер «в работе»: авторитетный источник — `queue.state.items`.
+      //    Синтетический элемент (`synthetic`) — живой стрим без сообщения в
+      //    очереди (восстановлено после рестарта): его id в маркер не ставим,
+      //    иначе реордер отправил бы серверу лишний id и получил 409.
+      const startingItem = items.find((item) => item?.status === 'starting' && !item.synthetic)
+      const startingId = startingItem && startingItem.id ? startingItem.id : null
+      const markerChanged = (s.startingBySession[sessionId] ?? null) !== startingId
+      if (!changed && !compositionChanged && !markerChanged) return s
+      return {
+        pendingBySession: { ...s.pendingBySession, [sessionId]: kept },
+        ...(markerChanged ? { startingBySession: { ...s.startingBySession, [sessionId]: startingId } } : {}),
+      }
     })
     return compositionChanged
   },
 
   addPendingMessage: (sessionId, msg) =>
     set((s) => {
+      // Элемент уже взят в работу — строки панели у него нет (тот же инвариант,
+      // что у `upsertPendingMessage`).
+      if (msg.id && msg.id === s.startingBySession[sessionId]) return s
       const pending = [...(s.pendingBySession[sessionId] || []), msg]
       return { pendingBySession: { ...s.pendingBySession, [sessionId]: pending } }
     }),
 
   upsertPendingMessage: (sessionId, msg) =>
     set((s) => {
+      // Элемент уже взят в работу (`startingBySession`): строки панели у него
+      // нет — поздний `message.accepted`/ответ `202` не должен её воскрешать
+      // (гонка «202 пришёл после `queue.state(starting)`»).
+      if (msg.id && msg.id === s.startingBySession[sessionId]) return s
       const current = s.pendingBySession[sessionId] || []
       // Дедup: оптимистичная строка (id = id отправки) и серверное `message.accepted`
       // с тем же `message_id` — одна строка, а не две.

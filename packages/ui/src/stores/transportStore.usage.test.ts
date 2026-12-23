@@ -202,16 +202,11 @@ describe('transportStore dispatcher: step.finished — учёт шага (зам
 
 describe('transportStore dispatcher: очередь и приём (ADR-118 §4)', () => {
   it('message.accepted → строка очереди без потери текста', () => {
-    useChatStore.getState().upsertMessage('s1', {
-      index: 0,
-      id: 'm-user',
-      role: 'user',
-      content: 'привет',
-      disabled: false,
-      pinned: false,
-      hidden: false,
-      created_at: '2026-10-30T00:00:00Z',
-    })
+    // Оптимистичная строка очереди (ответ `202` во время хода): `message.accepted`
+    // подтверждает её по тому же id, текст из строки не теряется.
+    // Реплика в ленте (`messagesBySession`) сюда не сеется: для неё
+    // `message.accepted` строку очереди не заводит (инвариант
+    // `transportStore.queue-race.test.ts` — иначе панель висела бы весь ход).
     useChatStore.getState().upsertPendingMessage('s1', { id: 'm-user', content: 'привет', sending: true })
 
     dispatch(makeEvent('message.accepted', 's1', { messageId: 'm-user', mode: 'queue', position: 2 }))

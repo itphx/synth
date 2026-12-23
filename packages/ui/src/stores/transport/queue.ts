@@ -44,7 +44,7 @@
  *   остаётся в фасаде.
  */
 
-import { useChatStore, withServerTime, type MessageData, type QueuedMessage, type QueueStateItem } from '../chatStore'
+import { useChatStore, withServerTime, type MessageData, type QueuedMessage } from '../chatStore'
 import { splitQueueRows } from '@/lib/queueRows'
 import type { Part } from '@itphx/synth-shared/types'
 import { synthApi } from '@/lib/api/synthApi'
@@ -53,41 +53,9 @@ import { i18nText } from '@/lib/i18n/text'
 import { mergeHistory } from './history'
 import { asNonEmptyString } from './primitives'
 
-
-/**
- * ADR-118 §4: `queue.state.items` — статусы элементов очереди без текста/автора.
- * Валидируем defensive: только объекты с непустым `id`, статус — из набора
- * (`queued`|`starting`), остальные элементы отбрасываются.
- *
- * `id` — идентификатор **элемента очереди** (`Message.id`, как
- * `pending_messages[].id`): по нему строка панели находит свой статус.
- * `streamId` (поток) — **второй адрес** той же строки, по нему её снимает
- * `stream.start`; здесь он читается как уточнение адреса (событие может обогнать
- * ответ API, из которого поток берётся, — `pending_messages[].metadata`).
- * У старого ядра поля нет вовсе (`streamId` не приходит, в `id` лежит
- * `stream_id`) — строка остаётся с тем адресом, что уже известен.
- */
-export function extractQueueItems(raw: unknown): QueueStateItem[] {
-  if (!Array.isArray(raw)) return []
-  const items: QueueStateItem[] = []
-  for (const entry of raw) {
-    if (!entry || typeof entry !== 'object') continue
-    const item = entry as Record<string, unknown>
-    const id = asNonEmptyString(item.id)
-    if (!id) continue
-    const status = item.status === 'starting' ? 'starting' : item.status === 'queued' ? 'queued' : undefined
-    const streamId = asNonEmptyString(item.streamId)
-    items.push({
-      id,
-      ...(streamId ? { streamId } : {}),
-      ...(status ? { status } : {}),
-      // Синтетический элемент (живой стрим без сообщения в очереди) — не строка
-      // панели: помечаем, чтобы `setQueueItems` его пропустил.
-      ...(item.synthetic === true ? { synthetic: true as const } : {}),
-    })
-  }
-  return items
-}
+// Разбор `queue.state.items` вынесен в `queue-items.ts` (ADR-095: бюджет
+// размера файла); реэкспорт сохраняет прежнюю точку импорта.
+export { extractQueueItems } from './queue-items'
 
 /**
  * Сверка очереди с сервером после неподтверждённой отправки (`confirmed:false`).
@@ -139,6 +107,22 @@ export function reconcileQueueFromApi(sid: string): Promise<boolean> {
       // прийти раньше ответа API — и статус (`items[].status`), и поток
       // (`items[].streamId`); элемент «в работе» в панель не возвращается.
       const { rows, starting } = splitQueueRows(pending, chat.startingBySession[sid])
+      // Маркер «в работе» из снимка (`queue_status: 'starting'`) принимаем
+      // только для живого хода: после терминала устаревший снимок не должен
+      // его воскрешать, а чужой поток (`current_stream.stream_id` ≠ поток
+      // локального хода) — не тот ход. Иначе сохраняем известный маркер.
+      const localTurn = chat.turnBySession[sid]
+      const currentStream = data.current_stream as Record<string, unknown> | null | undefined
+      const snapshotStreamId = asNonEmptyString(currentStream?.stream_id)
+      const sameStream = !snapshotStreamId
+        || (!!localTurn?.streamId && localTurn.streamId === snapshotStreamId)
+      const snapshotStartingId = starting?.queue_status === 'starting' && typeof starting.id === 'string'
+        ? starting.id
+        : null
+      const currentMarker = chat.startingBySession[sid] ?? null
+      const nextMarker = localTurn?.status === 'streaming' && sameStream && snapshotStartingId
+        ? snapshotStartingId
+        : currentMarker
       const knownById = new Map<string, QueuedMessage>()
       for (const row of chat.pendingBySession[sid] || []) {
         if (row.id) knownById.set(row.id, row)
@@ -161,9 +145,12 @@ export function reconcileQueueFromApi(sid: string): Promise<boolean> {
           agentRole: (pm.agent_role as string | undefined) ?? null,
           ...(status ? { status } : {}),
         }
-      }), typeof starting?.id === 'string' ? starting.id : null)
+      }), nextMarker)
       if (rows.length > 0) chat.updateQueueCount(sid, rows.length)
-      else chat.clearQueueState(sid)
+      // Снимок, где остался только элемент «в работе»: строки/счётчики снимаем,
+      // но маркер сохраняем (`clearQueueRows`, не `clearQueueState`) — он нужен
+      // фильтру `splitQueueRows` и реордеру.
+      else chat.clearQueueRows(sid)
       return true
     })
     .catch(() => false)
@@ -213,10 +200,16 @@ export function dropQueueRowById(sid: string, messageId: string, streamId: strin
     ?? (streamId ? rows.find((row) => row.streamId === streamId) : undefined)
   if (!target) return
   const remaining = rows.filter((row) => row !== target)
-  chat.setPendingMessages(sid, remaining)
+  // Строка снята — элемент взят в работу: маркер нужен фильтру `splitQueueRows`
+  // (устаревший снимок не воскресит строку) и реордеру (полный порядок).
+  // Строки нет — маркер не трогаем: `stream.start` приходит и для
+  // восстановленного после рестарта сообщения, которого в `pendingMessages`
+  // нет; его id в маркере сломал бы реордер (409 QUEUE_CHANGED).
+  chat.setQueueRows(sid, remaining, target.id || chat.startingBySession[sid] || null)
   // Счётчик — по числу оставшихся строк: арифметика «минус один» на пустом
-  // месте даёт «−1 в очереди» при чужом/повторном событии.
-  if (remaining.length === 0) chat.clearQueueState(sid)
+  // месте даёт «−1 в очереди» при чужом/повторном событии. Снятие последней
+  // строки чистит строки/счётчики, но маркер «в работе» сохраняет.
+  if (remaining.length === 0) chat.clearQueueRows(sid)
   else if (useChatStore.getState().queueBySession[sid]) chat.updateQueueCount(sid, remaining.length)
 }
 
