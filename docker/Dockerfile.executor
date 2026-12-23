@@ -238,12 +238,17 @@ RUN set -eux; \
 # PTY: musl-предсборка node-pty падает (SIGSEGV) на Alpine — собираем
 # нативный модуль из исходников; glibc-ветки (browser/full) используют
 # штатную предсборку. `--nodedir=/usr/local` — заголовки из образа, без сети.
+# `apk del --no-network`: удаление виртуального пакета не должно ходить в сеть
+# за индексом — иначе apk пересобирает мир и тянет `apk-tools-zsh-completion`
+# (install_if при установленном zsh) ровно той версии apk-tools, что в базовом
+# образе; когда Alpine удаляет её файлы из репозитория (3.0.11-r0 → 3.0.15-r0),
+# сборка падает с HTTP 404. Удаление идёт по локальной БД пакетов.
 RUN set -eux; \
     apk add --no-cache --virtual .pty-build python3 build-base linux-headers; \
     cd /opt/synth-core/node_modules/@homebridge/node-pty-prebuilt-multiarch; \
     node /usr/local/lib/node_modules/npm/node_modules/node-gyp/bin/node-gyp.js rebuild \
         --build-from-source --nodedir=/usr/local; \
-    apk del .pty-build; \
+    apk del --no-network .pty-build; \
     test -f build/Release/pty.node
 
 EXPOSE 5100
