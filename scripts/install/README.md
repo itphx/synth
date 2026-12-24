@@ -136,4 +136,10 @@ $env:SYNTH_INSTALL_CHANNEL='beta'; irm https://synth.itphx.ru/install.ps1 | iex
 - Beta-канал ставится из реестра Gitea через scoped-ключ `--@itphx:registry`
   (НЕ `--registry` — иначе транзитивные зависимости уйдут в Gitea и установка
   упадёт с 404). Реестр читается без токена.
-- API-ключ: `<dataDir>\secrets\api-key` (путь печатается в конце установки).
+- API-ключ: `<dataDir>\secrets\api-key`. По умолчанию значение печатается только
+  при выводе в терминал; при перенаправленном выводе — путь к файлу
+  (`-PrintKey` / `-NoPrintKey` меняют это поведение).
+- Файл хранится в **UTF-8 без BOM**: с BOM `irm … | iex` падает на разборе
+  (`[CmdletBinding()]`/`param`). На Windows PowerShell 5.1 при запуске из файла
+  (`.\install.ps1`) кириллица в сообщениях может отображаться некорректно —
+  используйте one-liner (`irm … | iex`) или PowerShell 7+.

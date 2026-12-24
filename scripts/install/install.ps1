@@ -1,4 +1,9 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
+# ВАЖНО: файл хранится в UTF-8 БЕЗ BOM. С BOM `irm … | iex` падает на разборе
+# ([CmdletBinding()]/param: BOM ломает первую строку и param перестаёт быть
+# первым оператором script block). На Windows PowerShell 5.1 при запуске из
+# файла (.\install.ps1) кириллица в сообщениях может отображаться некорректно —
+# используйте one-liner (`irm … | iex`) или PowerShell 7+.
 <#
 .SYNOPSIS
     One-liner установщик Synth для Windows (npm-smart: Node.js + пакет + автозапуск).
