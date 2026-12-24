@@ -18,7 +18,7 @@
 
     Стратегия (npm-smart):
       1. Если Node.js >= 22 уже есть — используется он.
-      2. Если нет — Node.js LTS ставится через winget (OpenJSNodeJS.LTS).
+      2. Если нет — Node.js LTS ставится через winget (OpenJS.NodeJS.LTS).
       3. Затем `npm i -g @itphx/synth` (stable) или `@itphx/synth@beta`
          (канал beta — флаг -Beta или env SYNTH_INSTALL_CHANNEL=beta).
       4. Post-install: запуск инстанса + автозапуск (Scheduled Task «At log on»).
@@ -230,7 +230,7 @@ API-ключ: по умолчанию значение печатается то
   SYNTH_INSTALL_NO_AUTOSTART  1/true/yes — не создавать автозапуск
 
 Что делает скрипт:
-  1. Node.js >= ${MinNodeMajor}: если нет — ставит LTS через winget (OpenJSNodeJS.LTS).
+  1. Node.js >= ${MinNodeMajor}: если нет — ставит LTS через winget (OpenJS.NodeJS.LTS).
   2. npm i -g $PackageName (stable) либо $PackageName@beta (канал beta).
   3. Запускает инстанс: http://127.0.0.1:<порт> (host 127.0.0.1, только локально).
   4. Создаёт задачу автозапуска Scheduled Task «$TaskName» (при входе в систему).
@@ -339,8 +339,8 @@ winget не найден — автоматически установить Nod
 и повторите запуск установщика.
 "@
     }
-    Write-Info 'winget install OpenJSNodeJS.LTS ...'
-    & winget install OpenJSNodeJS.LTS --accept-source-agreements --accept-package-agreements -e
+    Write-Info 'winget install OpenJS.NodeJS.LTS ...'
+    & winget install OpenJS.NodeJS.LTS --accept-source-agreements --accept-package-agreements -e
     if ($LASTEXITCODE -ne 0) {
         throw @"
 winget не установил Node.js (код возврата $LASTEXITCODE).

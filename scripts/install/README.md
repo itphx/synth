@@ -93,7 +93,7 @@ irm https://synth.itphx.ru/install.ps1 | iex
 
 ### Что делает
 
-1. **Node.js ≥ 22** — если не найден: ставит LTS через winget (`OpenJSNodeJS.LTS`).
+1. **Node.js ≥ 22** — если не найден: ставит LTS через winget (`OpenJS.NodeJS.LTS`).
 2. **Пакет `@itphx/synth`** — stable из npm-реестра или beta из реестра Gitea
    (через scoped-ключ `--@itphx:registry`, не `--registry`).
 3. **Запуск + автозапуск** — Scheduled Task «Synth» («At log on»).
