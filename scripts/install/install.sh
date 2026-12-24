@@ -563,6 +563,24 @@ wait_for_health() {
   return 0
 }
 
+# linger: без него systemd --user гасит сервис при выходе из сеанса и
+# автозапуск после перезагрузки не работает. `synth service install` уже
+# пробует `loginctl enable-linger`, но в неинтерактивной сессии (ssh/CI)
+# polkit может отказать («Access denied», проверено на Fedora 43) — тогда
+# пробуем через `sudo -n` (без запроса пароля).
+ensure_linger() {
+  [ "$DO_AUTOSTART" -eq 1 ] || return 0
+  command -v loginctl >/dev/null 2>&1 || return 0
+  local user="${USER:-$(id -un)}" state
+  state="$(loginctl show-user "$user" --property=Linger --value 2>/dev/null || true)"
+  [ "$state" = "yes" ] && return 0
+  if command -v sudo >/dev/null 2>&1 && sudo -n loginctl enable-linger "$user" >/dev/null 2>&1; then
+    info "linger включён (sudo loginctl enable-linger $user)."
+    return 0
+  fi
+  warn "linger не включён — сервис остановится при выходе из сеанса, автозапуск после перезагрузки не сработает. Включите вручную: sudo loginctl enable-linger $user"
+}
+
 start_instance_linux() {
   local -a svc_args=(service install --port "$PORT" --host "$HOST")
   # Сохранённые в существующем юните --home/--data-dir передаём, если они не
@@ -584,6 +602,7 @@ start_instance_linux() {
     else
       info "Сервис synth.service установлен и запущен."
     fi
+    ensure_linger
     return 0
   fi
   if [ "$DO_START" -eq 0 ]; then
