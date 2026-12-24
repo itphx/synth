@@ -45,7 +45,7 @@ Synth is a self-hosted platform for working with AI agents as a team. One server
 
 The one-liner installation only needs `curl` or `wget` (the script installs everything else itself). For npm — Node.js >= 22, for Docker — Docker. Building from source also needs pnpm.
 
-### One command (fastest)
+### One command (recommended)
 
 The script installs Node.js >= 22 itself (if missing), installs Synth, starts the instance and sets up autostart. At the end it prints the URL and the API key (the value in a terminal, the file path when output is redirected).
 
@@ -63,9 +63,11 @@ irm https://synth.itphx.ru/install.ps1 | iex
 
 Options: `--port`, `--no-autostart`, `--no-start`, `--beta` (beta channel), `--print-key`, `--no-print-key`, `--help` — details in [`scripts/install/README.md`](scripts/install/README.md).
 
-### npm
+If the one-liner does not fit (your own Node.js/nvm, air-gapped environment, manual install) — use the manual methods below: npm, Docker, from source.
 
-If you already have Node.js >= 22:
+### npm (manual)
+
+If the one-liner does not fit and you already have Node.js >= 22:
 
 ```bash
 npm i -g @itphx/synth
