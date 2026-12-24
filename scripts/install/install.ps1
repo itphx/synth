@@ -530,7 +530,15 @@ if ($noAutostart) {
     try {
         $existing = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
         if ($existing) {
-            Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
+            # CDXML-командлеты ScheduledTasks пишут ошибку как не-терминирующую и
+            # игнорируют $ErrorActionPreference='Stop' — проверяем результат явно.
+            $unregErr = $null
+            Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false `
+                -ErrorAction SilentlyContinue -ErrorVariable unregErr | Out-Null
+            if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
+                $reason = if ($unregErr -and $unregErr.Count -gt 0) { $unregErr[0].Exception.Message } else { 'задача всё ещё существует' }
+                throw $reason
+            }
             Write-Info "Задача '$TaskName' удалена (если была)."
         }
     } catch {
@@ -545,10 +553,22 @@ if ($noAutostart) {
         $taskCommand = "& '$SynthCmd' serve --port $effectivePort --host 127.0.0.1"
         $taskArgument = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -Command `"$taskCommand`""
         $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $taskArgument
-        $trigger = New-ScheduledTaskTrigger -AtLogOn
+        # Триггер — только для текущего пользователя: «At log on» без -User
+        # означает вход любого пользователя и требует прав администратора
+        # (иначе Register-ScheduledTask → «Отказано в доступе»).
+        $currentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+        $trigger = New-ScheduledTaskTrigger -AtLogOn -User $currentUser
         $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
+        # CDXML-командлеты ScheduledTasks пишут ошибку как не-терминирующую и
+        # игнорируют $ErrorActionPreference='Stop' — проверяем результат явно.
+        $regErr = $null
         Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $settings `
-            -Description 'Synth — локальный сервер (запуск при входе пользователя)' -Force | Out-Null
+            -Description 'Synth — локальный сервер (запуск при входе пользователя)' -Force `
+            -ErrorAction SilentlyContinue -ErrorVariable regErr | Out-Null
+        if (-not (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue)) {
+            $reason = if ($regErr -and $regErr.Count -gt 0) { $regErr[0].Exception.Message } else { 'задача не найдена после регистрации' }
+            throw $reason
+        }
         Write-Info "Задача '$TaskName' зарегистрирована (запуск при входе в систему)."
     } catch {
         # Task Scheduler может быть недоступен (нет прав) — не валим установку.
