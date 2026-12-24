@@ -43,11 +43,11 @@ Synth — self-hosted платформа для работы с AI-агента�
 
 ## Быстрый старт
 
-Для one-liner установки ничего ставить заранее не нужно. Для npm — Node.js >= 22, для Docker — Docker. Для сборки из исходников — ещё и pnpm.
+Для one-liner установки нужен только `curl` или `wget` (остальное скрипт поставит сам). Для npm — Node.js >= 22, для Docker — Docker. Для сборки из исходников — ещё и pnpm.
 
 ### Одной командой (быстрее всего)
 
-Скрипт сам поставит Node.js >= 22 (если его нет), установит Synth, запустит инстанс и настроит автозапуск. В конце напечатает URL и путь к API-ключу.
+Скрипт сам поставит Node.js >= 22 (если его нет), установит Synth, запустит инстанс и настроит автозапуск. В конце напечатает URL и API-ключ (в терминале — значение, при перенаправленном выводе — путь к файлу).
 
 Linux / macOS:
 
@@ -61,7 +61,7 @@ Windows (PowerShell):
 irm https://synth.itphx.ru/install.ps1 | iex
 ```
 
-Опции: `--port`, `--no-autostart`, `--no-start`, `--beta` (бета-канал), `--help` — подробности в [`scripts/install/README.md`](scripts/install/README.md).
+Опции: `--port`, `--no-autostart`, `--no-start`, `--beta` (бета-канал), `--print-key`, `--no-print-key`, `--help` — подробности в [`scripts/install/README.md`](scripts/install/README.md).
 
 ### npm
 

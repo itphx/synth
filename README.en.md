@@ -43,11 +43,11 @@ Synth is a self-hosted platform for working with AI agents as a team. One server
 
 ## Quick start
 
-For the one-liner installation you do not need to install anything in advance. For npm — Node.js >= 22, for Docker — Docker. Building from source also needs pnpm.
+The one-liner installation only needs `curl` or `wget` (the script installs everything else itself). For npm — Node.js >= 22, for Docker — Docker. Building from source also needs pnpm.
 
 ### One command (fastest)
 
-The script installs Node.js >= 22 itself (if missing), installs Synth, starts the instance and sets up autostart. At the end it prints the URL and the path to the API key.
+The script installs Node.js >= 22 itself (if missing), installs Synth, starts the instance and sets up autostart. At the end it prints the URL and the API key (the value in a terminal, the file path when output is redirected).
 
 Linux / macOS:
 
@@ -61,7 +61,7 @@ Windows (PowerShell):
 irm https://synth.itphx.ru/install.ps1 | iex
 ```
 
-Options: `--port`, `--no-autostart`, `--no-start`, `--beta` (beta channel), `--help` — details in [`scripts/install/README.md`](scripts/install/README.md).
+Options: `--port`, `--no-autostart`, `--no-start`, `--beta` (beta channel), `--print-key`, `--no-print-key`, `--help` — details in [`scripts/install/README.md`](scripts/install/README.md).
 
 ### npm
 

@@ -40,7 +40,14 @@
     Не создавать задачу автозапуска (и удалить существующую).
 
 .PARAMETER NoStart
-    Не запускать сервер после установки.
+    Не запускать сервер после установки (подразумевает отсутствие автозапуска,
+    как -NoAutostart, включая удаление существующей задачи).
+
+.PARAMETER PrintKey
+    Всегда печатать значение API-ключа (даже при перенаправленном выводе).
+
+.PARAMETER NoPrintKey
+    Никогда не печатать значение API-ключа (только путь к файлу).
 
 .PARAMETER Help
     Показать справочную страницу и завершиться.
@@ -66,17 +73,10 @@ param(
     [int]$Port = 0,
     [switch]$NoAutostart,
     [switch]$NoStart,
+    [switch]$PrintKey,
+    [switch]$NoPrintKey,
     [switch]$Help
 )
-
-$ErrorActionPreference = 'Stop'
-
-# --- TLS 1.2 для PS 5.1 (irm по HTTPS на старых Windows может не включать его) ---
-# Тип Tls12 есть не во всех .NET Framework — проверяем наличие перед установкой.
-$tlsType = [Net.SecurityProtocolType]
-if ($tlsType -and ([Enum]::GetNames($tlsType) -contains 'Tls12')) {
-    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-}
 
 # --- константы -----------------------------------------------------------------
 $PackageName   = '@itphx/synth'
@@ -111,7 +111,7 @@ function Get-NodeMajorVersion {
 }
 
 # Найти node.exe с мажор-версией >= $MinMajor.
-# Кандидаты: node в PATH, затем стандартные каталоги установки winget/MSI.
+# Кандидаты: node в PATH, затем стандартные каталоги установки winget/MSI/nvm.
 function Find-NodeGe {
     param([int]$MinMajor = 22)
     $candidates = New-Object System.Collections.Generic.List[string]
@@ -120,6 +120,8 @@ function Find-NodeGe {
     if ($env:ProgramFiles) { $candidates.Add((Join-Path $env:ProgramFiles 'nodejs\node.exe')) }
     $pf86 = ${env:ProgramFiles(x86)}
     if ($pf86) { $candidates.Add((Join-Path $pf86 'nodejs\node.exe')) }
+    if ($env:NVM_SYMLINK) { $candidates.Add((Join-Path $env:NVM_SYMLINK 'node.exe')) }
+    if ($env:LOCALAPPDATA) { $candidates.Add((Join-Path $env:LOCALAPPDATA 'Programs\nodejs\node.exe')) }
     foreach ($cand in $candidates) {
         $major = Get-NodeMajorVersion $cand
         if ($major -and $major -ge $MinMajor) { return $cand }
@@ -129,19 +131,30 @@ function Find-NodeGe {
 
 # Перечитать machine+user PATH из реестра в текущую сессию.
 # Нужно после winget-установки: PATH на диске обновлён, а $env:Path — нет.
+# Текущие пути сессии сохраняются; дубликаты убираются без учёта регистра.
 function Update-SessionPath {
     $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
     $userPath    = [Environment]::GetEnvironmentVariable('Path', 'User')
-    $parts = @()
-    if ($machinePath) { $parts += $machinePath }
-    if ($userPath)    { $parts += $userPath }
-    if ($parts.Count -gt 0) { $env:Path = $parts -join ';' }
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $parts = New-Object System.Collections.Generic.List[string]
+    foreach ($source in @($env:Path, $machinePath, $userPath)) {
+        if (-not $source) { continue }
+        foreach ($p in ($source -split ';')) {
+            $trimmed = $p.Trim()
+            if (-not $trimmed) { continue }
+            if ($seen.Add($trimmed)) { $parts.Add($trimmed) }
+        }
+    }
+    if ($parts.Count -gt 0) { $env:Path = ($parts -join ';') }
 }
 
 # Каталог данных Synth — зеркалит resolveDataDir из @itphx/synth-shared/config:
 #   SYNTH_DATA_DIR  >  SYNTH_HOME/data  >  user-дефолт (<home>/.local/share/synth)
 # На Windows homeDir() = process.env.HOME || process.env.USERPROFILE.
 function Get-SynthDataDir {
+    if (Test-EnvTruthy $env:SYNTH_AUTH_DEBUG) {
+        Write-Warn 'SYNTH_AUTH_DEBUG=true (dev-режим): dataDir = .\data, путь к API-ключу может отличаться от напечатанного.'
+    }
     if ($env:SYNTH_DATA_DIR) { return $env:SYNTH_DATA_DIR }
     if ($env:SYNTH_HOME)     { return (Join-Path $env:SYNTH_HOME 'data') }
     # $home — readonly automatic-переменная PowerShell, имя не используем.
@@ -156,13 +169,17 @@ function Get-SynthDataDir {
 # отклоняется мгновенно, поэтому таймаут не нужен.
 function Test-PortListening {
     param([int]$Port)
+    $client = $null
     try {
         $client = New-Object System.Net.Sockets.TcpClient
         $client.Connect('127.0.0.1', $Port)
-        $client.Close()
         return $true
     } catch {
         return $false
+    } finally {
+        if ($client) {
+            try { $client.Close() } catch { }
+        }
     }
 }
 
@@ -188,14 +205,19 @@ Synth — установщик для Windows (npm-smart)
   irm https://synth.itphx.ru/install.ps1 | iex
 
 Запуск из файла (с параметрами):
-  .\install.ps1 [-Beta] [-Port <порт>] [-NoAutostart] [-NoStart] [-Help]
+  .\install.ps1 [-Beta] [-Port <порт>] [-NoAutostart] [-NoStart] [-PrintKey] [-NoPrintKey] [-Help]
 
 Параметры:
   -Beta          установить beta-канал из реестра Gitea (вместо stable из npm)
   -Port <int>    порт сервера (по умолчанию $DefaultPort)
   -NoAutostart   не создавать задачу автозапуска (и удалить существующую)
-  -NoStart       не запускать сервер после установки
+  -NoStart       не запускать сервер после установки (подразумевает отсутствие автозапуска)
+  -PrintKey      всегда печатать значение API-ключа
+  -NoPrintKey    никогда не печатать значение API-ключа (только путь к файлу)
   -Help          показать эту справку
+
+API-ключ: по умолчанию значение печатается только при выводе в терминал
+(при перенаправленном выводе печатается путь к файлу).
 
 Переменные окружения (для irm | iex, где параметры недоступны):
   SYNTH_INSTALL_CHANNEL       stable|beta  (по умолчанию stable)
@@ -207,7 +229,7 @@ Synth — установщик для Windows (npm-smart)
   2. npm i -g $PackageName (stable) либо $PackageName@beta (канал beta).
   3. Запускает инстанс: http://127.0.0.1:<порт> (host 127.0.0.1, только локально).
   4. Создаёт задачу автозапуска Scheduled Task «$TaskName» (при входе в систему).
-  5. Печатает URL и API-ключ.
+  5. Печатает URL и API-ключ (в терминале — значение, при перенаправленном выводе — путь к файлу).
 
 Каталог данных и ключ:
   данные:   $dataDir
@@ -231,6 +253,21 @@ if ($Help) {
     Show-InstallHelp
     return
 }
+
+# ===============================================================================
+# Основная часть — в функции: при `irm | iex` скрипт исполняется в текущей
+# области видимости, и без обёртки $ErrorActionPreference='Stop' и переменные
+# установщика остались бы в сессии пользователя.
+# ===============================================================================
+function Invoke-SynthInstall {
+    $ErrorActionPreference = 'Stop'
+
+    # --- TLS 1.2 для PS 5.1 (irm по HTTPS на старых Windows может не включать его) ---
+    # Тип Tls12 есть не во всех .NET Framework — проверяем наличие перед установкой.
+    $tlsType = [Net.SecurityProtocolType]
+    if ($tlsType -and ([Enum]::GetNames($tlsType) -contains 'Tls12')) {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    }
 
 # ===============================================================================
 # Резолв настроек: параметры + env-дубли (для irm | iex).
@@ -272,6 +309,8 @@ $noAutostart = [bool]$NoAutostart
 if (Test-EnvTruthy $env:SYNTH_INSTALL_NO_AUTOSTART) { $noAutostart = $true }
 
 $noStart = [bool]$NoStart
+# -NoStart подразумевает отсутствие автозапуска (как -NoAutostart).
+if ($noStart) { $noAutostart = $true }
 
 Write-Info "Synth installer (npm-smart, канал: $channel)"
 Write-Info "  пакет:    $PackageName"
@@ -337,9 +376,25 @@ if (-not (Test-Path -LiteralPath $NpmCmd)) {
 # Шаг 2. npm prefix — user-level (%APPDATA%\npm), чтобы работал synth update.
 # ===============================================================================
 Write-Step 'npm prefix (user-level)'
-$prefixRaw = (& $NpmCmd prefix -g 2>$null | Out-String).Trim()
-if ($LASTEXITCODE -ne 0 -or -not $prefixRaw) {
-    throw "Не удалось определить npm prefix -g (код $LASTEXITCODE)."
+if (-not $env:APPDATA) {
+    throw 'Не удалось определить %APPDATA% — некуда ставить user-level npm prefix.'
+}
+$prefixRaw = $null
+$prefixExit = 1
+$prevEap = $ErrorActionPreference
+try {
+    # PS 5.1: при $ErrorActionPreference='Stop' запись npm в stderr даёт
+    # NativeCommandError — временно переключаем на Continue и восстанавливаем.
+    $ErrorActionPreference = 'Continue'
+    $prefixRaw = (& $NpmCmd prefix -g 2>$null | Out-String).Trim()
+    $prefixExit = $LASTEXITCODE
+} catch {
+    $prefixRaw = $null
+} finally {
+    $ErrorActionPreference = $prevEap
+}
+if ($prefixExit -ne 0 -or -not $prefixRaw) {
+    throw "Не удалось определить npm prefix -g (код $prefixExit)."
 }
 # Нормализуем разделители и регистр для сравнения.
 $npmPrefix = ($prefixRaw -replace '[/\\]+', '\').TrimEnd('\')
@@ -510,8 +565,27 @@ if (Test-Path -LiteralPath $apiKeyPath) {
     $apiKey = (Get-Content -LiteralPath $apiKeyPath -Raw -ErrorAction SilentlyContinue)
     if ($apiKey) { $apiKey = $apiKey.Trim() } else { $apiKey = $null }
 }
+# По умолчанию значение печатается только при выводе в терминал; при
+# перенаправленном выводе — путь к файлу (-PrintKey/-NoPrintKey меняют).
+$printKeyValue = $false
+if ($NoPrintKey) {
+    $printKeyValue = $false
+} elseif ($PrintKey) {
+    $printKeyValue = $true
+} elseif (-not [Console]::IsOutputRedirected) {
+    $printKeyValue = $true
+}
 if ($apiKey) {
-    Write-Info "  API-ключ:  $apiKey"
+    if ($printKeyValue) {
+        Write-Info "  API-ключ:  $apiKey"
+    } else {
+        Write-Info "  API-ключ:  $apiKeyPath"
+        if ($NoPrintKey) {
+            Write-Info '             (значение не печатается: -NoPrintKey)'
+        } else {
+            Write-Info '             (значение не печатается: вывод перенаправлен; используйте -PrintKey)'
+        }
+    }
 } else {
     Write-Info "  API-ключ:  будет создан при первом запуске сервера."
 }
@@ -528,3 +602,6 @@ Write-Info 'Как удалить:'
 Write-Info "  npm uninstall -g $PackageName"
 Write-Info "  Unregister-ScheduledTask -TaskName $TaskName -Confirm:`$false"
 Write-Info "Документация: $DocsUrl"
+}
+
+Invoke-SynthInstall
