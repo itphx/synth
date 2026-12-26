@@ -137,6 +137,7 @@ export const SYSTEM_MESSAGES = {
   'task.resume_aborted': 'Resumed subagent "{type}" was stopped by the user before completion.',
   'task.resume_session_not_found': 'Session {id} not found',
   'task.resume_no_parent': 'Session {id} is not a subagent session (no parent session) — resume is not applicable',
+  'task.resume_not_subagent': 'Session {id} is not a subagent session — it cannot be continued',
   'task.resume_parent_not_found': 'Parent session {id} not found — cannot resume the subagent session',
   'task.resume_locked': 'Session {id} is busy or already being resumed',
   'task.resume_agent_not_found': 'Agent "{type}" not found or cannot be used as a subagent',

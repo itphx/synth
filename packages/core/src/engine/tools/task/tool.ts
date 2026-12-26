@@ -134,8 +134,9 @@ export const taskTool: ToolDefinition = {
     }
 
     // ─── Лимит глубины вложенности (`agents.subagentDepth`) ──────────
-    // Глубина считается по цепочке `parentId` сессий: текущая сессия — 0,
-    // её родитель — 1, дедушка — 2. При превышении лимита отказ **до**
+    // Глубина считается по цепочке сессий `sessionOrigin: 'subagent'`:
+    // корневая (и пользовательский форк) — 0, её саб-агент — 1, внук — 2.
+    // При превышении лимита отказ **до**
     // создания дочерней сессии (иначе остался бы «пустой» ребёнок).
     // `0` — без ограничения; не задано — дефолт секции `agents` (1).
     //
@@ -1327,6 +1328,17 @@ async function continueChildSession(opts: {
       metadata: { i18n: i18nMeta('task.resume_foreign_child', { id: childId }) },
     };
   }
+  // Форк тоже имеет `parentId`, но саб-агентом не является: продолжать нечего.
+  if (child.sessionOrigin !== 'subagent') {
+    return {
+      content: sm('task.resume_not_subagent', { id: childId }),
+      isError: true,
+      metadata: {
+        child_session_id: childId,
+        i18n: i18nMeta('task.resume_not_subagent', { id: childId }),
+      },
+    };
+  }
 
   const agentRole = child.settings.agentRole || '';
   const agentDef = agentRole ? extra.agentRegistry.get(agentRole) : undefined;
@@ -1840,6 +1852,7 @@ function resumeSessionToolResult(opts: {
 const RESUME_ERROR_KEYS = {
   NOT_FOUND: 'task.resume_session_not_found',
   NO_PARENT: 'task.resume_no_parent',
+  NOT_SUBAGENT: 'task.resume_not_subagent',
   PARENT_NOT_FOUND: 'task.resume_parent_not_found',
   LOCKED: 'task.resume_locked',
   // Валидация этих кодов не даёт (они из прогона `runSubagentResume`), но

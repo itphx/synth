@@ -23,6 +23,7 @@ import { messageToLLMMessage } from './prompt.js';
 export type SubagentResumeErrorCode =
   | 'NOT_FOUND'
   | 'NO_PARENT'
+  | 'NOT_SUBAGENT'
   | 'PARENT_NOT_FOUND'
   | 'LOCKED'
   | 'AGENT_NOT_FOUND'
@@ -71,8 +72,10 @@ export function subagentHasNothingToResume(
 /**
  * Загрузить дочернюю сессию для продолжения и проверить её состояние.
  *
- * Проверки: сессия существует, у неё есть родитель, она не заблокирована и не
- * активна (`currentStream`). Бросает `SubagentResumeError`.
+ * Проверки: сессия существует, у неё есть родитель, она — настоящий саб-агент
+ * (`sessionOrigin: 'subagent'`; пользовательский форк с `parentId` продолжать
+ * нельзя), она не заблокирована и не активна (`currentStream`). Бросает
+ * `SubagentResumeError`.
  */
 export async function loadResumeChild(
   sessionManager: SessionManager,
@@ -84,6 +87,11 @@ export async function loadResumeChild(
   }
   if (!child.parentId) {
     throw new SubagentResumeError('NO_PARENT', sm('task.resume_no_parent', { id: childSessionId }));
+  }
+  // Ребёнок `parentId` есть и у пользовательского форка: продолжение саб-агентом
+  // (маркер/прогон ребёнка) применимо только к сессии саб-агента.
+  if (child.sessionOrigin !== 'subagent') {
+    throw new SubagentResumeError('NOT_SUBAGENT', sm('task.resume_not_subagent', { id: childSessionId }));
   }
   if (child.status.blocked || child.currentStream) {
     throw new SubagentResumeError('LOCKED', sm('task.resume_locked', { id: childSessionId }));

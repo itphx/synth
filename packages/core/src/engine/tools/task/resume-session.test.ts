@@ -227,6 +227,65 @@ describe('task({resume_session_id}) — продолжение существу�
     expect(child.messages.some((m) => m.metadata?.resume === true)).toBe(true);
   });
 
+  it('пользовательский форк (sessionOrigin: fork) → отказ NOT_SUBAGENT, прогона нет', async () => {
+    const { parentId } = await createInterruptedChild();
+    const fork = (await sessionManager.createSession({
+      title: 'Fork',
+      parentId,
+      sessionOrigin: 'fork',
+      settings: { provider: 'mock-prov', model: 'm', agentRole: 'explore' },
+    }))!;
+
+    const result = await taskTool.execute(
+      { description: 'продолжить форк', resume_session_id: fork.id },
+      makeCtx(parentId),
+    );
+
+    expect(result.isError).toBe(true);
+    expect(result.metadata?.error_code).toBe('NOT_SUBAGENT');
+    expect(result.metadata?.i18n).toEqual({
+      key: 'task.resume_not_subagent',
+      params: { id: fork.id },
+    });
+    expect(result.content).toContain('is not a subagent session');
+    // Прогона не было: форк не заблокирован, история не пополнилась.
+    const after = (await sessionManager.getSession(fork.id))!;
+    expect(after.status.blocked).toBeFalsy();
+    expect(after.currentStream).toBeFalsy();
+    expect(after.messages).toHaveLength(0);
+  });
+
+  it('пользовательский форк как task_id (continue) → отказ task.resume_not_subagent, новая сессия не создаётся', async () => {
+    const { parentId } = await createInterruptedChild();
+    const fork = (await sessionManager.createSession({
+      title: 'Fork',
+      parentId,
+      sessionOrigin: 'fork',
+      settings: { provider: 'mock-prov', model: 'm', agentRole: 'explore' },
+    }))!;
+    const childrenBefore = (await sessionManager.getChildren(parentId)).length;
+
+    const result = await taskTool.execute(
+      { description: 'продолжить форк', task_id: fork.id, prompt: 'проверь тесты' },
+      makeCtx(parentId),
+    );
+
+    expect(result.isError).toBe(true);
+    expect(result.metadata?.i18n).toEqual({
+      key: 'task.resume_not_subagent',
+      params: { id: fork.id },
+    });
+    expect(result.metadata?.child_session_id).toBe(fork.id);
+    expect(result.content).toContain('is not a subagent session');
+    expect(result.content).not.toContain('<task_result>');
+    // Ни прогона, ни новой сессии: детей у родителя не прибавилось, форк не тронут.
+    expect(await sessionManager.getChildren(parentId)).toHaveLength(childrenBefore);
+    const after = (await sessionManager.getSession(fork.id))!;
+    expect(after.status.blocked).toBeFalsy();
+    expect(after.currentStream).toBeFalsy();
+    expect(after.messages).toHaveLength(0);
+  });
+
   it('task_id и resume_session_id вместе → ошибка аргументов тула', async () => {
     const { parentId, childId } = await createInterruptedChild();
 

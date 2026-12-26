@@ -23,7 +23,7 @@ import { publishTurnFinished } from '../../orchestrator/turn-events.js';
 import type { TaskExtra } from './types.js';
 
 /**
- * Предел обхода цепочки `parentId` (защита от длинных/циклических цепочек).
+ * Предел обхода цепочки саб-агентов (защита от длинных/циклических цепочек).
  */
 const MAX_SESSION_DEPTH_WALK = 64;
 
@@ -46,12 +46,16 @@ function sessionFromMeta(meta: SessionMeta): Session {
 /**
  * Глубина сессии в дереве саб-агентов (`agents.subagentDepth`).
  *
- * Считается по цепочке `parentId`: текущая сессия — глубина 0, её родитель —
- * 1, дедушка — 2 и т. д. Цепочка обходится вверх до сессии без `parentId`;
- * циклы (`parentId` на самого себя) и повторы отсекаются множеством
- * посещённых id, а предел обхода ограничен `MAX_SESSION_DEPTH_WALK`.
+ * Считается число **подряд идущих** сессий с `sessionOrigin === 'subagent'` по
+ * цепочке `parentId` вверх, начиная с самой сессии: корневая (или
+ * пользовательский форк — `sessionOrigin: 'fork'`, корень своей ветки) — 0,
+ * её саб-агент — 1, внук-саб-агент — 2 и т. д. Обход останавливается на первом
+ * не-сабагенте: форк/пользовательская сессия глубину не увеличивает, даже
+ * если у неё есть `parentId`. Циклы (`parentId` на самого себя) и повторы
+ * отсекаются множеством посещённых id, а предел обхода ограничен
+ * `MAX_SESSION_DEPTH_WALK`.
  *
- * Нет `sessionManager`/сессии/родителя — глубина 0 (отказ не блокирует).
+ * Нет `sessionManager`/сессии/метаданных — глубина 0 (отказ не блокирует).
  */
 export async function resolveSessionDepth(
   sessionManager: SessionManager | undefined,
@@ -63,17 +67,18 @@ export async function resolveSessionDepth(
   const visited = new Set<string>();
   while (currentId && depth < MAX_SESSION_DEPTH_WALK && !visited.has(currentId)) {
     visited.add(currentId);
-    let parentId: string | undefined;
+    let meta: SessionMeta | null | undefined;
     try {
-      // ADR-148: для глубины нужен только `parentId` — метаданные.
-      parentId = (await sessionManager.getSessionMeta(currentId))?.parentId;
+      // ADR-148: для глубины нужны только `parentId`/`sessionOrigin` — метаданные.
+      meta = await sessionManager.getSessionMeta(currentId);
     } catch {
       // Сессия недоступна — глубина неизвестна (считаем корневой).
       break;
     }
-    if (!parentId) break;
+    // Цепочка саб-агентов кончилась: сессия не саб-агент (корень/форк/пользовательская).
+    if (!meta || meta.sessionOrigin !== 'subagent') break;
     depth += 1;
-    currentId = parentId;
+    currentId = meta.parentId;
   }
   return depth;
 }

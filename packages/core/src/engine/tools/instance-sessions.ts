@@ -19,9 +19,10 @@
  *   процессора, снятие steer-инъекций и сохранение очереди — одна семантика на
  *   обе поверхности. Фоновые прогоны «Стоп» не гасит (решение 2026-10-31):
  *   тул отвечает подсказкой про `process_stop`, а не глушит их сам.
- * - **Возобновление идёт штатным funnel'ом.** Сабагент (`parentId != null`) —
- *   цикл саб-агента (`orchestrator.startSubagentResume`, режим `subagent`);
- *   обычная сессия — служебное сообщение `metadata.type='resume_notice'` в
+ * - **Возобновление идёт штатным funnel'ом.** Сабагент (`isSubagentChildSession`:
+ *   `parentId` + `sessionOrigin: 'subagent'`) — цикл саб-агента
+ *   (`orchestrator.startSubagentResume`, режим `subagent`); обычная сессия (в т.ч.
+ *   пользовательский форк с `parentId`) — служебное сообщение `metadata.type='resume_notice'` в
  *   очередь через `enqueueUserMessage` (ADR-089/ADR-118): сессию **не**
  *   создаём (`RequestSessionService`/`createSession` не вызываются), очередь
  *   поднимает процессор — как у обычного ввода.
@@ -45,7 +46,7 @@
  * - Тексты — через ключи `shared/i18n` (ADR-041): `content` — en-текст для
  *   модели, `metadata.i18n` — шаблон и параметры для UI.
  */
-import { MessageRole, generateId, makeTextPart, nowISO } from '@itphx/synth-shared';
+import { MessageRole, generateId, makeTextPart, nowISO, isSubagentChildSession } from '@itphx/synth-shared';
 import { z } from 'zod';
 import { ToolCapability } from '@itphx/synth-shared';
 import type { Message, Session, ToolContext, ToolDefinition, ToolResult } from '@itphx/synth-shared';
@@ -502,7 +503,9 @@ export const synthSessionResumeTool: ToolDefinition = {
 
     // Сабагент: продолжение ведёт цикл саб-агента (тот же путь, что у
     // `POST /:id/resume-subagent`), итог пишется в родительскую сессию.
-    if (session.parentId) {
+    // Форк тоже имеет `parentId`, но саб-агентом не является — он идёт
+    // обычным путём (служебное сообщение в очередь).
+    if (isSubagentChildSession(session)) {
       try {
         const started = await deps.resumeSubagent(sessionId, note);
         const textParams = { id: sessionId, mode: 'subagent' };

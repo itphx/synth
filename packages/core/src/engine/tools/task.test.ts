@@ -2403,6 +2403,15 @@ describe('taskTool — лимит глубины вложенности (agents.
     }))!;
   }
 
+  /** Пользовательский форк сессии (глубину саб-агентов не увеличивает). */
+  async function createFork(parent: Session): Promise<Session> {
+    return (await sessionManager.createSession({
+      title: 'Fork',
+      parentId: parent.id,
+      sessionOrigin: 'fork',
+    }))!;
+  }
+
   /** Вызов `task` из указанной сессии с лимитом глубины. */
   async function runTask(
     session: Session,
@@ -2518,5 +2527,63 @@ describe('taskTool — лимит глубины вложенности (agents.
       },
     );
     expect(fromRoot.isError).toBeFalsy();
+  });
+
+  // ─── Форк — корень ветки, глубину саб-агентов не увеличивает ──────
+  // Глубина считается по цепочке сессий `sessionOrigin: 'subagent'`;
+  // пользовательский форк (`sessionOrigin: 'fork'`) имеет `parentId`, но
+  // саб-агентом не является и обход цепочки на нём останавливается.
+
+  it('форк корневой сессии при лимите 1: саб-агент запускается', async () => {
+    const root = await createRoot();
+    const fork = await createFork(root);
+
+    const result = await runTask(fork, 1);
+
+    expect(result.isError).toBeFalsy();
+    const childSessionId = result.metadata!.child_session_id as string;
+    expect(childSessionId).toBeDefined();
+    const created = await sessionManager.getSession(childSessionId);
+    expect(created!.parentId).toBe(fork.id);
+  });
+
+  it('форк форка при лимите 1: саб-агент запускается', async () => {
+    const root = await createRoot();
+    const fork = await createFork(root);
+    const forkOfFork = await createFork(fork);
+
+    const result = await runTask(forkOfFork, 1);
+
+    expect(result.isError).toBeFalsy();
+    expect(result.metadata!.child_session_id).toBeDefined();
+  });
+
+  it('форк от саб-агента при лимите 1: саб-агент запускается', async () => {
+    const root = await createRoot();
+    const child = await createChild(root);
+    const forkOfChild = await createFork(child);
+
+    const result = await runTask(forkOfChild, 1);
+
+    expect(result.isError).toBeFalsy();
+    expect(result.metadata!.child_session_id).toBeDefined();
+  });
+
+  it('саб-агент под форком: лимит 1 — отказ, лимит 2 — запускается', async () => {
+    const root = await createRoot();
+    const fork = await createFork(root);
+    const childOfFork = await createChild(fork);
+
+    // Глубина форка — 0, его саб-агент — 1: при лимите 1 отказ (1 >= 1).
+    const refused = await runTask(childOfFork, 1);
+    expect(refused.isError).toBe(true);
+    expect(refused.content).toContain('Subagent depth limit reached (1)');
+    expect(refused.metadata?.i18n).toEqual({ key: 'task.depth_limit', params: { limit: '1' } });
+    expect(await sessionManager.getChildren(childOfFork.id)).toHaveLength(0);
+
+    // Тот же саб-агент при лимите 2 — запуск проходит.
+    const allowed = await runTask(childOfFork, 2);
+    expect(allowed.isError).toBeFalsy();
+    expect(allowed.metadata!.child_session_id).toBeDefined();
   });
 });

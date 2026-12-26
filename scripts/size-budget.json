@@ -48,7 +48,7 @@
     "packages/core/src/engine/processes/service.ts": 940,
     "packages/core/src/engine/security/shell-guard.ts": 1200,
     "packages/core/src/engine/skills/builtin.ts": 890,
-    "packages/core/src/engine/system-messages.ts": 1350,
+    "packages/core/src/engine/system-messages.ts": 1351,
     "packages/core/src/engine/terminal/runs.ts": 1021,
     "packages/core/src/engine/terminal/service.ts": 2304,
     "packages/core/src/engine/timers/service.ts": 975,
@@ -61,7 +61,7 @@
     "packages/core/src/engine/tools/patch.ts": 905,
     "packages/core/src/engine/tools/project-manage.ts": 1466,
     "packages/core/src/engine/tools/task/run-cycle.ts": 1998,
-    "packages/core/src/engine/tools/task/tool.ts": 2423,
+    "packages/core/src/engine/tools/task/tool.ts": 2436,
     "packages/core/src/engine/tools/terminals.ts": 1523,
     "packages/core/src/engine/tools/timers.ts": 845,
     "packages/core/src/engine/tools/web.ts": 1156,
@@ -128,7 +128,7 @@
     "packages/shared/src/config/proxy.ts": 1938,
     "packages/shared/src/config/resolve.ts": 805,
     "packages/shared/src/config/types.ts": 2697,
-    "packages/shared/src/i18n/index.ts": 1719,
+    "packages/shared/src/i18n/index.ts": 1721,
     "packages/shared/src/schemas/index.ts": 2025,
     "packages/shared/src/types/bus-events.ts": 1407,
     "packages/shared/src/types/mcp.ts": 1036,
@@ -177,8 +177,8 @@
     "packages/ui/src/lib/api/projects.ts": 973,
     "packages/ui/src/lib/api/sessions.ts": 1206,
     "packages/ui/src/lib/api/synthApi.ts": 887,
-    "packages/ui/src/lib/i18n/messages/en.ts": 7529,
-    "packages/ui/src/lib/i18n/messages/ru.ts": 8448,
+    "packages/ui/src/lib/i18n/messages/en.ts": 7531,
+    "packages/ui/src/lib/i18n/messages/ru.ts": 8449,
     "packages/ui/src/lib/settings-catalog.ts": 3391,
     "packages/ui/src/lib/theme/cssGenerator.ts": 801,
     "packages/ui/src/stores/chatStore.ts": 1830,
@@ -237,11 +237,11 @@
     "packages/core/src/engine/tools/instance-diagnostics.test.ts": 1585,
     "packages/core/src/engine/tools/instance-mcp.test.ts": 1265,
     "packages/core/src/engine/tools/instance-secrets.test.ts": 998,
-    "packages/core/src/engine/tools/instance-sessions.test.ts": 839,
+    "packages/core/src/engine/tools/instance-sessions.test.ts": 857,
     "packages/core/src/engine/tools/patch.test.ts": 1168,
     "packages/core/src/engine/tools/project-manage.test.ts": 1380,
     "packages/core/src/engine/tools/task-resume.test.ts": 1328,
-    "packages/core/src/engine/tools/task.test.ts": 2522,
+    "packages/core/src/engine/tools/task.test.ts": 2589,
     "packages/core/src/engine/tools/task/run-cycle.test.ts": 5745,
     "packages/core/src/engine/tools/task/tool.test.ts": 4017,
     "packages/core/src/engine/tools/terminals.test.ts": 1840,
@@ -328,11 +328,11 @@
   "exceptions": {
     "packages/ui/src/lib/i18n/messages/ru.ts": {
       "reason": "Декларативный каталог переводов (плоская таблица ключ→строка), не логика. Делить по секциям можно, но тогда ключи перестанут быть видны одним поиском, а рост каталога и так виден в диффе.",
-      "ceiling": 8448
+      "ceiling": 8449
     },
     "packages/ui/src/lib/i18n/messages/en.ts": {
       "reason": "EN-пара каталога переводов: та же плоская таблица, что ru.ts, и должна оставаться с ним структурно симметричной (иначе расхождения переводов не видны при ревью).",
-      "ceiling": 7529
+      "ceiling": 7531
     },
     "packages/core/src/index.ts": {
       "reason": "Barrel публичного API пакета: список реэкспортов без логики. Делить на несколько barrel'ов — менять публичную точку входа @itphx/synth-core (ломающее изменение для потребителей).",

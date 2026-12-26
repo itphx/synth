@@ -12,8 +12,8 @@
  *   получает `session.forbidden` **без** вызова `abortTurn`, «нечего
  *   останавливать» — не ошибка;
  * - возобновление: обычная сессия — служебное сообщение `resume_notice` в
- *   очередь (`enqueueContinuation`), сабагент — цикл саб-агента
- *   (`resumeSubagent`), сессия не создаётся;
+ *   очередь (`enqueueContinuation`), сабагент (`sessionOrigin: 'subagent'`) — цикл
+ *   саб-агента (`resumeSubagent`), пользовательский форк — обычный путь, сессия не создаётся;
  * - plan-режим: write-имена блокирует permission-слой (`isPlanBlockedTool`),
  *   снимок остаётся доступен (ADR-025/ADR-029).
  *
@@ -26,6 +26,7 @@ import {
   ToolCapability,
   type Message,
   type Session,
+  type SessionOrigin,
   type ToolContext,
 } from '@itphx/synth-shared';
 import {
@@ -57,6 +58,8 @@ interface SessionOverrides {
   agentRole?: string;
   ownerId?: string;
   parentId?: string;
+  /** Происхождение сессии (по умолчанию выводится из `parentId`: `subagent`/`user`). */
+  sessionOrigin?: SessionOrigin;
   /** Активный стрим хода (`currentStream`) — признак «работает». */
   streaming?: boolean;
   /** Сколько сообщений в очереди (`pendingMessages`) — тоже признак работы. */
@@ -91,7 +94,7 @@ function makeSession(over: SessionOverrides = {}): Session {
   return {
     id,
     title: over.title,
-    sessionOrigin: over.parentId ? 'subagent' : 'user',
+    sessionOrigin: over.sessionOrigin ?? (over.parentId ? 'subagent' : 'user'),
     parentId: over.parentId,
     projectId: over.projectId,
     ownerId: over.ownerId,
@@ -729,6 +732,21 @@ describe('synth_session_resume', () => {
       parent_session_id: 'parent-1',
       stream_id: 'st_child',
     });
+  });
+
+  it('пользовательский форк (parentId есть, sessionOrigin fork) → обычный путь: resume_notice в очередь', async () => {
+    const fake = makeControl();
+    const fork = makeSession({ id: 'f1', ownerId: 'u1', parentId: 'p1', sessionOrigin: 'fork' });
+    const { ctx } = makeCtx({ sessions: [fork], control: fake.deps, principal: { userId: 'u1', roles: ['USER'] } });
+
+    const result = await synthSessionResumeTool.execute({ session_id: 'f1', note: 'продолжи' }, ctx);
+
+    expect(result.isError).toBeUndefined();
+    expect(i18nKey(result)).toBe('session.resume.ok');
+    expect(fake.resumeSubagent).not.toHaveBeenCalled();
+    expect(fake.enqueueContinuation).toHaveBeenCalledTimes(1);
+    expect(fake.enqueueContinuation.mock.calls[0]?.[0]).toBe('f1');
+    expect(result.metadata).toMatchObject({ mode: 'queue', resumed: true, session_id: 'f1' });
   });
 
   it('NOT_FOUND/PARENT_NOT_FOUND сабагента → session.not_found', async () => {

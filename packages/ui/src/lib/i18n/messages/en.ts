@@ -5106,6 +5106,8 @@ export const dict = {
     'Background subagents are disabled on this instance (background.enabled = false) — run the subagent in the foreground',
   'task.resume_foreign_child':
     'Session {id} is not a subagent session of the current session — it cannot be continued from here',
+  'task.resume_not_subagent':
+    'Session {id} is not a subagent session — it cannot be continued',
   'task.resume_child_busy':
     'Session {id} is busy or already running — it cannot be continued right now',
   'task.model_unavailable':

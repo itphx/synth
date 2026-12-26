@@ -2724,7 +2724,7 @@ or `config.yaml`), or keep `0` deliberately.
 | Field | Purpose | Default |
 |-------|---------|---------|
 | `agents.subagentMaxInputTokens` | Safeguard on the subagent prompt size, input tokens (estimate); `0` — no limit (default). When exceeded, the run finishes with a report instead of a provider error. Configurable in the UI (Settings → “Subagent limits”) / `GET/PUT/DELETE /api/v2/settings/agents-limits`; priority env > runtime > config. Env — `SYNTH_AGENTS_SUBAGENT_MAX_INPUT_TOKENS` | `0` |
-| `agents.subagentDepth` | Subagent nesting depth limit; `0` — no limit. The depth is counted along the `parentId` chain of the sessions (the current one is 0, its parent is 1, …): with a limit of 1 a subagent may spawn a subagent, but not a subagent inside a subagent. When the limit is reached, the `task` tool refuses **before** the child session is created (`task.depth_limit`). Env — `SYNTH_AGENTS_SUBAGENT_DEPTH` | `1` |
+| `agents.subagentDepth` | Subagent nesting depth limit; `0` — no limit. The depth is the number of **consecutive** sessions with `sessionOrigin: 'subagent'` going up the `parentId` chain (the root session and a user fork — `sessionOrigin: 'fork'` — are 0, their subagent is 1, …, a fork does not add depth). When the limit is reached, the `task` tool refuses **before** the child session is created (`task.depth_limit`). Env — `SYNTH_AGENTS_SUBAGENT_DEPTH` | `1` |
 
 - **The step limit has priority.** The final report step of `maxSteps` (the opencode mechanics)
   is not treated as a budget overrun; otherwise the step-limit report would never be produced.
@@ -2741,10 +2741,12 @@ or `config.yaml`), or keep `0` deliberately.
 - The estimate uses the **calibrated** chars-per-token of the run's model (`token_ratios`; the
   same loader as the main orchestrator); the heuristic `4` applies only when calibration is
   missing/loading fails (fail-open). It is a safeguard, not an exact token count of the model.
-- **The depth limit (`subagentDepth`) is structure, not budget.** It is counted along the
-  `parentId` chain of the sessions, not by token spend: when the limit is reached the `task`
-  tool refuses with `task.depth_limit` **before** the child session is created (no extra
-  session and no extra history). `0` — the nesting is not limited.
+- **The depth limit (`subagentDepth`) is structure, not budget.** It is the number of
+  **consecutive** sessions with `sessionOrigin: 'subagent'` up the `parentId` chain, not token
+  spend: the walk stops at the first non-subagent session, so a **user fork** (`sessionOrigin:
+  'fork'`, a `parentId` is present) is the root of its own branch and adds no depth. When the limit
+  is reached the `task` tool refuses with `task.depth_limit` **before** the child session is
+  created (no extra session and no extra history). `0` — the nesting is not limited.
 
 ```yaml
 agents:
