@@ -19,7 +19,10 @@ import { useSessionComposer } from './useSessionComposer'
 import { useChatStore } from '@/stores/chatStore'
 import { resetChatStore } from '@/stores/testUtils'
 import { useStorageHealthStore } from '@/stores/storageHealthStore'
-import { synthApi } from '@/lib/api/synthApi'
+import { useAgentsStore } from '@/stores/agentsStore'
+import { useSessionsStore } from '@/stores/sessionsStore'
+import { useComposerDraftsStore } from '@/stores/composerDraftsStore'
+import { synthApi, type AgentInfo } from '@/lib/api/synthApi'
 
 vi.mock('@/lib/api/synthApi', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/api/synthApi')>()
@@ -566,5 +569,149 @@ describe('SessionComposer — идемпотентность отправки (A
     expect(synthApi.enqueueMessage).toHaveBeenCalledTimes(3)
     expect(attemptIdOf(2)).toBeTruthy()
     expect(attemptIdOf(2)).not.toBe(firstAttempt)
+  })
+})
+
+/**
+ * `@`-упоминание агента в тексте сообщения.
+ *
+ * Регресс (2d226828): `handleSend` брал агента хода только из правила показа
+ * (`lib/composerSelection` — настройки сессии → глобальный выбор) и терял
+ * параметр `agentRole` из `ChatInput.splitMessageWithTags`: `@fixer …` молча
+ * уходил агенту сессии, а сам тег оставался в промпте.
+ *
+ * Приоритет: `@agent`-упоминание → агент сессии → глобальный выбор.
+ * Проверяем сквозной путь (поле ввода → контроллер → транспорт → API), а также
+ * очередь и «вернуть в редактор»: роль обязана пережить оба круга.
+ */
+describe('SessionComposer — @-упоминание агента', () => {
+  /** Минимально достаточный агент для `@`-разбора (`agents` в `ChatInput`). */
+  const FIXER: AgentInfo = {
+    id: 'fixer',
+    display_name: 'Fixer',
+    capabilities: [],
+    enabled: true,
+    icon: null,
+    color: null,
+    description: null,
+    available: true,
+    mode: 'simple',
+    agent_mode: ['primary'],
+    max_steps: null,
+    provider: null,
+    model: null,
+    context_file: null,
+    is_builtin: true,
+    is_overridden: false,
+  }
+
+  /** Сессия `SESSION` с заданным агентом в настройках. */
+  function setSessionAgent(agentRole?: string): void {
+    act(() => {
+      useSessionsStore.setState({
+        sessions: [{
+          id: SESSION,
+          name: 'Сессия',
+          parent_id: null,
+          session_origin: 'user',
+          settings: agentRole ? { agentRole } : {},
+          pending_messages: [],
+          sticky_notes: [],
+        } as never],
+      })
+    })
+  }
+
+  /** Опции N-го вызова `enqueueMessage` (`третий аргумент` — тело `POST /prompt`). */
+  function optionsOf(callIndex = 0): { agentRole?: string } {
+    const call = vi.mocked(synthApi.enqueueMessage).mock.calls[callIndex] as unknown[] | undefined
+    return (call?.[2] ?? {}) as { agentRole?: string }
+  }
+
+  /** Сторы сессий/агентов/черновиков живут между тестами — чистим за собой. */
+  afterEach(() => {
+    act(() => {
+      useSessionsStore.setState({ sessions: [] })
+      useAgentsStore.setState({ activeAgentId: null, defaultAgentId: null })
+      useComposerDraftsStore.getState().clearText(SESSION)
+    })
+  })
+
+  it('@agent сильнее агента сессии', async () => {
+    // Сессия настроена на «leader», глобально тоже «leader»: переключить
+    // может только упоминание.
+    useAgentsStore.setState({ activeAgentId: 'leader', defaultAgentId: 'leader' })
+    setSessionAgent('leader')
+
+    const container = await mount({ agents: [FIXER] })
+    await send(container, '@fixer почини')
+
+    expect(synthApi.enqueueMessage).toHaveBeenCalledTimes(1)
+    // Текст части сохраняет тег (пользователь видит, к кому обратился).
+    expect(vi.mocked(synthApi.enqueueMessage).mock.calls[0]?.[1]).toContain('@fixer')
+    expect(optionsOf(0).agentRole).toBe('fixer')
+  })
+
+  it('@-тег выключенного агента не переключает агента сессии', async () => {
+    // Глобально выбран «fixer», сессия — «leader», но агент выключен:
+    // `splitMessageWithTags` не даёт части, уходит агент сессии.
+    useAgentsStore.setState({ activeAgentId: 'fixer', defaultAgentId: 'fixer' })
+    setSessionAgent('leader')
+
+    const container = await mount({ agents: [{ ...FIXER, enabled: false }] })
+    await send(container, '@fixer почини')
+
+    expect(synthApi.enqueueMessage).toHaveBeenCalledTimes(1)
+    expect(optionsOf(0).agentRole).toBe('leader')
+  })
+
+  it('очередь: строка очереди несёт agentRole упоминания', async () => {
+    setSessionAgent('leader')
+    // Ход идёт: отправка встаёт в очередь, а не в ленту (ADR-118 §1).
+    act(() => {
+      useChatStore.getState().startTurn(SESSION, { turnId: 't1', status: 'streaming' })
+    })
+
+    const container = await mount({ agents: [FIXER] })
+    await send(container, '@fixer почини')
+
+    expect(optionsOf(0).agentRole).toBe('fixer')
+    const rows = useChatStore.getState().pendingBySession[SESSION] ?? []
+    expect(rows).toHaveLength(1)
+    expect(rows[0].agentRole).toBe('fixer')
+    expect(rows[0].content).toContain('@fixer')
+  })
+
+  it('«Вернуть в редактор»: текст с @тегом снова уходит упомянутому агенту', async () => {
+    setSessionAgent('leader')
+    act(() => {
+      useChatStore.getState().setPendingMessages(SESSION, [{ id: 'msg-1', content: '@fixer почини' }])
+      useChatStore.getState().updateQueueCount(SESSION, 1)
+    })
+    vi.mocked(synthApi.returnQueue).mockResolvedValueOnce({
+      texts: ['@fixer почини'],
+      messages: [],
+    } as never)
+
+    const container = await mount({ agents: [FIXER] })
+    await expandQueue(container)
+
+    const returnAll = Array.from(container.querySelectorAll('button')).find(
+      (el) => el.textContent === enDict['chat.queue.return'],
+    ) as HTMLButtonElement | undefined
+    expect(returnAll).toBeTruthy()
+    await act(async () => {
+      returnAll!.click()
+    })
+    await flush()
+
+    // Текст вернулся в поле ввода вместе с `@тегом`.
+    const textarea = container.querySelector('textarea') as HTMLTextAreaElement
+    expect(textarea.value).toContain('@fixer почини')
+
+    // Повторная отправка снова адресует сообщение упомянутому агенту.
+    await send(container, textarea.value)
+    expect(synthApi.enqueueMessage).toHaveBeenCalledTimes(1)
+    expect(optionsOf(0).agentRole).toBe('fixer')
   })
 })

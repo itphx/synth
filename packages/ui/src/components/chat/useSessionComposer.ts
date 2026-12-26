@@ -165,6 +165,13 @@ export function useSessionComposer(sessionId: string): SessionComposerController
         composerSessionSettings(sessionId),
         composerGlobalDefaults(),
       )
+      // Агент хода: `@`-упоминание в тексте сильнее всего — `@fixer …` уходит
+      // фиксеру, даже если сессия настроена на другого агента (упоминание
+      // приходит сюда из `ChatInput.splitMessageWithTags`). Без него действует
+      // агент сессии (`selection.agentRole`), он сильнее глобального выбора.
+      // Модель/провайдер по-прежнему из `selection`: фиксированную пару
+      // упомянутого агента сервер применит сам по `body.agent`.
+      const effectiveAgentRole = agentRole?.trim() || selection.agentRole
 
       // Сообщение пользователя появляется в чате только когда сервер
       // начинает его обработку (event message.added из QueueProcessor)
@@ -180,7 +187,7 @@ export function useSessionComposer(sessionId: string): SessionComposerController
         await useTransportStore.getState().sendMessage(
           sessionId,
           text,
-          selection.agentRole,
+          effectiveAgentRole,
           selection.provider,
           selection.model,
           mode,
