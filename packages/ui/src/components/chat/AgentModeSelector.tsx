@@ -25,6 +25,19 @@ interface AgentModeSelectorProps {
 }
 
 /**
+ * Потолок высоты десктопного дропдауна — реально доступное место от Radix.
+ *
+ * Radix-поппер (`side="top"`) высоту контента не ограничивает: `size`-middleware
+ * лишь выставляет `--radix-dropdown-menu-content-available-height`. Прежний
+ * потолок списка (`min(800px, calc(100dvh - 12rem))`) — константа-угадайка: она не
+ * знает, где стоит триггер (в композере у нижней кромки), поэтому при большом
+ * списке панель уезжала за верхнюю кромку экрана и шапка с поиском обрезалась.
+ * Фоллбек сохраняет прежний потолок там, где переменная не выставлена (jsdom).
+ */
+const DESKTOP_CONTENT_MAX_HEIGHT =
+  'var(--radix-dropdown-menu-content-available-height, min(800px, calc(100dvh - 12rem)))'
+
+/**
  * Проект сессии — контекст реестра агентов (п.13).
  *
  * `GET /agents?project_id=` отдаёт пересечение с `project.llm.allowedAgents`:
@@ -127,7 +140,7 @@ export function AgentModeSelector({ sessionId }: AgentModeSelectorProps) {
    * по умолчанию (прежний пункт списка «Сбросить на умолчание» переехал сюда).
    */
   const searchHeader = (
-    <div className="p-2">
+    <div className="p-2 shrink-0">
       <SelectorSearchRow
         value={searchQuery}
         placeholder={t('chat.modelControls.searchAgents')}
@@ -365,7 +378,8 @@ export function AgentModeSelector({ sessionId }: AgentModeSelectorProps) {
         <DropdownMenu.Content
           side="top"
           sideOffset={triggerGap}
-          className="w-[min(280px,calc(100vw-2rem))] p-0 flex flex-col bg-popover text-popover-foreground rounded-xl ring-1 ring-foreground/10 shadow-lg z-50"
+          className="w-[min(280px,calc(100vw-2rem))] p-0 flex flex-col min-h-0 overflow-hidden bg-popover text-popover-foreground rounded-xl ring-1 ring-foreground/10 shadow-lg z-50"
+          style={{ maxHeight: DESKTOP_CONTENT_MAX_HEIGHT }}
           align="end"
           alignOffset={-40}
           collisionPadding={8}
@@ -375,7 +389,7 @@ export function AgentModeSelector({ sessionId }: AgentModeSelectorProps) {
           <Divider inset tone="raised" />
 
           <ScrollableOverlay
-            outerClassName="max-h-[min(800px,calc(100dvh-12rem))] flex-1"
+            outerClassName="flex-1 min-h-0"
             className="p-1"
           >
             {emptyRow}

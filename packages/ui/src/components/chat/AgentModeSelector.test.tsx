@@ -26,7 +26,17 @@ vi.mock('@radix-ui/react-dropdown-menu', async () => {
     Root: Passthrough,
     Trigger: Passthrough,
     Portal: Passthrough,
-    Content: Passthrough,
+    // Content сохраняет разметку собственным div: потолок высоты приходит
+    // инлайновым `style` (проверяется тестом «потолок по available-height»).
+    Content: ({
+      children,
+      style,
+      className,
+    }: {
+      children?: React.ReactNode
+      style?: React.CSSProperties
+      className?: string
+    }) => ReactMod.createElement('div', { 'data-testid': 'dropdown-content', style, className }, children),
     Separator: () => ReactMod.createElement('hr'),
     Item: ({ children, disabled, onClick }: { children?: React.ReactNode; disabled?: boolean; onClick?: () => void }) =>
       ReactMod.createElement('button', { type: 'button', disabled, onClick }, children),
@@ -122,6 +132,21 @@ describe('AgentModeSelector', () => {
     // snake_case не должен попадать в настройки сессии
     expect(JSON.stringify(vi.mocked(synthApi.updateSession).mock.calls)).not.toContain('agent_role')
     expect(useAgentsStore.getState().activeAgentId).toBe('alistent')
+  })
+
+  it('десктопный Content ограничивает высоту доступным местом от Radix', async () => {
+    const container = await renderSelector()
+
+    const content = container.querySelector('[data-testid="dropdown-content"]') as HTMLElement | null
+    expect(content).not.toBeNull()
+    // Потолок — переменная Radix (реально доступная высота над триггером), а не
+    // константа-угадайка; фоллбек — прежний потолок, когда переменной нет (jsdom).
+    expect(content!.style.maxHeight).toBe(
+      'var(--radix-dropdown-menu-content-available-height, min(800px, calc(100dvh - 12rem)))',
+    )
+    // Сжимается только список; шапка с поиском не должна сжиматься/обрезаться.
+    const header = content!.firstElementChild as HTMLElement | null
+    expect(header?.className).toContain('shrink-0')
   })
 
   it('«сбросить на умолчание» использует defaultAgentId из стора, а не хардкод', async () => {

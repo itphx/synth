@@ -437,7 +437,13 @@ describe('AgentModeSelector на телефоне: мобильный лист',
 
     // Мобильной панели нет, меню рисует Radix.
     expect(sheet()).toBeNull()
-    expect(document.body.querySelector('[role="menu"]')).not.toBeNull()
+    const content = document.body.querySelector('[role="menu"]') as HTMLElement | null
+    expect(content).not.toBeNull()
+    // Высота панели ограничена доступным местом от Radix, а не константой:
+    // иначе при большом списке панель уезжала за верхнюю кромку экрана.
+    expect(content!.style.maxHeight).toBe(
+      'var(--radix-dropdown-menu-content-available-height, min(800px, calc(100dvh - 12rem)))',
+    )
     expect(button.getAttribute('aria-expanded')).toBe('true')
     expect(button.getAttribute('data-sheet-open')).toBeNull()
   })

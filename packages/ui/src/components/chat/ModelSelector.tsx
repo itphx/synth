@@ -736,7 +736,7 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
    * наверх, обновить, сброс на модель по умолчанию, свернуть/развернуть.
    */
   const searchHeader = (
-    <div className="p-2">
+    <div className="p-2 shrink-0">
       <SelectorSearchRow
         value={searchQuery}
         placeholder={t('chat.modelControls.searchModels')}
@@ -931,7 +931,7 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
     <div
       role="status"
       data-testid="model-selector-project-notice"
-      className="min-w-0 break-words border-b border-border/60 bg-status-warning/10 px-2 py-1.5 text-[0.6875rem] text-status-warning"
+      className="min-w-0 break-words shrink-0 border-b border-border/60 bg-status-warning/10 px-2 py-1.5 text-[0.6875rem] text-status-warning"
     >
       {t('chat.modelControls.projectModelForbidden', {
         pair: `${selectedProviderName || '—'}/${selectedModelName}`,
@@ -1141,7 +1141,8 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
         <DropdownMenu.Content
           side="top"
           sideOffset={triggerGap}
-          className="w-[min(380px,calc(100vw-2rem))] p-0 flex flex-col bg-popover text-popover-foreground rounded-xl ring-1 ring-foreground/10 shadow-lg z-50"
+          className="w-[min(380px,calc(100vw-2rem))] p-0 flex flex-col min-h-0 overflow-hidden bg-popover text-popover-foreground rounded-xl ring-1 ring-foreground/10 shadow-lg z-50"
+          style={{ maxHeight: 'var(--radix-dropdown-menu-content-available-height, min(800px, calc(100dvh - 12rem)))' }}
           align="end"
           alignOffset={-40}
           collisionPadding={8}
@@ -1167,7 +1168,6 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
               hideDelayMs={1000}
             />
           </div>
-
         </DropdownMenu.Content>
       </DropdownMenu.Portal>
     </DropdownMenu.Root>

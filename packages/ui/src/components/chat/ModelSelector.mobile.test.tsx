@@ -634,7 +634,16 @@ describe('ModelSelector на телефоне: мобильный лист', () 
     await flush()
 
     expect(sheet()).toBeNull()
-    expect(document.body.querySelector('[role="menu"]')).not.toBeNull()
+    const content = document.body.querySelector('[role="menu"]') as HTMLElement | null
+    expect(content).not.toBeNull()
+    // Потолок высоты — доступное место от Radix, а не константа: иначе при
+    // высоком списке панель с шапкой уезжала за верхнюю кромку экрана.
+    expect(content!.style.maxHeight).toBe(
+      'var(--radix-dropdown-menu-content-available-height, min(800px, calc(100dvh - 12rem)))',
+    )
+    // Сжимается только список: оболочка шапки (в ней поле поиска) — `shrink-0`.
+    const header = content!.querySelector('input[type="text"]')?.closest('.shrink-0') ?? null
+    expect(header).not.toBeNull()
     expect(trigger(container).getAttribute('aria-expanded')).toBe('true')
     // Подсветка открытого листа — только в мобильной ветке.
     expect(trigger(container).getAttribute('data-sheet-open')).toBeNull()
