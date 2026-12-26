@@ -82,6 +82,12 @@ export function AddonsSettings() {
   const [packsError, setPacksError] = useState<string | null>(null)
   const [busyPack, setBusyPack] = useState<string | null>(null)
 
+  // ADR-164: секреты пакетов, ожидающие привязки (только ADMIN) — пикер и привязка.
+  const [instanceSecrets, setInstanceSecrets] = useState<Array<{ id: string; name: string }> | null>(null)
+  const [secretsLoadError, setSecretsLoadError] = useState<string | null>(null)
+  const [busySecret, setBusySecret] = useState<string | null>(null)
+  const [secretPick, setSecretPick] = useState<Record<string, string>>({})
+
   const [pipelines, setPipelines] = useState<PipelineDefinition[] | null>(null)
   const [instances, setInstances] = useState<PipelineInstance[] | null>(null)
   const [pipelinesLoading, setPipelinesLoading] = useState(true)
@@ -116,6 +122,50 @@ export function AddonsSettings() {
       setPacksLoading(false)
     }
   }, [describeError, t])
+
+  const loadInstanceSecrets = useCallback(async () => {
+    try {
+      const page = await synthApi.listSecrets({ scope: 'instance', projectId: null }, { limit: 200 })
+      setInstanceSecrets(
+        page.secrets.filter((s) => s.state === 'active').map((s) => ({ id: s.id, name: s.name })),
+      )
+      setSecretsLoadError(null)
+    } catch (err) {
+      setSecretsLoadError(describeError(err, err instanceof Error ? err.message : t('common.error')))
+    }
+  }, [describeError, t])
+
+  const hasPendingSecrets = useMemo(
+    () => (packs ?? []).some((pack) => (pack.pendingSecretBindings?.length ?? 0) > 0),
+    [packs],
+  )
+
+  useEffect(() => {
+    if (!canManage || !hasPendingSecrets || instanceSecrets !== null) return
+    void loadInstanceSecrets()
+  }, [canManage, hasPendingSecrets, instanceSecrets, loadInstanceSecrets])
+
+  /** Привязка секрета vault к MCP-записи пакета (ADR-164, только ADMIN). */
+  const handleBindSecret = useCallback(
+    async (pack: PackInstallation, mcp: string, secretId: string) => {
+      if (!secretId || busySecret) return
+      setBusySecret(`${pack.name}:${mcp}`)
+      try {
+        await synthApi.bindPackSecret(pack.name, { mcp, secretId })
+        await loadPacks()
+        notify({ text: t('addons.packs.secretBound', { mcp }), type: 'success', category: 'system' })
+      } catch (err) {
+        const message = describeError(
+          err,
+          t('addons.packs.secretBindError', { error: err instanceof Error ? err.message : t('common.error') }),
+        )
+        notify({ text: message, type: 'error', category: 'error' })
+      } finally {
+        setBusySecret(null)
+      }
+    },
+    [busySecret, describeError, loadPacks, notify, t],
+  )
 
   const loadPipelines = useCallback(async () => {
     setPipelinesLoading(true)
@@ -364,7 +414,81 @@ export function AddonsSettings() {
                       label={t('addons.packs.provides.pipelines')}
                       value={pack.provides?.pipelines?.join(', ') || '—'}
                     />
+                    {pack.secretBindings && pack.secretBindings.length > 0 && (
+                      <InfoField
+                        label={t('addons.packs.secretsBound')}
+                        value={pack.secretBindings.map((b) => `${b.mcp} ← ${b.vaultName}`).join(', ')}
+                      />
+                    )}
                   </div>
+
+                  {(pack.pendingSecretBindings?.length ?? 0) > 0 && (
+                    <div
+                      className="space-y-1.5 rounded-md border border-status-warning/40 bg-status-warning/10 p-2 min-w-0"
+                      data-testid={`addons-pack-secrets-${pack.name}`}
+                    >
+                      <p className="text-xs text-status-warning break-words">
+                        {t('addons.packs.secretPendingHint')}
+                      </p>
+                      {pack.pendingSecretBindings!.map((pending) => {
+                        const key = `${pack.name}:${pending.mcp}`
+                        const picked = secretPick[key] ?? ''
+                        return (
+                          <div key={pending.mcp} className="flex flex-wrap items-center gap-1.5 min-w-0">
+                            <span
+                              className="text-xs text-foreground break-words min-w-0"
+                              data-testid={`addons-pack-secret-pending-${pack.name}-${pending.mcp}`}
+                            >
+                              {t('addons.packs.secretPendingItem', {
+                                mcp: pending.mcp,
+                                secret: pending.secretName,
+                              })}
+                            </span>
+                            {canManage && (instanceSecrets === null || instanceSecrets.length > 0) && (
+                              <>
+                                <SelectField
+                                  label={t('addons.packs.secretPick')}
+                                  value={picked}
+                                  onValueChange={(value) =>
+                                    setSecretPick((prev) => ({ ...prev, [key]: value }))
+                                  }
+                                  ariaLabel={t('addons.packs.secretPick')}
+                                  triggerTestId={`addons-pack-secret-pick-${pack.name}-${pending.mcp}`}
+                                  containerClassName="min-w-0"
+                                >
+                                  <SelectContent>
+                                    {(instanceSecrets ?? []).map((secret) => (
+                                      <SelectItem key={secret.id} value={secret.id}>
+                                        {secret.name}
+                                      </SelectItem>
+                                    ))}
+                                  </SelectContent>
+                                </SelectField>
+                                <Button
+                                  variant="primary"
+                                  size="sm"
+                                  onClick={() => void handleBindSecret(pack, pending.mcp, picked)}
+                                  disabled={!picked || busySecret !== null}
+                                  data-testid={`addons-pack-secret-bind-${pack.name}-${pending.mcp}`}
+                                >
+                                  <Icon name="link" className="size-3.5" />
+                                  {t('addons.packs.secretBind')}
+                                </Button>
+                              </>
+                            )}
+                            {canManage && instanceSecrets !== null && instanceSecrets.length === 0 && (
+                              <span className="text-xs text-muted-foreground break-words">
+                                {t('addons.packs.secretNone')}
+                              </span>
+                            )}
+                          </div>
+                        )
+                      })}
+                      {secretsLoadError && (
+                        <p className="text-xs text-destructive break-words">{secretsLoadError}</p>
+                      )}
+                    </div>
+                  )}
 
                   {canManage && (
                     <div className="flex flex-wrap items-center gap-2 min-w-0">

@@ -11,7 +11,7 @@ import { synthApi } from './synthApi'
 const EXPECTED_API_METHODS = [
   'addMcpRegistryEntry', 'addSessionReference', 'addStickyNote', 'answer', 'applyMigrations', 'applyUpdate', 'approvePack',
   'approvePlugin', 'archiveProject', 'archiveSession', 'auditRevealed', 'backgroundSession', 'backupDownloadUrl', 'batchMessages',
-  'bindOAuthCredential', 'bindWorktree', 'browseWorkspaceRoot',
+  'bindOAuthCredential', 'bindPackSecret', 'bindWorktree', 'browseWorkspaceRoot',
   // Массовое обновление каталога моделей (`POST /models/bulk`).
   'bulkUpdateModels',
   'cancel', 'cancelApply', 'cancelPipelineRun', 'cancelQueueRetry',

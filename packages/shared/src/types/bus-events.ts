@@ -1023,7 +1023,7 @@ export type DictionariesUpdatedEventData = {
  *   принесённые пакетом артефакты (агенты, скиллы, MCP-серверы, пайплайны,
  *   правила маршрутизации) удалены, видимый состав реестров изменился.
  */
-export type PackChangeAction = 'install' | 'approve' | 'uninstall';
+export type PackChangeAction = 'install' | 'approve' | 'uninstall' | 'update';
 
 /**
  * Payload события `packsupdated` — реестр пакетов расширений изменился.

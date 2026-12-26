@@ -34,6 +34,41 @@ export interface PackInstallationProvides {
   pipelines: string[];
 }
 
+/**
+ * ADR-163: привязка секрета vault к MCP-записи пакета (`provides.mcp[].auth`).
+ *
+ * В реестре MCP по-прежнему только ссылка (`auth: {kind:'secret', secretId}`) —
+ * здесь хранится, из какого логического имени она получена и была ли запись
+ * vault заведена самой установкой пакета (`ownedByPack` — такую запись снятие
+ * пакета отзывает и удаляет).
+ */
+export interface PackSecretBinding {
+  /** Имя MCP-записи (из `provides.mcp[].name`). */
+  mcp: string;
+  /** Логическое имя секрета из манифеста (`auth.secretName`). */
+  secretName: string;
+  /** id записи vault. */
+  secretId: string;
+  /** Имя записи vault (для проверки «свой» и для снятия). */
+  vaultName: string;
+  /** `true` — запись vault заведена установкой пакета (каноническое имя `pack-…`). */
+  ownedByPack: boolean;
+}
+
+/** ADR-163: секрет, который пакет требует, но он ещё не привязан (established → pending). */
+export interface PackSecretPending {
+  /** Имя MCP-записи, которая ждёт привязки. */
+  mcp: string;
+  /** Логическое имя секрета из манифеста. */
+  secretName: string;
+  /**
+   * `secret_not_found` — записи vault с таким именем нет (нужно создать секрет
+   * и привязать), `binding_not_allowed` — секрет есть, но у установщика нет
+   * права его привязать (нужен ADMIN).
+   */
+  reason: 'secret_not_found' | 'binding_not_allowed';
+}
+
 /** Запись реестра установок пакетов расширений. */
 export interface PackInstallation {
   /** Имя пакета (из манифеста) — уникально в инстансе, ключ записи. */
@@ -71,6 +106,13 @@ export interface PackInstallation {
    * `SKILL.md` и supporting-файлы) хранится вместе с манифестом.
    */
   files?: Record<string, string>;
+  /**
+   * ADR-163: привязанные секреты пакета (ссылки; значений здесь нет и быть не
+   * может — они живут только в vault).
+   */
+  secretBindings?: PackSecretBinding[];
+  /** ADR-163: секреты, которые пакет требует, но они ещё не привязаны. */
+  pendingSecretBindings?: PackSecretPending[];
   /** ISO-время установки. */
   installedAt: string;
   /** ISO-время последней записи. */

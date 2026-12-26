@@ -6644,6 +6644,15 @@ export const dict = {
   'addons.packs.provides.skills': 'Skills',
   'addons.packs.provides.mcp': 'MCP servers',
   'addons.packs.provides.pipelines': 'Pipelines',
+  'addons.packs.secretsBound': 'Secrets',
+  'addons.packs.secretPendingHint':
+    'The pack is missing a secret: its MCP server stays disconnected until a vault secret is bound (administrator rights required).',
+  'addons.packs.secretPendingItem': 'MCP “{mcp}” awaits secret “{secret}”',
+  'addons.packs.secretPick': 'Vault secret (instance)',
+  'addons.packs.secretBind': 'Bind',
+  'addons.packs.secretBound': 'Secret bound: {mcp}',
+  'addons.packs.secretBindError': 'Failed to bind secret: {error}',
+  'addons.packs.secretNone': 'No active instance secrets in the vault — create one in the “Secrets” section',
   'addons.pipelines.title': 'Pipelines',
   'addons.pipelines.description':
     'Pipeline definitions are delivered by extension packages; runs are created by the router when a triggering event arrives.',

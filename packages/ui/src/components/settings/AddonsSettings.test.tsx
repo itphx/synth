@@ -29,6 +29,8 @@ const mocks = vi.hoisted(() => ({
   getPack: vi.fn(),
   approvePack: vi.fn(),
   uninstallPack: vi.fn(),
+  bindPackSecret: vi.fn(),
+  listSecrets: vi.fn(),
   getPipelines: vi.fn(),
   getPipelineInstances: vi.fn(),
   getPipelineTemplates: vi.fn(),
@@ -179,6 +181,14 @@ beforeEach(() => {
     provides: PACK_PENDING.provides,
   })
   mocks.uninstallPack.mockResolvedValue(undefined)
+  mocks.bindPackSecret.mockResolvedValue({
+    bound: true,
+    name: 'synth-pres',
+    mcp: 'synth-pres',
+    secretId: 'sec_1',
+    secretName: 'mcp-token',
+  })
+  mocks.listSecrets.mockResolvedValue({ secrets: [], total: 0, offset: 0, limit: 200, next_offset: null })
   mocks.confirm.mockResolvedValue(true)
 })
 
@@ -475,5 +485,68 @@ describe('AddonsSettings — событие packsupdated (живое обнов�
 
     // Вкладка и фильтры — ввод пользователя: событие их не сбрасывает.
     expect(byTestId(container, 'addons-instance-plrun_1')).toBeTruthy()
+  })
+})
+
+describe('ADR-164: секреты пакета (привязка секрета vault к MCP-записи)', () => {
+  it('пакет с непривязанным секретом показывает блок привязки и читает instance-секреты', async () => {
+    const packPendingSecret = {
+      ...PACK_ACTIVE,
+      name: 'synth-pres',
+      version: '0.1.0',
+      provides: { agents: [], skills: ['synth-pres'], mcp: ['synth-pres'], pipelines: [] },
+      pendingSecretBindings: [
+        { mcp: 'synth-pres', secretName: 'mcp-token', reason: 'secret_not_found' as const },
+      ],
+    }
+    mocks.getPacks.mockResolvedValue([packPendingSecret])
+    mocks.listSecrets.mockResolvedValue({
+      secrets: [
+        { id: 'sec_1', name: 'mcp-token', state: 'active' },
+        { id: 'sec_2', name: 'pending-one', state: 'pending' },
+      ],
+      total: 2,
+      offset: 0,
+      limit: 200,
+      next_offset: null,
+    })
+
+    const container = await renderSettings()
+    await flush()
+
+    const block = byTestId(container, 'addons-pack-secrets-synth-pres')
+    expect(block).toBeTruthy()
+    expect(block?.textContent).toContain('synth-pres')
+    expect(block?.textContent).toContain('mcp-token')
+    expect(byTestId(container, 'addons-pack-secret-bind-synth-pres-synth-pres')).toBeTruthy()
+    // Секреты читаются из vault (instance), только активные попадают в пикер.
+    expect(mocks.listSecrets).toHaveBeenCalledWith(
+      { scope: 'instance', projectId: null },
+      { limit: 200 },
+    )
+  })
+
+  it('привязанный секрет показывается, блока ожидания нет', async () => {
+    const packBound = {
+      ...PACK_ACTIVE,
+      name: 'synth-pres',
+      provides: { agents: [], skills: ['synth-pres'], mcp: ['synth-pres'], pipelines: [] },
+      secretBindings: [
+        {
+          mcp: 'synth-pres',
+          secretName: 'mcp-token',
+          secretId: 'sec_1',
+          vaultName: 'mcp-token',
+          ownedByPack: false,
+        },
+      ],
+    }
+    mocks.getPacks.mockResolvedValue([packBound])
+
+    const container = await renderSettings()
+    await flush()
+
+    expect(byTestId(container, 'addons-pack-secrets-synth-pres')).toBeNull()
+    expect(container.textContent).toContain('mcp-token')
   })
 })

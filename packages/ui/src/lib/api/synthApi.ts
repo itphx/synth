@@ -466,6 +466,8 @@ export type {
   PackInstallation,
   PacksListResponse,
   PackApprovalResult,
+  PackSecretPending,
+  PackSecretBinding,
 } from './packs'
 export type {
   PipelineInstanceStatus,

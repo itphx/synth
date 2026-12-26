@@ -102,6 +102,7 @@ export * from './command-audit.js';
 export * from './analytics.js';
 // ADR-086/ADR-090: единый манифест расширения `synth.pack` — типы и zod-схемы
 export * from './pack.js';
+export * from './pack-mcp.js';
 // ADR-090: semver-матчер диапазонов версий (host/контракты расширения)
 export * from './semver.js';
 // ADR-090: журнал аудита плагинов — отдельный тип и отдельный scope

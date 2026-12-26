@@ -35,6 +35,8 @@ import {
 import type { PackSettingsField, PackSettingsFieldType, PackSettingsSchema } from './settings-schema.js';
 import { CATALOG_TRUST_LEVELS, catalogTrustLevelSchema, trustLevelRank } from './trust.js';
 import { ToolCapability } from './tools.js';
+import { packMcpProvidesSchema, validatePackMcpAuth } from './pack-mcp.js';
+import type { PackMcpProvide } from './pack-mcp.js';
 
 // ADR-160 (Ф5): `provides.settings` — упрощённая JSON-Schema настроек плагина.
 // Определение вынесено в `settings-schema.ts` (объём), здесь — реэкспорт для
@@ -131,28 +133,6 @@ export const packHostSchema = z
   .refine(isPackHostRange, 'диапазон версий host: semver-range (например, ^0.9.0)');
 
 // --- Вклады (`provides`) ---
-
-/**
- * MCP-предоставление: MCP-сервер, который расширение регистрирует в инстансе
- * (ADR-071). `transport: 'http'` — сервер в контуре расширения (адрес собирается
- * из `url`/`port`+`path`), `transport: 'stdio'` — локальный процесс.
- */
-export const packMcpProvideSchema = z.object({
-  /** Имя MCP-сервера (как в реестре MCP). */
-  name: z.string().min(1),
-  transport: z.enum(['http', 'stdio']),
-  /** Порт HTTP-сервера. */
-  port: z.number().int().positive().optional(),
-  /** Путь HTTP-сервера (может быть шаблоном, напр. `/mcp/{tenant}`). */
-  path: z.string().min(1).optional(),
-  /** Полный URL HTTP-сервера. */
-  url: z.string().min(1).optional(),
-  /** Человекочитаемое описание. */
-  description: z.string().optional(),
-  /** Заголовки HTTP-сервера (без секретов — инвариант 13). */
-  headers: z.record(z.string(), z.string()).optional(),
-});
-export type PackMcpProvide = z.infer<typeof packMcpProvideSchema>;
 
 /**
  * Метаданные скилла в манифесте. Блок `metadata.synth` (ADR-126 §9:
@@ -260,18 +240,6 @@ export const packPipelineProvideSchema = z.object({
     .optional(),
 });
 export type PackPipelineProvide = z.infer<typeof packPipelineProvideSchema>;
-
-/**
- * `provides.mcp` — массив MCP-серверов **или** одиночный объект.
- *
- * Объектная форма — обратная совместимость: уже выпущенные манифесты
- * (`synth-media`, `synth-gateway-telegram`) объявляют `provides.mcp` объектом.
- * Форма нормализуется в массив, чтобы один пак мог регистрировать несколько
- * MCP-серверов; `normalizePackProvides` делает то же для сырого JSON.
- */
-export const packMcpProvidesSchema = z
-  .union([z.array(packMcpProvideSchema), packMcpProvideSchema])
-  .transform((value) => (Array.isArray(value) ? value : [value]));
 
 // --- Вклады плагина (ADR-090) ---
 
@@ -1022,6 +990,10 @@ export function validatePackManifest(manifest: unknown): string[] {
         `provides.mcp[${index}]: неизвестный транспорт MCP «${transport}» (допустимо: http|stdio)`,
       );
     }
+
+    // ADR-105/ADR-164: заголовки с секретами и `auth` — общий шов модуля
+    // `pack-mcp-auth.ts` (ссылка на секрет vault по имени, без значения).
+    validatePackMcpAuth(item, index, manifest.name, problems);
   });
 
   // Скиллы: имя + путь, дубликаты имён.

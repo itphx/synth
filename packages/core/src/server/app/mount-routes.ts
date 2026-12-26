@@ -1914,6 +1914,12 @@ export function mountStandaloneRoutes(
       authorityPolicy: deps.storageContext.authorityPolicy,
       registerAgent: (agent) => agentRegistry.register(agent),
       unregisterAgent: (id) => agentRegistry.unregister(id),
+      // ADR-163: секретный доступ MCP-серверов пакета — секреты только в vault
+      // (`provides.mcp[].auth` — ссылка по имени); после правок реестра MCP
+      // менеджер перечитывает карты, в журнал — `scope:'vault'` без значений.
+      secrets: deps.storageContext.secrets,
+      syncMcpManager: () => syncMcpManagerFromRegistry(mcpManager, deps.mcpRegistryStore),
+      ...(securityAudit ? { securityAudit } : {}),
     },
     {
       // Инвариант 27: успешная мутация реестра пакетов видна второму клиенту

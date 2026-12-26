@@ -1222,12 +1222,22 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
         const user = c.get('user') as { id?: string } | undefined;
         return user?.id;
       },
+      // ADR-163: секретный доступ MCP-серверов пакета — секреты только в vault
+      // (`provides.mcp[].auth` — ссылка по имени); после правок реестра MCP
+      // менеджер перечитывает карты, в журнал — `scope:'vault'` без значений.
+      secrets: deps.storageContext.secrets,
+      syncMcpManager: () => syncMcpManagerFromRegistry(mcpManager, deps.mcpRegistryStore),
+      ...(securityAudit ? { securityAudit } : {}),
     },
     {
       readGuard: auth.requirePermission('ADMIN'),
       writeGuard: requireAdminRoleOrScope('automation:install'),
       approveGuard: auth.requirePermission('ADMIN'),
-      uninstallGuard: auth.requirePermission('ADMIN'),
+      // ADR-163: привязка секрета к MCP-записи пакета — только ADMIN.
+      bindSecretGuard: auth.requirePermission('ADMIN'),
+      // ADR-163 (решение владельца): снятие установки — ADMIN или установщик
+      // пакета (scope `automation:install`), чтобы пакет мог откатить сам себя.
+      uninstallGuard: requireAdminRoleOrScope('automation:install'),
       scopeGuard,
       // Инвариант 27: мутация реестра пакетов — `packs.updated`.
       onPacksChanged: packsChangedPublisher(eventBus),

@@ -40,13 +40,11 @@ export {
   packNameSchema,
   packVersionSchema,
   packHostSchema,
-  packMcpProvideSchema,
   packSkillMetadataSchema,
   packSkillProvideSchema,
   packAgentProvideSchema,
   packPipelineProvideSchema,
   packPipelineSpecDefinitionSchema,
-  packMcpProvidesSchema,
   packPluginModeSchema,
   packPermissionsSchema,
   packTrustSchema,
@@ -70,6 +68,22 @@ export {
   summarizePackAuthority,
   hasPackAuthorityContent,
 } from './types/pack.js';
+// ADR-164: вклад `provides.mcp` и секретный доступ MCP-пакета (ссылка по имени).
+export {
+  packMcpProvideSchema,
+  packMcpProvidesSchema,
+  packMcpSecretAuthSchema,
+  packMcpAuthSchema,
+  PACK_SECRET_NAME_MAX,
+  PACK_SECRET_NAME_PATTERN,
+  PACK_MCP_SECRET_KINDS,
+  packSecretVaultPrefix,
+  packSecretVaultName,
+  isPackSecretVaultName,
+  isPackSecretName,
+  validatePackMcpAuth,
+} from './types/pack-mcp.js';
+export type { PackMcpProvide, PackMcpAuth, PackMcpSecretAuth, PackMcpSecretKind } from './types/pack-mcp.js';
 export type {
   PackKind,
   PackType,
@@ -77,7 +91,6 @@ export type {
   PackProvides,
   PackAgentProvide,
   PackSkillProvide,
-  PackMcpProvide,
   PackPipelineProvide,
   PackPipelineSpecDefinition,
   PackAgentMode,

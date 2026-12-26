@@ -523,12 +523,12 @@ const WRITE_PATHS: readonly WritePath[] = [
   { file: 'server/routes/dictionaries.ts', key: 'createDictionaryRoutes DELETE /:category/:lang', resource: 'dictionaries' },
 
   // ── Пакеты расширений: `packs.updated` (инстансный канал) ─────────────
-  // Реестр установок (аддоны, ADR-086 §5) мутирует одна фабрика, write-путей
-  // три. Особенность `POST /`: установка «в карантин» (`status:
+  // Реестр установок (аддоны, ADR-086 §5, ADR-164) мутирует одна фабрика, write-путей
+  // четыре. Особенность `POST /`: установка «в карантин» (`status:
   // 'pending_approval'`, ответ 202) событие **публикует** — запись в реестре уже
   // создана и видна в списке админки, значит состав реестра изменился.
   { file: 'server/routes/packs.ts', key: 'createPacksRoutes POST /', resource: 'packs' },
-  { file: 'server/routes/packs.ts', key: 'createPacksRoutes POST /:name/approve', resource: 'packs' },
+  { file: 'server/routes/packs.ts', key: 'createPacksRoutes POST /:name/approve', resource: 'packs' }, { file: 'server/routes/packs.ts', key: 'createPacksRoutes POST /:name/bind-secret', resource: 'packs' },
   { file: 'server/routes/packs.ts', key: 'createPacksRoutes DELETE /:name', resource: 'packs' },
 
   // ── Плагины слоя расширений: `plugins.updated` (инстансный канал) ──────

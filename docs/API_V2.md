@@ -3572,17 +3572,31 @@ RBAC/скоуп и i18n задаются через `opts` (`readGuard`/`writeGu
 
 | Метод | Путь | Сборка | RBAC (managed) | Назначение / req-resp |
 |---|---|---|---|---|
-| GET | `/api/v2/packs` | оба | ADMIN / auth | Список установок `{packs}`: имя, версия, `kind`, `status` (`active\|pending_approval\|disabled`), `requiresApproval`, `provides` (id'ы агентов/скиллов/MCP/пайплайнов), `installedBy`, `authority` (сводка контента полномочий — если пакет приносит `provides.authority`) |
+| GET | `/api/v2/packs` | оба | ADMIN / auth | Список установок `{packs}`: имя, версия, `kind`, `status` (`active\|pending_approval\|disabled`), `requiresApproval`, `provides` (id'ы агентов/скиллов/MCP/пайплайнов), `installedBy`, `authority` (сводка контента полномочий — если пакет приносит `provides.authority`), `secretBindings` (ADR-164: привязанные секреты — ссылки), `pendingSecretBindings` (ждут привязки) |
 | GET | `/api/v2/packs/:name` | оба | ADMIN / auth | Одна установка (включая сырой манифест и файлы пакета); `authority` — сводка контента полномочий |
-| POST | `/api/v2/packs` | оба | ADMIN **или** scope `automation:install` | Установка: тело `{manifest, files}` (манифест + карта файлов пакета). Некорректный манифест → 400 `VALIDATION_ERROR` со списком `problems`; нехватка файлов → 400. → **201** `{installed: true, requiresApproval: false, name, version, provides}`; пакет с capability-грантами, пайплайнами, расписаниями или **контентом полномочий** (`provides.authority`) → **202** `{installed: false, requiresApproval: true, authority?, …}` (фактическая установка **не** выполняется) |
-| POST | `/api/v2/packs/:name/approve` | оба | **только ADMIN** | Одобрение пакета в статусе `pending_approval` → 200 `{installed: true, authority?, authorityActivation?, …}`; нет записи → 404; статус не `pending_approval` → 409 `CONFLICT` |
-| DELETE | `/api/v2/packs/:name` | оба | **только ADMIN** | Снятие установки вместе с поставленными артефактами (агент + роль, скилл, MCP-запись, определение пайплайна, порождённые правила) → 204; идемпотентно (нет пакета — тоже 204). Из политики полномочий инстанса убираются **роли и привязки агентов**, принесённые пакетом (идемпотентно) |
+| POST | `/api/v2/packs` | оба | ADMIN **или** scope `automation:install` | Установка: тело `{manifest, files, secretValues?}` (манифест + карта файлов пакета + **write-only** значения секретов `provides.mcp[].auth` — ADR-164, только для объявленных имён; в реестр/лог/ответ значения не попадают). Некорректный манифест → 400 `VALIDATION_ERROR` со списком `problems`; нехватка файлов → 400. → **201** `{installed: true, requiresApproval: false, name, version, provides, pendingSecretBindings?}`; пакет с capability-грантами, пайплайнами, расписаниями или **контентом полномочий** (`provides.authority`) → **202** `{installed: false, requiresApproval: true, authority?, …}` (фактическая установка **не** выполняется) |
+| POST | `/api/v2/packs/:name/approve` | оба | **только ADMIN** | Одобрение пакета в статусе `pending_approval` → 200 `{installed: true, authority?, authorityActivation?, pendingSecretBindings?, …}`; тело — необязательное `{secretValues?}` (ADR-164: значения секретов пакета, write-only); нет записи → 404; статус не `pending_approval` → 409 `CONFLICT` |
+| POST | `/api/v2/packs/:name/bind-secret` | оба | **только ADMIN** | ADR-164: привязка секрета vault к MCP-записи пакета: тело `{mcp, secretId? \| secretName?}` (instance-скоуп, секрет обязан быть `state: 'active'`). Запись реестра получает `auth: {kind:'secret', secretId, scope:'instance'}`, включается; привязка — в `secretBindings`, pending снимается. → 200 `{bound: true, name, mcp, secretId, secretName}`; секрет не найден → 404 `SECRET_NOT_FOUND`; `pending`/`revoked`/`expired` → 409 `SECRET_NOT_ACTIVE`; пакет/`mcp` не объявлены → 400/404 |
+| DELETE | `/api/v2/packs/:name` | оба | **ADMIN или scope `automation:install`** (ADR-164: пакет может откатить сам себя) | Снятие установки вместе с поставленными артефактами (агент + роль, скилл, MCP-запись, определение пайплайна, порождённые правила) → 204; идемпотентно (нет пакета — тоже 204). Из политики полномочий инстанса убираются **роли и привязки агентов**, принесённые пакетом (идемпотентно). **Пакетные секреты** (`secretBindings[].ownedByPack`) отзываются и удаляются; привязанный администратором «обычный» секрет остаётся |
 
 **Одобрение.** Пакет требует подтверждения администратора, если он выдаёт агенту непустые
 `capabilities`, объявляет пайплайны (порождаемые правила маршрутизации), расписания или приносит
 **контент полномочий** (`provides.authority` — роли/действия/цели/агенты; ADR-106 Ф5). Ответ
 **202** — не ошибка: фактическую установку выполняет `POST /api/v2/packs/:name/approve` (по
 сохранённым в реестре манифесту и файлам — обойти проверку целостности манифеста нельзя).
+
+**Секреты MCP-серверов пакета (ADR-164).** В манифесте `provides.mcp[].auth` —
+только **ссылка по имени**, значения там нет (инвариант 13):
+`{ kind: 'secret', secretName, secretKind?: 'token' | 'basic', header?, prefix? }` (для
+`transport: 'http'`). При установке `secretValues[secretName]` (write-only) → ядро заводит
+(или ротирует) запись vault с каноническим именем `pack-<слаг>-<хеш8>-<secretName>` и ставит
+`config.auth = { kind: 'secret', secretId, scope: 'instance' }` (вариант A); если значения нет,
+но у установщика есть право на instance-секрет (ADMIN/LEAD) — привязывается существующая запись
+(B); иначе MCP-запись создаётся **выключенной** и попадает в `pendingSecretBindings`
+(`reason: secret_not_found | binding_not_allowed`) до `POST /packs/:name/bind-secret`.
+Уже привязанный секрет переиспользуется только при том же URL записи: смена URL без нового
+значения → `pending` (секрет не уводится на чужой адрес). Значение не попадает ни в
+`packs.json`, ни в ответ, ни в лог/аудит — только `secretId` и имена.
 
 **Контент полномочий (ADR-106 Ф5).** Пакет с ролями идёт на одобрение **по существу**: администратор
 видит, **что** пакет приносит. В ответах (`GET /packs`, `GET /packs/:name`, `POST /packs` (202),
@@ -3615,7 +3629,7 @@ RBAC/скоуп и i18n задаются через `opts` (`readGuard`/`writeGu
 ролевые промпты, пайплайны, порождаемые пакетом правила маршрутизации и расписания (на
 ресурсных гейтах заменяет `routes:write`/`schedules:write`; `addons:install` создание агентов
 **не** открывает). Гейты: `requireScopeOrAdminRole` (core), `requireAdminRoleOrScope` (backend).
-Одобрение и снятие — только роль ADMIN (они снимают чужие артефакты инстанса).
+Одобрение — только роль ADMIN; снятие — ADMIN или установщик (scope `automation:install`, ADR-164).
 
 ### 5.34 Пайплайны — `/api/v2/pipelines` (оба, ADR-100/ADR-051)
 

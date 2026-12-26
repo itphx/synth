@@ -86,6 +86,35 @@ export interface PackAuthoritySummary {
   }
 }
 
+/**
+ * ADR-164: секрет пакета, который ещё нужно привязать к MCP-записи.
+ *
+ * `reason`: `secret_not_found` — записи vault с таким именем нет (нужно
+ * завести секрет и привязать), `binding_not_allowed` — секрет есть, но у
+ * установщика не было права его привязать (нужен ADMIN).
+ */
+export interface PackSecretPending {
+  /** Имя MCP-записи, которая ждёт привязки. */
+  mcp: string
+  /** Логическое имя секрета из манифеста (`provides.mcp[].auth.secretName`). */
+  secretName: string
+  reason: 'secret_not_found' | 'binding_not_allowed'
+}
+
+/**
+ * ADR-164: привязанный секрет пакета (ссылка; значения здесь нет — оно в vault).
+ */
+export interface PackSecretBinding {
+  mcp: string
+  secretName: string
+  /** id записи vault. */
+  secretId: string
+  /** Имя записи vault. */
+  vaultName: string
+  /** `true` — запись vault заведена установкой пакета (снимается вместе с ним). */
+  ownedByPack: boolean
+}
+
 /** Запись реестра установок пакетов расширений (ADR-086 §5). */
 export interface PackInstallation {
   /** Имя пакета — уникально в инстансе, ключ записи. */
@@ -114,6 +143,10 @@ export interface PackInstallation {
    * подробного состава ролей и грантов (`provides.authority.roles[].grants`).
    */
   manifest?: unknown
+  /** ADR-164: привязанные секреты пакета (ссылки, без значений). */
+  secretBindings?: PackSecretBinding[]
+  /** ADR-164: секреты пакета, ожидающие привязки (MCP-записи выключены). */
+  pendingSecretBindings?: PackSecretPending[]
   /** ISO-время установки. */
   installedAt: string
   /** ISO-время последней записи. */
@@ -162,5 +195,20 @@ export const packsApi = {
   /** DELETE /packs/:name — снятие установки вместе с поставленными артефактами (ADMIN). */
   async uninstallPack(name: string): Promise<void> {
     await fetchJSON<void>(`${BASE_URL}/packs/${encodeURIComponent(name)}`, { method: 'DELETE' })
+  },
+
+  /**
+   * POST /packs/:name/bind-secret — привязка секрета vault к MCP-записи пакета
+   * (ADR-164, только ADMIN). Секрет задаётся `secretId` или `secretName`
+   * (instance-скоуп); значение секрета в теле не передаётся никогда.
+   */
+  async bindPackSecret(
+    name: string,
+    body: { mcp: string; secretId?: string; secretName?: string },
+  ): Promise<{ bound: boolean; name: string; mcp: string; secretId: string; secretName: string }> {
+    return fetchJSON<{ bound: boolean; name: string; mcp: string; secretId: string; secretName: string }>(
+      `${BASE_URL}/packs/${encodeURIComponent(name)}/bind-secret`,
+      { method: 'POST', body: JSON.stringify(body) },
+    )
   },
 }

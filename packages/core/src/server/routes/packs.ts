@@ -4,7 +4,6 @@ import type { createMiddleware } from 'hono/factory';
 import {
   packAuthorityProvidesSchema,
   packManifestSchema,
-  pipelineDefinitionSchema,
   summarizePackAuthority,
   trustLevelRank,
   validatePackManifest,
@@ -14,13 +13,8 @@ import {
 import type {
   AgentDefinition,
   CatalogTrustLevel,
-  McpServerConfig,
-  PackAgentProvide,
   PackAuthoritySummary,
   PackManifest,
-  PackMcpProvide,
-  PackPipelineProvide,
-  PackSkillProvide,
   ToolCapability,
 } from '@itphx/synth-shared';
 import type { AuthorityPolicyRepository } from '../../storage/ports/authority-policy-repository.js';
@@ -31,11 +25,15 @@ import type {
   PackInstallation,
   PackInstallationProvides,
   PackRepository,
+  PackSecretBinding,
+  PackSecretPending,
 } from '../../storage/ports/pack-repository.js';
 import type {
   PipelineDefinitionRecord,
   PipelineRepository,
 } from '../../storage/ports/pipeline-repository.js';
+import type { SecurityAuditRepository } from '../../storage/ports/security-audit-repository.js';
+import type { VaultSecretRepository } from '../../storage/ports/vault-secret-repository.js';
 import {
   activatePackAuthority,
   deactivatePackAuthority,
@@ -45,6 +43,28 @@ import { requireScopeOrAdminRole } from '../service-scope.js';
 import type { ScopeGuardFactory } from '../service-scope.js';
 import { info } from '../../logger.js';
 import type { PacksChangedHook } from '../../events/packs-events.js';
+import {
+  bindSecretToPack,
+  installPackMcp,
+  installSecretsContextFor,
+  secretValueProblems,
+  uninstallPackSecrets,
+  type InstallSecretsContext,
+} from './pack-mcp.js';
+import {
+  isSafeRoleFileName,
+  normalizePackPath,
+  packRuleId,
+  packRuleNamePrefix,
+  planProvides,
+  preparePack,
+  rawList,
+  rawProvides,
+  readInstallBody,
+  resolvePipelineDefinition,
+  roleFileName,
+  type PreparedPack,
+} from './pack-manifest.js';
 
 /**
  * ADR-086 §5 / PROP-068/ADR-090: **установка пакета расширения** — одна
@@ -176,6 +196,20 @@ export interface PacksRoutesDeps {
   unregisterAgent?: (id: string) => void;
   /** id текущего пользователя (владелец установки) — опционально. */
   resolveUserId?: (c: Context) => string | undefined;
+  /**
+   * ADR-163: порт секретов vault — секретный доступ MCP-серверов пакета
+   * (`provides.mcp[].auth`). Не задан — секретный доступ пакетам недоступен
+   * (MCP-запись создаётся в ожидании привязки, значение принять некуда).
+   */
+  secrets?: VaultSecretRepository;
+  /**
+   * ADR-163: перечитать конфигурацию MCP-менеджера после правок реестра
+   * (`syncMcpManagerFromRegistry`). Без него подхват нового сервера и
+   * привязанного секрета произойдёт только после рестарта/переподключения.
+   */
+  syncMcpManager?: () => Promise<void>;
+  /** ADR-163: журнал безопасности (`scope:'vault'`) — мутации секретов пакета без значений. */
+  securityAudit?: SecurityAuditRepository;
 }
 
 export interface PacksRoutesOptions {
@@ -185,7 +219,15 @@ export interface PacksRoutesOptions {
   writeGuard?: Middleware;
   /** Guard на одобрение пакета (только ADMIN). */
   approveGuard?: Middleware;
-  /** Guard на снятие установки (только ADMIN). */
+  /**
+   * Guard на привязку секрета к MCP-записи пакета (ADR-163, только ADMIN).
+   * Не задан — как `approveGuard`.
+   */
+  bindSecretGuard?: Middleware;
+  /**
+   * Guard на снятие установки (по умолчанию — как `writeGuard`; ADR-163:
+   * установщик пакета может снять свой пакет, если у него есть scope).
+   */
   uninstallGuard?: Middleware;
   /**
    * ADR-052: scope-гейт service-key для установки — зонтичный
@@ -237,265 +279,13 @@ export interface PackInstallResult {
    * политики не подключён или пакет полномочий не приносит.
    */
   authorityActivation?: PackAuthorityActivationSummary;
+  /**
+   * ADR-163: секреты пакета, которые ещё не привязаны (MCP-записи ждут
+   * привязки; `POST /api/v2/packs/:name/bind-secret` — под ADMIN).
+   */
+  pendingSecretBindings?: PackSecretPending[];
   /** Нефатальные замечания (пропущенные вклады и т.п.). */
   problems?: string[];
-}
-
-/** Нормализация пути файла пакета: без ведущих `./` и `/`. */
-function normalizePackPath(path: string): string {
-  return path.replace(/^\.\//, '').replace(/^\/+/, '');
-}
-
-/**
- * Стабильный id правила маршрутизации для шага пайплайна.
- *
- * Имя пакета может быть scoped npm-именем (`@scope/name`), а id правила не
- * допускает `/` и `\` (защита от path traversal в `RouteRuleStore`), поэтому
- * небезопасные символы заменяются на `-`. Человекочитаемое имя правила
- * (`pack:<pack>:<pipeline>:<step>`) сохраняется как есть — по нему же
- * выполняется каскадное удаление при снятии пакета.
- */
-function packRuleId(packName: string, pipelineId: string, stepId: string): string {
-  const safe = (value: string): string =>
-    value
-      .replace(/[^A-Za-z0-9._-]+/g, '-')
-      .replace(/\.{2,}/g, '.')
-      .replace(/^[-.]+/, '');
-  return `pack-${safe(packName)}-${safe(pipelineId)}-${safe(stepId)}`;
-}
-
-/** Префикс имён правил, порождённых пакетом. */
-function packRuleNamePrefix(packName: string): string {
-  return `pack:${packName}:`;
-}
-
-/** Имя файла роли агента — тот же дефолт, что в `createAgentRoutes`. */
-function roleFileName(agentId: string, contextFile?: string): string {
-  return contextFile || `${agentId.toUpperCase()}.md`;
-}
-
-/**
- * Имя файла роли — «плоское» (без путей и `..`): файл пишется в
- * `{dataDir}/context/roles/`, и имя с путём ушло бы за пределы каталога.
- */
-function isSafeRoleFileName(name: string): boolean {
-  if (!name || name === '.' || name === '..') return false;
-  if (name.includes('..') || name.includes('/') || name.includes('\\')) return false;
-  return true;
-}
-
-/** Тело запроса установки (сырое). */
-interface PackInstallBody {
-  manifest?: unknown;
-  files?: Record<string, unknown>;
-}
-
-/**
- * Разбор тела установки: манифест (сырой объект) + карта файлов.
- * Неизвестные/нестроковые файлы отбрасываются (в лог не попадают).
- */
-function readInstallBody(body: unknown): { manifest: unknown; files: Record<string, string> } {
-  const raw = (typeof body === 'object' && body !== null && !Array.isArray(body)
-    ? body
-    : {}) as PackInstallBody;
-  const manifest = raw.manifest;
-  const files: Record<string, string> = {};
-  if (typeof raw.files === 'object' && raw.files !== null && !Array.isArray(raw.files)) {
-    for (const [path, content] of Object.entries(raw.files)) {
-      if (typeof content !== 'string') continue;
-      files[normalizePackPath(path)] = content;
-    }
-  }
-  return { manifest, files };
-}
-
-/**
- * Сырые (не схемой обрезанные) вклады пакета — нужны для полей, которых нет в
- * контракте манифеста (`provides.agents[].contextFile`, `provides.mcp[].command`).
- * Отсутствие — не ошибка (схема обязательных полей не требует).
- */
-function rawProvides(manifest: unknown): Record<string, unknown> {
-  if (typeof manifest !== 'object' || manifest === null || Array.isArray(manifest)) return {};
-  const provides = (manifest as { provides?: unknown }).provides;
-  if (typeof provides !== 'object' || provides === null || Array.isArray(provides)) return {};
-  return provides as Record<string, unknown>;
-}
-
-/**
- * Массив объектов из сырого поля `provides`.
- *
- * Legacy-форма (`provides.mcp` — одиночный объект, как у уже выпущенных
- * манифестов `synth-media`/`synth-gateway-telegram`) разворачивается в массив
- * — так же, как это делает `normalizePackProvides` в shared.
- */
-function rawList(provides: Record<string, unknown>, key: string): Record<string, unknown>[] {
-  const value = provides[key];
-  if (Array.isArray(value)) {
-    return value.filter(
-      (item): item is Record<string, unknown> =>
-        typeof item === 'object' && item !== null && !Array.isArray(item),
-    );
-  }
-  if (typeof value === 'object' && value !== null) {
-    return [value as Record<string, unknown>];
-  }
-  return [];
-}
-
-/**
- * Подготовленный пакет: нормализованный манифест + сырые вклады.
- *
- * Нормализованный манифест — результат `packManifestSchema` (legacy-форма
- * `provides.mcp` уже развёрнута в массив, списки дополнены дефолтами).
- * Сырые вклады нужны для полей, которых нет в контракте манифеста
- * (`provides.agents[].contextFile`, `provides.mcp[].command`) — они
- * сопоставляются с нормализованными по индексу.
- */
-interface PreparedPack {
-  /** Нормализованный манифест (после zod-парсинга). */
-  manifest: PackManifest;
-  /** Сырые вклады `agents`/`mcp` (по индексу). */
-  raw: { agents: Record<string, unknown>[]; mcp: Record<string, unknown>[] };
-}
-
-/**
- * Нормализация манифеста пакета. `null` — манифест не проходит схему
- * (проблемы уже перечислены вызывающей стороной).
- */
-function preparePack(raw: unknown): PreparedPack | null {
-  const parsed = packManifestSchema.safeParse(raw);
-  if (!parsed.success) return null;
-  const provides = rawProvides(raw);
-  return {
-    manifest: parsed.data as PackManifest,
-    raw: {
-      agents: rawList(provides, 'agents'),
-      mcp: rawList(provides, 'mcp'),
-    },
-  };
-}
-
-/** Конфиг MCP-сервера из вклада пакета (`null` — запись невозможна). */
-function buildMcpConfig(
-  provide: PackMcpProvide,
-  raw: Record<string, unknown> | undefined,
-): { config: McpServerConfig } | { problem: string } {
-  if (provide.transport === 'http') {
-    const url = provide.url
-      ?? (provide.port
-        ? `http://127.0.0.1:${provide.port}${provide.path ?? ''}`
-        : undefined);
-    if (!url) {
-      return { problem: `MCP «${provide.name}»: не задан url/port — запись пропущена` };
-    }
-    return {
-      config: {
-        type: 'http',
-        url,
-        ...(provide.description ? { description: provide.description } : {}),
-        ...(provide.headers && Object.keys(provide.headers).length > 0
-          ? { headers: provide.headers }
-          : {}),
-      },
-    };
-  }
-  // stdio: команда в контракте манифеста отсутствует — берём из сырого вклада.
-  const command = raw && typeof raw.command === 'string' ? raw.command : undefined;
-  if (!command) {
-    return {
-      problem: `MCP «${provide.name}»: stdio-сервер без команды — запись пропущена`,
-    };
-  }
-  const args = raw && Array.isArray(raw.args)
-    ? raw.args.filter((a): a is string => typeof a === 'string')
-    : undefined;
-  const env = raw && typeof raw.env === 'object' && raw.env !== null && !Array.isArray(raw.env)
-    ? Object.fromEntries(
-        Object.entries(raw.env as Record<string, unknown>).filter(
-          (entry): entry is [string, string] => typeof entry[1] === 'string',
-        ),
-      )
-    : undefined;
-  return {
-    config: {
-      type: 'stdio',
-      command,
-      ...(args && args.length > 0 ? { args } : {}),
-      ...(env && Object.keys(env).length > 0 ? { env } : {}),
-      ...(provide.description ? { description: provide.description } : {}),
-    },
-  };
-}
-
-/**
- * Определение пайплайна без служебных timestamps (то, что кладём в порт;
- * `createdAt`/`updatedAt` проставляются при сохранении).
- */
-type PipelineDefinitionInput = Omit<PipelineDefinitionRecord, 'createdAt' | 'updatedAt'>;
-
-/**
- * Определение пайплайна из вклада пакета: inline `definition` либо файл `path`.
- *
- * Файл — JSON или YAML. YAML разбирается **общим** frontmatter-парсером
- * (`parseFrontmatter` в shared, внутри — js-yaml): новой зависимости в core
- * нет (ADR-126 §14 — тот же приём у bundles).
- */
-function resolvePipelineDefinition(
-  provide: PackPipelineProvide,
-  files: Record<string, string>,
-): { definition: PipelineDefinitionInput } | { problem: string } {
-  if (provide.definition) {
-    return { definition: provide.definition as PipelineDefinitionInput };
-  }
-  if (!provide.path) {
-    return { problem: `Пайплайн «${provide.id}»: не задан definition/path` };
-  }
-  const raw = files[normalizePackPath(provide.path)];
-  if (raw === undefined) {
-    return { problem: `Пайплайн «${provide.id}»: файл «${provide.path}» не найден в пакете` };
-  }
-  const parsed = parsePipelineFile(raw);
-  if ('problem' in parsed) {
-    return { problem: `Пайплайн «${provide.id}»: ${parsed.problem}` };
-  }
-  return { definition: parsed.definition };
-}
-
-/** Разбор файла определения пайплайна (JSON или YAML). */
-function parsePipelineFile(
-  raw: string,
-): { definition: PipelineDefinitionInput } | { problem: string } {
-  const trimmed = raw.trim();
-  let data: unknown;
-  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
-    try {
-      data = JSON.parse(trimmed);
-    } catch (err) {
-      return { problem: `некорректный JSON (${err instanceof Error ? err.message : String(err)})` };
-    }
-  } else {
-    // YAML: общий frontmatter-парсер shared (js-yaml внутри) — новая зависимость
-    // в core не появляется. Невалидный YAML → issues, а не исключение.
-    const wrapped = trimmed.startsWith('---') ? raw : `---\n${raw}\n---\n`;
-    const fm = parseFrontmatter(wrapped);
-    if (fm.issues.length > 0) {
-      return { problem: `некорректный YAML (${fm.issues[0]?.message ?? 'ошибка разбора'})` };
-    }
-    data = fm.data;
-  }
-  if (typeof data !== 'object' || data === null || Array.isArray(data)) {
-    return { problem: 'определение пайплайна — не объект' };
-  }
-  // Контракт определения — общий (`pipelineDefinitionSchema`, ADR-051/ADR-100).
-  const parsed = pipelineDefinitionSchema.safeParse(data);
-  if (!parsed.success) {
-    const first = parsed.error.issues[0];
-    const path = first?.path.join('.') ?? '';
-    return {
-      problem: `некорректное определение пайплайна${path ? ` (${path})` : ''}: ${first?.message ?? 'ошибка валидации'}`,
-    };
-  }
-  return { definition: parsed.data as PipelineDefinitionInput };
 }
 
 /**
@@ -517,17 +307,12 @@ export function createPacksRoutes(
   const readGuard: Middleware = opts.readGuard ?? auth.requireAuth;
   const writeGuard: Middleware = opts.writeGuard ?? auth.requireAuth;
   const approveGuard: Middleware = opts.approveGuard ?? auth.requireAuth;
+  const bindSecretGuard: Middleware = opts.bindSecretGuard ?? approveGuard;
   const uninstallGuard: Middleware = opts.uninstallGuard ?? auth.requireAuth;
   // ADR-052: scope-гейт service-key (установщик пакета).
   const scoped = opts.scopeGuard ?? requireScopeOrAdminRole;
   // Инвариант 27: успешная мутация реестра пакетов видна второму клиенту.
   const onPacksChanged = opts.onPacksChanged;
-
-  /** Результат фактической установки (идемпотентный upsert). */
-  interface InstallOutcome {
-    provides: PackInstallationProvides;
-    problems: string[];
-  }
 
   /** Установка скиллов пакета (ADR-126 §9/§9). */
   async function installSkills(
@@ -585,44 +370,14 @@ export function createPacksRoutes(
     return installed;
   }
 
-  /** Установка MCP-серверов пакета (ADR-071 §2.5). */
-  async function installMcp(
-    prepared: PreparedPack,
-    problems: string[],
-  ): Promise<string[]> {
-    const manifest = prepared.manifest;
-    const installed: string[] = [];
-    const rawMcp = prepared.raw.mcp;
-    for (const [index, provide] of manifest.provides.mcp.entries()) {
-      const raw = rawMcp[index];
-      const built = buildMcpConfig(provide, raw);
-      if ('problem' in built) {
-        problems.push(built.problem);
-        continue;
-      }
-      // `enabledByDefault: true` — иначе сервер не попадёт в дефолты новых
-      // сессий (ADR-071 §2.4, `toDefaultServers`).
-      const config = { ...built.config, enabledByDefault: true };
-      const existing = await deps.mcpRegistry.getByName(provide.name);
-      if (existing) {
-        await deps.mcpRegistry.update(existing.id, {
-          config,
-          origin: 'instance',
-          enabled: true,
-          enabledByDefault: true,
-        });
-      } else {
-        await deps.mcpRegistry.add({
-          name: provide.name,
-          config,
-          origin: 'instance',
-          enabled: true,
-          enabledByDefault: true,
-        });
-      }
-      installed.push(provide.name);
-    }
-    return installed;
+  /** Результат фактической установки (идемпотентный upsert). */
+  interface InstallOutcome {
+    provides: PackInstallationProvides;
+    problems: string[];
+    /** ADR-163: привязанные секреты пакета (ссылки). */
+    secretBindings: PackSecretBinding[];
+    /** ADR-163: секреты, которые ещё нужно привязать. */
+    pendingSecretBindings: PackSecretPending[];
   }
 
   /**
@@ -775,13 +530,27 @@ export function createPacksRoutes(
   async function performInstall(
     prepared: PreparedPack,
     files: Record<string, string>,
+    secretsCtx: InstallSecretsContext,
+    prevInstall: PackInstallation | null,
   ): Promise<InstallOutcome> {
     const problems: string[] = [];
     const skills = await installSkills(prepared, files, problems);
-    const mcp = await installMcp(prepared, problems);
+    const mcp = await installPackMcp(
+      deps,
+      prepared.manifest,
+      prepared.raw.mcp,
+      problems,
+      secretsCtx,
+      prevInstall,
+    );
     const agents = await installAgents(prepared, files, problems);
     const pipelines = await installPipelines(prepared, files, problems);
-    return { provides: { agents, skills, mcp, pipelines }, problems };
+    return {
+      provides: { agents, skills, mcp: mcp.installed, pipelines },
+      problems,
+      secretBindings: mcp.bindings,
+      pendingSecretBindings: mcp.pending,
+    };
   }
 
   /**
@@ -930,6 +699,12 @@ export function createPacksRoutes(
           requiresApproval: pack.requiresApproval,
           provides: pack.provides,
           ...(authority ? { authority } : {}),
+          ...(pack.secretBindings && pack.secretBindings.length > 0
+            ? { secretBindings: pack.secretBindings }
+            : {}),
+          ...(pack.pendingSecretBindings && pack.pendingSecretBindings.length > 0
+            ? { pendingSecretBindings: pack.pendingSecretBindings }
+            : {}),
           installedAt: pack.installedAt,
           updatedAt: pack.updatedAt,
           ...(pack.installedBy ? { installedBy: pack.installedBy } : {}),
@@ -952,7 +727,7 @@ export function createPacksRoutes(
   // POST /api/v2/packs — установка пакета расширения.
   app.post('/', writeGuard, scoped('automation:install'), async (c) => {
     const body = await c.req.json().catch(() => ({}));
-    const { manifest: rawManifest, files } = readInstallBody(body);
+    const { manifest: rawManifest, files, secretValues, secretValuesProblems } = readInstallBody(body);
 
     const problems = manifestProblems(rawManifest);
     if (problems.length > 0) {
@@ -984,6 +759,24 @@ export function createPacksRoutes(
             code: 'VALIDATION_ERROR',
             message: messages.missingFile(c),
             problems: missing,
+          },
+        },
+        400,
+      );
+    }
+
+    // ADR-163: значения секретов пакета — только для объявленных манифестом имён.
+    const secretProblems = [
+      ...secretValuesProblems,
+      ...secretValueProblems(manifest, secretValues),
+    ];
+    if (secretProblems.length > 0) {
+      return c.json(
+        {
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: messages.invalidBody(c),
+            problems: secretProblems,
           },
         },
         400,
@@ -1037,7 +830,13 @@ export function createPacksRoutes(
       );
     }
 
-    const outcome = await performInstall(prepared, files);
+    const prevRecord = await deps.packs.get(manifest.name);
+    const outcome = await performInstall(
+      prepared,
+      files,
+      installSecretsContextFor(c, secretValues, deps.resolveUserId),
+      prevRecord,
+    );
     const record: PackInstallation = {
       name: manifest.name,
       version: manifest.version,
@@ -1049,6 +848,10 @@ export function createPacksRoutes(
       provides: outcome.provides,
       manifest: rawManifest,
       files,
+      ...(outcome.secretBindings.length > 0 ? { secretBindings: outcome.secretBindings } : {}),
+      ...(outcome.pendingSecretBindings.length > 0
+        ? { pendingSecretBindings: outcome.pendingSecretBindings }
+        : {}),
       trustLevel,
       installedAt: now,
       updatedAt: now,
@@ -1059,7 +862,11 @@ export function createPacksRoutes(
       'PACKS',
       `Пакет ${manifest.name}@${manifest.version} установлен: скиллы=${outcome.provides.skills.length}, ` +
         `mcp=${outcome.provides.mcp.length}, агенты=${outcome.provides.agents.length}, ` +
-        `пайплайны=${outcome.provides.pipelines.length}`,
+        `пайплайны=${outcome.provides.pipelines.length}` +
+        (outcome.secretBindings.length > 0 ? `, секретов привязано=${outcome.secretBindings.length}` : '') +
+        (outcome.pendingSecretBindings.length > 0
+          ? `, ожидают привязки=${outcome.pendingSecretBindings.length}`
+          : ''),
     );
     // Реестр изменился — в payload только имя пакета и вид мутации (манифеста
     // и карты файлов в событии нет).
@@ -1073,6 +880,9 @@ export function createPacksRoutes(
         version: manifest.version,
         provides: outcome.provides,
         ...(authority ? { authority } : {}),
+        ...(outcome.pendingSecretBindings.length > 0
+          ? { pendingSecretBindings: outcome.pendingSecretBindings }
+          : {}),
         ...(outcome.problems.length > 0 ? { problems: outcome.problems } : {}),
       } satisfies PackInstallResult,
       201,
@@ -1098,13 +908,38 @@ export function createPacksRoutes(
       return c.json({ error: { code: 'NOT_FOUND', message: messages.packNotFound(c) } }, 404);
     }
     const files = record.files ?? {};
-    const outcome = await performInstall(prepared, files);
+    // ADR-163: при одобрении значения секретов можно передать тем же
+    // write-only полем `secretValues` (по умолчанию — пусто → привязка ADMIN'ом).
+    const approveBody = await c.req.json().catch(() => ({}));
+    const { secretValues, secretValuesProblems } = readInstallBody(approveBody);
+    const secretProblems = [
+      ...secretValuesProblems,
+      ...secretValueProblems(prepared.manifest, secretValues),
+    ];
+    if (secretProblems.length > 0) {
+      return c.json(
+        {
+          error: { code: 'VALIDATION_ERROR', message: messages.invalidBody(c), problems: secretProblems },
+        },
+        400,
+      );
+    }
+    const outcome = await performInstall(
+      prepared,
+      files,
+      installSecretsContextFor(c, secretValues, deps.resolveUserId),
+      record,
+    );
     const now = nowISO();
     await deps.packs.save({
       ...record,
       status: 'active',
       requiresApproval: false,
       provides: outcome.provides,
+      ...(outcome.secretBindings.length > 0 ? { secretBindings: outcome.secretBindings } : {}),
+      ...(outcome.pendingSecretBindings.length > 0
+        ? { pendingSecretBindings: outcome.pendingSecretBindings }
+        : {}),
       updatedAt: now,
     });
     info('PACKS', `Пакет ${name} одобрен и установлен`);
@@ -1125,9 +960,40 @@ export function createPacksRoutes(
         provides: outcome.provides,
         ...(authority ? { authority } : {}),
         ...(authorityActivation ? { authorityActivation } : {}),
+        ...(outcome.pendingSecretBindings.length > 0
+          ? { pendingSecretBindings: outcome.pendingSecretBindings }
+          : {}),
         ...(outcome.problems.length > 0 ? { problems: outcome.problems } : {}),
       } satisfies PackInstallResult,
     );
+  });
+
+  // POST /api/v2/packs/:name/bind-secret — привязка секрета vault к MCP-записи
+  // пакета (ADR-164, только ADMIN: привязка = право использования секрета).
+  app.post('/:name/bind-secret', bindSecretGuard, async (c) => {
+    const name = c.req.param('name');
+    const record = await deps.packs.get(name);
+    const prepared = record ? preparePack(record.manifest) : null;
+    if (!record || !prepared) {
+      return c.json({ error: { code: 'NOT_FOUND', message: messages.packNotFound(c) } }, 404);
+    }
+    const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+    const outcome = await bindSecretToPack({
+      deps,
+      record,
+      manifest: prepared.manifest,
+      body,
+      actorId: installSecretsContextFor(c, {}, deps.resolveUserId).actorId,
+    });
+    if (!outcome.ok) return c.json({ error: outcome.error }, outcome.status);
+    onPacksChanged?.({ packName: name, action: 'update' });
+    return c.json({
+      bound: true,
+      name,
+      mcp: outcome.mcp,
+      secretId: outcome.secretId,
+      secretName: outcome.secretName,
+    });
   });
 
   // DELETE /api/v2/packs/:name — снятие установки (только ADMIN).
@@ -1168,6 +1034,11 @@ export function createPacksRoutes(
       const entry = await deps.mcpRegistry.getByName(mcp).catch(() => null);
       if (entry) await deps.mcpRegistry.remove(entry.id).catch(() => undefined);
     }
+    if (provides.mcp.length > 0) await deps.syncMcpManager?.();
+
+    // ADR-164: пакетные секреты (каноническое имя) отзываются и удаляются;
+    // привязанный администратором «обычный» секрет (ownedByPack: false) остаётся.
+    await uninstallPackSecrets(deps, name, record);
     // Пайплайны.
     for (const pipeline of provides.pipelines) {
       await deps.pipelines.deleteDefinition(pipeline).catch(() => undefined);
@@ -1291,16 +1162,3 @@ export interface PackAuthorityActivationSummary {
   }>;
 }
 
-/**
- * Планируемые вклады пакета (для записи `pending_approval`): что пакет
- * поставит после одобрения. Фактические id установленных сущностей
- * фиксируются при фактической установке.
- */
-function planProvides(manifest: PackManifest): PackInstallationProvides {
-  return {
-    agents: manifest.provides.agents.map((agent: PackAgentProvide) => agent.id),
-    skills: manifest.provides.skills.map((skill: PackSkillProvide) => skill.name),
-    mcp: manifest.provides.mcp.map((mcp: PackMcpProvide) => mcp.name),
-    pipelines: manifest.provides.pipelines.map((p: PackPipelineProvide) => p.id),
-  };
-}

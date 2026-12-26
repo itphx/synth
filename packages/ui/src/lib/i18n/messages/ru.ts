@@ -7608,6 +7608,15 @@ export const dict = {
   'addons.packs.provides.skills': 'Скиллы',
   'addons.packs.provides.mcp': 'MCP-серверы',
   'addons.packs.provides.pipelines': 'Пайплайны',
+  'addons.packs.secretsBound': 'Секреты',
+  'addons.packs.secretPendingHint':
+    'Пакету не хватает секрета: MCP-сервер не подключён, пока секрет vault не привязан (нужны права администратора).',
+  'addons.packs.secretPendingItem': 'MCP «{mcp}» ждёт секрет «{secret}»',
+  'addons.packs.secretPick': 'Секрет vault (instance)',
+  'addons.packs.secretBind': 'Привязать',
+  'addons.packs.secretBound': 'Секрет привязан: {mcp}',
+  'addons.packs.secretBindError': 'Не удалось привязать секрет: {error}',
+  'addons.packs.secretNone': 'В vault нет активных instance-секретов — создайте секрет в разделе «Секреты»',
   'addons.pipelines.title': 'Пайплайны',
   'addons.pipelines.description':
     'Определения пайплайнов приходят из пакетов расширений; прогоны создаёт роутер по событию-триггеру.',
