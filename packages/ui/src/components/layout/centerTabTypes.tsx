@@ -17,6 +17,7 @@ import { TerminalView } from '../terminal/TerminalView'
 import { TerminalSessionView } from '../terminal/TerminalSessionView'
 import { ProcessLogTab } from '../processes/ProcessLogTab'
 import { BlockingLogTab } from '../processes/BlockingLogTab'
+import { AddonPanelTab } from '../addon/AddonPanelTab'
 
 export interface CenterTabTypeDef {
   /** Имя иконки из реестра `components/icon/Icon`. */
@@ -73,5 +74,11 @@ export const CENTER_TAB_TYPES: Record<CenterTabType, CenterTabTypeDef> = {
     // read-only поток, который читается до завершения прогона.
     render: (tab) =>
       tab.data.blockingRunId ? <BlockingLogTab tab={tab} /> : <ProcessLogTab tab={tab} />,
+  },
+  // PROP-165 §3: UI-панель аддона. Иконка по умолчанию — `rocket`; реальную
+  // (если она есть в реестре иконок Synth) таб-стрип берёт из манифеста пака.
+  'addon-panel': {
+    icon: 'rocket',
+    render: (tab) => <AddonPanelTab key={tab.id} tab={tab} />,
   },
 }

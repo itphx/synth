@@ -20,6 +20,8 @@ export type CenterTabType =
   | 'process-log'
   // ADR-076 (этап 1): diff рабочего дерева (файл / сводный / индекс).
   | 'git-diff'
+  // PROP-165 §3: UI-панель аддона (iframe под прокси Synth + postMessage-мост).
+  | 'addon-panel'
 
 export interface CenterTab {
   id: string
@@ -53,6 +55,10 @@ export interface CenterTab {
      * из дерева/панели Git переключает уже открытую вкладку.
      */
     viewMode?: FileViewMode
+    /** PROP-165 §3: имя пакета аддона (вкладка `addon-panel`). */
+    addonPack?: string
+    /** PROP-165 §3: id панели в `provides.ui.panels[]` манифеста пакета. */
+    addonPanelId?: string
   }
   editingState?: 'idle' | 'dirty' | 'saving' | 'saved' | 'error'
 }

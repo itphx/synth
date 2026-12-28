@@ -10,6 +10,7 @@ import { useAddonsStore } from '@/stores/addonsStore'
 import { Button } from '../ui/button'
 import { Icon } from '../icon/Icon'
 import { SelectContent, SelectItem } from '../ui/select'
+import { AddonPackUiSection } from './AddonPackUiSection'
 import { InfoField, SettingsPanel, SettingsSection, SelectField, Tabs } from '../ui/settings'
 import {
   synthApi,
@@ -488,6 +489,10 @@ export function AddonsSettings() {
                         <p className="text-xs text-destructive break-words">{secretsLoadError}</p>
                       )}
                     </div>
+                  )}
+
+                  {pack.ui && (
+                    <AddonPackUiSection pack={pack} canManage={canManage} onChanged={loadPacks} />
                   )}
 
                   {canManage && (

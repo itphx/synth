@@ -21,6 +21,7 @@ const SCOPES: EgressRequestScope[] = [
   'webhooks',
   'providers',
   'mcp',
+  'addons',
 ]
 const STATUSES: EgressRequestStatus[] = ['allowed', 'blocked', 'error']
 
@@ -91,7 +92,7 @@ export function EgressLogPanel() {
             <option value="">— {t('logs.egress.allScopes')} —</option>
             {SCOPES.map((value) => (
               <option key={value} value={value}>
-                {value}
+                {t(`logs.egress.scopes.${value}`)}
               </option>
             ))}
           </select>

@@ -114,6 +114,30 @@ describe('packsApi — реестр пакетов расширений (ADR-086
     )
   })
 
+  it('setPackUiBaseUrl: PUT /packs/:name/ui-base-url с адресом UI', async () => {
+    const updated = { ...PACK, uiBaseUrl: 'https://media.local:8080' }
+    fetchMock.mockResolvedValue(jsonResponse(updated))
+
+    await expect(synthApi.setPackUiBaseUrl('synth-media', 'https://media.local:8080')).resolves.toEqual(
+      updated,
+    )
+
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe('/api/v2/packs/synth-media/ui-base-url')
+    expect(init.method).toBe('PUT')
+    expect(JSON.parse(String(init.body))).toEqual({ uiBaseUrl: 'https://media.local:8080' })
+  })
+
+  it('setPackUiBaseUrl: null снимает адрес UI', async () => {
+    const updated = { ...PACK, uiBaseUrl: undefined }
+    fetchMock.mockResolvedValue(jsonResponse(updated))
+
+    await expect(synthApi.setPackUiBaseUrl('synth-media', null)).resolves.toEqual(updated)
+
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(JSON.parse(String(init.body))).toEqual({ uiBaseUrl: null })
+  })
+
   it('403: ошибка несёт status и сообщение сервера', async () => {
     fetchMock.mockResolvedValue(
       jsonResponse({ error: { code: 'FORBIDDEN', message: 'admin only' } }, 403),

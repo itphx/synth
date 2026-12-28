@@ -115,6 +115,36 @@ export interface PackSecretBinding {
   ownedByPack: boolean
 }
 
+//
+// PROP-165 §3: UI-панели аддона (`provides.ui` манифеста) — вкладки
+// `addon-panel` в рабочей области. UI аддона раздаётся через прокси Synth
+// `/api/v2/addons/:name/ui/*`, адрес стенда — поле записи пака `uiBaseUrl`.
+
+/** Скоуп панели: какие параметры контекста передавать (PROP-165 §3). */
+export type PackUiPanelScope = 'global' | 'project' | 'session'
+
+/** Панель UI аддона (элемент `provides.ui.panels[]` манифеста). */
+export interface PackUiPanel {
+  /** id панели: kebab-case, уникален в паке. */
+  id: string
+  /** Подпись вкладки. */
+  title: string
+  /** Имя иконки из реестра Synth либо SVG-путь внутри пака. */
+  icon?: string
+  /** Путь внутри UI аддона (по умолчанию `/`). */
+  path?: string
+  /** Какие параметры контекста передавать панели (по умолчанию `global`). */
+  scope?: PackUiPanelScope
+}
+
+/** `provides.ui` пакета: базовый путь UI аддона и его панели. */
+export interface PackUiProvides {
+  /** Путь монтирования UI аддона на его хосте (по умолчанию `/`). */
+  basePath?: string
+  /** Панели аддона. */
+  panels: PackUiPanel[]
+}
+
 /** Запись реестра установок пакетов расширений (ADR-086 §5). */
 export interface PackInstallation {
   /** Имя пакета — уникально в инстансе, ключ записи. */
@@ -147,6 +177,13 @@ export interface PackInstallation {
   secretBindings?: PackSecretBinding[]
   /** ADR-164: секреты пакета, ожидающие привязки (MCP-записи выключены). */
   pendingSecretBindings?: PackSecretPending[]
+  /**
+   * PROP-165: UI-панели аддона (`provides.ui` манифеста). Поля нет, если
+   * панели не объявлены.
+   */
+  ui?: PackUiProvides
+  /** PROP-165: адрес стенда UI аддона (проксируется Synth). */
+  uiBaseUrl?: string
   /** ISO-время установки. */
   installedAt: string
   /** ISO-время последней записи. */
@@ -195,6 +232,18 @@ export const packsApi = {
   /** DELETE /packs/:name — снятие установки вместе с поставленными артефактами (ADMIN). */
   async uninstallPack(name: string): Promise<void> {
     await fetchJSON<void>(`${BASE_URL}/packs/${encodeURIComponent(name)}`, { method: 'DELETE' })
+  },
+
+  /**
+   * PUT /packs/:name/ui-base-url — адрес стенда UI аддона (`uiBaseUrl`, только
+   * ADMIN). `null` снимает адрес; прокси `/api/v2/addons/:name/ui/*` без
+   * адреса отвечает 404.
+   */
+  async setPackUiBaseUrl(name: string, uiBaseUrl: string | null): Promise<PackInstallation> {
+    return fetchJSON<PackInstallation>(
+      `${BASE_URL}/packs/${encodeURIComponent(name)}/ui-base-url`,
+      { method: 'PUT', body: JSON.stringify({ uiBaseUrl }) },
+    )
   },
 
   /**

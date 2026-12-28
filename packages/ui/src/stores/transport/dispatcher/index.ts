@@ -8,6 +8,7 @@ import { useIdentitiesStore } from '../../identitiesStore'
 import { useMcpStore } from '../../mcpStore'
 import { useSecretsStore } from '../../secretsStore'
 import { useMemoryStore } from '../../memoryStore'
+import { usePacksStore } from '../../packsStore'
 import { usePipelinesStore } from '../../pipelinesStore'
 import { usePluginsStore } from '../../pluginsStore'
 import { useProcessesStore } from '../../processesStore'
@@ -358,6 +359,10 @@ export function createDispatcher(): EventDispatcher {
     // сигналу не нужен; манифеста и карты файлов в событии нет.
     if (type === 'packs.updated') {
       useAddonsStore.getState().applyEvent()
+      // PROP-165: реестр паков читает и стор UI-панелей аддонов (`addon-panel`:
+      // манифест панели — иконка/путь/скоуп, запись пака — адрес UI). Тот же
+      // сигнал поднимает его `revision`, и потребитель перечитывает реестр.
+      usePacksStore.getState().applyEvent()
       return
     }
 

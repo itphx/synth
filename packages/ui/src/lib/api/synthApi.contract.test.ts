@@ -90,7 +90,8 @@ const EXPECTED_API_METHODS = [
   // Серверный полнотекстовый поиск (`GET /search`, `GET /sessions/:id/messages/search`).
   'searchGlobal', 'searchSessionMessages',
   'sendTerminalInput', 'setAgentsLimits', 'setAuthSession', 'setDefaultAgent',
-  'setDefaultClient', 'setDefaultModel', 'setEnabled', 'setMemoryIndexEnabled', 'setProfilePassword',
+  'setDefaultClient', 'setDefaultModel', 'setEnabled', 'setMemoryIndexEnabled', 'setPackUiBaseUrl',
+  'setProfilePassword',
   'setProxyPassword', 'setRequestLimits', 'setSshMode', 'setToken', 'setWorkspacePolicy', 'setWorkspaceSetting', 'startPipelineRun',
   'status', 'steerQueue', 'stopBlockingRun', 'stopGeneration', 'stopProcess', 'stopTimer', 'subscribeApply', 'summarizeSession', 'testProvider', 'testProxyRoute',
   'testWebhookSubscription', 'toggleAgent', 'toggleContextFile', 'toggleMessage', 'transferProject', 'unarchiveProject', 'unarchiveSession', 'uninstallPack',

@@ -17,7 +17,7 @@ import {
 } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import { cn } from '@/lib/utils'
-import { Icon } from '../icon/Icon'
+import { Icon, isIconName } from '../icon/Icon'
 import { Tooltip, TooltipTrigger, TooltipContent } from '../ui/tooltip'
 import { useI18n } from '@/lib/i18n'
 import { confirm } from '@/lib/confirm'
@@ -25,6 +25,7 @@ import { useUIStore, type CenterTab } from '@/stores/useUIStore'
 import { normalizeCenterPanes } from '@/stores/centerTabs'
 import { useProjectsStore } from '@/stores/projectsStore'
 import { useSessionsStore } from '@/stores/sessionsStore'
+import { usePacksStore } from '@/stores/packsStore'
 import { resolveIconName, resolveSessionIconColor } from '@/lib/entityIcon'
 import { CENTER_TWO_PANE_MIN_WIDTH } from '@/lib/centerLayout'
 import { CENTER_TAB_TYPES } from './centerTabTypes'
@@ -41,11 +42,26 @@ function useTabIcon(tab: CenterTab): { icon: string; color?: string } {
       ? s.sessions.find((ses) => ses.id === tab.data.sessionId)
       : undefined,
   )
+  // PROP-165 §3: иконка панели аддона — из манифеста пака (`provides.ui.panels`),
+  // если имя есть в реестре иконок Synth; иначе — иконка типа (`rocket`).
+  const addonIcon = usePacksStore((s) =>
+    tab.type === 'addon-panel' && tab.data?.addonPack
+      ? s.packs
+          ?.find((p) => p.name === tab.data.addonPack)
+          ?.ui?.panels?.find((p) => p.id === tab.data.addonPanelId)?.icon
+      : undefined,
+  )
   const resolved = resolveIconName(session?.icon)
   const fallback =
     session?.session_origin === 'subagent' ? 'cpu' : CENTER_TAB_TYPES[tab.type].icon
+  const icon =
+    tab.type === 'addon-panel'
+      ? isIconName(addonIcon)
+        ? addonIcon
+        : fallback
+      : (resolved ?? fallback)
   return {
-    icon: resolved ?? fallback,
+    icon,
     // Сессионный таб по умолчанию — акцент открытой сессии; остальные табы без цвета.
     color: tab.type === 'chat' ? resolveSessionIconColor(session?.color) : undefined,
   }
@@ -99,6 +115,11 @@ function TabTooltipLabel({ tab }: { tab: CenterTab }) {
     return projectName
       ? t('center.tabTooltip.gitDiff', { title: tab.title, project: projectName })
       : t('center.tabTooltip.noProject.gitDiff', { title: tab.title })
+  }
+  if (tab.type === 'addon-panel') {
+    return projectName
+      ? t('center.tabTooltip.addonPanel', { title: tab.title, project: projectName })
+      : t('center.tabTooltip.noProject.addonPanel', { title: tab.title })
   }
   return projectName
     ? t('center.tabTooltip.fileEditor', { title: tab.title, project: projectName })

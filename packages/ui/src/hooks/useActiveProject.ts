@@ -94,6 +94,16 @@ export function useActiveProject(): ActiveProjectInfo {
       return { projectId: tab.data?.projectId ?? null, source: 'diff', sessionId: null }
     }
 
+    // PROP-165 §3: вкладка UI-панели аддона — проект/сессия в данных вкладки
+    // (сквозной контекст панели, см. `AddonPanelTab`).
+    if (tab.type === 'addon-panel') {
+      return {
+        projectId: tab.data?.projectId ?? null,
+        source: 'project',
+        sessionId: tab.data?.sessionId ?? null,
+      }
+    }
+
     return { projectId: null, source: null, sessionId: null }
   }, [activeCenterTabId, centerTabs, sessions, selectedProjectId, projects])
 }

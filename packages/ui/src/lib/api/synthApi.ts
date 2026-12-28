@@ -468,6 +468,10 @@ export type {
   PackApprovalResult,
   PackSecretPending,
   PackSecretBinding,
+  // PROP-165 §3: UI-панели аддона (вкладки `addon-panel`).
+  PackUiPanel,
+  PackUiProvides,
+  PackUiPanelScope,
 } from './packs'
 export type {
   PipelineInstanceStatus,
