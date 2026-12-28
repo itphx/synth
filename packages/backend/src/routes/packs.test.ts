@@ -177,4 +177,50 @@ describe('Packs API Routes (backend) — RBAC (ADR-052/ADR-086 §5)', () => {
     const approve = await userApp.request('/api/v2/packs/synth-media/approve', { method: 'POST' });
     expect(approve.status).toBe(403);
   });
+
+  it('PROP-165: uiBaseUrl в теле установки — только ADMIN (scoped-кредит с automation:install → 403)', async () => {
+    const scopedApp = createTestApp(createMockKit(null, ['automation:install']));
+    for (const uiBaseUrl of ['https://addon.example.test', null, '']) {
+      const denied = await scopedApp.request('/api/v2/packs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ manifest: MANIFEST, files: FILES, uiBaseUrl }),
+      });
+      expect(denied.status, String(uiBaseUrl)).toBe(403);
+      const body = (await denied.json()) as ApiErrorBody;
+      expect(body.error.code).toBe('FORBIDDEN');
+    }
+
+    const adminApp = createTestApp(createMockKit({ id: 'admin', roles: ['ADMIN'] }));
+    const allowed = await adminApp.request('/api/v2/packs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ manifest: MANIFEST, files: FILES, uiBaseUrl: 'https://addon.example.test' }),
+    });
+    expect(allowed.status).toBe(201);
+  });
+
+  it('PROP-165: PUT /:name/ui-base-url — только ADMIN (uiGuard по умолчанию = approveGuard)', async () => {
+    const adminApp = createTestApp(createMockKit({ id: 'admin', roles: ['ADMIN'] }));
+    await adminApp.request('/api/v2/packs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ manifest: MANIFEST, files: FILES }),
+    });
+
+    const userApp = createTestApp(createMockKit({ id: 'u1', roles: ['USER'] }));
+    const denied = await userApp.request('/api/v2/packs/synth-media/ui-base-url', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ uiBaseUrl: 'https://addon.example.test' }),
+    });
+    expect(denied.status).toBe(403);
+
+    const allowed = await adminApp.request('/api/v2/packs/synth-media/ui-base-url', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ uiBaseUrl: 'https://addon.example.test' }),
+    });
+    expect(allowed.status).toBe(200);
+  });
 });

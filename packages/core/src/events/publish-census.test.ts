@@ -252,7 +252,8 @@ const RESOURCES: Readonly<Record<Resource, ResourceSpec>> = {
     event: 'packs.updated',
     identifiers: ['publishPacksUpdated', 'packsChangedPublisher', 'PacksChangedHook'],
     markers: ['onPacksChanged?.', 'publishPacksUpdated(', 'packsChangedPublisher('],
-    infrastructure: ['events/packs-events.ts', 'index.ts'],
+    // `server/routes/pack-dto.ts` — тело `PUT /:name/ui-base-url` (ADR-095): мутация и публикация там.
+    infrastructure: ['events/packs-events.ts', 'index.ts', 'server/routes/pack-dto.ts'],
     // Одна точка в каждой точке сборки (core standalone + managed backend):
     // реестр установок (`/api/v2/packs`) монтируется ровно один раз, все три
     // write-пути живут в одной фабрике.
@@ -523,12 +524,11 @@ const WRITE_PATHS: readonly WritePath[] = [
   { file: 'server/routes/dictionaries.ts', key: 'createDictionaryRoutes DELETE /:category/:lang', resource: 'dictionaries' },
 
   // ── Пакеты расширений: `packs.updated` (инстансный канал) ─────────────
-  // Реестр установок (аддоны, ADR-086 §5, ADR-164) мутирует одна фабрика, write-путей
-  // четыре. Особенность `POST /`: установка «в карантин» (`status:
-  // 'pending_approval'`, ответ 202) событие **публикует** — запись в реестре уже
-  // создана и видна в списке админки, значит состав реестра изменился.
+  // Реестр установок (аддоны, ADR-086 §5, ADR-164) мутирует одна фабрика; `POST /` в
+  // карантине (`pending_approval`, 202) тоже публикует — запись в реестре уже видна.
+  // `PUT /:name/ui-base-url` — транзитивно (`via`): тело вынесено в `pack-dto.ts` (ADR-095).
   { file: 'server/routes/packs.ts', key: 'createPacksRoutes POST /', resource: 'packs' },
-  { file: 'server/routes/packs.ts', key: 'createPacksRoutes POST /:name/approve', resource: 'packs' }, { file: 'server/routes/packs.ts', key: 'createPacksRoutes POST /:name/bind-secret', resource: 'packs' },
+  { file: 'server/routes/packs.ts', key: 'createPacksRoutes POST /:name/approve', resource: 'packs' }, { file: 'server/routes/packs.ts', key: 'createPacksRoutes POST /:name/bind-secret', resource: 'packs' }, { file: 'server/routes/packs.ts', key: 'createPacksRoutes PUT /:name/ui-base-url', resource: 'packs', via: ['packUiBaseUrlHandler'] },
   { file: 'server/routes/packs.ts', key: 'createPacksRoutes DELETE /:name', resource: 'packs' },
 
   // ── Плагины слоя расширений: `plugins.updated` (инстансный канал) ──────

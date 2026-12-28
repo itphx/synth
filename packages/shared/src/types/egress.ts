@@ -90,6 +90,7 @@ export const EGRESS_REQUEST_SCOPES = [
   'webhooks',
   'providers',
   'mcp',
+  'addons',
 ] as const;
 export type EgressRequestScope = (typeof EGRESS_REQUEST_SCOPES)[number];
 

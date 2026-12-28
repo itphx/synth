@@ -64,6 +64,7 @@ type PackRow = {
   files: unknown;
   provides: unknown;
   installed_by: string | null;
+  ui_base_url: string | null;
   installed_at: Date | string;
   updated_at: Date | string;
 };
@@ -82,6 +83,7 @@ function toPack(row: PackRow): PackInstallation {
     provides: (row.provides ?? emptyProvides()) as PackInstallationProvides,
     manifest: row.manifest ?? undefined,
     files: (row.files ?? undefined) as Record<string, string> | undefined,
+    uiBaseUrl: row.ui_base_url ?? undefined,
     installedAt: toIsoRequired(row.installed_at),
     updatedAt: toIsoRequired(row.updated_at),
     installedBy: row.installed_by ?? undefined,
@@ -96,9 +98,10 @@ export class PgPackRepository implements PackRepository {
     await this._deps.connection.query(
       `INSERT INTO pack_installations
          (name, version, kind, pack_type, description, status, requires_approval,
-          trust_level, manifest, files, provides, installed_by, installed_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11::jsonb, $12,
-               $13::timestamptz, GREATEST($14::timestamptz, now()))
+          trust_level, manifest, files, provides, installed_by, ui_base_url,
+          installed_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11::jsonb, $12, $13,
+               $14::timestamptz, GREATEST($15::timestamptz, now()))
        ON CONFLICT (name) DO UPDATE SET
          version = EXCLUDED.version,
          kind = EXCLUDED.kind,
@@ -111,6 +114,7 @@ export class PgPackRepository implements PackRepository {
          files = EXCLUDED.files,
          provides = EXCLUDED.provides,
          installed_by = EXCLUDED.installed_by,
+         ui_base_url = EXCLUDED.ui_base_url,
          installed_at = pack_installations.installed_at,
          updated_at = ${updatedAtExpr('pack_installations')}`,
       [
@@ -126,6 +130,7 @@ export class PgPackRepository implements PackRepository {
         pack.files !== undefined ? jsonbParam(pack.files) : null,
         jsonbParam(pack.provides ?? emptyProvides()),
         pack.installedBy ?? null,
+        pack.uiBaseUrl ?? null,
         pack.installedAt,
         pack.updatedAt,
       ],

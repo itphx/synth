@@ -634,6 +634,10 @@ export function hasPackAuthorityContent(provides: unknown): boolean {
   );
 }
 
+// PROP-165 §3: `provides.ui` — UI-панели аддона (схемы — `pack-ui.ts`).
+import { normalizePackUi, packUiProvidesSchema, validatePackUiProvides } from './pack-ui.js';
+export * from './pack-ui.js';
+
 /**
  * Набор вкладов расширения. Списки нормализованы (отсутствующий список —
  * пустой массив), неизвестные ключи сохраняются: виды вкладов расширяются
@@ -664,6 +668,9 @@ export const packProvidesSchema = z
     // настроек строится только при явной декларации).
     settings: packSettingsProvideSchema.optional(),
     authority: packAuthorityProvidesSchema.prefault({}),
+    // PROP-165 §3: UI-панели аддона (вкладки `addon-panel`). Без `.default`:
+    // «не объявлено» — не то же, что объявлен пустой список.
+    ui: packUiProvidesSchema.optional(),
   })
   .passthrough();
 export type PackProvides = z.infer<typeof packProvidesSchema>;
@@ -811,6 +818,8 @@ export function normalizePackProvides(provides: unknown): PackProvides {
   } else {
     normalized.settings = source.settings;
   }
+  // PROP-165: `provides.ui` — форма (basePath/panels) нормализуется в `pack-ui.ts`.
+  if (normalized.ui !== undefined) normalized.ui = normalizePackUi(normalized.ui);
   return normalized as PackProvides;
 }
 
@@ -945,6 +954,9 @@ export function validatePackManifest(manifest: unknown): string[] {
     }
   }
 
+  // PROP-165: `provides.ui` — строгая схема (проверка — в `pack-ui.ts`).
+  problems.push(...validatePackUiProvides(rawProvides.ui));
+
   const provides = normalizePackProvides(rawProvides);
   const authorityCount =
     provides.authority.roles.length
@@ -960,10 +972,11 @@ export function validatePackManifest(manifest: unknown): string[] {
     + provides.promptBlocks.length
     + provides.llmFilters.length
     + (rawMemory !== undefined ? 1 : 0)
+    + (provides.ui && provides.ui.panels.length > 0 ? 1 : 0)
     + authorityCount;
   if (declared === 0) {
     problems.push(
-      'provides: не заявлен ни один вклад (mcp/skills/agents/pipelines/tools/promptBlocks/llmFilters/authority)',
+      'provides: не заявлен ни один вклад (mcp/skills/agents/pipelines/tools/promptBlocks/llmFilters/ui/authority)',
     );
   }
 

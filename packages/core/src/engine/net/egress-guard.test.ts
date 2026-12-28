@@ -331,6 +331,22 @@ describe('egress-guard: fetchWithEgressGuard (PROP-100 дефект 2 — каж
     expect(DEFAULT_EGRESS_MAX_HOPS).toBe(5);
   });
 
+  it('stopOnRedirect: 3xx с Location возвращается как есть, без следования и с записью allowed', async () => {
+    const fetchImpl = vi.fn<FetchLike>(async () =>
+      new Response(null, { status: 302, headers: { location: 'https://internal.example/secret' } }));
+    const log = vi.fn();
+    const response = await fetchWithEgressGuard(
+      'https://public.example/start',
+      {},
+      { policy: PRIVATE_EGRESS_POLICY, resolveHost: publicResolver, fetchImpl, stopOnRedirect: true, log, scope: 'web_fetch' },
+    );
+    expect(response.status).toBe(302);
+    expect(response.headers.get('location')).toBe('https://internal.example/secret');
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect((fetchImpl.mock.calls[0]![1] as RequestInit).redirect).toBe('manual');
+    expect(log).toHaveBeenCalledWith(expect.objectContaining({ status: 'allowed', httpStatus: 302 }));
+  });
+
   it('запрещённый стартовый URL → отказ без сетевого вызова', async () => {
     const fetchImpl = vi.fn<FetchLike>(async () => new Response('nope', { status: 200 }));
     await expect(fetchWithEgressGuard(

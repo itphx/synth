@@ -64,7 +64,7 @@ import {
   createAuditSettingsRoutes,
   createPermissionSettingsRoutes,
   createStagingAttachmentRoutes, AttachmentService,
-  createPacksRoutes, createPipelinesRoutes,
+  createPacksRoutes, mountAddonUiRoutes, createPipelinesRoutes,
   createPipelineProjectRoutes,
   createProcessRoutes,
   toBlockingRunDto,
@@ -1896,9 +1896,8 @@ export function mountStandaloneRoutes(
     },
   ));
 
-  // ADR-086 §5: установка пакетов расширений (скиллы/MCP/агенты/пайплайны) и
-  // реестр установок. Standalone — `requireAuth` (single-user) + scope-гейт
-  // `automation:install` для service-key (ADR-052).
+  // ADR-086 §5: установка пакетов (скиллы/MCP/агенты/пайплайны) и реестр установок; standalone —
+  // `requireAuth` (single-user) + scope-гейт `automation:install` для service-key (ADR-052).
   app.route('/api/v2/packs', createPacksRoutes(
     auth,
     {
@@ -1909,14 +1908,12 @@ export function mountStandaloneRoutes(
       agents: agentStore,
       roleFiles: deps.contextFiles,
       routes: routeRuleStore,
-      // ADR-106 Ф5: контент полномочий пакета активируется в политике
-      // инстанса при одобрении и снимается при снятии установки.
+      // ADR-106 Ф5: контент полномочий пакета активируется при одобрении и снимается при снятии.
       authorityPolicy: deps.storageContext.authorityPolicy,
       registerAgent: (agent) => agentRegistry.register(agent),
       unregisterAgent: (id) => agentRegistry.unregister(id),
-      // ADR-163: секретный доступ MCP-серверов пакета — секреты только в vault
-      // (`provides.mcp[].auth` — ссылка по имени); после правок реестра MCP
-      // менеджер перечитывает карты, в журнал — `scope:'vault'` без значений.
+      // ADR-163: секретный доступ MCP-серверов пакета — секреты только в vault (`provides.mcp[].auth` —
+      // ссылка по имени); после правок реестра MCP менеджер перечитывает карты, в журнал — без значений.
       secrets: deps.storageContext.secrets,
       syncMcpManager: () => syncMcpManagerFromRegistry(mcpManager, deps.mcpRegistryStore),
       ...(securityAudit ? { securityAudit } : {}),
@@ -1927,6 +1924,9 @@ export function mountStandaloneRoutes(
       onPacksChanged: packsChangedPublisher(eventBus),
     },
   ));
+
+  // PROP-165 §3: прокси UI-панелей аддонов (`/api/v2/addons/:name/ui/*`); токен пака — vault-секрет.
+  mountAddonUiRoutes(app, auth, { packs, secrets: deps.storageContext?.secrets });
 
   // ADR-090 (Ф5б-2): управление плагинами — список/деталь,
   // установка из источника (standalone: `localInstall: true` — каталог/архив/

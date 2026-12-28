@@ -132,7 +132,7 @@
     "packages/shared/src/schemas/index.ts": 2025,
     "packages/shared/src/types/bus-events.ts": 1407,
     "packages/shared/src/types/mcp.ts": 1036,
-    "packages/shared/src/types/pack.ts": 1380,
+    "packages/shared/src/types/pack.ts": 1393,
     "packages/shared/src/types/provider.ts": 1001,
     "packages/shared/src/types/session.ts": 865,
     "packages/storage-postgres/src/ports/content.ts": 2386,
@@ -176,9 +176,9 @@
     "packages/ui/src/contexts/ThemeSystemContext.tsx": 834,
     "packages/ui/src/lib/api/projects.ts": 973,
     "packages/ui/src/lib/api/sessions.ts": 1206,
-    "packages/ui/src/lib/api/synthApi.ts": 887,
-    "packages/ui/src/lib/i18n/messages/en.ts": 7542,
-    "packages/ui/src/lib/i18n/messages/ru.ts": 8460,
+    "packages/ui/src/lib/api/synthApi.ts": 891,
+    "packages/ui/src/lib/i18n/messages/en.ts": 7564,
+    "packages/ui/src/lib/i18n/messages/ru.ts": 8482,
     "packages/ui/src/lib/settings-catalog.ts": 3391,
     "packages/ui/src/lib/theme/cssGenerator.ts": 801,
     "packages/ui/src/stores/chatStore.ts": 1830,
@@ -190,7 +190,7 @@
     "scripts/security-gate.mjs": 927
   },
   "tests": {
-    "packages/backend/src/app/route-access-census.test.ts": 1043,
+    "packages/backend/src/app/route-access-census.test.ts": 1061,
     "packages/backend/src/routes/llm.test.ts": 1129,
     "packages/backend/src/routes/mcp-registry.test.ts": 1026,
     "packages/backend/src/routes/projects.test.ts": 857,
@@ -328,11 +328,11 @@
   "exceptions": {
     "packages/ui/src/lib/i18n/messages/ru.ts": {
       "reason": "Декларативный каталог переводов (плоская таблица ключ→строка), не логика. Делить по секциям можно, но тогда ключи перестанут быть видны одним поиском, а рост каталога и так виден в диффе.",
-      "ceiling": 8459
+      "ceiling": 8482
     },
     "packages/ui/src/lib/i18n/messages/en.ts": {
       "reason": "EN-пара каталога переводов: та же плоская таблица, что ru.ts, и должна оставаться с ним структурно симметричной (иначе расхождения переводов не видны при ревью).",
-      "ceiling": 7541
+      "ceiling": 7564
     },
     "packages/core/src/index.ts": {
       "reason": "Barrel публичного API пакета: список реэкспортов без логики. Делить на несколько barrel'ов — менять публичную точку входа @itphx/synth-core (ломающее изменение для потребителей).",

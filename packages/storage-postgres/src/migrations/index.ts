@@ -111,6 +111,10 @@ import {
   MIGRATION_066_PROJECT_INSTRUCTIONS,
   MIGRATION_066_NAME,
 } from './066-project-instructions.js';
+import {
+  MIGRATION_067_PACK_UI_BASE_URL,
+  MIGRATION_067_NAME,
+} from './067-pack-ui-base-url.js';
 
 /** Одна версионированная SQL-миграция. */
 export interface PostgresMigration {
@@ -240,6 +244,8 @@ export const MIGRATIONS: readonly PostgresMigration[] = [
   // Переопределение лимитов инструкций проекта (`projects.instructions`) —
   // паритет с файловым backend (секция проекта).
   { version: 66, id: MIGRATION_066_NAME, sql: MIGRATION_066_PROJECT_INSTRUCTIONS },
+  // PROP-165: адрес стенда UI аддона в записи пака (`pack_installations.ui_base_url`).
+  { version: 67, id: MIGRATION_067_NAME, sql: MIGRATION_067_PACK_UI_BASE_URL },
 ];
 
 /** Последняя (ожидаемая) версия схемы. */

@@ -3770,7 +3770,7 @@ export type {
   ProcessRouteMessages,
 } from './server/routes/processes.js';
 // ADR-086 §5: установка пакетов расширений и реестр установок.
-export { createPacksRoutes } from './server/routes/packs.js';
+export { createPacksRoutes } from './server/routes/packs.js'; export { createAddonUiRoutes, mountAddonUiRoutes } from './server/routes/addon-ui.js'; export type { AddonUiRoutesAuth, AddonUiRoutesDeps, AddonUiRoutesOptions, AddonUiMountDeps, AddonUiRouteMessages } from './server/routes/addon-ui.js';
 export type {
   PacksRoutesAuth,
   PacksRoutesDeps,

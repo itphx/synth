@@ -140,7 +140,21 @@ function r(
   return { method, path, guard, allow, ...extra };
 }
 
+/**
+ * PROP-165 §3: прокси UI-панелей аддонов — пользовательский контур
+ * (`requireAuth`, не ADMIN), поэтому каждый разрешённый метод обеих форм пути
+ * (`/ui` и `/ui/*`) объявлен отдельно; чужой USER на несуществующее имя пака
+ * получает 404 `ADDON_UI_NOT_FOUND` (fail-closed до форварда).
+ */
+const ADDON_UI_PARAM_ROUTES: readonly ParamRoute[] = [
+  '/api/v2/addons/:name/ui',
+  '/api/v2/addons/:name/ui/*',
+].flatMap((path) =>
+  ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].map((method) => r(method, path, G_AUTH, [404])),
+);
+
 const DECLARED_PARAM_ROUTES: readonly ParamRoute[] = [
+  ...ADDON_UI_PARAM_ROUTES,
   // --- Сессии: единый prefix-guard (владелец|ADMIN|проектная роль; LEAD/ADMIN — обзор) ---
   r('GET', '/api/v2/sessions/:id', G_SESSION, [404]),
   r('GET', '/api/v2/sessions/:id/status', G_SESSION, [404]),
@@ -528,6 +542,10 @@ const DECLARED_PARAM_ROUTES: readonly ParamRoute[] = [
   // --- Пакеты расширений и плагины (ADR-086/ADR-090) ---
   r('GET', '/api/v2/packs/:name', G_ADMIN, [403]),
   r('POST', '/api/v2/packs/:name/approve', G_ADMIN, [403], { body: {} }),
+  // ADR-163: привязка секрета к MCP-записи пака — только ADMIN.
+  r('POST', '/api/v2/packs/:name/bind-secret', G_ADMIN, [403], { body: {} }),
+  // PROP-165: адрес стенда UI аддона — только ADMIN (`uiGuard` = approveGuard).
+  r('PUT', '/api/v2/packs/:name/ui-base-url', G_ADMIN, [403], { body: { uiBaseUrl: null } }),
   r('DELETE', '/api/v2/packs/:name', G_ADMIN, [403]),
   r('GET', '/api/v2/plugins/:name', G_ADMIN, [403]),
   // ADR-160 Ф5: настройки плагина (чтение и запись — только ADMIN).

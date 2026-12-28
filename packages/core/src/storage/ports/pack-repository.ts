@@ -113,6 +113,14 @@ export interface PackInstallation {
   secretBindings?: PackSecretBinding[];
   /** ADR-163: секреты, которые пакет требует, но они ещё не привязаны. */
   pendingSecretBindings?: PackSecretPending[];
+  /**
+   * PROP-165 §3: адрес стенда UI аддона (`http(s)://host[/base]`, без
+   * завершающего `/`). Не в манифесте — у dev/test/prod разные хосты; задаётся
+   * при установке (`POST /api/v2/packs`) или ADMIN'ом
+   * (`PUT /api/v2/packs/:name/ui-base-url`). Прокси `/api/v2/addons/:name/ui/*`
+   * ходит только по этому адресу (SSRF-allowlist).
+   */
+  uiBaseUrl?: string;
   /** ISO-время установки. */
   installedAt: string;
   /** ISO-время последней записи. */

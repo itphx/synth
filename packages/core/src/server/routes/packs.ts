@@ -4,7 +4,6 @@ import type { createMiddleware } from 'hono/factory';
 import {
   packAuthorityProvidesSchema,
   packManifestSchema,
-  summarizePackAuthority,
   trustLevelRank,
   validatePackManifest,
   parseFrontmatter,
@@ -65,6 +64,13 @@ import {
   roleFileName,
   type PreparedPack,
 } from './pack-manifest.js';
+import {
+  authoritySummaryOf,
+  packDetailDto,
+  packSummaryDtoOf,
+  packUiBaseUrlHandler,
+  resolveInstallUiBaseUrl,
+} from './pack-dto.js';
 
 /**
  * ADR-086 §5 / PROP-068/ADR-090: **установка пакета расширения** — одна
@@ -125,6 +131,7 @@ export interface PacksRouteMessages {
   packNotPending: (c: Context) => string;
   packInvalid: (c: Context) => string;
   invalidBody: (c: Context) => string;
+  uiBaseUrlAdminOnly: (c: Context) => string;
 }
 
 /**
@@ -220,6 +227,11 @@ export interface PacksRoutesOptions {
   /** Guard на одобрение пакета (только ADMIN). */
   approveGuard?: Middleware;
   /**
+   * PROP-165 §3: guard правки адреса UI аддона (`PUT /:name/ui-base-url`).
+   * Не задан — как `approveGuard` (managed — ADMIN, standalone — requireAuth).
+   */
+  uiGuard?: Middleware;
+  /**
    * Guard на привязку секрета к MCP-записи пакета (ADR-163, только ADMIN).
    * Не задан — как `approveGuard`.
    */
@@ -238,6 +250,11 @@ export interface PacksRoutesOptions {
   /** Переопределение сообщений (backend — i18n). */
   messages?: Partial<PacksRouteMessages>;
   /**
+   * PROP-165 §3: проверка ADMIN-вызывающего для установки с `uiBaseUrl`
+   * (дефолт — роль `ADMIN` в `c.get('user')`, fail-closed).
+   */
+  isAdminCaller?: (c: Context) => boolean;
+  /**
    * Реестр пакетов изменился — вызывается **после** успешной записи (`POST /`,
    * `POST /:name/approve`, `DELETE /:name`). Точка сборки прокидывает сюда
    * `packsChangedPublisher(eventBus)` (`packs.updated` в инстансный канал шины):
@@ -254,6 +271,7 @@ const DEFAULT_MESSAGES: PacksRouteMessages = {
   packNotPending: () => 'Пакет не ожидает подтверждения',
   packInvalid: () => 'Сохранённый манифест пакета не проходит валидацию',
   invalidBody: () => 'Некорректное тело запроса',
+  uiBaseUrlAdminOnly: () => 'Установка пакета с полем uiBaseUrl доступна только администратору',
 };
 
 /** Ответ установки пакета. */
@@ -307,6 +325,7 @@ export function createPacksRoutes(
   const readGuard: Middleware = opts.readGuard ?? auth.requireAuth;
   const writeGuard: Middleware = opts.writeGuard ?? auth.requireAuth;
   const approveGuard: Middleware = opts.approveGuard ?? auth.requireAuth;
+  const uiGuard: Middleware = opts.uiGuard ?? approveGuard;
   const bindSecretGuard: Middleware = opts.bindSecretGuard ?? approveGuard;
   const uninstallGuard: Middleware = opts.uninstallGuard ?? auth.requireAuth;
   // ADR-052: scope-гейт service-key (установщик пакета).
@@ -685,32 +704,7 @@ export function createPacksRoutes(
   // GET /api/v2/packs — реестр установок пакетов.
   app.get('/', readGuard, async (c) => {
     const packs = await deps.packs.list();
-    return c.json({
-      packs: packs.map((pack) => {
-        // ADR-106 Ф5: сводка контента полномочий пакета (роли/действия/цели).
-        const authority = authoritySummaryOf(rawProvides(pack.manifest));
-        return {
-          name: pack.name,
-          version: pack.version,
-          kind: pack.kind,
-          ...(pack.packType ? { packType: pack.packType } : {}),
-          ...(pack.description ? { description: pack.description } : {}),
-          status: pack.status,
-          requiresApproval: pack.requiresApproval,
-          provides: pack.provides,
-          ...(authority ? { authority } : {}),
-          ...(pack.secretBindings && pack.secretBindings.length > 0
-            ? { secretBindings: pack.secretBindings }
-            : {}),
-          ...(pack.pendingSecretBindings && pack.pendingSecretBindings.length > 0
-            ? { pendingSecretBindings: pack.pendingSecretBindings }
-            : {}),
-          installedAt: pack.installedAt,
-          updatedAt: pack.updatedAt,
-          ...(pack.installedBy ? { installedBy: pack.installedBy } : {}),
-        };
-      }),
-    });
+    return c.json({ packs: packs.map(packSummaryDtoOf) });
   });
 
   // GET /api/v2/packs/:name — одна установка.
@@ -719,10 +713,16 @@ export function createPacksRoutes(
     if (!pack) {
       return c.json({ error: { code: 'NOT_FOUND', message: messages.packNotFound(c) } }, 404);
     }
-    // ADR-106 Ф5: в деталях видно, какие роли/действия/цели приносит пакет.
-    const authority = authoritySummaryOf(rawProvides(pack.manifest));
-    return c.json(authority ? { ...pack, authority } : pack);
+    return c.json(packDetailDto(pack));
   });
+
+  // PROP-165 §3: адрес стенда UI аддона — правка в записи пака (ADMIN).
+  // Guard — `uiGuard ?? approveGuard`; тело обработчика — `packUiBaseUrlHandler`.
+  app.put(
+    '/:name/ui-base-url',
+    uiGuard,
+    packUiBaseUrlHandler({ packs: deps.packs, messages, onPacksChanged }),
+  );
 
   // POST /api/v2/packs — установка пакета расширения.
   app.post('/', writeGuard, scoped('automation:install'), async (c) => {
@@ -783,12 +783,19 @@ export function createPacksRoutes(
       );
     }
 
+    // PROP-165 §3: адрес стенда UI аддона — необязательное поле тела, только ADMIN.
+    const uiBaseInput = resolveInstallUiBaseUrl(c, body, messages, opts.isAdminCaller);
+    if (!uiBaseInput.ok) return uiBaseInput.response;
+
     const requiresApproval = needsApproval(prepared);
     const now = nowISO();
     const userId = deps.resolveUserId?.(c);
     // ADR-106 Ф5: доверие пакета запоминается в реестре — одобрение приходит
     // отдельным запросом и должно активировать контент с тем же trust-floor.
     const trustLevel = resolvePackTrust(rawManifest, deps.resolveTrustLevel);
+    // PROP-165: повторная установка без `uiBaseUrl` сохраняет прежний адрес UI.
+    const prevRecord = await deps.packs.get(manifest.name);
+    const uiBaseUrl = uiBaseInput.provided ? uiBaseInput.value : prevRecord?.uiBaseUrl;
 
     if (requiresApproval) {
       // Фактическая установка НЕ выполняется — только запись в реестре.
@@ -807,6 +814,7 @@ export function createPacksRoutes(
         manifest: rawManifest,
         files,
         trustLevel,
+        ...(uiBaseUrl ? { uiBaseUrl } : {}),
         installedAt: now,
         updatedAt: now,
         ...(userId ? { installedBy: userId } : {}),
@@ -830,7 +838,6 @@ export function createPacksRoutes(
       );
     }
 
-    const prevRecord = await deps.packs.get(manifest.name);
     const outcome = await performInstall(
       prepared,
       files,
@@ -853,6 +860,7 @@ export function createPacksRoutes(
         ? { pendingSecretBindings: outcome.pendingSecretBindings }
         : {}),
       trustLevel,
+      ...(uiBaseUrl ? { uiBaseUrl } : {}),
       installedAt: now,
       updatedAt: now,
       ...(userId ? { installedBy: userId } : {}),
@@ -1065,22 +1073,6 @@ export function createPacksRoutes(
   });
 
   return app;
-}
-
-/**
- * Сводка контента полномочий пакета (`provides.authority`, ADR-106 Ф5).
- *
- * `undefined` — пакет полномочий **не** приносит (в ответе поля нет, чтобы не
- * шуметь в списке установок). Иначе — данные (роли/действия/цели/агенты и
- * итоги), из которых видно, **что именно** пакет добавит в политику инстанса.
- */
-function authoritySummaryOf(provides: unknown): PackAuthoritySummary | undefined {
-  const summary = summarizePackAuthority(provides);
-  const totals = summary.totals;
-  if (totals.roles === 0 && totals.actions === 0 && totals.targets === 0 && totals.agents === 0) {
-    return undefined;
-  }
-  return summary;
 }
 
 /**

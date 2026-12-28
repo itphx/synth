@@ -60,7 +60,7 @@ import {
   // Правила подтверждений по умолчанию (`/api/v2/settings/permissions`).
   createPermissionSettingsRoutes,
   createStagingAttachmentRoutes, AttachmentService,
-  createPacksRoutes, createPipelinesRoutes,
+  createPacksRoutes, mountAddonUiRoutes, createPipelinesRoutes,
   createPipelineProjectRoutes,
   createProcessRoutes,
   toBlockingRunDto,
@@ -1199,10 +1199,8 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
     },
   ));
 
-  // ADR-086 §5: установка пакетов расширений (скиллы/MCP/агенты/пайплайны) и
-  // реестр установок. Managed RBAC: установка — ADMIN или service-key со
-  // scope `automation:install`; одобрение и снятие — **только ADMIN** (снимают
-  // чужие артефакты инстанса).
+  // ADR-086 §5: установка пакетов (скиллы/MCP/агенты/пайплайны) и реестр установок. Managed RBAC:
+  // установка — ADMIN или service-key со scope `automation:install`; одобрение и снятие — **только ADMIN**.
   app.route('/api/v2/packs', createPacksRoutes(
     { requireAuth: auth.requireAuth },
     {
@@ -1213,8 +1211,7 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
       agents: agentStore,
       roleFiles: contextConfig,
       routes: routeRuleStore,
-      // ADR-106 Ф5: контент полномочий пакета активируется в политике
-      // инстанса при одобрении и снимается при снятии установки.
+      // ADR-106 Ф5: контент полномочий пакета активируется при одобрении и снимается при снятии.
       authorityPolicy: deps.storageContext.authorityPolicy,
       registerAgent: (agent) => agentRegistry.register(agent),
       unregisterAgent: (id) => agentRegistry.unregister(id),
@@ -1222,9 +1219,8 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
         const user = c.get('user') as { id?: string } | undefined;
         return user?.id;
       },
-      // ADR-163: секретный доступ MCP-серверов пакета — секреты только в vault
-      // (`provides.mcp[].auth` — ссылка по имени); после правок реестра MCP
-      // менеджер перечитывает карты, в журнал — `scope:'vault'` без значений.
+      // ADR-163: секретный доступ MCP-серверов пакета — секреты только в vault (`provides.mcp[].auth` —
+      // ссылка по имени); после правок реестра MCP менеджер перечитывает карты, в журнал — без значений.
       secrets: deps.storageContext.secrets,
       syncMcpManager: () => syncMcpManagerFromRegistry(mcpManager, deps.mcpRegistryStore),
       ...(securityAudit ? { securityAudit } : {}),
@@ -1235,14 +1231,16 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
       approveGuard: auth.requirePermission('ADMIN'),
       // ADR-163: привязка секрета к MCP-записи пакета — только ADMIN.
       bindSecretGuard: auth.requirePermission('ADMIN'),
-      // ADR-163 (решение владельца): снятие установки — ADMIN или установщик
-      // пакета (scope `automation:install`), чтобы пакет мог откатить сам себя.
+      // ADR-163 (решение владельца): снятие установки — ADMIN или установщик пакета (scope `automation:install`).
       uninstallGuard: requireAdminRoleOrScope('automation:install'),
       scopeGuard,
       // Инвариант 27: мутация реестра пакетов — `packs.updated`.
       onPacksChanged: packsChangedPublisher(eventBus),
     },
   ));
+
+  // PROP-165 §3: прокси UI-панелей аддонов (`/api/v2/addons/:name/ui/*`); токен пака — vault-секрет.
+  mountAddonUiRoutes(app, auth, { packs, secrets: deps.storageContext?.secrets });
 
   // ADR-090 (Ф5б-2): управление плагинами инстанса. Managed RBAC:
   // чтение — ADMIN (реестр инстанса), установка/активация/деактивация —

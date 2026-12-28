@@ -127,6 +127,20 @@ export function describePackRepository(
       expect((await repo.get('pending-pack'))?.status).toBe('disabled');
     });
 
+    it('uiBaseUrl (PROP-165): сохраняется, читается и снимается', async () => {
+      const { repo } = await make();
+      await repo.save(installation('ui-pack', { uiBaseUrl: 'https://addon.example.test/base' }));
+      expect((await repo.get('ui-pack'))?.uiBaseUrl).toBe('https://addon.example.test/base');
+      expect((await repo.list()).find((p) => p.name === 'ui-pack')?.uiBaseUrl)
+        .toBe('https://addon.example.test/base');
+
+      // Переустановка без поля — значение снимается (undefined), не залипает.
+      await repo.save(installation('ui-pack', { version: '2.0.0' }));
+      const cleared = await repo.get('ui-pack');
+      expect(cleared?.uiBaseUrl).toBeUndefined();
+      expect(cleared?.version).toBe('2.0.0');
+    });
+
     it('provides: списки id установленных сущностей сохраняются', async () => {
       const { repo } = await make();
       await repo.save(

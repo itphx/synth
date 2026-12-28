@@ -15,6 +15,7 @@ import { SkillService } from '../../engine/skills/service.js';
 import { ContextConfig } from '../../engine/context/config.js';
 import { MemoryAuthorityPolicyRepository } from '../../storage/memory/authority-policy.js';
 import type { AuthorityPolicyRepository } from '../../storage/ports/authority-policy-repository.js';
+import type { PacksChangedHook } from '../../events/packs-events.js';
 import type { PackInstallation } from '../../storage/ports/pack-repository.js';
 import type { AgentDefinition, PackAuthoritySummary } from '@itphx/synth-shared';
 
@@ -22,7 +23,13 @@ import type { AgentDefinition, PackAuthoritySummary } from '@itphx/synth-shared'
  * Запись реестра установок в ответе `GET /api/v2/packs` — сводка контента
  * полномочий (`authority`) добавляется роутом поверх записи.
  */
-type PackDetailBody = PackInstallation & { authority?: PackAuthoritySummary };
+type PackDetailBody = PackInstallation & {
+  authority?: PackAuthoritySummary;
+  ui?: {
+    basePath: string;
+    panels: Array<{ id: string; title: string; icon?: string; path: string; scope: string }>;
+  };
+};
 
 /** Список установок (`GET /api/v2/packs`). */
 interface PackListBody {
@@ -116,20 +123,30 @@ describe('Packs API Routes (ADR-086 §5) — установка пакета р�
     await rm(tmpDir, { recursive: true, force: true });
   });
 
-  function createTestApp(over: { authorityPolicy?: AuthorityPolicyRepository } = {}) {
+  function createTestApp(
+    over: {
+      authorityPolicy?: AuthorityPolicyRepository;
+      onPacksChanged?: PacksChangedHook;
+    } = {},
+  ) {
+    const { onPacksChanged, ...depsOver } = over;
     const app = new Hono();
     app.route(
       '/api/v2/packs',
-      createPacksRoutes(createMockAuth(), {
-        packs: packStore,
-        pipelines: pipelineStore,
-        skills: skillService,
-        mcpRegistry,
-        agents: agentStore,
-        roleFiles: contextConfig,
-        routes: routeRules,
-        ...over,
-      }),
+      createPacksRoutes(
+        createMockAuth(),
+        {
+          packs: packStore,
+          pipelines: pipelineStore,
+          skills: skillService,
+          mcpRegistry,
+          agents: agentStore,
+          roleFiles: contextConfig,
+          routes: routeRules,
+          ...depsOver,
+        },
+        onPacksChanged ? { onPacksChanged } : undefined,
+      ),
     );
     return app;
   }
@@ -715,4 +732,5 @@ describe('Packs API Routes (ADR-086 §5) — установка пакета р�
       expect(approved.authorityActivation).toBeUndefined();
     });
   });
+
 });

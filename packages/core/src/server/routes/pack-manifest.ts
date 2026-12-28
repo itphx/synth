@@ -238,6 +238,71 @@ export function parsePipelineFile(
 }
 
 
+/** PROP-165 §3: потолок длины адреса стенда UI аддона (`uiBaseUrl`). */
+export const PACK_UI_BASE_URL_MAX = 512;
+
+/**
+ * Есть пробел (0x20) или управляющий символ (0x00–0x1f, 0x7f)?
+ * Без control-символов в регулярке (`no-control-regex`).
+ */
+export function hasSpaceOrControl(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
+/** Есть управляющий символ (0x00–0x1f, 0x7f)? */
+export function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+/**
+ * PROP-165 §3: валидация и нормализация `uiBaseUrl` — адреса стенда UI аддона.
+ *
+ * Только `http(s)`, без пробелов и управляющих символов, без userinfo,
+ * query/hash, длина ≤ 512; завершающие `/` снимаются
+ * (`https://addon/base/` → `https://addon/base`).
+ */
+export function normalizePackUiBaseUrl(
+  raw: unknown,
+): { value: string } | { problem: string } {
+  if (typeof raw !== 'string' || raw === '') {
+    return { problem: 'uiBaseUrl: ожидается непустая строка http(s)-URL' };
+  }
+  if (raw.length > PACK_UI_BASE_URL_MAX) {
+    return { problem: `uiBaseUrl: адрес длиннее ${PACK_UI_BASE_URL_MAX} символов` };
+  }
+  if (hasSpaceOrControl(raw)) {
+    return { problem: 'uiBaseUrl: пробелы и управляющие символы недопустимы' };
+  }
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return { problem: 'uiBaseUrl: некорректный URL' };
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    return { problem: 'uiBaseUrl: допустимы только протоколы http и https' };
+  }
+  if (!url.hostname) {
+    return { problem: 'uiBaseUrl: не указан хост' };
+  }
+  if (url.username || url.password) {
+    return { problem: 'uiBaseUrl: userinfo (логин/пароль) в адресе недопустим' };
+  }
+  if (url.search || url.hash) {
+    return { problem: 'uiBaseUrl: query и hash в адресе недопустимы' };
+  }
+  const path = url.pathname.replace(/\/+$/, '');
+  return { value: `${url.origin}${path}` };
+}
+
 /**
  * Планируемые вклады пакета (для записи `pending_approval`): что пакет
  * поставит после одобрения. Фактические id установленных сущностей

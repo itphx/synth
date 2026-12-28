@@ -2,6 +2,11 @@
 
 > 🌐 **English** · [Russian](../API_V2.md)
 
+> ⚠️ RU-версия обновлена 2026-12-28 (PROP-165 §3 — UI-панели аддонов): **перевод отстаёт** —
+> в RU добавлены поля `ui`/`uiBaseUrl` в DTO пакета, `PUT /api/v2/packs/:name/ui-base-url`,
+> `uiBaseUrl?` в теле установки (§5.33) и новый §5.49 «UI-панели аддонов — прокси
+> `/api/v2/addons/:name/ui/*`» (в EN-файле этих разделов нет).
+>
 > ⚠️ RU-версия обновлена 2026-12-16 (пагинация списков правой панели): **переведено** — §5 (блок
 > «List pagination — a single contract»: `GET /projects/:id/pipelines/:pid/runs` и
 > `GET /api/v2/processes` теперь страницы с `total`; у прогонов пайплайна `total` — число прогонов,

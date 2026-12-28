@@ -388,6 +388,14 @@ export interface EgressFetchOptions {
    */
   onPinDenied?: (error: EgressPinnedDeniedError) => void;
   /**
+   * PROP-165 §3 / аддитивно: не следовать редиректам. При 3xx-ответе с
+   * `Location` guard пишет запись egress (`allowed`) и возвращает ответ **как
+   * есть** (заголовок `Location` остаётся за вызывающим — например, прокси
+   * переписывает его на свой префикс, а каждый следующий хоп браузер проходит
+   * через прокси заново, снова с проверкой политики).
+   */
+  stopOnRedirect?: boolean;
+  /**
    * Host-binding секретных заголовков (ADR-105 §7): при редиректе на хост с
    * **другим origin** заголовки `authorization`/`proxy-authorization`/
    * `x-api-key`/`cookie` не пересылаются (сравнение — по origin исходного
@@ -592,7 +600,7 @@ export async function fetchWithEgressGuard(
 
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers.get('location');
-      if (!location) {
+      if (!location || options.stopOnRedirect) {
         await recordEgress(options, {
           host: target.host,
           url: target.url,
