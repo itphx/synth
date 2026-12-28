@@ -14,7 +14,7 @@ import type { FileEntry, ProjectData } from '@/lib/api/synthApi'
 import { resolveIconName, resolveIconColor } from '@/lib/entityIcon'
 import { fileIconName } from '@/lib/fileIcon'
 import { buildStatusIndex, dirStatus, fileStatus } from '@/lib/gitStatus'
-import { openFileDiffTab } from '@/lib/fileTabs'
+import { openFileDiffTab, openFileTab, fileViewerTab } from '@/lib/fileTabs'
 import type { GitStatusEntry } from '@/lib/gitStatus'
 import { TreeNode, TreeChildren, TreeContainer } from '@/components/tree'
 import type { TreeNodeBase, TreeAction, ContextMenuEntry } from '@/components/tree'
@@ -507,6 +507,15 @@ export function FilesTab() {
       }, destructive: true },
     ]
 
+    // PROP-165 (этап 2): «Открыть в соседней колонке» — только для файла (каталог не вкладка).
+    if (!isDir) {
+      entryContextItems.unshift({
+        label: t('center.openInOtherPane'),
+        icon: 'layout-masonry' as const,
+        onClick: () => useUIStore.getState().openInOtherPane(fileViewerTab({ projectId, filePath: entry.path })),
+      })
+    }
+
     // Отслеживаемый изменённый файл: быстрый переход к его diff. У untracked/
     // ignored diff пуст, пункт не показываем.
     if (statusEntry && statusEntry.kind !== 'untracked' && statusEntry.kind !== 'ignored') {
@@ -544,7 +553,7 @@ export function FilesTab() {
       onClick: () => {
         if (pendingDeleteRef.current.has(`${projectId}::${entry.path}`)) return
         if (isDir) { toggleDir(projectId, entry.path) } else {
-          openTab({ id: `file-${projectId}/${entry.path}`, type: 'file-viewer', title: entry.name, data: { filePath: entry.path, projectId } })
+          openFileTab(openTab, { projectId, filePath: entry.path })
         }
       },
       actions: entryActions,

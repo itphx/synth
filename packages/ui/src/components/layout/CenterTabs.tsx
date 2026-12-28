@@ -28,7 +28,7 @@ import { useSessionsStore } from '@/stores/sessionsStore'
 import { resolveIconName, resolveSessionIconColor } from '@/lib/entityIcon'
 import { CENTER_TWO_PANE_MIN_WIDTH } from '@/lib/centerLayout'
 import { CENTER_TAB_TYPES } from './centerTabTypes'
-import { CenterTabMenu, type CenterTabMenuEntry } from './CenterTabMenu'
+import { CursorMenu, type ContextMenuEntry } from '../ui/contextMenu'
 import { useCenterDnd } from './centerDnd'
 
 /**
@@ -132,6 +132,10 @@ function SortableTab({
 
   const measureRef = useRef<HTMLDivElement>(null)
   const [effectiveMinWidth, setEffectiveMinWidth] = useState<number | undefined>(80)
+  // Тултип вкладки: при открытии контекстного меню (ПКМ) прячем его, чтобы
+  // он не висел поверх меню; подавление снимается, когда курсор уходит с вкладки.
+  const [tipOpen, setTipOpen] = useState(false)
+  const [tipSuppressed, setTipSuppressed] = useState(false)
 
   const combinedRef = useCallback((el: HTMLDivElement | null) => {
     setNodeRef(el)
@@ -159,7 +163,12 @@ function SortableTab({
   }
 
   return (
-    <Tooltip>
+    <Tooltip
+      open={tipOpen && !tipSuppressed}
+      onOpenChange={(next) => {
+        if (!tipSuppressed) setTipOpen(next)
+      }}
+    >
       <TooltipTrigger asChild>
         <div
           ref={combinedRef}
@@ -175,7 +184,12 @@ function SortableTab({
             isDragging && 'opacity-50',
           )}
           onClick={() => setActiveCenterTab(tab.id)}
-          onContextMenu={(e) => onContextMenu(e, tab.id)}
+          onContextMenu={(e) => {
+            setTipOpen(false)
+            setTipSuppressed(true)
+            onContextMenu(e, tab.id)
+          }}
+          onPointerLeave={() => setTipSuppressed(false)}
           onMouseDown={(e) => {
             if (e.button === 1) {
               e.preventDefault()
@@ -381,7 +395,7 @@ export function CenterTabs({ paneId }: CenterTabsProps) {
   // закрывает колонку целиком (вкладки переезжают в оставшуюся колонку).
   const twoPanes = norm.centerPanes.length > 1
 
-  const menuItems: CenterTabMenuEntry[] = menu
+  const menuItems: ContextMenuEntry[] = menu
     ? [
         {
           label: t('center.openInOtherPane'),
@@ -497,7 +511,7 @@ export function CenterTabs({ paneId }: CenterTabsProps) {
         </Tooltip>
       )}
       {menu && (
-        <CenterTabMenu x={menu.x} y={menu.y} items={menuItems} onClose={closeMenu} />
+        <CursorMenu x={menu.x} y={menu.y} items={menuItems} onClose={closeMenu} testId="center-tab-menu" />
       )}
     </div>
   )

@@ -8091,6 +8091,11 @@ export const dict = {
   'terminal.session.empty': 'В этой сессии пока нет терминалов',
   'terminal.session.create': 'Создать терминал',
   'terminal.session.createAnother': 'Создать ещё терминал',
+  // PROP-165 (этап 2): привязка существующего терминала проекта к сессии.
+  'terminal.session.attachExisting': 'Привязать существующий терминал',
+  'terminal.session.attachEmpty': 'В проекте нет терминалов для привязки',
+  'terminal.session.attachToOther': 'сессия: {name}',
+  'terminal.session.attachFailed': 'Не удалось привязать терминал',
   // PROP-132: перезапуск терминала после завершения.
   'terminal.restart.action': 'Перезапустить',
   'terminal.restart.title': 'Перезапустить терминал',

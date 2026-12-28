@@ -24,6 +24,7 @@ import { useUIStore, type CenterTab } from '@/stores/useUIStore'
 import { useTerminalsStore } from '@/stores/terminalsStore'
 import { useSessionsStore } from '@/stores/sessionsStore'
 import { syncTerminalTabTitle } from '@/lib/terminalTabs'
+import { TerminalAttachMenu } from './TerminalAttachMenu'
 import { TerminalView } from './TerminalView'
 
 export interface TerminalSessionViewProps {
@@ -99,6 +100,13 @@ export function TerminalSessionView({ tab }: TerminalSessionViewProps) {
     [activeTerminalId, terminals],
   )
 
+  /** Меню «Привязать существующий терминал» открыто. */
+  const [attachOpen, setAttachOpen] = useState(false)
+
+  /** Проект терминалов вкладки (нужен для создания и привязки). */
+  const projectId =
+    tab.data.projectId ?? activeTerminal?.projectId ?? terminals[0]?.projectId ?? ''
+
   /** Переключение активного терминала (запоминается в данных вкладки). */
   const handleSelect = useCallback(
     (terminalId: string) => {
@@ -109,8 +117,6 @@ export function TerminalSessionView({ tab }: TerminalSessionViewProps) {
 
   /** Создать ещё один терминал сессии и сделать его активным. */
   const handleCreate = useCallback(async () => {
-    const projectId =
-      tab.data.projectId ?? activeTerminal?.projectId ?? terminals[0]?.projectId ?? ''
     if (!projectId) {
       notify({
         text: t('terminal.create.noProject'),
@@ -132,7 +138,40 @@ export function TerminalSessionView({ tab }: TerminalSessionViewProps) {
       return
     }
     handleSelect(created.id)
-  }, [activeTerminal?.projectId, createTerminal, handleSelect, notify, sessionId, t, tab.data.projectId, terminals])
+  }, [createTerminal, handleSelect, notify, projectId, sessionId, t])
+
+  /**
+   * Привязать к сессии существующий терминал проекта: `PATCH session_id`,
+   * затем — сделать его активным во вкладке (как при выборе в переключателе).
+   */
+  const handleAttach = useCallback(
+    async (terminalId: string) => {
+      setAttachOpen(false)
+      await useTerminalsStore.getState().patch(terminalId, { session_id: sessionId ?? null })
+      if (useTerminalsStore.getState().error) {
+        notify({
+          text: t('terminal.session.attachFailed'),
+          type: 'error',
+          category: 'error',
+        })
+        return
+      }
+      handleSelect(terminalId)
+    },
+    [handleSelect, notify, sessionId, t],
+  )
+
+  /** Кнопка/меню привязки: только при известном проекте и сессии вкладки. */
+  const attachMenu =
+    projectId && sessionId ? (
+      <TerminalAttachMenu
+        projectId={projectId}
+        sessionId={sessionId}
+        open={attachOpen}
+        onOpenChange={setAttachOpen}
+        onPick={(terminalId) => void handleAttach(terminalId)}
+      />
+    ) : null
 
   /**
    * Терминала больше нет на сервере: убираем его из реестра — переключатель
@@ -161,6 +200,7 @@ export function TerminalSessionView({ tab }: TerminalSessionViewProps) {
           >
             <Icon name="add" className="size-3.5" />
           </button>
+          {attachMenu}
         </div>
         {loaded ? (
           <div className="flex flex-1 items-center justify-center bg-background p-6">
@@ -261,6 +301,7 @@ export function TerminalSessionView({ tab }: TerminalSessionViewProps) {
         >
           <Icon name="add" className="size-3.5" />
         </button>
+        {attachMenu}
       </div>
 
       <TerminalView

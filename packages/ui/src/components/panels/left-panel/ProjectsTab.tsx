@@ -40,6 +40,7 @@ import { useAutoScroll } from './useAutoScroll'
 import { useEnsureTreeLists } from '@/hooks/useEnsureTreeLists'
 import { GroupNode } from './GroupNode'
 import { compareTreeItems } from '@/lib/sessionTreeSort'
+import { sessionChatTab } from '@/lib/chatTabs'
 import { useUserSettingsStore } from '@/stores/userSettingsStore'
 // A3: мутации в дереве запрещены при недоступном хранилище.
 import { useStorageMutationsBlocked } from '@/stores/storageHealthStore'
@@ -802,6 +803,8 @@ export function ProjectsTab() {
         ? [storageBlockedItem]
         : archived ? archiveItems : [
         { label: t('leftPanel.rename'), icon: 'pencil-ai', onClick: () => { setRenamingId(session.id); setRenameValue(session.name || session.id) } },
+        // PROP-165 (этап 2): та же вкладка чата, что и клик по строке, но в соседней колонке.
+        { label: t('center.openInOtherPane'), icon: 'layout-masonry', onClick: () => useUIStore.getState().openInOtherPane(sessionChatTab(session)) },
         // Перегенерация авто-названия: сервер генерирует заголовок по диалогу
         // и возвращает DTO сессии — заголовок обновляем из ответа.
         { label: t('leftPanel.regenerateTitle'), icon: 'refresh', onClick: async () => {
@@ -876,7 +879,7 @@ export function ProjectsTab() {
         clearSessionUnread(session.id)
         // Переход в сессионный контекст снимает выделение проекта.
         selectProject(null)
-        openTab({ id: `chat-${session.id}`, type: 'chat', title: session.name || session.id, data: { sessionId: session.id, projectId: session.project_id || undefined } })
+        openTab(sessionChatTab(session))
       },
     }
   }

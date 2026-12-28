@@ -334,6 +334,7 @@ interface UIStore {
   reorderPaneTabs: (paneId: string, fromIndex: number, toIndex: number) => void
   splitPane: (tabId?: string) => void
   openTabInOtherPane: (tabId: string) => void
+  openInOtherPane: (tab: CenterTab) => void
   moveTabToPane: (tabId: string, targetPaneId: string) => void
   closePane: (paneId: string) => void
   setActivePane: (paneId: string) => void

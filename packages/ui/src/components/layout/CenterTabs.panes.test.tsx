@@ -190,7 +190,7 @@ describe('CenterTabs по paneId (PROP-165)', () => {
       tabEl.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 10, clientY: 20 }))
     })
 
-    const menu = container.querySelector('[data-center-tab-menu]') as HTMLElement
+    const menu = container.querySelector('[data-testid="center-tab-menu"]') as HTMLElement
     expect(menu).not.toBeNull()
     const labels = [...menu.querySelectorAll('[role="menuitem"]')].map((b) => b.textContent)
     expect(labels).toEqual(['Open in other column', 'Close tab'])
@@ -216,7 +216,7 @@ describe('CenterTabs по paneId (PROP-165)', () => {
       tabEl.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 10, clientY: 20 }))
     })
 
-    const menu = container.querySelector('[data-center-tab-menu]') as HTMLElement
+    const menu = container.querySelector('[data-testid="center-tab-menu"]') as HTMLElement
     const labels = [...menu.querySelectorAll('[role="menuitem"]')].map((b) => b.textContent)
     expect(labels).toContain('Close column')
 

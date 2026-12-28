@@ -136,6 +136,10 @@ function makeSession(id: string, name: string | null): SessionData {
 let serverTerminals: TerminalDto[] = [T1, T2]
 /** Тела POST-запросов создания терминала. */
 let createBodies: Array<Record<string, unknown>> = []
+/** Запросы PATCH терминала (`привязать существующий`). */
+let patchRequests: Array<{ url: string; body: Record<string, unknown> }> = []
+/** Заставить PATCH терминала упасть (проверка тоста об ошибке). */
+let patchFails = false
 
 async function flush(times = 3): Promise<void> {
   for (let i = 0; i < times; i++) {
@@ -164,13 +168,13 @@ function Harness({ tabId }: { tabId: string }): React.ReactElement | null {
   return <TerminalSessionView tab={tab} />
 }
 
-async function render(): Promise<HTMLElement> {
+async function render(data: Partial<CenterTab['data']> = {}): Promise<HTMLElement> {
   useI18nStore.setState({ locale: 'en', dictionary: enDict, loadingLocale: null })
   const tab: CenterTab = {
     id: TAB_ID,
     type: 'terminal',
     title: 'Сессия 1',
-    data: { sessionId: SESSION, projectId: PROJECT },
+    data: { sessionId: SESSION, projectId: PROJECT, ...data },
   }
   useUIStore.setState({ centerTabs: [tab], activeCenterTabId: TAB_ID })
 
@@ -193,6 +197,8 @@ beforeEach(() => {
   vi.clearAllMocks()
   serverTerminals = [T1, T2]
   createBodies = []
+  patchRequests = []
+  patchFails = false
   useSessionsStore.setState({ sessions: [makeSession(SESSION, 'Сессия 1')], error: null })
   useTerminalsStore.setState({
     terminalsById: {},
@@ -206,6 +212,15 @@ beforeEach(() => {
     if (method === 'POST' && url.endsWith('/terminals')) {
       createBodies.push(JSON.parse(String(options?.body ?? '{}')) as Record<string, unknown>)
       return { terminal: CREATED }
+    }
+    if (method === 'PATCH' && url.includes('/terminals/')) {
+      const body = JSON.parse(String(options?.body ?? '{}')) as Record<string, unknown>
+      patchRequests.push({ url, body })
+      if (patchFails) throw new Error('patch failed')
+      const id = url.split('/terminals/')[1]!.split('?')[0]!
+      const base = serverTerminals.find((terminal) => terminal.id === id) ?? T1
+      const sessionId = typeof body.session_id === 'string' ? body.session_id : null
+      return { terminal: { ...base, sessionId } }
     }
     if (method === 'GET') {
       return {
@@ -343,6 +358,111 @@ describe('TerminalSessionView — переключатель терминало�
     expect(byTestId(container, 'terminal-session-status-t-restored')?.textContent).toBe('finished')
     // Точка статуса на месте.
     expect(byTestId(container, 'terminal-session-dot-t-restored')).not.toBeNull()
+  })
+})
+
+describe('TerminalSessionView — «привязать существующий терминал» (PROP-165, этап 2)', () => {
+  /** Пункт меню живёт в портале попапера (`document.body`), а не в контейнере. */
+  const inBody = (testId: string): HTMLElement | null =>
+    document.body.querySelector<HTMLElement>(`[data-testid="${testId}"]`)
+
+  async function clickInBody(testId: string): Promise<void> {
+    const el = inBody(testId)
+    expect(el, `элемент ${testId} не найден`).toBeTruthy()
+    await act(async () => {
+      el!.click()
+    })
+    await flush()
+  }
+
+  it('меню показывает терминалы проекта без текущей сессии, с именем чужой сессии', async () => {
+    await act(async () => {
+      useSessionsStore.setState({
+        sessions: [makeSession(SESSION, 'Сессия 1'), makeSession('s-other', 'Сессия 2')],
+      })
+    })
+    serverTerminals = [
+      T1,
+      makeTerminal('t-other', { sessionId: 's-other', title: 'Чужой', createdAt: 500 }),
+      makeTerminal('t-free', { sessionId: null, title: 'Свободный', createdAt: 600 }),
+      makeTerminal('t-foreign', { projectId: 'p-other', sessionId: null, title: 'Другой' }),
+    ]
+    const container = await render()
+
+    await click(container, 'terminal-session-attach')
+
+    expect(inBody('terminal-attach-menu')).not.toBeNull()
+    // Терминал этой сессии не предлагается, чужого проекта — тоже.
+    expect(inBody('terminal-attach-item-t1')).toBeNull()
+    expect(inBody('terminal-attach-item-t-foreign')).toBeNull()
+    // Свободный терминал и терминал другой сессии — в списке.
+    expect(inBody('terminal-attach-item-t-free')).not.toBeNull()
+    expect(inBody('terminal-attach-item-t-other')).not.toBeNull()
+    // Подпись привязанного к другой сессии несёт имя этой сессии.
+    expect(inBody('terminal-attach-session-t-other')?.textContent).toContain('Сессия 2')
+    expect(inBody('terminal-attach-session-t-free')).toBeNull()
+  })
+
+  it('выбор терминала: PATCH session_id и переключение активного', async () => {
+    serverTerminals = [T1, makeTerminal('t-free', { sessionId: null, title: 'Свободный', createdAt: 600 })]
+    const container = await render()
+
+    await click(container, 'terminal-session-attach')
+    await clickInBody('terminal-attach-item-t-free')
+
+    expect(patchRequests).toHaveLength(1)
+    expect(patchRequests[0]!.url).toContain('/terminals/t-free')
+    expect(patchRequests[0]!.body).toEqual({ session_id: SESSION })
+    // Терминал стал активным во вкладке (как при выборе в переключателе).
+    expect(useUIStore.getState().centerTabs[0]?.data.terminalId).toBe('t-free')
+    expect(byTestId(container, 'terminal-view')?.textContent).toBe('t-free')
+    expect(byTestId(container, 'terminal-session-tab-t-free')).not.toBeNull()
+  })
+
+  it('ошибка PATCH: тост и активный терминал не меняется', async () => {
+    patchFails = true
+    serverTerminals = [T1, makeTerminal('t-free', { sessionId: null, title: 'Свободный', createdAt: 600 })]
+    const container = await render()
+
+    await click(container, 'terminal-session-attach')
+    await clickInBody('terminal-attach-item-t-free')
+
+    expect(patchRequests).toHaveLength(1)
+    const texts = mocks.notify.mock.calls.map((call) => (call[0] as { text?: string }).text)
+    expect(texts).toContain(enDict['terminal.session.attachFailed'])
+    expect(useUIStore.getState().centerTabs[0]?.data.terminalId).toBeUndefined()
+    expect(byTestId(container, 'terminal-view')?.textContent).toBe('t1')
+  })
+
+  it('пустой список: понятная подсказка вместо пунктов', async () => {
+    serverTerminals = []
+    const container = await render()
+
+    await click(container, 'terminal-session-attach')
+
+    expect(inBody('terminal-attach-empty')?.textContent).toBe(
+      enDict['terminal.session.attachEmpty'],
+    )
+  })
+
+  it('пустое состояние сессии: кнопка привязки тоже достижима', async () => {
+    // Терминал есть, но он привязан к другой сессии — своя сессия пуста.
+    serverTerminals = [makeTerminal('t-other', { sessionId: 's-other', title: 'Чужой' })]
+    const container = await render()
+
+    expect(byTestId(container, 'terminal-session-create-empty')).not.toBeNull()
+    expect(byTestId(container, 'terminal-session-attach')).not.toBeNull()
+
+    await click(container, 'terminal-session-attach')
+    expect(inBody('terminal-attach-item-t-other')).not.toBeNull()
+  })
+
+  it('без проекта кнопки привязки нет', async () => {
+    serverTerminals = []
+    const container = await render({ projectId: undefined })
+
+    expect(byTestId(container, 'terminal-session-attach')).toBeNull()
+    expect(byTestId(container, 'terminal-session-create')).not.toBeNull()
   })
 })
 

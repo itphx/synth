@@ -7178,6 +7178,11 @@ export const dict = {
   'terminal.session.empty': 'No terminals in this session yet',
   'terminal.session.create': 'Create terminal',
   'terminal.session.createAnother': 'Create another terminal',
+  // PROP-165 (этап 2): привязка существующего терминала проекта к сессии.
+  'terminal.session.attachExisting': 'Attach existing terminal',
+  'terminal.session.attachEmpty': 'No project terminals to attach',
+  'terminal.session.attachToOther': 'session: {name}',
+  'terminal.session.attachFailed': 'Could not attach the terminal',
   // PROP-132: перезапуск терминала после завершения.
   'terminal.restart.action': 'Restart',
   'terminal.restart.title': 'Restart terminal',

@@ -45,9 +45,15 @@ export interface CenterTabsSliceActions {
   splitPane: (tabId?: string) => void
   /** «Открыть в соседней колонке»: создать вторую (если нет) и перенести вкладку. */
   openTabInOtherPane: (tabId: string) => void
+  /**
+   * «Открыть в соседней колонке» для **вкладки-описания** (дерево сессий/файлов):
+   * существующая вкладка переносится/фокусируется (`openTabInOtherPane`), новая —
+   * добавляется в неактивную колонку (одна колонка → создаётся вторая).
+   */
+  openInOtherPane: (tab: CenterTab) => void
   /** Перенос вкладки в другую колонку (drag между колонками). */
   moveTabToPane: (tabId: string, targetPaneId: string) => void
-  /** Закрыть колонку: её вкладки переносятся в другую, активной становится её вкладка. */
+  /** Закрыть колонку: её вкладки переносятся в другую (порядок слева направо), активной остаётся вкладка оставшейся колонки. */
   closePane: (paneId: string) => void
   setActivePane: (paneId: string) => void
   setPaneActiveTab: (paneId: string, tabId: string) => void
@@ -66,7 +72,7 @@ type SetState = (
     | Partial<CenterTabsSliceState>
     | ((state: CenterTabsSliceState) => Partial<CenterTabsSliceState>),
 ) => void
-type GetState = () => CenterTabsSliceState
+type GetState = () => CenterTabsSliceState & CenterTabsSliceActions
 
 function snapshot(state: CenterTabsSliceState): CenterPanesSnapshot {
   return normalizeCenterPanes(
@@ -299,6 +305,53 @@ export function createCenterTabsActions(set: SetState, get: GetState): CenterTab
         return applyPanes(state.centerTabs, panes, newPane.id, tabId)
       }),
 
+    openInOtherPane: (tab) => {
+      // Уже открытая вкладка — тот же путь, что у меню вкладки: перенос/фокус.
+      if (get().centerTabs.some((t) => t.id === tab.id)) {
+        get().openTabInOtherPane(tab.id)
+        return
+      }
+      set((state) => {
+        const norm = snapshot(state)
+        // Семантика перехода — как у `openTab` (сессионный контекст снимает
+        // выделение проекта; незакреплённый мобильный дровер закрывается).
+        const selectedProjectId =
+          tab.type === 'chat' && tab.data?.sessionId ? null : state.selectedProjectId
+        const mobileLeftOpen = state.mobileLeftPinned ? state.mobileLeftOpen : false
+        const centerTabs = [...state.centerTabs, tab]
+        const first = norm.centerPanes[0]!
+        // Соседняя колонка = неактивная (при двух колонках).
+        const other =
+          norm.centerPanes.length >= 2
+            ? (norm.centerPanes.find((p) => p.id !== norm.activePaneId) ?? null)
+            : null
+        let panes: CenterPane[]
+        let targetPaneId: string
+        if (other) {
+          targetPaneId = other.id
+          panes = norm.centerPanes.map((pane) =>
+            pane.id === other.id
+              ? { ...pane, tabIds: [...pane.tabIds, tab.id], activeTabId: tab.id }
+              : pane,
+          )
+        } else if (first.tabIds.length === 0) {
+          // Пустая колонка: вторая не нужна — вкладка ложится в первую.
+          targetPaneId = first.id
+          panes = [{ ...first, tabIds: [tab.id], activeTabId: tab.id }]
+        } else {
+          // Одна колонка: создаётся вторая; первая остаётся нетронутой (пустой
+          // она не становится — вкладки у неё уже есть), минимум 2 вкладок
+          // в исходной колонке, в отличие от `splitPane`, не требуется.
+          targetPaneId = nextPaneId(norm.centerPanes)
+          panes = [first, { id: targetPaneId, tabIds: [tab.id], activeTabId: tab.id }]
+        }
+        return applyPanes(centerTabs, panes, targetPaneId, tab.id, {
+          mobileLeftOpen,
+          selectedProjectId,
+        })
+      })
+    },
+
     moveTabToPane: (tabId, targetPaneId) =>
       set((state) => moveTab(state, snapshot(state), tabId, targetPaneId)),
 
@@ -309,12 +362,12 @@ export function createCenterTabsActions(set: SetState, get: GetState): CenterTab
         const closing = norm.centerPanes.find((p) => p.id === paneId)
         if (!closing) return state
         const other = norm.centerPanes.find((p) => p.id !== paneId)!
-        const activeTabId = closing.activeTabId ?? other.activeTabId
-        const merged: CenterPane = {
-          ...other,
-          tabIds: [...other.tabIds, ...closing.tabIds],
-          activeTabId,
-        }
+        // Закрывается именно эта колонка: оставшаяся колонка сохраняет свою
+        // активную вкладку (иначе кажется, что закрылась соседняя), а вкладки
+        // обеих колонок выстраиваются в исходном порядке слева направо.
+        const activeTabId = other.activeTabId ?? closing.activeTabId
+        const tabIds = norm.centerPanes.flatMap((p) => p.tabIds)
+        const merged: CenterPane = { ...other, tabIds, activeTabId }
         return applyPanes(state.centerTabs, [merged], other.id, activeTabId)
       }),
 

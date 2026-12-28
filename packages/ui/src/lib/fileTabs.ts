@@ -60,15 +60,20 @@ export interface FileTabTarget {
   viewMode?: FileViewMode
 }
 
-/** Открыть (или активировать) вкладку просмотра файла. */
-export function openFileTab(openTab: OpenTab, target: FileTabTarget): void {
+/** Вкладка просмотра файла (без открытия) — тот же id/`data`, что у `openFileTab`. */
+export function fileViewerTab(target: FileTabTarget): CenterTab {
   const { projectId, filePath, viewMode } = target
-  openTab({
+  return {
     id: fileViewerTabId(projectId, filePath),
     type: 'file-viewer',
     title: fileNameOf(filePath),
     data: viewMode ? { projectId, filePath, viewMode } : { projectId, filePath },
-  })
+  }
+}
+
+/** Открыть (или активировать) вкладку просмотра файла. */
+export function openFileTab(openTab: OpenTab, target: FileTabTarget): void {
+  openTab(fileViewerTab(target))
 }
 
 /**
