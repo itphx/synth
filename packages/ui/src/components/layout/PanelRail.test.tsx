@@ -28,7 +28,6 @@ const mocks = vi.hoisted(() => ({
   getAddonUiCatalog: vi.fn(),
   getUserSettings: vi.fn(),
   putUserSettings: vi.fn(),
-  terminalOpen: vi.fn(),
 }))
 
 vi.mock('@/lib/api/synthApi', () => ({
@@ -37,19 +36,6 @@ vi.mock('@/lib/api/synthApi', () => ({
     getUserSettings: mocks.getUserSettings,
     putUserSettings: mocks.putUserSettings,
   },
-}))
-
-// «Терминал» рейки — тот же путь запуска, что у `TerminalHeaderButton`;
-// сам хук покрыт useTerminalLauncher.test.tsx.
-vi.mock('@/hooks/useTerminalLauncher', () => ({
-  useTerminalLauncher: () => ({
-    liveTerminal: undefined,
-    sessionTerminals: [],
-    hasTerminal: false,
-    open: mocks.terminalOpen,
-    createAnother: vi.fn(),
-    busy: false,
-  }),
 }))
 
 import { I18nProvider, useI18nStore } from '@/lib/i18n'
@@ -349,28 +335,22 @@ describe('PanelRail — панели аддонов и закрепления (A
   })
 })
 
-describe('PanelRail — быстрые кнопки «Терминал» и «Канбан» (ADR-166 §3)', () => {
-  const terminalButton = (container: HTMLElement): HTMLButtonElement =>
-    byTestId(container, 'panel-rail-terminal') as HTMLButtonElement
+describe('PanelRail — быстрая кнопка «Канбан» (ADR-166 §3)', () => {
   const kanbanButton = (container: HTMLElement): HTMLButtonElement =>
     byTestId(container, 'panel-rail-kanban') as HTMLButtonElement
 
-  it('правая рейка содержит обе кнопки с иконками; без сессии они disabled с подсказкой', async () => {
+  it('правая рейка содержит «Канбан»; без сессии она disabled с подсказкой, кнопки «Терминал» нет', async () => {
     const container = await renderRail('right')
-    const terminal = terminalButton(container)
     const kanban = kanbanButton(container)
 
-    expect(terminal).toBeTruthy()
     expect(kanban).toBeTruthy()
-    expect(terminal.disabled).toBe(true)
+    expect(byTestId(container, 'panel-rail-terminal')).toBeNull()
     expect(kanban.disabled).toBe(true)
-    expect(terminal.getAttribute('title')).toBe(enDict['panelRail.needsSession'])
     expect(kanban.getAttribute('title')).toBe(enDict['panelRail.needsSession'])
-    expect(terminal.querySelector('svg')).toBeTruthy()
     expect(kanban.querySelector('svg')).toBeTruthy()
   })
 
-  it('сессия без проекта — обе кнопки disabled с подсказкой «нужен проект»', async () => {
+  it('сессия без проекта — кнопка disabled с подсказкой «нужен проект»', async () => {
     useUIStore.setState({
       centerTabs: [{ id: 'chat-s1', type: 'chat', title: 'S', data: { sessionId: 's1' } }],
       activeCenterTabId: 'chat-s1',
@@ -380,13 +360,11 @@ describe('PanelRail — быстрые кнопки «Терминал» и «К
     } as never)
     const container = await renderRail('right')
 
-    expect(terminalButton(container).disabled).toBe(true)
     expect(kanbanButton(container).disabled).toBe(true)
-    expect(terminalButton(container).getAttribute('title')).toBe(enDict['panelRail.needsProject'])
     expect(kanbanButton(container).getAttribute('title')).toBe(enDict['panelRail.needsProject'])
   })
 
-  it('сессия с проектом: «Терминал» вызывает open(), «Канбан» просит WorkModal на board', async () => {
+  it('сессия с проектом: «Канбан» просит WorkModal на board', async () => {
     useUIStore.setState({
       centerTabs: [{ id: 'chat-s1', type: 'chat', title: 'S', data: { sessionId: 's1' } }],
       activeCenterTabId: 'chat-s1',
@@ -396,13 +374,8 @@ describe('PanelRail — быстрые кнопки «Терминал» и «К
     } as never)
     const container = await renderRail('right')
 
-    expect(terminalButton(container).disabled).toBe(false)
     expect(kanbanButton(container).disabled).toBe(false)
-    expect(terminalButton(container).getAttribute('title')).toBe(enDict['panelRail.terminal'])
     expect(kanbanButton(container).getAttribute('title')).toBe(enDict['panelRail.kanban'])
-
-    await click(terminalButton(container))
-    expect(mocks.terminalOpen).toHaveBeenCalledTimes(1)
 
     await click(kanbanButton(container))
     expect(useWorkModalStore.getState().request?.tab).toBe('board')

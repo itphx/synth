@@ -3,9 +3,11 @@
 //
 // Рейка живёт у внешнего края окна и видна всегда (в т.ч. при свёрнутой
 // панели): слева `LEFT_TABS` + панели аддонов, закреплённые за левую сторону;
-// справа `RIGHT_TABS` + «Терминал»/«Канбан» + панели аддонов за правую.
+// справа `RIGHT_TABS` + «Канбан» + панели аддонов за правую.
 // Панель без записи в пинах считается `left` (решение владельца: при установке
 // аддона его панели появляются на левой рейке, ADR-166 §3).
+// Кнопки «Терминал» на рейке нет (решение владельца 2026-12-28): терминалы —
+// вкладка «Процессы», секция «Терминалы» вверху.
 
 import { useMemo, useState, type ReactNode } from 'react'
 
@@ -15,7 +17,6 @@ import { cn } from '@/lib/utils'
 import { openAddonPanel, addonPanelTab } from '@/lib/addonTabs'
 import type { AddonUiCatalogEntry, PackUiPanel } from '@/lib/api/packs'
 import { useAddonUiCatalog } from '@/hooks/useAddonUiCatalog'
-import { useTerminalLauncher } from '@/hooks/useTerminalLauncher'
 import { useSessionsStore } from '@/stores/sessionsStore'
 import {
   resolveAddonRailSide,
@@ -219,40 +220,18 @@ function useActiveChatContext(): { sessionId: string | undefined; projectId: str
 export function PanelRailQuickButtons({ layout = 'rail' }: { layout?: PanelRailLayout }) {
   const { t } = useI18n()
   const { sessionId, projectId } = useActiveChatContext()
-  const { open: openTerminal, busy: terminalBusy } = useTerminalLauncher(sessionId, projectId)
 
-  // Подсказка, если не хватает контекста: терминал/доска привязаны к сессии и проекту.
+  // Подсказка, если не хватает контекста: доска привязана к сессии и проекту.
   const missingHint = !sessionId
     ? t('panelRail.needsSession')
     : !projectId
       ? t('panelRail.needsProject')
       : null
 
-  const terminalDisabled = Boolean(missingHint) || terminalBusy
   const kanbanDisabled = Boolean(missingHint)
 
   return (
     <RailGroup layout={layout}>
-      <button
-        type="button"
-        data-testid="panel-rail-terminal"
-        title={missingHint ?? t('panelRail.terminal')}
-        aria-label={t('panelRail.terminal')}
-        disabled={terminalDisabled}
-        onClick={() => {
-          if (missingHint) return
-          void openTerminal()
-        }}
-        className={cn(
-          RAIL_BUTTON_BASE,
-          terminalDisabled ? RAIL_BUTTON_DISABLED : RAIL_BUTTON_INACTIVE,
-        )}
-      >
-        <Icon
-          name={terminalBusy ? 'loader-2' : 'terminal-box'}
-          className={cn('size-5 shrink-0', terminalBusy && 'animate-spin')}
-        />
-      </button>
       <button
         type="button"
         data-testid="panel-rail-kanban"
@@ -268,7 +247,7 @@ export function PanelRailQuickButtons({ layout = 'rail' }: { layout?: PanelRailL
           kanbanDisabled ? RAIL_BUTTON_DISABLED : RAIL_BUTTON_INACTIVE,
         )}
       >
-        <Icon name="layout-masonry" className="size-5 shrink-0" />
+        <Icon name="kanban" className="size-5 shrink-0" />
       </button>
     </RailGroup>
   )

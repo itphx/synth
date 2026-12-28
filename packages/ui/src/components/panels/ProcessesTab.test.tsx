@@ -428,6 +428,10 @@ describe('ProcessesTab — реестр фоновой работы (PROP-096/09
     expect(
       container.querySelector('[data-testid="processes-section-subagent-count"]')?.textContent,
     ).toBe('1')
+
+    // Решение владельца (2026-12-28): порядок секций — терминалы → блокирующие саб-агенты → фоновые саб-агенты → блокирующие процессы → фоновые процессы.
+    const sectionIds = [...container.querySelectorAll('section[data-testid]')].map((el) => el.getAttribute('data-testid'))
+    expect(sectionIds).toEqual(['terminals-section', 'processes-section-blocking-subagent', 'processes-section-subagent', 'processes-section-blocking-process', 'processes-section-process'])
   })
 
   it('пустые состояния секций — крупные блоки без кнопок', async () => {

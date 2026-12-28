@@ -7566,7 +7566,6 @@ export const dict = {
   'addons.packs.ui.pin.left': 'Left',
   'addons.packs.ui.pin.right': 'Right',
   'addons.packs.ui.pin.none': 'Hide',
-  'panelRail.terminal': 'Terminal',
   'panelRail.kanban': 'Kanban',
   'panelRail.pin.left': 'Pin to the left',
   'panelRail.pin.right': 'Pin to the right',

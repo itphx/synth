@@ -681,6 +681,15 @@ export const ProcessesTab: React.FC = () => {
         </div>
       )}
 
+      {/* Секция терминалов — первая на вкладке (решение владельца 2026-12-28). */}
+      {(kindFilter === 'terminal' || kindFilter === 'all') && (
+        <TerminalsSection
+          projectId={projectId}
+          sessionId={sessionId}
+          sessionOnly={sessionOnly}
+        />
+      )}
+
       {/* Блокирующие саб-агенты (ADR-111 §detach) — идут внутри хода. */}
       {(kindFilter === 'subagent' || kindFilter === 'all') && (
         <PanelSection
@@ -715,87 +724,6 @@ export const ProcessesTab: React.FC = () => {
             pagination={blockingSubagentPagination}
             testId="processes-blocking-subagent"
           />
-        </PanelSection>
-      )}
-
-      {/* Блокирующие процессы (ADR-111 §detach) — foreground `execute_shell`. */}
-      {(kindFilter === 'process' || kindFilter === 'all') && (
-        <PanelSection
-          title={t('processes.section.blockingProcess')}
-          count={String(blockingProcessRuns.length)}
-          testId="processes-section-blocking-process"
-        >
-          {blockingProcessRuns.length === 0 ? (
-            <PanelSectionEmpty
-              icon="terminal-box"
-              title={t('processes.empty.blockingProcess')}
-              hint={t('processes.emptyHint.blockingProcess')}
-              testId="processes-empty-blocking-process"
-            />
-          ) : (
-            <ul className="space-y-2 min-w-0" data-testid="processes-list-blocking-process">
-              {blockingProcessRuns.slice(0, blockingProcessPagination.shown).map((run) => (
-                <BlockingRunCard
-                  key={run.id}
-                  run={run}
-                  now={now}
-                  busy={busy === run.id}
-                  sessionName={sessionNames.get(run.sessionId) ?? run.sessionId}
-                  onOpen={() => handleOpenBlocking(run)}
-                  onStop={() => void handleStopBlocking(run)}
-                  onDetach={() => void handleDetachBlocking(run)}
-                />
-              ))}
-            </ul>
-          )}
-          <PanelListFooter
-            pagination={blockingProcessPagination}
-            testId="processes-blocking-process"
-          />
-        </PanelSection>
-      )}
-
-      {/* Секция терминалов — свой срез (серверный список проекта). */}
-      {(kindFilter === 'terminal' || kindFilter === 'all') && (
-        <TerminalsSection
-          projectId={projectId}
-          sessionId={sessionId}
-          sessionOnly={sessionOnly}
-        />
-      )}
-
-      {/* Фоновые процессы. */}
-      {(kindFilter === 'process' || kindFilter === 'all') && (
-        <PanelSection
-          title={t('processes.title')}
-          count={pageCount(processPage, processRuns.length)}
-          testId="processes-section-process"
-        >
-          {processRuns.length === 0 ? (
-            <PanelSectionEmpty
-              icon="terminal-box"
-              title={t('processes.empty.process')}
-              hint={t('processes.emptyHint.process')}
-              testId="processes-empty-process"
-            />
-          ) : (
-            <ul className="space-y-2 min-w-0" data-testid="processes-list-process">
-              {processRuns.slice(0, processPagination.shown).map((run) => (
-                <RunCard
-                  key={run.id}
-                  run={run}
-                  now={now}
-                  busy={busy === run.id}
-                  sessionName={sessionNames.get(run.sessionId) ?? run.sessionId}
-                  onOutput={() => openProcessLogTab(run)}
-                  onStop={() => void handleStop(run)}
-                  onRerun={(script) => void handleRerunScript(run, script)}
-                  onRemove={() => void handleRemove(run)}
-                />
-              ))}
-            </ul>
-          )}
-          <PanelListFooter pagination={processPagination} testId="processes-process" />
         </PanelSection>
       )}
 
@@ -837,6 +765,78 @@ export const ProcessesTab: React.FC = () => {
             </ul>
           )}
           <PanelListFooter pagination={subagentPagination} testId="processes-subagent" />
+        </PanelSection>
+      )}
+
+      {/* Блокирующие процессы (ADR-111 §detach) — foreground `execute_shell`. */}
+      {(kindFilter === 'process' || kindFilter === 'all') && (
+        <PanelSection
+          title={t('processes.section.blockingProcess')}
+          count={String(blockingProcessRuns.length)}
+          testId="processes-section-blocking-process"
+        >
+          {blockingProcessRuns.length === 0 ? (
+            <PanelSectionEmpty
+              icon="terminal-box"
+              title={t('processes.empty.blockingProcess')}
+              hint={t('processes.emptyHint.blockingProcess')}
+              testId="processes-empty-blocking-process"
+            />
+          ) : (
+            <ul className="space-y-2 min-w-0" data-testid="processes-list-blocking-process">
+              {blockingProcessRuns.slice(0, blockingProcessPagination.shown).map((run) => (
+                <BlockingRunCard
+                  key={run.id}
+                  run={run}
+                  now={now}
+                  busy={busy === run.id}
+                  sessionName={sessionNames.get(run.sessionId) ?? run.sessionId}
+                  onOpen={() => handleOpenBlocking(run)}
+                  onStop={() => void handleStopBlocking(run)}
+                  onDetach={() => void handleDetachBlocking(run)}
+                />
+              ))}
+            </ul>
+          )}
+          <PanelListFooter
+            pagination={blockingProcessPagination}
+            testId="processes-blocking-process"
+          />
+        </PanelSection>
+      )}
+
+      {/* Фоновые процессы. */}
+      {(kindFilter === 'process' || kindFilter === 'all') && (
+        <PanelSection
+          title={t('processes.title')}
+          count={pageCount(processPage, processRuns.length)}
+          testId="processes-section-process"
+        >
+          {processRuns.length === 0 ? (
+            <PanelSectionEmpty
+              icon="terminal-box"
+              title={t('processes.empty.process')}
+              hint={t('processes.emptyHint.process')}
+              testId="processes-empty-process"
+            />
+          ) : (
+            <ul className="space-y-2 min-w-0" data-testid="processes-list-process">
+              {processRuns.slice(0, processPagination.shown).map((run) => (
+                <RunCard
+                  key={run.id}
+                  run={run}
+                  now={now}
+                  busy={busy === run.id}
+                  sessionName={sessionNames.get(run.sessionId) ?? run.sessionId}
+                  onOutput={() => openProcessLogTab(run)}
+                  onStop={() => void handleStop(run)}
+                  onRerun={(script) => void handleRerunScript(run, script)}
+                  onRemove={() => void handleRemove(run)}
+                />
+              ))}
+            </ul>
+          )}
+          <PanelListFooter pagination={processPagination} testId="processes-process" />
         </PanelSection>
       )}
     </PanelTab>

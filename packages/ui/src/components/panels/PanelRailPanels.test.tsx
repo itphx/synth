@@ -35,21 +35,10 @@ vi.hoisted(() => {
 
 const state = vi.hoisted(() => ({
   deviceType: 'desktop' as 'desktop' | 'phone' | 'tablet',
-  terminalOpen: vi.fn(),
 }))
 
 vi.mock('@/hooks/useDevice', () => ({
   useDevice: () => ({ deviceType: state.deviceType, isTouch: state.deviceType !== 'desktop' }),
-}))
-vi.mock('@/hooks/useTerminalLauncher', () => ({
-  useTerminalLauncher: () => ({
-    liveTerminal: undefined,
-    sessionTerminals: [],
-    hasTerminal: false,
-    open: state.terminalOpen,
-    createAnother: vi.fn(),
-    busy: false,
-  }),
 }))
 // Тяжёлое содержимое вкладок в этом тесте не нужно: проверяется только шапка панели.
 vi.mock('./left-panel/ProjectsTab', () => ({ ProjectsTab: () => null }))
@@ -162,8 +151,8 @@ describe('LeftPanel/RightPanel — десктоп: PanelTabs не рендери
 
     expect(container.querySelectorAll('[data-panel-tab]')).toHaveLength(0)
     expect(container.querySelector('[data-tab-row]')).toBeNull()
-    expect(byTestId(container, 'panel-rail-terminal')).toBeNull()
     expect(byTestId(container, 'panel-rail-kanban')).toBeNull()
+    expect(byTestId(container, 'panel-rail-addon-synth-media-ideas')).toBeNull()
   })
 })
 
@@ -204,7 +193,7 @@ describe('LeftPanel/RightPanel — мобильный: системные вкл
       b.getAttribute('data-panel-tab'),
     )
     expect(ids).toEqual(RIGHT_TABS.map((tab) => tab.id))
-    expect(byTestId(container, 'panel-rail-terminal')).toBeTruthy()
+    expect(byTestId(container, 'panel-rail-terminal')).toBeNull()
     expect(byTestId(container, 'panel-rail-kanban')).toBeTruthy()
     expect(byTestId(container, 'panel-rail-addon-synth-media-ideas')).toBeTruthy()
     expect(byTestId(container, 'panel-rail-addon-synth-media-drafts')).toBeNull()

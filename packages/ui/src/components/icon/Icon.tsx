@@ -75,6 +75,7 @@ import {
   RiInboxLine,
   RiImageLine,
   RiInformationLine,
+  RiKanbanView,
   RiKey2Line,
   RiLayoutColumnFill,
   RiLayoutLeftLine,
@@ -216,6 +217,8 @@ const iconMap: Record<string, React.ComponentType<{ className?: string; style?: 
   'image': RiImageLine,
   'inbox': RiInboxLine,
   'information': RiInformationLine,
+  // Решение владельца (2026-12-28): кнопка/раздел «Канбан» — иконка kanban.
+  'kanban': RiKanbanView,
   'key': RiKey2Line,
   'layout-column-fill': RiLayoutColumnFill,
   'layout-left': RiLayoutLeftLine,

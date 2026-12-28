@@ -8485,7 +8485,6 @@ export const dict = {
   'addons.packs.ui.pin.left': 'Слева',
   'addons.packs.ui.pin.right': 'Справа',
   'addons.packs.ui.pin.none': 'Скрыть',
-  'panelRail.terminal': 'Терминал',
   'panelRail.kanban': 'Канбан',
   'panelRail.pin.left': 'Закрепить слева',
   'panelRail.pin.right': 'Закрепить справа',
