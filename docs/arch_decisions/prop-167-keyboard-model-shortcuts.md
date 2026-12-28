@@ -62,7 +62,13 @@
 3. **Переопределения храним в серверном профиле** — per-user документ `user-settings`
    (`/api/v2/user-settings`, §5.47), а не только в localStorage.
 
-## Шаг 0 — гигиена клавиатуры (делается сейчас, без PROP)
+## Шаг 0 — гигиена клавиатуры (✅ реализовано 2026-12-28, коммит `f12ad02b`; без PROP)
+
+> Реализовано: `packages/ui/src/lib/shortcuts.ts` (matcher, `isImeEvent`, `isEditableEventTarget`,
+> `handleDoubleEscape`), перевод существующих шорткатов, двойной `Esc`, Tab-обход
+> (`TreeNode` — `role="treeitem"`, `CenterTabs` — `role="tab"`/`tablist`), кольцо фокуса
+> `:focus-visible` (исключение из глобального сброса в `design-system.css` — он `!important`
+> и сильнее по специфичности). Спецификация — `docs/ui/conventions.md` §«Клавиатура».
 
 1. **Общий matcher** (`matchShortcut(event, combo)`): `mod` = Cmd на macOS / Ctrl иначе;
    при нелатинской раскладке и `altKey`-подстановке — фоллбек на `event.code`; `repeat` и
@@ -138,5 +144,6 @@
 
 ## История
 
+- 2026-12-28 — шаг 0 реализован (коммит `f12ad02b`): matcher, починка шорткатов, двойной `Esc`, Tab-обход.
 - 2026-12-28 — предложение оформлено: исследование OpenChamber/OpenCode/Synth, решения владельца
   (шаг 0 сразу + двойной `Esc` + Tab-обход; переопределения — в профиле), три шага, открытые вопросы.
