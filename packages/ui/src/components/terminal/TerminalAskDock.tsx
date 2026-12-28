@@ -283,11 +283,14 @@ export function TerminalAskDock({ terminal, lines, onClose }: TerminalAskDockPro
     <div
       ref={dockRef}
       data-testid="terminal-ask-dock"
-      className="terminal-ask-dock mx-2 mt-3 mb-2 flex shrink-0 flex-col gap-2 max-h-[60%] overflow-y-auto"
+      // Горизонтальные отступы не свои: композер внутри (`.chat-composer`)
+      // берёт те же внешние поля, что и в чате (в две колонки — 0.75rem,
+      // в одной — w-4/5 по центру); свой `mx-2` складывался бы с ними.
+      className="terminal-ask-dock mt-3 mb-2 flex shrink-0 flex-col gap-2 max-h-[60%] overflow-y-auto"
     >
       {/* Цель: привязанная сессия или выбор из сессий проекта. */}
       {!hasBinding && (
-        <div className="flex shrink-0 flex-wrap items-center gap-2">
+        <div className="flex shrink-0 flex-wrap items-center gap-2 px-2">
           <label className="text-[0.6875rem] text-muted-foreground" htmlFor="terminal-ask-session">
             {t('terminal.ask.session')}
           </label>
