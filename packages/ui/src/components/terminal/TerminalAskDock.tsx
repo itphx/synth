@@ -286,7 +286,7 @@ export function TerminalAskDock({ terminal, lines, onClose }: TerminalAskDockPro
       // Горизонтальные отступы не свои: композер внутри (`.chat-composer`)
       // берёт те же внешние поля, что и в чате (в две колонки — 0.75rem,
       // в одной — w-4/5 по центру); свой `mx-2` складывался бы с ними.
-      className="terminal-ask-dock mt-3 mb-2 flex shrink-0 flex-col gap-2 max-h-[60%] overflow-y-auto"
+      className="terminal-ask-dock mt-3 flex shrink-0 flex-col gap-2 max-h-[60%] overflow-y-auto"
     >
       {/* Цель: привязанная сессия или выбор из сессий проекта. */}
       {!hasBinding && (
