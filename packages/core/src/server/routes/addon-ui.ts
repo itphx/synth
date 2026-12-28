@@ -429,6 +429,9 @@ export function createAddonUiRoutes(
     // заголовок не ставится и запрос проходит).
     const theme = queryHeaderValue(c.req.query('theme'));
     if (theme) outHeaders.set('x-synth-theme', theme);
+    // Публичный base-path прокси: серверные аддоны (SSR-шаблоны) строят из
+    // него абсолютные URL ресурсов/API под произвольным префиксом.
+    outHeaders.set('x-synth-base', `/api/v2/addons/${encodeURIComponent(name)}/ui`);
     if (deps.resolveUiToken) {
       const token = await deps.resolveUiToken(name).catch(() => undefined);
       if (token) outHeaders.set('authorization', `Bearer ${token}`);

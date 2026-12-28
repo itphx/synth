@@ -5067,7 +5067,7 @@ URL и `//`; после нормализации URL обязан остатьс
 `referer`, `host` и прочее. Добавляются: `X-Synth-Proxy: 1`, `X-Synth-User` (username/`id`
 пользователя; не-ASCII username percent-кодируется, не-ASCII `id` отбрасывается — заголовок не
 ставится, запрос не падает), `X-Synth-Roles` (роли через запятую; только видимые ASCII),
-`X-Synth-Theme` (подсказка темы из query `theme`: значение ставится только при допустимом
+`X-Synth-Base` (публичный префикс прокси `/api/v2/addons/<name>/ui` — серверные аддоны строят из него URL ресурсов/API), `X-Synth-Theme` (подсказка темы из query `theme`: значение ставится только при допустимом
 charset `[A-Za-z0-9._:-]{1,200}`, иначе заголовок не ставится — запрос проходит; не-ASCII
 значения не дают 500). Сервисный токен пака — vault-секрет с каноническим
 именем `pack-<slug>-<hash8>-uiToken` (instance-скоуп, `packSecretVaultName(pack, 'uiToken')`):

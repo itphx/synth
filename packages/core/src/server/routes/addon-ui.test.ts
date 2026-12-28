@@ -241,6 +241,7 @@ describe('createAddonUiRoutes — прокси UI-панелей аддонов 
     expect(sent.get('accept')).toBe('text/html');
     expect(sent.get('accept-language')).toBe('ru-RU');
     expect(sent.get('x-synth-proxy')).toBe('1');
+    expect(sent.get('x-synth-base')).toBe('/api/v2/addons/synth-media/ui');
     expect(sent.get('x-synth-user')).toBe('developer');
     expect(sent.get('x-synth-roles')).toBe('USER,LEAD');
     expect(sent.get('x-synth-theme')).toBe('dark');
