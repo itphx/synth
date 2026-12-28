@@ -119,19 +119,36 @@ describe('CenterTabs по paneId (PROP-165)', () => {
     expect(container.querySelector('[data-tab-id="a"]')).toBeNull()
   })
 
-  it('кнопка «Разделить» disabled при одной вкладке в колонке', async () => {
+  it('кнопка «Разделить» disabled при одной вкладке в колонке (одна колонка)', async () => {
     setPanes(
-      [
-        { id: 'pane-1', tabIds: ['a'], activeTabId: 'a' },
-        { id: 'pane-2', tabIds: ['c'], activeTabId: 'c' },
-      ],
+      [{ id: 'pane-1', tabIds: ['a'], activeTabId: 'a' }],
       'pane-1',
-      [tab('a', 'A'), tab('c', 'C')],
+      [tab('a', 'A')],
     )
     const container = await renderTabs('pane-1')
     const btn = container.querySelector('[data-action="split-pane"]') as HTMLButtonElement
     expect(btn).not.toBeNull()
     expect(btn.disabled).toBe(true)
+    // Курсор не меняется (на disabled-кнопке тоже): нет cursor-not-allowed/pointer.
+    expect(btn.className).not.toContain('cursor-')
+  })
+
+  it('в режиме разделения кнопка меняет назначение — закрывает колонку целиком', async () => {
+    const container = await renderTabs('pane-1')
+    // Кнопки «Разделить» в двухколоночном режиме нет — есть «Закрыть колонку».
+    expect(container.querySelector('[data-action="split-pane"]')).toBeNull()
+    const btn = container.querySelector('[data-action="close-pane"]') as HTMLButtonElement
+    expect(btn).not.toBeNull()
+    expect(btn.disabled).toBe(false)
+    expect(btn.className).not.toContain('cursor-')
+
+    await act(async () => {
+      btn.click()
+    })
+
+    const s = useUIStore.getState()
+    expect(s.centerPanes).toHaveLength(1)
+    expect(s.centerPanes[0].tabIds).toEqual(['c', 'a', 'b'])
   })
 
   it('кнопка «Разделить» активна при двух вкладках и разделяет колонку', async () => {

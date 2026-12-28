@@ -361,6 +361,9 @@ export function CenterTabs({ paneId }: CenterTabsProps) {
     tabs.length >= 2 &&
     norm.centerPanes.length < 2 &&
     (stripWidth === 0 || stripWidth >= CENTER_TWO_PANE_MIN_WIDTH)
+  // PROP-165: в режиме разделения (две колонки) кнопка меняет назначение —
+  // закрывает колонку целиком (вкладки переезжают в оставшуюся колонку).
+  const twoPanes = norm.centerPanes.length > 1
 
   const menuItems: CenterTabMenuEntry[] = menu
     ? [
@@ -432,25 +435,41 @@ export function CenterTabs({ paneId }: CenterTabsProps) {
       <Tooltip>
         <TooltipTrigger asChild>
           <span className="inline-flex shrink-0">
-            <button
-              type="button"
-              data-action="split-pane"
-              aria-label={t('center.splitPane')}
-              disabled={!canSplit}
-              onClick={() => splitPane()}
-              className={cn(
-                'ml-1 flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors',
-                canSplit
-                  ? 'hover:bg-interactive-hover hover:text-foreground'
-                  : 'opacity-40 cursor-not-allowed',
-              )}
-            >
-              <Icon name="layout-masonry" className="size-4" />
-            </button>
+            {twoPanes ? (
+              <button
+                type="button"
+                data-action="close-pane"
+                aria-label={t('center.closePane')}
+                onClick={() => closePane(pane.id)}
+                className="ml-1 flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-interactive-hover hover:text-foreground"
+              >
+                <Icon name="close" className="size-4" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                data-action="split-pane"
+                aria-label={t('center.splitPane')}
+                disabled={!canSplit}
+                onClick={() => splitPane()}
+                className={cn(
+                  'ml-1 flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors',
+                  canSplit
+                    ? 'hover:bg-interactive-hover hover:text-foreground'
+                    : 'opacity-40',
+                )}
+              >
+                <Icon name="layout-masonry" className="size-4" />
+              </button>
+            )}
           </span>
         </TooltipTrigger>
         <TooltipContent>
-          {canSplit ? t('center.splitPane') : t('center.splitPaneHint')}
+          {twoPanes
+            ? t('center.closePane')
+            : canSplit
+              ? t('center.splitPane')
+              : t('center.splitPaneHint')}
         </TooltipContent>
       </Tooltip>
       {menu && (
