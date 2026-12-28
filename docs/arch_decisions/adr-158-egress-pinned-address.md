@@ -86,7 +86,7 @@ Multi-A-ответ (публичный + приватный адрес в одн
 ## Статус в коде
 
 <!-- code-metrics: packages/core/src/engine/net/pinned-fetch.ts = 506 -->
-<!-- code-metrics: packages/core/src/engine/net/egress-guard.ts = 649 -->
+<!-- code-metrics: packages/core/src/engine/net/egress-guard.ts = 657 -->
 
 - Шов пиннинга — `packages/core/src/engine/net/pinned-fetch.ts`: `createPinnedLookup`,
   `evaluatePinnedAddress`, `EgressPinnedDeniedError`/`findPinnedDenial`, `createPinnedDispatcher`,

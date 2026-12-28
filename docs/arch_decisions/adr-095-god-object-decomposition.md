@@ -159,7 +159,7 @@
 <!-- code-metrics: packages/ui/src/stores/transportStore.ts = 387 -->
 <!-- code-metrics: packages/ui/src/stores/transport/connection.ts = 486 -->
 <!-- code-metrics: packages/ui/src/stores/transport/event-seq.ts = 34 -->
-<!-- code-metrics: packages/ui/src/stores/transport/dispatcher/index.ts = 433 -->
+<!-- code-metrics: packages/ui/src/stores/transport/dispatcher/index.ts = 438 -->
 <!-- code-metrics: packages/ui/src/stores/transport/dispatcher/context.ts = 371 -->
 <!-- code-metrics: packages/ui/src/stores/transport/dispatcher/support.ts = 378 -->
 <!-- code-metrics: packages/ui/src/stores/transport/dispatcher/background.ts = 240 -->
