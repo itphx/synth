@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import { cn } from '@/lib/utils'
 import { Icon } from '../icon/Icon'
 import { useI18n } from '@/lib/i18n'
+import { PanelHeaderTitle } from './PanelHeaderTitle'
 
 interface PanelShellProps {
   side: 'left' | 'right'
@@ -62,14 +63,16 @@ export const PanelShell: React.FC<PanelShellProps> = ({
         className={cn(
           'flex shrink-0 items-center gap-1 border-b border-sidebar-border px-2',
           insetTop && 'pt-safe',
-          side === 'right' && 'justify-end'
         )}
       >
         {/* «Закрыть» всегда в наружном углу панели, «закрепить» — ближе к
             середине: у левой панели угол левый (порядок close→pin), у правой —
-            правый, поэтому там кнопки идут наоборот (pin→close). */}
+            правый, поэтому там кнопки идут наоборот (pin→close). Имя открытой
+            вкладки — между кнопками и действиями вкладки (ADR-166 §3). */}
         {side === 'right' ? (
           <>
+            <PanelHeaderTitle side="right" />
+            {headerActions}
             {pinButton}
             {closeButton}
           </>
@@ -77,6 +80,7 @@ export const PanelShell: React.FC<PanelShellProps> = ({
           <>
             {closeButton}
             {pinButton}
+            <PanelHeaderTitle side="left" />
             {headerActions}
           </>
         )}

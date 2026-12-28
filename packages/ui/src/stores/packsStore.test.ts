@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 
 const apiMocks = vi.hoisted(() => ({
   getPacks: vi.fn(),
+  getAddonUiCatalog: vi.fn(),
 }))
 
 vi.mock('@/lib/api/synthApi', () => ({ synthApi: apiMocks }))
@@ -29,7 +30,15 @@ async function settle(): Promise<void> {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  usePacksStore.setState({ packs: null, status: 'idle', error: null, revision: 0 })
+  usePacksStore.setState({
+    packs: null,
+    status: 'idle',
+    error: null,
+    revision: 0,
+    uiCatalog: null,
+    uiCatalogStatus: 'idle',
+    uiCatalogError: null,
+  })
 })
 
 describe('packsStore — реестр паков (PROP-165)', () => {
@@ -132,5 +141,72 @@ describe('packsStore — реестр паков (PROP-165)', () => {
       { ...PACK, uiBaseUrl: 'https://fresh.local' },
     ])
     expect(usePacksStore.getState().status).toBe('ready')
+  })
+})
+
+describe('packsStore — каталог UI-панелей (ADR-166 §3)', () => {
+  const CATALOG = [
+    {
+      name: 'synth-media',
+      version: '1.0.0',
+      configured: true,
+      panels: [{ id: 'drafts', title: 'Черновики' }],
+    },
+  ]
+
+  it('loadUiCatalog(): загружает каталог и переводит статус в ready', async () => {
+    apiMocks.getAddonUiCatalog.mockResolvedValue(CATALOG)
+
+    await usePacksStore.getState().loadUiCatalog()
+
+    const state = usePacksStore.getState()
+    expect(apiMocks.getAddonUiCatalog).toHaveBeenCalledTimes(1)
+    expect(state.uiCatalog).toEqual(CATALOG)
+    expect(state.uiCatalogStatus).toBe('ready')
+    expect(state.uiCatalogError).toBeNull()
+  })
+
+  it('loadUiCatalog(): single-flight и отсутствие повторного чтения при ready', async () => {
+    let resolveCatalog!: (value: unknown[]) => void
+    apiMocks.getAddonUiCatalog.mockImplementation(
+      () => new Promise((resolve) => { resolveCatalog = resolve }),
+    )
+
+    const first = usePacksStore.getState().loadUiCatalog()
+    const second = usePacksStore.getState().loadUiCatalog()
+    expect(apiMocks.getAddonUiCatalog).toHaveBeenCalledTimes(1)
+
+    resolveCatalog(CATALOG)
+    await Promise.all([first, second])
+
+    await usePacksStore.getState().loadUiCatalog()
+    expect(apiMocks.getAddonUiCatalog).toHaveBeenCalledTimes(1)
+    expect(usePacksStore.getState().uiCatalog).toEqual(CATALOG)
+  })
+
+  it('applyEvent(): сбрасывает готовность каталога, следующий loadUiCatalog перечитывает', async () => {
+    apiMocks.getAddonUiCatalog.mockResolvedValue(CATALOG)
+    await usePacksStore.getState().loadUiCatalog()
+    expect(usePacksStore.getState().uiCatalogStatus).toBe('ready')
+
+    usePacksStore.getState().applyEvent()
+    expect(usePacksStore.getState().uiCatalogStatus).toBe('idle')
+
+    apiMocks.getAddonUiCatalog.mockResolvedValue([{ ...CATALOG[0], configured: false }])
+    await usePacksStore.getState().loadUiCatalog()
+
+    expect(apiMocks.getAddonUiCatalog).toHaveBeenCalledTimes(2)
+    expect(usePacksStore.getState().uiCatalog?.[0]?.configured).toBe(false)
+  })
+
+  it('loadUiCatalog(): ошибка — статус error и текст ошибки', async () => {
+    apiMocks.getAddonUiCatalog.mockRejectedValue(new Error('catalog boom'))
+
+    await usePacksStore.getState().loadUiCatalog()
+
+    const state = usePacksStore.getState()
+    expect(state.uiCatalogStatus).toBe('error')
+    expect(state.uiCatalogError).toBe('catalog boom')
+    expect(state.uiCatalog).toBeNull()
   })
 })

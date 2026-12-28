@@ -54,6 +54,8 @@ vi.mock('./components/layout/HybridOfflineBanner', () => ({ HybridOfflineBanner:
 vi.mock('./components/storage/StorageBanners', () => ({ StorageBanners: () => null }))
 vi.mock('./components/panels/LeftPanel', () => ({ LeftPanel: () => null }))
 vi.mock('./components/panels/RightPanel', () => ({ RightPanel: () => null }))
+// ADR-166 §3: рейки — тяжёлая зона с i18n-контекстом; в этом тесте — заглушка.
+vi.mock('./components/layout/PanelRail', () => ({ PanelRail: () => null }))
 vi.mock('./components/panels/ProjectsTabToolbar', () => ({ ProjectsTabToolbar: () => null }))
 vi.mock('./components/panels/FilesTabToolbar', () => ({ FilesTabToolbar: () => null }))
 vi.mock('./components/panels/GitTabToolbar', () => ({ GitTabToolbar: () => null }))

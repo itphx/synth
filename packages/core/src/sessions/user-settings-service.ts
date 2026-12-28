@@ -20,11 +20,15 @@
  * видимости — на стороне чтения UI, не здесь).
  */
 
-import type { UserSettingsDoc, UserSettingsRepository } from '../storage/ports/user-settings-repository.js';
+import { PACK_UI_PANEL_ID_REGEX, packNameSchema } from '@itphx/synth-shared';
+import type { AddonRailPin, AddonRailPinSide, UserSettingsDoc, UserSettingsRepository } from '../storage/ports/user-settings-repository.js';
 import { USER_SETTINGS_DEFAULT_TREE_SORT_MODE, USER_SETTINGS_LIST_MAX } from '../storage/ports/user-settings-repository.js';
 
 /** Полный документ с применёнными дефолтами (форма отдачи наружу). */
-export type UserSettingsView = Required<Pick<UserSettingsDoc, 'pinnedSessions' | 'favoriteProjects'>> & Pick<UserSettingsDoc, 'treeSortMode'>;
+export type UserSettingsView = Required<
+  Pick<UserSettingsDoc, 'pinnedSessions' | 'favoriteProjects' | 'addonRailPins'>
+> &
+  Pick<UserSettingsDoc, 'treeSortMode'>;
 
 export interface UserSettingsServiceOptions {
   userSettings: UserSettingsRepository;
@@ -36,7 +40,7 @@ export interface UserSettingsServiceOptions {
   publishUserEvent?: (userId: string, event: string, payload: unknown) => void | Promise<void>;
 }
 
-const EMPTY_DOC: UserSettingsDoc = { pinnedSessions: [], favoriteProjects: [], treeSortMode: 'updated' };
+const EMPTY_DOC: UserSettingsDoc = { pinnedSessions: [], favoriteProjects: [], addonRailPins: [], treeSortMode: 'updated' };
 
 /** Нормализация списка строк: только строки, без дубликатов (порядок сохранён), потолок 500. `undefined` — значение невалидно (не массив) → поле не пишется. */
 function normalizeList(value: unknown): string[] | undefined {
@@ -58,11 +62,44 @@ function normalizeTreeSortMode(value: unknown): UserSettingsDoc['treeSortMode'] 
   return undefined;
 }
 
+function isAddonRailPinSide(value: unknown): value is AddonRailPinSide {
+  return value === 'left' || value === 'right' || value === 'none';
+}
+
+/**
+ * Нормализация закреплений панелей аддонов (ADR-166 §3): только валидные
+ * записи (`pack` — имя пака, `panel` — kebab-case id панели, `side` — enum),
+ * дедупликация по `pack+panel` (первая запись побеждает), порядок сохранён,
+ * потолок 500. `undefined` — значение невалидно (не массив) → поле не пишется.
+ */
+export function normalizeAddonRailPins(value: unknown): AddonRailPin[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const out: AddonRailPin[] = [];
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) continue;
+    const candidate = item as Record<string, unknown>;
+    const pack = candidate.pack;
+    const panel = candidate.panel;
+    const side = candidate.side;
+    if (typeof pack !== 'string' || !packNameSchema.safeParse(pack).success) continue;
+    if (typeof panel !== 'string' || !PACK_UI_PANEL_ID_REGEX.test(panel)) continue;
+    if (!isAddonRailPinSide(side)) continue;
+    const key = `${pack}\u0000${panel}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (out.length >= USER_SETTINGS_LIST_MAX) break;
+    out.push({ pack, panel, side });
+  }
+  return out;
+}
+
 /** Дефолты для отдачи: отсутствующие поля — пустые списки / 'updated'. */
 function withDefaults(doc: UserSettingsDoc): UserSettingsView {
   return {
     pinnedSessions: normalizeList(doc.pinnedSessions) ?? [],
     favoriteProjects: normalizeList(doc.favoriteProjects) ?? [],
+    addonRailPins: normalizeAddonRailPins(doc.addonRailPins) ?? [],
     treeSortMode: normalizeTreeSortMode(doc.treeSortMode) ?? USER_SETTINGS_DEFAULT_TREE_SORT_MODE,
   };
 }
@@ -100,6 +137,11 @@ export class UserSettingsService {
     const next: UserSettingsDoc = { ...base };
     next.pinnedSessions = normalizeList(patch.pinnedSessions) ?? [];
     next.favoriteProjects = normalizeList(patch.favoriteProjects) ?? [];
+    // ADR-166 §3: пины рейки — отсутствие поля в патче список не меняет;
+    // семантику замены задаёт HTTP-граница (`wireToDoc`: отсутствующее поле → []).
+    if (patch.addonRailPins !== undefined) {
+      next.addonRailPins = normalizeAddonRailPins(patch.addonRailPins) ?? [];
+    }
     if (patch.treeSortMode !== undefined) {
       const mode = normalizeTreeSortMode(patch.treeSortMode);
       if (mode !== undefined) next.treeSortMode = mode;

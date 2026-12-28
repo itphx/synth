@@ -153,6 +153,28 @@ const ADDON_UI_PARAM_ROUTES: readonly ParamRoute[] = [
   ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].map((method) => r(method, path, G_AUTH, [404])),
 );
 
+/**
+ * ADR-166 §3: каталог UI-панелей аддонов — **статический** маршрут (без `:param`),
+ * поэтому в реестр динамических маршрутов не попадает и объявлен отдельно:
+ * пользовательский контур `requireAuth` (любой аутентифицированный, не ADMIN) —
+ * USER получает `200` (аноним отсекается гейтом выше).
+ */
+const ADDON_UI_CATALOG_STATIC_ROUTES: ReadonlyArray<{
+  method: string;
+  path: string;
+  guard: string;
+  allow: readonly number[];
+  note: string;
+}> = [
+  {
+    method: 'GET',
+    path: '/api/v2/addons/ui-catalog',
+    guard: G_AUTH,
+    allow: [200],
+    note: 'каталог UI-панелей активных аддонов: requireAuth (не ADMIN) — рейка панелей нужна всем пользователям',
+  },
+];
+
 const DECLARED_PARAM_ROUTES: readonly ParamRoute[] = [
   ...ADDON_UI_PARAM_ROUTES,
   // --- Сессии: единый prefix-guard (владелец|ADMIN|проектная роль; LEAD/ADMIN — обзор) ---
@@ -932,6 +954,26 @@ describe('API v2: перепись доступа (route access census)', () => 
       // (неизвестный id — `skipped`, а не ошибка батча).
       const admin = await req(route.path, init, ADMIN);
       expect(admin.status, `ADMIN ${route.method} ${route.path}`).toBe(200);
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // 7c. ADR-166 §3: каталог UI-панелей аддонов — статический read-маршрут
+  //     пользовательского контура (requireAuth, не ADMIN)
+  // -------------------------------------------------------------------------
+
+  it('ADR-166: каталог UI-панелей аддонов — USER → 200 (не ADMIN), аноним → 401', async () => {
+    for (const route of ADDON_UI_CATALOG_STATIC_ROUTES) {
+      const anon = await req(route.path, { method: route.method });
+      expect(anon.status, `аноним ${route.method} ${route.path}`).toBe(401);
+
+      const user = await req(route.path, { method: route.method }, USER);
+      expect(user.status, `USER ${route.method} ${route.path} (${route.guard})`)
+        .toBe(route.allow[0]);
+      const body = (await user.json()) as { packs?: unknown };
+      expect(Array.isArray(body.packs), `${route.method} ${route.path}: форма ответа`).toBe(true);
+      // Наружу — без `uiBaseUrl`/манифеста/секретов (только поля каталога).
+      expect(Object.keys(body).sort()).toEqual(['packs']);
     }
   });
 

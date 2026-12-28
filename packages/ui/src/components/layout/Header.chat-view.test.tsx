@@ -67,6 +67,7 @@ import { I18nProvider, useI18nStore } from '@/lib/i18n'
 import { dict as enDict } from '@/lib/i18n/messages/en'
 import { Header } from './Header'
 import { useUIStore } from '@/stores/useUIStore'
+import { useWorkModalStore } from '@/stores/workModalStore'
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -143,12 +144,11 @@ describe('Header: быстрый переключатель вида и плот
     expect(segment('Compact')).toBeTruthy()
   })
 
-  it('кнопка «Рабочая область» открывает модальное окно', async () => {
+  it('запрос «Канбан» из рейки открывает модальное окно (кнопки в шапке больше нет)', async () => {
     await renderHeader()
-    const button = document.querySelector('[data-testid="header-work-modal"]') as HTMLButtonElement | null
-    expect(button).not.toBeNull()
+    expect(document.querySelector('[data-testid="header-work-modal"]')).toBeNull()
     await act(async () => {
-      button!.click()
+      useWorkModalStore.getState().requestWorkModal('board')
     })
     await act(async () => {})
     expect(document.querySelector('[role="dialog"]')).not.toBeNull()

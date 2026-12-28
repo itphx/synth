@@ -80,7 +80,7 @@ describe('UserSettingsService (PROP-154 Ф2)', () => {
 
   it('get без записи — пустой документ с дефолтом treeSortMode=updated (не сохраняется)', async () => {
     const view = await service.getUserSettings('u1');
-    expect(view).toEqual({ pinnedSessions: [], favoriteProjects: [], treeSortMode: 'updated' });
+    expect(view).toEqual({ pinnedSessions: [], favoriteProjects: [], addonRailPins: [], treeSortMode: 'updated' });
     expect(await repo.get('u1')).toBeNull(); // дефолт не материализуется
     expect(publishSpy).not.toHaveBeenCalled();
   });
@@ -96,7 +96,7 @@ describe('UserSettingsService (PROP-154 Ф2)', () => {
     await repo.put('u1', { pinnedSessions: ['s1'], favoriteProjects: ['p9'], treeSortMode: 'alpha' });
     // PUT только favoriteProjects → pinnedSessions заменяется на [] (не «сохранить старый»).
     const view = await service.putUserSettings('u1', { favoriteProjects: ['p1', 'p2'] });
-    expect(view).toEqual({ pinnedSessions: [], favoriteProjects: ['p1', 'p2'], treeSortMode: 'alpha' });
+    expect(view).toEqual({ pinnedSessions: [], favoriteProjects: ['p1', 'p2'], addonRailPins: [], treeSortMode: 'alpha' });
     const stored = (await repo.get('u1'))!.settings;
     expect(stored.pinnedSessions).toEqual([]);
     expect(stored.favoriteProjects).toEqual(['p1', 'p2']);
@@ -158,10 +158,45 @@ describe('UserSettingsService (PROP-154 Ф2)', () => {
     expect(view.pinnedSessions[LIST_MAX - 1]).toBe('s599'); // конец списка = порядок добавления
   });
 
+  it('addonRailPins (ADR-166 §3): дефолт [], нормализация/дедуп/потолок, merge без поля — не меняет', async () => {
+    // Свежая запись — пустой список пинов.
+    expect((await service.getUserSettings('u1')).addonRailPins).toEqual([]);
+
+    // Запись валидных пинов с дубликатами (первая побеждает) и невалидными записями.
+    const view = await service.putUserSettings('u1', {
+      addonRailPins: [
+        { pack: 'synth-media', panel: 'drafts', side: 'left' },
+        { pack: 'synth-media', panel: 'drafts', side: 'right' },
+        { pack: 'bad pack', panel: 'drafts', side: 'left' },
+        { pack: 'synth-media', panel: 'BAD', side: 'left' },
+        { pack: 'synth-media', panel: 'queue', side: 'nope' as never },
+        { pack: 'synth-media', panel: 'queue', side: 'none' },
+      ],
+    });
+    expect(view.addonRailPins).toEqual([
+      { pack: 'synth-media', panel: 'drafts', side: 'left' },
+      { pack: 'synth-media', panel: 'queue', side: 'none' },
+    ]);
+    expect((await repo.get('u1'))!.settings.addonRailPins).toEqual(view.addonRailPins);
+
+    // Патч без addonRailPins список не меняет (семантику замены задаёт HTTP-граница).
+    const view2 = await service.putUserSettings('u1', { favoriteProjects: ['p1'] });
+    expect(view2.addonRailPins).toEqual(view.addonRailPins);
+
+    // Потолок 500.
+    const longPins = Array.from({ length: LIST_MAX + 10 }, (_, i) => ({
+      pack: 'synth-media',
+      panel: `p-${i}`,
+      side: 'left' as const,
+    }));
+    const view3 = await service.putUserSettings('u1', { addonRailPins: longPins });
+    expect(view3.addonRailPins).toHaveLength(LIST_MAX);
+  });
+
   it('put: пустой патч заменяет списки на [] (replace, не merge); невалидный режим не пишется', async () => {
     // PUT {} на свежей записи: списки → [], treeSortMode — дефолт при отдаче (в сторе не пишется).
     const view = await service.putUserSettings('u1', {});
-    expect(view).toEqual({ pinnedSessions: [], favoriteProjects: [], treeSortMode: 'updated' });
+    expect(view).toEqual({ pinnedSessions: [], favoriteProjects: [], addonRailPins: [], treeSortMode: 'updated' });
     const stored = await repo.get('u1');
     expect(stored).not.toBeNull();
     expect(stored!.settings.pinnedSessions).toEqual([]);
@@ -170,7 +205,7 @@ describe('UserSettingsService (PROP-154 Ф2)', () => {
 
     // PUT {treeSortMode:'added'} → списки [], режим пишется.
     const view2 = await service.putUserSettings('u1', { treeSortMode: 'added' });
-    expect(view2).toEqual({ pinnedSessions: [], favoriteProjects: [], treeSortMode: 'added' });
+    expect(view2).toEqual({ pinnedSessions: [], favoriteProjects: [], addonRailPins: [], treeSortMode: 'added' });
     expect((await repo.get('u1'))!.settings.treeSortMode).toBe('added');
 
     // PUT невалидного режима → прежний (added), в стор не пишется.
@@ -180,7 +215,7 @@ describe('UserSettingsService (PROP-154 Ф2)', () => {
 
     // PUT невалидного режима на свежей записи → дефолт при отдаче, в сторе поля нет.
     const view4 = await service.putUserSettings('u2', { treeSortMode: 'bogus' as never });
-    expect(view4).toEqual({ pinnedSessions: [], favoriteProjects: [], treeSortMode: 'updated' });
+    expect(view4).toEqual({ pinnedSessions: [], favoriteProjects: [], addonRailPins: [], treeSortMode: 'updated' });
     expect((await repo.get('u2'))!.settings.treeSortMode).toBeUndefined();
   });
 });

@@ -4,9 +4,10 @@
  * Фабрика `createUserSettingsRoutes(auth, deps)` — Hono на `/api/v2/user-settings`:
  * - `GET /` — свой документ (userId из `resolveUserId`; core — `local`, backend —
  *   id из AuthKit). Нет записи — пустой документ с дефолтами (не создаётся).
- * - `PUT /` — замена списков `{pinned_sessions?, favorite_projects?, tree_sort_mode?}`
- *   (отсутствующий список → `[]`; валидные значения нормализуются) +
- *   событие `user_settings.updated` в личный канал пользователя.
+ * - `PUT /` — замена списков `{pinned_sessions?, favorite_projects?,
+ *   addon_rail_pins?, tree_sort_mode?}` (отсутствующий список → `[]`; валидные
+ *   значения нормализуются) + событие `user_settings.updated` в личный канал
+ *   пользователя.
  * - `POST /sessions/:id/pin` тело `{pinned: boolean}` — toggle закрепления
  *   (`createSessionRoutes`).
  * - `POST /projects/:id/favorite` тело `{favorite: boolean}` — toggle «Избранного»
@@ -18,9 +19,17 @@
  *
  * - ответ `GET`/`PUT` (а также `pin`/`favorite`):
  *   `{ settings: { pinned_sessions: string[], favorite_projects: string[],
+ *                  addon_rail_pins: Array<{pack, panel, side}>,
  *                  tree_sort_mode: 'added'|'alpha'|'updated' } }`;
  * - тело `PUT` — те же snake_case поля;
  * - событие `user_settings.updated` в личный канал: `{ user_id, settings: {…}}`.
+ *
+ * `addon_rail_pins` (ADR-166 §3) — закрепления UI-панелей аддонов на рейках:
+ * `{pack, panel, side: 'left'|'right'|'none'}`. Валидация строгая: `pack` —
+ * `packNameSchema`, `panel` — `PACK_UI_PANEL_ID_REGEX`, `side` — enum; иначе
+ * 400 `VALIDATION_ERROR`. Дубликаты по `pack+panel` — первая запись побеждает,
+ * порядок сохраняется, потолок `USER_SETTINGS_LIST_MAX`. Отсутствие поля в
+ * теле `PUT` — замена на `[]` (как у списков).
  *
  * Раньше наружу уходил camelCase, а UI (`lib/api/user-settings.ts`,
  * `stores/userSettingsStore.ts`) читал/слал snake_case: «Избранное» не
@@ -42,10 +51,16 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import type { createMiddleware } from 'hono/factory';
+import { PACK_UI_PANEL_ID_REGEX, packNameSchema } from '@itphx/synth-shared';
 import { LOCAL_USER_ID } from '../local-owner.js';
-import { UserSettingsService } from '../../sessions/user-settings-service.js';
+import { UserSettingsService, normalizeAddonRailPins } from '../../sessions/user-settings-service.js';
 import type { UserSettingsView } from '../../sessions/user-settings-service.js';
-import type { UserSettingsDoc, UserSettingsRepository } from '../../storage/ports/user-settings-repository.js';
+import type {
+  AddonRailPin,
+  AddonRailPinSide,
+  UserSettingsDoc,
+  UserSettingsRepository,
+} from '../../storage/ports/user-settings-repository.js';
 import {
   USER_SETTINGS_DEFAULT_TREE_SORT_MODE,
   USER_SETTINGS_LIST_MAX,
@@ -91,6 +106,13 @@ export type UserSettingsTreeSortMode = NonNullable<UserSettingsDoc['treeSortMode
 /** Дефолт режима (одно место — константа порта, без литерала в двух видах). */
 const DEFAULT_TREE_SORT_MODE: UserSettingsTreeSortMode = USER_SETTINGS_DEFAULT_TREE_SORT_MODE ?? 'updated';
 
+/** Wire-форма закрепления панели аддона на рейке (snake_case, ADR-166 §3). */
+export interface UserSettingsWireRailPin {
+  pack: string;
+  panel: string;
+  side: AddonRailPinSide;
+}
+
 /**
  * Wire-форма per-user настроек (контракт API v2, snake_case).
  *
@@ -101,6 +123,7 @@ const DEFAULT_TREE_SORT_MODE: UserSettingsTreeSortMode = USER_SETTINGS_DEFAULT_T
 export interface UserSettingsWireDoc {
   pinned_sessions: string[];
   favorite_projects: string[];
+  addon_rail_pins: UserSettingsWireRailPin[];
   tree_sort_mode: UserSettingsTreeSortMode;
 }
 
@@ -123,8 +146,54 @@ export function docToWire(doc: UserSettingsDoc | UserSettingsView): UserSettings
   return {
     pinned_sessions: normalizeWireList(doc.pinnedSessions),
     favorite_projects: normalizeWireList(doc.favoriteProjects),
+    addon_rail_pins: normalizeWireRailPins(doc.addonRailPins),
     tree_sort_mode: doc.treeSortMode ?? DEFAULT_TREE_SORT_MODE,
   };
+}
+
+/** Закрепления панелей аддонов для отдачи: нормализация сервиса, дефолт `[]`. */
+function normalizeWireRailPins(value: unknown): UserSettingsWireRailPin[] {
+  return (normalizeAddonRailPins(value) ?? []).map((pin) => ({
+    pack: pin.pack,
+    panel: pin.panel,
+    side: pin.side,
+  }));
+}
+
+/** Разбор `addon_rail_pins` из тела `PUT`: строгая валидация (400 вместо отбрасывания). */
+function parseWireRailPins(
+  value: unknown,
+): { ok: true; value: AddonRailPin[] } | { ok: false; message: string } {
+  if (!Array.isArray(value)) {
+    return {
+      ok: false,
+      message: 'Поле "addon_rail_pins" должно быть массивом объектов {pack, panel, side}',
+    };
+  }
+  const pins: AddonRailPin[] = [];
+  for (const item of value) {
+    if (!isPlainObject(item)) {
+      return {
+        ok: false,
+        message: 'Элемент "addon_rail_pins" должен быть объектом {pack, panel, side}',
+      };
+    }
+    const { pack, panel, side } = item;
+    if (typeof pack !== 'string' || !packNameSchema.safeParse(pack).success) {
+      return { ok: false, message: 'Поле "addon_rail_pins[].pack" должно быть именем пака' };
+    }
+    if (typeof panel !== 'string' || !PACK_UI_PANEL_ID_REGEX.test(panel)) {
+      return {
+        ok: false,
+        message: 'Поле "addon_rail_pins[].panel" должно быть id панели (kebab-case)',
+      };
+    }
+    if (side !== 'left' && side !== 'right' && side !== 'none') {
+      return { ok: false, message: 'Поле "addon_rail_pins[].side" допускает: left, right, none' };
+    }
+    pins.push({ pack, panel, side });
+  }
+  return { ok: true, value: normalizeAddonRailPins(pins) ?? [] };
 }
 
 /** Список для отдачи: только строки, без дубликатов, потолок 500. */
@@ -177,6 +246,16 @@ export function wireToDoc(body: unknown): UserSettingsWireParse {
       return { ok: false, message: 'Поле "tree_sort_mode" допускает: added, alpha, updated' };
     }
     patch.treeSortMode = mode;
+  }
+
+  // ADR-166 §3: закрепления панелей аддонов. Отсутствие поля в теле — замена на
+  // `[]` (как у списков); присутствующее — строгая валидация.
+  if (body.addon_rail_pins === undefined) {
+    patch.addonRailPins = [];
+  } else {
+    const pins = parseWireRailPins(body.addon_rail_pins);
+    if (!pins.ok) return { ok: false, message: pins.message };
+    patch.addonRailPins = pins.value;
   }
 
   return { ok: true, patch };

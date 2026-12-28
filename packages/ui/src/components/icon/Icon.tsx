@@ -20,6 +20,7 @@ import {
   RiBugLine,
   RiCalendarScheduleLine,
   RiCameraLine,
+  RiChatAi4Line,
   RiChatNewLine,
   RiCheckLine,
   RiCheckboxBlankCircleLine,
@@ -157,6 +158,8 @@ const iconMap: Record<string, React.ComponentType<{ className?: string; style?: 
   'bug': RiBugLine,
   'calendar-schedule': RiCalendarScheduleLine,
   'camera': RiCameraLine,
+  // Решение владельца (2026-12-28): вкладка «Сессия» правой панели — chat-ai-4-line.
+  'chat-ai-4-line': RiChatAi4Line,
   'chat-new': RiChatNewLine,
   'chart-line': RiLineChartLine,
   'check': RiCheckLine,

@@ -5,6 +5,10 @@
 // (`lib/addonBridge.ts`). Перед показом iframe аддон проверяется обычным GET
 // (хэш в запрос не попадает): недоступный аддон показывает карточку ошибки с
 // «Повторить» и «Открыть в новой вкладке», а не пустой/битый iframe.
+//
+// ADR-166 §3: метаданные панели (имя/подпись/путь/скоуп и признак заданного
+// адреса UI) берутся из узкого каталога `GET /addons/ui-catalog`, доступного
+// любому аутентифицированному (в managed `GET /packs` — ADMIN-only).
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
@@ -14,7 +18,7 @@ import {
 } from '@itphx/synth-shared/types'
 import { useI18n, useI18nStore } from '@/lib/i18n'
 import { useNotification } from '@/hooks/useNotification'
-import { usePacks } from '@/hooks/usePacks'
+import { useAddonUiCatalog } from '@/hooks/useAddonUiCatalog'
 import { useActiveProject } from '@/hooks/useActiveProject'
 import { getDeviceType } from '@/lib/device'
 import {
@@ -49,24 +53,23 @@ function PanelNotice({ testId, text, children }: { testId: string; text: string;
 export function AddonPanelTab({ tab }: { tab: CenterTab }) {
   const { t } = useI18n()
   const { notify } = useNotification()
-  const { packs, status, reload } = usePacks()
+  const { catalog, status, reload } = useAddonUiCatalog()
   const selectedProjectId = useUIStore((s) => s.selectedProjectId)
   const active = useActiveProject()
 
   const packName = tab.data.addonPack
   const panelId = tab.data.addonPanelId
   const pack = useMemo(
-    () => (packs ?? []).find((p) => p.name === packName),
-    [packs, packName],
+    () => (catalog ?? []).find((p) => p.name === packName),
+    [catalog, packName],
   )
   const panel = useMemo(
-    () => pack?.ui?.panels?.find((p) => p.id === panelId),
+    () => pack?.panels?.find((p) => p.id === panelId),
     [pack, panelId],
   )
   const projectId = tab.data.projectId ?? active.projectId ?? selectedProjectId ?? undefined
   const sessionId = tab.data.sessionId
   const scope = panel?.scope ?? 'global'
-  const uiBaseUrl = pack?.uiBaseUrl
 
   const [phase, setPhase] = useState<'checking' | 'ready' | 'error'>('checking')
   const [panelUrl, setPanelUrl] = useState<string | null>(null)
@@ -74,11 +77,11 @@ export function AddonPanelTab({ tab }: { tab: CenterTab }) {
   /** Номер последней проверки: ответ устаревшего запроса игнорируется. */
   const checkSeq = useRef(0)
 
-  const configured = Boolean(pack && panel && uiBaseUrl)
+  const configured = Boolean(pack && panel && pack.configured)
 
   /** Проверка доступности аддона обычным GET (перед показом iframe). */
   const runCheck = useCallback(async () => {
-    if (!pack || !panel || !uiBaseUrl) return
+    if (!pack || !panel || !pack.configured) return
     const seq = ++checkSeq.current
     setPhase('checking')
     const url = buildAddonPanelUrl(pack.name, panel.path, {
@@ -102,7 +105,7 @@ export function AddonPanelTab({ tab }: { tab: CenterTab }) {
       if (seq !== checkSeq.current) return
       setPhase('error')
     }
-  }, [pack, panel, uiBaseUrl, projectId, sessionId])
+  }, [pack, panel, projectId, sessionId])
 
   const runCheckRef = useRef(runCheck)
   runCheckRef.current = runCheck
@@ -111,7 +114,7 @@ export function AddonPanelTab({ tab }: { tab: CenterTab }) {
   // iframe не перезагружает (тема уходит мостом `synth:theme`).
   const checkKey = [
     pack?.name ?? '',
-    uiBaseUrl ?? '',
+    pack?.configured ? '1' : '0',
     panel?.id ?? '',
     panel?.path ?? '/',
     panel?.scope ?? 'global',
@@ -203,8 +206,8 @@ export function AddonPanelTab({ tab }: { tab: CenterTab }) {
     }
   }, [phase, panelUrl, panel, scope, projectId, sessionId, handleNavigate, handleToast])
 
-  // 1. Реестр паков ещё грузится / ошибка загрузки реестра.
-  if (packs === null) {
+  // 1. Каталог UI-панелей ещё грузится / ошибка загрузки.
+  if (catalog === null) {
     if (status === 'error') {
       return (
         <PanelNotice testId="addon-panel-unavailable" text={t('addons.panel.unavailable')}>
@@ -229,7 +232,7 @@ export function AddonPanelTab({ tab }: { tab: CenterTab }) {
   if (!pack) {
     return <PanelNotice testId="addon-panel-no-pack" text={t('addons.panel.noPack')} />
   }
-  if (!pack.uiBaseUrl || !(pack.ui?.panels?.length)) {
+  if (!pack.configured || !(pack.panels?.length)) {
     return <PanelNotice testId="addon-panel-not-configured" text={t('addons.panel.notConfigured')} />
   }
   if (!panel) {

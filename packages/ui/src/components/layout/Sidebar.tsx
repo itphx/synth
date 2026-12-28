@@ -3,6 +3,7 @@ import { ResizeHandle } from './ResizeHandle'
 import { Icon } from '../icon/Icon'
 import { useUIStore } from '../../stores/useUIStore'
 import { useI18n } from '@/lib/i18n'
+import { PanelHeaderTitle } from './PanelHeaderTitle'
 
 interface SidebarProps {
   side: 'left' | 'right'
@@ -59,7 +60,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       }}
     >
       <div className="flex h-full w-full flex-col overflow-hidden">
-        <div className={`flex h-9 shrink-0 items-center gap-1 px-3 ${side === 'right' ? 'justify-end' : ''}`}>
+        <div className="flex h-9 shrink-0 items-center gap-1 px-3">
           {side === 'left' ? (
             <>
               <button
@@ -69,14 +70,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
               >
                 <Icon name="layout-left" className="h-5 w-5" />
               </button>
+              <PanelHeaderTitle side="left" />
               {headerActions}
             </>
           ) : (
             <>
+              <PanelHeaderTitle side="right" />
               {headerActions}
               <button
                 onClick={togglePanel}
-                className={`rounded-lg p-2 text-muted-foreground transition-colors hover:bg-interactive-hover hover:text-foreground ${side === 'right' ? 'ml-auto' : ''}`}
+                className="rounded-lg p-2 text-muted-foreground transition-colors hover:bg-interactive-hover hover:text-foreground"
                 title={tooltipHide}
               >
                 <Icon name="layout-right" className="h-5 w-5" />

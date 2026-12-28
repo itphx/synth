@@ -546,3 +546,197 @@ describe('createAddonUiRoutes — прокси UI-панелей аддонов 
     }
   });
 });
+
+/**
+ * ADR-166 §3: `GET /api/v2/addons/ui-catalog` — узкий read-контур перечня UI-панелей
+ * активных паков для любого аутентифицированного (не ADMIN); service-key с
+ * непустым `allowedProjects` — fail-closed (`403 PROJECT_FORBIDDEN`).
+ */
+describe('GET /api/v2/addons/ui-catalog (ADR-166 §3)', () => {
+  let packs: MemoryPackRepository;
+
+  beforeEach(() => {
+    packs = new MemoryPackRepository();
+  });
+
+  interface CatalogUser {
+    id: string;
+    roles: string[];
+    serviceKey?: { id: string; roles: string[]; scopes: string[]; allowedProjects?: string[] };
+  }
+
+  function createCatalogApp(user: CatalogUser | null = { id: 'u1', roles: ['USER'] }): Hono {
+    const app = new Hono();
+    app.route(
+      '/api/v2/addons',
+      createAddonUiRoutes(
+        {
+          requireAuth: async (c: Context, next: Next) => {
+            if (!user) {
+              return c.json({ error: { code: 'UNAUTHORIZED', message: 'Требуется аутентификация' } }, 401);
+            }
+            c.set('user' as never, { id: user.id, roles: user.roles } as never);
+            if (user.serviceKey) c.set('serviceKey' as never, user.serviceKey as never);
+            await next();
+          },
+        },
+        { packs },
+      ),
+    );
+    return app;
+  }
+
+  interface CatalogBody {
+    packs: Array<{
+      name: string;
+      version: string;
+      configured: boolean;
+      panels: Array<{ id: string; title: string; icon?: string; path: string; scope: string }>;
+    }>;
+  }
+
+  it('аноним → 401', async () => {
+    await packs.save(installation());
+    const res = await createCatalogApp(null).request('/api/v2/addons/ui-catalog');
+    expect(res.status).toBe(401);
+  });
+
+  it('аутентифицированный (USER, не ADMIN) → 200: только активные паки с валидными panels, сортировка по name', async () => {
+    await packs.save(installation());
+    await packs.save(
+      installation({
+        name: 'alpha-media',
+        version: '0.3.0',
+        manifest: { ...MANIFEST_WITH_UI, name: 'alpha-media', version: '0.3.0' },
+      }),
+    );
+    // Неактивный пак — отфильтрован.
+    await packs.save(installation({ name: 'pending-pack', status: 'pending_approval' }));
+    // Без `provides.ui` — отфильтрован.
+    await packs.save(
+      installation({
+        name: 'no-ui-pack',
+        manifest: { name: 'no-ui-pack', version: '1.0.0', kind: 'addon', description: 'x', provides: {} },
+      }),
+    );
+    // `ui` с пустыми panels — отфильтрован.
+    await packs.save(
+      installation({
+        name: 'empty-ui-pack',
+        manifest: {
+          name: 'empty-ui-pack',
+          version: '1.0.0',
+          kind: 'addon',
+          description: 'x',
+          provides: { ui: { basePath: '/ui', panels: [] } },
+        },
+      }),
+    );
+    // Битый `provides.ui` — отфильтрован.
+    await packs.save(
+      installation({
+        name: 'broken-ui-pack',
+        manifest: {
+          name: 'broken-ui-pack',
+          version: '1.0.0',
+          kind: 'addon',
+          description: 'x',
+          provides: { ui: { panels: [{ id: 'BAD ID', title: 'x' }] } },
+        },
+      }),
+    );
+
+    const res = await createCatalogApp().request('/api/v2/addons/ui-catalog');
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as CatalogBody;
+    expect(body.packs.map((p) => p.name)).toEqual(['alpha-media', 'synth-media']);
+    expect(body.packs[1]).toEqual({
+      name: 'synth-media',
+      version: '1.0.0',
+      configured: true,
+      panels: [
+        { id: 'drafts', title: 'Черновики', path: '/#/drafts', scope: 'project' },
+      ],
+    });
+  });
+
+  it('configured: false без uiBaseUrl или с невалидным/не-http uiBaseUrl', async () => {
+    await packs.save(
+      installation({
+        name: 'no-url-pack',
+        uiBaseUrl: undefined,
+        manifest: { ...MANIFEST_WITH_UI, name: 'no-url-pack' },
+      }),
+    );
+    await packs.save(
+      installation({
+        name: 'ftp-url-pack',
+        uiBaseUrl: 'ftp://addon.example.test',
+        manifest: { ...MANIFEST_WITH_UI, name: 'ftp-url-pack' },
+      }),
+    );
+    await packs.save(
+      installation({
+        name: 'ok-url-pack',
+        uiBaseUrl: 'http://addon.example.test:8080',
+        manifest: { ...MANIFEST_WITH_UI, name: 'ok-url-pack' },
+      }),
+    );
+    const res = await createCatalogApp().request('/api/v2/addons/ui-catalog');
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as CatalogBody;
+    const byName = new Map(body.packs.map((p) => [p.name, p]));
+    expect(byName.get('no-url-pack')?.configured).toBe(false);
+    expect(byName.get('ftp-url-pack')?.configured).toBe(false);
+    expect(byName.get('ok-url-pack')?.configured).toBe(true);
+  });
+
+  it('наружу не уходят uiBaseUrl, манифест и секреты — только поля каталога', async () => {
+    await packs.save(
+      installation({
+        uiBaseUrl: 'https://secret-addon-host.example.test',
+        manifest: {
+          ...MANIFEST_WITH_UI,
+          description: 'manifest-secret-token',
+          provides: {
+            ...MANIFEST_WITH_UI.provides,
+            mcp: [{ name: 'mcp-secret-name', auth: { secretName: 'super-secret-name' } }],
+          },
+        },
+      }),
+    );
+    const res = await createCatalogApp().request('/api/v2/addons/ui-catalog');
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    expect(text).not.toContain('secret-addon-host.example.test');
+    expect(text).not.toContain('uiBaseUrl');
+    expect(text).not.toContain('manifest-secret-token');
+    expect(text).not.toContain('super-secret-name');
+    expect(text).not.toContain('basePath');
+    const body = JSON.parse(text) as CatalogBody;
+    expect(body.packs).toHaveLength(1);
+    expect(Object.keys(body.packs[0]!).sort()).toEqual(['configured', 'name', 'panels', 'version']);
+  });
+
+  it('service-key с непустым allowedProjects → 403 PROJECT_FORBIDDEN (fail-closed); без allowedProjects → 200', async () => {
+    await packs.save(installation());
+    const restricted = createCatalogApp({
+      id: 'service:k1',
+      roles: ['ADMIN'],
+      serviceKey: { id: 'service:k1', roles: ['ADMIN'], scopes: [], allowedProjects: ['p1'] },
+    });
+    const denied = await restricted.request('/api/v2/addons/ui-catalog');
+    expect(denied.status).toBe(403);
+    expect(((await denied.json()) as { error: { code: string } }).error.code).toBe(
+      'PROJECT_FORBIDDEN',
+    );
+
+    const unrestricted = createCatalogApp({
+      id: 'service:k2',
+      roles: ['ADMIN'],
+      serviceKey: { id: 'service:k2', roles: ['ADMIN'], scopes: [] },
+    });
+    const allowed = await unrestricted.request('/api/v2/addons/ui-catalog');
+    expect(allowed.status).toBe(200);
+  });
+});

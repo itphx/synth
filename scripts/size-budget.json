@@ -4,7 +4,7 @@
   "errorThreshold": 3000,
   "code": {
     "packages/backend/src/app/deps.ts": 1937,
-    "packages/backend/src/app/mount-routes.ts": 2567,
+    "packages/backend/src/app/mount-routes.ts": 2565,
     "packages/backend/src/app/orchestrator-services.ts": 957,
     "packages/backend/src/routes/sessions.ts": 1226,
     "packages/core/src/cli/memory-commands.ts": 944,
@@ -70,7 +70,7 @@
     "packages/core/src/execution/router.ts": 954,
     "packages/core/src/git/git-service.ts": 874,
     "packages/core/src/git/ssh-env.ts": 813,
-    "packages/core/src/index.ts": 4261,
+    "packages/core/src/index.ts": 4259,
     "packages/core/src/main.ts": 1964,
     "packages/core/src/maintenance/doctor.ts": 1819,
     "packages/core/src/maintenance/storage-migrate.ts": 1234,
@@ -94,7 +94,7 @@
     "packages/core/src/server/routes/mcp-registry.ts": 1475,
     "packages/core/src/server/routes/memory.ts": 2623,
     "packages/core/src/server/routes/models.ts": 1690,
-    "packages/core/src/server/routes/packs.ts": 1164,
+    "packages/core/src/server/routes/packs.ts": 1156,
     "packages/core/src/server/routes/pipeline-project-routes.ts": 1673,
     "packages/core/src/server/routes/plugins.ts": 1309,
     "packages/core/src/server/routes/projects.ts": 2129,
@@ -177,8 +177,8 @@
     "packages/ui/src/lib/api/projects.ts": 973,
     "packages/ui/src/lib/api/sessions.ts": 1206,
     "packages/ui/src/lib/api/synthApi.ts": 891,
-    "packages/ui/src/lib/i18n/messages/en.ts": 7564,
-    "packages/ui/src/lib/i18n/messages/ru.ts": 8482,
+    "packages/ui/src/lib/i18n/messages/en.ts": 7580,
+    "packages/ui/src/lib/i18n/messages/ru.ts": 8498,
     "packages/ui/src/lib/settings-catalog.ts": 3391,
     "packages/ui/src/lib/theme/cssGenerator.ts": 801,
     "packages/ui/src/stores/chatStore.ts": 1830,
@@ -190,7 +190,7 @@
     "scripts/security-gate.mjs": 927
   },
   "tests": {
-    "packages/backend/src/app/route-access-census.test.ts": 1061,
+    "packages/backend/src/app/route-access-census.test.ts": 1103,
     "packages/backend/src/routes/llm.test.ts": 1129,
     "packages/backend/src/routes/mcp-registry.test.ts": 1026,
     "packages/backend/src/routes/projects.test.ts": 857,
@@ -328,11 +328,11 @@
   "exceptions": {
     "packages/ui/src/lib/i18n/messages/ru.ts": {
       "reason": "Декларативный каталог переводов (плоская таблица ключ→строка), не логика. Делить по секциям можно, но тогда ключи перестанут быть видны одним поиском, а рост каталога и так виден в диффе.",
-      "ceiling": 8482
+      "ceiling": 8498
     },
     "packages/ui/src/lib/i18n/messages/en.ts": {
       "reason": "EN-пара каталога переводов: та же плоская таблица, что ru.ts, и должна оставаться с ним структурно симметричной (иначе расхождения переводов не видны при ревью).",
-      "ceiling": 7564
+      "ceiling": 7580
     },
     "packages/core/src/index.ts": {
       "reason": "Barrel публичного API пакета: список реэкспортов без логики. Делить на несколько barrel'ов — менять публичную точку входа @itphx/synth-core (ломающее изменение для потребителей).",

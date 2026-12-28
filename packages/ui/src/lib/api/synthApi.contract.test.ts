@@ -34,7 +34,7 @@ const EXPECTED_API_METHODS = [
   // Снятие плашки финальной ошибки (durable-метка `dismissed_error_turn_key`).
   'dismissSessionError', 'downloadFile',
   'drainExecutionPool', 'enablePlugin', 'enqueueMessage', 'expandSnippets', 'favoriteProject', 'fetchGitRepo', 'fetchJSON', 'fetchModels', 'fetchProviderIcon',
-  'forkRemoteProject', 'forkSession', 'get', 'getAgentDetail', 'getAgents', 'getAgentsLimits', 'getAllAgents',
+  'forkRemoteProject', 'forkSession', 'get', 'getAddonUiCatalog', 'getAgentDetail', 'getAgents', 'getAgentsLimits', 'getAllAgents',
   'getAnalyticsActivity', 'getAnalyticsDecision', 'getAnalyticsExport', 'getAnalyticsPrompt',
   'getAnalyticsSummary', 'getAnalyticsUsage', 'getApplyStatus', 'getAttachmentsSettings', 'getAudit', 'getAuthSession', 'getBackgroundSettings', 'getBlockingLogs', 'getBudgetUsage', 'getBudgets', 'getCommandAudit', 'getCommands', 'getCommitDetail', 'getCommitLog', 'getContextFile', 'getContextFiles', 'getDebugConfig', 'getDecisionMetrics',
   'getDecisionSettings', 'getDefaultAgentInfo', 'getDefaultModel', 'getDictionaries', 'getDictionary', 'getDirectory',

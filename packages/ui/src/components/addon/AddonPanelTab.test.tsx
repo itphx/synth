@@ -25,13 +25,13 @@ vi.hoisted(() => {
 })
 
 const mocks = vi.hoisted(() => ({
-  getPacks: vi.fn(),
+  getAddonUiCatalog: vi.fn(),
   notify: vi.fn(),
   notifyMessage: vi.fn(),
   fetch: vi.fn(),
 }))
 
-vi.mock('@/lib/api/synthApi', () => ({ synthApi: { getPacks: mocks.getPacks } }))
+vi.mock('@/lib/api/synthApi', () => ({ synthApi: { getAddonUiCatalog: mocks.getAddonUiCatalog } }))
 vi.mock('@/hooks/useNotification', () => ({
   useNotification: () => ({ notify: mocks.notify }),
   notifyMessage: mocks.notifyMessage,
@@ -52,20 +52,11 @@ const roots: Array<{ root: Root; container: HTMLElement }> = []
 const PACK = {
   name: 'synth-media',
   version: '1.0.0',
-  kind: 'addon',
-  status: 'active' as const,
-  requiresApproval: false,
-  provides: { agents: [], skills: [], mcp: [], pipelines: [] },
-  ui: {
-    basePath: '/',
-    panels: [
-      { id: 'drafts', title: 'Черновики', icon: 'newspaper', path: '/#/drafts', scope: 'project' as const },
-      { id: 'presenter', title: 'Показ', path: '/present', scope: 'session' as const },
-    ],
-  },
-  uiBaseUrl: 'https://media.local:8080',
-  installedAt: '2026-10-19T10:00:00.000Z',
-  updatedAt: '2026-10-19T10:00:00.000Z',
+  configured: true,
+  panels: [
+    { id: 'drafts', title: 'Черновики', icon: 'newspaper', path: '/#/drafts', scope: 'project' as const },
+    { id: 'presenter', title: 'Показ', path: '/present', scope: 'session' as const },
+  ],
 }
 
 const tabOf = (data: CenterTab['data']): CenterTab => ({
@@ -108,9 +99,17 @@ beforeEach(() => {
   vi.clearAllMocks()
   vi.stubGlobal('fetch', mocks.fetch)
   mocks.fetch.mockResolvedValue(okResponse())
-  mocks.getPacks.mockResolvedValue([PACK])
+  mocks.getAddonUiCatalog.mockResolvedValue([PACK])
   document.documentElement.className = ''
-  usePacksStore.setState({ packs: [PACK], status: 'ready', error: null, revision: 0 })
+  usePacksStore.setState({
+    packs: null,
+    status: 'idle',
+    error: null,
+    revision: 0,
+    uiCatalog: [PACK],
+    uiCatalogStatus: 'ready',
+    uiCatalogError: null,
+  })
   useUIStore.setState({
     centerTabs: [],
     centerPanes: [{ id: 'pane-1', tabIds: [], activeTabId: null }],
@@ -178,7 +177,7 @@ describe('AddonPanelTab — состояния и iframe (PROP-165 §3)', () => 
   })
 
   it('не задан адрес UI → карточка «не задан адрес UI аддона», fetch не вызывается', async () => {
-    usePacksStore.setState({ packs: [{ ...PACK, uiBaseUrl: undefined }] })
+    usePacksStore.setState({ uiCatalog: [{ ...PACK, configured: false }] })
     const container = await renderTab(
       tabOf({ addonPack: 'synth-media', addonPanelId: 'drafts' }),
     )
@@ -189,7 +188,7 @@ describe('AddonPanelTab — состояния и iframe (PROP-165 §3)', () => 
   })
 
   it('пакет не найден → карточка noPack', async () => {
-    usePacksStore.setState({ packs: [] })
+    usePacksStore.setState({ uiCatalog: [] })
     const container = await renderTab(tabOf({ addonPack: 'nope', addonPanelId: 'drafts' }))
 
     expect(byTestId(container, 'addon-panel-no-pack')).toBeTruthy()

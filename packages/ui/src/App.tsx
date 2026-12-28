@@ -6,6 +6,7 @@ import { useUIStore } from '@/stores/useUIStore'
 import { useI18nStore } from '@/lib/i18n/store'
 import { DEFAULT_THEME, DEFAULT_THEME_MODE, DEFAULT_LOCALE } from '@/lib/defaults'
 import { Sidebar } from './components/layout/Sidebar'
+import { PanelRail } from './components/layout/PanelRail'
 import { Header } from './components/layout/Header'
 import { LeftPanel } from './components/panels/LeftPanel'
 import { RightPanel } from './components/panels/RightPanel'
@@ -307,6 +308,9 @@ function App() {
 
   const desktopLayout = (
     <div className="flex desktop-shell">
+      {/* ADR-166 §3: рейки панелей по внешним краям, видны всегда (в т.ч. при
+          свёрнутой панели) и заменяют верхние переключатели вкладок на десктопе. */}
+      <PanelRail side="left" />
       <Sidebar
         side="left"
         width={leftPanel.width}
@@ -327,6 +331,7 @@ function App() {
       >
         <RightPanel />
       </Sidebar>
+      <PanelRail side="right" />
     </div>
   )
 

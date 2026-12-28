@@ -30,6 +30,8 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { CenterTabs } from './CenterTabs'
 import { useUIStore, type CenterTab } from '@/stores/useUIStore'
 import { useSessionsStore } from '@/stores/sessionsStore'
+import { usePacksStore } from '@/stores/packsStore'
+import { Icon, type IconName } from '@/components/icon/Icon'
 
 const confirmMock = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/confirm', () => ({ confirm: confirmMock }))
@@ -69,6 +71,15 @@ function tabIconColor(container: HTMLElement, tabId: string): string {
 }
 
 beforeEach(() => {
+  usePacksStore.setState({
+    packs: null,
+    status: 'idle',
+    error: null,
+    revision: 0,
+    uiCatalog: [],
+    uiCatalogStatus: 'ready',
+    uiCatalogError: null,
+  })
   useUIStore.setState({
     activeCenterTabId: 'tab-1',
     centerTabs: [
@@ -91,6 +102,66 @@ afterEach(async () => {
   }
   document.body.innerHTML = ''
   vi.clearAllMocks()
+})
+
+async function iconMarkup(name: IconName): Promise<string> {
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  roots.push({ root, container })
+  await act(async () => {
+    root.render(<Icon name={name} className="size-4 shrink-0" />)
+  })
+  return container.innerHTML
+}
+
+describe('CenterTabs — иконка вкладки addon-panel из каталога (ADR-166 §3)', () => {
+  it('иконка берётся из каталога UI-панелей (panels[].icon)', async () => {
+    usePacksStore.setState({
+      uiCatalog: [
+        {
+          name: 'synth-media',
+          version: '1.0.0',
+          configured: true,
+          panels: [{ id: 'drafts', title: 'Черновики', icon: 'newspaper' }],
+        },
+      ],
+      uiCatalogStatus: 'ready',
+    })
+    useUIStore.setState({
+      activeCenterTabId: 'addon-synth-media-drafts',
+      centerTabs: [
+        {
+          id: 'addon-synth-media-drafts',
+          type: 'addon-panel',
+          title: 'Черновики',
+          data: { addonPack: 'synth-media', addonPanelId: 'drafts' },
+        },
+      ],
+    })
+    const container = await renderTabs()
+    const svg = container.querySelector('[data-tab-id="addon-synth-media-drafts"] svg')
+    expect(svg).not.toBeNull()
+    expect(svg!.outerHTML).toBe(await iconMarkup('newspaper'))
+  })
+
+  it('без записи в каталоге/с неизвестным именем — fallback rocket', async () => {
+    useUIStore.setState({
+      activeCenterTabId: 'addon-synth-media-drafts',
+      centerTabs: [
+        {
+          id: 'addon-synth-media-drafts',
+          type: 'addon-panel',
+          title: 'Черновики',
+          data: { addonPack: 'synth-media', addonPanelId: 'drafts' },
+        },
+      ],
+    })
+    const container = await renderTabs()
+    const svg = container.querySelector('[data-tab-id="addon-synth-media-drafts"] svg')
+    expect(svg).not.toBeNull()
+    expect(svg!.outerHTML).toBe(await iconMarkup('rocket'))
+  })
 })
 
 describe('CenterTabs — цвет иконки сессионного таба', () => {

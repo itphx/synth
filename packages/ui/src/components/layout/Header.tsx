@@ -1,8 +1,9 @@
-import { useMemo, useCallback, useState, useRef } from 'react'
+import { useMemo, useCallback, useEffect, useState, useRef } from 'react'
 import { cn } from '@/lib/utils'
 import { Icon } from '../icon/Icon'
 import { useI18n } from '@/lib/i18n'
 import { useUIStore } from '../../stores/useUIStore'
+import { useWorkModalStore } from '@/stores/workModalStore'
 import { useProjectsStore } from '../../stores/projectsStore'
 import { useChatStore } from '@/stores/chatStore'
 import { applyHistoryPage } from '@/stores/transportStore'
@@ -23,8 +24,7 @@ import { GlobalTransportIndicator } from './GlobalTransportIndicator'
 import { HybridStatusIndicator } from './HybridStatusIndicator'
 import { PwaInstallButton } from './PwaInstallButton'
 import { ChatViewControls } from './ChatViewControls'
-import { TerminalHeaderButton } from '@/components/chat/TerminalHeaderButton'
-import { WorkModal } from '../panels/work/WorkModal'
+import { WorkModal, type WorkTab } from '../panels/work/WorkModal'
 import { canEditProjectContent } from '@/lib/projectAccess'
 import { canEditSessionContent } from '@/lib/sessionAccess'
 import { useDevice } from '@/hooks/useDevice'
@@ -94,11 +94,26 @@ export const Header = ({ onSettingsClick }: HeaderProps) => {
   const sessionId = activeTab?.data?.sessionId
   const sessions = useSessionsStore((s) => s.sessions)
   const activeSession = sessionId ? sessions.find((s) => s.id === sessionId) : undefined
-  // Терминал сессии живёт в проекте: без проекта создать его негде.
-  const chatProjectId = activeSession?.project_id ?? undefined
 
   // PROP-054 / ADR-130: рабочая область из шапки — доступна для чат-вкладки.
   const [workOpen, setWorkOpen] = useState(false)
+  // ADR-166 §3: запрос открытия рабочего окна из рейки панелей («Канбан»).
+  // Новый `nonce` в запросе пересоздаёт окно (сброс внутренней вкладки на
+  // `board`, даже если пользователь переключался внутри окна).
+  const workModalRequest = useWorkModalStore((s) => s.request)
+  const [workInitialTab, setWorkInitialTab] = useState<WorkTab>('board')
+  const [workModalKey, setWorkModalKey] = useState(0)
+  // Уже обработанный запрос не переигрывается при перемонтировании Header
+  // (смена зоны устройства) — реагируем только на новый `nonce`.
+  const lastWorkRequestNonce = useRef(useWorkModalStore.getState().request?.nonce ?? 0)
+  useEffect(() => {
+    if (!workModalRequest) return
+    if (workModalRequest.nonce <= lastWorkRequestNonce.current) return
+    lastWorkRequestNonce.current = workModalRequest.nonce
+    setWorkInitialTab(workModalRequest.tab)
+    setWorkModalKey((key) => key + 1)
+    setWorkOpen(true)
+  }, [workModalRequest])
   const workProjectId = activeSession?.project_id ?? null
   const workProject = workProjectId ? projects.find((p) => p.id === workProjectId) : undefined
   const canEditWork = canEditProjectContent(workProject, user, {
@@ -331,11 +346,12 @@ export const Header = ({ onSettingsClick }: HeaderProps) => {
 
   const workModal = (
     <WorkModal
+      key={workModalKey}
       open={workOpen}
       onOpenChange={setWorkOpen}
       projectId={workProjectId}
       sessionId={sessionId ?? null}
-      initialTab="board"
+      initialTab={workInitialTab}
       canEdit={canEditWork}
       canEditTodos={canEditWorkTodos}
       testId="header-work-modal"
@@ -382,25 +398,6 @@ export const Header = ({ onSettingsClick }: HeaderProps) => {
           <NotificationPopup />
           <AnalyticsButton />
           <PwaInstallButton />
-          {isChatTab && (
-            <button
-              onClick={() => setWorkOpen(true)}
-              className={iconBtn}
-              title={t('header.workModal.title')}
-              aria-label={t('header.workModal.title')}
-              data-testid="header-work-modal"
-            >
-              <Icon name="layout-masonry" className="h-5 w-5" />
-            </button>
-          )}
-          {/* PROP-132: терминал сессии — открыть живой или создать новый. */}
-          {isChatTab && (
-            <TerminalHeaderButton
-              sessionId={sessionId}
-              projectId={chatProjectId}
-              mobile
-            />
-          )}
           {isChatTab && <ChatViewControls variant="mobile" />}
           <QuickSettingsPopup
             onSettingsClick={onSettingsClick}
@@ -517,20 +514,6 @@ export const Header = ({ onSettingsClick }: HeaderProps) => {
                   <Icon name="checkbox-multiple" className="size-3.5" />
                 </button>
               )}
-
-              {/* PROP-054 / ADR-130: рабочая область проекта и сессии */}
-              <button
-                onClick={() => setWorkOpen(true)}
-                className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-interactive-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                title={t('header.workModal.title')}
-                aria-label={t('header.workModal.title')}
-                data-testid="header-work-modal"
-              >
-                <Icon name="layout-masonry" className="size-3.5" />
-              </button>
-
-              {/* PROP-132: терминал сессии — открыть живой или создать новый */}
-              <TerminalHeaderButton sessionId={sessionId} projectId={chatProjectId} />
 
               {/* Быстрый доступ к виду и плотности ленты */}
               <ChatViewControls />

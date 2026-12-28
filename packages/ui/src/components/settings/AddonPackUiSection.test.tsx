@@ -26,10 +26,18 @@ vi.hoisted(() => {
 
 const mocks = vi.hoisted(() => ({
   setPackUiBaseUrl: vi.fn(),
+  putUserSettings: vi.fn(),
+  getUserSettings: vi.fn(),
   notify: vi.fn(),
 }))
 
-vi.mock('@/lib/api/synthApi', () => ({ synthApi: { setPackUiBaseUrl: mocks.setPackUiBaseUrl } }))
+vi.mock('@/lib/api/synthApi', () => ({
+  synthApi: {
+    setPackUiBaseUrl: mocks.setPackUiBaseUrl,
+    putUserSettings: mocks.putUserSettings,
+    getUserSettings: mocks.getUserSettings,
+  },
+}))
 vi.mock('@/hooks/useNotification', () => ({
   useNotification: () => ({ notify: mocks.notify }),
 }))
@@ -37,6 +45,7 @@ vi.mock('@/hooks/useNotification', () => ({
 import { I18nProvider, useI18nStore } from '@/lib/i18n'
 import { dict as enDict } from '@/lib/i18n/messages/en'
 import { useUIStore } from '@/stores/useUIStore'
+import { useUserSettingsStore } from '@/stores/userSettingsStore'
 import type { PackInstallation } from '@/lib/api/synthApi'
 import { AddonPackUiSection } from './AddonPackUiSection'
 
@@ -114,6 +123,14 @@ beforeEach(() => {
     centerPanes: [{ id: 'pane-1', tabIds: [], activeTabId: null }],
     activePaneId: 'pane-1',
     activeCenterTabId: null,
+  })
+  useUserSettingsStore.setState({
+    pinnedSessions: [],
+    favoriteProjects: [],
+    treeSortMode: 'updated',
+    addonRailPins: [],
+    loading: false,
+    error: null,
   })
 })
 
@@ -241,5 +258,40 @@ describe('AddonPackUiSection — панели UI и адрес UI (PROP-165 §3)
       pack: { ...PACK, ui: { basePath: '/', panels: [] } },
     })
     expect(byTestId(container, 'addons-pack-ui-empty-synth-media')).toBeTruthy()
+  })
+
+  it('переключатель закрепления «Слева/Справа/Скрыть»: текущее из стор, запись через setAddonRailPin', async () => {
+    mocks.putUserSettings.mockResolvedValue({
+      settings: {
+        pinned_sessions: [],
+        favorite_projects: [],
+        tree_sort_mode: 'updated',
+        addon_rail_pins: [{ pack: 'synth-media', panel: 'drafts', side: 'right' }],
+      },
+    })
+    const { container } = await renderSection()
+
+    const left = byTestId(container, 'addons-pack-ui-pin-synth-media-drafts-left')!
+    const right = byTestId(container, 'addons-pack-ui-pin-synth-media-drafts-right')!
+    const none = byTestId(container, 'addons-pack-ui-pin-synth-media-drafts-none')!
+    expect(left).toBeTruthy()
+    expect(right).toBeTruthy()
+    expect(none).toBeTruthy()
+    // Панель без записи в пинах — дефолт left (reшение владельца).
+    expect(left.getAttribute('aria-pressed')).toBe('true')
+    expect(right.getAttribute('aria-pressed')).toBe('false')
+
+    await act(async () => {
+      right.click()
+    })
+    await flush()
+
+    expect(mocks.putUserSettings).toHaveBeenCalledWith({
+      pinned_sessions: [],
+      favorite_projects: [],
+      tree_sort_mode: 'updated',
+      addon_rail_pins: [{ pack: 'synth-media', panel: 'drafts', side: 'right' }],
+    })
+    expect(right.getAttribute('aria-pressed')).toBe('true')
   })
 })

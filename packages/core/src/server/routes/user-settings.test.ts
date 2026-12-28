@@ -4,7 +4,7 @@
  * Контракт границы — **snake_case** (как весь API v2), внутри порта/сервиса
  * документ остаётся camelCase:
  *
- * - `GET /api/v2/user-settings` → `{ settings: { pinned_sessions, favorite_projects, tree_sort_mode } }`;
+ * - `GET /api/v2/user-settings` → `{ settings: { pinned_sessions, favorite_projects, addon_rail_pins, tree_sort_mode } }`;
  * - `PUT /api/v2/user-settings` принимает те же snake_case поля (семантика — замена списков);
  * - `POST /projects/:id/favorite` → `{ settings: { …snake_case } }`;
  * - событие `user_settings.updated` → `{ user_id, settings: { …snake_case } }` в канал `userId`.
@@ -91,6 +91,7 @@ interface WireBody {
   settings: {
     pinned_sessions: string[];
     favorite_projects: string[];
+    addon_rail_pins: Array<{ pack: string; panel: string; side: string }>;
     tree_sort_mode: string;
   };
 }
@@ -98,6 +99,7 @@ interface WireBody {
 const DEFAULTS: WireBody['settings'] = {
   pinned_sessions: [],
   favorite_projects: [],
+  addon_rail_pins: [],
   tree_sort_mode: 'updated',
 };
 
@@ -110,7 +112,10 @@ describe('User Settings API Routes (PROP-154 Ф2)', () => {
     const body = (await res.json()) as WireBody;
     // Контракт границы — snake_case (camelCase в тело ответа не попадает).
     expect(body.settings).toEqual(DEFAULTS);
+    // ADR-166 §3: поле пинов рейки присутствует всегда (пустой список по умолчанию).
+    expect(body.settings.addon_rail_pins).toEqual([]);
     expect(body.settings).not.toHaveProperty('pinnedSessions');
+    expect(body.settings).not.toHaveProperty('addonRailPins');
     expect(await repo.get('u1')).toBeNull();
   });
 
@@ -126,6 +131,7 @@ describe('User Settings API Routes (PROP-154 Ф2)', () => {
     expect(((await res.json()) as WireBody).settings).toEqual({
       pinned_sessions: ['s1', 's2'],
       favorite_projects: [],
+      addon_rail_pins: [],
       tree_sort_mode: 'alpha',
     });
 
@@ -135,7 +141,12 @@ describe('User Settings API Routes (PROP-154 Ф2)', () => {
     expect(publish.mock.calls[0]![1]).toBe('user_settings.updated');
     expect(publish.mock.calls[0]![2]).toEqual({
       user_id: 'u1',
-      settings: { pinned_sessions: ['s1', 's2'], favorite_projects: [], tree_sort_mode: 'alpha' },
+      settings: {
+        pinned_sessions: ['s1', 's2'],
+        favorite_projects: [],
+        addon_rail_pins: [],
+        tree_sort_mode: 'alpha',
+      },
     });
 
     // Повторный PUT — замена списков: отсутствующий список в теле → [] (не «сохранить старый»).
@@ -144,8 +155,97 @@ describe('User Settings API Routes (PROP-154 Ф2)', () => {
     expect(((await res2.json()) as WireBody).settings).toEqual({
       pinned_sessions: [],
       favorite_projects: ['p1'],
+      addon_rail_pins: [],
       tree_sort_mode: 'alpha',
     });
+  });
+
+  it('PUT / — addon_rail_pins: сохранение пинов, замена на [] при отсутствии поля, событие несёт пины', async () => {
+    const repo = new MemoryUserSettingsRepository();
+    const publish = vi.fn();
+    const app = makeApp(repo, { resolveUserId: () => 'u1', eventBus: { publish } });
+    const pins = [
+      { pack: 'synth-media', panel: 'drafts', side: 'left' },
+      { pack: '@itphx/synth-slides', panel: 'deck-view', side: 'none' },
+    ];
+    const res = await jsonReq(app, '/api/v2/user-settings', 'PUT', {
+      pinned_sessions: ['s1'],
+      addon_rail_pins: pins,
+    });
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as WireBody).settings).toEqual({
+      pinned_sessions: ['s1'],
+      favorite_projects: [],
+      addon_rail_pins: pins,
+      tree_sort_mode: 'updated',
+    });
+    // Событие в личный канал — та же wire-форма с пинами.
+    const payload = publish.mock.calls[0]![2] as { user_id: string; settings: WireBody['settings'] };
+    expect(payload.settings.addon_rail_pins).toEqual(pins);
+
+    // GET отдаёт сохранённые пины.
+    const got = (await (await app.request('/api/v2/user-settings')).json()) as WireBody;
+    expect(got.settings.addon_rail_pins).toEqual(pins);
+
+    // PUT без addon_rail_pins — замена на [] (как у списков).
+    const res2 = await jsonReq(app, '/api/v2/user-settings', 'PUT', { pinned_sessions: ['s1'] });
+    expect(res2.status).toBe(200);
+    expect(((await res2.json()) as WireBody).settings.addon_rail_pins).toEqual([]);
+  });
+
+  it('PUT / — addon_rail_pins: невалидные pack/panel/side → 400 VALIDATION_ERROR, документ не записан', async () => {
+    const repo = new MemoryUserSettingsRepository();
+    const publish = vi.fn();
+    const app = makeApp(repo, { resolveUserId: () => 'u1', eventBus: { publish } });
+    const invalid: unknown[] = [
+      'not-array',
+      null,
+      {},
+      [null],
+      ['synth-media'],
+      [{ pack: 'Synth Media', panel: 'drafts', side: 'left' }],
+      [{ pack: 'synth-media', panel: 'Drafts', side: 'left' }],
+      [{ pack: 'synth-media', panel: '-bad', side: 'left' }],
+      [{ pack: 'synth-media', panel: 'drafts', side: 'top' }],
+      [{ pack: 'synth-media', panel: 'drafts' }],
+      [{ panel: 'drafts', side: 'left' }],
+      [{ pack: 42, panel: 'drafts', side: 'left' }],
+    ];
+    for (const value of invalid) {
+      const res = await jsonReq(app, '/api/v2/user-settings', 'PUT', { addon_rail_pins: value });
+      expect(res.status, JSON.stringify(value)).toBe(400);
+      expect(((await res.json()) as { error: { code: string } }).error.code).toBe('VALIDATION_ERROR');
+    }
+    expect(await repo.get('u1')).toBeNull();
+    expect(publish).not.toHaveBeenCalled();
+  });
+
+  it('PUT / — addon_rail_pins: дубликаты по pack+panel обрезаются (первая побеждает), потолок 500', async () => {
+    const repo = new MemoryUserSettingsRepository();
+    const app = makeApp(repo, { resolveUserId: () => 'u1' });
+    const res = await jsonReq(app, '/api/v2/user-settings', 'PUT', {
+      addon_rail_pins: [
+        { pack: 'synth-media', panel: 'drafts', side: 'left' },
+        { pack: 'synth-media', panel: 'drafts', side: 'right' },
+        { pack: 'synth-media', panel: 'queue', side: 'right' },
+      ],
+    });
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as WireBody).settings.addon_rail_pins).toEqual([
+      { pack: 'synth-media', panel: 'drafts', side: 'left' },
+      { pack: 'synth-media', panel: 'queue', side: 'right' },
+    ]);
+
+    const longList = Array.from({ length: USER_SETTINGS_LIST_MAX + 20 }, (_, i) => ({
+      pack: 'synth-media',
+      panel: `p-${i}`,
+      side: 'left',
+    }));
+    const res2 = await jsonReq(app, '/api/v2/user-settings', 'PUT', { addon_rail_pins: longList });
+    expect(res2.status).toBe(200);
+    const pins2 = ((await res2.json()) as WireBody).settings.addon_rail_pins;
+    expect(pins2).toHaveLength(USER_SETTINGS_LIST_MAX);
+    expect(new Set(pins2.map((p) => `${p.pack}+${p.panel}`)).size).toBe(USER_SETTINGS_LIST_MAX);
   });
 
   it('PUT / — нормализация валидных списков: дубликаты обрезаются, потолок 500', async () => {

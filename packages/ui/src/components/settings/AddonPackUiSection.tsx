@@ -10,11 +10,16 @@ import { useCallback, useEffect, useState } from 'react'
 import { useI18n } from '@/lib/i18n'
 import { useNotification } from '@/hooks/useNotification'
 import { cn } from '@/lib/utils'
-import { useUIStore } from '@/stores/useUIStore'
+import { openAddonPanel } from '@/lib/addonTabs'
+import {
+  resolveAddonRailSide,
+  useUserSettingsStore,
+  type AddonRailPinSide,
+} from '@/stores/userSettingsStore'
 import { Button } from '../ui/button'
 import { Icon, isIconName } from '../icon/Icon'
 import { TextField } from '../ui/settings'
-import { synthApi, type PackInstallation, type PackUiPanel } from '@/lib/api/synthApi'
+import { synthApi, type PackInstallation } from '@/lib/api/synthApi'
 
 const BADGE = 'shrink-0 rounded px-1.5 py-0.5 text-[0.625rem] font-medium'
 
@@ -26,10 +31,18 @@ export interface AddonPackUiSectionProps {
   onChanged: () => Promise<void> | void
 }
 
+const PIN_OPTIONS: ReadonlyArray<{ side: AddonRailPinSide; labelKey: string }> = [
+  { side: 'left', labelKey: 'addons.packs.ui.pin.left' },
+  { side: 'right', labelKey: 'addons.packs.ui.pin.right' },
+  { side: 'none', labelKey: 'addons.packs.ui.pin.none' },
+]
+
 export function AddonPackUiSection({ pack, canManage, onChanged }: AddonPackUiSectionProps) {
   const { t } = useI18n()
   const { notify } = useNotification()
-  const selectedProjectId = useUIStore((s) => s.selectedProjectId)
+  // ADR-166 §3: закрепление панелей на рейках (per-user, `userSettingsStore`).
+  const addonRailPins = useUserSettingsStore((s) => s.addonRailPins)
+  const setAddonRailPin = useUserSettingsStore((s) => s.setAddonRailPin)
 
   const [urlValue, setUrlValue] = useState(pack.uiBaseUrl ?? '')
   const [busy, setBusy] = useState(false)
@@ -66,22 +79,6 @@ export function AddonPackUiSection({ pack, canManage, onChanged }: AddonPackUiSe
     [busy, notify, onChanged, pack.name, t],
   )
 
-  const openPanel = useCallback(
-    (panel: PackUiPanel) => {
-      useUIStore.getState().openTab({
-        id: `addon-${pack.name}-${panel.id}`,
-        type: 'addon-panel',
-        title: panel.title,
-        data: {
-          addonPack: pack.name,
-          addonPanelId: panel.id,
-          projectId: selectedProjectId ?? undefined,
-        },
-      })
-    },
-    [pack.name, selectedProjectId],
-  )
-
   const panels = pack.ui?.panels ?? []
 
   return (
@@ -111,10 +108,39 @@ export function AddonPackUiSection({ pack, canManage, onChanged }: AddonPackUiSe
               <span className={cn(BADGE, 'bg-muted text-muted-foreground')}>
                 {panel.scope ?? 'global'}
               </span>
+              <div
+                role="group"
+                aria-label={t('addons.packs.ui.pin.label')}
+                className="flex items-center gap-0.5"
+                data-testid={`addons-pack-ui-pin-group-${pack.name}-${panel.id}`}
+              >
+                {PIN_OPTIONS.map((option) => {
+                  const current =
+                    resolveAddonRailSide(addonRailPins, pack.name, panel.id) === option.side
+                  return (
+                    <button
+                      key={option.side}
+                      type="button"
+                      aria-pressed={current}
+                      title={t(option.labelKey)}
+                      data-testid={`addons-pack-ui-pin-${pack.name}-${panel.id}-${option.side}`}
+                      onClick={() => void setAddonRailPin(pack.name, panel.id, option.side)}
+                      className={cn(
+                        'rounded px-1.5 py-0.5 text-[0.625rem] transition-colors',
+                        current
+                          ? 'bg-primary/15 text-foreground'
+                          : 'text-muted-foreground hover:bg-interactive-hover hover:text-foreground',
+                      )}
+                    >
+                      {t(option.labelKey)}
+                    </button>
+                  )
+                })}
+              </div>
               <Button
                 variant="outline-primary"
                 size="sm"
-                onClick={() => openPanel(panel)}
+                onClick={() => openAddonPanel(pack.name, panel)}
                 data-testid={`addons-pack-ui-open-${pack.name}-${panel.id}`}
               >
                 <Icon name="layout-column-fill" className="size-3.5" />

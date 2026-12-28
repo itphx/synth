@@ -30,6 +30,8 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { CenterTabs } from './CenterTabs'
 import { useUIStore, type CenterTab } from '@/stores/useUIStore'
 import { useSessionsStore } from '@/stores/sessionsStore'
+import { usePacksStore } from '@/stores/packsStore'
+import { useUserSettingsStore } from '@/stores/userSettingsStore'
 
 const confirmMock = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/confirm', () => ({ confirm: confirmMock }))
@@ -82,6 +84,16 @@ function setPanes(
 }
 
 beforeEach(() => {
+  usePacksStore.setState({
+    packs: null,
+    status: 'idle',
+    error: null,
+    revision: 0,
+    uiCatalog: [],
+    uiCatalogStatus: 'ready',
+    uiCatalogError: null,
+  })
+  useUserSettingsStore.setState({ addonRailPins: [] })
   useSessionsStore.setState({ sessions: [] } as never)
   setPanes(
     [
@@ -245,6 +257,48 @@ describe('CenterTabs по paneId (PROP-165)', () => {
     expect(s.centerPanes[0].tabIds).toEqual(['a', 'b', 'c'])
     // Активной остаётся вкладка оставшейся (левой) колонки.
     expect(s.activeCenterTabId).toBe('a')
+  })
+
+  it('контекстное меню вкладки addon-panel: «Закрепить слева/справа», «Открепить» (ADR-166 §3)', async () => {
+    setPanes(
+      [{ id: 'pane-1', tabIds: ['a'], activeTabId: 'a' }],
+      'pane-1',
+      [
+        {
+          id: 'a',
+          type: 'addon-panel',
+          title: 'Черновики',
+          data: { addonPack: 'synth-media', addonPanelId: 'drafts' },
+        },
+      ],
+    )
+    const pinSpy = vi
+      .spyOn(useUserSettingsStore.getState(), 'setAddonRailPin')
+      .mockResolvedValue()
+    const container = await renderTabs('pane-1')
+    const tabEl = container.querySelector('[data-tab-id="a"]') as HTMLElement
+
+    await act(async () => {
+      tabEl.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 10, clientY: 20 }))
+    })
+    const menu = container.querySelector('[data-testid="center-tab-menu"]') as HTMLElement
+    const labels = [...menu.querySelectorAll('[role="menuitem"]')].map((b) => b.textContent)
+    expect(labels).toEqual([
+      'Move to column on the right',
+      enDict['panelRail.pin.left'],
+      enDict['panelRail.pin.right'],
+      enDict['panelRail.pin.none'],
+      'Close tab',
+    ])
+
+    const pinRight = [...menu.querySelectorAll('[role="menuitem"]')].find(
+      (b) => b.textContent === enDict['panelRail.pin.right'],
+    ) as HTMLButtonElement
+    await act(async () => {
+      pinRight.click()
+    })
+    expect(pinSpy).toHaveBeenCalledWith('synth-media', 'drafts', 'right')
+    pinSpy.mockRestore()
   })
 
   it('клик по вкладке другой колонки активирует её колонку', async () => {

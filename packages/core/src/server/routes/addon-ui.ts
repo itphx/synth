@@ -2,6 +2,12 @@
  * PROP-165 §3: прокси UI-панелей аддонов через origin Synth —
  * `/api/v2/addons/:name/ui` и `/api/v2/addons/:name/ui/*`.
  *
+ * ADR-166 §3: `GET /api/v2/addons/ui-catalog` — узкий read-контур перечня UI-панелей
+ * активных паков для любого аутентифицированного (в managed реестр паков — только
+ * ADMIN, а рейка панелей нужна всем): `{name, version, configured, panels[]}` без
+ * значения `uiBaseUrl`, манифеста и секретов; service-key с `allowedProjects` —
+ * fail-closed (`403 PROJECT_FORBIDDEN`, instance-операция).
+ *
  * Зачем прокси: UI аддона (synth-media/synth-slides) живёт на своём стенде
  * (`uiBaseUrl` записи пака), но встраивается в рабочую область Synth iframe'ом
  * same-origin (мост postMessage требует совпадения origin). Прокси форвардит
@@ -39,7 +45,7 @@ import { Hono } from 'hono';
 import type { Context } from 'hono';
 import type { createMiddleware } from 'hono/factory';
 import { packSecretVaultName, packUiProvidesSchema } from '@itphx/synth-shared';
-import type { EgressPolicy, PackUiProvides } from '@itphx/synth-shared';
+import type { EgressPolicy, PackUiProvides, PackUiPanelScope } from '@itphx/synth-shared';
 import type { PackRepository } from '../../storage/ports/pack-repository.js';
 import type { VaultSecretRepository } from '../../storage/ports/vault-secret-repository.js';
 import { egressFetchLong } from '../../security/tls.js';
@@ -48,6 +54,7 @@ import type { HostResolver } from '../../engine/mcp/network-policy.js';
 import { EgressBlockedError, fetchWithEgressGuard } from '../../engine/net/egress-guard.js';
 import { currentEgressLog, resolveToolsEgressPolicy } from '../../engine/net/egress-runtime.js';
 import { hasControlChar, rawProvides } from './pack-manifest.js';
+import { checkServiceProjectProjection } from '../service-scope.js';
 
 /** Тип middleware, совпадающий с core/backend AuthKit (оба на createMiddleware). */
 type Middleware = ReturnType<typeof createMiddleware>;
@@ -329,6 +336,41 @@ function stripFrameAncestors(csp: string): string | null {
   return keptPolicies.length > 0 ? keptPolicies.join(', ') : null;
 }
 
+/** ADR-166 §3: панель аддона в каталоге UI-панелей (только поля контракта). */
+export interface AddonUiCatalogPanel {
+  id: string;
+  title: string;
+  icon?: string;
+  path: string;
+  scope: PackUiPanelScope;
+}
+
+/** ADR-166 §3: пак в каталоге UI-панелей — без `uiBaseUrl`, манифеста и секретов. */
+export interface AddonUiCatalogPack {
+  name: string;
+  version: string;
+  /** Адрес UI (`uiBaseUrl`) задан и валиден (http/https); само значение наружу не отдаётся. */
+  configured: boolean;
+  panels: AddonUiCatalogPanel[];
+}
+
+/** Ответ `GET /api/v2/addons/ui-catalog`. */
+export interface AddonUiCatalogResponse {
+  packs: AddonUiCatalogPack[];
+}
+
+/** Адрес UI пака: непустая строка и валидный http(s) URL (то же правило, что у прокси). */
+function isHttpUrl(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length === 0) return false;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  return url.protocol === 'http:' || url.protocol === 'https:';
+}
+
 /**
  * Фабрика роутов прокси UI-панелей аддонов (`/api/v2/addons`).
  *
@@ -366,16 +408,46 @@ export function createAddonUiRoutes(
     const parsed = packUiProvidesSchema.safeParse(rawUi);
     if (!parsed.success || parsed.data.panels.length === 0) return null;
     const uiBaseUrl = record.uiBaseUrl;
-    if (typeof uiBaseUrl !== 'string' || uiBaseUrl.length === 0) return null;
-    let base: URL;
-    try {
-      base = new URL(uiBaseUrl);
-    } catch {
-      return null;
-    }
-    if (base.protocol !== 'http:' && base.protocol !== 'https:') return null;
+    if (!isHttpUrl(uiBaseUrl)) return null;
     return { ui: parsed.data, uiBaseUrl };
   }
+
+  /**
+   * ADR-166 §3: каталог UI-панелей активных аддонов для рейки панелей.
+   *
+   * Видимость — любой аутентифицированный (guard фабрики), но service-key с
+   * непустым `allowedProjects` — fail-closed: каталог — instance-операция
+   * (`checkServiceProjectProjection(c)` без projectId). Наружу — только имя,
+   * версия, флаг `configured` (валиден ли `uiBaseUrl`) и поля панелей: ни
+   * значения `uiBaseUrl`, ни манифеста, ни секретов.
+   */
+  const catalogHandler = async (c: Context): Promise<Response> => {
+    const denied = checkServiceProjectProjection(c);
+    if (denied) return denied;
+    const records = await deps.packs.list();
+    const packs: AddonUiCatalogPack[] = [];
+    for (const record of records) {
+      if (!record || record.status !== 'active') continue;
+      const rawUi = rawProvides(record.manifest).ui;
+      if (rawUi === undefined || rawUi === null) continue;
+      const parsed = packUiProvidesSchema.safeParse(rawUi);
+      if (!parsed.success || parsed.data.panels.length === 0) continue;
+      packs.push({
+        name: record.name,
+        version: record.version,
+        configured: isHttpUrl(record.uiBaseUrl),
+        panels: parsed.data.panels.map((panel) => ({
+          id: panel.id,
+          title: panel.title,
+          ...(panel.icon !== undefined ? { icon: panel.icon } : {}),
+          path: panel.path,
+          scope: panel.scope,
+        })),
+      });
+    }
+    packs.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    return c.json({ packs } satisfies AddonUiCatalogResponse, 200);
+  };
 
   const handler = async (c: Context): Promise<Response> => {
     const name = c.req.param('name') ?? '';
@@ -514,6 +586,10 @@ export function createAddonUiRoutes(
       headers: responseHeaders,
     });
   };
+
+  // ADR-166 §3: каталог UI-панелей активных аддонов — тот же пользовательский guard
+  // (`requireAuth`), что у прокси; наружу — без `uiBaseUrl`/манифеста/секретов.
+  app.get('/ui-catalog', guard, catalogHandler);
 
   // Явные методы — перечень маршрутов в переписи доступа (`route-access-census`),
   // `app.all` — HEAD/OPTIONS и остальные методы (405 из обработчика).

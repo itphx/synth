@@ -452,7 +452,12 @@ describe('createStandaloneApp: WS /ws/events — личный канал пол�
       expect(event.sessionId).toBe('local');
       expect(event.data).toEqual({
         user_id: 'local',
-        settings: { pinned_sessions: ['s1'], favorite_projects: [], tree_sort_mode: 'alpha' },
+        settings: {
+          pinned_sessions: ['s1'],
+          favorite_projects: [],
+          addon_rail_pins: [],
+          tree_sort_mode: 'alpha',
+        },
       });
     } finally {
       client.ws.terminate();

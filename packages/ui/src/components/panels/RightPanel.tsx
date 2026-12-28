@@ -2,14 +2,20 @@ import React, { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { useUIStore } from '@/stores/useUIStore'
 import { useI18n } from '@/lib/i18n'
 import { useAdaptiveIcons } from '@/hooks/useAdaptiveIcons'
+import { useDevice } from '@/hooks/useDevice'
 import { cn } from '@/lib/utils'
 import { ContextTab } from './ContextTab'
 import { ReferencesTab } from './ReferencesTab'
 import { PanelTab } from './PanelTab'
 import { PanelTabs, type PanelTabItem } from './PanelTabs'
 import { PanelTabActiveProvider } from './panelTabActive'
+import { PanelRailAddonButtons, PanelRailQuickButtons } from '../layout/PanelRail'
+import { RIGHT_TABS, SESSION_SCOPED_TABS } from '../layout/panelTabsConfig'
 
 export { PanelTabActiveProvider, usePanelTabActive } from './panelTabActive'
+// ADR-166 §3: состав системных вкладок переехал в общий конфиг панелей;
+// реэкспорт сохраняет прежний импорт из `RightPanel`.
+export { RIGHT_TABS }
 
 /**
  * Тяжёлые вкладки правой панели грузятся лениво (`import()`): их код не входит
@@ -51,33 +57,13 @@ const WARM_TAB_IMPORTS: Array<() => Promise<unknown>> = [
   () => import('./SecretsTab'),
 ]
 
-// ADR-071: верхний ряд правой панели — «Сессия», «Проект», «Контекст», «Статистика».
-export const RIGHT_TABS = [
-  { id: 'params', icon: 'settings-3' as const, labelKey: 'rightPanel.tab.session' },
-  { id: 'project', icon: 'folder-3' as const, labelKey: 'rightPanel.tab.project' },
-  { id: 'context', icon: 'file-text' as const, labelKey: 'rightPanel.tab.context' },
-  { id: 'stats', icon: 'bar-chart-2' as const, labelKey: 'rightPanel.tab.stats' },
-  { id: 'memory', icon: 'brain' as const, labelKey: 'rightPanel.tab.memory' },
-  { id: 'references', icon: 'link' as const, labelKey: 'rightPanel.tab.references' },
-  // PROP-141 (этап 7b): «Автоматизация» — расписания, таймеры и будильники.
-  { id: 'automation', icon: 'calendar-schedule' as const, labelKey: 'rightPanel.tab.automation' },
-  // PROP-096/097: единый реестр фоновых процессов и фоновых саб-агентов.
-  { id: 'processes', icon: 'terminal-box' as const, labelKey: 'rightPanel.tab.processes' },
-  // PROP-145: секреты — три блока (сессия, проект, инстанс), значения write-only.
-  { id: 'secrets', icon: 'shield-keyhole' as const, labelKey: 'rightPanel.tab.secrets' },
-] as const
-
-/**
- * Сессионные вкладки правой панели — те, что живут в контексте сессии.
- *
- * В режиме выделенного проекта (`selectedProjectId`) сессии нет: вкладки
- * остаются в списке, но становятся недоступны («Нужна сессия»). Проектные
- * вкладки («Проект», «Автоматизация», «Процессы») доступны всегда.
- */
-const SESSION_SCOPED_TABS = new Set<string>(['params', 'context', 'stats', 'memory', 'references'])
 
 export const RightPanel: React.FC = () => {
   const { t } = useI18n()
+  const { deviceType } = useDevice()
+  // ADR-166 §3: на десктопе переключатель вкладок — рейка у края окна;
+  // `PanelTabs` остаётся для телефона/планшета (горизонтальные ряды).
+  const isDesktop = deviceType === 'desktop'
   const rightPanelTab = useUIStore(s => s.rightPanelTab)
   const setRightPanelTab = useUIStore(s => s.setRightPanelTab)
   const centerTabs = useUIStore(s => s.centerTabs)
@@ -186,24 +172,30 @@ export const RightPanel: React.FC = () => {
 
   return (
     <div className="flex h-full flex-col">
-      <div ref={containerRef} className="flex flex-col gap-1 shrink-0 px-2 py-1">
-        <PanelTabs
-          tabs={firstRow}
-          activeId={rightPanelTab}
-          onSelect={setRightPanelTab}
-          iconsOnly={iconsOnly}
-          isDisabled={isTabDisabled}
-          titleFor={titleFor}
-        />
-        <PanelTabs
-          tabs={secondRow}
-          activeId={rightPanelTab}
-          onSelect={setRightPanelTab}
-          iconsOnly={iconsOnly}
-          isDisabled={isTabDisabled}
-          titleFor={titleFor}
-        />
-      </div>
+      {!isDesktop && (
+        <div ref={containerRef} className="flex flex-col gap-1 shrink-0 px-2 py-1">
+          <PanelTabs
+            tabs={firstRow}
+            activeId={rightPanelTab}
+            onSelect={setRightPanelTab}
+            iconsOnly={iconsOnly}
+            isDisabled={isTabDisabled}
+            titleFor={titleFor}
+          />
+          <PanelTabs
+            tabs={secondRow}
+            activeId={rightPanelTab}
+            onSelect={setRightPanelTab}
+            iconsOnly={iconsOnly}
+            isDisabled={isTabDisabled}
+            titleFor={titleFor}
+          />
+          {/* ADR-166 §3: на мобильном реек нет — быстрые кнопки и закреплённые
+              за правую сторону панели аддонов идут рядами после системных вкладок. */}
+          <PanelRailQuickButtons layout="row" />
+          <PanelRailAddonButtons side="right" layout="row" />
+        </div>
+      )}
       <div className="flex-1 min-h-0">
         {mountedTabs.map((tab) => {
           const isActive = rightPanelTab === tab.id

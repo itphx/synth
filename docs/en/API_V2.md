@@ -2,7 +2,15 @@
 
 > 🌐 **English** · [Russian](../API_V2.md)
 
-> ⚠️ RU-версия обновлена 2026-12-28 (ADR-165 §3 — UI-панели аддонов): **перевод отстаёт** —
+> ⚠️ RU-версия обновлена 2026-12-29 (ADR-166 §3 — рейки панелей): **перевод отстаёт** — в RU
+> §5.47 (`user-settings`) добавлено поле `addon_rail_pins` (закрепления UI-панелей аддонов на
+> рейках: форма `{pack, panel, side: 'left'|'right'|'none'}`, строгая валидация, семантика замены,
+> дедуп `pack+panel`, потолок `USER_SETTINGS_LIST_MAX`, в payload `user_settings.updated`) и в §5.49
+> добавлен роут `GET /api/v2/addons/ui-catalog` (guard `requireAuth`, форма `{packs: [{name,
+> version, configured, panels[]}]}`, без `uiBaseUrl`/манифеста/секретов; service-key с
+> `allowedProjects` — `403 PROJECT_FORBIDDEN`) (в EN-файле этих разделов нет).
+
+> ⚠️ RU-версия обновлена 2026-12-28 (ADR-165 §1 — UI-панели аддонов): **перевод отстаёт** —
 > в RU добавлены поля `ui`/`uiBaseUrl` в DTO пакета, `PUT /api/v2/packs/:name/ui-base-url`,
 > `uiBaseUrl?` в теле установки (§5.33) и новый §5.49 «UI-панели аддонов — прокси
 > `/api/v2/addons/:name/ui/*`» (в EN-файле этих разделов нет).

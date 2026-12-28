@@ -23,7 +23,11 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@/lib/api/synthApi', () => ({ synthApi: mocks }))
 
-import { useUserSettingsStore, DEFAULT_TREE_SORT_MODE } from './userSettingsStore'
+import {
+  useUserSettingsStore,
+  DEFAULT_TREE_SORT_MODE,
+  resolveAddonRailSide,
+} from './userSettingsStore'
 
 /** Ответ сервера в wire-форме (snake_case) — как у `docToWire`. */
 function wire(settings: {
@@ -46,6 +50,7 @@ beforeEach(() => {
     pinnedSessions: [],
     favoriteProjects: [],
     treeSortMode: DEFAULT_TREE_SORT_MODE,
+    addonRailPins: [],
     loading: false,
     error: null,
   })
@@ -214,6 +219,7 @@ describe('userSettingsStore.setTreeSortMode — остаётся на PUT', () =
       pinned_sessions: ['s1'],
       favorite_projects: ['p1'],
       tree_sort_mode: 'alpha',
+      addon_rail_pins: [],
     })
     expect(useUserSettingsStore.getState().treeSortMode).toBe('alpha')
   })
@@ -227,5 +233,118 @@ describe('userSettingsStore.setTreeSortMode — остаётся на PUT', () =
 
     expect(mocks.getUserSettings).toHaveBeenCalledTimes(1)
     expect(useUserSettingsStore.getState().treeSortMode).toBe('updated')
+  })
+})
+
+describe('userSettingsStore — закрепления панелей аддонов (ADR-166 §3)', () => {
+  const PINS = [
+    { pack: 'synth-media', panel: 'drafts', side: 'right' as const },
+    { pack: 'synth-media', panel: 'ideas', side: 'none' as const },
+  ]
+
+  it('load(): читает addon_rail_pins из ответа', async () => {
+    mocks.getUserSettings.mockResolvedValue({
+      settings: {
+        pinned_sessions: [],
+        favorite_projects: [],
+        tree_sort_mode: 'updated',
+        addon_rail_pins: PINS,
+      },
+    })
+
+    await useUserSettingsStore.getState().load()
+
+    expect(useUserSettingsStore.getState().addonRailPins).toEqual(PINS)
+  })
+
+  it('load(): поле отсутствует — прежние пины не затираются', async () => {
+    useUserSettingsStore.setState({ addonRailPins: PINS })
+    mocks.getUserSettings.mockResolvedValue(wire({}))
+
+    await useUserSettingsStore.getState().load()
+
+    expect(useUserSettingsStore.getState().addonRailPins).toEqual(PINS)
+  })
+
+  it('applyEvent(): читает вложенный addon_rail_pins; отсутствие поля не затирает, пустой список авторитетен', () => {
+    useUserSettingsStore.setState({ addonRailPins: PINS })
+
+    useUserSettingsStore.getState().applyEvent({
+      user_id: 'u1',
+      settings: { addon_rail_pins: [{ pack: 'p', panel: 'x', side: 'left' }] },
+    })
+    expect(useUserSettingsStore.getState().addonRailPins).toEqual([
+      { pack: 'p', panel: 'x', side: 'left' },
+    ])
+
+    useUserSettingsStore.getState().applyEvent({ user_id: 'u1', settings: {} })
+    expect(useUserSettingsStore.getState().addonRailPins).toHaveLength(1)
+
+    useUserSettingsStore.getState().applyEvent({ user_id: 'u1', settings: { addon_rail_pins: [] } })
+    expect(useUserSettingsStore.getState().addonRailPins).toEqual([])
+  })
+
+  it('resolveAddonRailSide: без записи в пинах — дефолт left', () => {
+    expect(resolveAddonRailSide([], 'synth-media', 'drafts')).toBe('left')
+    expect(resolveAddonRailSide(PINS, 'synth-media', 'drafts')).toBe('right')
+    expect(resolveAddonRailSide(PINS, 'synth-media', 'ideas')).toBe('none')
+  })
+
+  it('setAddonRailPin(): оптимистично, затем PUT полным документом', async () => {
+    useUserSettingsStore.setState({
+      pinnedSessions: ['s1'],
+      favoriteProjects: ['p1'],
+      treeSortMode: 'alpha',
+      addonRailPins: [],
+    })
+    mocks.putUserSettings.mockResolvedValue({
+      settings: {
+        pinned_sessions: ['s1'],
+        favorite_projects: ['p1'],
+        tree_sort_mode: 'alpha',
+        addon_rail_pins: [{ pack: 'synth-media', panel: 'drafts', side: 'right' }],
+      },
+    })
+
+    await useUserSettingsStore.getState().setAddonRailPin('synth-media', 'drafts', 'right')
+
+    expect(mocks.putUserSettings).toHaveBeenCalledWith({
+      pinned_sessions: ['s1'],
+      favorite_projects: ['p1'],
+      tree_sort_mode: 'alpha',
+      addon_rail_pins: [{ pack: 'synth-media', panel: 'drafts', side: 'right' }],
+    })
+    expect(useUserSettingsStore.getState().addonRailPins).toEqual([
+      { pack: 'synth-media', panel: 'drafts', side: 'right' },
+    ])
+  })
+
+  it('setAddonRailPin(): обновляет существующую запись, не дублирует ключ', async () => {
+    useUserSettingsStore.setState({ addonRailPins: PINS })
+    mocks.putUserSettings.mockResolvedValue({
+      settings: { addon_rail_pins: PINS },
+    })
+
+    await useUserSettingsStore.getState().setAddonRailPin('synth-media', 'drafts', 'left')
+
+    expect(mocks.putUserSettings).toHaveBeenCalledWith(
+      expect.objectContaining({
+        addon_rail_pins: [
+          { pack: 'synth-media', panel: 'drafts', side: 'left' },
+          { pack: 'synth-media', panel: 'ideas', side: 'none' },
+        ],
+      }),
+    )
+  })
+
+  it('setAddonRailPin(): ошибка — откат пинов и refetch', async () => {
+    useUserSettingsStore.setState({ addonRailPins: PINS })
+    mocks.putUserSettings.mockRejectedValue(new Error('400'))
+    mocks.getUserSettings.mockResolvedValue({ settings: { addon_rail_pins: PINS } })
+
+    await useUserSettingsStore.getState().setAddonRailPin('synth-media', 'drafts', 'none')
+
+    expect(mocks.getUserSettings).toHaveBeenCalledTimes(1)
+    expect(useUserSettingsStore.getState().addonRailPins).toEqual(PINS)
   })
 })

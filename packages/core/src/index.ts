@@ -1702,9 +1702,7 @@ export type {
 } from './storage/ports/index.js';
 // PROP-154 (Ф2): per-user настройки UI — порт слоя хранения.
 export type {
-  UserSettingsDoc,
-  UserSettingsRecord,
-  UserSettingsRepository,
+  AddonRailPin, AddonRailPinSide, UserSettingsDoc, UserSettingsRecord, UserSettingsRepository,
 } from './storage/ports/user-settings-repository.js';
 export { USER_SETTINGS_LIST_MAX, USER_SETTINGS_DEFAULT_TREE_SORT_MODE } from './storage/ports/user-settings-repository.js';
 // PROP-154 (Ф2): файловая реализация порта (`{dataDir}/user-settings/<userId>.json`).

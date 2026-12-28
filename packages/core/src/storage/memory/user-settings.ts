@@ -37,6 +37,7 @@ function cloneDoc(doc: UserSettingsDoc): UserSettingsDoc {
   return {
     ...(doc.pinnedSessions ? { pinnedSessions: [...doc.pinnedSessions] } : {}),
     ...(doc.favoriteProjects ? { favoriteProjects: [...doc.favoriteProjects] } : {}),
+    ...(doc.addonRailPins ? { addonRailPins: doc.addonRailPins.map((pin) => ({ ...pin })) } : {}),
     ...(doc.treeSortMode !== undefined ? { treeSortMode: doc.treeSortMode } : {}),
   };
 }

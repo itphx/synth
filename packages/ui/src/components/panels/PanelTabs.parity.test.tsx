@@ -58,6 +58,20 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@/lib/api/synthApi', () => ({ synthApi: mocks }))
 vi.mock('@/hooks/useNotification', () => ({ useNotification: () => ({ notify: mocks.notify }) }))
+// ADR-166 §3: `PanelTabs` остаётся на телефоне/планшете — рейка заменяет его на десктопе.
+vi.mock('@/hooks/useDevice', () => ({
+  useDevice: () => ({ deviceType: 'phone', isTouch: true }),
+}))
+vi.mock('@/hooks/useTerminalLauncher', () => ({
+  useTerminalLauncher: () => ({
+    liveTerminal: undefined,
+    sessionTerminals: [],
+    hasTerminal: false,
+    open: vi.fn(),
+    createAnother: vi.fn(),
+    busy: false,
+  }),
+}))
 
 import { I18nProvider, useI18nStore } from '@/lib/i18n'
 import { dict as enDict } from '@/lib/i18n/messages/en'
@@ -65,6 +79,7 @@ import { LeftPanel } from './LeftPanel'
 import { RightPanel } from './RightPanel'
 import { useUIStore } from '@/stores/useUIStore'
 import { useAuthStore } from '@/stores/authStore'
+import { usePacksStore } from '@/stores/packsStore'
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -89,6 +104,15 @@ const tabButton = (container: HTMLElement, id: string): HTMLButtonElement =>
 
 beforeEach(() => {
   vi.clearAllMocks()
+  usePacksStore.setState({
+    packs: null,
+    status: 'idle',
+    error: null,
+    revision: 0,
+    uiCatalog: [],
+    uiCatalogStatus: 'ready',
+    uiCatalogError: null,
+  })
   mocks.getToolsPolicyInfo.mockResolvedValue({ policy: 'auto', isOverridden: false, defaults: 'auto' })
   mocks.getMcpPolicyInfo.mockResolvedValue({ policy: 'consistency', isOverridden: false, defaults: 'consistency' })
   mocks.getToolsModeInfo.mockResolvedValue({

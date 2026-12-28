@@ -197,6 +197,28 @@ export interface PacksListResponse {
   packs: PackInstallation[]
 }
 
+/**
+ * ADR-166 §3: запись узкого read-роута `GET /api/v2/addons/ui-catalog` —
+ * активный пак с непустыми UI-панелями. Значения `uiBaseUrl` здесь нет
+ * (только признак `configured` — задан ли адрес UI), служебных полей записи
+ * пака — тоже; роут доступен любому аутентифицированному.
+ */
+export interface AddonUiCatalogEntry {
+  /** Имя пака. */
+  name: string
+  /** Версия пака (semver). */
+  version: string
+  /** Задан ли адрес UI аддона (`uiBaseUrl`). */
+  configured: boolean
+  /** Панели `provides.ui.panels[]`. */
+  panels: PackUiPanel[]
+}
+
+/** Ответ `GET /api/v2/addons/ui-catalog`. */
+export interface AddonUiCatalogResponse {
+  packs: AddonUiCatalogEntry[]
+}
+
 /** Ответ `POST /api/v2/packs/:name/approve` — результат фактической установки. */
 export interface PackApprovalResult {
   installed: boolean
@@ -209,6 +231,15 @@ export interface PackApprovalResult {
 }
 
 export const packsApi = {
+  /**
+   * ADR-166 §3: `GET /api/v2/addons/ui-catalog` — UI-панели активных паков
+   * (любой аутентифицированный; для реек и вкладки `addon-panel`).
+   */
+  async getAddonUiCatalog(): Promise<AddonUiCatalogEntry[]> {
+    const response = await fetchJSON<AddonUiCatalogResponse>(`${BASE_URL}/addons/ui-catalog`)
+    return response.packs ?? []
+  },
+
   // --- ADR-086 §5: реестр установок пакетов расширений ---
   /** GET /packs — реестр установок пакета. */
   async getPacks(): Promise<PackInstallation[]> {

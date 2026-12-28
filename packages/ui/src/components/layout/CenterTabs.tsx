@@ -26,6 +26,8 @@ import { normalizeCenterPanes } from '@/stores/centerTabs'
 import { useProjectsStore } from '@/stores/projectsStore'
 import { useSessionsStore } from '@/stores/sessionsStore'
 import { usePacksStore } from '@/stores/packsStore'
+import { useUserSettingsStore } from '@/stores/userSettingsStore'
+import { useAddonUiCatalog } from '@/hooks/useAddonUiCatalog'
 import { resolveIconName, resolveSessionIconColor } from '@/lib/entityIcon'
 import { CENTER_TWO_PANE_MIN_WIDTH } from '@/lib/centerLayout'
 import { CENTER_TAB_TYPES } from './centerTabTypes'
@@ -42,13 +44,14 @@ function useTabIcon(tab: CenterTab): { icon: string; color?: string } {
       ? s.sessions.find((ses) => ses.id === tab.data.sessionId)
       : undefined,
   )
-  // PROP-165 §3: иконка панели аддона — из манифеста пака (`provides.ui.panels`),
-  // если имя есть в реестре иконок Synth; иначе — иконка типа (`rocket`).
+  // PROP-165 §3 / ADR-166 §3: иконка панели аддона — из каталога UI-панелей
+  // (`GET /addons/ui-catalog`, доступен любому аутентифицированному), если имя
+  // есть в реестре иконок Synth; иначе — иконка типа (`rocket`).
   const addonIcon = usePacksStore((s) =>
     tab.type === 'addon-panel' && tab.data?.addonPack
-      ? s.packs
+      ? s.uiCatalog
           ?.find((p) => p.name === tab.data.addonPack)
-          ?.ui?.panels?.find((p) => p.id === tab.data.addonPanelId)?.icon
+          ?.panels.find((p) => p.id === tab.data.addonPanelId)?.icon
       : undefined,
   )
   const resolved = resolveIconName(session?.icon)
@@ -260,6 +263,8 @@ interface CenterTabsProps {
 
 export function CenterTabs({ paneId }: CenterTabsProps) {
   const { t } = useI18n()
+  // ADR-166 §3: каталог UI-панелей нужен для иконки вкладки `addon-panel`.
+  useAddonUiCatalog()
   const centerTabs = useUIStore((s) => s.centerTabs)
   const centerPanes = useUIStore((s) => s.centerPanes)
   const activePaneId = useUIStore((s) => s.activePaneId)
@@ -419,6 +424,48 @@ export function CenterTabs({ paneId }: CenterTabsProps) {
   // из правой — влево; при одной колонке вторая создаётся справа.
   const moveSide = paneIndex === 0 ? 'right' : 'left'
 
+  // ADR-166 §3: для вкладки панели аддона — закрепление на рейке
+  // («Закрепить слева/справа», «Открепить»).
+  const menuTab = menu ? tabs.find((tab) => tab.id === menu.tabId) : undefined
+  const addonPinTarget =
+    menuTab?.type === 'addon-panel' &&
+    menuTab.data.addonPack &&
+    menuTab.data.addonPanelId
+      ? { pack: menuTab.data.addonPack, panel: menuTab.data.addonPanelId }
+      : null
+  const addonPinItems: ContextMenuEntry[] = addonPinTarget
+    ? [
+        'separator',
+        {
+          label: t('panelRail.pin.left'),
+          icon: 'contract-left-line',
+          onClick: () => {
+            void useUserSettingsStore
+              .getState()
+              .setAddonRailPin(addonPinTarget.pack, addonPinTarget.panel, 'left')
+          },
+        },
+        {
+          label: t('panelRail.pin.right'),
+          icon: 'contract-right-line',
+          onClick: () => {
+            void useUserSettingsStore
+              .getState()
+              .setAddonRailPin(addonPinTarget.pack, addonPinTarget.panel, 'right')
+          },
+        },
+        {
+          label: t('panelRail.pin.none'),
+          icon: 'pushpin',
+          onClick: () => {
+            void useUserSettingsStore
+              .getState()
+              .setAddonRailPin(addonPinTarget.pack, addonPinTarget.panel, 'none')
+          },
+        },
+      ]
+    : []
+
   const menuItems: ContextMenuEntry[] = menu
     ? [
         {
@@ -426,6 +473,7 @@ export function CenterTabs({ paneId }: CenterTabsProps) {
           icon: moveSide === 'right' ? 'contract-right-line' : 'contract-left-line',
           onClick: () => openTabInOtherPane(menu.tabId),
         },
+        ...addonPinItems,
         {
           label: t('center.closeTab'),
           icon: 'close',

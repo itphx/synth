@@ -1,12 +1,9 @@
 import { cn } from '@/lib/utils'
-import { Icon, type IconName } from '@/components/icon/Icon'
+import { Icon } from '@/components/icon/Icon'
 import { useI18n } from '@/lib/i18n'
+import type { PanelTabItem } from '../layout/panelTabsConfig'
 
-export interface PanelTabItem {
-  id: string
-  icon: IconName
-  labelKey: string
-}
+export type { PanelTabItem }
 
 interface PanelTabsProps {
   tabs: readonly PanelTabItem[]

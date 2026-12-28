@@ -3572,10 +3572,10 @@ RBAC/скоуп и i18n задаются через `opts` (`readGuard`/`writeGu
 
 | Метод | Путь | Сборка | RBAC (managed) | Назначение / req-resp |
 |---|---|---|---|---|
-| GET | `/api/v2/packs` | оба | ADMIN / auth | Список установок `{packs}`: имя, версия, `kind`, `status` (`active\|pending_approval\|disabled`), `requiresApproval`, `provides` (id'ы агентов/скиллов/MCP/пайплайнов), `installedBy`, `authority` (сводка контента полномочий — если пакет приносит `provides.authority`), `ui` (ADR-165 §3: нормализованный `provides.ui` — `{basePath, panels}`; только если `panels.length > 0`), `uiBaseUrl` (ADR-165 §3: адрес стенда UI аддона — если задан), `secretBindings` (ADR-164: привязанные секреты — ссылки), `pendingSecretBindings` (ждут привязки) |
+| GET | `/api/v2/packs` | оба | ADMIN / auth | Список установок `{packs}`: имя, версия, `kind`, `status` (`active\|pending_approval\|disabled`), `requiresApproval`, `provides` (id'ы агентов/скиллов/MCP/пайплайнов), `installedBy`, `authority` (сводка контента полномочий — если пакет приносит `provides.authority`), `ui` (ADR-165 §1: нормализованный `provides.ui` — `{basePath, panels}`; только если `panels.length > 0`), `uiBaseUrl` (ADR-165 §1: адрес стенда UI аддона — если задан), `secretBindings` (ADR-164: привязанные секреты — ссылки), `pendingSecretBindings` (ждут привязки) |
 | GET | `/api/v2/packs/:name` | оба | ADMIN / auth | Одна установка (включая сырой манифест и файлы пакета); `authority` — сводка контента полномочий; `ui`/`uiBaseUrl` — как в списке |
-| POST | `/api/v2/packs` | оба | ADMIN **или** scope `automation:install` | Установка: тело `{manifest, files, secretValues?, uiBaseUrl?}` (манифест + карта файлов пакета + **write-only** значения секретов `provides.mcp[].auth` — ADR-164, только для объявленных имён; в реестр/лог/ответ значения не попадают + `uiBaseUrl` — ADR-165 §3: адрес стенда UI аддона `http(s)` без завершающего `/`, `null`/`""` снимает поле, отсутствие при переустановке сохраняет прежнее значение; **поле `uiBaseUrl` в теле установки допускается только ADMIN** — scoped-кредит (`automation:install`, не ADMIN) с любым значением поля, включая `null`/`""`, получает **403** `{error: {code: 'FORBIDDEN', message}}` (без поля установка scoped-кредиту доступна как раньше); невалидно → 400 `VALIDATION_ERROR` со списком `problems`). Некорректный манифест → 400 `VALIDATION_ERROR` со списком `problems`; нехватка файлов → 400. → **201** `{installed: true, requiresApproval: false, name, version, provides, pendingSecretBindings?}`; пакет с capability-грантами, пайплайнами, расписаниями или **контентом полномочий** (`provides.authority`) → **202** `{installed: false, requiresApproval: true, authority?, …}` (фактическая установка **не** выполняется; `uiBaseUrl` сохраняется в записи `pending_approval` и не теряется при `approve`) |
-| PUT | `/api/v2/packs/:name/ui-base-url` | оба | **только ADMIN** (`uiGuard`, по умолчанию = `approveGuard`) | ADR-165 §3: адрес стенда UI аддона. Тело `{uiBaseUrl: string \| null}`: `null` или пустая строка — снять поле; иначе `http(s)`-URL без пробелов/управляющих символов, без userinfo (`user:pass@`), query/hash, длина ≤ 512, нормализуется (завершающий `/` снимается). Невалидно → 400 `VALIDATION_ERROR`; пакет не установлен → 404 `NOT_FOUND`. → 200 — DTO записи (как `GET /:name`: запись + `authority` + `ui` + `uiBaseUrl`); публикует `packs.updated {action: 'update'}` |
+| POST | `/api/v2/packs` | оба | ADMIN **или** scope `automation:install` | Установка: тело `{manifest, files, secretValues?, uiBaseUrl?}` (манифест + карта файлов пакета + **write-only** значения секретов `provides.mcp[].auth` — ADR-164, только для объявленных имён; в реестр/лог/ответ значения не попадают + `uiBaseUrl` — ADR-165 §1: адрес стенда UI аддона `http(s)` без завершающего `/`, `null`/`""` снимает поле, отсутствие при переустановке сохраняет прежнее значение; **поле `uiBaseUrl` в теле установки допускается только ADMIN** — scoped-кредит (`automation:install`, не ADMIN) с любым значением поля, включая `null`/`""`, получает **403** `{error: {code: 'FORBIDDEN', message}}` (без поля установка scoped-кредиту доступна как раньше); невалидно → 400 `VALIDATION_ERROR` со списком `problems`). Некорректный манифест → 400 `VALIDATION_ERROR` со списком `problems`; нехватка файлов → 400. → **201** `{installed: true, requiresApproval: false, name, version, provides, pendingSecretBindings?}`; пакет с capability-грантами, пайплайнами, расписаниями или **контентом полномочий** (`provides.authority`) → **202** `{installed: false, requiresApproval: true, authority?, …}` (фактическая установка **не** выполняется; `uiBaseUrl` сохраняется в записи `pending_approval` и не теряется при `approve`) |
+| PUT | `/api/v2/packs/:name/ui-base-url` | оба | **только ADMIN** (`uiGuard`, по умолчанию = `approveGuard`) | ADR-165 §1: адрес стенда UI аддона. Тело `{uiBaseUrl: string \| null}`: `null` или пустая строка — снять поле; иначе `http(s)`-URL без пробелов/управляющих символов, без userinfo (`user:pass@`), query/hash, длина ≤ 512, нормализуется (завершающий `/` снимается). Невалидно → 400 `VALIDATION_ERROR`; пакет не установлен → 404 `NOT_FOUND`. → 200 — DTO записи (как `GET /:name`: запись + `authority` + `ui` + `uiBaseUrl`); публикует `packs.updated {action: 'update'}` |
 | POST | `/api/v2/packs/:name/approve` | оба | **только ADMIN** | Одобрение пакета в статусе `pending_approval` → 200 `{installed: true, authority?, authorityActivation?, pendingSecretBindings?, …}`; тело — необязательное `{secretValues?}` (ADR-164: значения секретов пакета, write-only); нет записи → 404; статус не `pending_approval` → 409 `CONFLICT` |
 | POST | `/api/v2/packs/:name/bind-secret` | оба | **только ADMIN** | ADR-164: привязка секрета vault к MCP-записи пакета: тело `{mcp, secretId? \| secretName?}` (instance-скоуп, секрет обязан быть `state: 'active'`). Запись реестра получает `auth: {kind:'secret', secretId, scope:'instance'}`, включается; привязка — в `secretBindings`, pending снимается. → 200 `{bound: true, name, mcp, secretId, secretName}`; секрет не найден → 404 `SECRET_NOT_FOUND`; `pending`/`revoked`/`expired` → 409 `SECRET_NOT_ACTIVE`; пакет/`mcp` не объявлены → 400/404 |
 | DELETE | `/api/v2/packs/:name` | оба | **ADMIN или scope `automation:install`** (ADR-164: пакет может откатить сам себя) | Снятие установки вместе с поставленными артефактами (агент + роль, скилл, MCP-запись, определение пайплайна, порождённые правила) → 204; идемпотентно (нет пакета — тоже 204). Из политики полномочий инстанса убираются **роли и привязки агентов**, принесённые пакетом (идемпотентно). **Пакетные секреты** (`secretBindings[].ownedByPack`) отзываются и удаляются; привязанный администратором «обычный» секрет остаётся |
@@ -3626,7 +3626,7 @@ RBAC/скоуп и i18n задаются через `opts` (`readGuard`/`writeGu
 `unknown_role`. Политика читается снимком при старте процесса — эффект активации виден после
 рестарта. Устройство слоя — [docs/AUTHORITY.md](./AUTHORITY.md) §10.
 
-**UI-панели аддонов (ADR-165 §3).** Манифест аддона объявляет панели в `provides.ui`:
+**UI-панели аддонов (ADR-165 §1).** Манифест аддона объявляет панели в `provides.ui`:
 `{ basePath: string (default '/'), panels: [{ id (kebab-case, уникален), title, icon?, path (default '/'), scope: 'global'|'project'|'session' }] }` (валидация — `packUiProvidesSchema`/`validatePackManifest`). В DTO пака поле `ui` появляется, **только если** `panels.length > 0`. Адрес стенда UI аддона (`uiBaseUrl`) — **не в манифесте**, а в записи пака (`PackInstallation.uiBaseUrl`, PostgreSQL `pack_installations.ui_base_url`, миграция 067): задаётся при установке (**только ADMIN**: поле `uiBaseUrl` в теле `POST /api/v2/packs` от scoped-кредита `automation:install` без роли ADMIN → **403** `FORBIDDEN`) или `PUT /api/v2/packs/:name/ui-base-url` (только ADMIN). В `uiBaseUrl` отвергаются userinfo (`user:pass@`), query и hash. Прокси UI через origin Synth — §5.49.
 
 **Скоупы (ADR-052).** Зонутный `automation:install` — установщик пакетов расширений: агенты и их
@@ -4946,16 +4946,16 @@ PostgreSQL) сверяют поколение кэша и перечитываю
 
 ### 5.47 Настройки пользователя (per-user) — `/api/v2/user-settings` (оба, ADR-154 Ф2)
 
-Per-user документ UI-настроек: закреплённые сессии, избранные проекты, режим
-сортировки дерева. Ключ — **пользователь запроса** (`resolveUserId`; standalone —
-локальный владелец): подставить чужой `userId` нельзя, сквозного обзора у
-`ADMIN`/`LEAD` нет (инвариант 21: право чтения не расширяет запись; per-user —
-личное).
+Per-user документ UI-настроек: закреплённые сессии, избранные проекты, закрепления
+панелей аддонов на рейках (`addon_rail_pins`, ADR-166 §3) и режим сортировки дерева. Ключ —
+**пользователь запроса** (`resolveUserId`; standalone — локальный владелец): подставить чужой
+`userId` нельзя, сквозного обзора у `ADMIN`/`LEAD` нет (инвариант 21: право чтения не расширяет
+запись; per-user — личное).
 
 | Метод | Путь | Сборка | RBAC | Назначение / req-resp |
 |---|---|---|---|---|
-| GET | `/api/v2/user-settings` | оба | auth (только свой документ) | `{settings: {pinned_sessions: string[], favorite_projects: string[], tree_sort_mode: 'added'\|'alpha'\|'updated'}}`. Записи нет — документ с дефолтами (`[]`/`[]`/`updated`), **в хранилище не создаётся**; legacy-запись без `tree_sort_mode` отдаёт дефолт |
-| PUT | `/api/v2/user-settings` | оба | auth | `{pinned_sessions?, favorite_projects?, tree_sort_mode?}` → `{settings}` (та же форма). Семантика — **замена списков**: отсутствующий список означает пустой (это осознанно: клиент присылает полный документ). Нормализация: только строки, дедупликация, потолок `USER_SETTINGS_LIST_MAX` = 500 на список. Невалидное поле (не массив строк / не enum) → `400 VALIDATION_ERROR` (молчаливого затирания нет). Порядок списка = порядок отображения (добавление в конец; drag&drop не поддерживается) |
+| GET | `/api/v2/user-settings` | оба | auth (только свой документ) | `{settings: {pinned_sessions: string[], favorite_projects: string[], addon_rail_pins: Array<{pack: string, panel: string, side: 'left'\|'right'\|'none'}>, tree_sort_mode: 'added'\|'alpha'\|'updated'}}`. Записи нет — документ с дефолтами (`[]`/`[]`/`[]`/`updated`), **в хранилище не создаётся**; legacy-запись без полей отдаёт дефолты; `addon_rail_pins` **присутствует всегда** |
+| PUT | `/api/v2/user-settings` | оба | auth | `{pinned_sessions?, favorite_projects?, addon_rail_pins?, tree_sort_mode?}` → `{settings}` (та же форма). Семантика — **замена списков**: отсутствующий список (включая `addon_rail_pins`) означает пустой (это осознанно: клиент присылает полный документ). Нормализация списков: только строки, дедупликация, потолок `USER_SETTINGS_LIST_MAX` = 500 на список. `addon_rail_pins` (ADR-166 §3): каждый элемент — объект `{pack, panel, side}`; `pack` — `packNameSchema` (slug или npm-имя со scope), `panel` — `PACK_UI_PANEL_ID_REGEX` (kebab-case), `side` — `'left'\|'right'\|'none'`; дубликаты по `pack+panel` — первая запись побеждает, порядок сохраняется, потолок тот же (`USER_SETTINGS_LIST_MAX`). Невалидное поле (не массив строк / не enum / неверный `pack`/`panel`/`side`) → `400 VALIDATION_ERROR` (молчаливого отбрасывания нет). Порядок списка = порядок отображения (добавление в конец; drag&drop не поддерживается). Дефолт закрепления для панели без записи (`left`) — правило UI (в документе хранятся только явные записи) |
 
 **Хранение (ADR-096).** Порт `UserSettingsRepository` — три реализации: файловая
 `{dataDir}/user-settings/<userId>.json` (атомарная запись tmp→rename, ADR-005;
@@ -4963,7 +4963,8 @@ Per-user документ UI-настроек: закреплённые сесс
 миграция 049; `user_id` — PK, `settings` — jsonb).
 
 **Событие.** После мутации публикуется `user_settings.updated` в **личный** канал
-пользователя (id канала = `userId`): payload `{user_id, settings: {…snake_case}}`.
+пользователя (id канала = `userId`): payload `{user_id, settings: {…snake_case}}`
+(включая `addon_rail_pins` — та же wire-форма, что у HTTP-ответа).
 Доставка — только клиентам этого пользователя (managed: подписка `EventHub` на
 собственный канал клиента; standalone: та же подписка в `/ws/events`), чужим
 клиентам событие не уходит. Тоггл-руты `POST /sessions/:id/pin` (§5.5) и
@@ -5033,20 +5034,41 @@ Per-user документ UI-настроек: закреплённые сесс
 файл `{dataDir}/model-groups/<id>.json` (атомарная запись tmp→rename, ADR-005),
 in-memory и PostgreSQL (`documents(kind='model-group')`).
 
-### 5.49 UI-панели аддонов — прокси `/api/v2/addons/:name/ui/*` (оба, ADR-165 §3)
+### 5.49 UI-панели аддонов — прокси `/api/v2/addons/:name/ui/*` и каталог `/api/v2/addons/ui-catalog` (оба, ADR-165 §1, ADR-166 §3)
 
 Прокси UI-панелей аддонов **через origin Synth**: панель аддона открывается в рабочей области
-same-origin iframe'ом (мост `postMessage`, ADR-165 §4), а его ресурсы отдаёт Synth по
+same-origin iframe'ом (мост `postMessage`, ADR-165 §3), а его ресурсы отдаёт Synth по
 `/api/v2/addons/:name/ui` и `/api/v2/addons/:name/ui/*`. Единая core-фабрика
 `createAddonUiRoutes`; guard — `requireAuth` (**любой** аутентифицированный пользователь, **не**
 ADMIN: панель пользовательская; адрес и токен пака — под управлением ADMIN). В **managed**
 реестр паков `GET /api/v2/packs` закрыт ролью ADMIN, поэтому в v1 панели аддонов
 открываются из админ-раздела «Аддоны» (ADMIN), а сам прокси `/api/v2/addons/:name/ui/*`
-доступен любому аутентифицированному пользователю.
+доступен любому аутентифицированному пользователю. Для рейки панелей (ADR-166 §3) есть
+отдельный узкий read-роут `GET /api/v2/addons/ui-catalog` — перечень UI-панелей активных
+аддонов любому аутентифицированному (см. ниже).
 
 | Метод | Путь | Сборка | Guard | Назначение |
 |---|---|---|---|---|
 | GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS | `/api/v2/addons/:name/ui`, `/api/v2/addons/:name/ui/*` | оба | `requireAuth` | Прокси к UI аддона `uiBaseUrl` (+ `basePath` из `provides.ui`) |
+| GET | `/api/v2/addons/ui-catalog` | оба | `requireAuth` | ADR-166 §3: каталог UI-панелей **активных** аддонов для рейки панелей (любой аутентифицированный, **не** ADMIN): `{packs: [{name, version, configured, panels: [{id, title, icon?, path, scope}]}]}`, сортировка по `name` |
+
+**Каталог UI-панелей (`GET /api/v2/addons/ui-catalog`, ADR-166 §3).** В managed реестр паков
+`GET /api/v2/packs` закрыт ролью ADMIN, а рейка панелей нужна всем пользователям — для неё
+узкий read-роут той же фабрики `createAddonUiRoutes` (монтируется в core и backend одним швом
+`mountAddonUiRoutes`). Guard — `requireAuth` (любой аутентифицированный); **service-key с
+непустым `allowedProjects` — fail-closed**: `403 PROJECT_FORBIDDEN` (каталог —
+instance-операция, `checkServiceProjectProjection(c)` без `projectId`).
+
+- В выдачу попадают только записи со `status === 'active'` и валидным непустым `provides.ui.panels`
+  (строгая `packUiProvidesSchema`, как у прокси); паки без `ui`/с пустыми `panels`/битым `ui`
+  отфильтрованы.
+- `configured` — булев признак «адрес UI задан и валиден» (`uiBaseUrl` — непустая строка и
+  валидный `http(s)` URL; то же правило, что у прокси `resolveAddonUi`).
+- **Наружу не отдаются** значение `uiBaseUrl`, манифест (описание, `basePath`, `provides.mcp`,
+  имена секретов и т.п.) и секреты/токены — только `name`, `version`, `configured` и поля
+  панелей (`id`, `title`, `icon?`, `path`, `scope`). `icon` отсутствует в элементе, если не
+  объявлен в манифесте.
+- Нет активных паков с панелями — `200 {packs: []}`.
 
 **Проверки (fail-closed).** Пакет установлен и `status === 'active'`, у манифеста валидный
 `provides.ui` (`packUiProvidesSchema`) с `panels.length > 0`, `uiBaseUrl` задан и валиден
@@ -5083,7 +5105,7 @@ charset `[A-Za-z0-9._:-]{1,200}`, иначе заголовок не стави�
 и не пишет в журнал egress. Аддон обязан авторизовать доступ к данным проекта/сессии сам
 (например, через API Synth от имени пользователя). Доверенный контекст (тема, локаль,
 устройство, `projectId`/`sessionId` по scope панели) доходит до аддона мостом postMessage
-`synth:context` (ADR-165 §4).
+`synth:context` (ADR-165 §3).
 
 **Egress-политика.** Каждый исходящий запрос идёт через единый egress-шов
 (`fetchWithEgressGuard`, `scope: 'addons'`, журнал egress — `scope: 'addons'`, `actor` (id
@@ -5140,7 +5162,7 @@ ADMIN; `uiBaseUrl` в теле установки — только ADMIN). Ос�
 | Admin-API обслуживания инстанса (ADR-091/ADR-092) | `packages/core/src/server/routes/maintenance.ts`, `packages/core/src/maintenance/*` |
 | Аналитика и отчёты (ADR-102) | `packages/core/src/server/routes/analytics.ts`, `packages/core/src/analytics/*`, `packages/shared/src/types/analytics.ts` |
 | Пакеты расширений и пайплайны (ADR-100) | `packages/core/src/server/routes/packs.ts`, `packages/core/src/server/routes/pipelines.ts`, `packages/core/src/engine/events/pipeline-tracker.ts`, `packages/core/src/storage/ports/pack-repository.ts`, `packages/core/src/storage/ports/pipeline-repository.ts`, `packages/shared/src/types/pack.ts`, `packages/shared/src/types/pipeline.ts` |
-| UI-панели аддонов: прокси и `uiBaseUrl` (ADR-165 §3) | `packages/core/src/server/routes/addon-ui.ts`, `packages/core/src/server/routes/packs.ts`, `packages/core/src/storage/ports/pack-repository.ts`, `packages/storage-postgres/src/{ports/packs.ts,migrations/067-pack-ui-base-url.ts}`, `packages/shared/src/types/pack.ts` |
+| UI-панели аддонов: прокси и `uiBaseUrl` (ADR-165 §1) | `packages/core/src/server/routes/addon-ui.ts`, `packages/core/src/server/routes/packs.ts`, `packages/core/src/storage/ports/pack-repository.ts`, `packages/storage-postgres/src/{ports/packs.ts,migrations/067-pack-ui-base-url.ts}`, `packages/shared/src/types/pack.ts` |
 | Пайплайны проекта, прогоны и шаблоны (ADR-101, Э6) | `packages/core/src/server/routes/pipeline-project-routes.ts`, `packages/core/src/engine/pipelines/*`, `packages/core/src/storage/ports/project-pipeline-repository.ts`, `packages/core/src/storage/ports/pipeline-run-repository.ts`, `packages/shared/src/types/pipeline-engine.ts` |
 | Плагины (ADR-090) | `packages/core/src/server/routes/plugins.ts`, `packages/core/src/engine/plugins/*` (хост, загрузчик, установщик, рантайм), `packages/shared/src/types/{pack,plugin-audit,plugin-lock,plugin-scan,prompt-blocks,llm-filters,plugin-tools}.ts` |
 | Внешние доступы (ADR-105) | `packages/core/src/server/routes/oauth.ts`, `packages/core/src/engine/oauth/*` (клиент, сервис, реестр, аудит), `packages/core/src/storage/external-credential-store.ts`, `packages/core/src/storage/ports/{external-credential-repository,credential-audit-repository}.ts`, `packages/shared/src/types/external-credentials.ts` |
