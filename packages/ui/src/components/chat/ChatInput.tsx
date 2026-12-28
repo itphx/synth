@@ -38,6 +38,7 @@ import { useStickyNotesLimitsState } from '@/lib/api/stickyNotesLimits'
 import type { CommandSummary } from '@itphx/synth-shared'
 import type { SteerMode } from '@itphx/synth-shared/types'
 import { mediaPartPlaceholder, mediaTypeOfMime } from '@itphx/synth-shared/utils'
+import { handleDoubleEscape, isImeEvent } from '@/lib/shortcuts'
 
 interface ChatInputProps {
   sessionId: string
@@ -513,6 +514,7 @@ export function ChatInput({
    */
   const [sending, setSending] = useState(false)
   const busyRef = useRef(false)
+  const escapeArmedRef = useRef<{ armedAt: number | null }>({ armedAt: null }) // двойной Esc = стоп
   /**
    * ADR-118 §3: id попытки отправки по ключу (текст или `индекс:текст` части с
    * тегом). Пока попытка не удалась, повтор идёт с тем же id — сервер узнает
@@ -1553,6 +1555,7 @@ export function ChatInput({
   }
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (isImeEvent(e.nativeEvent)) return // IME: Enter/Esc принадлежат IME
     if (mentionState) {
       // ADR-126 §2: пока список `@`-пикера непуст — выбор у MentionPopup,
       // сообщение не отправляется. Пустой список (нет совпадений) — Enter
@@ -1562,6 +1565,7 @@ export function ChatInput({
         return
       }
       if (e.key === 'Escape') {
+        e.preventDefault()
         setMentionState(null)
         return
       }
@@ -1658,18 +1662,12 @@ export function ChatInput({
       }
     }
 
-    if (e.key === 'Escape') {
-      e.preventDefault()
-      onStop()
+    if (handleDoubleEscape(e.nativeEvent, escapeArmedRef.current, onStop)) {
       onStopQueue?.()
       return
     }
 
-    if (e.key === 'Enter' && !e.shiftKey) {
-      // IME-композиция (китайский/японский/корейский ввод): Enter завершает
-      // композицию, а не отправляет сообщение.
-      if (e.nativeEvent.isComposing) return
-
+    if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
       // A3: отправка заблокирована на уровне приложения (недоступное
       // хранилище) — Enter не отправляет, текст остаётся в поле.
       if (blockedReason) return
@@ -1748,6 +1746,7 @@ export function ChatInput({
             }`}
             style={{ caretColor: 'var(--foreground)' }}
             placeholder={t('chat.input.placeholder')}
+            data-chat-input="true"
             rows={1}
             value={value}
             onChange={handleInput}

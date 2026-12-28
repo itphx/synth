@@ -32,6 +32,7 @@ import { useChatStore } from '@/stores/chatStore'
 import { useAgentsStore } from '@/stores/agentsStore'
 import { useNotificationStore } from '@/stores/notificationStore'
 import { TERMINAL_CONTEXT_LINES } from '@/lib/terminalContext'
+import { isImeEvent } from '@/lib/shortcuts'
 import type { TerminalPromptContext } from '@/lib/api/sessions'
 import {
   SessionComposer,
@@ -61,6 +62,8 @@ const AUTOCOMPLETE_TESTIDS = [
   'command-autocomplete',
   'skill-autocomplete',
   'snippet-autocomplete',
+  'script-autocomplete',
+  'secret-autocomplete',
 ]
 
 export interface TerminalAskDockProps {
@@ -264,7 +267,7 @@ export function TerminalAskDock({ terminal, lines, onClose }: TerminalAskDockPro
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
-      if (event.isComposing) return
+      if (isImeEvent(event)) return
       if (hasOpenAutocomplete(dockRef.current)) return
       event.preventDefault()
       event.stopPropagation()

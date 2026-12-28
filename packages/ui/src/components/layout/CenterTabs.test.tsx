@@ -254,3 +254,110 @@ describe('CenterTabs — подтверждение закрытия грязн�
     expect(useUIStore.getState().centerTabs).toHaveLength(0)
   })
 })
+
+/**
+ * PROP-167 (шаг 0, п 6): клавиатура вкладок центральной области.
+ *
+ * Вкладка — `role="tab"` с roving tabindex (0 у активной, -1 у остальных),
+ * список — `role="tablist"`; Enter/Space активируют вкладку, стрелки
+ * влево/вправо листают вкладки (фокус + активация); кнопка закрытия остаётся
+ * `<button>` и достижима Tab.
+ */
+describe('CenterTabs — клавиатура (PROP-167, шаг 0)', () => {
+  function tabEl(container: HTMLElement, id: string): HTMLElement {
+    const el = container.querySelector<HTMLElement>(`[data-tab-id="${id}"]`)
+    expect(el, `вкладка ${id}`).not.toBeNull()
+    return el!
+  }
+
+  async function press(el: Element, key: string): Promise<KeyboardEvent> {
+    const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+    await act(async () => {
+      el.dispatchEvent(event)
+    })
+    return event
+  }
+
+  it('список вкладок — role="tablist", вкладки — role="tab" с aria-selected', async () => {
+    const container = await renderTabs()
+    expect(container.querySelector('[role="tablist"]')).not.toBeNull()
+
+    const active = tabEl(container, 'tab-1')
+    const inactive = tabEl(container, 'tab-2')
+    expect(active.getAttribute('role')).toBe('tab')
+    expect(inactive.getAttribute('role')).toBe('tab')
+    expect(active.getAttribute('aria-selected')).toBe('true')
+    expect(inactive.getAttribute('aria-selected')).toBe('false')
+    // Атрибуты dnd-kit (`role="button"`, tabIndex=0) перекрыты вкладкой.
+    expect(active.getAttribute('role')).not.toBe('button')
+  })
+
+  it('roving tabindex: 0 только у активной вкладки, у остальных -1', async () => {
+    const container = await renderTabs()
+    expect(tabEl(container, 'tab-1').tabIndex).toBe(0)
+    expect(tabEl(container, 'tab-2').tabIndex).toBe(-1)
+  })
+
+  it('Enter активирует неактивную вкладку', async () => {
+    const container = await renderTabs()
+    const event = await press(tabEl(container, 'tab-2'), 'Enter')
+    expect(useUIStore.getState().activeCenterTabId).toBe('tab-2')
+    expect(event.defaultPrevented).toBe(true)
+  })
+
+  it('Space активирует неактивную вкладку', async () => {
+    const container = await renderTabs()
+    await press(tabEl(container, 'tab-2'), ' ')
+    expect(useUIStore.getState().activeCenterTabId).toBe('tab-2')
+  })
+
+  it('ArrowRight/ArrowLeft переключают вкладки и переносят фокус', async () => {
+    const container = await renderTabs()
+    const first = tabEl(container, 'tab-1')
+    await act(async () => {
+      first.focus()
+    })
+    expect(document.activeElement).toBe(first)
+
+    await press(first, 'ArrowRight')
+    expect(useUIStore.getState().activeCenterTabId).toBe('tab-2')
+    expect(document.activeElement).toBe(tabEl(container, 'tab-2'))
+    // Roving tabindex пересчитан после активации.
+    expect(tabEl(container, 'tab-1').tabIndex).toBe(-1)
+    expect(tabEl(container, 'tab-2').tabIndex).toBe(0)
+
+    await press(tabEl(container, 'tab-2'), 'ArrowLeft')
+    expect(useUIStore.getState().activeCenterTabId).toBe('tab-1')
+    expect(document.activeElement).toBe(tabEl(container, 'tab-1'))
+  })
+
+  it('стрелка на крайней вкладке не заворачивает и не меняет активную', async () => {
+    const container = await renderTabs()
+    const first = tabEl(container, 'tab-1')
+    await act(async () => {
+      first.focus()
+    })
+    await press(first, 'ArrowLeft')
+    expect(useUIStore.getState().activeCenterTabId).toBe('tab-1')
+  })
+
+  it('кнопка закрытия остаётся <button> и не теряет Tab-доступность', async () => {
+    const container = await renderTabs()
+    const close = tabEl(container, 'tab-1').querySelector('button') as HTMLButtonElement | null
+    expect(close).not.toBeNull()
+    expect(close!.tagName).toBe('BUTTON')
+    // Не убрана из Tab-порядка (`tabIndex=-1` не выставлен) и не `aria-hidden`.
+    expect(close!.tabIndex).toBe(0)
+    expect(close!.closest('[aria-hidden="true"]')).toBeNull()
+    // Видима при фокусе с клавиатуры (без наведения на неё мышью).
+    expect(close!.className).toContain('focus-visible:opacity-100')
+  })
+
+  it('Enter на кнопке закрытия не активирует вкладку самой вкладкой', async () => {
+    const container = await renderTabs()
+    const close = tabEl(container, 'tab-2').querySelector('button') as HTMLButtonElement
+    await press(close, 'Enter')
+    // Событие вложенной кнопки не всплывает в активацию вкладки.
+    expect(useUIStore.getState().activeCenterTabId).toBe('tab-1')
+  })
+})

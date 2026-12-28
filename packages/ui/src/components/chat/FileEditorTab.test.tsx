@@ -233,8 +233,9 @@ describe('FileEditorTab — состояние «файл удалён»', () =>
     expect(useFilesStore.getState().draftContents['p1::a.txt']).toBe('edited')
   })
 
-  it('успешное сохранение очищает черновик', async () => {
+  it('успешное сохранение очищает черновик (Ctrl+S в активной вкладке)', async () => {
     useFilesStore.setState({ draftContents: { 'p1::a.txt': 'edited' } })
+    useUIStore.setState({ centerTabs: [tab], activeCenterTabId: tab.id })
     await render(<FileEditorTab tab={tab} />)
 
     await act(async () => {
@@ -243,6 +244,95 @@ describe('FileEditorTab — состояние «файл удалён»', () =>
 
     expect(mocks.writeFile).toHaveBeenCalledWith('p1', 'a.txt', 'edited')
     expect(useFilesStore.getState().draftContents['p1::a.txt']).toBeUndefined()
+  })
+
+  it('два смонтированных редактора: Ctrl+S с фокусом во втором сохраняет только второй', async () => {
+    const tab2: CenterTab = {
+      id: 'tab-2',
+      type: 'file-editor',
+      title: 'b.txt',
+      data: { projectId: 'p1', filePath: 'b.txt' },
+    }
+    useFilesStore.setState({
+      draftContents: { 'p1::a.txt': 'edit A', 'p1::b.txt': 'edit B' },
+    })
+    useUIStore.setState({ centerTabs: [tab, tab2], activeCenterTabId: tab.id })
+    const container = await render(
+      <>
+        <FileEditorTab tab={tab} />
+        <FileEditorTab tab={tab2} />
+      </>,
+    )
+
+    const editorB = container.querySelector<HTMLTextAreaElement>('textarea[data-file-path="b.txt"]')!
+    expect(editorB).not.toBeNull()
+    editorB.focus()
+    await act(async () => {
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 's', code: 'KeyS', ctrlKey: true }),
+      )
+    })
+
+    expect(mocks.writeFile).toHaveBeenCalledTimes(1)
+    expect(mocks.writeFile).toHaveBeenCalledWith('p1', 'b.txt', 'edit B')
+  })
+
+  it('два смонтированных редактора без фокуса: сохраняет только активная вкладка (и на кириллице)', async () => {
+    const tab2: CenterTab = {
+      id: 'tab-2',
+      type: 'file-editor',
+      title: 'b.txt',
+      data: { projectId: 'p1', filePath: 'b.txt' },
+    }
+    useFilesStore.setState({
+      draftContents: { 'p1::a.txt': 'edit A', 'p1::b.txt': 'edit B' },
+    })
+    useUIStore.setState({ centerTabs: [tab, tab2], activeCenterTabId: tab2.id })
+    await render(
+      <>
+        <FileEditorTab tab={tab} />
+        <FileEditorTab tab={tab2} />
+      </>,
+    )
+
+    await act(async () => {
+      ;(document.activeElement as HTMLElement | null)?.blur?.()
+    })
+    await act(async () => {
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ы', code: 'KeyS', ctrlKey: true }),
+      )
+    })
+
+    expect(mocks.writeFile).toHaveBeenCalledTimes(1)
+    expect(mocks.writeFile).toHaveBeenCalledWith('p1', 'b.txt', 'edit B')
+  })
+
+  it('активная вкладка — не редактор, фокуса в редакторах нет: Ctrl+S не перехватывается', async () => {
+    const tab2: CenterTab = {
+      id: 'tab-2',
+      type: 'file-editor',
+      title: 'b.txt',
+      data: { projectId: 'p1', filePath: 'b.txt' },
+    }
+    useFilesStore.setState({
+      draftContents: { 'p1::a.txt': 'edit A', 'p1::b.txt': 'edit B' },
+    })
+    useUIStore.setState({ centerTabs: [tab, tab2], activeCenterTabId: 'chat-s1' })
+    await render(
+      <>
+        <FileEditorTab tab={tab} />
+        <FileEditorTab tab={tab2} />
+      </>,
+    )
+
+    await act(async () => {
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 's', code: 'KeyS', ctrlKey: true }),
+      )
+    })
+
+    expect(mocks.writeFile).not.toHaveBeenCalled()
   })
 
   it('панель: «Сохранить» (disabled без изменений), «Скачать», «Закрыть», статус', async () => {

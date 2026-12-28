@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useI18n } from '@/lib/i18n'
 import { synthApi } from '@/lib/api/synthApi'
 import type { ScriptSummary } from '@/lib/api/synthApi'
+import { isImeEvent } from '@/lib/shortcuts'
 import { cn } from '@/lib/utils'
 import { Icon } from '../icon/Icon'
 import { Divider } from '../ui/Divider'
@@ -143,6 +144,8 @@ export function ScriptAutocomplete({
   // Escape — закрытие; родитель не отправляет сообщение, пока список непуст.
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
+      // IME-композиция: Enter/Escape принадлежат IME — пункт не выбираем и не закрываем.
+      if (isImeEvent(e)) return
       switch (e.key) {
         case 'ArrowDown':
           e.preventDefault()

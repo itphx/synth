@@ -128,6 +128,43 @@ describe('useBackClose: кнопка «назад» закрывает верх�
     expect(closeLower).toHaveBeenCalledTimes(1)
   })
 
+  it('popstate-слушатель снимается при пустом стеке и вешается снова при следующем push', async () => {
+    const addSpy = vi.spyOn(window, 'addEventListener')
+    const removeSpy = vi.spyOn(window, 'removeEventListener')
+    const onClose = vi.fn()
+    const { root } = await mount(<Probe open onClose={onClose} />)
+
+    const popAdds = (): number =>
+      addSpy.mock.calls.filter(([type]) => type === 'popstate').length
+    const popRemoves = (): number =>
+      removeSpy.mock.calls.filter(([type]) => type === 'popstate').length
+    expect(popAdds()).toBe(1)
+
+    // Закрытие через «назад»: стек опустел — слушатель снят.
+    await act(async () => {
+      dispatchPopState()
+    })
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(popRemoves()).toBe(1)
+
+    // Следующий push вешает слушатель заново.
+    await act(async () => {
+      root.render(<Probe open={false} onClose={onClose} />)
+    })
+    await act(async () => {
+      root.render(<Probe open onClose={onClose} />)
+    })
+    expect(popAdds()).toBe(2)
+
+    // Вложенное закрытие тоже доводит до снятия.
+    await act(async () => {
+      dispatchPopState()
+    })
+    expect(popRemoves()).toBe(2)
+    addSpy.mockRestore()
+    removeSpy.mockRestore()
+  })
+
   it('закрытый оверлей не оставляет popstate в стеке', async () => {
     const onClose = vi.fn()
     await mount(<Probe open={false} onClose={onClose} />)

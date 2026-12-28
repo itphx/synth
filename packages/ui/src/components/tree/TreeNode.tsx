@@ -182,7 +182,7 @@ export function TreeNode({
   id,
   label,
   labelMuted,
-  depth: _depth = 0,
+  depth = 0,
 
   icon,
   iconColor,
@@ -266,6 +266,38 @@ export function TreeNode({
     onClick?.()
   }
 
+  // Группа — строка с раскрытием (`hasChildren !== undefined`, см. стрелку ниже).
+  const isGroup = hasChildren !== undefined
+
+  /**
+   * PROP-167 (шаг 0, п 6): клавиатура строки дерева.
+   *
+   * Строка — `role="treeitem"`, фокусируемая (`tabIndex={0}`): Enter/Space делают
+   * то же, что клик по строке (открыть сессию/проект/файл); `Space` гасим, иначе
+   * список прокручивается. Для группы стрелки вправо/влево раскрывают/сворачивают
+   * (`onToggle`). События вложенных элементов (кнопки действий, «⋮», поле
+   * переименования) не перехватываем — у них своя семантика
+   * (`e.target !== e.currentTarget`).
+   */
+  const handleRowKeyDown = useCallback((e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.target !== e.currentTarget) return
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault()
+      if (!isRenaming) onClick?.()
+      return
+    }
+    if (!isGroup || !onToggle) return
+    if (e.key === 'ArrowRight' && !isExpanded) {
+      e.preventDefault()
+      onToggle()
+      return
+    }
+    if (e.key === 'ArrowLeft' && isExpanded) {
+      e.preventDefault()
+      onToggle()
+    }
+  }, [isGroup, isExpanded, isRenaming, onClick, onToggle])
+
   const resolvedIconSize = iconSizeMap[iconSize]
   const iconClass = cn(resolvedIconSize, 'shrink-0')
   const arrowClass = cn(resolvedIconSize, 'text-muted-foreground')
@@ -289,6 +321,10 @@ export function TreeNode({
   return (
     <div
       ref={rowRef}
+      role="treeitem"
+      aria-level={depth + 1}
+      aria-expanded={isGroup ? !!isExpanded : undefined}
+      tabIndex={0}
       className={cn(
         'group flex gap-1.5 rounded px-2 py-1 text-sm cursor-pointer transition-colors hover:bg-interactive-hover',
         hasSubtitle ? 'items-start' : 'items-center',
@@ -303,6 +339,7 @@ export function TreeNode({
       onDragOver={onDragOver}
       onDrop={onDrop}
       onClick={handleRowClick}
+      onKeyDown={handleRowKeyDown}
       data-tree-node={id}
     >
       {selectionMode && (

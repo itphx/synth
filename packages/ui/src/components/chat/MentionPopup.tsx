@@ -2,6 +2,7 @@ import { useMemo, useEffect, useRef, useState, useCallback } from 'react'
 import { Icon } from '../icon/Icon'
 import { Divider } from '../ui/Divider'
 import { useI18n } from '@/lib/i18n'
+import { isImeEvent } from '@/lib/shortcuts'
 import { cn, resolveColor } from '@/lib/utils'
 import type { AgentInfo } from '@/lib/api/synthApi'
 
@@ -141,6 +142,8 @@ export function MentionPopup({
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
+      // IME-композиция: Enter/Escape принадлежат IME — пункт не выбираем и не закрываем.
+      if (isImeEvent(e)) return
       switch (e.key) {
         case 'ArrowDown':
           e.preventDefault()

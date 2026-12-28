@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { VaultSecretMeta } from '@itphx/synth-shared/types'
 import { useI18n } from '@/lib/i18n'
 import { STATE_BADGE_CLASSES, STATE_LABEL_KEYS, resolveSecretState } from '@/lib/vault/secretState'
+import { isImeEvent } from '@/lib/shortcuts'
 import { cn } from '@/lib/utils'
 import { SECRETS_INSTANCE_KEY, useSecretsStore } from '@/stores/secretsStore'
 import { Icon } from '../icon/Icon'
@@ -266,6 +267,8 @@ export function SecretAutocomplete({
   // отправляет сообщение, пока список непуст.
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
+      // IME-композиция: Enter/Escape принадлежат IME — пункт не выбираем и не закрываем.
+      if (isImeEvent(e)) return
       const current = rows[highlightedIdx]
       switch (e.key) {
         case 'ArrowDown':

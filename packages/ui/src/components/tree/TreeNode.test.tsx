@@ -6,7 +6,8 @@ import React from 'react'
 import { I18nProvider, useI18nStore } from '@/lib/i18n'
 import { dict as enDict } from '@/lib/i18n/messages/en'
 import { TreeNode } from './TreeNode'
-import type { TreeAction, TreeStatus } from './types'
+import { TreeContainer } from './TreeContainer'
+import type { TreeAction, TreeStatus, TreeNodeBase } from './types'
 import type { ContextMenuEntry } from './types'
 import type { SessionLabelTone } from '@/lib/sessionBadgeState'
 
@@ -86,6 +87,151 @@ async function click(el: Element): Promise<void> {
     el.dispatchEvent(new MouseEvent('click', { bubbles: true }))
   })
 }
+
+/**
+ * PROP-167 (шаг 0, п 6): клавиатура дерева.
+ *
+ * Строка — `role="treeitem"` с `tabIndex={0}` (Tab обходит дерево), `aria-level`
+ * и `aria-expanded` у групп; Enter/Space — то же, что клик, ArrowRight/Left
+ * раскрывают/сворачивают группу. События вложенных кнопок строку не переключают.
+ */
+describe('TreeNode — клавиатура (PROP-167, шаг 0)', () => {
+  /** Узел с произвольными пропами (onClick/onToggle/группа/глубина). */
+  async function renderKbNode(props: Partial<TreeNodeBase> = {}): Promise<HTMLElement> {
+    useI18nStore.setState({ locale: 'en', dictionary: enDict, loadingLocale: null })
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    roots.push({ root, container })
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <TreeNode {...({ id: 'node-1', label: 'Node', ...props } as TreeNodeBase)} />
+        </I18nProvider>,
+      )
+    })
+    return container
+  }
+
+  /** Клавиатурное событие на элементе (bubbles: как от реального фокуса). */
+  async function press(el: Element, key: string): Promise<KeyboardEvent> {
+    const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+    await act(async () => {
+      el.dispatchEvent(event)
+    })
+    return event
+  }
+
+  function row(container: HTMLElement): HTMLElement {
+    const el = container.querySelector<HTMLElement>('[data-tree-node]')
+    expect(el).not.toBeNull()
+    return el!
+  }
+
+  it('строка — role="treeitem", фокусируема, с aria-level по глубине', async () => {
+    const container = await renderKbNode({ depth: 1 })
+    const el = row(container)
+    expect(el.getAttribute('role')).toBe('treeitem')
+    // tabIndex=0: строка достижима Tab (положительных tabIndex нет — порядок Tab
+    // задаёт DOM: дерево → центр → правая панель).
+    expect(el.tabIndex).toBe(0)
+    expect(el.getAttribute('tabindex')).toBe('0')
+    expect(el.getAttribute('aria-level')).toBe('2')
+  })
+
+  it('Enter вызывает выбор строки (то же, что клик)', async () => {
+    const onClick = vi.fn()
+    const container = await renderKbNode({ onClick })
+    const event = await press(row(container), 'Enter')
+    expect(onClick).toHaveBeenCalledTimes(1)
+    expect(event.defaultPrevented).toBe(true)
+  })
+
+  it('Space вызывает выбор строки и не прокручивает список (preventDefault)', async () => {
+    const onClick = vi.fn()
+    const container = await renderKbNode({ onClick })
+    const event = await press(row(container), ' ')
+    expect(onClick).toHaveBeenCalledTimes(1)
+    expect(event.defaultPrevented).toBe(true)
+  })
+
+  it('Enter/Space на вложенной кнопке строку не переключают', async () => {
+    const onClick = vi.fn()
+    const actionClick = vi.fn()
+    const container = await renderKbNode({
+      onClick,
+      actions: [
+        { id: 'pin', icon: 'pushpin', title: 'Pin', alwaysVisible: true, onClick: actionClick },
+      ],
+    })
+    const button = container.querySelector('button') as HTMLButtonElement
+    expect(button).not.toBeNull()
+    await press(button, 'Enter')
+    await press(button, ' ')
+    expect(onClick).not.toHaveBeenCalled()
+  })
+
+  it('группа: aria-expanded отражает состояние и исчезает у листа', async () => {
+    const expanded = await renderKbNode({ hasChildren: true, isExpanded: true, onToggle: () => {} })
+    expect(row(expanded).getAttribute('aria-expanded')).toBe('true')
+
+    const collapsed = await renderKbNode({ hasChildren: true, isExpanded: false, onToggle: () => {} })
+    expect(row(collapsed).getAttribute('aria-expanded')).toBe('false')
+
+    // Лист (hasChildren не задан — нет раскрытия) — без aria-expanded.
+    const leaf = await renderKbNode()
+    expect(row(leaf).hasAttribute('aria-expanded')).toBe(false)
+  })
+
+  it('группа: ArrowLeft сворачивает раскрытую, ArrowRight раскрывает свёрнутую', async () => {
+    const onToggle = vi.fn()
+    const expanded = await renderKbNode({ hasChildren: true, isExpanded: true, onToggle })
+    await press(row(expanded), 'ArrowLeft')
+    expect(onToggle).toHaveBeenCalledTimes(1)
+
+    const collapsed = await renderKbNode({ hasChildren: true, isExpanded: false, onToggle })
+    await press(row(collapsed), 'ArrowRight')
+    expect(onToggle).toHaveBeenCalledTimes(2)
+  })
+
+  it('группа: стрелки не дёргают onToggle, если состояние уже целевое', async () => {
+    const onToggle = vi.fn()
+    // Раскрыта + ArrowRight — уже раскрыта; свёрнута + ArrowLeft — уже свёрнута.
+    const expanded = await renderKbNode({ hasChildren: true, isExpanded: true, onToggle })
+    await press(row(expanded), 'ArrowRight')
+    const collapsed = await renderKbNode({ hasChildren: true, isExpanded: false, onToggle })
+    await press(row(collapsed), 'ArrowLeft')
+    expect(onToggle).not.toHaveBeenCalled()
+  })
+
+  it('лист: стрелки ничего не делают (нет раскрытия)', async () => {
+    const onToggle = vi.fn()
+    const container = await renderKbNode({ onToggle })
+    await press(row(container), 'ArrowRight')
+    await press(row(container), 'ArrowLeft')
+    expect(onToggle).not.toHaveBeenCalled()
+  })
+
+  it('контейнер списка — role="tree" (строки — его treeitem)', async () => {
+    useI18nStore.setState({ locale: 'en', dictionary: enDict, loadingLocale: null })
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    roots.push({ root, container })
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <TreeContainer>
+            <TreeNode id="node-1" label="Node" />
+          </TreeContainer>
+        </I18nProvider>,
+      )
+    })
+    const tree = container.querySelector('[role="tree"]')
+    expect(tree).not.toBeNull()
+    expect(tree!.querySelector('[role="treeitem"]')).not.toBeNull()
+  })
+})
 
 describe('TreeNode — ActionButton с menuItems: попап не «убегает»', () => {
   const menuAction = (): TreeAction => ({

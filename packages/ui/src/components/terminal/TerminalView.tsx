@@ -33,6 +33,7 @@ import { terminalsApi, terminalApiErrorStatus } from '@/lib/api/terminals'
 import { cn } from '@/lib/utils'
 import { resolveTerminalTheme } from '@/lib/theme/terminal'
 import { useThemeSystem } from '@/contexts/useThemeSystem'
+import { matchShortcut } from '@/lib/shortcuts'
 import { preloadTerminalFont } from '@/lib/terminalFonts'
 import { terminalFontStack } from '@/lib/terminalPreferences'
 import { useNotification } from '@/hooks/useNotification'
@@ -346,12 +347,10 @@ export function TerminalView({ tab, onTerminalMissing }: TerminalViewProps) {
       )
     }
 
-    // `Ctrl/Cmd+Shift+Enter` — док «Спросить агента» (Ф4б).
+    // `mod+shift+enter` — док «Спросить агента» (Ф4б; PROP-167 — общий matcher).
     term.attachCustomKeyEventHandler((event) => {
       if (event.type !== 'keydown') return true
-      if (event.key !== 'Enter') return true
-      if (!event.shiftKey) return true
-      if (!(event.ctrlKey || event.metaKey)) return true
+      if (!matchShortcut(event as unknown as KeyboardEvent, 'mod+shift+enter')) return true
       setDock({ lines: collectContextLinesRef.current() })
       return false
     })

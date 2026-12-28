@@ -7,8 +7,7 @@ import { useChatAnchors, type ChatAnchor } from './useChatAnchors'
 import { ChatNavigatorRail } from './ChatNavigatorRail'
 import { ChatNavigatorPanel } from './ChatNavigatorPanel'
 import { loadAuthorDirectory, resolveAuthorDisplayName } from './authorLabels'
-
-const EDITABLE_TAGS = new Set(['INPUT', 'TEXTAREA', 'SELECT'])
+import { isEditableEventTarget, matchShortcut } from '@/lib/shortcuts'
 /** Отступ шкалы от края области чата (0.75rem). */
 const RAIL_EDGE_PX = 12
 /** Ширина колонки шкалы (w-4). */
@@ -333,22 +332,24 @@ export function ChatNavigatorLayer({
     if (hidden || isPhone) return
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return
-      if (!event.altKey || event.ctrlKey || event.metaKey) return
-      const target = event.target as HTMLElement | null
-      if (target && (target.isContentEditable || EDITABLE_TAGS.has(target.tagName))) return
+      const isUp = matchShortcut(event, 'alt+arrowup', { allowRepeat: true })
+      const isDown = matchShortcut(event, 'alt+arrowdown', { allowRepeat: true })
+      const isToggle = matchShortcut(event, 'alt+p')
+      if (!isUp && !isDown && !isToggle) return
       const active = document.activeElement as HTMLElement | null
+      if (isEditableEventTarget(event.target) || isEditableEventTarget(active)) return
       const inChat =
         !active || active === document.body || containerRef.current?.contains(active) === true
       if (!inChat) return
 
-      if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+      if (isUp || isDown) {
         if (prompts.length === 0) return
         event.preventDefault()
         const currentId = pinned?.side === 'end' ? pinned.id : activePromptId
         let index = prompts.findIndex((anchor) => anchor.id === currentId)
-        if (index < 0) index = event.key === 'ArrowDown' ? -1 : prompts.length
+        if (index < 0) index = isDown ? -1 : prompts.length
         const nextIndex =
-          event.key === 'ArrowDown'
+          isDown
             ? Math.min(prompts.length - 1, index + 1)
             : Math.max(0, index - 1)
         const anchor = prompts[nextIndex]
@@ -356,7 +357,7 @@ export function ChatNavigatorLayer({
         return
       }
 
-      if (event.key.toLowerCase() === 'p' || event.code === 'KeyP') {
+      if (isToggle) {
         event.preventDefault()
         if (openSideRef.current === 'end') {
           setOpenSide(null)

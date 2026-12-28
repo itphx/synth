@@ -101,6 +101,24 @@ describe('ChatSearchLayer', () => {
     expect(host.querySelector('[data-testid="chat-search-panel"]')).not.toBeNull()
   })
 
+  it('кириллическая раскладка: key «а», code KeyF → открывает панель', async () => {
+    await render(<ChatSearchLayer />)
+
+    await act(async () => {
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'а',
+          code: 'KeyF',
+          ctrlKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      )
+    })
+
+    expect(useUIStore.getState().chatSearchOpen).toBe(true)
+  })
+
   it('Ctrl+F в поле ввода не перехватывается', async () => {
     await render(<ChatSearchLayer />)
     const input = document.createElement('input')

@@ -186,6 +186,21 @@ function SortableTab({
     flexShrink: 1,
   }
 
+  /**
+   * PROP-167 (шаг 0, п 6): клавиатура вкладки.
+   *
+   * Enter/Space активируют вкладку (то же, что клик); стрелки влево/вправо
+   * листают вкладки на уровне `tablist` (`CenterTabs`). События кнопки закрытия
+   * (вложенная `<button>`) не перехватываем — у неё свой Enter/Space.
+   */
+  const handleTabKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.target !== e.currentTarget) return
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault()
+      setActiveCenterTab(tab.id)
+    }
+  }
+
   return (
     <Tooltip
       open={tipOpen && !tipSuppressed}
@@ -199,6 +214,12 @@ function SortableTab({
           style={style}
           {...attributes}
           {...listeners}
+          // PROP-167 (шаг 0, п 6): вкладка — `role="tab"` с roving tabindex (0
+          // у активной, -1 у остальных). Атрибуты идут ПОСЛЕ `attributes`
+          // dnd-kit (`role="button"`, `tabIndex=0`) и перекрывают их.
+          role="tab"
+          aria-selected={isActive}
+          tabIndex={isActive ? 0 : -1}
           data-tab-id={tab.id}
           className={cn(
             'group flex shrink items-center gap-1.5 rounded-t-md px-3 py-1.5 cursor-pointer select-none',
@@ -207,6 +228,7 @@ function SortableTab({
               : 'text-muted-foreground hover:text-foreground hover:bg-interactive-hover',
             isDragging && 'opacity-50',
           )}
+          onKeyDown={handleTabKeyDown}
           onClick={() => setActiveCenterTab(tab.id)}
           onContextMenu={(e) => {
             setTipOpen(false)
@@ -224,7 +246,9 @@ function SortableTab({
           <Icon name={icon} className="size-4 shrink-0" style={color ? { color } : undefined} />
           <span className="text-xs font-medium truncate">{tab.title}</span>
           <button
-            className="ml-0.5 rounded-sm p-0.5 opacity-0 group-hover:opacity-100 hover:bg-interactive-hover transition-opacity shrink-0"
+            // PROP-167 (шаг 0, п 6): кнопка достижима Tab, поэтому при фокусе с
+            // клавиатуры она должна быть видна (hover-подсветка тут не участвует).
+            className="ml-0.5 rounded-sm p-0.5 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-interactive-hover transition-opacity shrink-0"
             onClick={(e) => {
               e.stopPropagation()
               onClose(tab.id)
@@ -274,6 +298,7 @@ export function CenterTabs({ paneId }: CenterTabsProps) {
   const splitPane = useUIStore((s) => s.splitPane)
   const openTabInOtherPane = useUIStore((s) => s.openTabInOtherPane)
   const closePane = useUIStore((s) => s.closePane)
+  const setActiveCenterTab = useUIStore((s) => s.setActiveCenterTab)
   const sharedDnd = useCenterDnd()
   const scrollRef = useRef<HTMLDivElement>(null)
   const rootRef = useRef<HTMLDivElement>(null)
@@ -409,6 +434,40 @@ export function CenterTabs({ paneId }: CenterTabsProps) {
 
   const closeMenu = useCallback(() => setMenu(null), [])
 
+  /** Фокус на вкладку по id (программный фокус работает и с `tabIndex={-1}`). */
+  const focusTabById = useCallback((tabId: string) => {
+    const strip = scrollRef.current
+    if (!strip) return
+    const el = Array.from(strip.querySelectorAll<HTMLElement>('[data-tab-id]'))
+      .find((node) => node.getAttribute('data-tab-id') === tabId)
+    el?.focus({ preventScroll: true })
+  }, [])
+
+  /**
+   * PROP-167 (шаг 0, п 6): стрелки на `tablist` переключают вкладки (фокус +
+   * активация). Реагируем только когда фокус на самой вкладке: у вложенной
+   * кнопки закрытия стрелки вкладки не листают (у неё своя семантика). Без
+   * заворота по краям — на крайней вкладке стрелка наружу ничего не делает.
+   */
+  const handleTablistKeyDown = useCallback((e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== 'Home' && e.key !== 'End') return
+    const target = e.target as HTMLElement | null
+    if (!target || target.getAttribute('role') !== 'tab') return
+    const activeIndex = tabs.findIndex((tab) => tab.id === activeTabId)
+    if (activeIndex < 0) return
+    const nextIndex =
+      e.key === 'ArrowLeft' ? activeIndex - 1
+        : e.key === 'ArrowRight' ? activeIndex + 1
+          : e.key === 'Home' ? 0
+            : tabs.length - 1
+    const next = tabs[nextIndex]
+    if (!next) return
+    e.preventDefault()
+    if (next.id === activeTabId) return
+    setActiveCenterTab(next.id)
+    focusTabById(next.id)
+  }, [activeTabId, focusTabById, setActiveCenterTab, tabs])
+
   if (!pane || tabs.length === 0) {
     return null
   }
@@ -497,7 +556,9 @@ export function CenterTabs({ paneId }: CenterTabsProps) {
     <SortableContext items={tabs.map((tab) => tab.id)} strategy={horizontalListSortingStrategy}>
       <div
         ref={scrollRef}
+        role="tablist"
         onWheel={handleWheel}
+        onKeyDown={handleTablistKeyDown}
         className="tab-scroll-container flex flex-1 items-center gap-0.5 overflow-x-auto scrollbar-none"
       >
         {tabs.map((tab) => (

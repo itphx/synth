@@ -20,8 +20,16 @@ function Harness({ sessionId, enabled }: { sessionId: string; enabled: boolean }
   return (
     <div>
       <div data-testid="editor" contentEditable suppressContentEditableWarning />
+      <textarea data-testid="composer" data-chat-input="true" />
+      <input data-testid="foreign-input" type="text" />
     </div>
   )
+}
+
+const originalPlatform = Object.getOwnPropertyDescriptor(navigator, 'platform')
+
+function setPlatform(value: string): void {
+  Object.defineProperty(navigator, 'platform', { value, configurable: true })
 }
 
 const roots: Array<{ root: Root; container: HTMLElement }> = []
@@ -46,6 +54,11 @@ afterEach(async () => {
     container.remove()
   }
   document.body.innerHTML = ''
+  if (originalPlatform) {
+    Object.defineProperty(navigator, 'platform', originalPlatform)
+  } else {
+    delete (navigator as unknown as { platform?: string }).platform
+  }
 })
 
 beforeEach(() => {
@@ -128,6 +141,46 @@ describe('useBackgroundHotkey — ctrl+b (ADR-111 §detach)', () => {
     await pressCtrlB(window, { key: 'i' })
     await pressCtrlB(window, { shiftKey: true })
 
+    expect(mocks.moveSessionToBackground).not.toHaveBeenCalled()
+  })
+
+  it('macOS: Cmd+B (metaKey) срабатывает, Ctrl+B — нет', async () => {
+    setPlatform('MacIntel')
+    await renderHarness(true, 's1')
+
+    await pressCtrlB(window, { key: 'b', ctrlKey: false, metaKey: true })
+    expect(mocks.moveSessionToBackground).toHaveBeenCalledTimes(1)
+
+    mocks.moveSessionToBackground.mockClear()
+    await pressCtrlB(window, { key: 'b', ctrlKey: true })
+    expect(mocks.moveSessionToBackground).not.toHaveBeenCalled()
+  })
+
+  it('кириллическая раскладка: key «и», code KeyB → срабатывает', async () => {
+    await renderHarness(true, 's1')
+
+    await pressCtrlB(window, { key: 'и', code: 'KeyB' })
+
+    expect(mocks.moveSessionToBackground).toHaveBeenCalledTimes(1)
+  })
+
+  it('из композера чата ([data-chat-input]) — срабатывает', async () => {
+    const container = await renderHarness(true, 's1')
+    const composer = container.querySelector('[data-testid="composer"]') as HTMLTextAreaElement
+
+    const prevented = await pressCtrlB(composer, { key: 'b', code: 'KeyB' })
+
+    expect(prevented).toBe(true)
+    expect(mocks.moveSessionToBackground).toHaveBeenCalledTimes(1)
+  })
+
+  it('из чужого input — не срабатывает и событие не отменяется', async () => {
+    const container = await renderHarness(true, 's1')
+    const input = container.querySelector('[data-testid="foreign-input"]') as HTMLInputElement
+
+    const prevented = await pressCtrlB(input, { key: 'b', code: 'KeyB' })
+
+    expect(prevented).toBe(false)
     expect(mocks.moveSessionToBackground).not.toHaveBeenCalled()
   })
 

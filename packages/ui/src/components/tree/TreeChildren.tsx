@@ -99,7 +99,7 @@ export function TreeChildren({
 
   if (totalCount === 0) {
     return (
-      <div className={cn(indentClass, borderClass, className)}>
+      <div role="group" className={cn(indentClass, borderClass, className)}>
         <div className="flex items-center gap-2 px-2 py-1 text-xs text-muted-foreground">
           <Icon name={emptyIcon} className="h-3 w-3 shrink-0" />
           <span>{emptyText ?? t('common.empty')}</span>
@@ -122,6 +122,8 @@ export function TreeChildren({
 
   return (
     <div
+      // PROP-167 (шаг 0): вложенные строки дерева — группа внутри `role="tree"`.
+      role="group"
       className={cn(indentClass, borderClass, className)}
       style={dynamicIndent ? { paddingLeft: `${dynamicIndent}px` } : undefined}
     >

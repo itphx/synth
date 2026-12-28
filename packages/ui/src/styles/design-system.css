@@ -295,15 +295,30 @@
     display: list-item !important;
   }
 
-  /* Remove focus rings globally (except inputs/textareas/dropdowns/selects) */
-  *:focus:not(input):not(textarea):not([data-slot="dropdown-menu-content"]):not([data-slot="dropdown-menu-sub-content"]):not([data-slot="select-content"]) {
+  /* Remove focus rings globally (except inputs/textareas/dropdowns/selects).
+     PROP-167 (шаг 0, п 6): строки дерева (`role="treeitem"`) и вкладки
+     (`role="tab"`) исключены из сброса — им кольцо фокуса нужно вернуть
+     (правило ниже). Исключаем именно здесь: сброс — `!important` и по
+     специфичности (0,4,2) сильнее любого селектора вида
+     `[role="treeitem"]:focus-visible` (0,2,0), так что «позже в слое» его не
+     перебивает. */
+  *:focus:not(input):not(textarea):not([data-slot="dropdown-menu-content"]):not([data-slot="dropdown-menu-sub-content"]):not([data-slot="select-content"]):not([role="treeitem"]):not([role="tab"]) {
     outline: none !important;
     box-shadow: none !important;
   }
 
-  *:focus-visible:not(input):not(textarea):not([data-slot="dropdown-menu-content"]):not([data-slot="dropdown-menu-sub-content"]):not([data-slot="select-content"]) {
+  *:focus-visible:not(input):not(textarea):not([data-slot="dropdown-menu-content"]):not([data-slot="dropdown-menu-sub-content"]):not([data-slot="select-content"]):not([role="treeitem"]):not([role="tab"]) {
     outline: none !important;
     box-shadow: none !important;
+  }
+
+  /* PROP-167 (шаг 0, п 6): Tab-обход — строки дерева (`role="treeitem"`) и
+     вкладки (`role="tab"`) стали фокусируемыми с клавиатуры — им нужно
+     видимое кольцо фокуса. Цвета — только токены темы. */
+  [role="treeitem"]:focus-visible,
+  [role="tab"]:focus-visible {
+    outline: 2px solid var(--interactive-focus-ring) !important;
+    outline-offset: -2px !important;
   }
 }
 

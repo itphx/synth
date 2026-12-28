@@ -7,6 +7,7 @@ import { synthApi } from '@/lib/api/synthApi'
 import { restorePendingQuestions } from '@/lib/pendingRestore'
 import { useQuestionStore, pendingFor, type QuestionDraft } from '@/stores/questionStore'
 import { formatRemaining } from '@/lib/formatDuration'
+import { isEditableEventTarget, isImeEvent, matchShortcut } from '@/lib/shortcuts'
 import { cn } from '@/lib/utils'
 
 interface QuestionDockProps {
@@ -296,22 +297,36 @@ export function QuestionDock({ sessionId }: QuestionDockProps) {
   cancelRef.current = handleCancel
   primaryRef.current = handlePrimary
 
+  /** Корень дока: по нему определяется, что `mod+enter` нажат внутри дока. */
+  const dockRef = useRef<HTMLDivElement>(null)
+
   useEffect(() => {
     if (!record) return
     const onKeyDown = (event: KeyboardEvent) => {
       // IME-композиция (китайский/японский/корейский ввод): Enter завершает
-      // композицию, а не отправляет ответ.
-      if (event.isComposing) return
-      if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+      // композицию, а не отправляет ответ / не отменяет вопрос.
+      if (isImeEvent(event)) return
+      const active = document.activeElement
+      const targetNode = event.target instanceof Node ? event.target : null
+      const inDock =
+        (targetNode !== null && dockRef.current?.contains(targetNode) === true) ||
+        (active !== null && dockRef.current?.contains(active) === true)
+      if (matchShortcut(event, 'mod+enter')) {
+        // Чужое поле ввода (например композер чата) — `mod+enter` не наш:
+        // набранное там не должно улетать в ответ на вопрос (PROP-167 §0.4).
+        if (
+          !inDock &&
+          (isEditableEventTarget(event.target) || isEditableEventTarget(active))
+        ) {
+          return
+        }
         event.preventDefault()
         void primaryRef.current()
         return
       }
-      if (event.key === 'Escape') {
-        const target = event.target as HTMLElement | null
-        const tag = target?.tagName?.toLowerCase()
+      if (matchShortcut(event, 'escape')) {
         // В поле ввода Esc не перехватываем — пользователь может печатать.
-        if (tag === 'input' || tag === 'textarea' || target?.isContentEditable) return
+        if (isEditableEventTarget(event.target) || isEditableEventTarget(active)) return
         event.preventDefault()
         void cancelRef.current()
       }
@@ -375,6 +390,7 @@ export function QuestionDock({ sessionId }: QuestionDockProps) {
     // у дока нет — зазор с соседними плашками (очередь/подтверждение/ошибка)
     // ровно один `gap`, без удвоения.
     <div
+      ref={dockRef}
       className="question-dock shrink-0 mx-auto w-4/5 rounded-lg border border-primary/30 bg-primary/5"
       data-question-dock="true"
     >

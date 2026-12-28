@@ -26,20 +26,37 @@ let listenerAttached = false
 
 const OVERLAY_STATE_KEY = 'synthBackOverlay'
 
-function onPopState(): void {
-  if (suppress > 0) {
-    suppress -= 1
-    return
-  }
-  const entry = stack.pop()
-  if (!entry) return
-  entry.close()
-}
-
-function ensureListener(): void {
+function attachListener(): void {
   if (listenerAttached || typeof window === 'undefined') return
   window.addEventListener('popstate', onPopState)
   listenerAttached = true
+}
+
+function detachListener(): void {
+  if (!listenerAttached || typeof window === 'undefined') return
+  window.removeEventListener('popstate', onPopState)
+  listenerAttached = false
+}
+
+/** Слушатель живёт, пока есть стек или не поглощено наше `history.back()`. */
+function syncListener(): void {
+  if (stack.length > 0 || suppress > 0) attachListener()
+  else detachListener()
+}
+
+function onPopState(): void {
+  if (suppress > 0) {
+    suppress -= 1
+    syncListener()
+    return
+  }
+  const entry = stack.pop()
+  if (!entry) {
+    syncListener()
+    return
+  }
+  entry.close()
+  syncListener()
 }
 
 /**
@@ -48,9 +65,9 @@ function ensureListener(): void {
  */
 function pushEntry(close: () => void): () => void {
   if (typeof window === 'undefined' || !window.history) return () => {}
-  ensureListener()
   const id = ++seq
   stack.push({ id, close })
+  syncListener()
   window.history.pushState(
     { ...((window.history.state as Record<string, unknown> | null) ?? {}), [OVERLAY_STATE_KEY]: id },
     '',
@@ -70,6 +87,7 @@ function pushEntry(close: () => void): () => void {
       suppress += 1
       window.history.back()
     }
+    syncListener()
   }
 }
 
@@ -95,8 +113,5 @@ export function __resetBackCloseForTests(): void {
   stack.length = 0
   suppress = 0
   seq = 0
-  if (listenerAttached && typeof window !== 'undefined') {
-    window.removeEventListener('popstate', onPopState)
-  }
-  listenerAttached = false
+  detachListener()
 }

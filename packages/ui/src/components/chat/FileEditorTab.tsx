@@ -4,6 +4,7 @@ import { useUIStore } from '@/stores/useUIStore'
 import { synthApi } from '@/lib/api/synthApi'
 import { useI18n } from '@/lib/i18n'
 import { isCodeViewSupported } from '@/lib/codeEditor'
+import { isEditableEventTarget, matchShortcut } from '@/lib/shortcuts'
 import { cn } from '@/lib/utils'
 import { Icon } from '../icon/Icon'
 import { CodeEditor } from './CodeEditor'
@@ -58,6 +59,8 @@ export function FileEditorTab({ tab }: FileEditorTabProps) {
 
   const projectId = tab.data.projectId
   const filePath = tab.data.filePath
+  /** Корень редактора: по нему определяется владелец фокуса для `mod+s`. */
+  const rootRef = useRef<HTMLDivElement>(null)
 
   const loadFromServer = useCallback(async () => {
     if (!projectId || !filePath) return
@@ -184,27 +187,32 @@ export function FileEditorTab({ tab }: FileEditorTabProps) {
     }
   }, [projectId, filePath, content, isDirty, writeFile, syncEditingState])
 
+  // `mod+s`: сохраняет только один редактор — владелец фокуса либо (без
+  // фокуса в редакторах) активная вкладка/панель. Из чужих полей ввода не
+  // перехватываем (PROP-167, шаг 0).
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === 's') {
-        e.preventDefault()
-        doSave()
+      if (!matchShortcut(e, 'mod+s')) return
+      const active = document.activeElement as HTMLElement | null
+      const inThisEditor = active !== null && rootRef.current?.contains(active) === true
+      if (!inThisEditor) {
+        // Фокус в другом смонтированном редакторе — сохраняет он.
+        const ownerRoot =
+          active && typeof active.closest === 'function'
+            ? active.closest('[data-file-editor-root]')
+            : null
+        if (ownerRoot !== null) return
+        // Фокус в чужом поле ввода — не перехватываем.
+        if (isEditableEventTarget(active)) return
+        // Без фокуса в редакторах — только активная вкладка/колонка.
+        if (useUIStore.getState().activeCenterTabId !== tab.id) return
       }
+      e.preventDefault()
+      void doSave()
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [doSave])
-
-  useEffect(() => {
-    const handler = (e: Event) => {
-      const detail = (e as CustomEvent).detail
-      if (detail?.tabId === tab.id) {
-        doSave()
-      }
-    }
-    window.addEventListener('synth:save-file', handler)
-    return () => window.removeEventListener('synth:save-file', handler)
-  }, [tab.id, doSave])
+  }, [doSave, tab.id])
 
   if (loading) {
     return (
@@ -318,7 +326,11 @@ export function FileEditorTab({ tab }: FileEditorTabProps) {
     'inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs text-foreground transition-colors hover:bg-muted pointer-coarse:min-h-10'
 
   return (
-    <div className="flex h-full flex-1 flex-col bg-background">
+    <div
+      ref={rootRef}
+      data-file-editor-root={tab.id}
+      className="flex h-full flex-1 flex-col bg-background"
+    >
       <div
         className="flex shrink-0 flex-wrap items-center gap-1 border-b border-border px-3 py-1"
         data-testid="file-editor-toolbar"

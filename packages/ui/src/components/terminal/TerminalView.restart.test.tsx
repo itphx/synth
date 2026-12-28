@@ -52,6 +52,8 @@ const mocks = vi.hoisted(() => ({
   bufferLines: [] as string[],
   /** Обработчик ввода, который зарегистрировал `TerminalView`. */
   onDataHandler: null as ((data: string) => void) | null,
+  /** Обработчик горячих клавиш xterm, который зарегистрировал `TerminalView`. */
+  keyEventHandler: null as ((event: KeyboardEvent) => boolean) | null,
   get: vi.fn(),
   outputSince: vi.fn(),
   restart: vi.fn(),
@@ -86,7 +88,9 @@ vi.mock('@xterm/xterm', () => ({
     }
     loadAddon(): void {}
     open(): void {}
-    attachCustomKeyEventHandler(): void {}
+    attachCustomKeyEventHandler(handler: (event: KeyboardEvent) => boolean): void {
+      mocks.keyEventHandler = handler
+    }
     onSelectionChange(): { dispose: () => void } {
       return { dispose: () => {} }
     }
@@ -311,6 +315,7 @@ beforeEach(() => {
   mocks.writes.length = 0
   mocks.bufferLines = []
   mocks.onDataHandler = null
+  mocks.keyEventHandler = null
   useTerminalsStore.setState({
     terminalsById: {},
     order: [],
@@ -669,6 +674,82 @@ describe('TerminalView — док «Спросить агента» (тумбл�
       }),
     )
     expect(Object.keys(useComposerDraftsStore.getState().textBySession)).toHaveLength(0)
+  })
+})
+
+describe('TerminalView — горячая клавиша mod+shift+enter (док «Спросить агента»)', () => {
+  function keyEvent(init: Partial<KeyboardEvent> & { key: string; code?: string }): KeyboardEvent {
+    return {
+      type: 'keydown',
+      code: init.code ?? '',
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      shiftKey: false,
+      repeat: false,
+      isComposing: false,
+      keyCode: 0,
+      preventDefault: () => {},
+      stopPropagation: () => {},
+      ...init,
+    } as unknown as KeyboardEvent
+  }
+
+  it('Ctrl+Shift+Enter открывает док и возвращает false (событие xterm поглощено)', async () => {
+    useTerminalsStore.setState({
+      terminalsById: { [TERMINAL_ID]: makeTerminal({ status: 'running' }) },
+      order: [TERMINAL_ID],
+    })
+    const container = await render()
+    const handler = mocks.keyEventHandler
+    expect(handler).not.toBeNull()
+
+    let result = true
+    await act(async () => {
+      result = handler!(keyEvent({ key: 'Enter', code: 'Enter', ctrlKey: true, shiftKey: true }))
+    })
+    await flush()
+
+    expect(result).toBe(false)
+    expect(byTestId(container, 'terminal-ask-dock')).not.toBeNull()
+  })
+
+  it('кириллическая раскладка (key «у», code Enter) — тоже открывает док', async () => {
+    useTerminalsStore.setState({
+      terminalsById: { [TERMINAL_ID]: makeTerminal({ status: 'running' }) },
+      order: [TERMINAL_ID],
+    })
+    const container = await render()
+    const handler = mocks.keyEventHandler
+    expect(handler).not.toBeNull()
+
+    let result = true
+    await act(async () => {
+      result = handler!(keyEvent({ key: 'у', code: 'Enter', ctrlKey: true, shiftKey: true }))
+    })
+    await flush()
+
+    expect(result).toBe(false)
+    expect(byTestId(container, 'terminal-ask-dock')).not.toBeNull()
+  })
+
+  it('простой Shift+Enter (без mod) — док не открывается, событие идёт в xterm', async () => {
+    useTerminalsStore.setState({
+      terminalsById: { [TERMINAL_ID]: makeTerminal({ status: 'running' }) },
+      order: [TERMINAL_ID],
+    })
+    const container = await render()
+    const handler = mocks.keyEventHandler
+    expect(handler).not.toBeNull()
+
+    let result = false
+    await act(async () => {
+      result = handler!(keyEvent({ key: 'Enter', code: 'Enter', shiftKey: true }))
+    })
+    await flush()
+
+    expect(result).toBe(true)
+    expect(byTestId(container, 'terminal-ask-dock')).toBeNull()
   })
 })
 

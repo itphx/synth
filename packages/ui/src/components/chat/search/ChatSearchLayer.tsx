@@ -7,15 +7,8 @@
 import { useEffect } from 'react'
 import { useActiveProject } from '@/hooks/useActiveProject'
 import { useUIStore } from '@/stores/useUIStore'
+import { isEditableEventTarget, matchShortcut } from '@/lib/shortcuts'
 import { ChatSearchPanel } from './ChatSearchPanel'
-
-const EDITABLE_TAGS = new Set(['INPUT', 'TEXTAREA', 'SELECT'])
-
-function isEditableTarget(target: EventTarget | null): boolean {
-  const el = target as HTMLElement | null
-  if (!el) return false
-  return el.isContentEditable === true || EDITABLE_TAGS.has(el.tagName)
-}
 
 export function ChatSearchLayer() {
   const open = useUIStore((s) => s.chatSearchOpen)
@@ -30,10 +23,9 @@ export function ChatSearchLayer() {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return
-      if (!(event.ctrlKey || event.metaKey) || event.altKey) return
-      if (event.key.toLowerCase() !== 'f') return
-      if (isEditableTarget(event.target)) return
-      if (isEditableTarget(document.activeElement)) return
+      if (!matchShortcut(event, 'mod+f')) return
+      if (isEditableEventTarget(event.target)) return
+      if (isEditableEventTarget(document.activeElement)) return
       const state = useUIStore.getState()
       const tab = state.centerTabs.find((t) => t.id === state.activeCenterTabId)
       if (tab?.type !== 'chat') return
