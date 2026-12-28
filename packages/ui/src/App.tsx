@@ -12,7 +12,7 @@ import { RightPanel } from './components/panels/RightPanel'
 import { ProjectsTabToolbar } from './components/panels/ProjectsTabToolbar'
 import { FilesTabToolbar } from './components/panels/FilesTabToolbar'
 import { GitTabToolbar } from './components/panels/GitTabToolbar'
-import { CenterPanel } from './components/layout/CenterPanel'
+import { CenterWorkspace } from './components/layout/CenterWorkspace'
 import { MobileDrawer } from './components/layout/MobileDrawer'
 import { DockedPanel } from './components/layout/DockedPanel'
 import { BackendConnection } from './components/layout/BackendConnection'
@@ -295,7 +295,7 @@ function App() {
           тот же `FloatingStatusBanner`. Блокирующий экран (`unavailable`/`recovery`)
           живёт в `AuthGate`. */}
       <StorageBanners />
-      <CenterPanel />
+      <CenterWorkspace />
       {forwardMode.active && (
         <div
           className="absolute inset-0 z-50 bg-black/40 pointer-events-auto"

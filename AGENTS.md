@@ -353,7 +353,7 @@ git commit -m "test: добавлены тесты для SessionStore"
 Сводка собирается скриптом: `pnpm adr:write` (`node scripts/adr-check.mjs --write`), проверка — `pnpm adr:check`. Полные таблицы и темы — [docs/arch_decisions/README.md](./docs/arch_decisions/README.md); правила и статусы — [docs/ARCH_DECISIONS.md](./docs/ARCH_DECISIONS.md); сроки — [docs/roadmap.md](./docs/roadmap.md).
 
 <!-- ad-index:start -->
-Всего документов: 143 (Решения: 82, Частично: 29, Предложения: 19, Vision: 7, Icebox: 2, Legacy: 4).
+Всего документов: 144 (Решения: 82, Частично: 29, Предложения: 20, Vision: 7, Icebox: 2, Legacy: 4).
 Удалено: 35 (принятые и поглощённые предложения).
 Полные таблицы и темы — [docs/arch_decisions/README.md](./docs/arch_decisions/README.md); правила и статусы — [docs/ARCH_DECISIONS.md](./docs/ARCH_DECISIONS.md).
 <!-- ad-index:end -->

@@ -41,7 +41,7 @@ vi.mock('./components/layout/Sidebar', () => ({
   Sidebar: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
 }))
 vi.mock('./components/layout/Header', () => ({ Header: () => null }))
-vi.mock('./components/layout/CenterPanel', () => ({ CenterPanel: () => null }))
+vi.mock('./components/layout/CenterWorkspace', () => ({ CenterWorkspace: () => null }))
 vi.mock('./components/layout/MobileDrawer', () => ({
   MobileDrawer: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
 }))

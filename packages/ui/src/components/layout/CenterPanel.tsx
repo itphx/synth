@@ -1,21 +1,14 @@
-import { useEffect, useRef } from 'react'
+import { useMemo } from 'react'
+import { useDroppable } from '@dnd-kit/core'
 
 import { useUIStore } from '@/stores/useUIStore'
+import { normalizeCenterPanes } from '@/stores/centerTabs'
 import { useI18n } from '@/lib/i18n'
-import { verifyTerminalTabs } from '@/lib/terminalTabs'
+import { cn } from '@/lib/utils'
 import { SynthLogo } from '../ui/SynthLogo'
 import { CenterTabs } from './CenterTabs'
-import { ChatTab } from '../chat/ChatTab'
-import { FileViewerTab } from '../chat/FileViewerTab'
-import { FileEditorTab } from '../chat/FileEditorTab'
-import { CommitDetailTab } from '../chat/CommitDetailTab'
-import { GitDiffTab } from '../chat/GitDiffTab'
-import { PipelineTab } from '../pipelines/PipelineTab'
-import { PipelineRunTab } from '../pipelines/PipelineRunTab'
-import { TerminalView } from '../terminal/TerminalView'
-import { TerminalSessionView } from '../terminal/TerminalSessionView'
-import { ProcessLogTab } from '../processes/ProcessLogTab'
-import { BlockingLogTab } from '../processes/BlockingLogTab'
+import { CENTER_TAB_TYPES } from './centerTabTypes'
+import { useCenterDnd } from './centerDnd'
 import { ChatSearchLayer } from '../chat/search/ChatSearchLayer'
 
 function EmptyState() {
@@ -39,79 +32,55 @@ function EmptyState() {
   )
 }
 
-export function CenterPanel() {
+interface CenterPanelProps {
+  /** Колонка, чью активную вкладку рендерить (по умолчанию — активная). */
+  paneId?: string
+}
+
+export function CenterPanel({ paneId }: CenterPanelProps) {
   const centerTabs = useUIStore((s) => s.centerTabs)
+  const centerPanes = useUIStore((s) => s.centerPanes)
+  const activePaneId = useUIStore((s) => s.activePaneId)
   const activeCenterTabId = useUIStore((s) => s.activeCenterTabId)
+  const sharedDnd = useCenterDnd()
 
-  const activeTab = centerTabs.find((t) => t.id === activeCenterTabId)
+  const norm = useMemo(
+    () => normalizeCenterPanes(centerPanes, centerTabs, activeCenterTabId, activePaneId),
+    [centerPanes, centerTabs, activeCenterTabId, activePaneId],
+  )
+  const pane =
+    norm.centerPanes.find((p) => p.id === (paneId ?? norm.activePaneId)) ?? norm.centerPanes[0]
+  const activeTab = pane?.activeTabId
+    ? centerTabs.find((t) => t.id === pane.activeTabId)
+    : undefined
+  const isActivePane = pane?.id === norm.activePaneId
 
-  // Терминалы живут в памяти процесса: после рестарта ядра сервер их не
-  // знает (`GET /terminals/:id` → 404) — сохранённые вкладки терминала
-  // закрываем, чтобы они не «висели» пустым экраном.
-  const verifiedRef = useRef(false)
-  useEffect(() => {
-    if (verifiedRef.current) return
-    verifiedRef.current = true
-    void verifyTerminalTabs()
-  }, [])
+  // Зона сброса для переноса вкладки из соседней колонки (общий DndContext).
+  const { setNodeRef: setDropRef, isOver } = useDroppable({
+    id: `pane-drop:${pane?.id ?? 'none'}`,
+    disabled: !sharedDnd,
+  })
 
-  const renderTabContent = () => {
-    if (!activeTab) {
-      return <EmptyState />
-    }
-
-    switch (activeTab.type) {
-      case 'chat':
-        // `key` — по вкладке: без него при переключении сессий тот же
-        // инстанс `ChatTab` сохранял бы `useState` предыдущей сессии
-        // (например `sessionOrigin='subagent'` → композер оставался бы
-        // заблокированным в основной сессии). Состояние вкладки — её
-        // собственное, а не общее для всех чатов.
-        return <ChatTab key={activeTab.id} tab={activeTab} />
-      case 'file-viewer':
-        return <FileViewerTab tab={activeTab} />
-      case 'file-editor':
-        return <FileEditorTab tab={activeTab} />
-      case 'commit-detail':
-        return <CommitDetailTab tab={activeTab} />
-      // ADR-076 (этап 1): diff рабочего дерева.
-      case 'git-diff':
-        return <GitDiffTab tab={activeTab} />
-      // ADR-101 (Э7): страницы пайплайна и прогона.
-      case 'pipeline':
-        return <PipelineTab tab={activeTab} />
-      case 'pipeline-run':
-        return <PipelineRunTab tab={activeTab} />
-      // PROP-132: вкладка терминала. Вкладка сессии — с переключателем
-      // терминалов; одиночная — просто терминал.
-      case 'terminal':
-        return activeTab.data.sessionId ? (
-          <TerminalSessionView tab={activeTab} />
-        ) : (
-          <TerminalView tab={activeTab} />
-        )
-      // Экран «Вывод процесса» (per-run: лог фонового прогона).
-      case 'process-log':
-        // ADR-111 §detach: у блокирующего прогона своя вкладка live-лога —
-        // read-only поток, который читается до завершения прогона.
-        return activeTab.data.blockingRunId ? (
-          <BlockingLogTab tab={activeTab} />
-        ) : (
-          <ProcessLogTab tab={activeTab} />
-        )
-      default:
-        return <EmptyState />
-    }
-  }
+  const def = activeTab ? CENTER_TAB_TYPES[activeTab.type] : undefined
+  const content = activeTab && def ? def.render(activeTab) : <EmptyState />
 
   return (
-    <main className="flex flex-1 flex-col overflow-hidden">
-      <CenterTabs />
-      <div className="relative flex flex-1 overflow-hidden">
-        {renderTabContent()}
-        {/* Плавающая панель поиска поверх контента (любая вкладка). */}
-        <ChatSearchLayer />
+    <section
+      data-pane-panel={pane?.id}
+      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+    >
+      <CenterTabs paneId={pane?.id} />
+      <div
+        ref={setDropRef}
+        className={cn(
+          'relative flex min-h-0 flex-1 overflow-hidden',
+          isOver && sharedDnd && 'ring-2 ring-inset ring-primary/40',
+        )}
+      >
+        {content}
+        {/* Плавающая панель поиска поверх контента (любая вкладка) — одна на область. */}
+        {isActivePane && <ChatSearchLayer />}
       </div>
-    </main>
+    </section>
   )
 }

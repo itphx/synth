@@ -1,0 +1,223 @@
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import React from 'react'
+
+// persist (zustand) в useUIStore пишет в localStorage — в Node/vitest его нет.
+vi.hoisted(() => {
+  const data = new Map<string, string>()
+  const ls = {
+    getItem: (k: string) => data.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      data.set(k, v)
+    },
+    removeItem: (k: string) => {
+      data.delete(k)
+    },
+    clear: () => {
+      data.clear()
+    },
+  }
+  Object.defineProperty(globalThis, 'localStorage', { value: ls, configurable: true })
+  if (typeof window !== 'undefined') {
+    Object.defineProperty(window, 'localStorage', { value: ls, configurable: true })
+  }
+})
+
+import { I18nProvider, useI18nStore } from '@/lib/i18n'
+import { dict as enDict } from '@/lib/i18n/messages/en'
+import { TooltipProvider } from '@/components/ui/tooltip'
+import { CenterTabs } from './CenterTabs'
+import { useUIStore, type CenterTab } from '@/stores/useUIStore'
+import { useSessionsStore } from '@/stores/sessionsStore'
+
+const confirmMock = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/confirm', () => ({ confirm: confirmMock }))
+
+;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+if (typeof Element !== 'undefined' && !Element.prototype.scrollIntoView) {
+  Element.prototype.scrollIntoView = () => {}
+}
+
+const roots: Array<{ root: Root; container: HTMLElement }> = []
+
+async function renderTabs(paneId?: string): Promise<HTMLElement> {
+  useI18nStore.setState({ locale: 'en', dictionary: enDict, loadingLocale: null })
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  roots.push({ root, container })
+  await act(async () => {
+    root.render(
+      <I18nProvider>
+        <TooltipProvider>
+          <CenterTabs paneId={paneId} />
+        </TooltipProvider>
+      </I18nProvider>,
+    )
+  })
+  await act(async () => {})
+  return container
+}
+
+const tab = (id: string, title = id): CenterTab => ({
+  id,
+  type: 'chat',
+  title,
+  data: { sessionId: id },
+})
+
+function setPanes(
+  panes: Array<{ id: string; tabIds: string[]; activeTabId: string | null }>,
+  activePaneId: string,
+  tabs: CenterTab[],
+): void {
+  useUIStore.setState({
+    centerTabs: tabs,
+    centerPanes: panes,
+    activePaneId,
+    activeCenterTabId: panes.find((p) => p.id === activePaneId)?.activeTabId ?? null,
+  })
+}
+
+beforeEach(() => {
+  useSessionsStore.setState({ sessions: [] } as never)
+  setPanes(
+    [
+      { id: 'pane-1', tabIds: ['a', 'b'], activeTabId: 'a' },
+      { id: 'pane-2', tabIds: ['c'], activeTabId: 'c' },
+    ],
+    'pane-1',
+    [tab('a', 'A'), tab('b', 'B'), tab('c', 'C')],
+  )
+})
+
+afterEach(async () => {
+  while (roots.length > 0) {
+    const { root, container } = roots.pop()!
+    await act(async () => {
+      root.unmount()
+    })
+    container.remove()
+  }
+  document.body.innerHTML = ''
+  vi.clearAllMocks()
+})
+
+describe('CenterTabs по paneId (PROP-165)', () => {
+  it('рендерит только вкладки своей колонки', async () => {
+    const container = await renderTabs('pane-1')
+    expect(container.querySelector('[data-tab-id="a"]')).not.toBeNull()
+    expect(container.querySelector('[data-tab-id="b"]')).not.toBeNull()
+    expect(container.querySelector('[data-tab-id="c"]')).toBeNull()
+  })
+
+  it('вторая колонка рендерит свои вкладки', async () => {
+    const container = await renderTabs('pane-2')
+    expect(container.querySelector('[data-tab-id="c"]')).not.toBeNull()
+    expect(container.querySelector('[data-tab-id="a"]')).toBeNull()
+  })
+
+  it('кнопка «Разделить» disabled при одной вкладке в колонке', async () => {
+    setPanes(
+      [
+        { id: 'pane-1', tabIds: ['a'], activeTabId: 'a' },
+        { id: 'pane-2', tabIds: ['c'], activeTabId: 'c' },
+      ],
+      'pane-1',
+      [tab('a', 'A'), tab('c', 'C')],
+    )
+    const container = await renderTabs('pane-1')
+    const btn = container.querySelector('[data-action="split-pane"]') as HTMLButtonElement
+    expect(btn).not.toBeNull()
+    expect(btn.disabled).toBe(true)
+  })
+
+  it('кнопка «Разделить» активна при двух вкладках и разделяет колонку', async () => {
+    setPanes(
+      [{ id: 'pane-1', tabIds: ['a', 'b'], activeTabId: 'b' }],
+      'pane-1',
+      [tab('a', 'A'), tab('b', 'B')],
+    )
+    const container = await renderTabs('pane-1')
+    const btn = container.querySelector('[data-action="split-pane"]') as HTMLButtonElement
+    expect(btn.disabled).toBe(false)
+
+    await act(async () => {
+      btn.click()
+    })
+
+    const s = useUIStore.getState()
+    expect(s.centerPanes).toHaveLength(2)
+    expect(s.centerPanes[1].tabIds).toEqual(['b'])
+    expect(s.activePaneId).toBe('pane-2')
+  })
+
+  it('контекстное меню вкладки: «Открыть в соседней колонке» переносит вкладку', async () => {
+    setPanes(
+      [{ id: 'pane-1', tabIds: ['a', 'b'], activeTabId: 'a' }],
+      'pane-1',
+      [tab('a', 'A'), tab('b', 'B')],
+    )
+    const container = await renderTabs('pane-1')
+    const tabEl = container.querySelector('[data-tab-id="a"]') as HTMLElement
+
+    await act(async () => {
+      tabEl.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 10, clientY: 20 }))
+    })
+
+    const menu = container.querySelector('[data-center-tab-menu]') as HTMLElement
+    expect(menu).not.toBeNull()
+    const labels = [...menu.querySelectorAll('[role="menuitem"]')].map((b) => b.textContent)
+    expect(labels).toEqual(['Open in other column', 'Close tab'])
+
+    const openOther = [...menu.querySelectorAll('[role="menuitem"]')].find(
+      (b) => b.textContent === 'Open in other column',
+    ) as HTMLButtonElement
+    await act(async () => {
+      openOther.click()
+    })
+
+    const s = useUIStore.getState()
+    expect(s.centerPanes).toHaveLength(2)
+    expect(s.centerPanes[1].tabIds).toEqual(['a'])
+    expect(s.activePaneId).toBe('pane-2')
+  })
+
+  it('контекстное меню второй колонки содержит «Закрыть колонку»', async () => {
+    const container = await renderTabs('pane-2')
+    const tabEl = container.querySelector('[data-tab-id="c"]') as HTMLElement
+
+    await act(async () => {
+      tabEl.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 10, clientY: 20 }))
+    })
+
+    const menu = container.querySelector('[data-center-tab-menu]') as HTMLElement
+    const labels = [...menu.querySelectorAll('[role="menuitem"]')].map((b) => b.textContent)
+    expect(labels).toContain('Close column')
+
+    const closePaneBtn = [...menu.querySelectorAll('[role="menuitem"]')].find(
+      (b) => b.textContent === 'Close column',
+    ) as HTMLButtonElement
+    await act(async () => {
+      closePaneBtn.click()
+    })
+
+    const s = useUIStore.getState()
+    expect(s.centerPanes).toHaveLength(1)
+    expect(s.centerPanes[0].tabIds).toEqual(['a', 'b', 'c'])
+    expect(s.activeCenterTabId).toBe('c')
+  })
+
+  it('клик по вкладке другой колонки активирует её колонку', async () => {
+    const container = await renderTabs('pane-2')
+    const tabEl = container.querySelector('[data-tab-id="c"]') as HTMLElement
+    await act(async () => {
+      tabEl.click()
+    })
+    const s = useUIStore.getState()
+    expect(s.activePaneId).toBe('pane-2')
+    expect(s.activeCenterTabId).toBe('c')
+  })
+})

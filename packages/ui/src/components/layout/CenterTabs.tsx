@@ -21,29 +21,18 @@ import { Tooltip, TooltipTrigger, TooltipContent } from '../ui/tooltip'
 import { useI18n } from '@/lib/i18n'
 import { confirm } from '@/lib/confirm'
 import { useUIStore, type CenterTab } from '@/stores/useUIStore'
+import { normalizeCenterPanes } from '@/stores/centerTabs'
 import { useProjectsStore } from '@/stores/projectsStore'
 import { useSessionsStore } from '@/stores/sessionsStore'
 import { resolveIconName, resolveSessionIconColor } from '@/lib/entityIcon'
-
-const TAB_ICONS: Record<CenterTab['type'], string> = {
-  chat: 'chat-new',
-  'file-viewer': 'file-3',
-  'file-editor': 'edit-2',
-  'commit-detail': 'git-commit',
-  // ADR-101 (Э7): пайплайн и прогон пайплайна.
-  pipeline: 'links-line',
-  'pipeline-run': 'time',
-  // PROP-132: терминал.
-  terminal: 'terminal-box',
-  // Экран «Вывод процесса».
-  'process-log': 'terminal-box',
-  // ADR-076 (этап 1): diff рабочего дерева.
-  'git-diff': 'arrow-left-right',
-}
+import { CENTER_TWO_PANE_MIN_WIDTH } from '@/lib/centerLayout'
+import { CENTER_TAB_TYPES } from './centerTabTypes'
+import { CenterTabMenu, type CenterTabMenuEntry } from './CenterTabMenu'
+import { useCenterDnd } from './centerDnd'
 
 /**
  * Иконка/цвет таба. Для чата берём сессию из стора (иконка/цвет сессии,
- * ADR-075); иначе — статическая иконка типа таба (fallback).
+ * ADR-075); иначе — статическая иконка типа таба из реестра (fallback).
  */
 function useTabIcon(tab: CenterTab): { icon: string; color?: string } {
   const session = useSessionsStore((s) =>
@@ -52,7 +41,8 @@ function useTabIcon(tab: CenterTab): { icon: string; color?: string } {
       : undefined,
   )
   const resolved = resolveIconName(session?.icon)
-  const fallback = session?.session_origin === 'subagent' ? 'cpu' : TAB_ICONS[tab.type]
+  const fallback =
+    session?.session_origin === 'subagent' ? 'cpu' : CENTER_TAB_TYPES[tab.type].icon
   return {
     icon: resolved ?? fallback,
     // Сессионный таб по умолчанию — акцент открытой сессии; остальные табы без цвета.
@@ -118,10 +108,12 @@ function SortableTab({
   tab,
   isActive,
   onClose,
+  onContextMenu,
 }: {
   tab: CenterTab
   isActive: boolean
   onClose: (id: string) => void
+  onContextMenu: (event: React.MouseEvent, id: string) => void
 }) {
   const setActiveCenterTab = useUIStore((s) => s.setActiveCenterTab)
   const { icon, color } = useTabIcon(tab)
@@ -183,6 +175,7 @@ function SortableTab({
             isDragging && 'opacity-50',
           )}
           onClick={() => setActiveCenterTab(tab.id)}
+          onContextMenu={(e) => onContextMenu(e, tab.id)}
           onMouseDown={(e) => {
             if (e.button === 1) {
               e.preventDefault()
@@ -211,7 +204,7 @@ function SortableTab({
   )
 }
 
-function DraggingTabOverlay({ tab }: { tab: CenterTab }) {
+export function DraggingTabOverlay({ tab }: { tab: CenterTab }) {
   const { icon, color } = useTabIcon(tab)
   return (
     <div
@@ -225,36 +218,66 @@ function DraggingTabOverlay({ tab }: { tab: CenterTab }) {
   )
 }
 
-export function CenterTabs() {
+interface CenterTabsProps {
+  /** Колонка, чьи вкладки рендерить (по умолчанию — активная). */
+  paneId?: string
+}
+
+export function CenterTabs({ paneId }: CenterTabsProps) {
   const { t } = useI18n()
   const centerTabs = useUIStore((s) => s.centerTabs)
+  const centerPanes = useUIStore((s) => s.centerPanes)
+  const activePaneId = useUIStore((s) => s.activePaneId)
   const activeCenterTabId = useUIStore((s) => s.activeCenterTabId)
   const closeTab = useUIStore((s) => s.closeTab)
-  const reorderTabs = useUIStore((s) => s.reorderTabs)
+  const reorderPaneTabs = useUIStore((s) => s.reorderPaneTabs)
+  const splitPane = useUIStore((s) => s.splitPane)
+  const openTabInOtherPane = useUIStore((s) => s.openTabInOtherPane)
+  const closePane = useUIStore((s) => s.closePane)
+  const sharedDnd = useCenterDnd()
   const scrollRef = useRef<HTMLDivElement>(null)
-  const [activeDragTab, setActiveDragTab] = useState<CenterTab | null>(null)
+  const rootRef = useRef<HTMLDivElement>(null)
+  const [localDragTab, setLocalDragTab] = useState<CenterTab | null>(null)
+  const [stripWidth, setStripWidth] = useState(0)
+  const [menu, setMenu] = useState<{ x: number; y: number; tabId: string } | null>(null)
+
+  const norm = useMemo(
+    () => normalizeCenterPanes(centerPanes, centerTabs, activeCenterTabId, activePaneId),
+    [centerPanes, centerTabs, activeCenterTabId, activePaneId],
+  )
+  const pane =
+    norm.centerPanes.find((p) => p.id === (paneId ?? norm.activePaneId)) ?? norm.centerPanes[0]
+  const paneIndex = pane ? norm.centerPanes.findIndex((p) => p.id === pane.id) : -1
+  const tabs = useMemo(() => {
+    if (!pane) return []
+    const byId = new Map(centerTabs.map((tab) => [tab.id, tab]))
+    return pane.tabIds
+      .map((id) => byId.get(id))
+      .filter((tab): tab is CenterTab => Boolean(tab))
+  }, [pane, centerTabs])
+  const activeTabId = pane?.activeTabId ?? null
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
   )
 
-  const tabIds = useMemo(() => centerTabs.map((t) => t.id), [centerTabs])
-
   const handleDragStart = useCallback((event: DragStartEvent) => {
-    const tab = centerTabs.find((t) => t.id === event.active.id)
-    if (tab) setActiveDragTab(tab)
-  }, [centerTabs])
+    if (sharedDnd) return
+    const tab = tabs.find((t) => t.id === event.active.id)
+    if (tab) setLocalDragTab(tab)
+  }, [tabs, sharedDnd])
 
   const handleDragEnd = useCallback((event: DragEndEvent) => {
-    setActiveDragTab(null)
+    if (sharedDnd) return
+    setLocalDragTab(null)
     const { active, over } = event
-    if (!over || active.id === over.id) return
-    const oldIdx = centerTabs.findIndex((t) => t.id === active.id)
-    const newIdx = centerTabs.findIndex((t) => t.id === over.id)
+    if (!over || active.id === over.id || !pane) return
+    const oldIdx = pane.tabIds.indexOf(String(active.id))
+    const newIdx = pane.tabIds.indexOf(String(over.id))
     if (oldIdx >= 0 && newIdx >= 0) {
-      reorderTabs(oldIdx, newIdx)
+      reorderPaneTabs(pane.id, oldIdx, newIdx)
     }
-  }, [centerTabs, reorderTabs])
+  }, [pane, reorderPaneTabs, sharedDnd])
 
   const handleClose = useCallback((tabId: string) => {
     const tab = useUIStore.getState().centerTabs.find((t) => t.id === tabId)
@@ -304,44 +327,135 @@ export function CenterTabs() {
   }, [handleScroll])
 
   useEffect(() => {
-    if (activeCenterTabId && scrollRef.current) {
-      const el = scrollRef.current.querySelector(`[data-tab-id="${activeCenterTabId}"]`)
+    if (activeTabId && scrollRef.current) {
+      const el = scrollRef.current.querySelector(`[data-tab-id="${activeTabId}"]`)
       el?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' })
     }
-  }, [activeCenterTabId])
+  }, [activeTabId])
 
-  if (centerTabs.length === 0) {
+  // Ширина стрипа: «Разделить» недоступна, если две колонки не помещаются.
+  useEffect(() => {
+    const el = rootRef.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        setStripWidth(entry.contentRect.width)
+      }
+    })
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+
+  const handleTabContextMenu = useCallback((event: React.MouseEvent, tabId: string) => {
+    event.preventDefault()
+    setMenu({ x: event.clientX, y: event.clientY, tabId })
+  }, [])
+
+  const closeMenu = useCallback(() => setMenu(null), [])
+
+  if (!pane || tabs.length === 0) {
     return null
   }
 
-  return (
-    <div className="flex shrink-0 items-center border-b border-border bg-background px-1">
-      <DndContext
-        sensors={sensors}
-        collisionDetection={closestCenter}
-        onDragStart={handleDragStart}
-        onDragEnd={handleDragEnd}
+  const canSplit =
+    tabs.length >= 2 &&
+    norm.centerPanes.length < 2 &&
+    (stripWidth === 0 || stripWidth >= CENTER_TWO_PANE_MIN_WIDTH)
+
+  const menuItems: CenterTabMenuEntry[] = menu
+    ? [
+        {
+          label: t('center.openInOtherPane'),
+          icon: 'layout-masonry',
+          onClick: () => openTabInOtherPane(menu.tabId),
+        },
+        {
+          label: t('center.closeTab'),
+          icon: 'close',
+          onClick: () => handleClose(menu.tabId),
+        },
+        ...(paneIndex > 0
+          ? [
+              'separator' as const,
+              {
+                label: t('center.closePane'),
+                icon: 'close',
+                destructive: true,
+                onClick: () => closePane(pane.id),
+              },
+            ]
+          : []),
+      ]
+    : []
+
+  const strip = (
+    <SortableContext items={tabs.map((tab) => tab.id)} strategy={horizontalListSortingStrategy}>
+      <div
+        ref={scrollRef}
+        onWheel={handleWheel}
+        className="tab-scroll-container flex flex-1 items-center gap-0.5 overflow-x-auto scrollbar-none"
       >
-        <SortableContext items={tabIds} strategy={horizontalListSortingStrategy}>
-          <div
-            ref={scrollRef}
-            onWheel={handleWheel}
-            className="tab-scroll-container flex flex-1 items-center gap-0.5 overflow-x-auto scrollbar-none"
-          >
-            {centerTabs.map((tab) => (
-              <SortableTab
-                key={tab.id}
-                tab={tab}
-                isActive={tab.id === activeCenterTabId}
-                onClose={handleClose}
-              />
-            ))}
-          </div>
-        </SortableContext>
-        <DragOverlay>
-          {activeDragTab && <DraggingTabOverlay tab={activeDragTab} />}
-        </DragOverlay>
-      </DndContext>
+        {tabs.map((tab) => (
+          <SortableTab
+            key={tab.id}
+            tab={tab}
+            isActive={tab.id === activeTabId}
+            onClose={handleClose}
+            onContextMenu={handleTabContextMenu}
+          />
+        ))}
+      </div>
+    </SortableContext>
+  )
+
+  return (
+    <div
+      ref={rootRef}
+      data-pane-tabs={pane.id}
+      className="flex shrink-0 items-center border-b border-border bg-background px-1"
+    >
+      {sharedDnd ? (
+        strip
+      ) : (
+        <DndContext
+          sensors={sensors}
+          collisionDetection={closestCenter}
+          onDragStart={handleDragStart}
+          onDragEnd={handleDragEnd}
+        >
+          {strip}
+          <DragOverlay>
+            {localDragTab && <DraggingTabOverlay tab={localDragTab} />}
+          </DragOverlay>
+        </DndContext>
+      )}
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <span className="inline-flex shrink-0">
+            <button
+              type="button"
+              data-action="split-pane"
+              aria-label={t('center.splitPane')}
+              disabled={!canSplit}
+              onClick={() => splitPane()}
+              className={cn(
+                'ml-1 flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors',
+                canSplit
+                  ? 'hover:bg-interactive-hover hover:text-foreground'
+                  : 'opacity-40 cursor-not-allowed',
+              )}
+            >
+              <Icon name="layout-masonry" className="size-4" />
+            </button>
+          </span>
+        </TooltipTrigger>
+        <TooltipContent>
+          {canSplit ? t('center.splitPane') : t('center.splitPaneHint')}
+        </TooltipContent>
+      </Tooltip>
+      {menu && (
+        <CenterTabMenu x={menu.x} y={menu.y} items={menuItems} onClose={closeMenu} />
+      )}
     </div>
   )
 }

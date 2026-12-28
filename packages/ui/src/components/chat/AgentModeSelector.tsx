@@ -5,6 +5,7 @@ import { useSessionsStore } from '@/stores/sessionsStore'
 import { useI18n } from '@/lib/i18n'
 import { useDevice } from '@/hooks/useDevice'
 import { useUIStore } from '@/stores/useUIStore'
+import { usePaneCompact } from '@/components/layout/PaneNarrowContext'
 import { useComposerSelection } from '@/lib/composerSelection'
 import { synthApi } from '@/lib/api/synthApi'
 import { resolveColor } from '@/lib/utils'
@@ -62,7 +63,9 @@ export function AgentModeSelector({ sessionId }: AgentModeSelectorProps) {
   const { t } = useI18n()
   const { deviceType } = useDevice()
   const centralNarrow = useUIStore((s) => s.centralNarrow)
-  const isMobile = deviceType !== 'desktop' || centralNarrow
+  // PROP-165: узкая колонка центра (две колонки) — тот же мобильный режим.
+  const paneCompact = usePaneCompact()
+  const isMobile = deviceType !== 'desktop' || centralNarrow || paneCompact
   const [open, setOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const triggerRef = useRef<HTMLButtonElement | null>(null)

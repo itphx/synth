@@ -151,7 +151,7 @@
     "packages/ui/src/components/chat/ChatMessage.tsx": 2349,
     "packages/ui/src/components/chat/ChatTab.tsx": 1465,
     "packages/ui/src/components/chat/MessageList.tsx": 1332,
-    "packages/ui/src/components/chat/ModelSelector.tsx": 1276,
+    "packages/ui/src/components/chat/ModelSelector.tsx": 1279,
     "packages/ui/src/components/panels/ProcessesTab.tsx": 1044,
     "packages/ui/src/components/panels/ProjectTab.tsx": 807,
     "packages/ui/src/components/panels/automation/AutomationTab.tsx": 991,
@@ -177,15 +177,15 @@
     "packages/ui/src/lib/api/projects.ts": 973,
     "packages/ui/src/lib/api/sessions.ts": 1206,
     "packages/ui/src/lib/api/synthApi.ts": 887,
-    "packages/ui/src/lib/i18n/messages/en.ts": 7531,
-    "packages/ui/src/lib/i18n/messages/ru.ts": 8449,
+    "packages/ui/src/lib/i18n/messages/en.ts": 7536,
+    "packages/ui/src/lib/i18n/messages/ru.ts": 8454,
     "packages/ui/src/lib/settings-catalog.ts": 3391,
     "packages/ui/src/lib/theme/cssGenerator.ts": 801,
     "packages/ui/src/stores/chatStore.ts": 1830,
     "packages/ui/src/stores/processesStore.ts": 939,
     "packages/ui/src/stores/transport/history.ts": 728,
     "packages/ui/src/stores/transportStore.ts": 387,
-    "packages/ui/src/stores/useUIStore.ts": 1089,
+    "packages/ui/src/stores/useUIStore.ts": 931,
     "scripts/offline-bundle.mjs": 1062,
     "scripts/security-gate.mjs": 927
   },
@@ -328,11 +328,11 @@
   "exceptions": {
     "packages/ui/src/lib/i18n/messages/ru.ts": {
       "reason": "Декларативный каталог переводов (плоская таблица ключ→строка), не логика. Делить по секциям можно, но тогда ключи перестанут быть видны одним поиском, а рост каталога и так виден в диффе.",
-      "ceiling": 8449
+      "ceiling": 8454
     },
     "packages/ui/src/lib/i18n/messages/en.ts": {
       "reason": "EN-пара каталога переводов: та же плоская таблица, что ru.ts, и должна оставаться с ним структурно симметричной (иначе расхождения переводов не видны при ревью).",
-      "ceiling": 7531
+      "ceiling": 7536
     },
     "packages/core/src/index.ts": {
       "reason": "Barrel публичного API пакета: список реэкспортов без логики. Делить на несколько barrel'ов — менять публичную точку входа @itphx/synth-core (ломающее изменение для потребителей).",

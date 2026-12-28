@@ -286,6 +286,14 @@ html.device-phone {
   --chat-pad-right: max(0.75rem, var(--synth-safe-area-right));
 }
 
+/* PROP-165: две колонки в центре — лента чата не упирается в разделитель
+   (в узкой колонке `.chat-column` занимает всю ширину панели, а десктопный
+   дефолт `--chat-pad-*` — 0). */
+[data-center-two-panes] [data-pane-column] {
+  --chat-pad-left: 0.75rem;
+  --chat-pad-right: 0.75rem;
+}
+
 html.device-tablet {
   --chat-column-width: min(100%, 48rem);
   --chat-pad-left: 1rem;
@@ -467,6 +475,15 @@ html.device-tablet .chat-composer {
   margin-right: 1rem;
 }
 
+/* PROP-165: узкая колонка центра (две колонки) — композер в мобильном режиме:
+   почти вся ширина колонки (как на телефоне), тулбар в один ряд со скроллом
+   и компактные кнопки (правила ниже). */
+[data-pane-narrow] .chat-composer {
+  width: calc(100% - 1.5rem);
+  margin-left: 0.75rem;
+  margin-right: 0.75rem;
+}
+
 .login-screen {
   height: 100%;
   overflow-y: auto;
@@ -596,10 +613,12 @@ html.pointer-coarse .chat-composer .chat-toolbar,
 html.device-phone .chat-composer .chat-toolbar,
 html.device-tablet .chat-composer .chat-toolbar,
 html.central-narrow .chat-composer .chat-toolbar,
+[data-pane-narrow] .chat-composer .chat-toolbar,
 html.pointer-coarse .chat-composer .chat-toolbar-actions,
 html.device-phone .chat-composer .chat-toolbar-actions,
 html.device-tablet .chat-composer .chat-toolbar-actions,
-html.central-narrow .chat-composer .chat-toolbar-actions {
+html.central-narrow .chat-composer .chat-toolbar-actions,
+[data-pane-narrow] .chat-composer .chat-toolbar-actions {
   flex-wrap: nowrap;
   overflow-x: auto;
   scrollbar-width: none;
@@ -610,10 +629,12 @@ html.pointer-coarse .chat-composer .chat-toolbar::-webkit-scrollbar,
 html.device-phone .chat-composer .chat-toolbar::-webkit-scrollbar,
 html.device-tablet .chat-composer .chat-toolbar::-webkit-scrollbar,
 html.central-narrow .chat-composer .chat-toolbar::-webkit-scrollbar,
+[data-pane-narrow] .chat-composer .chat-toolbar::-webkit-scrollbar,
 html.pointer-coarse .chat-composer .chat-toolbar-actions::-webkit-scrollbar,
 html.device-phone .chat-composer .chat-toolbar-actions::-webkit-scrollbar,
 html.device-tablet .chat-composer .chat-toolbar-actions::-webkit-scrollbar,
-html.central-narrow .chat-composer .chat-toolbar-actions::-webkit-scrollbar {
+html.central-narrow .chat-composer .chat-toolbar-actions::-webkit-scrollbar,
+[data-pane-narrow] .chat-composer .chat-toolbar-actions::-webkit-scrollbar {
   display: none;
 }
 
@@ -622,7 +643,8 @@ html.central-narrow .chat-composer .chat-toolbar-actions::-webkit-scrollbar {
 html.pointer-coarse .chat-composer button:not([role="switch"]):not([data-compact]),
 html.device-phone .chat-composer button:not([role="switch"]):not([data-compact]),
 html.device-tablet .chat-composer button:not([role="switch"]):not([data-compact]),
-html.central-narrow .chat-composer button:not([role="switch"]):not([data-compact]) {
+html.central-narrow .chat-composer button:not([role="switch"]):not([data-compact]),
+[data-pane-narrow] .chat-composer button:not([role="switch"]):not([data-compact]) {
   min-width: 1.75rem;
   min-height: 1.75rem;
   align-items: center;
@@ -634,7 +656,8 @@ html.central-narrow .chat-composer button:not([role="switch"]):not([data-compact
 html.pointer-coarse .chat-composer button svg,
 html.device-phone .chat-composer button svg,
 html.device-tablet .chat-composer button svg,
-html.central-narrow .chat-composer button svg {
+html.central-narrow .chat-composer button svg,
+[data-pane-narrow] .chat-composer button svg {
   width: 1rem;
   height: 1rem;
 }

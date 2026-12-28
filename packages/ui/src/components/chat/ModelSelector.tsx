@@ -6,6 +6,7 @@ import { useChatStore } from '@/stores/chatStore'
 import { useI18n } from '@/lib/i18n'
 import { useDevice } from '@/hooks/useDevice'
 import { useUIStore } from '@/stores/useUIStore'
+import { usePaneCompact } from '@/components/layout/PaneNarrowContext'
 import { useComposerSelection } from '@/lib/composerSelection'
 import { useSessionsStore } from '@/stores/sessionsStore'
 import { synthApi } from '@/lib/api/synthApi'
@@ -184,7 +185,9 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
   const { t } = useI18n()
   const { deviceType } = useDevice()
   const centralNarrow = useUIStore((s) => s.centralNarrow)
-  const isMobile = deviceType !== 'desktop' || centralNarrow
+  // PROP-165: узкая колонка центра (две колонки) — тот же мобильный режим.
+  const paneCompact = usePaneCompact()
+  const isMobile = deviceType !== 'desktop' || centralNarrow || paneCompact
   const [searchQuery, setSearchQuery] = useState('')
   const [open, setOpen] = useState(false)
   const [collapsedProviders, setCollapsedProviders] = useState<Set<string>>(new Set())

@@ -114,6 +114,7 @@ standalone + managed. Всё, что не войдёт, переносится �
 | [PROP-140](./arch_decisions/prop-140-mcp-executor-class.md) | Класс исполнителей MCP | 2027-03-31 | Пул-хост MCP-серверов, сторонние образы; упирается в миграцию на SDK v2 и discovery через probe-под |
 | [PROP-144](./arch_decisions/prop-144-mcp-events-extension.md) | MCP Events (SEP-3415) | 2027-03-31 | Расширение Final/Beta; требует protocol 2026-07-28 → миграция на SDK v2 и своя клиентская реализация; GitVerse MCP события не отдаёт |
 | [PROP-147](./arch_decisions/prop-147-external-secret-backends.md) | Внешние хранилища секретов | 2027-01-31 | Шов заложен (резолвер ссылок + `kindSpec.backend`/`path`); путь 1 — вид `external`, путь 2 — порт поверх внешнего KV |
+| [PROP-165](./arch_decisions/prop-165-workspace-two-columns-addon-panels.md) | Рабочая область: две колонки вкладок и UI-панели аддонов | 2027-01-31 | Решения владельца 2026-12-17; прокси `/api/v2/addons/:name/ui/*` + мост postMessage; этапы 1–4 |
 
 **Триаж на 2026-12-11:** принято — PROP-100 ([ADR-158](./arch_decisions/adr-158-egress-pinned-address.md));
 поглощено — PROP-066 ([ADR-159](./arch_decisions/adr-159-docs-gates.md)); icebox — PROP-053;

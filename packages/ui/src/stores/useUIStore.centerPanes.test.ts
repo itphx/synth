@@ -1,0 +1,486 @@
+import { describe, it, expect, beforeEach, vi } from 'vitest'
+
+// persist (zustand) захватывает localStorage при импорте стора — заглушка до импорта.
+const storage = vi.hoisted(() => {
+  const data = new Map<string, string>()
+  const ls = {
+    getItem: (k: string) => data.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      data.set(k, v)
+    },
+    removeItem: (k: string) => {
+      data.delete(k)
+    },
+    clear: () => {
+      data.clear()
+    },
+  }
+  Object.defineProperty(globalThis, 'localStorage', { value: ls, configurable: true })
+  if (typeof window !== 'undefined') {
+    Object.defineProperty(window, 'localStorage', { value: ls, configurable: true })
+  }
+  return ls
+})
+
+import { useUIStore, type CenterTab } from './useUIStore'
+import { CENTER_PANE_1, CENTER_PANE_2, normalizeCenterPanes } from './centerTabs'
+
+const tab = (id: string, title = id): CenterTab => ({
+  id,
+  type: 'chat',
+  title,
+  data: { sessionId: id },
+})
+
+const fileTab = (id: string, filePath: string): CenterTab => ({
+  id,
+  type: 'file-viewer',
+  title: filePath.split('/').pop() ?? filePath,
+  data: { projectId: 'p1', filePath },
+})
+
+function reset(): void {
+  storage.clear()
+  useUIStore.setState({
+    centerTabs: [],
+    activeCenterTabId: null,
+    centerPanes: [{ id: CENTER_PANE_1, tabIds: [], activeTabId: null }],
+    activePaneId: CENTER_PANE_1,
+    centerPaneRatio: 0.5,
+    selectedProjectId: null,
+    mobileLeftOpen: false,
+    mobileLeftPinned: false,
+  })
+}
+
+async function rehydrateWith(state: Record<string, unknown>): Promise<void> {
+  storage.setItem('synth-ui-settings', JSON.stringify({ state, version: 0 }))
+  await useUIStore.persist.rehydrate()
+}
+
+describe('useUIStore — миграция и валидация колонок (PROP-165)', () => {
+  beforeEach(() => reset())
+
+  it('старое persisted-состояние без centerPanes → одна колонка со всеми вкладками', async () => {
+    await rehydrateWith({
+      centerTabs: [tab('chat-1'), tab('chat-2')],
+      activeCenterTabId: 'chat-2',
+    })
+
+    const s = useUIStore.getState()
+    expect(s.centerPanes).toEqual([
+      { id: CENTER_PANE_1, tabIds: ['chat-1', 'chat-2'], activeTabId: 'chat-2' },
+    ])
+    expect(s.activePaneId).toBe(CENTER_PANE_1)
+    expect(s.activeCenterTabId).toBe('chat-2')
+    expect(s.centerPaneRatio).toBe(0.5)
+  })
+
+  it('валидация: несуществующие id, дубли, третья колонка, чужой activeTabId, ratio', async () => {
+    await rehydrateWith({
+      centerTabs: [tab('a'), tab('b'), tab('c')],
+      activeCenterTabId: 'c',
+      centerPanes: [
+        { id: 'pane-1', tabIds: ['a', 'ghost'], activeTabId: 'ghost' },
+        { id: 'pane-2', tabIds: ['b', 'a'], activeTabId: 'a' },
+        { id: 'pane-3', tabIds: ['c'], activeTabId: 'c' },
+      ],
+      activePaneId: 'missing',
+      centerPaneRatio: 5,
+    })
+
+    const s = useUIStore.getState()
+    expect(s.centerPanes).toHaveLength(2)
+    // ghost выкинут, дубль `a` во второй колонке выкинут, `c` дописан в первую.
+    expect(s.centerPanes[0]).toEqual({ id: 'pane-1', tabIds: ['a', 'c'], activeTabId: 'c' })
+    expect(s.centerPanes[1]).toEqual({ id: 'pane-2', tabIds: ['b'], activeTabId: 'b' })
+    expect(s.activePaneId).toBe('pane-1')
+    expect(s.activeCenterTabId).toBe('c')
+    expect(s.centerPaneRatio).toBe(0.8)
+  })
+
+  it('валидация: ratio ниже минимума зажимается в 0.2, мусор — в 0.5', async () => {
+    await rehydrateWith({ centerTabs: [], centerPaneRatio: 0.01 })
+    expect(useUIStore.getState().centerPaneRatio).toBe(0.2)
+
+    await rehydrateWith({ centerTabs: [], centerPaneRatio: 'wide' })
+    expect(useUIStore.getState().centerPaneRatio).toBe(0.5)
+  })
+
+  it('валидация: пустая вторая колонка не живёт, активная — существующая', async () => {
+    await rehydrateWith({
+      centerTabs: [tab('a')],
+      activeCenterTabId: 'a',
+      centerPanes: [
+        { id: 'pane-1', tabIds: ['a'], activeTabId: 'a' },
+        { id: 'pane-2', tabIds: [], activeTabId: null },
+      ],
+      activePaneId: 'pane-2',
+    })
+
+    const s = useUIStore.getState()
+    expect(s.centerPanes).toEqual([{ id: 'pane-1', tabIds: ['a'], activeTabId: 'a' }])
+    expect(s.activePaneId).toBe('pane-1')
+    expect(s.activeCenterTabId).toBe('a')
+  })
+
+  it('normalizeCenterPanes: вкладки вне колонок дописываются в первую', () => {
+    const norm = normalizeCenterPanes(
+      [{ id: 'pane-1', tabIds: ['a'], activeTabId: 'a' }],
+      [tab('a'), tab('b')],
+      'a',
+      'pane-1',
+    )
+    expect(norm.centerPanes[0].tabIds).toEqual(['a', 'b'])
+  })
+
+  it('новые поля входят в partialize', () => {
+    useUIStore.setState({
+      centerPanes: [
+        { id: 'pane-1', tabIds: ['a'], activeTabId: 'a' },
+        { id: 'pane-2', tabIds: ['b'], activeTabId: 'b' },
+      ],
+      activePaneId: 'pane-2',
+      centerPaneRatio: 0.4,
+    })
+    const partialize = useUIStore.persist.getOptions().partialize
+    const persisted = partialize!(useUIStore.getState()) as Record<string, unknown>
+    expect(persisted.centerPanes).toHaveLength(2)
+    expect(persisted.activePaneId).toBe('pane-2')
+    expect(persisted.centerPaneRatio).toBe(0.4)
+  })
+})
+
+describe('useUIStore — openTab и колонки', () => {
+  beforeEach(() => reset())
+
+  it('новая вкладка добавляется в активную колонку и становится активной', () => {
+    useUIStore.getState().openTab(tab('a'))
+    useUIStore.getState().openTab(tab('b'))
+
+    const s = useUIStore.getState()
+    expect(s.centerPanes).toEqual([
+      { id: CENTER_PANE_1, tabIds: ['a', 'b'], activeTabId: 'b' },
+    ])
+    expect(s.activeCenterTabId).toBe('b')
+  })
+
+  it('новая вкладка при двух колонках идёт в активную колонку', () => {
+    useUIStore.getState().openTab(tab('a'))
+    useUIStore.getState().openTab(tab('b'))
+    useUIStore.getState().splitPane('b')
+    useUIStore.getState().openTab(tab('c'))
+
+    const s = useUIStore.getState()
+    expect(s.centerPanes[0].tabIds).toEqual(['a'])
+    expect(s.centerPanes[1].tabIds).toEqual(['b', 'c'])
+    expect(s.activePaneId).toBe(CENTER_PANE_2)
+    expect(s.activeCenterTabId).toBe('c')
+  })
+
+  it('открытие существующей вкладки из другой колонки — фокус и переключение колонки', () => {
+    useUIStore.getState().openTab(tab('a', 'A'))
+    useUIStore.getState().openTab(tab('b', 'B'))
+    useUIStore.getState().splitPane('b')
+    expect(useUIStore.getState().activePaneId).toBe(CENTER_PANE_2)
+
+    useUIStore.getState().openTab(tab('a', 'A2'))
+
+    const s = useUIStore.getState()
+    expect(s.activePaneId).toBe(CENTER_PANE_1)
+    expect(s.centerPanes[0].activeTabId).toBe('a')
+    expect(s.activeCenterTabId).toBe('a')
+    expect(s.centerTabs.find((t) => t.id === 'a')?.title).toBe('A2')
+    expect(s.centerTabs).toHaveLength(2)
+  })
+})
+
+describe('useUIStore — closeTab и колонки', () => {
+  beforeEach(() => reset())
+
+  it('закрытие активной вкладки колонки активирует соседнюю в этой колонке', () => {
+    useUIStore.getState().openTab(tab('a'))
+    useUIStore.getState().openTab(tab('b'))
+    useUIStore.getState().openTab(tab('c'))
+    useUIStore.getState().setActiveCenterTab('b')
+
+    useUIStore.getState().closeTab('b')
+
+    const s = useUIStore.getState()
+    expect(s.centerPanes[0].tabIds).toEqual(['a', 'c'])
+    expect(s.centerPanes[0].activeTabId).toBe('c')
+    expect(s.activeCenterTabId).toBe('c')
+  })
+
+  it('опустевшая вторая колонка удаляется, активной становится первая', () => {
+    useUIStore.getState().openTab(tab('a'))
+    useUIStore.getState().openTab(tab('b'))
+    useUIStore.getState().splitPane('b')
+
+    useUIStore.getState().closeTab('b')
+
+    const s = useUIStore.getState()
+    expect(s.centerPanes).toEqual([
+      { id: CENTER_PANE_1, tabIds: ['a'], activeTabId: 'a' },
+    ])
+    expect(s.activePaneId).toBe(CENTER_PANE_1)
+    expect(s.activeCenterTabId).toBe('a')
+  })
+
+  it('закрытие последней вкладки: одна пустая колонка, activeTabId null', () => {
+    useUIStore.getState().openTab(tab('a'))
+    useUIStore.getState().openTab(tab('b'))
+    useUIStore.getState().splitPane('b')
+    useUIStore.getState().closeTab('b')
+    useUIStore.getState().closeTab('a')
+
+    const s = useUIStore.getState()
+    expect(s.centerPanes).toEqual([
+      { id: CENTER_PANE_1, tabIds: [], activeTabId: null },
+    ])
+    expect(s.activeCenterTabId).toBeNull()
+  })
+})
+
+describe('useUIStore — splitPane / openTabInOtherPane / moveTabToPane / closePane', () => {
+  beforeEach(() => reset())
+
+  it('splitPane переносит активную вкладку во вторую колонку', () => {
+    useUIStore.getState().openTab(tab('a'))
+    useUIStore.getState().openTab(tab('b'))
+
+    useUIStore.getState().splitPane()
+
+    const s = useUIStore.getState()
+    expect(s.centerPanes).toEqual([
+      { id: CENTER_PANE_1, tabIds: ['a'], activeTabId: 'a' },
+      { id: CENTER_PANE_2, tabIds: ['b'], activeTabId: 'b' },
+    ])
+    expect(s.activePaneId).toBe(CENTER_PANE_2)
+    expect(s.activeCenterTabId).toBe('b')
+  })
+
+  it('splitPane с одной вкладкой — no-op', () => {
+    useUIStore.getState().openTab(tab('a'))
+    useUIStore.getState().splitPane()
+    expect(useUIStore.getState().centerPanes).toHaveLength(1)
+  })
+
+  it('splitPane при уже двух колонках — no-op', () => {
+    useUIStore.getState().openTab(tab('a'))
+    useUIStore.getState().openTab(tab('b'))
+    useUIStore.getState().splitPane()
+    const before = useUIStore.getState().centerPanes
+    useUIStore.getState().splitPane('a')
+    expect(useUIStore.getState().centerPanes).toBe(before)
+  })
+
+  it('openTabInOtherPane создаёт вторую колонку и переносит вкладку', () => {
+    useUIStore.getState().openTab(tab('a'))
+    useUIStore.getState().openTab(tab('b'))
+
+    useUIStore.getState().openTabInOtherPane('a')
+
+    const s = useUIStore.getState()
+    expect(s.centerPanes).toEqual([
+      { id: CENTER_PANE_1, tabIds: ['b'], activeTabId: 'b' },
+      { id: CENTER_PANE_2, tabIds: ['a'], activeTabId: 'a' },
+    ])
+    expect(s.activePaneId).toBe(CENTER_PANE_2)
+    expect(s.activeCenterTabId).toBe('a')
+  })
+
+  it('openTabInOtherPane при двух колонках переносит вкладку в соседнюю', () => {
+    useUIStore.getState().openTab(tab('a'))
+    useUIStore.getState().openTab(tab('b'))
+    useUIStore.getState().splitPane('b')
+    // pane-1 [a], pane-2 [b], активна pane-2
+
+    useUIStore.getState().openTabInOtherPane('b')
+
+    const s = useUIStore.getState()
+    expect(s.centerPanes).toEqual([
+      { id: CENTER_PANE_1, tabIds: ['a', 'b'], activeTabId: 'b' },
+    ])
+    expect(s.activePaneId).toBe(CENTER_PANE_1)
+    expect(s.activeCenterTabId).toBe('b')
+  })
+
+  it('moveTabToPane переносит вкладку и активирует её в целевой колонке', () => {
+    useUIStore.getState().openTab(tab('a'))
+    useUIStore.getState().openTab(tab('b'))
+    useUIStore.getState().openTab(tab('c'))
+    useUIStore.getState().splitPane('c')
+    // pane-1 [a, b], pane-2 [c]
+
+    useUIStore.getState().moveTabToPane('a', CENTER_PANE_2)
+
+    const s = useUIStore.getState()
+    expect(s.centerPanes).toEqual([
+      { id: CENTER_PANE_1, tabIds: ['b'], activeTabId: 'b' },
+      { id: CENTER_PANE_2, tabIds: ['c', 'a'], activeTabId: 'a' },
+    ])
+    expect(s.activePaneId).toBe(CENTER_PANE_2)
+    expect(s.activeCenterTabId).toBe('a')
+  })
+
+  it('moveTabToPane: опустевшая исходная колонка удаляется', () => {
+    useUIStore.getState().openTab(tab('a'))
+    useUIStore.getState().openTab(tab('b'))
+    useUIStore.getState().splitPane('b')
+    // pane-1 [a], pane-2 [b]
+
+    useUIStore.getState().moveTabToPane('a', CENTER_PANE_2)
+
+    const s = useUIStore.getState()
+    expect(s.centerPanes).toEqual([
+      { id: CENTER_PANE_2, tabIds: ['b', 'a'], activeTabId: 'a' },
+    ])
+    expect(s.activePaneId).toBe(CENTER_PANE_2)
+    expect(s.activeCenterTabId).toBe('a')
+  })
+
+  it('closePane переносит вкладки в другую колонку, активной становится вкладка закрытой', () => {
+    useUIStore.getState().openTab(tab('a'))
+    useUIStore.getState().openTab(tab('b'))
+    useUIStore.getState().openTab(tab('c'))
+    useUIStore.getState().openTab(tab('d'))
+    useUIStore.getState().splitPane('d')
+    // pane-1 [a, b, c], pane-2 [d]
+    useUIStore.getState().setPaneActiveTab(CENTER_PANE_2, 'd')
+
+    useUIStore.getState().closePane(CENTER_PANE_2)
+
+    const s = useUIStore.getState()
+    expect(s.centerPanes).toEqual([
+      { id: CENTER_PANE_1, tabIds: ['a', 'b', 'c', 'd'], activeTabId: 'd' },
+    ])
+    expect(s.activePaneId).toBe(CENTER_PANE_1)
+    expect(s.activeCenterTabId).toBe('d')
+  })
+
+  it('closePane первой колонки: вкладки дописываются во вторую, активна вкладка закрытой', () => {
+    useUIStore.getState().openTab(tab('a'))
+    useUIStore.getState().openTab(tab('b'))
+    useUIStore.getState().openTab(tab('c'))
+    useUIStore.getState().splitPane('c')
+    // pane-1 [a, b], pane-2 [c]
+    useUIStore.getState().setPaneActiveTab(CENTER_PANE_1, 'b')
+
+    useUIStore.getState().closePane(CENTER_PANE_1)
+
+    const s = useUIStore.getState()
+    expect(s.centerPanes).toEqual([
+      { id: CENTER_PANE_2, tabIds: ['c', 'a', 'b'], activeTabId: 'b' },
+    ])
+    expect(s.activePaneId).toBe(CENTER_PANE_2)
+    expect(s.activeCenterTabId).toBe('b')
+  })
+
+  it('setActivePane и setPaneActiveTab синхронизируют activeCenterTabId', () => {
+    useUIStore.getState().openTab(tab('a'))
+    useUIStore.getState().openTab(tab('b'))
+    useUIStore.getState().splitPane('b')
+    // pane-1 [a], pane-2 [b], активна pane-2
+
+    useUIStore.getState().setActivePane(CENTER_PANE_1)
+    expect(useUIStore.getState().activePaneId).toBe(CENTER_PANE_1)
+    expect(useUIStore.getState().activeCenterTabId).toBe('a')
+
+    useUIStore.getState().setPaneActiveTab(CENTER_PANE_2, 'b')
+    expect(useUIStore.getState().centerPanes[1].activeTabId).toBe('b')
+    // активная колонка не сменилась — activeCenterTabId прежний
+    expect(useUIStore.getState().activeCenterTabId).toBe('a')
+  })
+})
+
+describe('useUIStore — reorderTabs / remapFileTabs / ratio', () => {
+  beforeEach(() => reset())
+
+  it('reorderTabs переставляет вкладки в пределах активной колонки', () => {
+    useUIStore.getState().openTab(tab('a'))
+    useUIStore.getState().openTab(tab('b'))
+    useUIStore.getState().openTab(tab('c'))
+    useUIStore.getState().splitPane('c')
+    // pane-1 [a, b], pane-2 [c], активна pane-2
+    useUIStore.getState().setActivePane(CENTER_PANE_1)
+
+    useUIStore.getState().reorderTabs(0, 1)
+
+    const s = useUIStore.getState()
+    expect(s.centerPanes[0].tabIds).toEqual(['b', 'a'])
+    expect(s.centerPanes[1].tabIds).toEqual(['c'])
+  })
+
+  it('reorderPaneTabs переставляет вкладки указанной колонки', () => {
+    useUIStore.getState().openTab(tab('a'))
+    useUIStore.getState().openTab(tab('b'))
+    useUIStore.getState().openTab(tab('c'))
+    useUIStore.getState().splitPane('c')
+    // pane-1 [a, b], pane-2 [c]
+
+    useUIStore.getState().reorderPaneTabs(CENTER_PANE_1, 1, 0)
+
+    expect(useUIStore.getState().centerPanes[0].tabIds).toEqual(['b', 'a'])
+  })
+
+  it('remapFileTabs обновляет id вкладок в колонках и активные вкладки', () => {
+    useUIStore.setState({
+      centerTabs: [fileTab('file-p1/a.txt', 'a.txt'), fileTab('file-p1/b.txt', 'b.txt')],
+      activeCenterTabId: 'file-p1/b.txt',
+      centerPanes: [
+        { id: CENTER_PANE_1, tabIds: ['file-p1/a.txt'], activeTabId: 'file-p1/a.txt' },
+        { id: CENTER_PANE_2, tabIds: ['file-p1/b.txt'], activeTabId: 'file-p1/b.txt' },
+      ],
+      activePaneId: CENTER_PANE_2,
+    })
+
+    useUIStore.getState().remapFileTabs('p1', 'a.txt', 'p1', 'c.txt')
+
+    const s = useUIStore.getState()
+    expect(s.centerPanes[0]).toEqual({
+      id: CENTER_PANE_1,
+      tabIds: ['file-p1/c.txt'],
+      activeTabId: 'file-p1/c.txt',
+    })
+    expect(s.centerPanes[1]).toEqual({
+      id: CENTER_PANE_2,
+      tabIds: ['file-p1/b.txt'],
+      activeTabId: 'file-p1/b.txt',
+    })
+    expect(s.activeCenterTabId).toBe('file-p1/b.txt')
+  })
+
+  it('remapFileTabs: активная вкладка перемапленной колонки переводится на новый id', () => {
+    useUIStore.setState({
+      centerTabs: [fileTab('file-p1/a.txt', 'a.txt'), tab('chat-1')],
+      activeCenterTabId: 'file-p1/a.txt',
+      centerPanes: [
+        { id: CENTER_PANE_1, tabIds: ['file-p1/a.txt'], activeTabId: 'file-p1/a.txt' },
+        { id: CENTER_PANE_2, tabIds: ['chat-1'], activeTabId: 'chat-1' },
+      ],
+      activePaneId: CENTER_PANE_1,
+    })
+
+    useUIStore.getState().remapFileTabs('p1', 'a.txt', 'p1', 'c.txt')
+
+    const s = useUIStore.getState()
+    expect(s.centerPanes[0].tabIds).toEqual(['file-p1/c.txt'])
+    expect(s.centerPanes[0].activeTabId).toBe('file-p1/c.txt')
+    expect(s.activeCenterTabId).toBe('file-p1/c.txt')
+  })
+
+  it('setCenterPaneRatio зажимает значение в 0.2…0.8', () => {
+    useUIStore.getState().setCenterPaneRatio(0.1)
+    expect(useUIStore.getState().centerPaneRatio).toBe(0.2)
+
+    useUIStore.getState().setCenterPaneRatio(0.95)
+    expect(useUIStore.getState().centerPaneRatio).toBe(0.8)
+
+    useUIStore.getState().setCenterPaneRatio(0.35)
+    expect(useUIStore.getState().centerPaneRatio).toBe(0.35)
+
+    useUIStore.getState().setCenterPaneRatio(Number.NaN)
+    expect(useUIStore.getState().centerPaneRatio).toBe(0.5)
+  })
+})

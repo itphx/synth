@@ -1,10 +1,17 @@
 import { useCallback, useRef } from 'react'
+import { cn } from '@/lib/utils'
 
 interface ResizeHandleProps {
   position: 'left' | 'right'
   onResize: (delta: number) => void
   onResizeStart?: () => void
   onResizeEnd?: () => void
+  /**
+   * Доп. классы позиционирования/ширины. По умолчанию — полоса 3px у края
+   * (боковые панели); сплиттер центра передаёт `inset-x-0 w-full`, чтобы
+   * подсветка при наведении покрывала всю его ширину (PROP-165).
+   */
+  className?: string
 }
 
 export const ResizeHandle = ({
@@ -12,6 +19,7 @@ export const ResizeHandle = ({
   onResize,
   onResizeStart,
   onResizeEnd,
+  className,
 }: ResizeHandleProps) => {
   const isResizingRef = useRef(false)
   const activePointerIdRef = useRef<number | null>(null)
@@ -56,9 +64,11 @@ export const ResizeHandle = ({
 
   return (
     <div
-      className={`absolute top-0 h-full w-[0.1875rem] cursor-col-resize hover:bg-primary transition-colors ${
-        position === 'right' ? 'right-0' : 'left-0'
-      }`}
+      className={cn(
+        'absolute top-0 h-full w-[0.1875rem] cursor-col-resize hover:bg-primary transition-colors',
+        position === 'right' ? 'right-0' : 'left-0',
+        className,
+      )}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}

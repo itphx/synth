@@ -8,8 +8,16 @@ import {
 } from '@/lib/terminalPreferences'
 import { profileService } from '@/lib/api/profileService'
 import type { MermaidMode } from '@/lib/markdown/mermaid'
-import { useFilesStore } from './filesStore'
-import type { FileViewMode } from '@/lib/fileTabs'
+import {
+  CENTER_PANE_1,
+  DEFAULT_CENTER_PANE_RATIO,
+  clampCenterPaneRatio,
+  createDefaultCenterPane,
+  normalizeCenterPanes,
+  type CenterPane,
+  type CenterTab,
+} from './centerTabs'
+import { createCenterTabsActions } from './centerTabsActions'
 import {
   applyChatScale,
   applyUiScale,
@@ -98,55 +106,7 @@ interface RightPanelState {
 /** Ключ-обёртка сворачивания блока «Другие проекты» в левой панели (Files/Git). */
 export const OTHER_PROJECTS_COLLAPSE_KEY = '__others__'
 
-export type CenterTabType =
-  | 'chat'
-  | 'file-viewer'
-  | 'file-editor'
-  | 'commit-detail'
-  | 'pipeline'
-  | 'pipeline-run'
-  // PROP-132: вкладка терминала (интерактивная shell-сессия).
-  | 'terminal'
-  // Экран «Вывод процесса» (per-run: лог фонового прогона).
-  | 'process-log'
-  // ADR-076 (этап 1): diff рабочего дерева (файл / сводный / индекс).
-  | 'git-diff'
-
-export interface CenterTab {
-  id: string
-  type: CenterTabType
-  title: string
-  data: {
-    sessionId?: string
-    filePath?: string
-    projectId?: string
-    commitHash?: string
-    repoPath?: string
-    /** ADR-101: id пайплайна проекта (вкладка «Пайплайн»). */
-    pipelineId?: string
-    /** ADR-101: id прогона пайплайна (вкладка «Прогон»). */
-    runId?: string
-    /** PROP-132: id терминала (вкладка «Терминал»). */
-    terminalId?: string
-    /** id фонового прогона (вкладка «Вывод процесса»). */
-    processRunId?: string
-    /** ADR-111 §detach: id **блокирующего** прогона (вкладка live-лога). */
-    blockingRunId?: string
-    /** Заголовок блокирующего прогона (когда записи уже нет в снимке). */
-    blockingRunTitle?: string
-    /** ADR-076 (этап 1): путь файла относительно корня репозитория (`git-diff`). */
-    gitPath?: string
-    /** ADR-076 (этап 1): diff индекса (staged) вместо рабочего дерева. */
-    gitStaged?: boolean
-    /**
-     * Режим файловой вкладки (`file-viewer`): просмотр, исходник или
-     * изменения. Источник истины — данные вкладки, поэтому «открыть в diff»
-     * из дерева/панели Git переключает уже открытую вкладку.
-     */
-    viewMode?: FileViewMode
-  }
-  editingState?: 'idle' | 'dirty' | 'saving' | 'saved' | 'error'
-}
+export type { CenterPane, CenterTab, CenterTabType } from './centerTabs'
 
 export type StatusType = 'info' | 'warning' | 'error' | 'success' | 'stream'
 
@@ -354,6 +314,11 @@ interface UIStore {
 
   centerTabs: CenterTab[]
   activeCenterTabId: string | null
+  /** Колонки рабочей области (1–2) — PROP-165. */
+  centerPanes: CenterPane[]
+  activePaneId: string
+  /** Доля первой колонки (clamp 0.2…0.8). */
+  centerPaneRatio: number
   openTab: (tab: CenterTab) => void
   updateTabTitle: (tabId: string, newTitle: string) => void
   /**
@@ -366,6 +331,14 @@ interface UIStore {
   closeTab: (tabId: string) => void
   setActiveCenterTab: (tabId: string) => void
   reorderTabs: (fromIndex: number, toIndex: number) => void
+  reorderPaneTabs: (paneId: string, fromIndex: number, toIndex: number) => void
+  splitPane: (tabId?: string) => void
+  openTabInOtherPane: (tabId: string) => void
+  moveTabToPane: (tabId: string, targetPaneId: string) => void
+  closePane: (paneId: string) => void
+  setActivePane: (paneId: string) => void
+  setPaneActiveTab: (paneId: string, tabId: string) => void
+  setCenterPaneRatio: (ratio: number) => void
   /** Прозрачно перевести вкладки viewer/editor с путём sourcePath (и потомками) на targetPath. */
   remapFileTabs: (
     sourceProjectId: string,
@@ -669,169 +642,11 @@ export const useUIStore = create<UIStore>()(
 
       centerTabs: [],
       activeCenterTabId: null,
+      centerPanes: [createDefaultCenterPane()],
+      activePaneId: CENTER_PANE_1,
+      centerPaneRatio: DEFAULT_CENTER_PANE_RATIO,
 
-      openTab: (tab) =>
-        set((state) => {
-          const existingIdx = state.centerTabs.findIndex((t) => t.id === tab.id)
-          // Переход в сессионный контекст снимает выделение проекта.
-          const selectedProjectId =
-            tab.type === 'chat' && tab.data?.sessionId ? null : state.selectedProjectId
-          if (existingIdx >= 0) {
-            const nextTabs = [...state.centerTabs]
-            const existing = nextTabs[existingIdx]!
-            // Данные сливаются: повторное открытие файла с `viewMode: 'diff'`
-            // переключает режим открытой вкладки, но не теряет остальные
-            // ключи (например, `terminalId` у вкладки сессии).
-            nextTabs[existingIdx] = {
-              ...existing,
-              title: tab.title,
-              data: { ...existing.data, ...tab.data },
-            }
-            return {
-              centerTabs: nextTabs,
-              activeCenterTabId: tab.id,
-              // Закреплённая панель навигацией не закрывается: она док, а не оверлей.
-              mobileLeftOpen: state.mobileLeftPinned ? state.mobileLeftOpen : false,
-              selectedProjectId,
-            }
-          }
-          return {
-            centerTabs: [...state.centerTabs, tab],
-            activeCenterTabId: tab.id,
-            mobileLeftOpen: state.mobileLeftPinned ? state.mobileLeftOpen : false,
-            selectedProjectId,
-          }
-        }),
-
-      updateTabTitle: (tabId, newTitle) =>
-        set((state) => ({
-          centerTabs: state.centerTabs.map((t) =>
-            t.id === tabId ? { ...t, title: newTitle } : t
-          ),
-        })),
-
-      updateTabData: (tabId, data) =>
-        set((state) => ({
-          centerTabs: state.centerTabs.map((t) =>
-            t.id === tabId ? { ...t, data: { ...t.data, ...data } } : t
-          ),
-        })),
-
-      setTabEditingState: (tabId, editingState) =>
-        set((state) => ({
-          centerTabs: state.centerTabs.map((t) =>
-            t.id === tabId ? { ...t, editingState } : t
-          ),
-        })),
-
-      closeTab: (tabId) => {
-        // Закрываем файловую вкладку — убираем её черновик, чтобы он не «залипал».
-        const tab = get().centerTabs.find((t) => t.id === tabId)
-        if (
-          (tab?.type === 'file-editor' || tab?.type === 'file-viewer') &&
-          tab.data.projectId &&
-          tab.data.filePath
-        ) {
-          useFilesStore.getState().clearDraft(tab.data.projectId, tab.data.filePath)
-        }
-        set((state) => {
-          const idx = state.centerTabs.findIndex((t) => t.id === tabId)
-          const nextTabs = state.centerTabs.filter((t) => t.id !== tabId)
-          let nextActive = state.activeCenterTabId
-          if (state.activeCenterTabId === tabId) {
-            if (nextTabs.length === 0) {
-              nextActive = null
-            } else {
-              const newIdx = Math.min(idx, nextTabs.length - 1)
-              nextActive = nextTabs[newIdx].id
-            }
-          }
-          return { centerTabs: nextTabs, activeCenterTabId: nextActive }
-        })
-      },
-
-      setActiveCenterTab: (tabId) =>
-        set((state) => {
-          const tab = state.centerTabs.find((t) => t.id === tabId)
-          // Переключение на сессию снимает выделение проекта.
-          const selectedProjectId =
-            tab?.type === 'chat' && tab.data?.sessionId ? null : state.selectedProjectId
-          return { activeCenterTabId: tabId, selectedProjectId }
-        }),
-
-      reorderTabs: (fromIndex, toIndex) =>
-        set((state) => {
-          const tabs = [...state.centerTabs]
-          const [moved] = tabs.splice(fromIndex, 1)
-          tabs.splice(toIndex, 0, moved!)
-          return { centerTabs: tabs }
-        }),
-
-      remapFileTabs: (sourceProjectId, sourcePath, targetProjectId, targetPath) =>
-        set((state) => {
-          // 1. Собрать ремап затронутых вкладок viewer/editor.
-          const remapped = new Map<string, CenterTab>()
-          const newIds = new Set<string>()
-          for (const tab of state.centerTabs) {
-            if (tab.type !== 'file-viewer' && tab.type !== 'file-editor') continue
-            const { projectId, filePath } = tab.data
-            if (projectId !== sourceProjectId || !filePath) continue
-            const isSelf = filePath === sourcePath
-            const isDescendant = filePath.startsWith(`${sourcePath}/`)
-            if (!isSelf && !isDescendant) continue
-            const rest = filePath.slice(sourcePath.length) // '' или '/...'
-            const newFilePath = `${targetPath}${rest}`
-            const prefix = tab.type === 'file-editor' ? 'edit' : 'file'
-            const newId = `${prefix}-${targetProjectId}/${newFilePath}`
-            if (newId === tab.id && projectId === targetProjectId && filePath === newFilePath) continue
-            remapped.set(tab.id, {
-              ...tab,
-              id: newId,
-              title: newFilePath.split('/').pop() ?? newFilePath,
-              data: { ...tab.data, projectId: targetProjectId, filePath: newFilePath },
-            })
-            newIds.add(newId)
-          }
-          if (remapped.size === 0) return state
-
-          // 2. Чужие (не перемапленные) вкладки, чей id занят перемапленной,
-          // удаляем — их файл перезаписан/перенесён; приоритет у перемапленной
-          // (сохраняются её editingState и черновик).
-          let nextActive = state.activeCenterTabId
-          const removedIds = new Set<string>()
-          const centerTabs: CenterTab[] = []
-          for (const tab of state.centerTabs) {
-            const mapped = remapped.get(tab.id)
-            if (mapped) {
-              centerTabs.push(mapped)
-              continue
-            }
-            if (newIds.has(tab.id)) {
-              removedIds.add(tab.id)
-              continue
-            }
-            centerTabs.push(tab)
-          }
-
-          // 3. Активная вкладка: перемапленную — перевести на новый id; если
-          // активной была удалённая чужая — ею становится перемапленная с тем же id.
-          if (state.activeCenterTabId && remapped.has(state.activeCenterTabId)) {
-            nextActive = remapped.get(state.activeCenterTabId)!.id
-          } else if (nextActive && removedIds.has(nextActive)) {
-            for (const mapped of remapped.values()) {
-              if (mapped.id === nextActive) {
-                nextActive = mapped.id
-                break
-              }
-            }
-          }
-
-          if (centerTabs.length === state.centerTabs.length
-            && centerTabs.every((tab, i) => tab === state.centerTabs[i])) {
-            return state
-          }
-          return { centerTabs, activeCenterTabId: nextActive }
-        }),
+      ...createCenterTabsActions(set, get),
 
       transportMode: 'auto',
       setTransportMode: (mode: TransportMode) => {
@@ -1008,6 +823,9 @@ export const useUIStore = create<UIStore>()(
         rightPanelTab: state.rightPanelTab,
         centerTabs: state.centerTabs,
         activeCenterTabId: state.activeCenterTabId,
+        centerPanes: state.centerPanes,
+        activePaneId: state.activePaneId,
+        centerPaneRatio: state.centerPaneRatio,
         collapsedProjects: [...state.collapsedProjects],
         onlyActiveProject: state.onlyActiveProject,
         settingsShowAdvanced: state.settingsShowAdvanced,
@@ -1024,6 +842,27 @@ export const useUIStore = create<UIStore>()(
       }),
       merge: (persisted, current) => {
         const p = persisted as Record<string, unknown> | undefined
+        const centerTabs = Array.isArray(p?.centerTabs) ? (p.centerTabs as CenterTab[]) : current.centerTabs
+        const activeCenterTabId = typeof p?.activeCenterTabId === 'string' ? p.activeCenterTabId : null
+        // Миграция старого persisted-состояния: есть `centerTabs`, нет `centerPanes`
+        // → одна колонка со всеми вкладками и прежней активной.
+        const rawPanes = Array.isArray(p?.centerPanes)
+          ? (p.centerPanes as CenterPane[])
+          : centerTabs.length > 0 || activeCenterTabId
+            ? [
+                {
+                  id: CENTER_PANE_1,
+                  tabIds: centerTabs.map((t) => t.id),
+                  activeTabId: activeCenterTabId,
+                },
+              ]
+            : current.centerPanes
+        const panes = normalizeCenterPanes(
+          rawPanes,
+          centerTabs,
+          activeCenterTabId,
+          (p?.activePaneId as string | null) ?? current.activePaneId,
+        )
         return {
           ...current,
           leftPanel: {
@@ -1038,8 +877,11 @@ export const useUIStore = create<UIStore>()(
           },
           leftPanelTab: (p?.leftPanelTab as string) ?? current.leftPanelTab,
           rightPanelTab: (p?.rightPanelTab as string) ?? current.rightPanelTab,
-          centerTabs: (p?.centerTabs as CenterTab[]) ?? current.centerTabs,
-          activeCenterTabId: (p?.activeCenterTabId as string | null) ?? current.activeCenterTabId,
+          centerTabs,
+          activeCenterTabId: panes.activeCenterTabId,
+          centerPanes: panes.centerPanes,
+          activePaneId: panes.activePaneId,
+          centerPaneRatio: clampCenterPaneRatio(p?.centerPaneRatio ?? current.centerPaneRatio),
           collapsedProjects: new Set(p?.collapsedProjects as string[] ?? []),
           onlyActiveProject: (p?.onlyActiveProject as boolean) ?? current.onlyActiveProject,
           settingsShowAdvanced:

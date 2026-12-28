@@ -6,6 +6,7 @@ import { useI18n } from '@/lib/i18n'
 import { useDevice } from '@/hooks/useDevice'
 import { useNotification } from '@/hooks/useNotification'
 import { useUIStore } from '@/stores/useUIStore'
+import { usePaneNarrow } from '@/components/layout/PaneNarrowContext'
 import { Icon } from '../icon/Icon'
 
 interface ModeOption {
@@ -42,7 +43,9 @@ export function PlanActModeToggle({ sessionId }: { sessionId: string }) {
   const { t } = useI18n()
   const { deviceType } = useDevice()
   const centralNarrow = useUIStore((s) => s.centralNarrow)
-  const isMobile = deviceType !== 'desktop' || centralNarrow
+  // PROP-165: узкая колонка центра (две колонки) — тот же мобильный режим.
+  const paneNarrow = usePaneNarrow()
+  const isMobile = deviceType !== 'desktop' || centralNarrow || paneNarrow
   const { notify } = useNotification()
   // Режим — из единого правила композера (`lib/composerSelection`).
   const { mode: sessionMode, modeApplicable } = useComposerSelection(sessionId)
