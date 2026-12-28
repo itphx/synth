@@ -17,6 +17,7 @@ import { MessageList, type MessageListHandle } from './MessageList'
 import { SessionComposer } from './SessionComposer'
 import { useSessionComposer } from './useSessionComposer'
 import { DebugModal } from './DebugModal'
+import { ChatSelectionToolbar } from './ChatSelectionToolbar'
 import { PermissionRequestBar } from './PermissionRequestBar'
 import { QuestionDock } from './QuestionDock'
 import { StickyNotesPanel } from './StickyNotesPanel'
@@ -1208,7 +1209,7 @@ export function ChatTab({ tab }: ChatTabProps) {
           useChatStore.getState().setRetryInput(targetSessionId, lastSelected.content)
         }
 
-        notify({ text: `Сообщения скопированы в сессию`, type: 'success', category: 'message', sessionId })
+        notify({ text: t('chat.selection.copied'), type: 'success', category: 'message', sessionId })
       } else {
         await synthApi.addSessionReference(targetSessionId, sessionId, {
           messageRange: [1, messages.length || 9999],
@@ -1222,7 +1223,7 @@ export function ChatTab({ tab }: ChatTabProps) {
     } catch (e) {
       notify({ text: `Ошибка: ${(e as Error).message}`, type: 'error', category: 'error', sessionId })
     }
-  }, [sessionId, messagesBySession, messages.length, notify])
+  }, [sessionId, messagesBySession, messages.length, notify, t])
 
   // Register forward confirm handler in UIStore
   useEffect(() => {
@@ -1300,7 +1301,7 @@ export function ChatTab({ tab }: ChatTabProps) {
       )}
 
       {isEmpty && !isReadOnly ? (
-        <div className="flex flex-1 flex-col items-center justify-center gap-2">
+        <div className="relative flex flex-1 flex-col items-center justify-center gap-2">
           <SessionComposer
             controller={composer}
             agents={agentsRef.current}
@@ -1309,9 +1310,17 @@ export function ChatTab({ tab }: ChatTabProps) {
             onToggleExpand={() => setInputExpanded((v) => !v)}
             showQueue={false}
           />
+          {/* В пустом чате выделять нечего — в тулбаре только «Вид и плотность». */}
+          <ChatSelectionToolbar sessionId={sessionId} selectionEnabled={false} />
         </div>
       ) : (
-        <>
+        // Обёртка `relative` вокруг зоны ленты и композера: плавающий тулбар
+        // выделения позиционируется от её верха, т.е. всегда НИЖЕ панели
+        // заметок и баннера сжатия (они лежат выше, в корне вкладки).
+        <div
+          data-testid="chat-body"
+          className="relative flex min-h-0 flex-1 flex-col"
+        >
           {!inputExpanded && (
             <MessageList
               ref={messageListRef}
@@ -1450,7 +1459,15 @@ export function ChatTab({ tab }: ChatTabProps) {
               <QuestionDock sessionId={sessionId} />
             </SessionComposer>
           )}
-        </>
+
+          {/* Плавающий тулбар (режим выделения + «Вид и плотность»); внутри
+              `chat-body` — под панелью заметок. Выделение — только в изменяемой
+              сессии с лентой (не read-only/архив/развёрнутый композер). */}
+          <ChatSelectionToolbar
+            sessionId={sessionId}
+            selectionEnabled={!isReadOnly && !sessionArchived && !inputExpanded && !isEmpty}
+          />
+        </div>
       )}
 
       {debugMessage?.debug_data && Object.keys(debugMessage.debug_data).length > 0 && (

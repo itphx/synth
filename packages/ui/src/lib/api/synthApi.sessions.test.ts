@@ -386,6 +386,20 @@ describe('sessionsApi — sticky notes и оптимизация контекс�
       '/api/v2/sessions/s1/summarize',
       expect.objectContaining({ method: 'POST' }),
     )
+    // Без `mode` тело не уходит — сервер берёт `summarization` по умолчанию.
+    expect((fetchMock.mock.calls[0]![1] as RequestInit).body).toBeUndefined()
+
+    await synthApi.summarizeSession('s1', 'compaction')
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      '/api/v2/sessions/s1/summarize',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ mode: 'compaction' }) }),
+    )
+
+    await synthApi.summarizeSession('s1', 'summarization')
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      '/api/v2/sessions/s1/summarize',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ mode: 'summarization' }) }),
+    )
 
     await synthApi.cancelSummarization('s1')
     expect(fetchMock).toHaveBeenLastCalledWith(

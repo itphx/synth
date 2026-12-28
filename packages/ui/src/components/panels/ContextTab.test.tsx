@@ -12,6 +12,10 @@ const mocks = vi.hoisted(() => ({
   getToolsPolicyInfo: vi.fn(),
   getMcpPolicyInfo: vi.fn(),
   getToolsModeInfo: vi.fn(),
+  summarizeSession: vi.fn(),
+  clearSession: vi.fn(),
+  getSessionMessages: vi.fn(),
+  applyHistoryPage: vi.fn(),
   notify: vi.fn(),
   confirm: vi.fn(),
 }))
@@ -41,6 +45,10 @@ vi.mock('@/lib/api/synthApi', () => ({ synthApi: mocks }))
 vi.mock('@/lib/confirm', () => ({ confirm: mocks.confirm }))
 vi.mock('@/hooks/useNotification', () => ({
   useNotification: () => ({ notify: mocks.notify }),
+}))
+vi.mock('@/stores/transportStore', () => ({
+  applyHistoryPage: mocks.applyHistoryPage,
+  isTransportConnected: () => false,
 }))
 
 import { I18nProvider, useI18nStore } from '@/lib/i18n'
@@ -112,6 +120,9 @@ beforeEach(() => {
   mocks.getOptimization.mockResolvedValue(OPTIMIZATION)
   mocks.updateOptimization.mockResolvedValue({})
   mocks.confirm.mockResolvedValue(true)
+  mocks.summarizeSession.mockResolvedValue({ status: 'enqueued', stream_id: 'st-1' })
+  mocks.clearSession.mockResolvedValue({ id: 's1' })
+  mocks.getSessionMessages.mockResolvedValue({ messages: [], session_id: 's1' })
   mocks.deleteStickyNote.mockResolvedValue({
     notes: [{ id: 'n2', content: 'осталась', disabled: false }],
   })
@@ -670,5 +681,190 @@ describe('ContextTab — per-session политики инструментов �
 
     await selectOption(modeTrigger, 'Search')
     expect(mocks.updateSession).toHaveBeenCalledWith('s1', { settings: { toolsMode: 'search' } })
+  })
+})
+
+describe('ContextTab — ручные действия сессии', () => {
+  const button = (container: HTMLElement, testId: string) =>
+    container.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`)
+
+  it('«Суммаризировать сейчас» — summarizeSession(..., "summarization")', async () => {
+    const container = await renderContext()
+    const sum = button(container, 'context-summarize-now')
+    expect(sum, 'кнопка суммаризации').toBeTruthy()
+
+    await act(async () => {
+      sum!.click()
+    })
+    await act(async () => {})
+
+    expect(mocks.summarizeSession).toHaveBeenCalledWith('s1', 'summarization')
+    expect(mocks.notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: enDict['rightPanel.context.summarizeEnqueued'],
+        type: 'info',
+        category: 'queue',
+        sessionId: 's1',
+      }),
+    )
+  })
+
+  it('«Компактизировать сейчас» — summarizeSession(..., "compaction")', async () => {
+    const container = await renderContext()
+    const compact = button(container, 'context-compact-now')
+    expect(compact, 'кнопка компактизации').toBeTruthy()
+
+    await act(async () => {
+      compact!.click()
+    })
+    await act(async () => {})
+
+    expect(mocks.summarizeSession).toHaveBeenCalledWith('s1', 'compaction')
+    expect(mocks.notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: enDict['rightPanel.context.compactEnqueued'],
+        type: 'info',
+        category: 'queue',
+        sessionId: 's1',
+      }),
+    )
+  })
+
+  it('400 INVALID_REQUEST — info «нечего сжимать», а не error', async () => {
+    mocks.summarizeSession.mockRejectedValueOnce(
+      Object.assign(new Error('No messages to compress'), { status: 400 }),
+    )
+    const container = await renderContext()
+
+    await act(async () => {
+      button(container, 'context-summarize-now')!.click()
+    })
+    await act(async () => {})
+
+    expect(mocks.notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: enDict['rightPanel.context.nothingToSummarize'],
+        type: 'info',
+      }),
+    )
+    expect(mocks.notify).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'error' }),
+    )
+  })
+
+  it('прочая ошибка — error-уведомление summarizeError', async () => {
+    mocks.summarizeSession.mockRejectedValueOnce(new Error('boom'))
+    const container = await renderContext()
+
+    await act(async () => {
+      button(container, 'context-compact-now')!.click()
+    })
+    await act(async () => {})
+
+    expect(mocks.notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: enDict['rightPanel.context.compactError'],
+        type: 'error',
+      }),
+    )
+  })
+
+  it('«Очистить сессию»: confirm → clearSession → перечитка истории → уведомление', async () => {
+    const container = await renderContext()
+    const clear = button(container, 'context-clear-session')
+    expect(clear, 'кнопка очистки').toBeTruthy()
+
+    await act(async () => {
+      clear!.click()
+    })
+    await act(async () => {})
+
+    expect(mocks.confirm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: enDict['leftPanel.confirmClearSession'],
+        variant: 'warning',
+      }),
+    )
+    expect(mocks.clearSession).toHaveBeenCalledWith('s1')
+    expect(mocks.getSessionMessages).toHaveBeenCalledWith('s1', { limit: 200 })
+    expect(mocks.applyHistoryPage).toHaveBeenCalled()
+    expect(mocks.notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: enDict['chat.session.cleared'],
+        type: 'success',
+        sessionId: 's1',
+      }),
+    )
+  })
+
+  it('«Очистить сессию»: при отказе от confirm ничего не вызывается', async () => {
+    mocks.confirm.mockResolvedValueOnce(false)
+    const container = await renderContext()
+
+    await act(async () => {
+      button(container, 'context-clear-session')!.click()
+    })
+    await act(async () => {})
+
+    expect(mocks.clearSession).not.toHaveBeenCalled()
+    expect(mocks.getSessionMessages).not.toHaveBeenCalled()
+  })
+
+  it('read-only сессия (субагент): кнопок действий и блока «Очистка» нет', async () => {
+    useSessionsStore.setState({
+      sessions: [
+        { id: 's1', name: 'S', project_id: null, session_origin: 'subagent', settings: { model: 'm' } },
+      ],
+    } as never)
+    const container = await renderContext()
+
+    expect(button(container, 'context-summarize-now')).toBeNull()
+    expect(button(container, 'context-compact-now')).toBeNull()
+    expect(button(container, 'context-clear-session')).toBeNull()
+    expect(container.textContent).not.toContain(enDict['rightPanel.context.clearGroup'])
+    // Настройки сессии остаются доступными.
+    expect(container.querySelectorAll('button[role="switch"]')).toHaveLength(3)
+    expect(container.querySelector('select[aria-label="Global built-in tools policy"]')).not.toBeNull()
+  })
+
+  it('read-only сессия (архив): кнопок действий и блока «Очистка» нет', async () => {
+    useSessionsStore.setState({
+      sessions: [
+        { id: 's1', name: 'S', project_id: null, archived_at: '2026-01-01T00:00:00Z', settings: { model: 'm' } },
+      ],
+    } as never)
+    const container = await renderContext()
+
+    expect(button(container, 'context-summarize-now')).toBeNull()
+    expect(button(container, 'context-compact-now')).toBeNull()
+    expect(button(container, 'context-clear-session')).toBeNull()
+    expect(container.querySelectorAll('button[role="switch"]')).toHaveLength(3)
+  })
+
+  it('действия работают при выключенной авто-суммаризации/компактизации (тумблеры off)', async () => {
+    // Фикстура по умолчанию: `context_optimization: 'none'` — все тумблеры off.
+    const container = await renderContext()
+    expect(
+      [...container.querySelectorAll<HTMLButtonElement>('button[role="switch"]')]
+        .map((s) => s.getAttribute('aria-checked')),
+    ).toEqual(['false', 'false', 'false'])
+
+    const sum = button(container, 'context-summarize-now')!
+    const compact = button(container, 'context-compact-now')!
+    // Кнопка — вне disabled-обёртки (pointer-events-none/opacity-50).
+    expect(sum.closest('[data-disabled="true"]')).toBeNull()
+    expect(compact.closest('[data-disabled="true"]')).toBeNull()
+
+    await act(async () => {
+      sum.click()
+    })
+    await act(async () => {})
+    await act(async () => {
+      compact.click()
+    })
+    await act(async () => {})
+
+    expect(mocks.summarizeSession).toHaveBeenNthCalledWith(1, 's1', 'summarization')
+    expect(mocks.summarizeSession).toHaveBeenNthCalledWith(2, 's1', 'compaction')
   })
 })

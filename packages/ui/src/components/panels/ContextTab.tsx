@@ -1,11 +1,13 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, type ReactNode } from 'react'
 import { useI18n } from '@/lib/i18n'
 import { useUIStore } from '@/stores/useUIStore'
 import { useSessionsStore } from '@/stores/sessionsStore'
 import { useChatStore } from '@/stores/chatStore'
+import { applyHistoryPage } from '@/stores/transportStore'
 import { useNotification } from '@/hooks/useNotification'
 import { usePanelSettingSave } from '@/hooks/usePanelSettingSave'
 import { synthApi, type ToolsMode, type ToolsPolicy } from '@/lib/api/synthApi'
+import { MESSAGES_PAGE_LIMIT } from '@/lib/api/messages'
 import { Toggle } from '../ui/Toggle'
 import { confirm } from '@/lib/confirm'
 import { PanelField, PanelInput, PanelSelect } from '../ui/PanelControls'
@@ -60,6 +62,13 @@ export function ContextTab() {
   const [windowEnabled, setWindowEnabled] = useState(false)
   const [sumEnabled, setSumEnabled] = useState(false)
   const [compEnabled, setCompEnabled] = useState(false)
+  // Ручные действия панели: одновременно выполняется только одно.
+  const [pendingAction, setPendingAction] = useState<'summarization' | 'compaction' | 'clear' | null>(null)
+  // PROP-154: архивная сессия — read-only; дочерняя сессия саб-агента — тоже
+  // (её историей управляет родитель). Записи в сторе ещё нет — показываем.
+  const isReadOnly =
+    session?.session_origin === 'subagent' ||
+    (typeof session?.archived_at === 'string' && session.archived_at !== '')
   const [swMode, setSwMode] = useState<'messages' | 'tokens'>('messages')
   const [swMessageLimit, setSwMessageLimit] = useState(10)
   const [swTokenThreshold, setSwTokenThreshold] = useState(80)
@@ -202,6 +211,71 @@ export function ContextTab() {
       setSumEnabled(prev.sum)
       setCompEnabled(prev.comp)
     })
+  }
+
+  /**
+   * Ручной запуск сжатия — аналог команд `/summary` и `/compact` (ADR-119).
+   * Сервер выбирает профиль по явному `mode`, независимо от авто-стратегии
+   * сессии, поэтому кнопка не гейтится по `can_summarize`.
+   */
+  const handleSummarizeNow = async (runMode: 'summarization' | 'compaction') => {
+    if (!sessionId || pendingAction) return
+    setPendingAction(runMode)
+    try {
+      await synthApi.summarizeSession(sessionId, runMode)
+      notify({
+        text: t(runMode === 'compaction'
+          ? 'rightPanel.context.compactEnqueued'
+          : 'rightPanel.context.summarizeEnqueued'),
+        type: 'info',
+        category: 'queue',
+        sessionId,
+      })
+    } catch (e) {
+      const status = (e as { status?: number }).status
+      if (status === 400) {
+        // Сервер отвечает `400 INVALID_REQUEST`, когда сжимать нечего.
+        notify({
+          text: t(runMode === 'compaction'
+            ? 'rightPanel.context.nothingToCompact'
+            : 'rightPanel.context.nothingToSummarize'),
+          type: 'info',
+          category: 'queue',
+          sessionId,
+        })
+      } else {
+        notify({
+          text: t(runMode === 'compaction'
+            ? 'rightPanel.context.compactError'
+            : 'rightPanel.context.summarizeError'),
+          type: 'error',
+          category: 'error',
+          sessionId,
+        })
+      }
+    } finally {
+      setPendingAction(null)
+    }
+  }
+
+  /** Очистка истории сессии (перенесено из шапки). */
+  const handleClearSession = async () => {
+    if (!sessionId || pendingAction) return
+    const ok = await confirm({ title: t('leftPanel.confirmClearSession'), variant: 'warning' })
+    if (!ok) return
+    setPendingAction('clear')
+    try {
+      await synthApi.clearSession(sessionId)
+      useChatStore.getState().clearSession(sessionId)
+      const result = await synthApi.getSessionMessages(sessionId, { limit: MESSAGES_PAGE_LIMIT })
+      // История очищена — снимок авторитетен, пагинация сбрасывается.
+      applyHistoryPage(sessionId, result)
+      notify({ text: t('chat.session.cleared'), type: 'success', category: 'queue', sessionId })
+    } catch {
+      notify({ text: t('chat.error.clearSession'), type: 'error', category: 'error', sessionId })
+    } finally {
+      setPendingAction(null)
+    }
   }
 
   const handleNoteDelete = async (noteId: string) => {
@@ -397,6 +471,14 @@ export function ContextTab() {
         enabled={sumEnabled}
         onToggle={() => void toggleMode('sum')}
         pending={isPending(CONTEXT_SAVE_KEY)}
+        footer={!isReadOnly ? (
+          <ActionButton
+            label={t('rightPanel.context.summarizeNow')}
+            testId="context-summarize-now"
+            disabled={pendingAction !== null}
+            onClick={() => void handleSummarizeNow('summarization')}
+          />
+        ) : undefined}
       >
         <SectionHeader label={t('rightPanel.context.triggersGroup')} />
         <RadioSetting
@@ -457,6 +539,14 @@ export function ContextTab() {
         enabled={compEnabled}
         onToggle={() => void toggleMode('comp')}
         pending={isPending(CONTEXT_SAVE_KEY)}
+        footer={!isReadOnly ? (
+          <ActionButton
+            label={t('rightPanel.context.compactNow')}
+            testId="context-compact-now"
+            disabled={pendingAction !== null}
+            onClick={() => void handleSummarizeNow('compaction')}
+          />
+        ) : undefined}
       >
         <SectionHeader label={t('rightPanel.context.triggersGroup')} />
         <NumberSetting
@@ -487,6 +577,22 @@ export function ContextTab() {
           {t('rightPanel.context.hint.compaction')}
         </p>
       </Block>
+
+      {/* Очистка истории сессии */}
+      {!isReadOnly && (
+        <PanelBlock title={t('rightPanel.context.clearGroup')}>
+          <button
+            type="button"
+            onClick={() => void handleClearSession()}
+            disabled={pendingAction !== null}
+            data-testid="context-clear-session"
+            className="flex w-full items-center justify-center gap-1.5 rounded-md border border-destructive/40 px-2 py-1 text-xs text-destructive hover:bg-destructive/10 disabled:opacity-50"
+          >
+            <Icon name="trash-2" className="size-3.5" />
+            <span>{t('rightPanel.context.clearSession')}</span>
+          </button>
+        </PanelBlock>
+      )}
     </PanelTab>
   )
 }
@@ -499,12 +605,37 @@ function SectionHeader({ label }: { label: string }) {
   )
 }
 
+function ActionButton({
+  label,
+  testId,
+  disabled,
+  onClick,
+}: {
+  label: string
+  testId: string
+  disabled: boolean
+  onClick: () => void
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      data-testid={testId}
+      className="w-full rounded-md border border-border px-2 py-1 text-xs text-foreground hover:bg-interactive-hover disabled:opacity-50"
+    >
+      {label}
+    </button>
+  )
+}
+
 function Block({
   title,
   children,
   enabled,
   onToggle,
   pending = false,
+  footer,
 }: {
   title: string
   children: React.ReactNode
@@ -512,6 +643,8 @@ function Block({
   onToggle?: () => void
   /** Идёт сохранение (тумблеры сохраняют сразу) — индикация на Toggle. */
   pending?: boolean
+  /** Действие вне disabled-обёртки: доступно и при выключенном режиме. */
+  footer?: ReactNode
 }) {
   return (
     <PanelBlock
@@ -531,6 +664,7 @@ function Block({
       >
         {children}
       </div>
+      {footer}
     </PanelBlock>
   )
 }

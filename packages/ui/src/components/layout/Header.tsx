@@ -5,14 +5,9 @@ import { useI18n } from '@/lib/i18n'
 import { useUIStore } from '../../stores/useUIStore'
 import { useWorkModalStore } from '@/stores/workModalStore'
 import { useProjectsStore } from '../../stores/projectsStore'
-import { useChatStore } from '@/stores/chatStore'
-import { applyHistoryPage } from '@/stores/transportStore'
 import { useSessionsStore } from '@/stores/sessionsStore'
-import { synthApi } from '@/lib/api/synthApi'
-import { MESSAGES_PAGE_LIMIT } from '@/lib/api/messages'
 import { useNotification } from '@/hooks/useNotification'
 import { useAuthStore } from '@/stores/authStore'
-import { confirm } from '@/lib/confirm'
 import {
   CONTEXT_LEVEL_CLASSES,
   useContextWindowUsage,
@@ -23,7 +18,6 @@ import { NotificationPopup } from './NotificationPopup'
 import { GlobalTransportIndicator } from './GlobalTransportIndicator'
 import { HybridStatusIndicator } from './HybridStatusIndicator'
 import { PwaInstallButton } from './PwaInstallButton'
-import { ChatViewControls } from './ChatViewControls'
 import { WorkModal, type WorkTab } from '../panels/work/WorkModal'
 import { canEditProjectContent } from '@/lib/projectAccess'
 import { canEditSessionContent } from '@/lib/sessionAccess'
@@ -34,9 +28,6 @@ import { useWorktreesStore, findWorktree } from '@/stores/worktreesStore'
 interface HeaderProps {
   onSettingsClick: () => void
 }
-
-/** Стабильный пустой набор выделения (иначе новый `Set` ломает мемоизацию). */
-const EMPTY_SELECTED_IDS: Set<string> = new Set()
 
 /**
  * Имя каталога из абсолютного пути — фолбэк для индикатора worktree,
@@ -149,39 +140,6 @@ export const Header = ({ onSettingsClick }: HeaderProps) => {
     if (isMobile) setMobileRightOpen(true)
   }, [setRightPanelTab, setMobileRightOpen, isMobile])
 
-  const [summarizing, setSummarizing] = useState(false)
-  const canSummarize = activeSession?.can_summarize ?? false
-  const isSubagentSession = activeSession?.session_origin === 'subagent'
-
-  const handleClearSession = useCallback(async () => {
-    if (!sessionId) return
-    const ok = await confirm({ title: t('leftPanel.confirmClearSession'), variant: 'warning' })
-    if (!ok) return
-    try {
-      await synthApi.clearSession(sessionId)
-      useChatStore.getState().clearSession(sessionId)
-      const result = await synthApi.getSessionMessages(sessionId, { limit: MESSAGES_PAGE_LIMIT })
-      // История очищена — снимок авторитетен, пагинация сбрасывается.
-      applyHistoryPage(sessionId, result)
-      notify({ text: t('chat.session.cleared'), type: 'success', category: 'queue', sessionId })
-    } catch {
-      notify({ text: t('chat.error.clearSession'), type: 'error', category: 'error', sessionId })
-    }
-  }, [sessionId, notify, t])
-
-  const handleSummarize = useCallback(async () => {
-    if (!sessionId) return
-    setSummarizing(true)
-    try {
-      await synthApi.summarizeSession(sessionId)
-      notify({ text: t('rightPanel.context.summarizeEnqueued'), type: 'info', category: 'queue', sessionId })
-    } catch (e) {
-      notify({ text: `${t('rightPanel.context.summarizeError')}: ${(e as Error).message}`, type: 'error', category: 'error', sessionId })
-    } finally {
-      setSummarizing(false)
-    }
-  }, [sessionId, notify, t])
-
   const handleCommitCopy = useCallback(() => {
     if (activeTab?.data.commitHash) {
       navigator.clipboard.writeText(activeTab.data.commitHash)
@@ -192,157 +150,6 @@ export const Header = ({ onSettingsClick }: HeaderProps) => {
   const handleCommitClose = useCallback(() => {
     if (activeTab) closeTab(activeTab.id)
   }, [activeTab, closeTab])
-
-  // ---- Selection mode & bulk operations (from ChatTab) ----
-  const selectionState = useChatStore(s => sessionId ? s.selectionBySession[sessionId] : undefined)
-  const selectionMode = selectionState?.mode ?? false
-  // ADR-118 §7: выделение адресуется по `id` (лента сортируется по `ord`).
-  const selectedIds = selectionState?.ids ?? EMPTY_SELECTED_IDS
-  const selectedCount = selectedIds.size
-  const sessionMessages = sessionId ? useChatStore.getState().messagesBySession[sessionId] || [] : []
-  const totalMessageCount = sessionMessages.length
-
-  const handleToggleSelectionMode = useCallback(() => {
-    if (!sessionId) return
-    useChatStore.getState().toggleSelectionMode(sessionId)
-  }, [sessionId])
-
-  const handleSelectAll = useCallback(() => {
-    if (!sessionId) return
-    useChatStore.getState().selectAllMessages(sessionId)
-  }, [sessionId])
-
-  const handleClearSelection = useCallback(() => {
-    if (!sessionId) return
-    useChatStore.getState().clearSelection(sessionId)
-  }, [sessionId])
-
-  const afterBulkReload = useCallback(async () => {
-    if (!sessionId) return
-    const result = await synthApi.getSessionMessages(sessionId, { limit: MESSAGES_PAGE_LIMIT })
-    // Снимок — страница истории: мерж, а не `setMessages` (иначе догруженные
-    // старые страницы ленты терялись бы).
-    applyHistoryPage(sessionId, result)
-    useChatStore.getState().clearSelection(sessionId)
-  }, [sessionId])
-
-  const handleBulkPin = useCallback(async () => {
-    if (!sessionId) return
-    const ids = [...selectedIds]
-    if (ids.length === 0) return
-    // Determine target state: if ALL are pinned → unpin, else → pin
-    const selectedMsgs = sessionMessages.filter(m => m.id && selectedIds.has(m.id))
-    const allPinned = selectedMsgs.length > 0 && selectedMsgs.every(m => m.pinned)
-    const targetState = !allPinned
-    try {
-      await synthApi.batchMessages(sessionId, 'pin', ids, targetState)
-      await afterBulkReload()
-      notify({ text: targetState ? `Закреплено: ${ids.length}` : `Откреплено: ${ids.length}`, type: 'info', category: 'message', sessionId })
-    } catch (e) {
-      notify({ text: `Ошибка: ${(e as Error).message}`, type: 'error', category: 'error', sessionId })
-    }
-  }, [sessionId, selectedIds, sessionMessages, afterBulkReload, notify])
-
-  const handleBulkToggle = useCallback(async () => {
-    if (!sessionId) return
-    const ids = [...selectedIds]
-    if (ids.length === 0) return
-    // Determine target state: if ALL are disabled → enable, else → disable
-    const selectedMsgs = sessionMessages.filter(m => m.id && selectedIds.has(m.id))
-    const allDisabled = selectedMsgs.length > 0 && selectedMsgs.every(m => m.disabled)
-    const targetState = !allDisabled
-    try {
-      await synthApi.batchMessages(sessionId, 'toggle', ids, targetState)
-      await afterBulkReload()
-      notify({ text: targetState ? `Отключено: ${ids.length}` : `Включено: ${ids.length}`, type: 'info', category: 'message', sessionId })
-    } catch (e) {
-      notify({ text: `Ошибка: ${(e as Error).message}`, type: 'error', category: 'error', sessionId })
-    }
-  }, [sessionId, selectedIds, sessionMessages, afterBulkReload, notify])
-
-  const handleBulkDelete = useCallback(async () => {
-    if (!sessionId) return
-    const ids = [...selectedIds]
-    if (ids.length === 0) return
-    const ok = await confirm({ title: `Удалить ${ids.length} сообщений?`, variant: 'danger' })
-    if (!ok) return
-    try {
-      await synthApi.batchMessages(sessionId, 'delete', ids)
-      // Снимок ниже не увидит удалённые **самые новые** сообщения — защита от
-      // гонки `ord > maxOrd` (`mergeServerMessages`) сохранила бы их; удаление
-      // адресуем явно по id (multi-client — `message.deleted`).
-      for (const id of ids) {
-        useChatStore.getState().removeMessageById(sessionId, id)
-      }
-      await afterBulkReload()
-      notify({ text: `Удалено сообщений: ${ids.length}`, type: 'info', category: 'message', sessionId })
-    } catch (e) {
-      notify({ text: `Ошибка: ${(e as Error).message}`, type: 'error', category: 'error', sessionId })
-    }
-  }, [sessionId, selectedIds, afterBulkReload, notify])
-
-  const handleForward = useCallback(() => {
-    if (!sessionId) return
-    const ids = [...selectedIds]
-    if (ids.length === 0) return
-    // Режим переноса адресуется позициями ленты — переводим `id` → `index`.
-    const positions = sessionMessages
-      .map((m, position) => (m.id && selectedIds.has(m.id) ? position : -1))
-      .filter((position) => position >= 0)
-    if (positions.length === 0) return
-    useUIStore.getState().enterForwardMode(sessionId, positions, 'forward')
-  }, [sessionId, selectedIds, sessionMessages])
-
-  const handleMerge = useCallback(() => {
-    if (!sessionId) return
-    useUIStore.getState().enterForwardMode(sessionId, [], 'merge')
-  }, [sessionId])
-
-  // Register forward confirm action
-  const forwardCallbackRef = useRef(false)
-  const handleForwardConfirm = useCallback(async (targetSessionId: string, position: 'after' | 'before', summarize: boolean) => {
-    const fm = useUIStore.getState().forwardMode
-    if (!fm.active || !fm.sourceSessionId || !sessionId) return
-
-    try {
-      const msgs = useChatStore.getState().messagesBySession[sessionId] || []
-      
-      if (fm.mode === 'forward') {
-        const sorted = [...fm.sourceIndices].sort((a, b) => a - b)
-        const selectedMsgs = sorted.map(i => msgs[i]).filter(Boolean)
-        if (selectedMsgs.length === 0) return
-        const lastSelected = selectedMsgs[selectedMsgs.length - 1]
-        // Use seq numbers, not indices
-        const fromSeq = selectedMsgs[0].seq ?? sorted[0] + 1
-        const toSeq = lastSelected.role === 'user' && selectedMsgs.length > 1
-          ? selectedMsgs[selectedMsgs.length - 2].seq ?? sorted[sorted.length - 2] + 1
-          : lastSelected.seq ?? sorted[sorted.length - 1] + 1
-
-        await synthApi.mergeMessages(targetSessionId, sessionId, { sourceRange: [fromSeq, toSeq], position })
-
-        if (lastSelected.role === 'user') {
-          useChatStore.getState().setRetryInput(targetSessionId, lastSelected.content)
-        }
-        notify({ text: 'Сообщения скопированы', type: 'success', category: 'message', sessionId })
-      } else {
-        await synthApi.addSessionReference(targetSessionId, sessionId, {
-          messageRange: [1, sessionMessages.length || 9999],
-          position,
-          autoSummarize: summarize,
-        })
-        notify({ text: 'Ссылка на сессию добавлена', type: 'success', category: 'message', sessionId })
-      }
-      useUIStore.getState().cancelForwardMode()
-    } catch (e) {
-      notify({ text: `Ошибка: ${(e as Error).message}`, type: 'error', category: 'error', sessionId })
-    }
-  }, [sessionId, sessionMessages.length, notify])
-
-  // Register the callback so LeftPanel can call it
-  useUIStore.getState().forwardConfirmAction = handleForwardConfirm
-  if (!forwardCallbackRef.current) {
-    forwardCallbackRef.current = true
-  }
 
   const workModal = (
     <WorkModal
@@ -398,7 +205,6 @@ export const Header = ({ onSettingsClick }: HeaderProps) => {
           <NotificationPopup />
           <AnalyticsButton />
           <PwaInstallButton />
-          {isChatTab && <ChatViewControls variant="mobile" />}
           <QuickSettingsPopup
             onSettingsClick={onSettingsClick}
             onAnalyticsClick={() => setAnalyticsDialogOpen(true)}
@@ -461,132 +267,24 @@ export const Header = ({ onSettingsClick }: HeaderProps) => {
 
         {/* Chat context — always visible */}
         {isChatTab && (
-          <>
-            <div className="flex items-center gap-1 ml-1">
-              <div
-                className="flex items-center gap-1"
-                title={contextTitle}
-                data-testid="header-context"
-                data-level={contextLevel}
-              >
-                <div className="h-1.5 w-12 rounded-full bg-foreground/10 overflow-hidden">
-                  <div
-                    className={cn('h-1.5 rounded-full transition-all', contextLevelClasses.bar)}
-                    style={{ width: `${windowPercent}%` }}
-                  />
-                </div>
-                <span className={cn('text-[0.625rem] tabular-nums device-hide-label', contextLevelClasses.text)}>
-                  {windowPercent}%
-                </span>
-              </div>
-              {!isSubagentSession && (
-                <button
-                  onClick={handleSummarize}
-                  disabled={!canSummarize || summarizing}
-                  title={canSummarize ? t('rightPanel.context.summarizeNow') : t('rightPanel.context.notEnoughMessages')}
-                  className={cn(
-                    'shrink-0 rounded p-1 transition-colors',
-                    canSummarize && !summarizing
-                      ? 'text-muted-foreground hover:text-foreground hover:bg-interactive-hover'
-                      : 'text-muted-foreground opacity-30 cursor-default',
-                  )}
-                >
-                  <Icon name="subtract" className="size-3.5 text-status-warning" />
-                </button>
-              )}
-              {!isSubagentSession && (
-                <button
-                  onClick={handleClearSession}
-                  title={t('leftPanel.clearSession')}
-                  className="shrink-0 rounded p-1 text-muted-foreground hover:text-foreground hover:bg-interactive-hover transition-colors"
-                >
-                  <Icon name="close" className="size-3.5 text-destructive" />
-                </button>
-              )}
-
-              {/* Selection toggle — always visible */}
-              {!selectionMode && (
-                <button
-                  onClick={handleToggleSelectionMode}
-                  className="shrink-0 rounded p-1 text-muted-foreground hover:text-foreground hover:bg-interactive-hover transition-colors"
-                  title="Режим выделения"
-                >
-                  <Icon name="checkbox-multiple" className="size-3.5" />
-                </button>
-              )}
-
-              {/* Быстрый доступ к виду и плотности ленты */}
-              <ChatViewControls />
-            </div>
-
-            {/* Selection toolbar */}
-            {selectionMode && (
-              <div className="flex items-center gap-1 ml-1">
-                <button
-                  onClick={handleToggleSelectionMode}
-                  className="rounded px-2 py-0.5 text-[0.6875rem] font-medium text-primary hover:bg-primary/10"
-                >
-                  ✕ Выйти
-                </button>
-                <button
-                  onClick={handleSelectAll}
-                  className="rounded px-2 py-0.5 text-[0.6875rem] text-muted-foreground hover:text-foreground hover:bg-interactive-hover"
-                >
-                  Выделить всё
-                </button>
-                <button
-                  onClick={handleClearSelection}
-                  className="rounded px-2 py-0.5 text-[0.6875rem] text-muted-foreground hover:text-foreground hover:bg-interactive-hover"
-                >
-                  Снять
-                </button>
-                <span className="text-[0.6875rem] text-muted-foreground mx-0.5">
-                  {selectedCount}/{totalMessageCount}
-                </span>
-                <button
-                  onClick={handleBulkPin}
-                  disabled={selectedCount === 0}
-                  className="rounded px-1 py-0.5 text-[0.6875rem] text-muted-foreground hover:text-foreground hover:bg-interactive-hover disabled:opacity-30"
-                  title="Закрепить"
-                >
-                  📌
-                </button>
-                <button
-                  onClick={handleBulkToggle}
-                  disabled={selectedCount === 0}
-                  className="rounded px-1 py-0.5 text-[0.6875rem] text-muted-foreground hover:text-foreground hover:bg-interactive-hover disabled:opacity-30"
-                  title="Отключить"
-                >
-                  👁
-                </button>
-                <button
-                  onClick={handleBulkDelete}
-                  disabled={selectedCount === 0}
-                  className="rounded px-1 py-0.5 text-[0.6875rem] text-muted-foreground hover:text-destructive hover:bg-destructive/10 disabled:opacity-30"
-                  title="Удалить"
-                >
-                  🗑
-                </button>
-                <button
-                  onClick={handleForward}
-                  disabled={selectedCount === 0}
-                  className="rounded px-2 py-0.5 text-[0.6875rem] text-muted-foreground hover:text-foreground hover:bg-interactive-hover disabled:opacity-30"
-                  title="Переслать"
-                >
-                  ↗ Переслать
-                </button>
-              </div>
-            )}
-
-            {/* Merge button — always visible, independent of selection */}
-            <button
-              onClick={handleMerge}
-              className="shrink-0 rounded px-2 py-0.5 text-[0.6875rem] text-muted-foreground hover:text-foreground hover:bg-interactive-hover transition-colors ml-1"
-              title="Слияние"
+          <div className="flex items-center gap-1 ml-1">
+            <div
+              className="flex items-center gap-1"
+              title={contextTitle}
+              data-testid="header-context"
+              data-level={contextLevel}
             >
-              🔗 <span className="device-hide-label">Слияние</span>
-            </button>
-          </>
+              <div className="h-1.5 w-12 rounded-full bg-foreground/10 overflow-hidden">
+                <div
+                  className={cn('h-1.5 rounded-full transition-all', contextLevelClasses.bar)}
+                  style={{ width: `${windowPercent}%` }}
+                />
+              </div>
+              <span className={cn('text-[0.625rem] tabular-nums device-hide-label', contextLevelClasses.text)}>
+                {windowPercent}%
+              </span>
+            </div>
+          </div>
         )}
 
         {/* Путь файловой вкладки: действия — в панели самой вкладки. */}

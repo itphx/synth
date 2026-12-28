@@ -79,7 +79,6 @@ vi.mock('./GlobalTransportIndicator', () => ({ GlobalTransportIndicator: () => n
 vi.mock('./HybridStatusIndicator', () => ({ HybridStatusIndicator: () => null }))
 vi.mock('./PwaInstallButton', () => ({ PwaInstallButton: () => null }))
 vi.mock('../auth/QuickSettingsPopup', () => ({ QuickSettingsPopup: () => null }))
-vi.mock('../chat/ChatViewControls', () => ({ ChatViewControls: () => null }))
 
 import { I18nProvider, useI18nStore } from '@/lib/i18n'
 import { dict as enDict } from '@/lib/i18n/messages/en'

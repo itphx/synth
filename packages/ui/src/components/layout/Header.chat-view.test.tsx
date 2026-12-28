@@ -1,3 +1,8 @@
+/**
+ * Шапка: быстрый переключатель вида и плотности ленты переехал в плавающий
+ * тулбар чата (`ChatSelectionToolbar`), поэтому в шапке его быть не должно.
+ * Здесь остаётся проверка этого факта и работа запроса «Канбан» из рейки.
+ */
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -38,8 +43,6 @@ if (typeof Element !== 'undefined' && typeof Element.prototype.scrollTo !== 'fun
 
 const mocks = vi.hoisted(() => ({
   deviceType: 'desktop' as 'desktop' | 'phone' | 'tablet',
-  syncChatViewModeToProfile: vi.fn().mockResolvedValue(undefined),
-  syncChatDensityToProfile: vi.fn().mockResolvedValue(undefined),
 }))
 
 vi.mock('@/hooks/useNotification', () => ({
@@ -49,13 +52,7 @@ vi.mock('@/lib/confirm', () => ({ confirm: vi.fn().mockResolvedValue(true) }))
 vi.mock('@/hooks/useDevice', () => ({
   useDevice: () => ({ deviceType: mocks.deviceType, isTouch: false }),
 }))
-vi.mock('@/lib/api/profileService', () => ({
-  profileService: {
-    syncChatViewModeToProfile: mocks.syncChatViewModeToProfile,
-    syncChatDensityToProfile: mocks.syncChatDensityToProfile,
-  },
-}))
-// Тяжёлые соседи шапки — заглушки: тест про быстрый переключатель вида.
+// Тяжёлые соседи шапки — заглушки.
 vi.mock('./AnalyticsButton', () => ({ AnalyticsButton: () => null }))
 vi.mock('./NotificationPopup', () => ({ NotificationPopup: () => null }))
 vi.mock('./GlobalTransportIndicator', () => ({ GlobalTransportIndicator: () => null }))
@@ -90,18 +87,6 @@ async function renderHeader(): Promise<HTMLElement> {
   return container
 }
 
-/** Кнопка быстрого переключателя (по `data-testid`). */
-function trigger(): HTMLButtonElement | null {
-  return document.querySelector('[data-testid="chat-view-controls"]') as HTMLButtonElement | null
-}
-
-/** Кнопка-сегмент поповера по видимой подписи. */
-function segment(label: string): HTMLButtonElement | undefined {
-  return Array.from(document.body.querySelectorAll<HTMLButtonElement>('[role="radio"]')).find(
-    (b) => b.textContent === label,
-  )
-}
-
 beforeEach(() => {
   mocks.deviceType = 'desktop'
   vi.clearAllMocks()
@@ -121,27 +106,13 @@ afterEach(async () => {
     })
     container.remove()
   }
-  // PopoverContent рендерится в портал (document.body) — чистим остатки.
   document.body.innerHTML = ''
 })
 
-describe('Header: быстрый переключатель вида и плотности', () => {
-  it('кнопка рендерится на чат-вкладке и открывает поповер', async () => {
+describe('Header: шапка чата', () => {
+  it('быстрого переключателя вида и плотности в шапке больше нет', async () => {
     await renderHeader()
-
-    const button = trigger()
-    expect(button).not.toBeNull()
-    expect(button!.getAttribute('aria-haspopup')).toBe('dialog')
-
-    await act(async () => {
-      button!.click()
-    })
-    await act(async () => {})
-
-    expect(segment('Detailed')).toBeTruthy()
-    expect(segment('Feed')).toBeTruthy()
-    expect(segment('Normal')).toBeTruthy()
-    expect(segment('Compact')).toBeTruthy()
+    expect(document.querySelector('[data-testid="chat-view-controls"]')).toBeNull()
   })
 
   it('запрос «Канбан» из рейки открывает модальное окно (кнопки в шапке больше нет)', async () => {
@@ -152,49 +123,5 @@ describe('Header: быстрый переключатель вида и плот
     })
     await act(async () => {})
     expect(document.querySelector('[role="dialog"]')).not.toBeNull()
-  })
-
-  it('переключение вида и плотности сразу меняет стор и уезжает в профиль', async () => {
-    await renderHeader()
-
-    await act(async () => {
-      trigger()!.click()
-    })
-    await act(async () => {})
-
-    await act(async () => {
-      segment('Feed')!.click()
-    })
-    await act(async () => {})
-
-    expect(useUIStore.getState().chatViewMode).toBe('feed')
-    expect(mocks.syncChatViewModeToProfile).toHaveBeenCalledWith('feed')
-
-    await act(async () => {
-      segment('Compact')!.click()
-    })
-    await act(async () => {})
-
-    expect(useUIStore.getState().chatDensity).toBe('compact')
-    expect(mocks.syncChatDensityToProfile).toHaveBeenCalledWith('compact')
-  })
-
-  it('на телефоне кнопка имеет тач-таргет ≥40px', async () => {
-    mocks.deviceType = 'phone'
-    await renderHeader()
-
-    const button = trigger()
-    expect(button).not.toBeNull()
-    expect(button!.className).toContain('pointer-coarse:size-10')
-  })
-
-  it('не на чат-вкладке кнопки нет', async () => {
-    useUIStore.setState({
-      activeCenterTabId: 'tab-2',
-      centerTabs: [{ id: 'tab-2', type: 'file-viewer', title: 'File', data: { filePath: 'a.txt' } }],
-    })
-    await renderHeader()
-
-    expect(trigger()).toBeNull()
   })
 })

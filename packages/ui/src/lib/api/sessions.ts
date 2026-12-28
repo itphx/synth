@@ -1088,12 +1088,25 @@ export const sessionsApi = {
     })
   },
 
-  async summarizeSession(sessionId: string): Promise<{
+  /**
+   * Ручной запуск сжатия контекста (`POST /sessions/:id/summarize`, ADR-119) —
+   * аналог команд `/summary` и `/compact`.
+   *
+   * `mode` — профиль сжатия: `'summarization'` (итоги беседы) или
+   * `'compaction'` (рабочее состояние по коду/проекту). Без `mode` тело не
+   * отправляется — сервер берёт `summarization` по умолчанию (совместимость со
+   * старым сервером).
+   */
+  async summarizeSession(
+    sessionId: string,
+    mode?: 'summarization' | 'compaction',
+  ): Promise<{
     status: string
     stream_id: string
   }> {
     return fetchJSON(`${BASE_URL}/sessions/${encodeURIComponent(sessionId)}/summarize`, {
       method: 'POST',
+      ...(mode ? { body: JSON.stringify({ mode }) } : {}),
     })
   },
 

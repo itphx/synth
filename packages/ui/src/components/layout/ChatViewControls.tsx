@@ -8,18 +8,20 @@ import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover'
 import { SegmentedControl, type SegmentedControlOption } from '../ui/settings'
 
 interface ChatViewControlsProps {
-  /** Десктоп — компактная иконка в блоке контекста; телефон — тач-таргет хедера. */
-  variant?: 'desktop' | 'mobile'
+  /** Уведомление об открытии/закрытии поповера (нужно плавающему тулбару, чтобы не гаснуть, пока открыт поповер). */
+  onOpenChange?: (open: boolean) => void
+  /** Зазор между кнопкой-триггером и поповером (px); в тулбаре нужен больше, чтобы был видимый отступ от панели. */
+  sideOffset?: number
 }
 
 /**
- * Быстрый переключатель вида и плотности ленты в шапке чата.
+ * Быстрый переключатель вида и плотности ленты (плавающий тулбар чата).
  *
  * Значения берутся из `useUIStore`, изменение применяется сразу (стор
  * персистит его сам), а в профиль уезжает best-effort — ошибки глушит
  * `profileService` (managed; в standalone профиля нет).
  */
-export const ChatViewControls = ({ variant = 'desktop' }: ChatViewControlsProps) => {
+export const ChatViewControls = ({ onOpenChange, sideOffset = 4 }: ChatViewControlsProps) => {
   const { t } = useI18n()
   const [isOpen, setIsOpen] = useState(false)
   const chatViewMode = useUIStore((s) => s.chatViewMode)
@@ -49,30 +51,33 @@ export const ChatViewControls = ({ variant = 'desktop' }: ChatViewControlsProps)
     void profileService.syncChatDensityToProfile(density)
   }
 
+  const handleOpenChange = (next: boolean) => {
+    setIsOpen(next)
+    onOpenChange?.(next)
+  }
+
   return (
-    <Popover open={isOpen} onOpenChange={setIsOpen}>
+    <Popover open={isOpen} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
         <button
           type="button"
           className={cn(
-            'shrink-0 text-muted-foreground transition-colors hover:bg-interactive-hover hover:text-foreground',
-            variant === 'mobile'
-              // Тач-таргет ≥40px на грубом указателе (ADR-044).
-              ? 'flex h-9 w-9 items-center justify-center rounded-lg pointer-coarse:size-10'
-              : 'flex h-6 w-6 items-center justify-center rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+            'flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground',
+            'transition-colors hover:bg-interactive-hover hover:text-foreground',
+            'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
           )}
           title={title}
           aria-label={title}
           aria-haspopup="dialog"
           data-testid="chat-view-controls"
         >
-          <Icon name="menu" className={variant === 'mobile' ? 'h-5 w-5' : 'size-3.5'} />
+          <Icon name="menu" className="size-3.5" />
         </button>
       </PopoverTrigger>
 
       {/* `collisionPadding` у PopoverContent + ограничение ширины: поповер не
           вылезает за экран на телефоне. */}
-      <PopoverContent align="end" sideOffset={4} className="w-64 max-w-[calc(100vw-1rem)] p-2">
+      <PopoverContent align="end" sideOffset={sideOffset} className="w-64 max-w-[calc(100vw-1rem)] p-2">
         <div className="space-y-2.5">
           <div className="space-y-1">
             <span className="text-[0.6875rem] font-medium text-muted-foreground">

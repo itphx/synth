@@ -5,7 +5,9 @@ import { confirm } from '@/lib/confirm'
 import { MESSAGES_PAGE_LIMIT } from '@/lib/api/messages'
 import { applyHistoryPage } from '@/stores/transportStore'
 import { useUIStore } from '@/stores/useUIStore'
+import { useSessionsStore } from '@/stores/sessionsStore'
 import { usePanelPagination } from '@/hooks/usePanelPagination'
+import { Icon } from '@/components/icon/Icon'
 import { PanelCard, type PanelCardAction, type PanelCardField } from '@/components/ui/PanelCard'
 import { PanelTab } from './PanelTab'
 import { PanelSection, PanelSectionEmpty } from './PanelSection'
@@ -42,6 +44,12 @@ export function ReferencesTab({ sessionId }: ReferencesTabProps) {
   const [loading, setLoading] = useState(false)
   const openTab = useUIStore((s) => s.openTab)
   const pagination = usePanelPagination({ total: refs.length, loaded: refs.length })
+  // PROP-154: архивная сессия и дочерняя сессия саб-агента — read-only;
+  // слияние (перенос выделенного в другую сессию) для них недоступно.
+  const session = useSessionsStore((s) => s.sessions.find((sess) => sess.id === sessionId))
+  const isReadOnly =
+    session?.session_origin === 'subagent' ||
+    (typeof session?.archived_at === 'string' && session.archived_at !== '')
 
   const load = async () => {
     setLoading(true)
@@ -98,13 +106,40 @@ export function ReferencesTab({ sessionId }: ReferencesTabProps) {
     applyHistoryPage(sessionId, msgResult)
   }
 
+  /**
+   * Слияние — перенос сообщений источника в целевую сессию (выбор цели в
+   * левом дереве, подтверждение — `forwardConfirmAction` в `ChatTab`).
+   * Перенесено из шапки.
+   */
+  const handleMerge = () => {
+    useUIStore.getState().enterForwardMode(sessionId, [], 'merge')
+  }
+
+  // Кнопка слияния — вверху вкладки в любом состоянии (и при пустом списке),
+  // кроме read-only сессий.
+  const mergeButton = !isReadOnly ? (
+    <div className="flex justify-end">
+      <button
+        type="button"
+        onClick={handleMerge}
+        data-testid="references-merge"
+        title={t('reference.merge')}
+        className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs text-foreground hover:bg-interactive-hover disabled:opacity-50"
+      >
+        <Icon name="link" className="size-3.5" />
+        <span>{t('reference.merge')}</span>
+      </button>
+    </div>
+  ) : null
+
   if (loading) {
-    return <PanelTab loading />
+    return <PanelTab loading>{mergeButton}</PanelTab>
   }
 
   if (refs.length === 0) {
     return (
       <PanelTab>
+        {mergeButton}
         <PanelSectionEmpty
           icon="link"
           title={t('reference.empty')}
@@ -116,6 +151,7 @@ export function ReferencesTab({ sessionId }: ReferencesTabProps) {
 
   return (
     <PanelTab>
+      {mergeButton}
       <PanelSection
         title={t('reference.section')}
         count={String(refs.length)}
