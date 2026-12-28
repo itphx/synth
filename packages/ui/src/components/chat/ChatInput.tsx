@@ -4,6 +4,8 @@ import { Icon } from '../icon/Icon'
 import { OverlayScrollbar } from '../ui/OverlayScrollbar'
 import { useI18n } from '@/lib/i18n'
 import { useDevice } from '@/hooks/useDevice'
+import { ComposerDensityContext } from '@/components/layout/PaneNarrowContext'
+import { useComposerDensity } from './useComposerDensity'
 import { useChatStore } from '@/stores/chatStore'
 import { useProvidersStore } from '@/stores/providersStore'
 import { confirm } from '@/lib/confirm'
@@ -418,6 +420,9 @@ export function ChatInput({
   // отправка — только кнопкой «Отправить». На устройствах с тачем это также
   // касается десктопов с тачскрином (isTouch = pointer: coarse).
   const { isTouch } = useDevice()
+  // PROP-165: ступенчатая компактность тулбара — по фактическому замеру
+  // (естественная ширина содержимого против доступной с запасом).
+  const { density, toolbarRef } = useComposerDensity()
   // Текст черновика живёт в сторе (персист в localStorage): переживает
   // reload, выгрузку PWA, смену сессии и перемонтирование композера.
   const value = useComposerDraftsStore((state) => state.textBySession[sessionId] ?? '')
@@ -1695,6 +1700,7 @@ export function ChatInput({
       }`}
       {...dropProps}
       data-dragging={isDragging || undefined}
+      data-composer-density={density}
     >
       <div
         className={`relative overflow-visible rounded-xl border border-border/80 bg-surface-subtle focus-within:border-primary/50 px-2 py-2 w-full @container ${
@@ -1824,7 +1830,9 @@ export function ChatInput({
           )}
         </div>
 
+        <ComposerDensityContext.Provider value={density}>
         <div
+          ref={toolbarRef}
           className={`chat-toolbar flex flex-wrap items-center justify-between gap-1.5 ${
             expanded ? 'mt-auto' : 'mt-2.5'
           }`}
@@ -1935,6 +1943,7 @@ export function ChatInput({
               </>)}
           </div>
         </div>
+        </ComposerDensityContext.Provider>
       </div>
 
       {isDragging && (

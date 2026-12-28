@@ -25,10 +25,7 @@ import { verifyTerminalTabs } from '@/lib/terminalTabs'
 import { useI18n } from '@/lib/i18n'
 import { cn } from '@/lib/utils'
 import {
-  CENTER_PANE_COMPACT_WIDTH,
-  CENTER_PANE_HANDLE_WIDTH,
   CENTER_PANE_MIN_WIDTH,
-  CENTER_PANE_NARROW_WIDTH,
   CENTER_SWIPE_THRESHOLD,
   CENTER_TWO_PANE_MIN_WIDTH,
 } from '@/lib/centerLayout'
@@ -38,7 +35,6 @@ import { DraggingTabOverlay } from './CenterTabs'
 import { ResizeHandle } from './ResizeHandle'
 import { CenterDndContext, type CenterDndHandlers } from './centerDnd'
 import { CENTER_TAB_TYPES } from './centerTabTypes'
-import { PaneDensityContext, type PaneDensity } from './PaneNarrowContext'
 
 /** Идёт ли жест по элементу с горизонтальной прокруткой (свайп не перехватываем). */
 function isInHorizontalScroller(target: EventTarget | null, boundary: HTMLElement | null): boolean {
@@ -61,7 +57,6 @@ export function CenterWorkspace() {
   const activePaneId = useUIStore((s) => s.activePaneId)
   const activeCenterTabId = useUIStore((s) => s.activeCenterTabId)
   const centerPaneRatio = useUIStore((s) => s.centerPaneRatio)
-  const uiScale = useUIStore((s) => s.uiScale)
   const setActivePane = useUIStore((s) => s.setActivePane)
 
   const norm = useMemo(
@@ -112,27 +107,6 @@ export function CenterWorkspace() {
     const minRatio = Math.min(0.5, CENTER_PANE_MIN_WIDTH / width)
     return Math.min(1 - minRatio, Math.max(minRatio, centerPaneRatio))
   }, [sideBySide, width, centerPaneRatio])
-
-  // PROP-165: узкая колонка — композер переключается в мобильный режим
-  // (ширина почти во всю колонку, тулбар в один ряд со скроллом, компактные
-  // кнопки). Ширины колонок считаем из ширины области и доли разделителя.
-  const paneWidths = useMemo(() => {
-    if (!sideBySide || width <= 0) return null
-    const first = width * effectiveRatio
-    const second = Math.max(0, width - first - CENTER_PANE_HANDLE_WIDTH)
-    return [first, second] as const
-  }, [sideBySide, width, effectiveRatio])
-  // PROP-165: ступенчатая компактность композера. Пороги — в «логических» px
-  // (при uiScale = 1); масштаб интерфейса меняет корневой font-size (rem), а не
-  // px, поэтому пороги умножаются на uiScale — иначе при уменьшенном масштабе
-  // компактный режим включался бы позже, чем нужно.
-  const paneDensity = (index: 0 | 1): PaneDensity => {
-    if (paneWidths === null) return 'normal'
-    const w = paneWidths[index]
-    if (w < CENTER_PANE_COMPACT_WIDTH * uiScale) return 'compact'
-    if (w < CENTER_PANE_NARROW_WIDTH * uiScale) return 'narrow'
-    return 'normal'
-  }
 
   const handleResize = useCallback((delta: number) => {
     const w = containerRef.current?.getBoundingClientRect().width ?? 0
@@ -302,36 +276,28 @@ export function CenterWorkspace() {
         >
           {sideBySide ? (
             <div data-center-two-panes className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
-              <PaneDensityContext.Provider value={paneDensity(0)}>
-                <div
-                  data-pane-column={panes[0]!.id}
-                  data-pane-narrow={paneDensity(0) !== 'normal' || undefined}
-                  data-pane-density={paneDensity(0)}
-                  className="flex min-h-0 min-w-0 flex-col overflow-hidden"
-                  style={{
-                    flexBasis: `${effectiveRatio * 100}%`,
-                    flexGrow: 0,
-                    flexShrink: 0,
-                  }}
-                >
-                  <CenterPanel paneId={panes[0]!.id} />
-                </div>
-              </PaneDensityContext.Provider>
+              <div
+                data-pane-column={panes[0]!.id}
+                className="flex min-h-0 min-w-0 flex-col overflow-hidden"
+                style={{
+                  flexBasis: `${effectiveRatio * 100}%`,
+                  flexGrow: 0,
+                  flexShrink: 0,
+                }}
+              >
+                <CenterPanel paneId={panes[0]!.id} />
+              </div>
               <div className="relative flex w-2 shrink-0 items-stretch justify-center bg-border/40">
                 {/* Хэндл на всю ширину сплиттера: подсветка при наведении
                     симметрична (иначе 3px у правого края — «половина»). */}
                 <ResizeHandle position="right" onResize={handleResize} className="inset-x-0 w-full" />
               </div>
-              <PaneDensityContext.Provider value={paneDensity(1)}>
-                <div
-                  data-pane-column={panes[1]!.id}
-                  data-pane-narrow={paneDensity(1) !== 'normal' || undefined}
-                  data-pane-density={paneDensity(1)}
-                  className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
-                >
-                  <CenterPanel paneId={panes[1]!.id} />
-                </div>
-              </PaneDensityContext.Provider>
+              <div
+                data-pane-column={panes[1]!.id}
+                className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+              >
+                <CenterPanel paneId={panes[1]!.id} />
+              </div>
             </div>
           ) : (
             <>
