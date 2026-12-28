@@ -205,6 +205,12 @@ export function CenterWorkspace() {
       if (targetPaneId !== source.id) state.moveTabToPane(activeId, targetPaneId)
       return
     }
+    // Сброс на панель вкладок соседней колонки (пустое место стрипа/промежуток).
+    if (overId.startsWith('pane-tabs:')) {
+      const targetPaneId = overId.slice('pane-tabs:'.length)
+      if (targetPaneId !== source.id) state.moveTabToPane(activeId, targetPaneId)
+      return
+    }
     const target = current.centerPanes.find((p) => p.tabIds.includes(overId))
     if (!target) return
     if (target.id !== source.id) {

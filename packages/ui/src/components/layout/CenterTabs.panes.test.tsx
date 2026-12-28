@@ -133,10 +133,13 @@ describe('CenterTabs по paneId (PROP-165)', () => {
     expect(btn.className).not.toContain('cursor-')
   })
 
-  it('в режиме разделения кнопка меняет назначение — закрывает колонку целиком', async () => {
-    const container = await renderTabs('pane-1')
-    // Кнопки «Разделить» в двухколоночном режиме нет — есть «Закрыть колонку».
-    expect(container.querySelector('[data-action="split-pane"]')).toBeNull()
+  it('в режиме разделения кнопка закрытия одна — у правой колонки, закрывает колонку целиком', async () => {
+    // У левой колонки кнопки нет (закрытие разделения — однозначно у правой).
+    const left = await renderTabs('pane-1')
+    expect(left.querySelector('[data-action="split-pane"]')).toBeNull()
+    expect(left.querySelector('[data-action="close-pane"]')).toBeNull()
+
+    const container = await renderTabs('pane-2')
     const btn = container.querySelector('[data-action="close-pane"]') as HTMLButtonElement
     expect(btn).not.toBeNull()
     expect(btn.disabled).toBe(false)
@@ -148,7 +151,10 @@ describe('CenterTabs по paneId (PROP-165)', () => {
 
     const s = useUIStore.getState()
     expect(s.centerPanes).toHaveLength(1)
-    expect(s.centerPanes[0].tabIds).toEqual(['c', 'a', 'b'])
+    expect(s.centerPanes[0].tabIds).toEqual(['a', 'b', 'c'])
+    // Активной остаётся вкладка оставшейся (левой) колонки.
+    expect(s.centerPanes[0].activeTabId).toBe('a')
+    expect(s.activeCenterTabId).toBe('a')
   })
 
   it('кнопка «Разделить» активна при двух вкладках и разделяет колонку', async () => {
@@ -224,7 +230,8 @@ describe('CenterTabs по paneId (PROP-165)', () => {
     const s = useUIStore.getState()
     expect(s.centerPanes).toHaveLength(1)
     expect(s.centerPanes[0].tabIds).toEqual(['a', 'b', 'c'])
-    expect(s.activeCenterTabId).toBe('c')
+    // Активной остаётся вкладка оставшейся (левой) колонки.
+    expect(s.activeCenterTabId).toBe('a')
   })
 
   it('клик по вкладке другой колонки активирует её колонку', async () => {

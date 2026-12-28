@@ -5,6 +5,7 @@ import {
   PointerSensor,
   useSensor,
   useSensors,
+  useDroppable,
   DragOverlay,
   type DragStartEvent,
   type DragEndEvent,
@@ -127,7 +128,6 @@ function SortableTab({
     isDragging,
   } = useSortable({
     id: tab.id,
-    disabled: isActive,
   })
 
   const measureRef = useRef<HTMLDivElement>(null)
@@ -165,7 +165,7 @@ function SortableTab({
           ref={combinedRef}
           style={style}
           {...attributes}
-          {...(isActive ? {} : listeners)}
+          {...listeners}
           data-tab-id={tab.id}
           className={cn(
             'group flex shrink items-center gap-1.5 rounded-t-md px-3 py-1.5 cursor-pointer select-none',
@@ -256,6 +256,22 @@ export function CenterTabs({ paneId }: CenterTabsProps) {
       .filter((tab): tab is CenterTab => Boolean(tab))
   }, [pane, centerTabs])
   const activeTabId = pane?.activeTabId ?? null
+
+  // PROP-165: панель вкладок — тоже зона сброса (перенос вкладки в другую
+  // колонку работает и при отпускании на таб-стрип, а не только на область
+  // просмотра). Вкладки внутри стрипа — вложенные droppable и выигрывают у
+  // стрипа, поэтому сортировка/наведение на вкладку работают как раньше.
+  const { setNodeRef: setStripDropRef, isOver: isStripOver } = useDroppable({
+    id: `pane-tabs:${pane?.id ?? 'none'}`,
+    disabled: !sharedDnd,
+  })
+  const setRootRef = useCallback(
+    (el: HTMLDivElement | null) => {
+      rootRef.current = el
+      setStripDropRef(el)
+    },
+    [setStripDropRef],
+  )
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
@@ -413,9 +429,12 @@ export function CenterTabs({ paneId }: CenterTabsProps) {
 
   return (
     <div
-      ref={rootRef}
+      ref={setRootRef}
       data-pane-tabs={pane.id}
-      className="flex shrink-0 items-center border-b border-border bg-background px-1"
+      className={cn(
+        'flex shrink-0 items-center border-b border-border bg-background px-1 transition-colors',
+        sharedDnd && isStripOver && 'bg-primary/10',
+      )}
     >
       {sharedDnd ? (
         strip
@@ -432,46 +451,51 @@ export function CenterTabs({ paneId }: CenterTabsProps) {
           </DragOverlay>
         </DndContext>
       )}
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <span className="inline-flex shrink-0">
-            {twoPanes ? (
-              <button
-                type="button"
-                data-action="close-pane"
-                aria-label={t('center.closePane')}
-                onClick={() => closePane(pane.id)}
-                className="ml-1 flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-interactive-hover hover:text-foreground"
-              >
-                <Icon name="close" className="size-4" />
-              </button>
-            ) : (
-              <button
-                type="button"
-                data-action="split-pane"
-                aria-label={t('center.splitPane')}
-                disabled={!canSplit}
-                onClick={() => splitPane()}
-                className={cn(
-                  'ml-1 flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors',
-                  canSplit
-                    ? 'hover:bg-interactive-hover hover:text-foreground'
-                    : 'opacity-40',
-                )}
-              >
-                <Icon name="layout-masonry" className="size-4" />
-              </button>
-            )}
-          </span>
-        </TooltipTrigger>
-        <TooltipContent>
-          {twoPanes
-            ? t('center.closePane')
-            : canSplit
-              ? t('center.splitPane')
-              : t('center.splitPaneHint')}
-        </TooltipContent>
-      </Tooltip>
+      {/* Кнопка одна и только там, где она однозначна: в режиме разделения —
+          «Закрыть колонку» у правой колонки (закрывает разделение), в одной
+          колонке — «Разделить». */}
+      {(!twoPanes || paneIndex > 0) && (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <span className="inline-flex shrink-0">
+              {twoPanes ? (
+                <button
+                  type="button"
+                  data-action="close-pane"
+                  aria-label={t('center.closePane')}
+                  onClick={() => closePane(pane.id)}
+                  className="ml-1 flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-interactive-hover hover:text-foreground"
+                >
+                  <Icon name="close" className="size-4" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  data-action="split-pane"
+                  aria-label={t('center.splitPane')}
+                  disabled={!canSplit}
+                  onClick={() => splitPane()}
+                  className={cn(
+                    'ml-1 flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors',
+                    canSplit
+                      ? 'hover:bg-interactive-hover hover:text-foreground'
+                      : 'opacity-40',
+                  )}
+                >
+                  <Icon name="layout-column-fill" className="size-4" />
+                </button>
+              )}
+            </span>
+          </TooltipTrigger>
+          <TooltipContent>
+            {twoPanes
+              ? t('center.closePane')
+              : canSplit
+                ? t('center.splitPane')
+                : t('center.splitPaneHint')}
+          </TooltipContent>
+        </Tooltip>
+      )}
       {menu && (
         <CenterTabMenu x={menu.x} y={menu.y} items={menuItems} onClose={closeMenu} />
       )}
