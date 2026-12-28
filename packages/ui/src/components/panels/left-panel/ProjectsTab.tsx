@@ -41,6 +41,7 @@ import { useEnsureTreeLists } from '@/hooks/useEnsureTreeLists'
 import { GroupNode } from './GroupNode'
 import { compareTreeItems } from '@/lib/sessionTreeSort'
 import { sessionChatTab } from '@/lib/chatTabs'
+import { otherPaneSide } from '@/stores/centerTabs'
 import { useUserSettingsStore } from '@/stores/userSettingsStore'
 // A3: мутации в дереве запрещены при недоступном хранилище.
 import { useStorageMutationsBlocked } from '@/stores/storageHealthStore'
@@ -266,6 +267,7 @@ export function ProjectsTab() {
   const openTab = useUIStore((s) => s.openTab)
   const centerTabs = useUIStore((s) => s.centerTabs)
   const activeCenterTabId = useUIStore((s) => s.activeCenterTabId)
+  const moveSide = useUIStore((s) => otherPaneSide(s.centerPanes, s.activePaneId))
   const forwardMode = useUIStore((s) => s.forwardMode)
   const selectionMode = useSessionsTreeStore(s => s.selectionMode)
   const selectedIds = useSessionsTreeStore(s => s.selectedIds)
@@ -804,7 +806,7 @@ export function ProjectsTab() {
         : archived ? archiveItems : [
         { label: t('leftPanel.rename'), icon: 'pencil-ai', onClick: () => { setRenamingId(session.id); setRenameValue(session.name || session.id) } },
         // PROP-165 (этап 2): та же вкладка чата, что и клик по строке, но в соседней колонке.
-        { label: t('center.openInOtherPane'), icon: 'layout-masonry', onClick: () => useUIStore.getState().openInOtherPane(sessionChatTab(session)) },
+        { label: t(moveSide === 'right' ? 'center.moveToPaneRight' : 'center.moveToPaneLeft'), icon: moveSide === 'right' ? 'contract-right-line' : 'contract-left-line', onClick: () => useUIStore.getState().openInOtherPane(sessionChatTab(session)) },
         // Перегенерация авто-названия: сервер генерирует заголовок по диалогу
         // и возвращает DTO сессии — заголовок обновляем из ответа.
         { label: t('leftPanel.regenerateTitle'), icon: 'refresh', onClick: async () => {

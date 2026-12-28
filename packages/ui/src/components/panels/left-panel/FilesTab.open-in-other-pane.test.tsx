@@ -81,7 +81,7 @@ import { CENTER_PANE_1, CENTER_PANE_2 } from '@/stores/centerTabs'
 
 const roots: Array<{ root: Root; container: HTMLElement }> = []
 
-const OPEN_IN_OTHER_PANE = 'center.openInOtherPane'
+const OPEN_IN_OTHER_PANE = 'center.moveToPaneRight'
 
 async function renderTree(): Promise<HTMLElement> {
   const container = document.createElement('div')

@@ -15,6 +15,7 @@ import { resolveIconName, resolveIconColor } from '@/lib/entityIcon'
 import { fileIconName } from '@/lib/fileIcon'
 import { buildStatusIndex, dirStatus, fileStatus } from '@/lib/gitStatus'
 import { openFileDiffTab, openFileTab, fileViewerTab } from '@/lib/fileTabs'
+import { otherPaneSide } from '@/stores/centerTabs'
 import type { GitStatusEntry } from '@/lib/gitStatus'
 import { TreeNode, TreeChildren, TreeContainer } from '@/components/tree'
 import type { TreeNodeBase, TreeAction, ContextMenuEntry } from '@/components/tree'
@@ -54,6 +55,7 @@ export function FilesTab() {
   const openTab = useUIStore((s) => s.openTab)
   const centerTabs = useUIStore((s) => s.centerTabs)
   const activeCenterTabId = useUIStore((s) => s.activeCenterTabId)
+  const moveSide = useUIStore((s) => otherPaneSide(s.centerPanes, s.activePaneId))
   const onlyActiveProject = useUIStore((s) => s.onlyActiveProject)
   const collapsedProjects = useUIStore((s) => s.collapsedProjects)
   const toggleProjectCollapse = useUIStore((s) => s.toggleProjectCollapse)
@@ -507,11 +509,12 @@ export function FilesTab() {
       }, destructive: true },
     ]
 
-    // PROP-165 (этап 2): «Открыть в соседней колонке» — только для файла (каталог не вкладка).
+    // PROP-165 (этап 2): перенос вкладки файла в соседнюю колонку — только для
+    // файла (каталог не вкладка).
     if (!isDir) {
       entryContextItems.unshift({
-        label: t('center.openInOtherPane'),
-        icon: 'layout-masonry' as const,
+        label: t(moveSide === 'right' ? 'center.moveToPaneRight' : 'center.moveToPaneLeft'),
+        icon: moveSide === 'right' ? ('contract-right-line' as const) : ('contract-left-line' as const),
         onClick: () => useUIStore.getState().openInOtherPane(fileViewerTab({ projectId, filePath: entry.path })),
       })
     }

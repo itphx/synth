@@ -70,7 +70,7 @@ import { ProjectsTab } from './ProjectsTab'
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const roots: Array<{ root: Root; container: HTMLElement }> = []
-const OPEN_IN_OTHER_PANE = enDict['center.openInOtherPane']
+const OPEN_IN_OTHER_PANE = enDict['center.moveToPaneRight']
 
 function project(id: string): ProjectData {
   return {

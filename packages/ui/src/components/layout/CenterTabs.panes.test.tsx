@@ -193,10 +193,10 @@ describe('CenterTabs по paneId (PROP-165)', () => {
     const menu = container.querySelector('[data-testid="center-tab-menu"]') as HTMLElement
     expect(menu).not.toBeNull()
     const labels = [...menu.querySelectorAll('[role="menuitem"]')].map((b) => b.textContent)
-    expect(labels).toEqual(['Open in other column', 'Close tab'])
+    expect(labels).toEqual(['Move to column on the right', 'Close tab'])
 
     const openOther = [...menu.querySelectorAll('[role="menuitem"]')].find(
-      (b) => b.textContent === 'Open in other column',
+      (b) => b.textContent === 'Move to column on the right',
     ) as HTMLButtonElement
     await act(async () => {
       openOther.click()
@@ -206,6 +206,19 @@ describe('CenterTabs по paneId (PROP-165)', () => {
     expect(s.centerPanes).toHaveLength(2)
     expect(s.centerPanes[1].tabIds).toEqual(['a'])
     expect(s.activePaneId).toBe('pane-2')
+  })
+
+  it('меню правой колонки: перенос направлен влево (текст и иконка contract-left-line)', async () => {
+    const container = await renderTabs('pane-2')
+    const tabEl = container.querySelector('[data-tab-id="c"]') as HTMLElement
+    await act(async () => {
+      tabEl.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 10, clientY: 20 }))
+    })
+    const menu = container.querySelector('[data-testid="center-tab-menu"]') as HTMLElement
+    const labels = [...menu.querySelectorAll('[role="menuitem"]')].map((b) => b.textContent)
+    expect(labels[0]).toBe('Move to column on the left')
+    // Иконка направленного переноса — svg внутри первого пункта.
+    expect(menu.querySelector('[role="menuitem"] svg')).not.toBeNull()
   })
 
   it('контекстное меню второй колонки содержит «Закрыть колонку»', async () => {

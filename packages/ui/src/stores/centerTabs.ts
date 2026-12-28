@@ -173,6 +173,19 @@ export function nextPaneId(panes: CenterPane[]): string {
   return `pane-${n}`
 }
 
+/** Сторона света колонок: `left` — первая колонка, `right` — вторая. */
+export type PaneSide = 'left' | 'right'
+
+/**
+ * Куда попадёт вкладка при «Переместить в колонку …»: в соседнюю (неактивную)
+ * колонку при двух колонках; при одной — во вторую (справа), которая будет
+ * создана.
+ */
+export function otherPaneSide(panes: CenterPane[], activePaneId: string): PaneSide {
+  if (!Array.isArray(panes) || panes.length < 2) return 'right'
+  return panes[0]?.id === activePaneId ? 'right' : 'left'
+}
+
 /** Переставить вкладку внутри колонки; невалидные индексы — без изменений. */
 export function reorderPaneTabIds(tabIds: string[], fromIndex: number, toIndex: number): string[] {
   if (

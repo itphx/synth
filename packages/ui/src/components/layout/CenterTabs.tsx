@@ -394,12 +394,15 @@ export function CenterTabs({ paneId }: CenterTabsProps) {
   // PROP-165: в режиме разделения (две колонки) кнопка меняет назначение —
   // закрывает колонку целиком (вкладки переезжают в оставшуюся колонку).
   const twoPanes = norm.centerPanes.length > 1
+  // Направление переноса вкладки в соседнюю колонку: из левой — вправо,
+  // из правой — влево; при одной колонке вторая создаётся справа.
+  const moveSide = paneIndex === 0 ? 'right' : 'left'
 
   const menuItems: ContextMenuEntry[] = menu
     ? [
         {
-          label: t('center.openInOtherPane'),
-          icon: 'layout-masonry',
+          label: t(moveSide === 'right' ? 'center.moveToPaneRight' : 'center.moveToPaneLeft'),
+          icon: moveSide === 'right' ? 'contract-right-line' : 'contract-left-line',
           onClick: () => openTabInOtherPane(menu.tabId),
         },
         {
