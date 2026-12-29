@@ -270,7 +270,7 @@ describe('SessionSettingsTab — два клиента на одной сесс�
     expect(microToggle(second).getAttribute('aria-checked')).toBe('true')
     expect(
       second.querySelector('[data-testid="session-settings-group-micro"]')!.textContent,
-    ).toContain(enDict['common.enabled'])
+    ).toContain(enDict['sessionSettings.micro.toggle'])
   })
 
   it('внешнее изменение при отсутствии локальных правок принимается без PATCH', async () => {

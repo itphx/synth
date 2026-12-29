@@ -1,6 +1,7 @@
 import type { Dispatch, SetStateAction } from 'react'
 import type { ModelInfo, ProjectData, ProviderInfo, SessionData } from '@/lib/api/synthApi'
 import { useI18n } from '@/lib/i18n'
+import { cn } from '@/lib/utils'
 import { ModelSelector } from '@/components/chat/ModelSelector'
 import { ModelPairSelect, SliderField } from '@/components/ui/settings'
 import { PanelField, PanelInput, PanelSelect } from '@/components/ui/PanelControls'
@@ -13,6 +14,45 @@ import { MAX_TOKENS_LIMIT, parseMaxTokens, type SessionFormValues } from '@/comp
 
 /** Сеттер React-состояния формы вкладки «Сессия». */
 type Setter<T> = Dispatch<SetStateAction<T>>
+
+/**
+ * Строка-переключатель единого блока настроек: краткая подпись слева,
+ * тумблер прижат к правому краю; клик по подписи тоже переключает.
+ */
+function ToggleRow({
+  label,
+  enabled,
+  onToggle,
+  pending,
+  disabled,
+  testId,
+}: {
+  label: string
+  enabled: boolean
+  onToggle: () => void
+  pending?: boolean
+  disabled?: boolean
+  testId?: string
+}) {
+  return (
+    <label
+      data-testid={testId}
+      className={cn(
+        'flex items-center justify-between gap-3',
+        disabled ? 'cursor-default' : 'cursor-pointer',
+      )}
+    >
+      <span className="min-w-0 text-xs text-foreground">{label}</span>
+      <Toggle
+        enabled={enabled}
+        onToggle={onToggle}
+        ariaLabel={label}
+        pending={pending}
+        disabled={disabled}
+      />
+    </label>
+  )
+}
 
 /**
  * Единый блок настроек сессии (`PanelBlock testId="session-settings"`): подразделы
@@ -190,24 +230,21 @@ export function SessionSettingsBlock({
 
         {/* Таймаут подтверждения (ask) */}
         <SettingGroup title={t('sessionSettings.askTimeout')} testId="session-settings-group-ask-timeout">
-          <label className="flex items-center gap-3 cursor-pointer">
-            <Toggle
-              enabled={askTimeoutEnabled}
-              onToggle={() => {
-                if (!askTimeoutEnabled && (Number(askTimeoutSec) || 0) <= 0) {
-                  // 0 = «без таймаута»: при включении подставляем глобальный дефолт,
-                  // иначе «включено с 0 секунд» эквивалентно выключенному состоянию.
-                  setAskTimeoutSec(String(Math.round(defaultAskTimeoutMs / 1000) || 30))
-                }
-                setAskTimeoutEnabled(!askTimeoutEnabled)
-              }}
-              pending={isFieldPending('askTimeoutEnabled')}
-              disabled={readOnly}
-            />
-            <span className="text-xs text-foreground">
-              {askTimeoutEnabled ? t('sessionSettings.askTimeoutEnabled') : t('sessionSettings.askTimeoutDisabled')}
-            </span>
-          </label>
+          <ToggleRow
+            testId="session-settings-row-ask-timeout"
+            label={t('sessionSettings.askTimeout.toggle')}
+            enabled={askTimeoutEnabled}
+            onToggle={() => {
+              if (!askTimeoutEnabled && (Number(askTimeoutSec) || 0) <= 0) {
+                // 0 = «без таймаута»: при включении подставляем глобальный дефолт,
+                // иначе «включено с 0 секунд» эквивалентно выключенному состоянию.
+                setAskTimeoutSec(String(Math.round(defaultAskTimeoutMs / 1000) || 30))
+              }
+              setAskTimeoutEnabled(!askTimeoutEnabled)
+            }}
+            pending={isFieldPending('askTimeoutEnabled')}
+            disabled={readOnly}
+          />
           {askTimeoutEnabled && (
             <div className="flex items-center justify-between gap-3">
               <span className="text-xs text-foreground">{t('sessionSettings.askTimeoutSeconds')}</span>
@@ -255,12 +292,14 @@ export function SessionSettingsBlock({
           tooltip={t('sessionSettings.micro.tooltip')}
           testId="session-settings-group-micro"
         >
-          <label className="flex items-center gap-3 cursor-pointer">
-            <Toggle enabled={microFirst} onToggle={() => setMicroFirst(!microFirst)} pending={isFieldPending('microFirst')} disabled={readOnly} />
-            <span className="text-xs text-foreground">
-              {microFirst ? t('common.enabled') : t('common.disabled')}
-            </span>
-          </label>
+          <ToggleRow
+            testId="session-settings-row-micro"
+            label={t('sessionSettings.micro.toggle')}
+            enabled={microFirst}
+            onToggle={() => setMicroFirst(!microFirst)}
+            pending={isFieldPending('microFirst')}
+            disabled={readOnly}
+          />
           {microFirst && (
             <SliderField
               label={t('sessionSettings.micro.confidence')}
@@ -282,12 +321,14 @@ export function SessionSettingsBlock({
               testId="session-settings-group-embedding"
               nested
             >
-              <label className="flex items-center gap-3 cursor-pointer">
-                <Toggle enabled={embeddingEnabled} onToggle={() => setEmbeddingEnabled(!embeddingEnabled)} pending={isFieldPending('embeddingEnabled')} disabled={readOnly} />
-                <span className="text-xs text-foreground">
-                  {embeddingEnabled ? t('common.enabled') : t('common.disabled')}
-                </span>
-              </label>
+              <ToggleRow
+                testId="session-settings-row-embedding"
+                label={t('sessionSettings.micro.embedding.toggle')}
+                enabled={embeddingEnabled}
+                onToggle={() => setEmbeddingEnabled(!embeddingEnabled)}
+                pending={isFieldPending('embeddingEnabled')}
+                disabled={readOnly}
+              />
               {embeddingEnabled && (
                 <div>
                   <ModelPairSelect
@@ -317,20 +358,14 @@ export function SessionSettingsBlock({
               testId="session-settings-group-decision"
               nested
             >
-              <label
-                data-testid="session-decision-first"
-                className="flex items-center gap-3 cursor-pointer"
-              >
-                <Toggle
-                  enabled={decisionFirst}
-                  onToggle={() => setDecisionFirst(!decisionFirst)}
-                  pending={isFieldPending('decisionFirst')}
-                  disabled={readOnly}
-                />
-                <span className="text-xs text-foreground">
-                  {decisionFirst ? t('common.enabled') : t('common.disabled')}
-                </span>
-              </label>
+              <ToggleRow
+                testId="session-decision-first"
+                label={t('sessionSettings.micro.decision.toggle')}
+                enabled={decisionFirst}
+                onToggle={() => setDecisionFirst(!decisionFirst)}
+                pending={isFieldPending('decisionFirst')}
+                disabled={readOnly}
+              />
             </SettingGroup>
           )}
         </SettingGroup>
@@ -342,13 +377,14 @@ export function SessionSettingsBlock({
           testId="session-settings-group-routing"
         >
           <div className="space-y-3">
-            {/* Вкл/Выкл */}
-            <label className="flex items-center gap-3 cursor-pointer">
-              <Toggle enabled={routingEnabled} onToggle={() => setRoutingEnabled(!routingEnabled)} pending={isFieldPending('routingEnabled')} disabled={readOnly} />
-              <span className="text-xs text-foreground">
-                {routingEnabled ? t('common.enabled') : t('common.disabled')}
-              </span>
-            </label>
+            <ToggleRow
+              testId="session-settings-row-routing"
+              label={t('sessionSettings.routing.toggle')}
+              enabled={routingEnabled}
+              onToggle={() => setRoutingEnabled(!routingEnabled)}
+              pending={isFieldPending('routingEnabled')}
+              disabled={readOnly}
+            />
 
             {routingEnabled && (
               <>
@@ -421,12 +457,14 @@ export function SessionSettingsBlock({
 
                 {/* Эскалация */}
                 <div className="space-y-2 pl-2 border-l-2 border-border/30">
-                  <div className="flex items-center gap-2">
-                    <span className="text-[0.625rem] text-muted-foreground/60 uppercase tracking-wide">
-                      {t('routing.escalation')}
-                    </span>
-                    <Toggle enabled={routingEscalationEnabled} onToggle={() => setRoutingEscalationEnabled(!routingEscalationEnabled)} pending={isFieldPending('routingEscalationEnabled')} disabled={readOnly} />
-                  </div>
+                  <ToggleRow
+                    testId="session-settings-row-escalation"
+                    label={t('routing.escalation')}
+                    enabled={routingEscalationEnabled}
+                    onToggle={() => setRoutingEscalationEnabled(!routingEscalationEnabled)}
+                    pending={isFieldPending('routingEscalationEnabled')}
+                    disabled={readOnly}
+                  />
                   {routingEscalationEnabled && (
                     <>
                       <PanelField label={t('routing.escalation.fallback')}>
@@ -462,12 +500,14 @@ export function SessionSettingsBlock({
 
                 {/* Стоимость */}
                 <div className="space-y-2 pl-2 border-l-2 border-border/30">
-                  <div className="flex items-center gap-2">
-                    <span className="text-[0.625rem] text-muted-foreground/60 uppercase tracking-wide">
-                      {t('routing.cost')}
-                    </span>
-                    <Toggle enabled={routingCostEnabled} onToggle={() => setRoutingCostEnabled(!routingCostEnabled)} pending={isFieldPending('routingCostEnabled')} disabled={readOnly} />
-                  </div>
+                  <ToggleRow
+                    testId="session-settings-row-cost"
+                    label={t('routing.cost')}
+                    enabled={routingCostEnabled}
+                    onToggle={() => setRoutingCostEnabled(!routingCostEnabled)}
+                    pending={isFieldPending('routingCostEnabled')}
+                    disabled={readOnly}
+                  />
                   {routingCostEnabled && (
                     <>
                       <PanelField label={t('routing.cost.cheap')}>
@@ -503,12 +543,14 @@ export function SessionSettingsBlock({
 
                 {/* Саб-агенты */}
                 <div className="space-y-2 pl-2 border-l-2 border-border/30">
-                  <div className="flex items-center gap-2">
-                    <span className="text-[0.625rem] text-muted-foreground/60 uppercase tracking-wide">
-                      {t('routing.subagent')}
-                    </span>
-                    <Toggle enabled={routingSubagentEnabled} onToggle={() => setRoutingSubagentEnabled(!routingSubagentEnabled)} pending={isFieldPending('routingSubagentEnabled')} disabled={readOnly} />
-                  </div>
+                  <ToggleRow
+                    testId="session-settings-row-subagent"
+                    label={t('routing.subagent')}
+                    enabled={routingSubagentEnabled}
+                    onToggle={() => setRoutingSubagentEnabled(!routingSubagentEnabled)}
+                    pending={isFieldPending('routingSubagentEnabled')}
+                    disabled={readOnly}
+                  />
                   {routingSubagentEnabled && (
                     <PanelField label={t('routing.subagent.model')}>
                       <ModelSelector
@@ -537,10 +579,14 @@ export function SessionSettingsBlock({
         </SettingGroup>
 
         <SettingGroup title={t('sessionSettings.debug')} testId="session-settings-group-debug">
-          <label className="flex items-center gap-3 cursor-pointer">
-            <Toggle enabled={debugEnabled} onToggle={() => setDebugEnabled(!debugEnabled)} pending={isFieldPending('debugEnabled')} disabled={readOnly} />
-            <span className="text-xs text-foreground">{debugEnabled ? t('sessionSettings.debugOn') : t('sessionSettings.debugOff')}</span>
-          </label>
+          <ToggleRow
+            testId="session-settings-row-debug"
+            label={t('sessionSettings.debug.toggle')}
+            enabled={debugEnabled}
+            onToggle={() => setDebugEnabled(!debugEnabled)}
+            pending={isFieldPending('debugEnabled')}
+            disabled={readOnly}
+          />
         </SettingGroup>
       </div>
     </PanelBlock>

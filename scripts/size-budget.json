@@ -177,8 +177,8 @@
     "packages/ui/src/lib/api/projects.ts": 988,
     "packages/ui/src/lib/api/sessions.ts": 1219,
     "packages/ui/src/lib/api/synthApi.ts": 891,
-    "packages/ui/src/lib/i18n/messages/en.ts": 7627,
-    "packages/ui/src/lib/i18n/messages/ru.ts": 8545,
+    "packages/ui/src/lib/i18n/messages/en.ts": 7633,
+    "packages/ui/src/lib/i18n/messages/ru.ts": 8551,
     "packages/ui/src/lib/settings-catalog.ts": 3391,
     "packages/ui/src/lib/theme/cssGenerator.ts": 801,
     "packages/ui/src/stores/chatStore.ts": 1830,
@@ -329,11 +329,11 @@
   "exceptions": {
     "packages/ui/src/lib/i18n/messages/ru.ts": {
       "reason": "Декларативный каталог переводов (плоская таблица ключ→строка), не логика. Делить по секциям можно, но тогда ключи перестанут быть видны одним поиском, а рост каталога и так виден в диффе.",
-      "ceiling": 8545
+      "ceiling": 8551
     },
     "packages/ui/src/lib/i18n/messages/en.ts": {
       "reason": "EN-пара каталога переводов: та же плоская таблица, что ru.ts, и должна оставаться с ним структурно симметричной (иначе расхождения переводов не видны при ревью).",
-      "ceiling": 7627
+      "ceiling": 7633
     },
     "packages/core/src/index.ts": {
       "reason": "Barrel публичного API пакета: список реэкспортов без логики. Делить на несколько barrel'ов — менять публичную точку входа @itphx/synth-core (ломающее изменение для потребителей).",
