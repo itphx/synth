@@ -612,6 +612,14 @@ export class RequestSessionService {
         ? parseTtl(req.ttl ?? this._config.defaultEphemeralTtl)
         : undefined;
 
+    // Решение владельца: новые проектные умолчания (`defaultReasoningLevel`,
+    // `defaultMode`) — только явным пользовательским сессиям; дочерние (саб-
+    // агент), форки и материализация событий (`_materialize`) их не получают.
+    const applyNewProjectDefaults = !req.parentId
+      && req.sessionOrigin !== 'subagent'
+      && req.sessionOrigin !== 'fork';
+    const projectDefaultMode = applyNewProjectDefaults ? projectLlm?.defaultMode : undefined;
+
     const session = await this._sessionManager.createSession({
       title: req.title,
       icon: req.icon,
@@ -623,7 +631,8 @@ export class RequestSessionService {
       // и после рестарта открытый вызов нечем было бы доиграть.
       ...(req.parentCallId ? { parentCallId: req.parentCallId } : {}),
       sessionOrigin: req.sessionOrigin,
-      settings: await this._sessionSettings(agentRole, req.settings, projectLlm),
+      ...(projectDefaultMode ? { mode: projectDefaultMode } : {}),
+      settings: await this._sessionSettings(agentRole, req.settings, projectLlm, applyNewProjectDefaults),
       userId: opts?.userId,
       ownerId: opts?.ownerId,
       expiresAt,
@@ -1092,11 +1101,17 @@ export class RequestSessionService {
    * инстанса (`deps.resolveLlmDefaults`). Поля добираются по отдельности
    * (задан только `provider` — `model` берётся из того же источника, что и он).
    * Дефолтов нет/пусты — прежнее поведение (поля остаются как есть).
+   *
+   * `applyProjectDefaults` (только явная пользовательская сессия): новое
+   * умолчание `reasoningLevel` — явный непустой `settings.reasoningLevel` →
+   * `project.llm.defaultReasoningLevel`; дефолта инстанса для него нет.
+   * Служебные пути (`_materialize` — события/автоматизации) флаг не передают.
    */
   private async _sessionSettings(
     agentRole: string | undefined,
     settings: Partial<SessionSettings> | undefined,
     projectLlm?: ProjectLlmConstraints,
+    applyProjectDefaults = false,
   ): Promise<Partial<SessionSettings> | undefined> {
     const base = this._agentSettings(agentRole, settings);
     const defaults = this._resolveLlmDefaults ? await this._resolveLlmDefaults() : undefined;
@@ -1104,12 +1119,17 @@ export class RequestSessionService {
 
     const provider = base?.provider || projectPair?.provider || defaults?.provider;
     const model = base?.model || projectPair?.model || defaults?.model;
-    if (!provider && !model) return base;
+    const explicitLevel = base?.reasoningLevel?.trim() ? base.reasoningLevel : undefined;
+    const reasoningLevel = applyProjectDefaults
+      ? (explicitLevel ?? projectLlm?.defaultReasoningLevel)
+      : undefined;
+    if (!provider && !model && !reasoningLevel) return base;
 
     return {
       ...base,
       ...(provider ? { provider } : {}),
       ...(model ? { model } : {}),
+      ...(reasoningLevel ? { reasoningLevel } : {}),
     };
   }
 }

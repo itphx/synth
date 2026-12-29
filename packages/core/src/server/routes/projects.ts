@@ -505,7 +505,9 @@ type ProjectLlmCatalog = NonNullable<ProjectRoutesOptions['llmCatalog']>;
  *
  * Семантика сброса — как у `executor`: `null` у `defaultAgent`/`defaultModel`
  * снимает дефолт, `[]`/`null` у списков — «ограничения нет»; отсутствующее
- * поле значение не меняет (merge поверх `current`).
+ * поле значение не меняет (merge поверх `current`). Так же для новых умолчаний
+ * новых сессий `defaultReasoningLevel`/`defaultMode`: `null` снимает дефолт,
+ * валидное значение из схемы сохраняется, неизвестное — `400` от схемы.
  *
  * Проверки (все — `400 VALIDATION_ERROR`):
  * - `defaultModel` — пара **целиком** (схема не принимает половину);
@@ -611,6 +613,17 @@ async function parseProjectLlmBody(
     }
     if (list.length === 0) delete next.allowedModels;
     else next.allowedModels = list;
+  }
+
+  // Новые умолчания новых сессий проекта: схема уже проверила значение;
+  // `null` снимает дефолт, отсутствие поля (`undefined`) значение не меняет.
+  if (parsed.data.defaultReasoningLevel !== undefined) {
+    if (parsed.data.defaultReasoningLevel === null) delete next.defaultReasoningLevel;
+    else next.defaultReasoningLevel = parsed.data.defaultReasoningLevel;
+  }
+  if (parsed.data.defaultMode !== undefined) {
+    if (parsed.data.defaultMode === null) delete next.defaultMode;
+    else next.defaultMode = parsed.data.defaultMode;
   }
 
   // Проект не должен сам себе противоречить: дефолт обязан входить в allowlist.

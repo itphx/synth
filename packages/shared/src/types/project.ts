@@ -1,5 +1,6 @@
 import type { GitRepoConfig } from './git.js';
 import type { InstructionsLimits } from './prompt.js';
+import type { ReasoningLevel, SessionMode } from './session.js';
 
 // --- Project role ---
 
@@ -199,7 +200,9 @@ export interface LlmPairRef {
  *
  * Приоритет при создании сессии: **явный запрос** > **дефолт проекта** >
  * **дефолт инстанса**. `PATCH /sessions/:id` пару/агента из проекта **не**
- * подставляет — только явная смена.
+ * подставляет — только явная смена. Новые умолчания `defaultReasoningLevel`
+ * и `defaultMode` применяются только к явно создаваемым пользователем сессиям
+ * (не к дочерним сессиям саб-агентов, форкам и материализации событий).
  *
  * Ограничение (allowlist): непустой список — только эти значения разрешены в
  * сессиях проекта (`403 AGENT_FORBIDDEN`/`MODEL_FORBIDDEN` на создании и
@@ -216,6 +219,18 @@ export interface ProjectLlmSettings {
   allowedAgents?: string[];
   /** Непустой список — только эти пары разрешены в проекте. */
   allowedModels?: LlmPairRef[];
+  /**
+   * Уровень размышлений по умолчанию для новых сессий проекта
+   * (`ReasoningLevel`). Применяется только к явно создаваемым пользователем
+   * сессиям; снимается `null`.
+   */
+  defaultReasoningLevel?: ReasoningLevel;
+  /**
+   * Режим сессии по умолчанию (`SessionMode`: `plan`/`act`/`yolo`) для новых
+   * сессий проекта. Применяется только к явно создаваемым пользователем
+   * сессиям; снимается `null`.
+   */
+  defaultMode?: SessionMode;
 }
 
 /**

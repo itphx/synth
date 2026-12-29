@@ -40,6 +40,8 @@ interface ProjectLlmDto {
   defaultModel?: { provider: string; model: string };
   allowedAgents?: string[];
   allowedModels?: LlmPairRef[];
+  defaultReasoningLevel?: string;
+  defaultMode?: string;
 }
 
 interface ProjectDto {
@@ -264,5 +266,39 @@ describe('routes/projects: project.llm — дефолты и allowlist', () => {
     const res = await update(created.id, { defaultAgent: 'ghost' });
     expect(res.status).toBe(400);
     expect(changes).toHaveLength(0);
+  });
+
+  it('новые умолчания (defaultReasoningLevel/defaultMode): сохраняются и отдаются в DTO', async () => {
+    const created = await createOk({ defaultReasoningLevel: 'high', defaultMode: 'yolo' });
+    expect(created.llm?.defaultReasoningLevel).toBe('high');
+    expect(created.llm?.defaultMode).toBe('yolo');
+    expect((await store.load(created.id))?.llm?.defaultReasoningLevel).toBe('high');
+    expect((await store.load(created.id))?.llm?.defaultMode).toBe('yolo');
+  });
+
+  it('новые умолчания: PUT сохраняет, null снимает', async () => {
+    const created = await createOk({ defaultAgent: 'keeper' });
+    const saved = await update(created.id, { defaultReasoningLevel: 'low', defaultMode: 'plan' });
+    expect(saved.status).toBe(200);
+    const body = (await saved.json()) as ProjectDto;
+    expect(body.llm?.defaultReasoningLevel).toBe('low');
+    expect(body.llm?.defaultMode).toBe('plan');
+
+    const reset = await update(created.id, { defaultReasoningLevel: null, defaultMode: null });
+    expect(reset.status).toBe(200);
+    const after = (await reset.json()) as ProjectDto;
+    expect(after.llm?.defaultReasoningLevel).toBeUndefined();
+    expect(after.llm?.defaultMode).toBeUndefined();
+    // остальные поля секции сохранены (merge поверх текущего)
+    expect(after.llm?.defaultAgent).toBe('keeper');
+  });
+
+  it('новые умолчания: мусорные значения → 400 (схема)', async () => {
+    const created = await createOk();
+    const badLevel = await update(created.id, { defaultReasoningLevel: 'ultra' });
+    expect(badLevel.status).toBe(400);
+    const badMode = await update(created.id, { defaultMode: 'turbo' });
+    expect(badMode.status).toBe(400);
+    expect((await store.load(created.id))?.llm).toBeUndefined();
   });
 });

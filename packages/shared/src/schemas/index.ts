@@ -14,6 +14,8 @@ import {
   STEER_MODES,
   DEFAULT_STEER_MODE,
   EFFORT_LEVELS,
+  REASONING_LEVELS,
+  SESSION_MODES,
   SSH_KEY_USAGES,
   MAX_SSH_ALLOW_HOSTS,
   MAX_SSH_ALLOW_PORTS,
@@ -235,7 +237,7 @@ export const sessionSettingsSchema = z.object({
     provider: z.string().optional(),
     model: z.string().optional(),
   }).optional(),
-  reasoningLevel: z.enum(['default', 'none', 'low', 'medium', 'high']).optional(),
+  reasoningLevel: z.enum(REASONING_LEVELS).optional(),
   /**
    * ADR-117: явный тир усилия (effort) — `xhigh`/`max` задаются только так.
    * Невалидное значение → 400 (`VALIDATION_ERROR`), а не тихий игнор.
@@ -385,12 +387,20 @@ export const projectLlmPairSchema = z.object({
  * снимает дефолт, `[]`/`null` у списков означает «ограничения нет»; отсутствие
  * поля (`undefined`) — значение не меняется. Существование агента/пары в
  * каталоге и доступность модели по ACL проверяет роут (`400 VALIDATION_ERROR`).
+ *
+ * Новые умолчания новых сессий (`defaultReasoningLevel`/`defaultMode`):
+ * значения из `REASONING_LEVELS`/`SESSION_MODES`, `null` снимает дефолт,
+ * неизвестное значение → ошибка схемы (`400 VALIDATION_ERROR`).
  */
 export const projectLlmUpdateSchema = z.object({
   defaultAgent: z.string().nullable().optional(),
   defaultModel: projectLlmPairSchema.nullable().optional(),
   allowedAgents: z.array(z.string()).nullable().optional(),
   allowedModels: z.array(projectLlmPairSchema).nullable().optional(),
+  /** Уровень размышлений по умолчанию новых сессий проекта. */
+  defaultReasoningLevel: z.enum(REASONING_LEVELS).nullable().optional(),
+  /** Режим сессии по умолчанию новых сессий проекта (`plan`/`act`/`yolo`). */
+  defaultMode: z.enum(SESSION_MODES).nullable().optional(),
 });
 
 /**

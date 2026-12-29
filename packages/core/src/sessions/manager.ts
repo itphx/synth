@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { Session, Message, SessionSettings, Checkpoint, SessionOrigin, SessionReference, McpServerToolSettings, Project, ContextDefaults, VaultSecretMeta, VaultSecretScopeRef, ObfuscationSecretRef } from '@itphx/synth-shared';
+import type { Session, Message, SessionSettings, Checkpoint, SessionOrigin, SessionMode, SessionReference, McpServerToolSettings, Project, ContextDefaults, VaultSecretMeta, VaultSecretScopeRef, ObfuscationSecretRef } from '@itphx/synth-shared';
 import { getForkedTitle, MessageRole, MAX_STEER_INJECTIONS_PER_TURN, orderSteerInjections, isDefaultTitle } from '@itphx/synth-shared';
 import { nowISO, generateId, makeTextPart, makePart, stripNullBytes, stripNullBytesDeep } from '@itphx/synth-shared';
 import { MESSAGE_REPAIRED_METADATA_KEY, ORPHAN_TOOL_CALLS_REPAIRED } from '@itphx/synth-shared';
@@ -383,7 +383,7 @@ export class SessionManager {
     return this.store.load(sessionId);
   }
 
-  async createSession(data: { title?: string; icon?: string; color?: string; projectId?: string; parentId?: string; parentCallId?: string; sessionOrigin?: SessionOrigin; settings?: Partial<SessionSettings>; userId?: string; ownerId?: string; expiresAt?: string } = {}): Promise<Session> {
+  async createSession(data: { title?: string; icon?: string; color?: string; projectId?: string; parentId?: string; parentCallId?: string; sessionOrigin?: SessionOrigin; mode?: SessionMode; settings?: Partial<SessionSettings>; userId?: string; ownerId?: string; expiresAt?: string } = {}): Promise<Session> {
     const mcpToolSettings = await this._resolveMcpToolSettings(data.settings?.mcpToolSettings);
     // Дефолты инстанса для новых сессий (`context.defaults` + runtime). Явные
     // настройки запроса (`data.settings.*`) всегда приоритетнее.
@@ -394,6 +394,9 @@ export class SessionManager {
       icon: data.icon,
       color: data.color,
       sessionOrigin: data.sessionOrigin || 'user',
+      // п.13: режим сессии по умолчанию из `projectllm.defaultMode` — задаёт
+      // funnel явной сессии; не задан — дефолт `'act'` в сериализации.
+      ...(data.mode ? { mode: data.mode } : {}),
       parentId: data.parentId,
       // ADR-155 п. 5: durable-связка «tool-вызов `task` → этот ребёнок». Без
       // неё после рестарта незакрытый вызов не доиграть (id живёт только в

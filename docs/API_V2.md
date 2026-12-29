@@ -1590,12 +1590,23 @@ sidecar-метаданными). Метрики — `synth_attachment_*`
 > | `defaultModel` | `{provider, model} \| null` | дефолтная пара новых сессий; задаётся **целиком** (половина → `400`) |
 > | `allowedAgents` | `string[] \| null` | **непустой** список — только эти агенты разрешены в сессиях проекта |
 > | `allowedModels` | `{provider, model}[] \| null` | **непустой** список — только эти пары разрешены (элемент — пара целиком) |
+> | `defaultReasoningLevel` | `'default' \| 'none' \| 'low' \| 'medium' \| 'high' \| null` | уровень размышлений новых сессий проекта (`ReasoningLevel`); неизвестное значение → `400` |
+> | `defaultMode` | `'plan' \| 'act' \| 'yolo' \| null` | режим новых сессий проекта (`SessionMode`); неизвестное значение → `400` |
 >
 > Семантика: `null`/`''` у дефолта — снять дефолт; **пустой список = «ограничения
 > нет»** (как у `ModelConfig.access.allow*`), а не «запрещено всё»; отсутствующее
 > поле (`undefined`) значение не меняет (merge поверх текущей секции); секция без
 > единого значения снимается целиком (`llm: null` в DTO). Запись секции — право
 > управления проектом (`canManage`: owner/LEAD/ADMIN), как у `executor`.
+>
+> Новые умолчания (`defaultReasoningLevel`/`defaultMode`) применяются только к
+> **новым явно создаваемым пользователем** сессиям проекта (`POST /sessions`,
+> funnel): дочерние сессии саб-агентов (`parentId` / `sessionOrigin: 'subagent'`),
+> форки и сессии, материализуемые из внешних событий/автоматизаций, их не
+> получают. Приоритет `reasoningLevel`: явный непустой `settings.reasoningLevel`
+> → `project.llm.defaultReasoningLevel` (дефолта инстанса нет); режим сессии
+> `mode` — `project.llm.defaultMode`, иначе `'act'`. Существующие сессии не
+> меняются.
 >
 > Валидация записи (`400 VALIDATION_ERROR`, ничего не пишется): агент и пара
 > существуют в каталоге; `defaultModel` проходит **ACL модели** для

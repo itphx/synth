@@ -286,7 +286,8 @@ export interface TodoItem {
   createdAt?: string;
 }
 
-export type ReasoningLevel = 'default' | 'none' | 'low' | 'medium' | 'high';
+export const REASONING_LEVELS = ['default', 'none', 'low', 'medium', 'high'] as const;
+export type ReasoningLevel = (typeof REASONING_LEVELS)[number];
 
 export interface SessionSettings {
   provider?: string;

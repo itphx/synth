@@ -31,6 +31,7 @@ import {
   stickyNotesLimitsSchema,
   instructionsLimitsSchema,
   projectInstructionsUpdateSchema,
+  projectLlmUpdateSchema,
 } from './index.js';
 import { PROJECT_ICON_KEYS, PROJECT_COLOR_KEYS } from '../types/index.js';
 import type { ContextDefaults, StickyNotesLimits, InstructionsLimits } from '../types/index.js';
@@ -371,6 +372,44 @@ describe('sessionSettingsSchema: permissionRuleMeta (ADR-029)', () => {
 
   it('невалидная запись отвергается (нет tool/at)', () => {
     expect(sessionSettingsSchema.safeParse({ permissionRuleMeta: [{ tool: 'x' }] }).success).toBe(false);
+  });
+});
+
+describe('projectLlmUpdateSchema: новые умолчания новых сессий', () => {
+  it('принимает defaultReasoningLevel и defaultMode', () => {
+    const parsed = projectLlmUpdateSchema.parse({
+      defaultReasoningLevel: 'high',
+      defaultMode: 'yolo',
+    });
+    expect(parsed.defaultReasoningLevel).toBe('high');
+    expect(parsed.defaultMode).toBe('yolo');
+  });
+
+  it('принимает null (сброс дефолта) и отсутствие полей', () => {
+    const reset = projectLlmUpdateSchema.parse({ defaultReasoningLevel: null, defaultMode: null });
+    expect(reset.defaultReasoningLevel).toBeNull();
+    expect(reset.defaultMode).toBeNull();
+    const empty = projectLlmUpdateSchema.parse({});
+    expect(empty.defaultReasoningLevel).toBeUndefined();
+    expect(empty.defaultMode).toBeUndefined();
+  });
+
+  it('неизвестные значения → ошибка схемы', () => {
+    expect(projectLlmUpdateSchema.safeParse({ defaultReasoningLevel: 'ultra' }).success).toBe(false);
+    expect(projectLlmUpdateSchema.safeParse({ defaultMode: 'turbo' }).success).toBe(false);
+    expect(projectUpdateSchema.safeParse({ llm: { defaultReasoningLevel: 'max' } }).success).toBe(false);
+    expect(projectUpdateSchema.safeParse({ llm: { defaultMode: 'auto' } }).success).toBe(false);
+  });
+
+  it('набор уровней размышлений: все значения ReasoningLevel приняты', () => {
+    for (const level of ['default', 'none', 'low', 'medium', 'high'] as const) {
+      expect(projectLlmUpdateSchema.safeParse({ defaultReasoningLevel: level }).success).toBe(true);
+    }
+  });
+
+  it('sessionUpdateSchema: reasoningLevel — валидное значение принимается, неизвестное → ошибка', () => {
+    expect(sessionUpdateSchema.parse({ settings: { reasoningLevel: 'medium' } }).settings?.reasoningLevel).toBe('medium');
+    expect(sessionUpdateSchema.safeParse({ settings: { reasoningLevel: 'ultra' } }).success).toBe(false);
   });
 });
 

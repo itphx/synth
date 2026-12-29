@@ -175,9 +175,17 @@
   allowlist). `allowedAgents` спрашивают ещё две точки: тул `task`
   (`TaskExtra.projectLlmConstraints` — отказ `AGENT_FORBIDDEN` до создания ребёнка)
   и шаг пайплайна (`enforcePipelineStepAccess` — `agent_forbidden` до создания
-  провайдера). Гейты: `server/routes/projects.llm.test.ts`,
-  `server/routes/sessions.project-llm.test.ts`, `server/routes/agents.project-llm.test.ts`,
-  `server/routes/models.project-llm.test.ts`, `process-setup.test.ts`.
+  провайдера). Новые умолчания `project.llm.defaultReasoningLevel`/`defaultMode`
+  применяются только к **новым явно создаваемым пользователем** сессиям
+  (`RequestSessionService.request`, без `parentId` и не `subagent`/`fork`); дочерние
+  сессии саб-агента, форки и материализация событий (`_materialize` — ephemeral/bind)
+  их не получают. Приоритет `reasoningLevel`: явный непустой `settings.reasoningLevel`
+  → `defaultReasoningLevel` (дефолта инстанса нет); `mode` → `defaultMode`, иначе
+  `'act'` в сериализации. Мусор в хранилище игнорируется (`normalizeProjectLlm`),
+  `null` в `PUT`/`PATCH` снимает дефолт. Гейты: `models/project-llm.test.ts`,
+  `server/routes/projects.llm.test.ts`, `server/routes/sessions.project-llm.test.ts`,
+  `server/routes/agents.project-llm.test.ts`, `server/routes/models.project-llm.test.ts`,
+  `engine/events/request-session-project-defaults.test.ts`, `process-setup.test.ts`.
 - **Каталог моделей: `origin` и prune при синхронизации (`server/routes/models.ts`).**
   `ModelConfig.origin` (`catalog` | `manual`; отсутствие = legacy = `catalog`) — откуда
   запись появилась: `POST /models/fetch` ставит `catalog` (новым и backfill'ом

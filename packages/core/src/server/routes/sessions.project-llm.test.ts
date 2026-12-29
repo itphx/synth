@@ -360,4 +360,38 @@ describe('routes/sessions: проектные дефолты и allowlist LLM', 
       expect(fresh.settings.model).toBe('own');
     });
   });
+
+  describe('новые умолчания новых сессий (defaultReasoningLevel/defaultMode)', () => {
+    it('POST /sessions (funnel) применяет проектные умолчания', async () => {
+      const projectId = await makeProject({ defaultReasoningLevel: 'high', defaultMode: 'yolo' });
+      const session = await createSessionOk({ project_id: projectId });
+      expect(session.settings.reasoningLevel).toBe('high');
+      expect(session.mode).toBe('yolo');
+    });
+
+    it('явный settings.reasoningLevel приоритетнее проектного', async () => {
+      const projectId = await makeProject({ defaultReasoningLevel: 'high', defaultMode: 'plan' });
+      const session = await createSessionOk({
+        project_id: projectId,
+        settings: { reasoningLevel: 'low' },
+      });
+      expect(session.settings.reasoningLevel).toBe('low');
+      expect(session.mode).toBe('plan');
+    });
+
+    it('проект без новых полей — reasoningLevel нет, mode = дефолт act', async () => {
+      const projectId = await makeProject({ defaultAgent: 'project-agent' });
+      const session = await createSessionOk({ project_id: projectId });
+      expect(session.settings.reasoningLevel).toBeUndefined();
+      expect(session.mode).toBe('act');
+    });
+
+    it('дочерняя сессия (parent_id) не получает новые умолчания', async () => {
+      const projectId = await makeProject({ defaultReasoningLevel: 'high', defaultMode: 'yolo' });
+      const parent = await createSessionOk({ project_id: projectId });
+      const child = await createSessionOk({ project_id: projectId, parent_id: parent.id });
+      expect(child.settings.reasoningLevel).toBeUndefined();
+      expect(child.mode).toBe('act');
+    });
+  });
 });

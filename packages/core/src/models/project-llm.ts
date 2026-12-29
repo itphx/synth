@@ -29,7 +29,8 @@
  * роутером (`resolveAgentModelPair`), и отказ здесь подменил бы диагностику
  * «модель не найдена» чужой ошибкой.
  */
-import type { Project, ProjectLlmSettings } from '@itphx/synth-shared';
+import { REASONING_LEVELS, SESSION_MODES } from '@itphx/synth-shared';
+import type { Project, ProjectLlmSettings, ReasoningLevel, SessionMode } from '@itphx/synth-shared';
 
 /** Пара «провайдер/модель» (каталожная ссылка). */
 export interface ProjectLlmPair {
@@ -48,6 +49,10 @@ export interface ProjectLlmConstraints {
   defaultModel?: ProjectLlmPair;
   allowedAgents?: string[];
   allowedModels?: ProjectLlmPair[];
+  /** Уровень размышлений по умолчанию новых сессий проекта. */
+  defaultReasoningLevel?: ReasoningLevel;
+  /** Режим сессии по умолчанию новых сессий проекта. */
+  defaultMode?: SessionMode;
 }
 
 /** Список непустых строк из «мусора»: нестроковые/пустые игнорируются. */
@@ -86,6 +91,13 @@ function pairList(raw: unknown): ProjectLlmPair[] {
   return out;
 }
 
+/** Значение из допустимого списка (с обрезкой краёв); мусор → `undefined`. */
+function enumOf<T extends string>(raw: unknown, allowed: readonly T[]): T | undefined {
+  const value = typeof raw === 'string' ? raw.trim() : '';
+  if (!value) return undefined;
+  return (allowed as readonly string[]).includes(value) ? (value as T) : undefined;
+}
+
 /** Ключ пары для сравнения (`provider/model`). */
 export function projectPairKey(pair: ProjectLlmPair): string {
   return `${pair.provider}/${pair.model}`;
@@ -108,6 +120,12 @@ export function normalizeProjectLlm(raw: unknown): ProjectLlmConstraints | undef
   if (allowedAgents.length > 0) out.allowedAgents = allowedAgents;
   const allowedModels = pairList(source.allowedModels);
   if (allowedModels.length > 0) out.allowedModels = allowedModels;
+  // Новые умолчания (`defaultReasoningLevel`/`defaultMode`): неизвестное значение
+  // или мусор — игнорируется (как остальные поля).
+  const defaultReasoningLevel = enumOf(source.defaultReasoningLevel, REASONING_LEVELS);
+  if (defaultReasoningLevel) out.defaultReasoningLevel = defaultReasoningLevel;
+  const defaultMode = enumOf(source.defaultMode, SESSION_MODES);
+  if (defaultMode) out.defaultMode = defaultMode;
 
   return Object.keys(out).length > 0 ? out : undefined;
 }
