@@ -356,4 +356,12 @@ describe('Ритм карточек шага: правила CSS (styles/index.c
       "[data-testid='turn-block'] > div:not([data-step-divider]):not(:last-child) > div:last-child > :last-child > [data-parts]:last-child"
     expect(ruleBodies(selector).join('\n')).toContain('margin-bottom: 0')
   })
+
+  it('в ленте у колонки есть зазор под шкалы навигации (кроме телефона)', () => {
+    // Шкала навигации занимает 12..28px от края области чата: 2rem (32px)
+    // оставляет 4px, чтобы текст не накладывался на шкалу.
+    const body = ruleBodies("html:not(.device-phone) .chat-column[data-view-mode='feed']").join('\n')
+    expect(body).toContain('padding-left: max(var(--chat-pad-left, 0px), 2rem)')
+    expect(body).toContain('padding-right: max(var(--chat-pad-right, 0px), 2rem)')
+  })
 })

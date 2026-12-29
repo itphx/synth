@@ -322,6 +322,14 @@ html.device-tablet {
   max-width: 100%;
 }
 
+/* «Лента»: текст не упирается в края колонки — зазор под шкалы навигации
+   (шкала: 12px от края + 16px ширины = 28px; 2rem = 32px оставляет 4px).
+   На телефоне шкал нет — там остаётся штатный отступ `--chat-pad-*`. */
+html:not(.device-phone) .chat-column[data-view-mode='feed'] {
+  padding-left: max(var(--chat-pad-left, 0px), 2rem);
+  padding-right: max(var(--chat-pad-right, 0px), 2rem);
+}
+
 /* =============================================================
    Ритм карточек шага (`[data-parts]`, ADR-118 §1).
 

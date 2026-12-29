@@ -179,6 +179,26 @@ describe('SessionSettingsTab — лимит ответа (maxTokens, 0 = авт�
     expect(group.textContent).not.toContain(enDict['sessionSettings.maxTokensHint'])
   })
 
+  it('в группе есть подпись слева, а поле — последний элемент строки', async () => {
+    const container = await renderTab()
+    const group = container.querySelector('[data-testid="session-settings-group-max-tokens"]')!
+    const input = sessionInput(container)
+    const row = input.parentElement!
+
+    // Подпись — видимый текст слева от поля (не тултип-подсказка).
+    const label = [...row.querySelectorAll('span')].find(
+      (el) => el.textContent === enDict['sessionSettings.maxTokensLabel'],
+    )
+    expect(label, 'подпись «Лимит ответа в токенах»').toBeTruthy()
+    expect(label!.className).toContain('text-xs')
+    expect(label!.className).toContain('text-foreground')
+    // Подпись слева, поле справа: инпут — последний элемент строки.
+    expect(row.firstElementChild).toBe(label)
+    expect(row.lastElementChild).toBe(input)
+    expect(group.textContent).toContain(enDict['sessionSettings.maxTokensLabel'])
+    expect(group.textContent).not.toContain(enDict['sessionSettings.maxTokensHint'])
+  })
+
   it('гидратирует заданный в сессии лимит', async () => {
     setSessionSettings({ maxTokens: 4096 })
     const container = await renderTab()

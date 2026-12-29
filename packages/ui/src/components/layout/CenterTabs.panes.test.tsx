@@ -206,7 +206,12 @@ describe('CenterTabs по paneId (PROP-165)', () => {
     const menu = container.querySelector('[data-testid="center-tab-menu"]') as HTMLElement
     expect(menu).not.toBeNull()
     const labels = [...menu.querySelectorAll('[role="menuitem"]')].map((b) => b.textContent)
-    expect(labels).toEqual([enDict['center.moveToPaneRight'], 'Close tab'])
+    expect(labels).toEqual([
+      enDict['center.moveToPaneRight'],
+      'Close tab',
+      enDict['center.closeTabsRight'],
+      enDict['center.closeAllTabs'],
+    ])
 
     const openOther = [...menu.querySelectorAll('[role="menuitem"]')].find(
       (b) => b.textContent === enDict['center.moveToPaneRight'],
@@ -312,6 +317,8 @@ describe('CenterTabs по paneId (PROP-165)', () => {
       enDict['panelRail.pin.right'],
       enDict['panelRail.pin.none'],
       'Close tab',
+      enDict['center.closeTabsRight'],
+      enDict['center.closeAllTabs'],
     ])
 
     const pinRight = [...menu.querySelectorAll('[role="menuitem"]')].find(
@@ -369,6 +376,110 @@ describe('CenterTabs по paneId (PROP-165)', () => {
     })
     expect(pinSpy).toHaveBeenCalledWith('synth-media', 'drafts', 'right')
     pinSpy.mockRestore()
+  })
+
+  it('«Закрыть вкладки справа» закрывает только вкладки правее выбранной в этой секции', async () => {
+    setPanes(
+      [
+        { id: 'pane-1', tabIds: ['a', 'b', 'c'], activeTabId: 'a' },
+        { id: 'pane-2', tabIds: ['d'], activeTabId: 'd' },
+      ],
+      'pane-1',
+      [tab('a', 'A'), tab('b', 'B'), tab('c', 'C'), tab('d', 'D')],
+    )
+    const container = await renderTabs('pane-1')
+    const tabEl = container.querySelector('[data-tab-id="a"]') as HTMLElement
+    await act(async () => {
+      tabEl.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 10, clientY: 20 }))
+    })
+    const menu = container.querySelector('[data-testid="center-tab-menu"]') as HTMLElement
+    const closeRight = [...menu.querySelectorAll('[role="menuitem"]')].find(
+      (b) => b.textContent === enDict['center.closeTabsRight'],
+    ) as HTMLButtonElement
+    expect(closeRight.disabled).toBe(false)
+    await act(async () => {
+      closeRight.click()
+    })
+
+    const s = useUIStore.getState()
+    // Вкладка слева от выбранной и вкладки другой секции не тронуты.
+    expect(s.centerPanes[0].tabIds).toEqual(['a'])
+    expect(s.centerPanes[1].tabIds).toEqual(['d'])
+    expect(s.centerTabs.map((t) => t.id)).toEqual(['a', 'd'])
+  })
+
+  it('«Закрыть все вкладки» закрывает все вкладки текущей секции', async () => {
+    const container = await renderTabs('pane-1')
+    const tabEl = container.querySelector('[data-tab-id="a"]') as HTMLElement
+    await act(async () => {
+      tabEl.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 10, clientY: 20 }))
+    })
+    const menu = container.querySelector('[data-testid="center-tab-menu"]') as HTMLElement
+    const closeAll = [...menu.querySelectorAll('[role="menuitem"]')].find(
+      (b) => b.textContent === enDict['center.closeAllTabs'],
+    ) as HTMLButtonElement
+    await act(async () => {
+      closeAll.click()
+    })
+
+    const s = useUIStore.getState()
+    // Опустевшая секция схлопывается — остаётся только вторая со своей вкладкой.
+    expect(s.centerPanes).toHaveLength(1)
+    expect(s.centerPanes[0].tabIds).toEqual(['c'])
+    expect(s.centerTabs.map((t) => t.id)).toEqual(['c'])
+  })
+
+  it('на последней вкладке «Закрыть вкладки справа» disabled', async () => {
+    const container = await renderTabs('pane-1')
+    const tabEl = container.querySelector('[data-tab-id="b"]') as HTMLElement
+    await act(async () => {
+      tabEl.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 10, clientY: 20 }))
+    })
+    const menu = container.querySelector('[data-testid="center-tab-menu"]') as HTMLElement
+    const closeRight = [...menu.querySelectorAll('[role="menuitem"]')].find(
+      (b) => b.textContent === enDict['center.closeTabsRight'],
+    ) as HTMLButtonElement
+    expect(closeRight.disabled).toBe(true)
+  })
+
+  it('грязная вкладка в наборе: один confirm, при отмене ничего не закрывается', async () => {
+    setPanes(
+      [
+        { id: 'pane-1', tabIds: ['a', 'b', 'c'], activeTabId: 'a' },
+        { id: 'pane-2', tabIds: ['d'], activeTabId: 'd' },
+      ],
+      'pane-1',
+      [
+        tab('a', 'A'),
+        { ...tab('b', 'B'), editingState: 'dirty' },
+        tab('c', 'C'),
+        tab('d', 'D'),
+      ],
+    )
+    confirmMock.mockResolvedValue(false)
+    const container = await renderTabs('pane-1')
+    const tabEl = container.querySelector('[data-tab-id="a"]') as HTMLElement
+    await act(async () => {
+      tabEl.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 10, clientY: 20 }))
+    })
+    const menu = container.querySelector('[data-testid="center-tab-menu"]') as HTMLElement
+    const closeRight = [...menu.querySelectorAll('[role="menuitem"]')].find(
+      (b) => b.textContent === enDict['center.closeTabsRight'],
+    ) as HTMLButtonElement
+    await act(async () => {
+      closeRight.click()
+    })
+    await act(async () => {})
+
+    expect(confirmMock).toHaveBeenCalledTimes(1)
+    expect(confirmMock).toHaveBeenCalledWith({
+      title: enDict['center.closeTabsRight'],
+      message: enDict['file.unsavedChanges'],
+      variant: 'warning',
+    })
+    const s = useUIStore.getState()
+    expect(s.centerPanes[0].tabIds).toEqual(['a', 'b', 'c'])
+    expect(s.centerTabs.map((t) => t.id)).toEqual(['a', 'b', 'c', 'd'])
   })
 
   it('клик по вкладке другой колонки активирует её колонку', async () => {

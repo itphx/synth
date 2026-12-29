@@ -2248,6 +2248,8 @@ export const dict = {
   'center.tab.fileEditor': 'Редактор',
   'center.noTabs': 'Нет открытых вкладок',
   'center.closeTab': 'Закрыть вкладку',
+  'center.closeTabsRight': 'Закрыть вкладки справа',
+  'center.closeAllTabs': 'Закрыть все вкладки',
   'center.splitPane': 'Разделить на две секции',
   'center.splitPaneHint': 'Нужно минимум две вкладки и достаточно места',
   'center.moveToPaneLeft': 'Переместить в секцию слева',
@@ -3150,6 +3152,7 @@ export const dict = {
   'sessionSettings.browserProfile.notApplicable': 'Профили браузера не применимы: исполнение в процессе (standalone/hybrid).',
   // Лимит ответа (`max_tokens`, 0 = авто)
   'sessionSettings.maxTokens': 'Лимит ответа',
+  'sessionSettings.maxTokensLabel': 'Лимит ответа в токенах',
   'sessionSettings.maxTokensHint': '0 — авто: лимит модели из каталога или инстанса (по умолчанию 8192). Для моделей с обязательным reasoning действует минимум 8192, потому что размышления расходуют тот же бюджет.',
   // ADR-029: сессионные одобрения
   'sessionSettings.allow.title': 'Сессионные одобрения',

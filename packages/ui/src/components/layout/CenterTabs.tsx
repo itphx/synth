@@ -379,6 +379,33 @@ export function CenterTabs({ paneId }: CenterTabsProps) {
     closeTab(tabId)
   }, [closeTab, t])
 
+  /**
+   * Закрытие набора вкладок (текущей секции): один `confirm`, если среди них
+   * есть несохранённые (`dirty`), иначе — сразу. Закрываем последовательно
+   * через `closeTab`: он сам чистит черновики файлов и нормализует секции.
+   */
+  const handleCloseMany = useCallback((tabIds: string[], title: string) => {
+    if (tabIds.length === 0) return
+    const hasDirty = tabIds.some((id) => {
+      const tab = useUIStore.getState().centerTabs.find((t) => t.id === id)
+      return tab?.editingState === 'dirty'
+    })
+    const closeAll = () => {
+      for (const id of tabIds) closeTab(id)
+    }
+    if (hasDirty) {
+      void confirm({
+        title,
+        message: t('file.unsavedChanges'),
+        variant: 'warning',
+      }).then((ok) => {
+        if (ok) closeAll()
+      })
+      return
+    }
+    closeAll()
+  }, [closeTab, t])
+
   const handleScroll = useCallback(() => {
     if (!scrollRef.current) return
     const { scrollLeft, scrollWidth, clientWidth } = scrollRef.current
@@ -537,6 +564,10 @@ export function CenterTabs({ paneId }: CenterTabsProps) {
       ]
     : []
 
+  const menuTabIndex = menu ? tabs.findIndex((tab) => tab.id === menu.tabId) : -1
+  const tabsToRight = menuTabIndex >= 0 ? tabs.slice(menuTabIndex + 1).map((tab) => tab.id) : []
+  const allTabIds = tabs.map((tab) => tab.id)
+
   const menuItems: ContextMenuEntry[] = menu
     ? [
         {
@@ -549,6 +580,17 @@ export function CenterTabs({ paneId }: CenterTabsProps) {
           label: t('center.closeTab'),
           icon: 'close',
           onClick: () => handleClose(menu.tabId),
+        },
+        {
+          label: t('center.closeTabsRight'),
+          icon: 'close',
+          disabled: tabsToRight.length === 0,
+          onClick: () => handleCloseMany(tabsToRight, t('center.closeTabsRight')),
+        },
+        {
+          label: t('center.closeAllTabs'),
+          icon: 'close',
+          onClick: () => handleCloseMany(allTabIds, t('center.closeAllTabs')),
         },
         ...(paneIndex > 0
           ? [

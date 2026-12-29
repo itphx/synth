@@ -222,6 +222,7 @@ export function SessionSettingsBlock({
           testId="session-settings-group-max-tokens"
         >
           <div className="flex items-center justify-between gap-3">
+            <span className="text-xs text-foreground">{t('sessionSettings.maxTokensLabel')}</span>
             <PanelInput
               data-testid="session-max-tokens"
               type="number"
