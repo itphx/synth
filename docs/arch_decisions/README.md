@@ -95,7 +95,7 @@
 | ADR-163 | Бюджет AGENTS.md — лимиты, уведомление об обрезке и гейт | ✅ Реализовано | [adr-163-agents-md-budget.md](./adr-163-agents-md-budget.md) |
 | ADR-164 | Секреты MCP-серверов пакета расширения — объявление ссылкой, привязка через vault | ✅ Реализовано | [adr-164-pack-mcp-secrets.md](./adr-164-pack-mcp-secrets.md) |
 | ADR-165 | UI-панели аддонов — provides.ui, прокси через origin Synth и мост postMessage | ✅ Реализовано | [adr-165-workspace-two-columns-addon-panels.md](./adr-165-workspace-two-columns-addon-panels.md) |
-| ADR-166 | Рабочая область — две колонки вкладок и рейки панелей | ✅ Реализовано | [adr-166-workspace-columns-panel-rails.md](./adr-166-workspace-columns-panel-rails.md) |
+| ADR-166 | Рабочая область — две секции вкладок (ось `row`/`column`) и рейки панелей | ✅ Реализовано | [adr-166-workspace-columns-panel-rails.md](./adr-166-workspace-columns-panel-rails.md) |
 
 ## Частично
 
