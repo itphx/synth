@@ -23,6 +23,14 @@ import type { EventRouteRepository } from '../../storage/ports/event-route-repos
 import type { EventsChangedHook } from '../../events/events-events.js';
 import { requireScope, checkServiceProjectProjection } from '../service-scope.js';
 import type { ScopeGuardFactory } from '../service-scope.js';
+// PROP-154: единый шов проверки архива (409 `PROJECT_ARCHIVED`/`SESSION_ARCHIVED`).
+import {
+  archivedJson,
+  projectArchivedErrorOf,
+  sessionArchivedErrorOf,
+  type ArchivedProjectSource,
+  type ArchivedSessionSource,
+} from '../archive-guard.js';
 
 /**
  * ADR-089: маршруты приёма внешних событий и управления биндингами.
@@ -110,6 +118,17 @@ export interface EventRoutesOptions {
    * (`bound`/`queue`). Не передан — проверка пропускается (core без проверки).
    */
   sessionExists?: (id: string) => Promise<boolean>;
+  /**
+   * PROP-154: порт проектов (только `archivedAt`) — биндинг/правило,
+   * адресующее архивный проект, → 409 `PROJECT_ARCHIVED`. Не задан — проверки
+   * нет (тесты); точка сборки передаёт `projectStore`.
+   */
+  projectStore?: ArchivedProjectSource;
+  /**
+   * PROP-154: загрузчик сессий (только `archivedAt`) — цель `bound`/`queue` в
+   * архивной сессии → 409 `SESSION_ARCHIVED`.
+   */
+  sessions?: ArchivedSessionSource;
   /**
    * ADR-089: резолвер `agentTemplate` → id существующего enabled-агента.
    * Не передан — шаблон принимается как есть (проверка пропускается).
@@ -359,6 +378,9 @@ export function createEventRoutes(
     // ADR-052: проектная проекция — биндинг адресует проект (`input.project`).
     const denied = checkServiceProjectProjection(c, input.project);
     if (denied) return denied;
+    // PROP-154: архивный проект — read-only: новая/изменённая привязка не пишется.
+    const archivedProject = await projectArchivedErrorOf(opts.projectStore, input.project);
+    if (archivedProject) return archivedJson(c, archivedProject);
     // Существующую привязку по ключу заменяем (id сохраняется) — это upsert.
     const existing = input.threadKey || input.chatKey
       ? await deps.bindingStore.findByKey({
@@ -528,6 +550,15 @@ export function createEventRoutes(
       if (!(await opts.sessionExists(input.target.sessionId))) {
         return c.json({ error: { code: 'VALIDATION_ERROR', message: messages.invalidRule(c) } }, 400);
       }
+    }
+
+    // PROP-154: цель правила в архиве — правило не создаётся/не правится (409).
+    if (input.target.mode === 'bound' || input.target.mode === 'queue') {
+      const archivedSession = await sessionArchivedErrorOf(opts.sessions, input.target.sessionId);
+      if (archivedSession) return archivedJson(c, archivedSession);
+    } else {
+      const archivedProject = await projectArchivedErrorOf(opts.projectStore, input.target.project);
+      if (archivedProject) return archivedJson(c, archivedProject);
     }
 
     // Непустой `agentTemplate` ephemeral-цели должен резолвиться в enabled-агента.

@@ -215,6 +215,8 @@ import type { MemoryProviderInfo } from '../../engine/memory/providers.js';
 import type { SecurityAuditRepository } from '../../storage/ports/security-audit-repository.js';
 // ADR-052: проектная проекция service-key — тот же шов, что у проектов/ФС/сессий.
 import { checkServiceProjectProjection } from '../service-scope.js';
+// PROP-154: единый шов проверки архива (409 `PROJECT_ARCHIVED`).
+import { archivedJson, projectArchivedError } from '../archive-guard.js';
 
 /** Тип middleware, совпадающий с core/backend AuthKit (оба на createMiddleware). */
 type Middleware = ReturnType<typeof createMiddleware>;
@@ -264,6 +266,8 @@ export interface MemoryPortalProject {
   workspace?: string;
   /** ADR-160: выбранный в проекте провайдер памяти (`project.memory.provider`). */
   memoryProvider?: string | null;
+  /** PROP-154: метка архива проекта (`project.archivedAt`) — мутации запрещены. */
+  archivedAt?: string;
 }
 
 /** ADR-160: аудитории факта памяти (значения `audience`). */
@@ -1400,6 +1404,9 @@ export function createMemoryRoutes(
       if (!(await authorizeProjectAccess(c, projectId, 'write'))) {
         return { ok: false, response: forbidden(c) };
       }
+      // PROP-154: архив проекта — read-only (мутации индекса → 409).
+      const archived = projectArchivedError(project);
+      if (archived) return { ok: false, response: archivedJson(c, archived) };
     }
     if (opts.requireWorkspace && index.source.kind === 'files' && !project.workspace) {
       return {
@@ -1691,6 +1698,9 @@ export function createMemoryRoutes(
       if (!(await authorizeProjectOwnerAccess(c, projectId as string))) {
         return forbidden(c);
       }
+      // PROP-154: очистка памяти архивного проекта — 409 (до удаления).
+      const archivedClear = projectArchivedError(project);
+      if (archivedClear) return archivedJson(c, archivedClear);
     }
 
     const namespace = pluginMemoryNamespace(name);
@@ -2013,6 +2023,9 @@ export function createMemoryRoutes(
     if (fact.projectId) {
       const denied = checkServiceProjectProjection(c, fact.projectId);
       if (denied) return denied;
+      // PROP-154: факт проектной памяти в архивном проекте не правится (409).
+      const archivedFact = projectArchivedError(await resolvePortalProject(fact.projectId));
+      if (archivedFact) return archivedJson(c, archivedFact);
     } else {
       const denied = checkServiceProjectProjection(c, undefined);
       if (denied) return denied;
@@ -2149,6 +2162,11 @@ export function createMemoryRoutes(
     // проект индекса до записи в порт.
     const deniedToggle = checkServiceProjectProjection(c, index.projectId);
     if (deniedToggle) return deniedToggle;
+    // PROP-154: индекс архивного проекта не переключается (409 до записи).
+    if (index.projectId) {
+      const archivedIndex = projectArchivedError(await resolvePortalProject(index.projectId));
+      if (archivedIndex) return archivedJson(c, archivedIndex);
+    }
 
     await indexes.saveIndex({
       ...index,
@@ -2287,6 +2305,9 @@ export function createMemoryRoutes(
       if (!(await authorizeProjectAccess(c, projectId, 'write'))) {
         return forbidden(c);
       }
+      // PROP-154: индекс архивного проекта не создаётся (409 до вызова тула).
+      const archivedIndexProject = projectArchivedError(project);
+      if (archivedIndexProject) return archivedJson(c, archivedIndexProject);
       if (sourceKind === 'files' && !project.workspace) {
         return apiError(c, 'MEMORY_WORKSPACE_REQUIRED', messages.workspaceRequired(c), 400);
       }
@@ -2494,6 +2515,9 @@ export function createMemoryRoutes(
       if (!(await authorizeProjectAccess(c, projectId, 'write'))) {
         return forbidden(c);
       }
+      // PROP-154: консолидация фактов архивного проекта — 409.
+      const archivedConsolidate = projectArchivedError(project);
+      if (archivedConsolidate) return archivedJson(c, archivedConsolidate);
     }
     const provider = await resolveProvider(c, projectId);
     if (!provider || !providerAvailable(provider)) return providerUnavailable(c);

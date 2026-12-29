@@ -55,6 +55,13 @@ import type { LocalOwnerResolver } from '../local-owner.js';
 import { LOCAL_USER_ID } from '../local-owner.js';
 // ADR-052: проектная проекция service-key — тот же шов, что у сессий/ФС/проектов.
 import { checkServiceProjectProjection } from '../service-scope.js';
+// PROP-154: единый шов проверки архива (409 `SESSION_ARCHIVED`/`PROJECT_ARCHIVED`).
+import {
+  archivedJson,
+  projectArchivedErrorOf,
+  sessionArchivedError,
+  type ArchivedProjectSource,
+} from '../archive-guard.js';
 
 /** Тип middleware, совпадающий с core/backend AuthKit (оба на `createMiddleware`). */
 type Middleware = ReturnType<typeof createMiddleware>;
@@ -218,6 +225,13 @@ export interface ProcessRoutesOptions {
    * Не путать с `background.logMaxBytes` — это потолок **записи** лога.
    */
   maxLogBytes?: number;
+  /**
+   * PROP-154: порт проектов (только `archivedAt`) — мутации прогона в архивном
+   * проекте/сессии → 409 (`SESSION_ARCHIVED`/`PROJECT_ARCHIVED`). Не задан —
+   * проверки нет (тесты/сторонние потребители); точка сборки передаёт
+   * `projectStore`.
+   */
+  projectStore?: ArchivedProjectSource;
 }
 
 /** Статусы фонового прогона (валидация фильтра `status`). */
@@ -334,6 +348,19 @@ export function createProcessRoutes(
   const PROCESS_KEY = 'guardedProcess';
 
   /**
+   * PROP-154: мутация прогона в архивной сессии/проекте → 409; иначе `null`.
+   *
+   * Проверка — до обращения к сервису (fail-closed); чтение архивных
+   * разрешено (как у остальных read-роутов). Код/формат — как у prefix-guard'ов.
+   */
+  const archivedMutation = async (c: Context, session: Session): Promise<Response | null> => {
+    const archivedSession = sessionArchivedError(session);
+    if (archivedSession) return archivedJson(c, archivedSession);
+    const archivedProject = await projectArchivedErrorOf(opts.projectStore, session.projectId);
+    return archivedProject ? archivedJson(c, archivedProject) : null;
+  };
+
+  /**
    * ГРАНИЧНАЯ проверка доступа к прогону (инвариант 16): guard резолвит
    * запись и её сессию-владельца ОДИН раз и кладёт запись в контекст;
    * обработчик берёт запись ТОЛЬКО отсюда.
@@ -356,6 +383,11 @@ export function createProcessRoutes(
       if (denied) return denied;
       const userId = await resolveUserId(c);
       if (!(await isAllowed(session, c, userId, kind))) return forbidden(c);
+      // PROP-154: остановка/удаление прогона в архивной сессии/проекте — 409.
+      if (kind === 'write') {
+        const archived = await archivedMutation(c, session);
+        if (archived) return archived;
+      }
       c.set(PROCESS_KEY as never, record as never);
       await next();
     });
@@ -441,6 +473,11 @@ export function createProcessRoutes(
       const session = byId.get(run.sessionId);
       if (!session) return notFoundSession(c);
       if (!(await isAllowed(session, c, userId, access))) return forbidden(c);
+      // PROP-154: остановка блокирующего прогона в архивной сессии/проекте — 409.
+      if (access === 'write') {
+        const archived = await archivedMutation(c, session);
+        if (archived) return archived;
+      }
       c.set(BLOCKING_KEY as never, run as never);
       c.set(BLOCKING_SCOPE_KEY as never, visibleIds as never);
       await next();

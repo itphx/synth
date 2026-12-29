@@ -1709,6 +1709,121 @@ describe('Secrets API (PROP-145 шаг 2b)', () => {
 });
 
 // ---------------------------------------------------------------------------
+// PROP-154: архив проекта — мутации секретов проектного скоупа запрещены (409)
+// ---------------------------------------------------------------------------
+
+describe('Secrets API — PROP-154: архив проекта', () => {
+  let dir: string;
+  let repo: MemoryVaultSecretRepository;
+
+  interface ArchivedProjectStore {
+    load(id: string): Promise<{ archivedAt?: string } | null>;
+  }
+
+  const appWith = (projectStore?: ArchivedProjectStore): Hono => {
+    const app = new Hono();
+    app.route('/api/v2/secrets', createSecretsRoutes(createMockAuth(), repo, {
+      dataDir: dir,
+      env: {},
+      canReadProject: async (_c, projectId) => projectRoleOf(_c, projectId) !== null,
+      canEditProject: async (_c, projectId) => {
+        const role = projectRoleOf(_c, projectId);
+        return role === 'owner' || role === 'editor';
+      },
+      ...(projectStore ? { projectStore } : {}),
+    }));
+    return app;
+  };
+
+  const call = (
+    app: Hono,
+    path: string,
+    method: string,
+    body?: unknown,
+    token = 'user-key',
+  ): Promise<Response> => Promise.resolve(app.request(path, {
+    method,
+    headers: {
+      Authorization: `Bearer ${token}`,
+      ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+    },
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  }));
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'synth-secrets-archive-'));
+    repo = new MemoryVaultSecretRepository();
+  });
+
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+
+  it('проектный скоуп: create/patch/rotate/revoke/restore/delete архивного проекта → 409 PROJECT_ARCHIVED', async () => {
+    // Секрет заводится, пока проект активен.
+    const active = appWith();
+    const created = await call(active, '/api/v2/secrets', 'POST', {
+      name: 'arch-pat', scope: 'project', project_id: 'p_own', kind: 'token', value: SECRET_VALUE,
+    });
+    expect(created.status).toBe(201);
+    const meta = await created.json() as { id: string };
+
+    const archivedStore: ArchivedProjectStore = {
+      load: async (id: string) => (id === 'p_own' ? { archivedAt: '2026-01-01T00:00:00Z' } : null),
+    };
+    const app = appWith(archivedStore);
+    const scoped = (suffix = '') =>
+      `/api/v2/secrets/${meta.id}${suffix}?scope=project&project_id=p_own`;
+
+    const attempts: Array<[string, string, unknown?]> = [
+      ['POST', '/api/v2/secrets', {
+        name: 'intruder', scope: 'project', project_id: 'p_own', kind: 'token', value: SECRET_VALUE,
+      }],
+      ['PATCH', scoped(), { name: 'renamed' }],
+      ['POST', scoped('/rotate'), { value: ROTATED_VALUE }],
+      ['POST', scoped('/revoke'), {}],
+      ['POST', scoped('/restore'), {}],
+      ['DELETE', scoped(), undefined],
+    ];
+    for (const [method, path, body] of attempts) {
+      const res = await call(app, path, method, body);
+      expect(res.status, `${method} ${path}`).toBe(409);
+      expect((await res.json() as { error: { code: string } }).error.code, `${method} ${path}`)
+        .toBe('PROJECT_ARCHIVED');
+    }
+    // Запись не тронута: та же мета, значение читается исходным.
+    const kept = await repo.get({ scope: 'project', projectId: 'p_own' }, meta.id);
+    expect(kept?.name).toBe('arch-pat');
+    expect(await repo.reveal({ scope: 'project', projectId: 'p_own' }, meta.id)).toBe(SECRET_VALUE);
+    // Чтение метаданных архивного проектного секрета разрешено.
+    expect((await call(app, `/api/v2/secrets/${meta.id}?scope=project&project_id=p_own`, 'GET')).status)
+      .toBe(200);
+  });
+
+  it('инстансный скоуп архив проекта не блокирует', async () => {
+    const app = appWith({ load: async () => ({ archivedAt: '2026-01-01T00:00:00Z' }) });
+    const created = await call(app, '/api/v2/secrets', 'POST', {
+      name: 'inst-ok', scope: 'instance', kind: 'token', value: SECRET_VALUE,
+    }, 'admin-key');
+    expect(created.status).toBe(201);
+    const meta = await created.json() as { id: string };
+    expect((await call(app, `/api/v2/secrets/${meta.id}/rotate?scope=instance`, 'POST', {
+      value: ROTATED_VALUE,
+    }, 'admin-key')).status).toBe(200);
+    expect((await call(app, `/api/v2/secrets/${meta.id}?scope=instance`, 'DELETE', undefined, 'admin-key'))
+      .status).toBe(204);
+  });
+
+  it('активный проект работает как раньше (контроль)', async () => {
+    const app = appWith({ load: async () => ({ archivedAt: undefined }) });
+    const created = await call(app, '/api/v2/secrets', 'POST', {
+      name: 'ok-pat', scope: 'project', project_id: 'p_own', kind: 'token', value: SECRET_VALUE,
+    });
+    expect(created.status).toBe(201);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Событие `secrets.updated` (ADR-151/PROP-145): мутация vault → хук публикации
 // ---------------------------------------------------------------------------
 

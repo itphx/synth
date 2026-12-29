@@ -28,6 +28,7 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import {
+  ProjectArchivedError,
   planItemCreateSchema,
   planItemUpdateSchema,
   planItemMoveSchema,
@@ -57,6 +58,8 @@ import {
 } from './project-work.js';
 // ADR-052: проектная проекция service-key — тот же шов, что у сессий и ФС.
 import { checkServiceProjectProjection, projectProjectionMiddleware } from '../service-scope.js';
+// PROP-154: единый шов проверки архива (409 `PROJECT_ARCHIVED`).
+import { PROJECT_ARCHIVED_MESSAGE } from '../archive-guard.js';
 
 /** Опции фабрики плана (события + sessionManager — для `plan.updated`). */
 export interface ProjectPlanRoutesOptions extends ProjectWorkRoutesOptions {
@@ -78,6 +81,19 @@ export function createProjectPlanRoutes(
   const app = new Hono();
   const access = createProjectWorkAccess(store, opts);
   const plan = new PlanService(store);
+
+  // PROP-154 (Ф1): шов хранения бросает `ProjectArchivedError` на мутации
+  // архивного проекта — маппим в 409 здесь (тот же путь, что у
+  // `projects-instructions.ts`). Обработчик узкий: всё прочее пробрасывается.
+  app.onError((err, c) => {
+    if (err instanceof ProjectArchivedError) {
+      return c.json(
+        { error: { code: 'PROJECT_ARCHIVED', message: PROJECT_ARCHIVED_MESSAGE } },
+        409,
+      );
+    }
+    throw err;
+  });
 
   // ADR-052: проекция `allowedProjects` — prefix-guard на `/:id/plan*` **до**
   // загрузки проекта, до RBAC (`canRead`/`canEditContent`) и до порта; план —

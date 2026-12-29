@@ -2018,3 +2018,128 @@ describe('Pipeline project routes (ADR-101, Э6)', () => {
     });
   });
 });
+
+// PROP-154: архив проекта — read-only: save/publish/delete/run/HITL/instantiate → 409.
+describe('Pipeline project routes — PROP-154: архив проекта', () => {
+  const ARCHIVED_AT = '2026-01-01T00:00:00.000Z';
+  let projects: Project[];
+
+  beforeEach(() => {
+    projects = [
+      project('proj-1', 'owner'),
+      { ...project('proj-arch', 'owner'), archivedAt: ARCHIVED_AT },
+    ];
+  });
+
+  /** Создать и опубликовать пайплайн в активном проекте. */
+  async function createPublished(app: Hono): Promise<string> {
+    const created = await app.request('/api/v2/projects/proj-1/pipelines', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ spec: spec() }),
+    });
+    expect(created.status).toBe(201);
+    const { pipeline } = (await created.json()) as PipelineBody;
+    expect((await app.request(`/api/v2/projects/proj-1/pipelines/${pipeline.id}/publish`, {
+      method: 'POST',
+    })).status).toBe(200);
+    return pipeline.id;
+  }
+
+  it('save/publish/delete/run по адресу архивного проекта → 409 PROJECT_ARCHIVED, записи не тронуты', async () => {
+    const { app, pipelines, runs } = createHarness({ projects });
+    const pid = await createPublished(app);
+
+    const attempts: Array<[string, string, unknown?]> = [
+      ['POST', '/api/v2/projects/proj-arch/pipelines', { spec: spec() }],
+      ['PUT', `/api/v2/projects/proj-arch/pipelines/${pid}`, { spec: spec({ name: 'взлом' }) }],
+      ['POST', `/api/v2/projects/proj-arch/pipelines/${pid}/publish`, undefined],
+      ['POST', `/api/v2/projects/proj-arch/pipelines/${pid}/runs`, { trigger: { kind: 'manual' } }],
+      ['DELETE', `/api/v2/projects/proj-arch/pipelines/${pid}`, undefined],
+    ];
+    for (const [method, path, body] of attempts) {
+      const res = await app.request(path, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      });
+      expect(res.status, `${method} ${path}`).toBe(409);
+      expect((await res.json() as ApiErrorBody).error.code, `${method} ${path}`)
+        .toBe('PROJECT_ARCHIVED');
+    }
+
+    // Пайплайн активного проекта не тронут; в архивном — ничего не создано.
+    const kept = await pipelines.getPipeline(pid);
+    expect(kept?.name).toBe('PR Pipeline');
+    expect(kept?.projectId).toBe('proj-1');
+    // Чтение pipeline-контура архивного проекта (список) разрешено — там пусто.
+    const list = await app.request('/api/v2/projects/proj-arch/pipelines');
+    expect(list.status).toBe(200);
+    expect((await list.json() as PipelineListPage).pipelines).toHaveLength(0);
+    // Прогонов не прибавилось.
+    const runList = await runs.listRuns({ projectId: 'proj-1' });
+    expect(runList).toHaveLength(0);
+  });
+
+  it('HITL resume/cancel прогона в архивном проекте → 409 PROJECT_ARCHIVED, прогон не изменён', async () => {
+    const { app, runs } = createHarness({ projects });
+    const now = '2026-01-01T00:00:00.000Z';
+    await runs.saveRun({
+      id: 'prun_archived',
+      pipelineId: 'pl_1',
+      version: 1,
+      spec: spec({ status: 'published', projectId: 'proj-arch' }),
+      projectId: 'proj-arch',
+      status: 'awaiting_human',
+      currentNode: 'approve',
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    for (const [path, body] of [
+      ['/api/v2/pipeline-runs/prun_archived/resume', { approved: true }],
+      ['/api/v2/pipeline-runs/prun_archived/cancel', undefined],
+    ] as const) {
+      const res = await app.request(path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      });
+      expect(res.status, path).toBe(409);
+      expect((await res.json() as ApiErrorBody).error.code, path).toBe('PROJECT_ARCHIVED');
+    }
+    const stored = await runs.getRun('prun_archived');
+    expect(stored?.status).toBe('awaiting_human');
+    // Чтение прогона архивного проекта разрешено.
+    expect((await app.request('/api/v2/pipeline-runs/prun_archived')).status).toBe(200);
+  });
+
+  it('instantiate шаблона в архивный проект → 409 PROJECT_ARCHIVED, пайплайн не создан', async () => {
+    const { app, pipelines } = createHarness({
+      projects,
+      templates: [legacyDefinition('publication')],
+    });
+
+    const res = await app.request('/api/v2/pipeline-templates/publication/instantiate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ projectId: 'proj-arch' }),
+    });
+    expect(res.status).toBe(409);
+    expect((await res.json() as ApiErrorBody).error.code).toBe('PROJECT_ARCHIVED');
+    expect(await pipelines.listPipelines({ scope: 'project', projectId: 'proj-arch' })).toHaveLength(0);
+  });
+
+  it('активный проект работает как раньше (контроль: create/publish/run)', async () => {
+    const { app } = createHarness({ projects });
+    const pid = await createPublished(app);
+    const started = await app.request(`/api/v2/projects/proj-1/pipelines/${pid}/runs`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    expect(started.status).toBe(201);
+    const { run } = (await started.json()) as RunBody;
+    expect(run.status).toBe('awaiting_human');
+  });
+});

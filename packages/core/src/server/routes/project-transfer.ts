@@ -31,6 +31,8 @@ import {
 } from '../../remote/transfer-progress.js';
 import { serializeProject } from '../serialize.js';
 import { checkServiceProjectProjection } from '../service-scope.js';
+// PROP-154: единый шов проверки архива (409 `PROJECT_ARCHIVED`).
+import { archivedJson, projectArchivedError } from '../archive-guard.js';
 
 /**
  * Реестр прогресса публикации — один на процесс.
@@ -127,6 +129,10 @@ export function createProjectTransferRoutes(
     if (!project) {
       return c.json({ error: { code: 'NOT_FOUND', message: 'Проект не найден' } }, 404);
     }
+    // PROP-154: архивный проект — read-only: публикация (выгрузка наружу с
+    // переносом истории сессий) как мутация адресуемого проекта запрещена (409).
+    const archivedProject = projectArchivedError(project);
+    if (archivedProject) return archivedJson(c, archivedProject);
     const body = await c.req.json().catch(() => ({}));
     const remoteProjectId = typeof body.remote_project_id === 'string' && body.remote_project_id
       ? toLocalId(body.remote_project_id)

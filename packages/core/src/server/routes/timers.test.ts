@@ -553,4 +553,51 @@ describe('Timers API Routes (PROP-141, этап 5 B-2)', () => {
     const res = await app.request('/api/v2/timers');
     expect(res.status).toBe(200);
   });
+
+  // PROP-154: архивный проект/сессия — read-only: таймеры не создаются и не мутируются.
+  it('PROP-154: POST / в архивном проекте → 409 PROJECT_ARCHIVED', async () => {
+    const projectStore = {
+      load: async (id: string) => (id === 'proj_1' ? { archivedAt: '2026-01-01T00:00:00Z' } : null),
+    };
+    const app = makeApp({ projectStore });
+    const res = await app.request('/api/v2/timers', json('POST', timerBody()));
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: { code: string } }).error.code).toBe('PROJECT_ARCHIVED');
+    expect(await timers.list()).toHaveLength(0);
+  });
+
+  it('PROP-154: POST / с архивной сессией-целью → 409 SESSION_ARCHIVED', async () => {
+    const sessions = {
+      getSessionMeta: async (id: string) => (id === 's1' ? { archivedAt: '2026-01-01T00:00:00Z' } : null),
+    };
+    const app = makeApp({ sessions });
+    const res = await app.request('/api/v2/timers', json('POST', timerBody()));
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: { code: string } }).error.code).toBe('SESSION_ARCHIVED');
+    expect(await timers.list()).toHaveLength(0);
+  });
+
+  it('PROP-154: мутации (pause/resume/delete/patch) таймера архивного проекта → 409', async () => {
+    const timer = await seed();
+    const projectStore = {
+      load: async (id: string) => (id === 'proj_1' ? { archivedAt: '2026-01-01T00:00:00Z' } : null),
+    };
+    const app = makeApp({ projectStore });
+    for (const [method, path, body] of [
+      ['PATCH', `/api/v2/timers/${timer.id}`, { comment: 'новый' }],
+      ['POST', `/api/v2/timers/${timer.id}/pause`, undefined],
+      ['POST', `/api/v2/timers/${timer.id}/resume`, undefined],
+      ['POST', `/api/v2/timers/${timer.id}/stop`, undefined],
+      ['DELETE', `/api/v2/timers/${timer.id}`, undefined],
+    ] as const) {
+      const res = await app.request(path, {
+        method,
+        ...(body ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}),
+      });
+      expect(res.status, `${method} ${path}`).toBe(409);
+      expect(((await res.json()) as { error: { code: string } }).error.code).toBe('PROJECT_ARCHIVED');
+    }
+    // Запись не изменилась — комментарий прежний.
+    expect((await timers.get(timer.id))?.comment).toBe(timer.comment);
+  });
 });

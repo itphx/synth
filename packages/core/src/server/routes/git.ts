@@ -29,6 +29,8 @@ import { isSshUrl } from '../../git/ssh-env.js';
 import { resolveSshEnvById } from '../../engine/tools/git-ssh.js';
 import type { SSHKeyRepository } from '../../storage/ports/ssh-key-repository.js';
 import { checkServiceProjectProjection } from '../service-scope.js';
+// PROP-154: единый шов проверки архива — архивной проект read-only (409).
+import { projectArchivedError } from '../archive-guard.js';
 
 /**
  * ADR-076 §T3: git-роуты ядра (`/api/v2/git`). Единая реализация для core
@@ -333,6 +335,14 @@ export function createGitRoutes(
     const denied = checkServiceProjectProjection(c, id);
     if (denied) return denied;
     c.set(GIT_PROJECT_ID_CONTEXT_KEY as never, id as never);
+    // PROP-154: архив проекта — read-only. Реестр репозиториев пишется через
+    // `projectStore.save` в обход `mutate` (шов хранения не сработает), поэтому
+    // проверка архива — здесь, до RBAC-колбэка и до записи (только write).
+    if (kind === 'write') {
+      const project = await projectStore.load(id).catch(() => null);
+      const archived = projectArchivedError(project);
+      if (archived) return c.json(archived.body, archived.status);
+    }
     const authorize = kind === 'read'
       ? (opts.authorizeRead ?? opts.authorizeProject)
       : opts.authorizeProject;

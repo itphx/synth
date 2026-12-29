@@ -120,6 +120,12 @@ import type {
 } from '../../security/secret-rename.js';
 import { paginate, parseBoundedInt } from '../pagination.js';
 import { checkServiceProjectProjection } from '../service-scope.js';
+// PROP-154: единый шов проверки архива (409 `PROJECT_ARCHIVED`).
+import {
+  archivedJson,
+  projectArchivedErrorOf,
+  type ArchivedProjectSource,
+} from '../archive-guard.js';
 // Событие `secrets.updated` (инстансный канал): единый шов с тулами
 // `synth_secret_*` — панель «Секреты» перечитывает списки без перезагрузки.
 import type { SecretsChangedHook } from '../../events/secrets-events.js';
@@ -258,6 +264,14 @@ export interface SecretsRoutesOptions {
    * (инвариант 21: чтение права на изменение не даёт).
    */
   canEditProject?: (c: Context, projectId: string) => boolean | Promise<boolean>;
+  /**
+   * PROP-154: порт проектов (только `archivedAt`) — мутации секретов
+   * **проектного** скоупа в архивном проекте → 409 `PROJECT_ARCHIVED` (до
+   * обращения к порту vault). Инстансные секреты архив не затрагивает.
+   * Не задан — проверка не выполняется (тесты); точка сборки передаёт
+   * `projectStore`.
+   */
+  projectStore?: ArchivedProjectSource;
   /** Каталог данных — для ротации мастер-ключа и источника ключа в `status`. */
   dataDir?: string;
   /** `security.secretKey` из config (приоритетнее файла `master.key`). */
@@ -502,6 +516,20 @@ export function createSecretsRoutes(
       return !!(await options.canEditProject(c, ref.projectId));
     }
     return false;
+  };
+
+  /**
+   * PROP-154: проектный секрет архивного проекта не мутируется (409
+   * `PROJECT_ARCHIVED`). Instance-скоуп (`projectId: null`) архив не
+   * затрагивает — проверка вырождается в `null`.
+   */
+  const archivedProject = async (
+    c: Context,
+    ref: VaultSecretScopeRef,
+  ): Promise<Response | null> => {
+    if (ref.scope !== 'project') return null;
+    const archived = await projectArchivedErrorOf(options.projectStore, ref.projectId);
+    return archived ? archivedJson(c, archived) : null;
   };
 
   /** Ошибка порта → HTTP-ответ (тексты порта не содержат значения секрета). */
@@ -767,6 +795,9 @@ export function createSecretsRoutes(
     const deniedProject = projectionDenied(c, ref.projectId);
     if (deniedProject) return deniedProject;
     if (!(await canWrite(c, ref))) return forbidden(c);
+    // PROP-154: проектный секрет архивного проекта не создаётся (409 до записи).
+    const archivedProjectRef = await archivedProject(c, ref);
+    if (archivedProjectRef) return archivedProjectRef;
 
     // ADR-151 (виды `text`/`kv`): значение проверяется **той же** общей
     // функцией слоя хранения, а не копией правила в роуте. Отказ приходит до
@@ -863,6 +894,9 @@ export function createSecretsRoutes(
     const deniedProject = projectionDenied(c, parsed.ref.projectId);
     if (deniedProject) return deniedProject;
     if (!(await canWrite(c, parsed.ref))) return forbidden(c);
+    // PROP-154: мутация проектного секрета в архивном проекте — 409 (до порта).
+    const archived = await archivedProject(c, parsed.ref);
+    if (archived) return archived;
 
     const body = await c.req.json().catch(() => null);
     const parsedBody = vaultSecretUpdateSchema.safeParse(body);
@@ -978,6 +1012,9 @@ export function createSecretsRoutes(
     const deniedProject = projectionDenied(c, parsed.ref.projectId);
     if (deniedProject) return deniedProject;
     if (!(await canWrite(c, parsed.ref))) return forbidden(c);
+    // PROP-154: мутация проектного секрета в архивном проекте — 409 (до порта).
+    const archived = await archivedProject(c, parsed.ref);
+    if (archived) return archived;
 
     const body = await c.req.json().catch(() => null);
     const parsedBody = vaultSecretRotateSchema.safeParse(body);
@@ -1032,6 +1069,9 @@ export function createSecretsRoutes(
     const deniedProject = projectionDenied(c, parsed.ref.projectId);
     if (deniedProject) return deniedProject;
     if (!(await canWrite(c, parsed.ref))) return forbidden(c);
+    // PROP-154: мутация проектного секрета в архивном проекте — 409 (до порта).
+    const archived = await archivedProject(c, parsed.ref);
+    if (archived) return archived;
 
     const id = c.req.param('id');
     const before = await secrets.get(parsed.ref, id);
@@ -1062,6 +1102,9 @@ export function createSecretsRoutes(
     const deniedProject = projectionDenied(c, parsed.ref.projectId);
     if (deniedProject) return deniedProject;
     if (!(await canWrite(c, parsed.ref))) return forbidden(c);
+    // PROP-154: мутация проектного секрета в архивном проекте — 409 (до порта).
+    const archived = await archivedProject(c, parsed.ref);
+    if (archived) return archived;
 
     const id = c.req.param('id');
     const before = await secrets.get(parsed.ref, id);
@@ -1094,6 +1137,9 @@ export function createSecretsRoutes(
     const deniedProject = projectionDenied(c, parsed.ref.projectId);
     if (deniedProject) return deniedProject;
     if (!(await canWrite(c, parsed.ref))) return forbidden(c);
+    // PROP-154: мутация проектного секрета в архивном проекте — 409 (до порта).
+    const archived = await archivedProject(c, parsed.ref);
+    if (archived) return archived;
 
     const id = c.req.param('id');
     const meta = await secrets.get(parsed.ref, id);

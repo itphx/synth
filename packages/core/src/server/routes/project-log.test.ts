@@ -548,4 +548,36 @@ describe('Гибрид: журнал и инварианты удалённог�
     const body = (await res.json()) as { error: { code: string } };
     expect(body.error.code).toBe('REMOTE_UNAVAILABLE');
   });
+
+  // PROP-154: архивный проект — read-only. Шов хранения бросает
+  // `ProjectArchivedError` на мутации — роут маппит его в 409 (было — 500).
+  it('POST /log в архивном проекте → 409 PROJECT_ARCHIVED (не 500), запись без изменений', async () => {
+    const project = (await store.load(projectId))!;
+    await store.save({ ...project, archivedAt: new Date().toISOString() });
+    const { app } = makeApp();
+    const res = await app.request(`/api/v2/projects/${projectId}/log`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'запись в архив' }),
+    });
+    expect(res.status).toBe(409);
+    const body = (await res.json()) as { error: { code: string } };
+    expect(body.error.code).toBe('PROJECT_ARCHIVED');
+    // Записи не произошло: журнал не изменился.
+    expect((await store.load(projectId))?.log ?? []).toHaveLength(0);
+  });
+
+  it('PUT /invariants в архивном проекте → 409 PROJECT_ARCHIVED', async () => {
+    const project = (await store.load(projectId))!;
+    await store.save({ ...project, archivedAt: new Date().toISOString() });
+    const { app } = makeApp();
+    const res = await app.request(`/api/v2/projects/${projectId}/invariants`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ invariants: 'не менять' }),
+    });
+    expect(res.status).toBe(409);
+    const body = (await res.json()) as { error: { code: string } };
+    expect(body.error.code).toBe('PROJECT_ARCHIVED');
+  });
 });

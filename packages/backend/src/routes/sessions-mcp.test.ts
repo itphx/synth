@@ -255,4 +255,30 @@ describe('Session MCP scope API (ADR-071 §2.4)', () => {
     const res = await app.request('/api/v2/sessions/nope/mcp', { headers: auth('owner') });
     expect(res.status).toBe(404);
   });
+
+  // PROP-154 (Ф1): архивная сессия — read-only: смена MCP-скоупа → 409.
+  it('PUT /:id/mcp архивной сессии → 409 SESSION_ARCHIVED, настройки не изменились', async () => {
+    const id = await seedSession();
+    const { app, sessionManager } = await makeApp();
+    await sessionManager.mutateMeta(id, (meta) => {
+      meta.archivedAt = new Date().toISOString();
+    });
+
+    const res = await app.request(`/api/v2/sessions/${id}/mcp`, {
+      method: 'PUT',
+      headers: auth('owner'),
+      body: JSON.stringify({ name: 'sess', enabled: true }),
+    });
+    expect(res.status).toBe(409);
+    const body = await res.json() as { error: { code: string } };
+    expect(body.error.code).toBe('SESSION_ARCHIVED');
+
+    const meta = await sessionManager.getSessionMeta(id);
+    expect(meta?.settings.mcpServers ?? []).not.toContain('sess');
+    expect(meta?.settings.mcpDisabledServers ?? []).not.toContain('sess');
+
+    // Чтение MCP-скоупа архивной сессии по-прежнему разрешено.
+    const read = await app.request(`/api/v2/sessions/${id}/mcp`, { headers: auth('owner') });
+    expect(read.status).toBe(200);
+  });
 });

@@ -55,6 +55,8 @@ interface HarnessOptions {
   isAllowed?: (sessionId: string, access: SessionAccessKind) => boolean;
   /** userId запроса. */
   userId?: string;
+  /** PROP-154: порт проектов (архив проекта) для гарда мутаций. */
+  projectStore?: { load(id: string): Promise<{ archivedAt?: string } | null> };
 }
 
 describe('HTTP: реестр фоновых прогонов (PROP-096/097)', () => {
@@ -104,6 +106,7 @@ describe('HTTP: реестр фоновых прогонов (PROP-096/097)', ()
           resolveUserId: () => options.userId ?? 'owner',
           isAllowed: async (session, _c, _userId, access) =>
             options.isAllowed ? options.isAllowed(session.id, access) : true,
+          ...(options.projectStore ? { projectStore: options.projectStore } : {}),
         },
       ),
     );
@@ -550,6 +553,45 @@ describe('HTTP: реестр фоновых прогонов (PROP-096/097)', ()
         const res = await app.request(`/api/v2/processes/bgr_${status}`, { method: 'DELETE' });
         expect(res.status, `статус ${status}`).toBe(status === 'running' ? 409 : 204);
       }
+    });
+  });
+
+  // PROP-154: архивная сессия/проект — read-only: мутации прогона → 409.
+  describe('PROP-154: архив сессии/проекта', () => {
+    it('stop/delete прогона архивной сессии → 409 SESSION_ARCHIVED, запись осталась', async () => {
+      const { app, backgroundRuns, sessionManager } = createHarness();
+      await createSession(sessionManager, 'session-1');
+      await backgroundRuns.save(run('bgr_a1', { status: 'completed' }));
+      await sessionManager.mutateMeta('session-1', (meta) => {
+        meta.archivedAt = new Date().toISOString();
+      });
+
+      const stop = await app.request('/api/v2/processes/bgr_a1/stop', { method: 'POST' });
+      expect(stop.status).toBe(409);
+      expect(((await stop.json()) as { error: { code: string } }).error.code).toBe('SESSION_ARCHIVED');
+      const del = await app.request('/api/v2/processes/bgr_a1', { method: 'DELETE' });
+      expect(del.status).toBe(409);
+      expect(((await del.json()) as { error: { code: string } }).error.code).toBe('SESSION_ARCHIVED');
+      expect(await backgroundRuns.get('bgr_a1')).not.toBeNull();
+      // Чтение архивного прогона — 200.
+      expect((await app.request('/api/v2/processes/bgr_a1')).status).toBe(200);
+    });
+
+    it('stop/delete прогона в архивном проекте → 409 PROJECT_ARCHIVED', async () => {
+      const projectStore = {
+        load: async (id: string) =>
+          id === 'proj-archived' ? { archivedAt: new Date().toISOString() } : null,
+      };
+      const { app, backgroundRuns, sessionManager } = createHarness({ projectStore });
+      await createSession(sessionManager, 'session-1', 'owner', 'proj-archived');
+      await backgroundRuns.save(run('bgr_a2', { status: 'completed' }));
+
+      const stop = await app.request('/api/v2/processes/bgr_a2/stop', { method: 'POST' });
+      expect(stop.status).toBe(409);
+      expect(((await stop.json()) as { error: { code: string } }).error.code).toBe('PROJECT_ARCHIVED');
+      const del = await app.request('/api/v2/processes/bgr_a2', { method: 'DELETE' });
+      expect(del.status).toBe(409);
+      expect(await backgroundRuns.get('bgr_a2')).not.toBeNull();
     });
   });
 });

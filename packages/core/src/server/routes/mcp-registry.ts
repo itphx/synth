@@ -49,6 +49,13 @@ import { getServiceCredential, requireScope, requireScopeOrAdminRole } from '../
 import { checkServiceProjectProjection } from '../service-scope.js';
 import type { McpChangedHook, SessionEventPublisherLike } from '../../events/mcp-events.js';
 import { findPlaintextMcpEnvKeys } from '../../maintenance/mcp-plaintext-env.js';
+// PROP-154: единый шов проверки архива (409 `SESSION_ARCHIVED`/`PROJECT_ARCHIVED`).
+import {
+  archivedJson,
+  projectArchivedErrorOf,
+  sessionArchivedError,
+  type ArchivedProjectSource,
+} from '../archive-guard.js';
 
 /**
  * ADR-071 §2.5: единый реестр MCP-серверов — HTTP-контур (core + managed).
@@ -196,6 +203,13 @@ export interface McpRegistryRoutesOptions {
    * там опция передаётся явно.
    */
   canEditProject?: (c: Context, projectId: string) => boolean | Promise<boolean>;
+  /**
+   * PROP-154: порт проектов (только `archivedAt`) — проверка архива для
+   * session/project-скоупов. Фабрика не работает с проектами напрямую, поэтому
+   * загрузчик передаёт точка сборки (core/backend). Не задан — проектной
+   * проверки нет (тесты/сторонние потребители).
+   */
+  projectStore?: ArchivedProjectSource;
   /**
    * PROP-146: право **чтения** проекта — видимость проектных записей реестра
    * (`GET /registry`, `/servers*`). Не задан — не сужается (standalone, как у
@@ -953,6 +967,10 @@ export function createMcpRegistryRoutes(
       if (!session) {
         return c.json({ error: { code: 'NOT_FOUND', message: messages.sessionNotFound(c) } }, 404);
       }
+      // PROP-154: архивная сессия — read-only (legacy-роут вне prefix-guard'а
+      // сессий — архивная проверка на границе здесь, до `mutateMeta`).
+      const archivedSession = sessionArchivedError(session);
+      if (archivedSession) return archivedJson(c, archivedSession);
 
       const body = await c.req.json().catch(() => ({}));
       const parsed = sessionMcpScopeSchema.safeParse(body);
@@ -1104,6 +1122,10 @@ export function createMcpRegistryRoutes(
       if (!(await projectEditAllowed(c, projectId))) {
         return c.json({ error: { code: 'FORBIDDEN', message: messages.forbidden(c) } }, 403);
       }
+      // PROP-154: архив проекта — read-only (проектная запись реестра —
+      // изменение содержимого проекта).
+      const archivedProject = await projectArchivedErrorOf(options.projectStore, projectId);
+      if (archivedProject) return archivedJson(c, archivedProject);
     } else if (!canCreateInstance) {
       // `origin:'instance'` без прав: обычный пользователь не заводит общую запись.
       return c.json({
@@ -1197,6 +1219,9 @@ export function createMcpRegistryRoutes(
     if (!(await canManageEntry(c, existing))) {
       return c.json({ error: { code: 'FORBIDDEN', message: messages.updateForbidden(c) } }, 403);
     }
+    // PROP-154: проектная запись архивного проекта не правится.
+    const archivedProject = await projectArchivedErrorOf(options.projectStore, entryProjectId(existing));
+    if (archivedProject) return archivedJson(c, archivedProject);
 
     const body = await c.req.json().catch(() => null);
     const parsed = registryUpdateSchema.safeParse(body);
@@ -1315,6 +1340,12 @@ export function createMcpRegistryRoutes(
     if (!(await canManageEntry(c, existing))) {
       return c.json({ error: { code: 'FORBIDDEN', message: messages.deleteForbidden(c) } }, 403);
     }
+    // PROP-154: проектная запись архивного проекта не удаляется.
+    const archivedProjectDelete = await projectArchivedErrorOf(
+      options.projectStore,
+      entryProjectId(existing),
+    );
+    if (archivedProjectDelete) return archivedJson(c, archivedProjectDelete);
 
     if (mcpManager) await mcpManager.disconnectServer(existing.name);
     await registry.remove(id);

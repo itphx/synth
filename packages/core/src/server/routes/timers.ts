@@ -45,6 +45,14 @@ import {
 import { requireScope, checkServiceProjectProjection } from '../service-scope.js';
 import type { ScopeGuardFactory } from '../service-scope.js';
 import { paginate, parseBoundedInt } from '../pagination.js';
+// PROP-154: единый шов проверки архива (409 `PROJECT_ARCHIVED`/`SESSION_ARCHIVED`).
+import {
+  archivedJson,
+  projectArchivedErrorOf,
+  sessionArchivedErrorOf,
+  type ArchivedProjectSource,
+  type ArchivedSessionSource,
+} from '../archive-guard.js';
 
 /** Тип middleware, совпадающий с core/backend AuthKit (оба на `createMiddleware`). */
 type Middleware = ReturnType<typeof createMiddleware>;
@@ -123,6 +131,19 @@ export interface TimerRoutesOptions {
     projectId: string,
     mode: 'read' | 'write',
   ) => Promise<Response | null>;
+  /**
+   * PROP-154: порт проектов (только `archivedAt`) — архив проекта read-only:
+   * создание/правка/пауза/возобновление/удаление таймера проекта → 409
+   * `PROJECT_ARCHIVED`. Не задан — проверка не выполняется (тесты/сторонние
+   * потребители); точка сборки передаёт `projectStore`.
+   */
+  projectStore?: ArchivedProjectSource;
+  /**
+   * PROP-154: загрузчик сессий (только `archivedAt`) — цель-сессия в архиве
+   * → 409 `SESSION_ARCHIVED` (инстансных автоматизаций нет — таймер всегда в
+   * проекте сессии).
+   */
+  sessions?: ArchivedSessionSource;
 }
 
 const DEFAULT_MESSAGES: TimerRouteMessages = {
@@ -222,6 +243,23 @@ export function createTimerRoutes(
   const currentUserId = (c: Context): string => {
     const user = c.get('user' as never) as { id?: unknown } | undefined;
     return typeof user?.id === 'string' && user.id ? user.id : '';
+  };
+
+  /**
+   * PROP-154: цель таймера в архиве → готовый 409; иначе `null`.
+   *
+   * Архивная сессия проверяется первой (специфичный адрес): архивный проект
+   * тем более отказ. Проверка — до записи (инвариант 16), код и формат тела —
+   * как у prefix-guard'ов (`SESSION_ARCHIVED`/`PROJECT_ARCHIVED`).
+   */
+  const archivedTarget = async (
+    c: Context,
+    target: { projectId?: string; sessionId?: string },
+  ): Promise<Response | null> => {
+    const archivedSession = await sessionArchivedErrorOf(opts.sessions, target.sessionId);
+    if (archivedSession) return archivedJson(c, archivedSession);
+    const archived = await projectArchivedErrorOf(opts.projectStore, target.projectId);
+    return archived ? archivedJson(c, archived) : null;
   };
 
   /**
@@ -397,6 +435,10 @@ export function createTimerRoutes(
       const denied = checkServiceProjectProjection(c, projectId);
       if (denied) return denied;
 
+      // PROP-154: проект/сессия в архиве — автоматизация не создаётся (409 до записи).
+      const archived = await archivedTarget(c, { projectId, sessionId: input.sessionId });
+      if (archived) return archived;
+
       try {
         const timer = await deps.timerService.createTimer({
           kind: input.kind,
@@ -455,6 +497,12 @@ export function createTimerRoutes(
 
       const denied = checkServiceProjectProjection(c, existing.projectId);
       if (denied) return denied;
+      // PROP-154: архивный проект/сессия таймера — мутация запрещена (409).
+      const archived = await archivedTarget(c, {
+        projectId: existing.projectId,
+        sessionId: existing.sessionId,
+      });
+      if (archived) return archived;
 
       try {
         const updated = await deps.timerService.updateTimer(id, patch);
@@ -488,6 +536,12 @@ export function createTimerRoutes(
       // запись (цель «больше не сработает» уже достигнута).
       const denied = checkServiceProjectProjection(c, existing.projectId);
       if (denied) return denied;
+      // PROP-154: архивный проект/сессия таймера — мутация запрещена (409).
+      const archived = await archivedTarget(c, {
+        projectId: existing.projectId,
+        sessionId: existing.sessionId,
+      });
+      if (archived) return archived;
 
       const stopped = await deps.timerService.stopTimer(id);
       if (!stopped) return notFound(c);
@@ -517,6 +571,12 @@ export function createTimerRoutes(
 
       const denied = checkServiceProjectProjection(c, existing.projectId);
       if (denied) return denied;
+      // PROP-154: архивный проект/сессия таймера — мутация запрещена (409).
+      const archived = await archivedTarget(c, {
+        projectId: existing.projectId,
+        sessionId: existing.sessionId,
+      });
+      if (archived) return archived;
 
       const paused = await deps.timerService.pauseTimer(id);
       if (!paused) return notFound(c);
@@ -545,6 +605,12 @@ export function createTimerRoutes(
 
       const denied = checkServiceProjectProjection(c, existing.projectId);
       if (denied) return denied;
+      // PROP-154: архивный проект/сессия таймера — мутация запрещена (409).
+      const archived = await archivedTarget(c, {
+        projectId: existing.projectId,
+        sessionId: existing.sessionId,
+      });
+      if (archived) return archived;
 
       const resumed = await deps.timerService.resumeTimer(id);
       if (!resumed) return notFound(c);
@@ -568,6 +634,12 @@ export function createTimerRoutes(
 
       const denied = checkServiceProjectProjection(c, existing.projectId);
       if (denied) return denied;
+      // PROP-154: архивный проект/сессия таймера — мутация запрещена (409).
+      const archived = await archivedTarget(c, {
+        projectId: existing.projectId,
+        sessionId: existing.sessionId,
+      });
+      if (archived) return archived;
 
       const removed = await deps.timerService.removeTimer(id);
       if (!removed) return notFound(c);

@@ -10,6 +10,14 @@ import { isValidCron } from '../../engine/scheduler/cron.js';
 import { parseDurationMs } from '../../engine/scheduler/duration.js';
 import { requireScope, checkServiceProjectProjection } from '../service-scope.js';
 import type { ScopeGuardFactory } from '../service-scope.js';
+// PROP-154: единый шов проверки архива (409 `PROJECT_ARCHIVED`/`SESSION_ARCHIVED`).
+import {
+  archivedJson,
+  projectArchivedErrorOf,
+  sessionArchivedErrorOf,
+  type ArchivedProjectSource,
+  type ArchivedSessionSource,
+} from '../archive-guard.js';
 
 /**
  * ADR-051 (минимальный срез) / ADR-089: маршруты управления расписаниями
@@ -93,6 +101,18 @@ export interface SchedulerRoutesOptions {
     projectId: string,
     mode: 'read' | 'write',
   ) => Promise<Response | null>;
+  /**
+   * PROP-154: порт проектов (только `archivedAt`) — архив проекта read-only:
+   * создание/обновление/удаление/запуск расписания проекта → 409
+   * `PROJECT_ARCHIVED`. Не задан — проверка не выполняется (тесты); точка
+   * сборки передаёт `projectStore`.
+   */
+  projectStore?: ArchivedProjectSource;
+  /**
+   * PROP-154: загрузчик сессий (только `archivedAt`) — сессия-цель (`bound`/
+   * `queue`) в архиве → 409 `SESSION_ARCHIVED`.
+   */
+  sessions?: ArchivedSessionSource;
 }
 
 const DEFAULT_MESSAGES: SchedulerRouteMessages = {
@@ -235,6 +255,22 @@ export function createSchedulerRoutes(
   };
 
   /**
+   * PROP-154: цель/проект расписания в архиве → готовый 409; иначе `null`.
+   *
+   * Сессия проверяется первой (специфичный адрес), затем проект. Проверка —
+   * до записи (инвариант 16), код и формат тела — как у prefix-guard'ов.
+   */
+  const archivedTarget = async (
+    c: Context,
+    target: { projectId?: string; sessionId?: string },
+  ): Promise<Response | null> => {
+    const archivedSession = await sessionArchivedErrorOf(opts.sessions, target.sessionId);
+    if (archivedSession) return archivedJson(c, archivedSession);
+    const archived = await projectArchivedErrorOf(opts.projectStore, target.projectId);
+    return archived ? archivedJson(c, archived) : null;
+  };
+
+  /**
    * Разбор query-фильтров списка (`GET /api/v2/schedules`).
    * Некорректное значение — 400 `VALIDATION_ERROR`.
    */
@@ -352,6 +388,13 @@ export function createSchedulerRoutes(
     const denied = checkServiceProjectProjection(c, project.projectId);
     if (denied) return denied;
 
+    // PROP-154: проект/сессия цели в архиве — расписание не создаётся (409).
+    const archived = await archivedTarget(c, {
+      projectId: project.projectId,
+      sessionId: targetSessionId(parsed.data.target),
+    });
+    if (archived) return archived;
+
     const created = await deps.scheduleStore.create({
       ...parsed.data,
       projectId: project.projectId,
@@ -371,6 +414,13 @@ export function createSchedulerRoutes(
 
     const deniedProject = await authorize(c, existing.projectId, 'write');
     if (deniedProject) return deniedProject;
+
+    // PROP-154: архивный проект/сессия расписания — правка запрещена (409).
+    const archivedExisting = await archivedTarget(c, {
+      projectId: existing.projectId,
+      sessionId: targetSessionId(existing.target),
+    });
+    if (archivedExisting) return archivedExisting;
 
     let body: unknown;
     try {
@@ -400,6 +450,13 @@ export function createSchedulerRoutes(
     const denied = checkServiceProjectProjection(c, project.projectId);
     if (denied) return denied;
 
+    // PROP-154: новый проект/сессия-цель в архиве — перенос запрещён (409).
+    const archivedTargetOf = await archivedTarget(c, {
+      projectId: project.projectId,
+      sessionId: targetSessionId(parsed.data.target),
+    });
+    if (archivedTargetOf) return archivedTargetOf;
+
     const updated = await deps.scheduleStore.update(id, {
       ...parsed.data,
       projectId: project.projectId,
@@ -418,6 +475,13 @@ export function createSchedulerRoutes(
 
     const deniedProject = await authorize(c, existing.projectId, 'write');
     if (deniedProject) return deniedProject;
+
+    // PROP-154: расписание архивного проекта/сессии не удаляется (409).
+    const archivedExisting = await archivedTarget(c, {
+      projectId: existing.projectId,
+      sessionId: targetSessionId(existing.target),
+    });
+    if (archivedExisting) return archivedExisting;
 
     const removed = await deps.scheduleStore.remove(id);
     if (!removed) return notFound(c);
@@ -458,6 +522,13 @@ export function createSchedulerRoutes(
     // (денормализованное поле, PROP-141: проект у расписания обязателен).
     const denied = checkServiceProjectProjection(c, existing.projectId);
     if (denied) return denied;
+
+    // PROP-154: принудительный запуск расписания архивного проекта/сессии — 409.
+    const archivedRun = await archivedTarget(c, {
+      projectId: existing.projectId,
+      sessionId: targetSessionId(existing.target),
+    });
+    if (archivedRun) return archivedRun;
 
     const schedule = await deps.scheduler.runNow(id);
     if (!schedule) return notFound(c);

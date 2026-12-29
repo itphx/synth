@@ -436,3 +436,35 @@ describe('scope-API — контроль доступа (IDOR)', () => {
     expect((await json(app, '/api/v2/projects/nope/skills', { enabled: ['x'] }, 'PUT')).status).toBe(404);
   });
 });
+
+// PROP-154: архив проекта/сессии — read-only и для scope-API скиллов (фабрика
+// живёт вне prefix-guard'ов — проверка архива на границе).
+describe('scope-API скиллов: архивная цель → 409', () => {
+  it('PUT /sessions/:id/skills на архивной сессии → 409 SESSION_ARCHIVED, скоуп не меняется', async () => {
+    const app = makeApp();
+    const session = await sessionManager.createSession({});
+    await sessionManager.mutateMeta(session.id, (meta) => {
+      meta.archivedAt = new Date().toISOString();
+    });
+    const res = await json(app, `/api/v2/sessions/${session.id}/skills`, { name: 'api-review', enabled: true }, 'PUT');
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: { code: string } }).error.code).toBe('SESSION_ARCHIVED');
+    const meta = await sessionManager.getSessionMeta(session.id);
+    expect(meta?.settings.skills ?? []).not.toContain('api-review');
+    // Чтение архивной — по-прежнему 200.
+    expect((await app.request(`/api/v2/sessions/${session.id}/skills`)).status).toBe(200);
+  });
+
+  it('PUT /projects/:id/skills на архивном проекте → 409 PROJECT_ARCHIVED, скиллы не меняются', async () => {
+    const app = makeApp();
+    const project = projectStore.create('Архивный', 'local');
+    await projectStore.save({ ...project, skills: { enabled: ['old'], defaultOn: [] } });
+    await projectStore.save({ ...project, skills: { enabled: ['old'], defaultOn: [] }, archivedAt: new Date().toISOString() });
+    const res = await json(app, `/api/v2/projects/${project.id}/skills`, { enabled: ['new'] }, 'PUT');
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: { code: string } }).error.code).toBe('PROJECT_ARCHIVED');
+    expect((await projectStore.load(project.id))?.skills?.enabled).toEqual(['old']);
+    // Чтение архивного проекта — 200.
+    expect((await app.request(`/api/v2/projects/${project.id}/skills`)).status).toBe(200);
+  });
+});

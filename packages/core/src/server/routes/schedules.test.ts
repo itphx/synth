@@ -570,4 +570,61 @@ describe('Schedules API Routes (ADR-051 / ADR-089)', () => {
 
     expect((await names(await scoped.request('/api/v2/schedules'))).sort()).toEqual(['in-1', 'in-2']);
   });
+
+  // PROP-154: архив проекта/сессии — read-only: расписание не создаётся и не мутируется.
+  it('PROP-154: POST / в архивном проекте → 409 PROJECT_ARCHIVED', async () => {
+    const projectStore = {
+      load: async (id: string) => (id === 'proj_1' ? { archivedAt: '2026-01-01T00:00:00Z' } : null),
+    };
+    const app = makeApp(undefined, undefined, { projectStore });
+    const res = await app.request(
+      '/api/v2/schedules',
+      json('POST', { name: 'job', every: '1h', target: { mode: 'bound', sessionId: 's1' } }),
+    );
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: { code: string } }).error.code).toBe('PROJECT_ARCHIVED');
+    expect(await store.list()).toHaveLength(0);
+  });
+
+  it('PROP-154: POST / с архивной сессией-целью → 409 SESSION_ARCHIVED', async () => {
+    const sessions = {
+      getSessionMeta: async (id: string) => (id === 's1' ? { archivedAt: '2026-01-01T00:00:00Z' } : null),
+    };
+    const app = makeApp(undefined, undefined, { sessions });
+    const res = await app.request(
+      '/api/v2/schedules',
+      json('POST', { name: 'job', every: '1h', target: { mode: 'bound', sessionId: 's1' } }),
+    );
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: { code: string } }).error.code).toBe('SESSION_ARCHIVED');
+    expect(await store.list()).toHaveLength(0);
+  });
+
+  it('PROP-154: PUT/DELETE/run расписания архивного проекта → 409, запись не меняется', async () => {
+    const schedule = await store.create({
+      name: 'target',
+      enabled: true,
+      projectId: 'proj_1',
+      every: '1h',
+      target: { mode: 'bound', sessionId: 's1' },
+    });
+    const projectStore = {
+      load: async (id: string) => (id === 'proj_1' ? { archivedAt: '2026-01-01T00:00:00Z' } : null),
+    };
+    const app = makeApp(undefined, undefined, { projectStore });
+    const put = await app.request(
+      `/api/v2/schedules/${schedule.id}`,
+      json('PUT', { name: 'взлом', every: '2h', target: { mode: 'bound', sessionId: 's1' } }),
+    );
+    expect(put.status).toBe(409);
+    expect(((await put.json()) as { error: { code: string } }).error.code).toBe('PROJECT_ARCHIVED');
+    const run = await app.request(`/api/v2/schedules/${schedule.id}/run`, { method: 'POST' });
+    expect(run.status).toBe(409);
+    expect(ingest).not.toHaveBeenCalled();
+    const del = await app.request(`/api/v2/schedules/${schedule.id}`, { method: 'DELETE' });
+    expect(del.status).toBe(409);
+    const saved = await store.get(schedule.id);
+    expect(saved?.name).toBe('target');
+    expect(saved?.every).toBe('1h');
+  });
 });

@@ -77,8 +77,8 @@ interface AppOptions {
   active?: boolean;
   /** Инвокер админ-тула плагина памяти (реестр тулов). */
   invokeTool?: MemoryToolInvoker;
-  /** Проекты инстанса: id → workspace (нет workspace — у проекта его нет). */
-  projects?: Record<string, { workspace?: string }>;
+  /** Проекты инстанса: id → workspace (нет workspace — у проекта его нет) + метка архива. */
+  projects?: Record<string, { workspace?: string; archivedAt?: string }>;
   /** Каталог данных инстанса. */
   dataDir?: string;
 }
@@ -108,6 +108,7 @@ function createApp(options: AppOptions = {}): { app: Hono; storage: StorageConte
             return {
               id: projectId,
               ...(project.workspace ? { workspace: project.workspace } : {}),
+              ...(project.archivedAt ? { archivedAt: project.archivedAt } : {}),
             };
           },
         }
@@ -949,5 +950,109 @@ describe('ADR-160: имена тулов портала — по провайд�
     expect(memoryPortalToolName('synth-memory', 'consolidate')).toBe('plugin_synth_memory_consolidate');
     expect(memoryPortalToolName('synth-memory', 'graph')).toBe('plugin_synth_memory_graph');
     expect(memoryPortalToolName('other-memory', 'index')).toBe('plugin_other_memory_index');
+  });
+});
+
+describe('createMemoryRoutes — PROP-154: архив проекта', () => {
+  const WORKSPACE = '/srv/workspaces/demo';
+  const ARCHIVED_AT = '2026-01-01T00:00:00.000Z';
+  const ARCHIVED_PROJECTS = { 'p-arch': { workspace: WORKSPACE, archivedAt: ARCHIVED_AT } };
+
+  it('POST /indexes в архивном проекте → 409 PROJECT_ARCHIVED, тул не вызван', async () => {
+    const { invoke, calls } = makeInvoker();
+    const { app, storage } = createApp({ invokeTool: invoke, projects: ARCHIVED_PROJECTS });
+    const res = await post(app, '/api/v2/memory/indexes', { projectId: 'p-arch', name: 'demo' });
+    expect(res.status).toBe(409);
+    expect((await json(res)).error.code).toBe('PROJECT_ARCHIVED');
+    expect(calls).toHaveLength(0);
+    expect(await storage.memoryIndexes.listIndexes({ namespace: MEMORY_NAMESPACE }))
+      .toHaveLength(0);
+  });
+
+  it('PATCH /indexes/:id (переключатель) архивного проекта → 409, запись не изменилась', async () => {
+    const { app, storage } = createApp({ projects: ARCHIVED_PROJECTS });
+    await storage.memoryIndexes.saveIndex(makeIndex({ id: 'i-arch', projectId: 'p-arch' }));
+    const res = await app.request('/api/v2/memory/indexes/i-arch', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: false }),
+    });
+    expect(res.status).toBe(409);
+    expect((await json(res)).error.code).toBe('PROJECT_ARCHIVED');
+    expect((await storage.memoryIndexes.getIndex('i-arch'))?.enabled).not.toBe(false);
+  });
+
+  it('POST /indexes/:id/rebuild и DELETE /indexes/:id архивного проекта → 409, тул не вызван', async () => {
+    const { invoke, calls } = makeInvoker();
+    const { app, storage } = createApp({ invokeTool: invoke, projects: ARCHIVED_PROJECTS });
+    await storage.memoryIndexes.saveIndex(makeIndex({ id: 'i-arch', projectId: 'p-arch' }));
+
+    const rebuild = await post(app, '/api/v2/memory/indexes/i-arch/rebuild', { force: true });
+    expect(rebuild.status).toBe(409);
+    expect((await json(rebuild)).error.code).toBe('PROJECT_ARCHIVED');
+    const del = await app.request('/api/v2/memory/indexes/i-arch', { method: 'DELETE' });
+    expect(del.status).toBe(409);
+    expect((await json(del)).error.code).toBe('PROJECT_ARCHIVED');
+    expect(calls).toHaveLength(0);
+    expect(await storage.memoryIndexes.getIndex('i-arch')).not.toBeNull();
+  });
+
+  it('PATCH /facts/:id факта архивного проекта → 409, факт не изменён', async () => {
+    const { app, storage } = createApp({ projects: ARCHIVED_PROJECTS });
+    await storage.memoryFacts.save(makeFact({
+      id: 'f-arch',
+      projectId: 'p-arch',
+      tags: ['old'],
+    }));
+    const res = await app.request('/api/v2/memory/facts/f-arch', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tags: ['new'] }),
+    });
+    expect(res.status).toBe(409);
+    expect((await json(res)).error.code).toBe('PROJECT_ARCHIVED');
+    const fact = await storage.memoryFacts.get('f-arch');
+    expect(fact?.tags).toEqual(['old']);
+  });
+
+  it('POST /consolidate архивного проекта → 409, тул не вызван', async () => {
+    const { invoke, calls } = makeInvoker({ metadata: { clusters: 0, superseded: 0, kept: 0, items: [] } });
+    const { app } = createApp({ invokeTool: invoke, projects: ARCHIVED_PROJECTS });
+    const res = await post(app, '/api/v2/memory/consolidate', { projectId: 'p-arch', dryRun: true });
+    expect(res.status).toBe(409);
+    expect((await json(res)).error.code).toBe('PROJECT_ARCHIVED');
+    expect(calls).toHaveLength(0);
+  });
+
+  it('DELETE /providers/:name/data?projectId= архивного проекта → 409, данные не удалены', async () => {
+    const { app, storage } = createApp({ projects: ARCHIVED_PROJECTS });
+    await storage.memoryFacts.save(makeFact({ id: 'f-arch', projectId: 'p-arch' }));
+    await storage.memoryIndexes.saveIndex(makeIndex({ id: 'i-arch', projectId: 'p-arch' }));
+
+    const res = await app.request(
+      `/api/v2/memory/providers/${MEMORY_PROVIDER}/data?projectId=p-arch`,
+      { method: 'DELETE' },
+    );
+    expect(res.status).toBe(409);
+    expect((await json(res)).error.code).toBe('PROJECT_ARCHIVED');
+    expect(await storage.memoryFacts.get('f-arch')).not.toBeNull();
+    expect(await storage.memoryIndexes.getIndex('i-arch')).not.toBeNull();
+  });
+
+  it('активный проект работает как раньше (контроль: create/consolidate/очистка)', async () => {
+    const { invoke, calls } = makeInvoker({ metadata: { clusters: 0, superseded: 0, kept: 0, items: [] } });
+    const { app, storage } = createApp({
+      invokeTool: invoke,
+      projects: { 'p-ok': { workspace: WORKSPACE } },
+    });
+    expect((await post(app, '/api/v2/memory/indexes', { projectId: 'p-ok' })).status).toBe(202);
+    expect((await post(app, '/api/v2/memory/consolidate', { projectId: 'p-ok' })).status).toBe(200);
+    await storage.memoryFacts.save(makeFact({ id: 'f-ok', projectId: 'p-ok' }));
+    const cleared = await app.request(
+      `/api/v2/memory/providers/${MEMORY_PROVIDER}/data?projectId=p-ok`,
+      { method: 'DELETE' },
+    );
+    expect(cleared.status).toBe(200);
+    expect(calls).toHaveLength(2);
   });
 });

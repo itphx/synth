@@ -203,7 +203,14 @@ function userOf(c: Context): string {
 
 /** Собрать приложение с контуром терминалов. */
 function createHarness(
-  options: { limits?: Record<string, number>; port?: ExecutionPort } = {},
+  options: {
+    limits?: Record<string, number>;
+    port?: ExecutionPort;
+    /** PROP-154: переопределения проекта `proj-1` (например, `archivedAt`). */
+    projectOverrides?: Partial<Project>;
+    /** PROP-154: переопределения сессии `sess-1` (например, `archivedAt`). */
+    sessionOverrides?: Partial<Session>;
+  } = {},
 ): Harness {
   const app = new Hono();
   const defaultPort = new FakeExecutionPort();
@@ -214,9 +221,9 @@ function createHarness(
     events.push({ type: event.type, data: event.data });
   });
 
-  const projects = new Map<string, Project>([['proj-1', makeProject()]]);
+  const projects = new Map<string, Project>([['proj-1', makeProject(options.projectOverrides)]]);
   const sessions = new Map<string, Session>([
-    ['sess-1', makeSession()],
+    ['sess-1', makeSession(options.sessionOverrides)],
     // Сессия чужого проекта: привязать терминал к ней нельзя.
     ['sess-other', makeSession({ id: 'sess-other', projectId: 'proj-2' })],
   ]);
@@ -1037,5 +1044,132 @@ describe('HTTP-контур терминалов (PROP-132, Ф3б)', () => {
         'TERMINALS_DISABLED',
       );
     }
+  });
+
+  // PROP-154: архив проекта/сессии — read-only: терминал не открывается и не мутируется.
+  describe('PROP-154: архив проекта/сессии', () => {
+    const ARCHIVED_AT = '2026-01-01T00:00:00.000Z';
+
+    it('POST / в архивном проекте → 409 PROJECT_ARCHIVED, PTY не открыт', async () => {
+      const archived = createHarness({ projectOverrides: { archivedAt: ARCHIVED_AT } });
+      try {
+        const res = await req(archived.app, '/api/v2/terminals', {
+          method: 'POST',
+          user: 'owner',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ project_id: 'proj-1', cols: 80, rows: 24 }),
+        });
+        expect(res.status).toBe(409);
+        expect(((await res.json()) as { error: { code: string } }).error.code).toBe(
+          'PROJECT_ARCHIVED',
+        );
+        expect(archived.port.handles).toHaveLength(0);
+        expect(archived.service.list({ includeExited: true })).toHaveLength(0);
+      } finally {
+        archived.service.dispose();
+      }
+    });
+
+    it('POST / с архивной сессией → 409 SESSION_ARCHIVED, PTY не открыт', async () => {
+      const archived = createHarness({ sessionOverrides: { archivedAt: ARCHIVED_AT } });
+      try {
+        const res = await req(archived.app, '/api/v2/terminals', {
+          method: 'POST',
+          user: 'owner',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ project_id: 'proj-1', session_id: 'sess-1', cols: 80, rows: 24 }),
+        });
+        expect(res.status).toBe(409);
+        expect(((await res.json()) as { error: { code: string } }).error.code).toBe(
+          'SESSION_ARCHIVED',
+        );
+        expect(archived.port.handles).toHaveLength(0);
+      } finally {
+        archived.service.dispose();
+      }
+    });
+
+    it('мутации терминала в архивном проекте → 409 PROJECT_ARCHIVED, чтение — 200, запись не тронута', async () => {
+      const archived = createHarness({ projectOverrides: { archivedAt: ARCHIVED_AT } });
+      try {
+        const record = await archived.service.create({
+          projectId: 'proj-1',
+          ownerId: 'owner',
+          cwd: '/work/proj-1',
+          cols: 80,
+          rows: 24,
+        });
+        // Чтение архивного терминала разрешено.
+        const snapshot = await req(archived.app, `/api/v2/terminals/${record.id}`, {
+          user: 'owner',
+        });
+        expect(snapshot.status).toBe(200);
+
+        for (const [method, path, body] of [
+          ['PATCH', `/api/v2/terminals/${record.id}`, { title: 'взлом' }],
+          ['POST', `/api/v2/terminals/${record.id}/input`, { data: 'rm -rf /' }],
+          ['POST', `/api/v2/terminals/${record.id}/resize`, { cols: 100, rows: 30 }],
+          ['POST', `/api/v2/terminals/${record.id}/restart`, undefined],
+          ['DELETE', `/api/v2/terminals/${record.id}`, undefined],
+        ] as const) {
+          const res = await req(archived.app, path, {
+            method,
+            user: 'owner',
+            ...(body !== undefined
+              ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
+              : {}),
+          });
+          expect(res.status, `${method} ${path}`).toBe(409);
+          expect(((await res.json()) as { error: { code: string } }).error.code, `${method} ${path}`)
+            .toBe('PROJECT_ARCHIVED');
+        }
+        // Терминал жив, ввод/размер не применились, переименования не было.
+        const alive = archived.service.get(record.id);
+        expect(alive).not.toBeNull();
+        expect(alive?.title).not.toBe('взлом');
+        expect(archived.port.lastHandle.writes).toHaveLength(0);
+        expect(archived.port.lastHandle.resizes).toHaveLength(0);
+      } finally {
+        archived.service.dispose();
+      }
+    });
+
+    it('PATCH привязки к архивной сессии → 409 SESSION_ARCHIVED, привязка не изменилась', async () => {
+      const archived = createHarness({ sessionOverrides: { archivedAt: ARCHIVED_AT } });
+      try {
+        const record = await archived.service.create({
+          projectId: 'proj-1',
+          ownerId: 'owner',
+          cwd: '/work/proj-1',
+          cols: 80,
+          rows: 24,
+        });
+        const res = await req(archived.app, `/api/v2/terminals/${record.id}`, {
+          method: 'PATCH',
+          user: 'owner',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ session_id: 'sess-1' }),
+        });
+        expect(res.status).toBe(409);
+        expect(((await res.json()) as { error: { code: string } }).error.code).toBe(
+          'SESSION_ARCHIVED',
+        );
+        expect(archived.service.get(record.id)?.sessionId).toBeUndefined();
+      } finally {
+        archived.service.dispose();
+      }
+    });
+
+    it('активный проект работает как раньше (контроль)', async () => {
+      const id = await harness.openTerminal();
+      const input = await req(harness.app, `/api/v2/terminals/${id}/input`, {
+        method: 'POST',
+        user: 'owner',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ data: 'ls\n' }),
+      });
+      expect(input.status).toBe(204);
+      expect(harness.port.lastHandle.writes).toContain('ls\n');
+    });
   });
 });

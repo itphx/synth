@@ -54,6 +54,8 @@ export function createSecretsRoutes(kit: AuthKit, deps: BackendSecretsRoutesDeps
     deps.secrets,
     {
       ...deps.options,
+      // PROP-154: мутации секретов проектного скоупа в архивном проекте — 409.
+      projectStore: deps.projectStore,
       // Право участника проекта — на границе, тот же резолвер, что у проектных
       // записей MCP/таймеров (PROP-133): `VIEWER` читает, но не мутирует.
       canReadProject: async (c, projectId) => {

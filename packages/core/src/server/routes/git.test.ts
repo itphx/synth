@@ -906,4 +906,25 @@ describe('Git API Routes: единый источник id проекта (IDOR)
     expect(body.error.code).toBe('VALIDATION_ERROR');
     expect((await projectStore.load(ownProjectId))?.repos ?? []).toHaveLength(0);
   });
+
+  // PROP-154: архив проекта — read-only. Реестр репозиториев пишется через
+  // `projectStore.save` в обход `mutate` — поэтому проверка архива на границе.
+  it('write-эндпоинты реестра в архивном проекте → 409 PROJECT_ARCHIVED, реестр не меняется', async () => {
+    const project = (await projectStore.load(ownProjectId))!;
+    await projectStore.save({ ...project, archivedAt: new Date().toISOString() });
+    const app = makeApp();
+    for (const [path, body] of [
+      ['/repos/register', { projectId: ownProjectId, path: 'vendor/lib' }],
+      ['/repos/remove', { projectId: ownProjectId, path: 'vendor/lib' }],
+      ['/repos/fetch', { projectId: ownProjectId, path: 'vendor/lib' }],
+      ['/repos/init', { projectId: ownProjectId, path: 'repos/x' }],
+    ] as const) {
+      const res = await post(app, path, body);
+      expect(res.status, path).toBe(409);
+      expect(((await res.json()) as { error: { code: string } }).error.code).toBe('PROJECT_ARCHIVED');
+    }
+    expect((await projectStore.load(ownProjectId))?.repos ?? []).toHaveLength(0);
+    // Чтение (GET /status) архивного проекта — не 409.
+    expect((await app.request(`/api/v2/git/status?project_id=${ownProjectId}`)).status).not.toBe(409);
+  });
 });

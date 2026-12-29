@@ -935,6 +935,9 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
     { requireAuth: auth.requireAuth },
     { ingress: eventIngress, bindingStore: eventBindingStore, journal: eventJournal, routeRuleStore, apiKeyStore: eventApiKeyStore },
     {
+      // PROP-154: биндинг/правило, адресующее архивную сессию/проект → 409.
+      projectStore,
+      sessions: sessionManager,
       // Rate limit — до решения о способе аутентификации; fallback-креды —
       // requireAuth (приём по API-ключу привязки креды пользователя не требует).
       ingestPreGuard: createRateLimiter(120, 60_000),
@@ -1004,6 +1007,9 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
       // видимыми проектами и собственными расписаниями.
       authorizeProject: scheduleAccess.authorizeProject,
       listVisibleProjectIds: scheduleAccess.listVisibleProjectIds,
+      // PROP-154: архив проекта/сессии — read-only (409 до записи).
+      projectStore,
+      sessions: sessionManager,
     },
   ));
 
@@ -1033,6 +1039,9 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
         resolveSessionProject: async (id) => (await sessionManager.getSessionMeta(id))?.projectId,
         authorizeProject: timerAccess.authorizeProject,
         listVisibleProjectIds: timerAccess.listVisibleProjectIds,
+        // PROP-154: архив проекта/сессии — read-only (409 до записи).
+        projectStore,
+        sessions: sessionManager,
       },
     ));
   }
@@ -1152,6 +1161,8 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
       {
         isAllowed: createBackendProcessAccess({ auth, projectStore }),
         resolveUserId: async (c) => (await auth.getCurrentUser(c))?.id ?? '',
+        // PROP-154: мутации прогона в архивной сессии/проекте — 409.
+        projectStore,
         messages: {
           runNotFound: (c) => t('errors.notFound.backgroundRun', undefined, c),
           sessionNotFound: (c) => t('errors.notFound.backgroundRunSession', undefined, c),
@@ -1669,12 +1680,16 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
         const project = await deps.storageContext.projects.load(projectId);
         if (!project) return null;
         const memoryProvider = project.memory?.provider ?? null;
-        if (!project.workspace) return { id: project.id, memoryProvider };
+        // PROP-154: метка архива — мутации памяти архивного проекта — 409.
+        const archivedAt = project.archivedAt;
+        if (!project.workspace) {
+          return { id: project.id, memoryProvider, ...(archivedAt ? { archivedAt } : {}) };
+        }
         const root = config.workspacesRoot ?? join(dataDir, 'workspaces');
         const workspace = isAbsolute(project.workspace)
           ? normalize(project.workspace)
           : resolve(root, project.workspace);
-        return { id: project.id, workspace, memoryProvider };
+        return { id: project.id, workspace, memoryProvider, ...(archivedAt ? { archivedAt } : {}) };
       },
       // Каталог данных — рабочий каталог для источника `facts` (нет workspace).
       dataDir,
@@ -1848,6 +1863,8 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
   // MCP routes (единый реестр; legacy /servers — адаптеры над ним)
   app.route('/api/v2/mcp', createMcpRoutes(auth, mcpManager, sessionManager, {
     registry: mcpRegistryStore,
+    // PROP-154: архив проекта — read-only (проектные записи реестра → 409).
+    projectStore,
     // Мутация реестра MCP → `mcp.updated` (инстансный канал): панели MCP
     // перечитывают состав без перезагрузки страницы.
     onMcpChanged: mcpChangedPublisher(eventBus),

@@ -916,6 +916,76 @@ describe('Events API Routes (ADR-089)', () => {
     const call = handleEvent.mock.calls[0]!;
     expect(call[1]?.ownerId).toBe('u-9');
   });
+
+  // PROP-154: архив проекта/сессии — read-only: биндинг/правило не пишутся.
+  describe('PROP-154: архив проекта/сессии', () => {
+    const ARCHIVED_AT = '2026-01-01T00:00:00.000Z';
+    const archivedProjectStore = {
+      load: async (id: string) => (id === 'proj-arch' ? { archivedAt: ARCHIVED_AT } : null),
+    };
+    const postJsonReq = (app: Hono, path: string, body: unknown) =>
+      app.request(path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+
+    it('POST /bindings в архивном проекте → 409 PROJECT_ARCHIVED, запись не создана', async () => {
+      const app = makeApp(createIngress({ kind: 'drop', reason: 'no_route', audited: true }, null), {
+        projectStore: archivedProjectStore,
+      });
+      const res = await postJsonReq(app, '/api/v2/events/bindings', {
+        source: 'telegram', chatKey: 'chat:telegram:9', mode: 'bound', sessionId: 's1', project: 'proj-arch',
+      });
+      expect(res.status).toBe(409);
+      expect((await res.json() as ApiErrorBody).error?.code).toBe('PROJECT_ARCHIVED');
+      expect(await bindingStore.list()).toHaveLength(0);
+    });
+
+    it('POST /routes с целью-архивным проектом → 409 PROJECT_ARCHIVED, правило не создано', async () => {
+      const app = makeApp(createIngress({ kind: 'drop', reason: 'no_route', audited: true }, null), {
+        projectStore: archivedProjectStore,
+      });
+      const res = await postJsonReq(app, '/api/v2/events/routes', {
+        match: { source: 'ci' },
+        target: { mode: 'ephemeral', project: 'proj-arch' },
+      });
+      expect(res.status).toBe(409);
+      expect((await res.json() as ApiErrorBody).error?.code).toBe('PROJECT_ARCHIVED');
+      expect(await routeRuleStore.list()).toHaveLength(0);
+    });
+
+    it('POST /routes с целью-архивной сессией → 409 SESSION_ARCHIVED, правило не создано', async () => {
+      const app = makeApp(createIngress({ kind: 'drop', reason: 'no_route', audited: true }, null), {
+        sessions: {
+          getSessionMeta: async (id: string) => (id === 's1' ? { archivedAt: ARCHIVED_AT } : null),
+        },
+      });
+      const res = await postJsonReq(app, '/api/v2/events/routes', {
+        match: { source: 'ci' },
+        target: { mode: 'bound', sessionId: 's1' },
+      });
+      expect(res.status).toBe(409);
+      expect((await res.json() as ApiErrorBody).error?.code).toBe('SESSION_ARCHIVED');
+      expect(await routeRuleStore.list()).toHaveLength(0);
+    });
+
+    it('активные проект/сессия — прежнее поведение (контроль)', async () => {
+      const app = makeApp(createIngress({ kind: 'drop', reason: 'no_route', audited: true }, null), {
+        projectStore: archivedProjectStore,
+        sessions: { getSessionMeta: async (id: string) => (id === 's1' ? { archivedAt: undefined } : null) },
+      });
+      const binding = await postJsonReq(app, '/api/v2/events/bindings', {
+        source: 'telegram', chatKey: 'chat:telegram:10', mode: 'bound', sessionId: 's1', project: 'proj-active',
+      });
+      expect(binding.status).toBe(201);
+      const rule = await postJsonReq(app, '/api/v2/events/routes', {
+        match: { source: 'ci' },
+        target: { mode: 'bound', sessionId: 's1' },
+      });
+      expect(rule.status).toBe(201);
+    });
+  });
 });
 
 /**

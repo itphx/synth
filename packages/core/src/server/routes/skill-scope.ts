@@ -22,6 +22,8 @@ import { isRemoteRef, remoteErrorToHttp, toLocalId, toRemote } from '../../remot
 import type { RemoteBackendClient } from '../../remote/client.js';
 import type { SkillsChangedHook, SessionEventPublisherLike } from '../../events/skills-events.js';
 import { checkServiceProjectProjection } from '../service-scope.js';
+// PROP-154: единый шов проверки архива (409 `SESSION_ARCHIVED`/`PROJECT_ARCHIVED`).
+import { archivedJson, projectArchivedError, sessionArchivedError } from '../archive-guard.js';
 
 const LOCAL_USER_ID = 'local';
 
@@ -279,6 +281,10 @@ export function createSessionSkillScopeRoutes(
     const loaded = await loadAccessibleSession(c);
     if (loaded instanceof Response) return loaded;
     const session = loaded;
+    // PROP-154: архивная сессия — read-only (фабрика скиллов живёт вне
+    // prefix-guard'а сессий — проверка архива на границе здесь, до записи).
+    const archived = sessionArchivedError(session);
+    if (archived) return archivedJson(c, archived);
     const body = await c.req.json().catch(() => ({}));
     const parsed = sessionSkillUpdateSchema.safeParse(body);
     if (!parsed.success) {
@@ -445,6 +451,10 @@ export function createProjectSkillScopeRoutes(
     const loaded = await loadAccessibleProject(c);
     if (loaded instanceof Response) return loaded;
     const project = loaded;
+    // PROP-154: архив проекта — read-only (запись идёт через `projectStore.save`
+    // в обход `mutate`, поэтому шов хранения не сработает — проверка на границе).
+    const archived = projectArchivedError(project);
+    if (archived) return archivedJson(c, archived);
     project.skills = {
       enabled: parsed.data.enabled ?? project.skills?.enabled ?? [],
       defaultOn: parsed.data.defaultOn ?? project.skills?.defaultOn ?? [],

@@ -91,6 +91,12 @@ import { parseSinceParam } from '../../events/bus.js';
 import { EXECUTION_PTY_UNSUPPORTED_CODE, isExecutionError } from '../../execution/ports/index.js';
 import { paginate, parseBoundedInt } from '../pagination.js';
 import { checkServiceProjectProjection } from '../service-scope.js';
+// PROP-154: единый шов проверки архива (409 `SESSION_ARCHIVED`/`PROJECT_ARCHIVED`).
+import {
+  archivedJson,
+  projectArchivedError,
+  sessionArchivedError,
+} from '../archive-guard.js';
 
 /** Тип middleware, совпадающий с core/backend AuthKit (оба на `createMiddleware`). */
 type Middleware = ReturnType<typeof createMiddleware>;
@@ -336,10 +342,38 @@ export function createTerminalRoutes(
       const cache = new Map<string, ProjectAccess>();
       const { read, write } = await projectAccessOf(c, project, cache);
       if (access === 'read' ? !read : !write) return forbidden(c);
+      // PROP-154: архивный проект/сессия терминала — read-only: ввод, сигналы,
+      // переименование, закрытие и перезапуск → 409 (проверка до действия).
+      if (access === 'write') {
+        const archived = await archivedTerminalTarget(c, project, record.sessionId);
+        if (archived) return archived;
+      }
       c.set(TERMINAL_KEY as never, record as never);
       c.set(PROJECT_KEY as never, project as never);
       await next();
     });
+
+  /**
+   * PROP-154: архивный проект/сессия терминала → готовый 409; иначе `null`.
+   *
+   * Проверка — на границе (инвариант 16), до действия: терминал в архивном
+   * проекте (или привязанный к архивной сессии) — read-only: ввод, сигналы,
+   * переименование, закрытие и перезапуск не выполняются. Код/формат — как у
+   * prefix-guard'ов (`SESSION_ARCHIVED`/`PROJECT_ARCHIVED`).
+   */
+  const archivedTerminalTarget = async (
+    c: Context,
+    project: Project,
+    sessionId: string | undefined,
+  ): Promise<Response | null> => {
+    if (sessionId && deps.sessions) {
+      const session = await deps.sessions.getSession(sessionId).catch(() => null);
+      const archivedSession = sessionArchivedError(session);
+      if (archivedSession) return archivedJson(c, archivedSession);
+    }
+    const archivedProject = projectArchivedError(project);
+    return archivedProject ? archivedJson(c, archivedProject) : null;
+  };
 
   /** Терминал из контекста guard'а (единственный источник — инвариант 16). */
   const guardedTerminal = (c: Context): TerminalRecord =>
@@ -577,6 +611,10 @@ export function createTerminalRoutes(
         );
       }
     }
+
+    // PROP-154: терминал в архивном проекте/сессии не открывается (409 до PTY).
+    const archived = await archivedTerminalTarget(c, project, sessionId || undefined);
+    if (archived) return archived;
 
     const cols = parseDimension(raw['cols'] ?? DEFAULT_COLS, MIN_COLS, MAX_COLS);
     const rows = parseDimension(raw['rows'] ?? DEFAULT_ROWS, MIN_ROWS, MAX_ROWS);
@@ -841,6 +879,9 @@ export function createTerminalRoutes(
             400,
           );
         }
+        // PROP-154: привязка терминала к архивной сессии — 409 (read-only).
+        const archivedSession = sessionArchivedError(session);
+        if (archivedSession) return archivedJson(c, archivedSession);
         patch.sessionId = session.id;
       } else {
         return invalidBody(c);

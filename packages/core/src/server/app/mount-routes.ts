@@ -1597,6 +1597,8 @@ export function mountStandaloneRoutes(
     sessionManager,
     {
       registry: deps.mcpRegistryStore,
+      // PROP-154: архив проекта — read-only (проектные записи реестра → 409).
+      projectStore,
       // ADR-071 §2.3.1: сетевая политика MCP — живая (runtime-настройка из
       // админки поверх config.yaml).
       getNetworkPolicy: () => egressResolver.resolveMcp(),
@@ -1684,6 +1686,8 @@ export function mountStandaloneRoutes(
       webhooks: deps.storageContext.webhooks,
       providers: providerStore,
       sessions: sessionManager,
+      // PROP-154: мутации секретов проектного скоупа в архивном проекте — 409.
+      projectStore,
       // Журнал безопасности `scope:'vault'` (значений секретов в записях нет).
       securityAudit,
       // Каталог данных и эффективный ключ — ротация мастер-ключа (`synth secrets
@@ -1727,6 +1731,9 @@ export function mountStandaloneRoutes(
       resolveAgentTemplate,
       // ADR-148: существование сессии — метаданные.
       sessionExists: async (id) => (await sessionManager.getSessionMeta(id)) !== null,
+      // PROP-154: биндинг/правило, адресующее архивную сессию/проект → 409.
+      projectStore,
+      sessions: sessionManager,
       // ADR-089/ADR-052: per-key rate limit и мастер-выключатель приёма (live).
       getKeyRateLimitPerMinute: () => getEventsSettings().keyRateLimitPerMinute,
       isEnabled: () => getEventsSettings().enabled,
@@ -1755,6 +1762,9 @@ export function mountStandaloneRoutes(
       // ADR-148: проектная проекция — только `projectId`.
       resolveSessionProject: async (id) =>
         (await sessionManager.getSessionMeta(id))?.projectId,
+      // PROP-154: архив проекта/сессии — read-only (409 до записи).
+      projectStore,
+      sessions: sessionManager,
     },
   ));
 
@@ -1776,6 +1786,9 @@ export function mountStandaloneRoutes(
         // ADR-148: только `projectId` — метаданные.
         resolveSessionProject: async (id) =>
           (await sessionManager.getSessionMeta(id))?.projectId,
+        // PROP-154: архив проекта/сессии — read-only (409 до записи).
+        projectStore,
+        sessions: sessionManager,
       },
     ));
   }
@@ -1865,6 +1878,8 @@ export function mountStandaloneRoutes(
         localOwnerResolver: deps.localOwnerResolver,
         // ADR-043 (гибрид): личность запроса из cookie-сессии (см. sessions выше).
         resolveUserId: async (c) => (await auth.getCurrentUser(c))?.id ?? LOCAL_USER_ID,
+        // PROP-154: мутации прогона в архивной сессии/проекте — 409.
+        projectStore,
       },
     ));
   }
@@ -2005,12 +2020,16 @@ export function mountStandaloneRoutes(
         const project = await deps.storageContext.projects.load(projectId);
         if (!project) return null;
         const memoryProvider = project.memory?.provider ?? null;
-        if (!project.workspace) return { id: project.id, memoryProvider };
+        // PROP-154: метка архива — мутации памяти архивного проекта — 409.
+        const archivedAt = project.archivedAt;
+        if (!project.workspace) {
+          return { id: project.id, memoryProvider, ...(archivedAt ? { archivedAt } : {}) };
+        }
         const root = config.workspacesRoot ?? join(dataDir, 'workspaces');
         const workspace = isAbsolute(project.workspace)
           ? normalize(project.workspace)
           : resolve(root, project.workspace);
-        return { id: project.id, workspace, memoryProvider };
+        return { id: project.id, workspace, memoryProvider, ...(archivedAt ? { archivedAt } : {}) };
       },
       // Каталог данных — рабочий каталог для источника `facts` (нет workspace).
       dataDir,

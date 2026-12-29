@@ -187,6 +187,23 @@ describe('Project transfer routes (publish / fork-local)', () => {
       expect(res.status).toBe(404);
     });
 
+    it('PROP-154: архивный проект → 409 PROJECT_ARCHIVED, перенос не запущен', async () => {
+      const app = createApp(true);
+      const project = store.create('Archived Proj', 'local', { workspace: 'local-proj' });
+      project.archivedAt = '2026-01-01T00:00:00.000Z';
+      await store.save(project);
+      await mkdir(join(workspacesRoot, 'local-proj'), { recursive: true });
+
+      const res = await app.request(`/api/v2/projects/${project.id}/publish`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      expect(res.status).toBe(409);
+      expect(((await res.json()) as { error: { code: string } }).error.code).toBe('PROJECT_ARCHIVED');
+      expect(syncProjectToRemote).not.toHaveBeenCalled();
+    });
+
     it('400, если каталог workspace локального проекта отсутствует', async () => {
       const app = createApp(true);
       const project = store.create('NoWs', 'local', { workspace: 'missing-ws' });

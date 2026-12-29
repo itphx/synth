@@ -383,4 +383,30 @@ describe('Гибрид: план удалённого проекта форва�
     expect(res.status).toBe(200);
     expect(calls).toHaveLength(0);
   });
+
+  // PROP-154: архивный проект — read-only. Шов хранения бросает
+  // `ProjectArchivedError` на мутации; роут маппит его в 409 (было — 500).
+  it('POST /plan/items в архивном проекте → 409 PROJECT_ARCHIVED (не 500)', async () => {
+    const project = (await store.load(projectId))!;
+    await store.save({ ...project, archivedAt: new Date().toISOString() });
+    const { app } = makeApp();
+    const res = await app.request(`/api/v2/projects/${projectId}/plan/items`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'пункт в архивном проекте' }),
+    });
+    expect(res.status).toBe(409);
+    const body = (await res.json()) as { error: { code: string } };
+    expect(body.error.code).toBe('PROJECT_ARCHIVED');
+    // Записи не произошло: план не изменился.
+    expect((await store.load(projectId))?.plan?.version).toBe(project.plan?.version);
+  });
+
+  it('GET /plan архивного проекта → 200 (чтение разрешено)', async () => {
+    const project = (await store.load(projectId))!;
+    await store.save({ ...project, archivedAt: new Date().toISOString() });
+    const { app } = makeApp();
+    const res = await app.request(`/api/v2/projects/${projectId}/plan`);
+    expect(res.status).toBe(200);
+  });
 });

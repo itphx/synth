@@ -57,6 +57,8 @@ import {
   requireScopeOrAdminRole,
 } from '../service-scope.js';
 import type { ScopeGuardFactory } from '../service-scope.js';
+// PROP-154: единый шов проверки архива (409 `PROJECT_ARCHIVED`).
+import { archivedJson, projectArchivedError } from '../archive-guard.js';
 import { paginate, parseBoundedInt } from '../pagination.js';
 import {
   isRemoteRef,
@@ -678,6 +680,12 @@ export function createPipelineProjectRoutes(
           ? await canRead(c, project, userId)
           : await canEdit(c, project, userId);
       if (!allowed) return forbidden(c);
+      // PROP-154: архив проекта — read-only: save/publish/delete/run/HITL и
+      // прочие мутации → 409 до обработчика и до записи.
+      if (kind === 'write') {
+        const archived = projectArchivedError(project);
+        if (archived) return archivedJson(c, archived);
+      }
       c.set(PIPELINE_PROJECT_KEY as never, { projectId: project.id, project } as never);
       await next();
     });
@@ -711,6 +719,11 @@ export function createPipelineProjectRoutes(
           ? await canRead(c, project, userId)
           : await canEdit(c, project, userId);
       if (!allowed) return forbidden(c);
+      // PROP-154: HITL-решения/отмена прогона в архивном проекте → 409.
+      if (kind === 'write') {
+        const archived = projectArchivedError(project);
+        if (archived) return archivedJson(c, archived);
+      }
       c.set(PIPELINE_RUN_KEY as never, { runId: run.id, run } as never);
       await next();
     });
@@ -1630,6 +1643,9 @@ export function createPipelineProjectRoutes(
     if (denied) return denied;
     const userId = await currentUserId(c);
     if (!(await canEdit(c, project, userId))) return forbidden(c);
+    // PROP-154: инстанцирование шаблона в архивный проект → 409 (до записи).
+    const archivedProject = projectArchivedError(project);
+    if (archivedProject) return archivedJson(c, archivedProject);
 
     // Инстанцирование — общими операциями движка
     // (`instantiatePipelineFromTemplate`): поиск шаблона в двух источниках,

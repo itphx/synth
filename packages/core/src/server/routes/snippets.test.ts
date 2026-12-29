@@ -47,6 +47,8 @@ interface TestProject {
   ownerId: string;
   members: Record<string, ProjectRole>;
   workspace: string;
+  /** PROP-154: метка архива — проектные сниппеты read-only. */
+  archivedAt?: string;
 }
 
 let dataDir: string;
@@ -66,6 +68,7 @@ function projectOf(p: TestProject): Project {
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
     workspace: p.workspace,
+    ...(p.archivedAt ? { archivedAt: p.archivedAt } : {}),
   };
 }
 
@@ -126,6 +129,8 @@ beforeEach(async () => {
   projects = new Map<string, TestProject>([
     ['p1', { id: 'p1', ownerId: 'owner-1', members: {}, workspace }],
     ['p2', { id: 'p2', ownerId: 'owner-2', members: { 'viewer-1': ProjectRole.VIEWER }, workspace }],
+    // PROP-154: архивный проект — проектные сниппеты read-only.
+    ['p-arch', { id: 'p-arch', ownerId: 'owner-1', members: {}, workspace, archivedAt: '2026-01-01T00:00:00.000Z' }],
   ]);
 });
 afterEach(async () => {
@@ -537,5 +542,53 @@ describe('Файлы сниппетов по уровням', () => {
     expect(existsSync(join(instanceSnippetsDir(dataDir), 'inst-file.md'))).toBe(true);
     expect(existsSync(join(userSnippetsDir(dataDir, 'user-1'), 'user-file.md'))).toBe(true);
     expect(existsSync(join(projectSnippetsDir(workspace), 'project-file.md'))).toBe(true);
+  });
+});
+
+describe('PROP-154: архив проекта — проектные сниппеты read-only', () => {
+  it('POST/PATCH/DELETE проектного сниппета в архивном проекте → 409 PROJECT_ARCHIVED, запись не тронута', async () => {
+    const { existsSync } = await import('node:fs');
+    const { app, service } = makeApp();
+    // Сниппет существует в проектном слоте до архивации (посев сервисом).
+    await service.create({
+      name: 'kept',
+      body: 'исходный',
+      scope: 'project',
+      createdBy: 'owner-1',
+      projectWorkspace: workspace,
+    });
+
+    const attempts: Array<[string, string, unknown?]> = [
+      ['POST', '/api/v2/snippets', { name: 'new-one', body: 'x', scope: 'project', projectId: 'p-arch' }],
+      ['PATCH', '/api/v2/snippets/kept', { body: 'взлом', projectId: 'p-arch' }],
+      ['DELETE', '/api/v2/snippets/kept?projectId=p-arch', undefined],
+    ];
+    for (const [method, path, body] of attempts) {
+      const res = await send(app, method, path, body, 'owner-1');
+      expect(res.status, `${method} ${path}`).toBe(409);
+      expect(((await res.json()) as { error: { code: string } }).error.code, `${method} ${path}`)
+        .toBe('PROJECT_ARCHIVED');
+    }
+    // Ни создания, ни правки, ни удаления не произошло.
+    expect(existsSync(join(projectSnippetsDir(workspace), 'new-one.md'))).toBe(false);
+    const keptFile = join(projectSnippetsDir(workspace), 'kept.md');
+    expect(existsSync(keptFile)).toBe(true);
+    const { readFile } = await import('node:fs/promises');
+    expect(await readFile(keptFile, 'utf-8')).toContain('исходный');
+  });
+
+  it('чтение сниппетов архивного проекта разрешено (200)', async () => {
+    const { app, service } = makeApp();
+    await service.create({
+      name: 'readable',
+      body: 'текст',
+      scope: 'project',
+      createdBy: 'owner-1',
+      projectWorkspace: workspace,
+    });
+    const res = await send(app, 'GET', '/api/v2/snippets?projectId=p-arch', undefined, 'owner-1');
+    expect(res.status).toBe(200);
+    const list = (await res.json()) as { snippets: Array<{ name: string }> };
+    expect(list.snippets.map((s) => s.name)).toContain('readable');
   });
 });

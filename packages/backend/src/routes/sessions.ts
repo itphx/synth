@@ -507,6 +507,15 @@ export function createSessionRoutes(
     if (!isSessionOwner(session, user.id) && !kit.isAdmin(c)) {
       return c.json({ error: { code: 'FORBIDDEN', message: t('auth.forbidden', undefined, c) } }, 403);
     }
+    // PROP-154 (Ф1): архивная сессия — read-only: смена MCP-скоупа
+    // (`mutateMeta` ниже) → 409. Маршрут зарегистрирован ДО prefix-guard'а
+    // сессий (`sessionAccessGuard`), поэтому архив проверяется здесь, до записи.
+    if (session.archivedAt) {
+      return c.json(
+        { error: { code: 'SESSION_ARCHIVED', message: t('errors.archived.session', undefined, c) } },
+        409,
+      );
+    }
 
     const body = await c.req.json().catch(() => ({}));
     const parsed = sessionMcpUpdateSchema.safeParse(body);

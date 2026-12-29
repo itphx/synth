@@ -1770,3 +1770,114 @@ describe('createMcpRegistryRoutes: PROP-145 шаг 3a (envSecrets)', () => {
     });
   });
 });
+
+// PROP-154: архив проекта/сессии — read-only и для MCP-реестра (фабрика живёт
+// вне prefix-guard'ов сессий/проектов — проверка архива на границе).
+describe('createMcpRegistryRoutes: архивная цель → 409', () => {
+  let tmpDir: string;
+  let registry: McpRegistryStore;
+  let mcpManager: ReturnType<typeof createMockMcpManager>;
+
+  const ARCHIVED_PROJECT = 'p-archived';
+  const projectStore = {
+    load: async (id: string) =>
+      id === ARCHIVED_PROJECT ? { archivedAt: new Date().toISOString() } : null,
+  };
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-mcp-archive-'));
+    registry = new McpRegistryStore({ dataDir: tmpDir });
+    mcpManager = createMockMcpManager();
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  function makeArchiveApp(sessionManager: unknown) {
+    const app = new Hono();
+    app.use('*', async (c: Context, next: Next) => {
+      const auth = resolveAuth(c.req.header('Authorization'));
+      if (auth) c.set('user', auth.user);
+      await next();
+    });
+    app.route('/api/v2/mcp', createMcpRegistryRoutes(
+      createMockAuth(),
+      mcpManager as unknown as McpManager,
+      sessionManager as unknown as SessionManager,
+      {
+        registry,
+        networkPolicy: { mode: 'allow', list: [] },
+        projectStore,
+        canEditProject: async () => true,
+      },
+    ));
+    return app;
+  }
+
+  it('PUT /session/:sessionId на архивной сессии → 409 SESSION_ARCHIVED, mutateMeta не зван', async () => {
+    const mutateMeta = vi.fn(async () => ({ found: true, session: { settings: {} }, value: {} }));
+    const session = {
+      id: 's-arch',
+      ownerId: 'local',
+      userId: 'local',
+      settings: { mcpServers: [], mcpDisabledServers: [] },
+      archivedAt: new Date().toISOString(),
+    };
+    const app = makeArchiveApp({ getSessionMeta: async () => session, mutateMeta });
+    const res = await app.request('/api/v2/mcp/session/s-arch', {
+      method: 'PUT',
+      headers: { Authorization: 'Bearer local', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mcpServers: [] }),
+    });
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: { code: string } }).error.code).toBe('SESSION_ARCHIVED');
+    expect(mutateMeta).not.toHaveBeenCalled();
+    // Чтение архивной сессии — 200.
+    const get = await app.request('/api/v2/mcp/session/s-arch', { headers: { Authorization: 'Bearer local' } });
+    expect(get.status).toBe(200);
+  });
+
+  it('POST /registry проектной записи в архивном проекте → 409 PROJECT_ARCHIVED, запись не создана', async () => {
+    const app = makeArchiveApp(undefined);
+    const res = await app.request('/api/v2/mcp/registry', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer dev', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'archived-project-srv',
+        config: httpConfig(),
+        origin: 'project',
+        projectId: ARCHIVED_PROJECT,
+      }),
+    });
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: { code: string } }).error.code).toBe('PROJECT_ARCHIVED');
+    expect(await registry.getByName('archived-project-srv')).toBeNull();
+  });
+
+  it('PUT/DELETE /registry/:id проектной записи архивного проекта → 409 PROJECT_ARCHIVED', async () => {
+    const entry = await registry.add({
+      name: 'archived-entry',
+      config: httpConfig(),
+      origin: 'project',
+      scopeId: ARCHIVED_PROJECT,
+      trust: 'community',
+    });
+    const app = makeArchiveApp(undefined);
+    const put = await app.request(`/api/v2/mcp/registry/${entry.id}`, {
+      method: 'PUT',
+      headers: { Authorization: 'Bearer dev', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: false }),
+    });
+    expect(put.status).toBe(409);
+    expect(((await put.json()) as { error: { code: string } }).error.code).toBe('PROJECT_ARCHIVED');
+    const del = await app.request(`/api/v2/mcp/registry/${entry.id}`, {
+      method: 'DELETE',
+      headers: { Authorization: 'Bearer dev' },
+    });
+    expect(del.status).toBe(409);
+    expect(((await del.json()) as { error: { code: string } }).error.code).toBe('PROJECT_ARCHIVED');
+    // Запись не изменена и не удалена.
+    expect(await registry.get(entry.id)).not.toBeNull();
+  });
+});

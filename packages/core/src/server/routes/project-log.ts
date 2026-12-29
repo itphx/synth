@@ -33,6 +33,7 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import {
+  ProjectArchivedError,
   projectLogCreateSchema,
   projectLogUpdateSchema,
   projectInvariantsUpdateSchema,
@@ -67,6 +68,8 @@ import {
 } from './project-work.js';
 // ADR-052: проектная проекция service-key — тот же шов, что у сессий и ФС.
 import { checkServiceProjectProjection, projectProjectionMiddleware } from '../service-scope.js';
+// PROP-154: единый шов проверки архива (409 `PROJECT_ARCHIVED`).
+import { PROJECT_ARCHIVED_MESSAGE } from '../archive-guard.js';
 
 /** Размер страницы журнала по умолчанию и максимум. */
 export const DEFAULT_PROJECT_LOG_LIMIT = 50;
@@ -116,6 +119,19 @@ export function createProjectLogRoutes(
   const access = createProjectWorkAccess(store, opts);
   const log = new ProjectLogService(store);
   const invariants = new ProjectInvariantsService(store);
+
+  // PROP-154 (Ф1): шов хранения бросает `ProjectArchivedError` на мутации
+  // архивного проекта — маппим в 409 здесь (тот же путь, что у
+  // `projects-instructions.ts`). Обработчик узкий: всё прочее пробрасывается.
+  app.onError((err, c) => {
+    if (err instanceof ProjectArchivedError) {
+      return c.json(
+        { error: { code: 'PROJECT_ARCHIVED', message: PROJECT_ARCHIVED_MESSAGE } },
+        409,
+      );
+    }
+    throw err;
+  });
 
   // ADR-052: проекция `allowedProjects` — prefix-guard на журнал и инварианты
   // **до** загрузки проекта, до RBAC и до порта. И то и другое читает модель

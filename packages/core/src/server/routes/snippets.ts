@@ -35,6 +35,8 @@ import type { Snippet, SnippetScope } from '../../engine/snippets/types.js';
 import { LOCAL_USER_ID } from '../local-owner.js';
 import type { SnippetsChangedHook } from '../../events/snippets-events.js';
 import { checkServiceProjectProjection } from '../service-scope.js';
+// PROP-154: единый шов проверки архива (409 `PROJECT_ARCHIVED`).
+import { archivedJson, projectArchivedError } from '../archive-guard.js';
 
 /** Структурный контракт хранилища проектов (core/backend реализации совместимы). */
 export interface SnippetProjectStore {
@@ -285,6 +287,12 @@ export function createSnippetRoutes(
           ? await opts.canEditProject(c, project, userId)
           : true;
     if (!allowed) return forbidden(c);
+    // PROP-154: архив проекта — read-only: проектные сниппеты не создаются,
+    // не правятся и не удаляются (409 до записи). Чтение архивного разрешено.
+    if (access === 'write') {
+      const archived = projectArchivedError(project);
+      if (archived) return archivedJson(c, archived);
+    }
     const workspace = await resolveWorkspace(projectId, project);
     if (!workspace) {
       return validationError(c, 'у проекта не задан рабочий каталог');
