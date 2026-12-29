@@ -9,6 +9,8 @@ import { useProjectsStore } from '@/stores/projectsStore'
 import { useAuthStore } from '@/stores/authStore'
 import { usePipelinesStore, isRunActive } from '@/stores/pipelinesStore'
 import { canEditProjectContent } from '@/lib/projectAccess'
+import { isArchived } from '@/lib/archive'
+import { ArchiveReadOnlyBanner } from '@/components/ui/ArchiveReadOnlyBanner'
 import { useNotification } from '@/hooks/useNotification'
 import { formatRelativeTime } from '@/lib/formatDate'
 
@@ -42,7 +44,11 @@ export function PipelineRunTab({ tab }: { tab: CenterTab }) {
     () => projects.find((p) => p.id === projectId),
     [projects, projectId],
   )
-  const canEdit = canEditProjectContent(project, user, { standalone: deployment === 'standalone' })
+  // PROP-154: архивный проект — прогон только для просмотра (HITL и отмена
+  // недоступны).
+  const archived = isArchived(project)
+  const canEdit =
+    !archived && canEditProjectContent(project, user, { standalone: deployment === 'standalone' })
 
   // Детали прогонов лежат в сторе по id прогона — содержимое «чужого» прогона
   // не подставляется. Ошибка загрузки — тоже по id (см. `runError`).
@@ -104,6 +110,7 @@ export function PipelineRunTab({ tab }: { tab: CenterTab }) {
   }, [events.length, loadingOlder])
 
   const resume = async (approved: boolean) => {
+    if (!canEdit) return
     setBusy(true)
     try {
       await synthApi.resumePipelineRun(runId, {
@@ -126,6 +133,7 @@ export function PipelineRunTab({ tab }: { tab: CenterTab }) {
   }
 
   const cancel = async () => {
+    if (!canEdit) return
     setBusy(true)
     try {
       await synthApi.cancelPipelineRun(runId)
@@ -170,6 +178,7 @@ export function PipelineRunTab({ tab }: { tab: CenterTab }) {
   return (
     <div className="flex flex-1 flex-col overflow-hidden">
       <header className="flex shrink-0 flex-col gap-2 border-b border-border px-4 py-3">
+        {archived && <ArchiveReadOnlyBanner kind="project" />}
         <div className="flex flex-wrap items-center gap-2">
           <Icon name="time" className="h-4 w-4 text-muted-foreground" />
           <h1 className="text-sm font-semibold text-foreground">{run.id}</h1>

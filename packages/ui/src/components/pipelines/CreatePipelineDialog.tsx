@@ -4,6 +4,7 @@ import { useI18n } from '@/lib/i18n'
 import { synthApi } from '@/lib/api/synthApi'
 import type { ProjectData, ProjectPipeline, PipelineSpecInput } from '@/lib/api/synthApi'
 import { useNotification } from '@/hooks/useNotification'
+import { isArchived } from '@/lib/archive'
 import { Dialog, DialogContent } from '@/components/ui/dialog'
 
 /**
@@ -29,8 +30,11 @@ export function CreatePipelineDialog({
   const [description, setDescription] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // PROP-154: архивный проект — создание пайплайна не уходит на сервер.
+  const archived = isArchived(project)
 
   const submit = async () => {
+    if (archived) return
     const trimmed = name.trim()
     if (!trimmed) {
       setError(t('pipelines.nameRequired'))
@@ -98,7 +102,7 @@ export function CreatePipelineDialog({
         <div className="flex gap-2">
           <button
             onClick={() => void submit()}
-            disabled={busy}
+            disabled={busy || archived}
             className="flex-1 rounded bg-primary px-2 py-1.5 text-xs text-primary-foreground transition-colors disabled:opacity-50"
           >
             {t('pipelines.create')}

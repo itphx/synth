@@ -7,6 +7,8 @@ import { useI18n } from '@/lib/i18n'
 import { useActiveProject } from '@/hooks/useActiveProject'
 import { usePanelPagination } from '@/hooks/usePanelPagination'
 import { canEditProjectContent } from '@/lib/projectAccess'
+import { isArchived } from '@/lib/archive'
+import { ArchiveReadOnlyBanner } from '@/components/ui/ArchiveReadOnlyBanner'
 import { useAuthStore } from '@/stores/authStore'
 import { useProjectsStore } from '@/stores/projectsStore'
 import {
@@ -124,9 +126,19 @@ export function SecretsTab() {
   }, [canReadInstance, revision, fetchSecrets])
 
   // Право записи — то же, что у сервера: owner/EDITOR/LEAD/ADMIN (инвариант 21).
-  const canWrite = canEditProjectContent(project, user, {
+  // PROP-154: архивный проект — проектный скоуп только для чтения; инстансный
+  // скоуп архивом проекта не блокируется.
+  const archived = isArchived(project)
+  const canWriteByRole = canEditProjectContent(project, user, {
     standalone: deployment === 'standalone',
   })
+  const canWrite = canWriteByRole && !archived
+
+  /** Кнопка «+» проектного блока: в архиве не открывает форму. */
+  const toggleProjectCreating = () => {
+    if (!canWrite) return
+    setProjectCreating((value) => !value)
+  }
 
   // Фильтры списка (поиск по имени/описанию и вид) — клиентские: список
   // фильтрует через `filterSecrets`, вкладка той же функцией считает длину
@@ -226,6 +238,7 @@ export function SecretsTab() {
 
   return (
     <PanelTab>
+      {archived && showProject && <ArchiveReadOnlyBanner kind="project" />}
       <div className="min-w-0 space-y-4" data-testid="secrets-panel">
         {/* Верхние фильтры вкладки: чипы раздела + поиск/вид/сброс. */}
         <PanelFilters testId="secrets-filters">
@@ -300,7 +313,7 @@ export function SecretsTab() {
               projectId && canWrite ? (
                 <PanelAddButton
                   label={t('secrets.create')}
-                  onClick={() => setProjectCreating((value) => !value)}
+                  onClick={toggleProjectCreating}
                   testId="secrets-panel-add"
                 />
               ) : undefined
@@ -324,7 +337,7 @@ export function SecretsTab() {
                   onCreatingChange={setProjectCreating}
                 />
 
-                {!canWrite && (
+                {!canWriteByRole && (
                   <p
                     className="text-[0.6875rem] text-muted-foreground min-w-0 break-words"
                     data-testid="secrets-panel-readonly"

@@ -20,8 +20,11 @@ import {
   PanelFilters,
   PanelToggleRow,
 } from '@/components/ui/PanelControls'
+import { ArchiveReadOnlyBanner } from '@/components/ui/ArchiveReadOnlyBanner'
+import { isArchived } from '@/lib/archive'
 import { useActiveProject } from '@/hooks/useActiveProject'
 import { useSessionsStore } from '@/stores/sessionsStore'
+import { useProjectsStore } from '@/stores/projectsStore'
 import {
   timersQueryKey,
   useTimersStore,
@@ -138,6 +141,7 @@ export const AutomationTab: React.FC = () => {
   }>({ open: false, kind: 'timer', timer: null })
 
   const sessions = useSessionsStore((s) => s.sessions)
+  const projects = useProjectsStore((s) => s.projects)
   const sessionNames = useMemo(() => {
     const map = new Map<string, string>()
     for (const session of sessions) map.set(session.id, session.name || session.id)
@@ -167,6 +171,21 @@ export const AutomationTab: React.FC = () => {
     if (sessionId && !wholeProject) return 'session'
     return projectId ? 'project' : 'session'
   }, [projectId, sessionId, wholeProject])
+
+  // PROP-154: архивная сессия/проект — вкладка только для чтения (единый
+  // предикат `lib/archive`). Баннер — про сущность контекста панели.
+  const session = sessionId ? sessions.find((s) => s.id === sessionId) : undefined
+  const project = projectId ? projects.find((p) => p.id === projectId) : undefined
+  const sessionArchived = isArchived(session)
+  const projectArchived = isArchived(project)
+  const readOnly = sessionArchived || projectArchived
+  const archiveKind: 'session' | 'project' | null = !readOnly
+    ? null
+    : projectArchived && !(sessionArchived && scope === 'session')
+      ? 'project'
+      : sessionArchived
+        ? 'session'
+        : 'project'
 
   /** Загрузка расписаний — фильтр скоупа уходит на сервер. */
   const loadSchedules = useCallback(async () => {
@@ -234,11 +253,12 @@ export const AutomationTab: React.FC = () => {
   }, [])
 
   // Deep-link из вкладки «Память»: открыть редактор с предзаполненной формой.
+  // В архиве редактор не открываем (черновик гасим, чтобы не всплыл позже).
   useEffect(() => {
     if (!scheduleDraft) return
-    setScheduleDialog({ open: true, schedule: null, draft: scheduleDraft })
+    if (!readOnly) setScheduleDialog({ open: true, schedule: null, draft: scheduleDraft })
     setScheduleDraft(null)
-  }, [scheduleDraft, setScheduleDraft])
+  }, [readOnly, scheduleDraft, setScheduleDraft])
 
   /** Таймеры/будильники в текущем скоупе (реестр общий — фильтр здесь). */
   const scopedTimers = useMemo(() => {
@@ -375,6 +395,24 @@ export const AutomationTab: React.FC = () => {
     setOpenHistory((ids) => (ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id]))
   }, [])
 
+  /** Открыть редактор расписания (в архиве — не открывать). */
+  const openScheduleEditor = useCallback(
+    (schedule: Schedule | null, draft: ScheduleEditorDraft | null = null) => {
+      if (readOnly) return
+      setScheduleDialog({ open: true, schedule, draft })
+    },
+    [readOnly],
+  )
+
+  /** Открыть редактор таймера/будильника (в архиве — не открывать). */
+  const openTimerEditor = useCallback(
+    (kind: 'timer' | 'alarm', timer: Timer | null) => {
+      if (readOnly) return
+      setTimerDialog({ open: true, kind, timer })
+    },
+    [readOnly],
+  )
+
   /** Общий обработчик ошибки мутации. */
   const reportError = useCallback(
     (key: string, error: unknown) => {
@@ -390,6 +428,7 @@ export const AutomationTab: React.FC = () => {
   /** Включение/выключение расписания. */
   const handleToggleSchedule = useCallback(
     async (schedule: Schedule) => {
+      if (readOnly) return
       setBusy(schedule.id)
       try {
         await synthApi.updateSchedule(schedule.id, {
@@ -403,12 +442,13 @@ export const AutomationTab: React.FC = () => {
         setBusy(null)
       }
     },
-    [loadSchedules, reportError],
+    [loadSchedules, readOnly, reportError],
   )
 
   /** Принудительный запуск расписания. */
   const handleRunSchedule = useCallback(
     async (schedule: Schedule) => {
+      if (readOnly) return
       setBusy(schedule.id)
       try {
         await synthApi.runSchedule(schedule.id)
@@ -420,12 +460,13 @@ export const AutomationTab: React.FC = () => {
         setBusy(null)
       }
     },
-    [loadSchedules, notify, reportError, t],
+    [loadSchedules, notify, readOnly, reportError, t],
   )
 
   /** Удаление расписания. */
   const handleDeleteSchedule = useCallback(
     async (schedule: Schedule) => {
+      if (readOnly) return
       const ok = await confirm({
         title: t('automation.deleteTitle'),
         message: t('automation.deleteConfirm', { name: schedule.name }),
@@ -445,12 +486,13 @@ export const AutomationTab: React.FC = () => {
         setBusy(null)
       }
     },
-    [loadSchedules, notify, reportError, t],
+    [loadSchedules, notify, readOnly, reportError, t],
   )
 
   /** Остановить таймер/будильник: запись остаётся со статусом `cancelled`. */
   const handleStopTimer = useCallback(
     async (timer: Timer) => {
+      if (readOnly) return
       setBusy(timer.id)
       try {
         const updated = await synthApi.stopTimer(timer.id)
@@ -463,12 +505,13 @@ export const AutomationTab: React.FC = () => {
         setBusy(null)
       }
     },
-    [notify, refreshTimers, reportError, t, upsertTimer],
+    [notify, readOnly, refreshTimers, reportError, t, upsertTimer],
   )
 
   /** Удаление таймера или будильника. */
   const handleDeleteTimer = useCallback(
     async (timer: Timer) => {
+      if (readOnly) return
       const ok = await confirm({
         title: t('automation.deleteTitle'),
         message: t('automation.deleteConfirm', { name: timer.name || timer.comment || timer.id }),
@@ -489,7 +532,7 @@ export const AutomationTab: React.FC = () => {
         setBusy(null)
       }
     },
-    [notify, refreshTimers, removeTimer, reportError, t],
+    [notify, readOnly, refreshTimers, removeTimer, reportError, t],
   )
 
   /** История запусков расписания (Job-история, ADR-051). */
@@ -613,20 +656,21 @@ export const AutomationTab: React.FC = () => {
       icon: schedule.enabled ? 'stop' : 'play',
       label: t(schedule.enabled ? 'automation.action.disable' : 'automation.action.enable'),
       onClick: () => void handleToggleSchedule(schedule),
-      disabled: busy === schedule.id,
+      disabled: readOnly || busy === schedule.id,
     },
     {
       key: 'run',
       icon: 'rocket',
       label: t('automation.action.runNow'),
       onClick: () => void handleRunSchedule(schedule),
-      disabled: busy === schedule.id,
+      disabled: readOnly || busy === schedule.id,
     },
     {
       key: 'edit',
       icon: 'edit-2',
       label: t('automation.action.edit'),
-      onClick: () => setScheduleDialog({ open: true, schedule, draft: null }),
+      onClick: () => openScheduleEditor(schedule),
+      disabled: readOnly,
     },
     {
       key: 'history',
@@ -639,7 +683,7 @@ export const AutomationTab: React.FC = () => {
       icon: 'delete-bin',
       label: t('automation.action.delete'),
       onClick: () => void handleDeleteSchedule(schedule),
-      disabled: busy === schedule.id,
+      disabled: readOnly || busy === schedule.id,
       destructive: true,
     },
   ]
@@ -652,14 +696,15 @@ export const AutomationTab: React.FC = () => {
           icon: 'stop' as const,
           label: t('automation.action.stop'),
           onClick: () => void handleStopTimer(timer),
-          disabled: busy === timer.id,
+          disabled: readOnly || busy === timer.id,
         }]
       : []),
     {
       key: 'edit',
       icon: 'edit-2',
       label: t('automation.action.edit'),
-      onClick: () => setTimerDialog({ open: true, kind: timer.kind, timer }),
+      onClick: () => openTimerEditor(timer.kind, timer),
+      disabled: readOnly,
     },
     {
       key: 'history',
@@ -672,7 +717,7 @@ export const AutomationTab: React.FC = () => {
       icon: 'delete-bin',
       label: t('automation.action.delete'),
       onClick: () => void handleDeleteTimer(timer),
-      disabled: busy === timer.id,
+      disabled: readOnly || busy === timer.id,
       destructive: true,
     },
   ]
@@ -686,7 +731,8 @@ export const AutomationTab: React.FC = () => {
       actions={
         <PanelAddButton
           label={t('automation.action.addSchedule')}
-          onClick={() => setScheduleDialog({ open: true, schedule: null, draft: null })}
+          onClick={() => openScheduleEditor(null)}
+          disabled={readOnly}
           testId="automation-add-schedule"
         />
       }
@@ -757,7 +803,8 @@ export const AutomationTab: React.FC = () => {
       actions={
         <PanelAddButton
           label={t('automation.action.addTimer')}
-          onClick={() => setTimerDialog({ open: true, kind: 'timer', timer: null })}
+          onClick={() => openTimerEditor('timer', null)}
+          disabled={readOnly}
           testId="automation-add-timer"
         />
       }
@@ -831,7 +878,8 @@ export const AutomationTab: React.FC = () => {
       actions={
         <PanelAddButton
           label={t('automation.action.addAlarm')}
-          onClick={() => setTimerDialog({ open: true, kind: 'alarm', timer: null })}
+          onClick={() => openTimerEditor('alarm', null)}
+          disabled={readOnly}
           testId="automation-add-alarm"
         />
       }
@@ -898,6 +946,7 @@ export const AutomationTab: React.FC = () => {
 
   return (
     <PanelTab loading={loading && schedules === null}>
+      {archiveKind && <ArchiveReadOnlyBanner kind={archiveKind} />}
       {/* Фильтры вида + состояния и переключатель скоупа. */}
       <PanelFilters testId="automation-filters">
         <PanelFilterRow>
@@ -965,27 +1014,32 @@ export const AutomationTab: React.FC = () => {
       {timersSection}
       {alarmsSection}
 
-      <ScheduleEditorDialog
-        open={scheduleDialog.open}
-        schedule={scheduleDialog.schedule}
-        draft={scheduleDialog.draft}
-        defaultSessionId={sessionId}
-        defaultProjectId={projectId}
-        onClose={() => setScheduleDialog({ open: false, schedule: null, draft: null })}
-        onSaved={() => void loadSchedules()}
-      />
-      <TimerEditorDialog
-        open={timerDialog.open}
-        kind={timerDialog.kind}
-        timer={timerDialog.timer}
-        defaultSessionId={sessionId}
-        defaultProjectId={projectId}
-        onClose={() => setTimerDialog({ open: false, kind: 'timer', timer: null })}
-        onSaved={(timer) => {
-          upsertTimer(timer)
-          void refreshTimers()
-        }}
-      />
+      {/* PROP-154: в архиве редакторы не открываются и не рендерятся. */}
+      {!readOnly && scheduleDialog.open && (
+        <ScheduleEditorDialog
+          open
+          schedule={scheduleDialog.schedule}
+          draft={scheduleDialog.draft}
+          defaultSessionId={sessionId}
+          defaultProjectId={projectId}
+          onClose={() => setScheduleDialog({ open: false, schedule: null, draft: null })}
+          onSaved={() => void loadSchedules()}
+        />
+      )}
+      {!readOnly && timerDialog.open && (
+        <TimerEditorDialog
+          open
+          kind={timerDialog.kind}
+          timer={timerDialog.timer}
+          defaultSessionId={sessionId}
+          defaultProjectId={projectId}
+          onClose={() => setTimerDialog({ open: false, kind: 'timer', timer: null })}
+          onSaved={(timer) => {
+            upsertTimer(timer)
+            void refreshTimers()
+          }}
+        />
+      )}
     </PanelTab>
   )
 }

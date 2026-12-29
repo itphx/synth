@@ -165,6 +165,7 @@ export function SecretsList({
   const creatingControlled = creating !== undefined || onCreatingChange !== undefined
   const isCreating = creating ?? localCreating
   const setCreatingOpen = (open: boolean) => {
+    if (!canWrite) return
     onCreatingChange?.(open)
     if (!creatingControlled) setLocalCreating(open)
   }
@@ -184,6 +185,8 @@ export function SecretsList({
   }, [ids, scopeKey, revision, fetchRefs])
 
   const handleCreate = (values: SecretFormValues) => {
+    // PROP-154: архивный проектный скоуп — мутации запрещены (guard в шве).
+    if (!canWrite) return
     // Значение собирается по виду записи (PROP-145): `basic` — `login:password`,
     // `oauth2` — access token + отдельное поле `refresh_value`. Сборка тела одна
     // на все точки создания (`buildSecretCreateInput`).
@@ -201,11 +204,13 @@ export function SecretsList({
   }
 
   const handlePatch = async (item: VaultSecretMeta, patch: Parameters<typeof patchSecret>[2]) => {
+    if (!canWrite) return
     await patchSecret(scope, item.id, patch)
     notify({ text: t('secrets.patched'), type: 'success', category: 'system' })
   }
 
   const handleRotate = async (item: VaultSecretMeta, payload: SecretValuePayload) => {
+    if (!canWrite) return
     await rotateSecret(scope, item.id, payload.value, payload.refreshValue)
     // ADR-151: у `pending`-записи та же операция не «заменяет», а задаёт значение.
     notify({
@@ -217,17 +222,20 @@ export function SecretsList({
 
   /** Отзыв (ADR-151): обратимая остановка использования — запись остаётся. */
   const handleRevoke = async (item: VaultSecretMeta) => {
+    if (!canWrite) return
     await revokeSecret(scope, item.id)
     notify({ text: t('secrets.toast.revoked'), type: 'success', category: 'system' })
   }
 
   /** Возврат в строй: состояние считает сервер (`active`/`expired`/`pending`). */
   const handleRestore = async (item: VaultSecretMeta) => {
+    if (!canWrite) return
     await restoreSecret(scope, item.id)
     notify({ text: t('secrets.toast.restored'), type: 'success', category: 'system' })
   }
 
   const handleDelete = async (item: VaultSecretMeta) => {
+    if (!canWrite) return
     await deleteSecret(scope, item.id)
     notify({ text: t('secrets.deleted'), type: 'success', category: 'system' })
   }

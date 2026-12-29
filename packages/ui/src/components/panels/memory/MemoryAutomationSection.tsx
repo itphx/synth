@@ -12,6 +12,8 @@ import { Icon } from '@/components/icon/Icon'
 import { Button } from '@/components/ui/button'
 import { PANEL_BADGE } from '@/components/ui/PanelCard'
 import { useUIStore } from '@/stores/useUIStore'
+import { useProjectsStore } from '@/stores/projectsStore'
+import { isArchived } from '@/lib/archive'
 import { PanelBlock } from '../PanelSection'
 import { usePanelTabLoading } from '../PanelTab'
 
@@ -87,6 +89,12 @@ export const MemoryAutomationSection: React.FC<{
   const setScheduleDraft = useUIStore((s) => s.setScheduleDraft)
 
   const enabled = isAdmin && !!projectId
+  // PROP-154: в архивном проекте пайплайны не инстанцируются/не публикуются/не
+  // запускаются (инстанс-подготовка и ручной прогон — мутации).
+  const project = useProjectsStore((s) =>
+    projectId ? s.projects.find((entry) => entry.id === projectId) : undefined,
+  )
+  const archived = isArchived(project)
 
   const [templates, setTemplates] = useState<PipelineTemplate[] | null>(null)
   const [pipelines, setPipelines] = useState<ProjectPipeline[] | null>(null)
@@ -170,7 +178,7 @@ export const MemoryAutomationSection: React.FC<{
 
   /** «Подготовить пайплайн»: инстанцировать (ensure) и опубликовать при необходимости. */
   const handlePrepare = async (action: MemoryAutomationAction): Promise<void> => {
-    if (!projectId || busy) return
+    if (!projectId || busy || archived) return
     setBusy(action.key)
     setActionError(action.key, undefined)
     try {
@@ -204,7 +212,7 @@ export const MemoryAutomationSection: React.FC<{
   /** «Запустить сейчас»: ручной прогон опубликованного пайплайна. */
   const handleRun = async (action: MemoryAutomationAction): Promise<void> => {
     const pipeline = findPipeline(action.templateId)
-    if (!projectId || !pipeline?.publishedVersion || busy) return
+    if (!projectId || !pipeline?.publishedVersion || busy || archived) return
     setBusy(action.key)
     setActionError(action.key, undefined)
     try {
@@ -226,7 +234,7 @@ export const MemoryAutomationSection: React.FC<{
   /** «Расписание»: deep-link в «Автоматизацию» с предзаполненной формой (не создаёт). */
   const handleSchedule = (action: MemoryAutomationAction): void => {
     const pipeline = findPipeline(action.templateId)
-    if (!projectId || !pipeline?.publishedVersion || !action.schedulable) return
+    if (!projectId || !pipeline?.publishedVersion || !action.schedulable || archived) return
     setScheduleDraft({
       name: t(action.scheduleNameKey ?? action.titleKey),
       projectId,
@@ -362,7 +370,7 @@ export const MemoryAutomationSection: React.FC<{
                       variant="outline"
                       size="sm"
                       onClick={() => void handlePrepare(action)}
-                      disabled={anyBusy || !templateAvailable}
+                      disabled={anyBusy || !templateAvailable || archived}
                       data-testid={`memory-automation-prepare-${action.key}`}
                     >
                       <Icon name="refresh" className={cn('size-3', rowBusy && 'animate-spin')} />
@@ -373,7 +381,7 @@ export const MemoryAutomationSection: React.FC<{
                     variant={published ? 'primary' : 'outline'}
                     size="sm"
                     onClick={() => void handleRun(action)}
-                    disabled={anyBusy || !published}
+                    disabled={anyBusy || !published || archived}
                     title={!published ? blockedHint : undefined}
                     data-testid={`memory-automation-run-${action.key}`}
                   >
@@ -385,7 +393,7 @@ export const MemoryAutomationSection: React.FC<{
                       variant="outline"
                       size="sm"
                       onClick={() => handleSchedule(action)}
-                      disabled={anyBusy || !published}
+                      disabled={anyBusy || !published || archived}
                       title={!published ? blockedHint : undefined}
                       data-testid={`memory-automation-schedule-${action.key}`}
                     >

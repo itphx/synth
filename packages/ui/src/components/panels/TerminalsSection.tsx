@@ -81,12 +81,15 @@ export interface TerminalsSectionProps {
   sessionId: string | null
   /** Показывать только терминалы этой сессии (иначе — весь проект). */
   sessionOnly: boolean
+  /** PROP-154: архивный контекст — создание/остановка терминалов недоступны. */
+  readOnly?: boolean
 }
 
 export const TerminalsSection: React.FC<TerminalsSectionProps> = ({
   projectId,
   sessionId,
   sessionOnly,
+  readOnly = false,
 }) => {
   const { t, locale } = useI18n()
   const { notify } = useNotification()
@@ -190,18 +193,20 @@ export const TerminalsSection: React.FC<TerminalsSectionProps> = ({
   /** Закрытие терминала: DELETE + закрытие открытой вкладки. */
   const closeTerminalById = useCallback(
     async (terminalId: string) => {
+      if (readOnly) return
       const closed = await closeTerminal(terminalId)
       if (!closed) return
       // Вкладка закрытого терминала больше не нужна.
       useUIStore.getState().closeTab(`terminal-${terminalId}`)
       notify({ text: t('terminals.stopped'), type: 'success', category: 'system' })
     },
-    [closeTerminal, notify, t],
+    [closeTerminal, notify, readOnly, t],
   )
 
   /** Остановка терминала (сервер убивает PTY) — с подтверждением. */
   const handleStop = useCallback(
     async (terminalId: string) => {
+      if (readOnly) return
       const terminal = useTerminalsStore.getState().terminalsById[terminalId]
       const name = terminal?.title || terminal?.shell || terminalId
       const ok = await confirm({
@@ -227,7 +232,7 @@ export const TerminalsSection: React.FC<TerminalsSectionProps> = ({
         setBusy(null)
       }
     },
-    [closeTerminalById, notify, t],
+    [closeTerminalById, notify, readOnly, t],
   )
 
   /**
@@ -240,7 +245,7 @@ export const TerminalsSection: React.FC<TerminalsSectionProps> = ({
    */
   const handleMiddleClick = useCallback(
     async (terminalId: string) => {
-      if (busy) return
+      if (busy || readOnly) return
       setBusy(terminalId)
       try {
         const terminal = useTerminalsStore.getState().terminalsById[terminalId]
@@ -295,12 +300,12 @@ export const TerminalsSection: React.FC<TerminalsSectionProps> = ({
         setBusy(null)
       }
     },
-    [busy, closeTerminalById, notify, t],
+    [busy, closeTerminalById, notify, readOnly, t],
   )
 
   /** Создание терминала проекта (шапка секции). */
   const handleCreate = useCallback(async () => {
-    if (!projectId) return
+    if (!projectId || readOnly) return
     setCreating(true)
     try {
       const created = await createTerminal({
@@ -319,7 +324,7 @@ export const TerminalsSection: React.FC<TerminalsSectionProps> = ({
     } finally {
       setCreating(false)
     }
-  }, [createTerminal, notify, projectId, sessionId, t])
+  }, [createTerminal, notify, projectId, readOnly, sessionId, t])
 
   if (!projectId && !sessionId) {
     return (
@@ -344,7 +349,7 @@ export const TerminalsSection: React.FC<TerminalsSectionProps> = ({
           <PanelAddButton
             label={t('terminals.create')}
             onClick={() => void handleCreate()}
-            disabled={creating || !projectId}
+            disabled={creating || !projectId || readOnly}
             loading={creating}
             testId="terminals-create-header"
           />
@@ -417,7 +422,7 @@ export const TerminalsSection: React.FC<TerminalsSectionProps> = ({
                 icon: 'stop',
                 label: t('terminals.action.stop'),
                 onClick: () => void handleStop(terminal.id),
-                disabled: busy === terminal.id,
+                disabled: busy === terminal.id || readOnly,
                 destructive: true,
                 testId: `terminals-stop-${terminal.id}`,
               },

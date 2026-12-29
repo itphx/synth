@@ -31,6 +31,8 @@ export interface BlockingRunCardProps {
   now: number
   /** Идёт ли операция над записью (кнопки заблокированы). */
   busy: boolean
+  /** PROP-154: архивный контекст — остановка/перенос в фон недоступны. */
+  readOnly?: boolean
   /** Имя сессии-владельца. */
   sessionName: string
   /** Открыть: дочернюю сессию (`subagent`) или live-лог (`process`). */
@@ -51,6 +53,7 @@ export function BlockingRunCard({
   run,
   now,
   busy,
+  readOnly = false,
   sessionName,
   onOpen,
   onStop,
@@ -77,7 +80,7 @@ export function BlockingRunCard({
       icon: 'download',
       label: t('processes.action.detach'),
       onClick: onDetach,
-      disabled: busy,
+      disabled: busy || readOnly,
       testId: `processes-blocking-detach-${run.id}`,
     },
     {
@@ -85,7 +88,7 @@ export function BlockingRunCard({
       icon: 'stop',
       label: t('processes.action.stop'),
       onClick: onStop,
-      disabled: busy,
+      disabled: busy || readOnly,
       testId: `processes-blocking-stop-${run.id}`,
     },
   ]

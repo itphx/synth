@@ -18,6 +18,8 @@ import { useProjectsStore } from '@/stores/projectsStore'
 import { useAuthStore } from '@/stores/authStore'
 import { usePipelinesStore } from '@/stores/pipelinesStore'
 import { canEditProjectContent } from '@/lib/projectAccess'
+import { isArchived } from '@/lib/archive'
+import { ArchiveReadOnlyBanner } from '@/components/ui/ArchiveReadOnlyBanner'
 import { useNotification } from '@/hooks/useNotification'
 import { confirm } from '@/lib/confirm'
 import { formatRelativeTime } from '@/lib/formatDate'
@@ -127,7 +129,11 @@ export function PipelineTab({ tab }: { tab: CenterTab }) {
     () => projects.find((p) => p.id === projectId),
     [projects, projectId],
   )
-  const canEdit = canEditProjectContent(project, user, { standalone: deployment === 'standalone' })
+  // PROP-154: архивный проект — пайплайн только для чтения (сохранение,
+  // публикация, запуск и удаление недоступны).
+  const archived = isArchived(project)
+  const canEdit =
+    !archived && canEditProjectContent(project, user, { standalone: deployment === 'standalone' })
 
   /**
    * Ключ сущности страницы (`projectId:pipelineId`). Загруженные данные и
@@ -218,7 +224,7 @@ export function PipelineTab({ tab }: { tab: CenterTab }) {
   }
 
   const saveDraft = async () => {
-    if (!detail) return
+    if (!detail || !canEdit) return
     const { spec, error } = currentDraftSpec()
     if (error || !spec) {
       setJsonError(error ?? null)
@@ -282,6 +288,7 @@ export function PipelineTab({ tab }: { tab: CenterTab }) {
   }
 
   const publish = async () => {
+    if (!canEdit) return
     setBusy(true)
     try {
       await synthApi.publishProjectPipeline(projectId, pipelineId)
@@ -297,6 +304,7 @@ export function PipelineTab({ tab }: { tab: CenterTab }) {
   }
 
   const startRun = async () => {
+    if (!canEdit) return
     setBusy(true)
     try {
       const run = await synthApi.startPipelineRun(projectId, pipelineId, {
@@ -318,6 +326,7 @@ export function PipelineTab({ tab }: { tab: CenterTab }) {
   }
 
   const remove = async () => {
+    if (!canEdit) return
     const ok = await confirm({
       title: t('pipelines.delete'),
       message: t('pipelines.confirmDelete'),
@@ -373,6 +382,7 @@ export function PipelineTab({ tab }: { tab: CenterTab }) {
   return (
     <div className="flex flex-1 flex-col overflow-hidden">
       <header className="flex shrink-0 flex-col gap-2 border-b border-border px-4 py-3">
+        {archived && <ArchiveReadOnlyBanner kind="project" />}
         <div className="flex flex-wrap items-center gap-2">
           <Icon name="links-line" className="h-4 w-4 text-muted-foreground" />
           <h1 className="text-sm font-semibold text-foreground">{pipeline.name}</h1>

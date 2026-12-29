@@ -11,6 +11,7 @@ import { usePipelinesStore } from '@/stores/pipelinesStore'
 import type { ProjectData } from '@/lib/api/synthApi'
 import { resolveIconName, resolveIconColor } from '@/lib/entityIcon'
 import { canEditProjectContent } from '@/lib/projectAccess'
+import { isArchived } from '@/lib/archive'
 import { TreeNode, TreeChildren, TreeContainer } from '@/components/tree'
 import { CurrentProjectHeader, ScopeHint, OtherProjectsGroup } from './scope-parts'
 import { CreatePipelineDialog } from '@/components/pipelines/CreatePipelineDialog'
@@ -102,12 +103,22 @@ export function PipelinesTab() {
     })
   }, [openTab])
 
+  /** Диалог создания пайплайна: для архивного проекта не открывается. */
+  const openCreate = useCallback((project: ProjectData) => {
+    if (isArchived(project)) return
+    setCreateTarget(project)
+  }, [])
+
   const renderProject = (project: ProjectData) => {
     const isExpanded = expanded.has(project.id)
     // Список пайплайнов приходит страницей (`{pipelines, total, next_offset}`).
     const page = pipelinesByProject[project.id]
     const pipelines = page?.pipelines ?? []
-    const canEdit = canEditProjectContent(project, user, { standalone: deployment === 'standalone' })
+    // PROP-154: архивный проект — создание/изменение пайплайнов недоступно;
+    // чтение и открытие пайплайна остаются.
+    const archived = isArchived(project)
+    const canEdit =
+      !archived && canEditProjectContent(project, user, { standalone: deployment === 'standalone' })
 
     return (
       <div key={project.id}>
@@ -125,7 +136,7 @@ export function PipelinesTab() {
               id: 'new-pipeline',
               icon: 'add',
               title: t('pipelines.create'),
-              onClick: () => setCreateTarget(project),
+              onClick: () => openCreate(project),
             },
           ] : undefined}
         />
@@ -139,7 +150,7 @@ export function PipelinesTab() {
                 <span className="text-xs text-muted-foreground">{t('pipelines.emptyProject')}</span>
                 {canEdit && (
                   <button
-                    onClick={() => setCreateTarget(project)}
+                    onClick={() => openCreate(project)}
                     className="flex items-center gap-1 rounded bg-primary/10 px-2 py-1 text-xs text-primary hover:bg-primary/20"
                   >
                     <Icon name="add" className="h-3 w-3" />
@@ -204,7 +215,7 @@ export function PipelinesTab() {
 
   return (
     <TreeContainer>
-      {createTarget && (
+      {createTarget && !isArchived(createTarget) && (
         <CreatePipelineDialog
           project={createTarget}
           onClose={() => setCreateTarget(null)}

@@ -30,8 +30,11 @@ import {
   PanelFilters,
   PanelToggleRow,
 } from '@/components/ui/PanelControls'
+import { ArchiveReadOnlyBanner } from '@/components/ui/ArchiveReadOnlyBanner'
+import { isArchived } from '@/lib/archive'
 import { useUIStore } from '@/stores/useUIStore'
 import { useSessionsStore } from '@/stores/sessionsStore'
+import { useProjectsStore } from '@/stores/projectsStore'
 import {
   processesQueryKey,
   useProcessesStore,
@@ -222,6 +225,22 @@ export const ProcessesTab: React.FC = () => {
     if (sessionId && !wholeProject) return 'session'
     return projectId ? 'project' : 'session'
   }, [projectId, sessionId, wholeProject])
+
+  // PROP-154: архивная сессия/проект — вкладка только для чтения (единый
+  // предикат `lib/archive`). Просмотр выводов/логов остаётся доступным.
+  const projects = useProjectsStore((s) => s.projects)
+  const session = sessionId ? sessions.find((s) => s.id === sessionId) : undefined
+  const project = projectId ? projects.find((p) => p.id === projectId) : undefined
+  const sessionArchived = isArchived(session)
+  const projectArchived = isArchived(project)
+  const readOnly = sessionArchived || projectArchived
+  const archiveKind: 'session' | 'project' | null = !readOnly
+    ? null
+    : projectArchived && !(sessionArchived && scope === 'session')
+      ? 'project'
+      : sessionArchived
+        ? 'session'
+        : 'project'
 
   /**
    * Параметры выборки одной секции фоновых прогонов: скоуп + `kind`.
@@ -452,6 +471,7 @@ export const ProcessesTab: React.FC = () => {
   /** Остановка блокирующего прогона (правила доступа решает сервер). */
   const handleStopBlocking = useCallback(
     async (run: BlockingRun) => {
+      if (readOnly) return
       const ok = await confirm({
         title: t('processes.confirm.stopTitle'),
         message: t('processes.confirm.stopMessage', { name: runTitle(run) }),
@@ -477,12 +497,13 @@ export const ProcessesTab: React.FC = () => {
         setBusy(null)
       }
     },
-    [loadScope, notify, t],
+    [loadScope, notify, readOnly, t],
   )
 
   /** Перевод блокирующего прогона в фон (тост с количеством даёт общий шов). */
   const handleDetachBlocking = useCallback(
     async (run: BlockingRun) => {
+      if (readOnly) return
       setBusy(run.id)
       try {
         await moveSessionToBackground(run.sessionId, { type: run.kind })
@@ -491,12 +512,13 @@ export const ProcessesTab: React.FC = () => {
         setBusy(null)
       }
     },
-    [loadScope],
+    [loadScope, readOnly],
   )
 
   /** Остановка фонового прогона (сервер останавливает асинхронно). */
   const handleStop = useCallback(
     async (run: BackgroundRunRecord) => {
+      if (readOnly) return
       const ok = await confirm({
         title: t('processes.confirm.stopTitle'),
         message: t('processes.confirm.stopMessage', { name: runTitle(run) }),
@@ -522,7 +544,7 @@ export const ProcessesTab: React.FC = () => {
         setBusy(null)
       }
     },
-    [loadScope, notify, t],
+    [loadScope, notify, readOnly, t],
   )
 
   /**
@@ -533,6 +555,7 @@ export const ProcessesTab: React.FC = () => {
    */
   const handleRerunScript = useCallback(
     async (run: BackgroundRunRecord, name: string) => {
+      if (readOnly) return
       setBusy(run.id)
       try {
         await synthApi.runSessionScript(run.sessionId, name)
@@ -550,7 +573,7 @@ export const ProcessesTab: React.FC = () => {
         setBusy(null)
       }
     },
-    [loadScope, notify, t],
+    [loadScope, notify, readOnly, t],
   )
 
   /**
@@ -562,6 +585,7 @@ export const ProcessesTab: React.FC = () => {
    */
   const handleResumeLost = useCallback(
     async (run: BackgroundRunRecord) => {
+      if (readOnly) return
       const childId = run.childSessionId
       if (!childId) return
       setBusy(run.id)
@@ -581,12 +605,13 @@ export const ProcessesTab: React.FC = () => {
         setBusy(null)
       }
     },
-    [loadScope, notify, t],
+    [loadScope, notify, readOnly, t],
   )
 
   /** Удаление терминальной записи реестра. */
   const handleRemove = useCallback(
     async (run: BackgroundRunRecord) => {
+      if (readOnly) return
       const ok = await confirm({
         title: t('processes.confirm.removeTitle'),
         message: t('processes.confirm.removeMessage', { name: runTitle(run) }),
@@ -612,7 +637,7 @@ export const ProcessesTab: React.FC = () => {
         setBusy(null)
       }
     },
-    [notify, removeRun, t],
+    [notify, readOnly, removeRun, t],
   )
 
   // Без сессии и проекта показывать нечего.
@@ -633,6 +658,7 @@ export const ProcessesTab: React.FC = () => {
 
   return (
     <PanelTab loading={loading && runs.length === 0}>
+      {archiveKind && <ArchiveReadOnlyBanner kind={archiveKind} />}
       {/* Фильтры вида + переключатель скоупа. Чипы переносятся внутри своей
           области, тумблер всегда прижат к правому краю строки фильтров. */}
       <PanelFilters>
@@ -687,6 +713,7 @@ export const ProcessesTab: React.FC = () => {
           projectId={projectId}
           sessionId={sessionId}
           sessionOnly={sessionOnly}
+          readOnly={readOnly}
         />
       )}
 
@@ -712,6 +739,7 @@ export const ProcessesTab: React.FC = () => {
                   run={run}
                   now={now}
                   busy={busy === run.id}
+                  readOnly={readOnly}
                   sessionName={sessionNames.get(run.sessionId) ?? run.sessionId}
                   onOpen={() => handleOpenBlocking(run)}
                   onStop={() => void handleStopBlocking(run)}
@@ -749,6 +777,7 @@ export const ProcessesTab: React.FC = () => {
                   run={run}
                   now={now}
                   busy={busy === run.id}
+                  readOnly={readOnly}
                   sessionName={sessionNames.get(run.sessionId) ?? run.sessionId}
                   onOpenSession={() => handleOpenSession(run)}
                   onResume={run.status === 'orphaned' && run.childSessionId ? () => void handleResumeLost(run) : undefined}
@@ -790,6 +819,7 @@ export const ProcessesTab: React.FC = () => {
                   run={run}
                   now={now}
                   busy={busy === run.id}
+                  readOnly={readOnly}
                   sessionName={sessionNames.get(run.sessionId) ?? run.sessionId}
                   onOpen={() => handleOpenBlocking(run)}
                   onStop={() => void handleStopBlocking(run)}
@@ -827,6 +857,7 @@ export const ProcessesTab: React.FC = () => {
                   run={run}
                   now={now}
                   busy={busy === run.id}
+                  readOnly={readOnly}
                   sessionName={sessionNames.get(run.sessionId) ?? run.sessionId}
                   onOutput={() => openProcessLogTab(run)}
                   onStop={() => void handleStop(run)}
@@ -850,6 +881,8 @@ interface RunCardProps {
   now: number
   /** Идёт ли операция над записью (кнопки заблокированы). */
   busy: boolean
+  /** PROP-154: архивный контекст — мутирующие действия недоступны. */
+  readOnly?: boolean
   /** Имя сессии-владельца (для строки «Сессия»). */
   sessionName: string
   /** Открыть экран вывода (только для процесса). */
@@ -882,6 +915,7 @@ function RunCard({
   run,
   now,
   busy,
+  readOnly = false,
   sessionName,
   onOutput,
   onOpenSession,
@@ -958,7 +992,7 @@ function RunCard({
       icon: 'stop',
       label: t('processes.action.stop'),
       onClick: onStop,
-      disabled: busy,
+      disabled: busy || readOnly,
       testId: `processes-stop-${run.id}`,
     })
   }
@@ -977,7 +1011,7 @@ function RunCard({
       icon: 'refresh',
       label: t('processes.resumeLost'),
       onClick: onResume,
-      disabled: busy,
+      disabled: busy || readOnly,
       testId: `processes-resume-${run.id}`,
     })
   }
@@ -986,8 +1020,11 @@ function RunCard({
       key: 'recovery-retry',
       icon: 'play',
       label: t('chat.recovery.retry'),
-      onClick: () => void recovery.retry(),
-      disabled: busy || recovery.retrying,
+      onClick: () => {
+        if (readOnly) return
+        void recovery.retry()
+      },
+      disabled: busy || readOnly || recovery.retrying,
       testId: `processes-recovery-retry-${run.id}`,
     })
   }
@@ -1006,7 +1043,7 @@ function RunCard({
       icon: 'refresh',
       label: t('scripts.process.rerun'),
       onClick: () => onRerun(script),
-      disabled: busy,
+      disabled: busy || readOnly,
       testId: `processes-rerun-${run.id}`,
     })
   }
@@ -1016,7 +1053,7 @@ function RunCard({
       icon: 'delete-bin',
       label: t('processes.action.remove'),
       onClick: onRemove,
-      disabled: busy,
+      disabled: busy || readOnly,
       destructive: true,
       testId: `processes-remove-${run.id}`,
     })

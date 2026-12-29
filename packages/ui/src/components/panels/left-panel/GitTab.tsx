@@ -12,6 +12,7 @@ import type { ProjectData } from '@/lib/api/synthApi'
 import { resolveIconName, resolveIconColor } from '@/lib/entityIcon'
 import { fileIconName } from '@/lib/fileIcon'
 import { isTrackedKind } from '@/lib/gitStatus'
+import { isArchived } from '@/lib/archive'
 import { fileViewerTabId, openFileDiffTab } from '@/lib/fileTabs'
 import { formatDateTime } from '@/lib/formatDate'
 import { TreeNode, TreeChildren, TreeContainer } from '@/components/tree'
@@ -160,6 +161,19 @@ export function GitTab() {
 
   const workspacedProjects = useMemo(() => projects.filter((p) => p.workspace), [projects])
 
+  /**
+   * PROP-154: архивный ли проект записи (по свежему состоянию стора).
+   * Для архивного проекта мутации реестра репозиториев недоступны, просмотр
+   * diff/файлов/истории остаётся.
+   */
+  const isProjectArchived = useCallback(
+    (projectId: string): boolean => {
+      const fresh = useProjectsStore.getState().projects.find((p) => p.id === projectId)
+      return isArchived(fresh ?? projects.find((p) => p.id === projectId))
+    },
+    [projects],
+  )
+
   // Вариант C: текущий проект — из активного контекста (сессия/файл/коммит).
   const currentProject = useMemo(
     () => (activeProjectId ? workspacedProjects.find((p) => p.id === activeProjectId) ?? null : null),
@@ -266,6 +280,7 @@ export function GitTab() {
   }, [activeCommitData])
 
   const openAddRepo = (projectId: string) => {
+    if (isProjectArchived(projectId)) return
     if (addRepoProjectId === projectId) {
       closePopover()
     } else {
@@ -333,6 +348,7 @@ export function GitTab() {
   }, [sshKeys])
 
   const handleDoScan = async (projectId: string) => {
+    if (isProjectArchived(projectId)) return
     setScanning(true)
     setActionError(null)
     try {
@@ -352,6 +368,7 @@ export function GitTab() {
   }
 
   const handleAddScanned = async (projectId: string) => {
+    if (isProjectArchived(projectId)) return
     if (scanSelected.size === 0) return
     const reposToAdd = scanResults?.filter((r) => scanSelected.has(r.path)) ?? []
     if (reposToAdd.length === 0) return
@@ -378,6 +395,7 @@ export function GitTab() {
    * вызывающий (`cloneInFlightRef`), чтобы он же покрывал `refreshRepos`.
    */
   const runClone = async (projectId: string) => {
+    if (isProjectArchived(projectId)) return
     const controller = new AbortController()
     cloneAbortRef.current = controller
     setIsCloning(true)
@@ -413,6 +431,7 @@ export function GitTab() {
   }
 
   const handleDoClone = async (projectId: string) => {
+    if (isProjectArchived(projectId)) return
     // Синхронная проверка ref: повторный клик до перерисовки не должен
     // отправить второй параллельный клон.
     if (cloneInFlightRef.current) return
@@ -434,6 +453,7 @@ export function GitTab() {
   }
 
   const handleDoInit = async (projectId: string) => {
+    if (isProjectArchived(projectId)) return
     if (initInFlightRef.current) return
     initInFlightRef.current = true
     setIsInitializing(true)
@@ -463,6 +483,7 @@ export function GitTab() {
 
   /** 409 `occupied: 'repo'` — зарегистрировать существующий репозиторий. */
   const handleRegisterOccupied = async (projectId: string) => {
+    if (isProjectArchived(projectId)) return
     if (cloneInFlightRef.current || !occupied) return
     cloneInFlightRef.current = true
     setIsRegistering(true)
@@ -492,6 +513,7 @@ export function GitTab() {
 
   /** 409 `occupied: 'stub'` — удалить след прерванного клона и повторить клон. */
   const handleDeleteOccupiedAndRetry = async (projectId: string) => {
+    if (isProjectArchived(projectId)) return
     if (cloneInFlightRef.current || !occupied) return
     const target = occupied.details.path
     if (!canDeleteOccupiedPath(occupied.details)) return
@@ -531,6 +553,7 @@ export function GitTab() {
   }
 
   const handleRemoveRepo = async (projectId: string, repo: GitRepoView, deleteLocal: boolean) => {
+    if (isProjectArchived(projectId)) return
     if (busyRepoRef.current) return
     const busy = { projectId, path: repo.path, kind: 'remove' as const }
     busyRepoRef.current = busy
@@ -553,6 +576,7 @@ export function GitTab() {
   }
 
   const handleFetchRepo = async (projectId: string, repo: GitRepoView) => {
+    if (isProjectArchived(projectId)) return
     // Пока идёт любая сетевая операция над записью реестра — остальные заблокированы.
     if (busyRepoRef.current) return
     const busy = { projectId, path: repo.path, kind: 'fetch' as const }
@@ -578,6 +602,7 @@ export function GitTab() {
   const renderGitProject = (project: ProjectData) => {
     const repos = reposByProject[project.id] || []
     const isExpanded = expandedProjects.has(project.id)
+    const archived = isArchived(project)
     const isAddRepoOpen = addRepoProjectId === project.id
 
     return (
@@ -598,7 +623,7 @@ export function GitTab() {
               badge={<OriginBadge origin={project.origin} />}
               onToggle={() => toggleProjectExpand(project.id)}
               count={repos.length > 0 ? repos.length : undefined}
-              actions={[
+              actions={archived ? undefined : [
                 { id: 'add-repo', icon: 'git-repository', title: t('git.addRepo'), onClick: () => openAddRepo(project.id) },
               ]}
             />
@@ -894,10 +919,10 @@ export function GitTab() {
                     }}
                     suffix={repo.currentBranch}
                     count={changedFiles.length > 0 ? changedFiles.length : undefined}
-                    actions={[
+                    actions={archived ? undefined : [
                       { id: 'fetch', icon: 'refresh', title: t('git.fetchRepo'), onClick: () => handleFetchRepo(project.id, repo) },
                       { id: 'remove', icon: 'delete-bin', title: t('git.remove'), variant: 'destructive', onClick: () => {
-                        if (busyRepoRef.current) return
+                        if (busyRepoRef.current || archived) return
                         void (async () => {
                           let deleteLocal = false
                           const ok = await confirm({
