@@ -1364,6 +1364,7 @@ export const dict = {
   'leftPanel.uncompleteSession': 'Снять отметку «завершена»',
   'leftPanel.completeSessionBlocked': 'Сессию нельзя завершить: в списке задач есть незакрытые пункты',
   'leftPanel.completeSessionFailed': 'Не удалось изменить отметку завершения: {error}',
+
   'git.repo': 'Репозиторий',
   'git.workspaceRoot': 'Корень workspace',
   'git.scan': 'Сканировать',
@@ -1450,6 +1451,7 @@ export const dict = {
   'errors.conflict.eventKeyLabel': 'Метка уже используется другим ключом — выберите другую.',
   'errors.conflict.serviceKeyLabel': 'Метка уже используется другим сервисным ключом — выберите другую.',
   'errors.conflict.webhookLabel': 'Метка уже используется другим webhook — выберите другую.',
+
   // Right panel
   'rightPanel.tab.stats': 'Статистика',
   'rightPanel.tab.session': 'Сессия',
@@ -2057,6 +2059,7 @@ export const dict = {
   'rightPanel.scheduler.history.trigger.catchup': 'Догоняющий',
   'rightPanel.scheduler.contextHint.text': 'Для сессий, запускаемых планировщиком, рекомендуется включить оптимизацию контекста — это снижает расход токенов.',
   'rightPanel.scheduler.contextHint.action': 'Открыть «Контекст»',
+
   // Панель «Автоматизация» (PROP-141, этап 7b): расписания + таймеры + будильники
   'automation.filter.title': 'Фильтр автоматизаций',
   'automation.filter.all': 'Все',
@@ -2238,6 +2241,7 @@ export const dict = {
   'processes.row.exitCode': 'Код выхода',
   'processes.row.signal': 'Сигнал',
   'processes.summary.title': 'Результат',
+
   // Center panel (tabs)
   'center.tab.chat': 'Чат',
   'center.tab.fileViewer': 'Просмотр',
@@ -2272,6 +2276,7 @@ export const dict = {
   'center.tabTooltip.noProject.pipelineRun': 'Прогон пайплайна «{title}»',
   'center.tabTooltip.processLog': 'Вывод процесса «{title}» — {project}',
   'center.tabTooltip.noProject.processLog': 'Вывод процесса «{title}»',
+
   // Files
   'file.binaryFile': 'Бинарный файл ({size} байт)',
   'file.upload': 'Загрузить файл',
@@ -2317,6 +2322,7 @@ export const dict = {
   'file.htmlSandboxed': 'Скрипты, формы и сеть отключены',
   'file.openInNewTab': 'Открыть в новой вкладке',
   'file.listTruncated': 'Показаны не все элементы: список обрезан по лимиту.',
+
   // Workspace picker
   'workspace.selectDirectory': 'Выбрать рабочую директорию',
   'workspace.select': 'Выбрать',
@@ -2347,6 +2353,7 @@ export const dict = {
   'workspace.policy.deny': 'Запрещать',
   'workspace.policy.overridden': 'Переопределено в runtime',
   'workspace.policy.default': 'По умолчанию',
+
   // Files tab
   'files.toolbar.newFolder': 'Новая папка',
   'files.toolbar.showHidden': 'Показать скрытые',
@@ -8484,6 +8491,7 @@ export const dict = {
   'projectTab.secrets.title': 'Секреты',
   'projectTab.secrets.description': 'Секреты проекта открываются в правой панели: значения показываются только маской.',
   'projectTab.secrets.open': 'Открыть панель «Секреты»',
+
   // PROP-165: UI-панели аддонов (вкладка `addon-panel`).
   'center.tabTooltip.addonPanel': 'Панель «{title}» — {project}',
   'center.tabTooltip.noProject.addonPanel': 'Панель «{title}»',

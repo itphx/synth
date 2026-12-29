@@ -136,7 +136,11 @@ export interface SettingsFocusRequest {
 export const UI_SETTINGS_STORAGE_KEY = 'synth-ui-settings'
 
 /** Поля режима отображения ленты, у которых бывает личный выбор пользователя. */
-export type ChatDisplayKey = 'chatViewMode' | 'chatDensity' | 'userMessageMarkdown' | 'mermaidRenderingMode'
+export type ChatDisplayKey =
+  | 'chatViewMode'
+  | 'chatDensity'
+  | 'userMessageMarkdown'
+  | 'mermaidRenderingMode'
 
 /**
  * Личный выбор режима отображения ленты, **зафиксированный до гидратации**
@@ -146,12 +150,18 @@ export type ChatDisplayKey = 'chatViewMode' | 'chatDensity' | 'userMessageMarkdo
 const persistedChatDisplay: Record<ChatDisplayKey, boolean> = readPersistedChatDisplay()
 /** Явный выбор в текущей сессии (Save в настройках или значение из профиля). */
 const explicitChatDisplay: Record<ChatDisplayKey, boolean> = {
-  chatViewMode: false, chatDensity: false, userMessageMarkdown: false, mermaidRenderingMode: false,
+  chatViewMode: false,
+  chatDensity: false,
+  userMessageMarkdown: false,
+  mermaidRenderingMode: false,
 }
 
 function readPersistedChatDisplay(): Record<ChatDisplayKey, boolean> {
   const empty: Record<ChatDisplayKey, boolean> = {
-    chatViewMode: false, chatDensity: false, userMessageMarkdown: false, mermaidRenderingMode: false,
+    chatViewMode: false,
+    chatDensity: false,
+    userMessageMarkdown: false,
+    mermaidRenderingMode: false,
   }
   if (typeof window === 'undefined') {
     return empty

@@ -147,7 +147,7 @@
     "packages/ui/src/components/admin/UpdatesCard.tsx": 831,
     "packages/ui/src/components/analytics/AnalyticsModal.tsx": 841,
     "packages/ui/src/components/auth/LoginForm.tsx": 811,
-    "packages/ui/src/components/chat/ChatInput.tsx": 2007,
+    "packages/ui/src/components/chat/ChatInput.tsx": 2006,
     "packages/ui/src/components/chat/ChatMessage.tsx": 2349,
     "packages/ui/src/components/chat/ChatTab.tsx": 1482,
     "packages/ui/src/components/chat/MessageList.tsx": 1332,
@@ -156,7 +156,7 @@
     "packages/ui/src/components/panels/ProjectTab.tsx": 807,
     "packages/ui/src/components/panels/automation/AutomationTab.tsx": 991,
     "packages/ui/src/components/panels/left-panel/GitTab.tsx": 1124,
-    "packages/ui/src/components/panels/left-panel/ProjectsTab.tsx": 1417,
+    "packages/ui/src/components/panels/left-panel/ProjectsTab.tsx": 1418,
     "packages/ui/src/components/settings/BackgroundSettings.tsx": 993,
     "packages/ui/src/components/settings/CredentialsSettings.tsx": 803,
     "packages/ui/src/components/settings/ExecutionSettings.tsx": 1843,
@@ -171,21 +171,21 @@
     "packages/ui/src/components/settings/SkillsAdminSettings.tsx": 844,
     "packages/ui/src/components/settings/TrustedCaSection.tsx": 1099,
     "packages/ui/src/components/settings/WebhooksSettings.tsx": 1038,
-    "packages/ui/src/components/terminal/TerminalView.tsx": 1003,
+    "packages/ui/src/components/terminal/TerminalView.tsx": 1002,
     "packages/ui/src/components/ui/MobileMenuSheet.tsx": 816,
     "packages/ui/src/contexts/ThemeSystemContext.tsx": 834,
     "packages/ui/src/lib/api/projects.ts": 973,
     "packages/ui/src/lib/api/sessions.ts": 1219,
     "packages/ui/src/lib/api/synthApi.ts": 891,
-    "packages/ui/src/lib/i18n/messages/en.ts": 7605,
-    "packages/ui/src/lib/i18n/messages/ru.ts": 8523,
+    "packages/ui/src/lib/i18n/messages/en.ts": 7613,
+    "packages/ui/src/lib/i18n/messages/ru.ts": 8531,
     "packages/ui/src/lib/settings-catalog.ts": 3391,
     "packages/ui/src/lib/theme/cssGenerator.ts": 801,
     "packages/ui/src/stores/chatStore.ts": 1830,
     "packages/ui/src/stores/processesStore.ts": 939,
     "packages/ui/src/stores/transport/history.ts": 728,
     "packages/ui/src/stores/transportStore.ts": 387,
-    "packages/ui/src/stores/useUIStore.ts": 932,
+    "packages/ui/src/stores/useUIStore.ts": 942,
     "scripts/offline-bundle.mjs": 1062,
     "scripts/security-gate.mjs": 927
   },
@@ -306,7 +306,7 @@
     "packages/ui/src/components/chat/QuestionDock.test.tsx": 928,
     "packages/ui/src/components/panels/ContextTab.test.tsx": 870,
     "packages/ui/src/components/panels/MemoryTab.test.tsx": 1854,
-    "packages/ui/src/components/panels/ProcessesTab.test.tsx": 1268,
+    "packages/ui/src/components/panels/ProcessesTab.test.tsx": 1266,
     "packages/ui/src/components/panels/ProjectTab.test.tsx": 1293,
     "packages/ui/src/components/panels/SessionSettingsTab.test.tsx": 1251,
     "packages/ui/src/components/panels/StatsTab.test.tsx": 1302,
@@ -329,11 +329,11 @@
   "exceptions": {
     "packages/ui/src/lib/i18n/messages/ru.ts": {
       "reason": "Декларативный каталог переводов (плоская таблица ключ→строка), не логика. Делить по секциям можно, но тогда ключи перестанут быть видны одним поиском, а рост каталога и так виден в диффе.",
-      "ceiling": 8523
+      "ceiling": 8531
     },
     "packages/ui/src/lib/i18n/messages/en.ts": {
       "reason": "EN-пара каталога переводов: та же плоская таблица, что ru.ts, и должна оставаться с ним структурно симметричной (иначе расхождения переводов не видны при ревью).",
-      "ceiling": 7605
+      "ceiling": 7613
     },
     "packages/core/src/index.ts": {
       "reason": "Barrel публичного API пакета: список реэкспортов без логики. Делить на несколько barrel'ов — менять публичную точку входа @itphx/synth-core (ломающее изменение для потребителей).",

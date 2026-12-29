@@ -1392,6 +1392,7 @@ export const dict = {
   'leftPanel.uncompleteSession': 'Clear “completed” mark',
   'leftPanel.completeSessionBlocked': 'Cannot complete the session: the task list has open items',
   'leftPanel.completeSessionFailed': 'Failed to change the completion mark: {error}',
+
   'git.repo': 'Repository',
   'git.workspaceRoot': 'Workspace root',
   'git.scan': 'Scan',
@@ -1477,6 +1478,7 @@ export const dict = {
   'errors.conflict.eventKeyLabel': 'This label is already used by another key — pick a different one.',
   'errors.conflict.serviceKeyLabel': 'This label is already used by another service key — pick a different one.',
   'errors.conflict.webhookLabel': 'This label is already used by another webhook — pick a different one.',
+
   // Right panel
   'rightPanel.tab.stats': 'Stats',
   'rightPanel.tab.session': 'Session',
@@ -2084,6 +2086,7 @@ export const dict = {
   'rightPanel.scheduler.history.trigger.catchup': 'Catch-up',
   'rightPanel.scheduler.contextHint.text': 'For sessions triggered by the scheduler, enabling context optimization is recommended — it reduces token usage.',
   'rightPanel.scheduler.contextHint.action': 'Open "Context"',
+
   // "Automation" panel (PROP-141, stage 7b): schedules + timers + alarms
   'automation.filter.title': 'Automation filter',
   'automation.filter.all': 'All',
@@ -2265,6 +2268,7 @@ export const dict = {
   'processes.row.exitCode': 'Exit code',
   'processes.row.signal': 'Signal',
   'processes.summary.title': 'Result',
+
   // Center panel (tabs)
   'center.tab.chat': 'Chat',
   'center.tab.fileViewer': 'Viewer',
@@ -2299,6 +2303,7 @@ export const dict = {
   'center.tabTooltip.noProject.pipelineRun': 'Pipeline run "{title}"',
   'center.tabTooltip.processLog': 'Process output "{title}" — {project}',
   'center.tabTooltip.noProject.processLog': 'Process output "{title}"',
+
   // Files
   'file.binaryFile': 'Binary file ({size} bytes)',
   'file.upload': 'Upload file',
@@ -2344,6 +2349,7 @@ export const dict = {
   'file.htmlSandboxed': 'Scripts, forms, and network are disabled',
   'file.openInNewTab': 'Open in new tab',
   'file.listTruncated': 'Not all entries are shown: the listing was truncated by the limit.',
+
   // Workspace picker
   'workspace.selectDirectory': 'Select workspace directory',
   'workspace.select': 'Select',
@@ -2374,6 +2380,7 @@ export const dict = {
   'workspace.policy.deny': 'Deny',
   'workspace.policy.overridden': 'Overridden at runtime',
   'workspace.policy.default': 'Default',
+
   // Files tab
   'files.toolbar.newFolder': 'New folder',
   'files.toolbar.showHidden': 'Show hidden',
@@ -7565,6 +7572,7 @@ export const dict = {
   'projectTab.secrets.title': 'Secrets',
   'projectTab.secrets.description': 'Project secrets open in the right panel: values are shown as a mask only.',
   'projectTab.secrets.open': 'Open the "Secrets" panel',
+
   // PROP-165: addon UI panels (the `addon-panel` center tab).
   'center.tabTooltip.addonPanel': 'Panel "{title}" — {project}',
   'center.tabTooltip.noProject.addonPanel': 'Panel "{title}"',
