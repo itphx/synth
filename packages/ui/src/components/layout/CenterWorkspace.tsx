@@ -1,9 +1,11 @@
-// Рабочая область центра: 1–2 колонки вкладок (PROP-165, этап 1).
+// Рабочая область центра: 1–2 секции вкладок (PROP-165, этап 1).
 //
-// Десктоп/планшет: одна колонка на всю ширину или две рядом с перетаскиваемым
-// разделителем (`ResizeHandle`); если места меньше 2×320 + разделитель —
-// показывается только активная колонка (состояние второй сохраняется).
-// Телефон: одна (активная) колонка + компактный переключатель-«пилюли» сверху
+// Десктоп/планшет: одна секция на всю ширину или две с перетаскиваемым
+// разделителем (`ResizeHandle`): ось `row` — рядом, `column` — стопкой.
+// Двойной клик по разделителю меняет ориентацию. Если места меньше порога
+// (ширина 2×320 + разделитель или высота 2×180 + разделитель) — показывается
+// только активная секция (состояние второй сохраняется).
+// Телефон: одна (активная) секция + компактный переключатель-«пилюли» сверху
 // и свайп влево/вправо по содержимому.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -25,9 +27,12 @@ import { verifyTerminalTabs } from '@/lib/terminalTabs'
 import { useI18n } from '@/lib/i18n'
 import { cn } from '@/lib/utils'
 import {
+  CENTER_PANE_MIN_HEIGHT,
   CENTER_PANE_MIN_WIDTH,
   CENTER_SWIPE_THRESHOLD,
+  CENTER_TWO_PANE_MIN_HEIGHT,
   CENTER_TWO_PANE_MIN_WIDTH,
+  parsePaneDropEdge,
 } from '@/lib/centerLayout'
 import { Icon } from '../icon/Icon'
 import { CenterPanel } from './CenterPanel'
@@ -57,7 +62,10 @@ export function CenterWorkspace() {
   const activePaneId = useUIStore((s) => s.activePaneId)
   const activeCenterTabId = useUIStore((s) => s.activeCenterTabId)
   const centerPaneRatio = useUIStore((s) => s.centerPaneRatio)
+  const centerPaneAxis = useUIStore((s) => s.centerPaneAxis)
+  const centerPaneColumnRatio = useUIStore((s) => s.centerPaneColumnRatio)
   const setActivePane = useUIStore((s) => s.setActivePane)
+  const setCenterPaneAxis = useUIStore((s) => s.setCenterPaneAxis)
 
   const norm = useMemo(
     () => normalizeCenterPanes(centerPanes, centerTabs, activeCenterTabId, activePaneId),
@@ -70,6 +78,7 @@ export function CenterWorkspace() {
 
   const containerRef = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState(0)
+  const [height, setHeight] = useState(0)
 
   // Терминалы живут в памяти процесса: после рестарта ядра сервер их не знает —
   // сохранённые вкладки терминала закрываем (один раз на область).
@@ -87,33 +96,57 @@ export function CenterWorkspace() {
       const ro = new ResizeObserver((entries) => {
         for (const entry of entries) {
           setWidth(entry.contentRect.width)
+          setHeight(entry.contentRect.height)
         }
       })
       ro.observe(el)
       return () => ro.disconnect()
     }
-    const onResize = () => setWidth(el.getBoundingClientRect().width)
+    const onResize = () => {
+      const rect = el.getBoundingClientRect()
+      setWidth(rect.width)
+      setHeight(rect.height)
+    }
     onResize()
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
   }, [])
 
-  const narrow = twoPanes && width > 0 && width < CENTER_TWO_PANE_MIN_WIDTH
+  const vertical = centerPaneAxis === 'column'
+  // По оси не помещается: для `row` — ширина, для `column` — высота.
+  const narrow =
+    twoPanes &&
+    (vertical
+      ? height > 0 && height < CENTER_TWO_PANE_MIN_HEIGHT
+      : width > 0 && width < CENTER_TWO_PANE_MIN_WIDTH)
   const sideBySide = twoPanes && !isPhone && !narrow
   const showPager = isPhone && twoPanes
 
   const effectiveRatio = useMemo(() => {
-    if (!sideBySide || width <= 0) return centerPaneRatio
-    const minRatio = Math.min(0.5, CENTER_PANE_MIN_WIDTH / width)
-    return Math.min(1 - minRatio, Math.max(minRatio, centerPaneRatio))
-  }, [sideBySide, width, centerPaneRatio])
+    const ratio = vertical ? centerPaneColumnRatio : centerPaneRatio
+    const size = vertical ? height : width
+    if (!sideBySide || size <= 0) return ratio
+    const minSize = vertical ? CENTER_PANE_MIN_HEIGHT : CENTER_PANE_MIN_WIDTH
+    const minRatio = Math.min(0.5, minSize / size)
+    return Math.min(1 - minRatio, Math.max(minRatio, ratio))
+  }, [sideBySide, vertical, height, width, centerPaneRatio, centerPaneColumnRatio])
 
   const handleResize = useCallback((delta: number) => {
-    const w = containerRef.current?.getBoundingClientRect().width ?? 0
-    if (w <= 0) return
+    const rect = containerRef.current?.getBoundingClientRect()
+    if (!rect) return
     const state = useUIStore.getState()
-    state.setCenterPaneRatio(state.centerPaneRatio + delta / w)
+    if (state.centerPaneAxis === 'column') {
+      if (rect.height <= 0) return
+      state.setCenterPaneColumnRatio(state.centerPaneColumnRatio + delta / rect.height)
+    } else {
+      if (rect.width <= 0) return
+      state.setCenterPaneRatio(state.centerPaneRatio + delta / rect.width)
+    }
   }, [])
+
+  const togglePaneAxis = useCallback(() => {
+    setCenterPaneAxis(centerPaneAxis === 'column' ? 'row' : 'column')
+  }, [centerPaneAxis, setCenterPaneAxis])
 
   // --- Свайп между колонками на телефоне ---
   const swipeRef = useRef<{
@@ -200,6 +233,15 @@ export function CenterWorkspace() {
     )
     const source = current.centerPanes.find((p) => p.tabIds.includes(activeId))
     if (!source) return
+    // Кромка содержимого единственной секции: верх — новая секция сверху,
+    // низ — вторая (снизу), вертикальная ось.
+    const edge = parsePaneDropEdge(overId)
+    if (edge) {
+      if (current.centerPanes.length !== 1 || current.centerPanes[0]?.id !== edge.paneId) return
+      const tab = state.centerTabs.find((t) => t.id === activeId)
+      if (tab) state.openInOtherPane(tab, { axis: 'column', placement: edge.placement })
+      return
+    }
     if (overId.startsWith('pane-drop:')) {
       const targetPaneId = overId.slice('pane-drop:'.length)
       if (targetPaneId !== source.id) state.moveTabToPane(activeId, targetPaneId)
@@ -281,7 +323,15 @@ export function CenterWorkspace() {
           onDragEnd={handleDragEnd}
         >
           {sideBySide ? (
-            <div data-center-two-panes className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+            <div
+              data-center-two-panes
+              data-pane-axis={centerPaneAxis}
+              data-pane-layout={centerPaneAxis}
+              className={cn(
+                'flex min-h-0 min-w-0 flex-1 overflow-hidden',
+                vertical ? 'flex-col' : 'flex-row',
+              )}
+            >
               <div
                 data-pane-column={panes[0]!.id}
                 className="flex min-h-0 min-w-0 flex-col overflow-hidden"
@@ -291,18 +341,30 @@ export function CenterWorkspace() {
                   flexShrink: 0,
                 }}
               >
-                <CenterPanel paneId={panes[0]!.id} />
+                <CenterPanel paneId={panes[0]!.id} showActiveHighlight />
               </div>
-              <div className="relative flex w-2 shrink-0 items-stretch justify-center bg-border/40">
-                {/* Хэндл на всю ширину сплиттера: подсветка при наведении
-                    симметрична (иначе 3px у правого края — «половина»). */}
-                <ResizeHandle position="right" onResize={handleResize} className="inset-x-0 w-full" />
+              <div
+                className={cn(
+                  'relative flex shrink-0 items-stretch justify-center bg-border/40',
+                  vertical ? 'h-2 w-full' : 'w-2',
+                )}
+              >
+                {/* Хэндл на всю толщину разделителя: подсветка при наведении
+                    симметрична (иначе 3px у края — «половина»). */}
+                <ResizeHandle
+                  position="right"
+                  direction={vertical ? 'y' : 'x'}
+                  onResize={handleResize}
+                  onDoubleClick={togglePaneAxis}
+                  title={t('center.splitHandleToggleHint')}
+                  className={vertical ? 'inset-y-0 h-full' : 'inset-x-0 w-full'}
+                />
               </div>
               <div
                 data-pane-column={panes[1]!.id}
                 className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
               >
-                <CenterPanel paneId={panes[1]!.id} />
+                <CenterPanel paneId={panes[1]!.id} showActiveHighlight />
               </div>
             </div>
           ) : (
@@ -320,7 +382,7 @@ export function CenterWorkspace() {
                 onPointerUp={handlePointerUp}
                 onPointerCancel={handlePointerCancel}
               >
-                <CenterPanel paneId={activePane.id} />
+                <CenterPanel paneId={activePane.id} showActiveHighlight={false} />
               </div>
             </>
           )}

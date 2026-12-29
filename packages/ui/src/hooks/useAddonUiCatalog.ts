@@ -1,4 +1,4 @@
-// ADR-166 §3: доступ к каталогу UI-панелей активных паков (`GET /addons/ui-catalog`).
+// ADR-166 §5: доступ к каталогу UI-панелей активных паков (`GET /addons/ui-catalog`).
 //
 // Подписывается на `packsStore` и при монтировании/смене `revision` вызывает
 // `loadUiCatalog()` (single-flight стор сам схлопывает параллельные загрузки;
@@ -6,6 +6,7 @@
 
 import { useCallback, useEffect } from 'react'
 
+import { reconcileSingleAddonTabs } from '@/lib/addonTabs'
 import { usePacksStore } from '@/stores/packsStore'
 
 export interface UseAddonUiCatalogResult {
@@ -29,6 +30,14 @@ export function useAddonUiCatalog(): UseAddonUiCatalogResult {
   useEffect(() => {
     void loadUiCatalog()
   }, [loadUiCatalog, revision])
+
+  // Решение владельца 2026-12-29: паки с `singleTab` держат одну вкладку
+  // `addon-<pack>` — сохранённые вкладки сворачиваются после загрузки каталога
+  // (идемпотентно; повторный вызов ничего не меняет).
+  useEffect(() => {
+    if (!catalog) return
+    reconcileSingleAddonTabs(catalog)
+  }, [catalog])
 
   const reload = useCallback(() => loadUiCatalog(true), [loadUiCatalog])
 

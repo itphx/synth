@@ -144,12 +144,13 @@ describe('packsStore — реестр паков (PROP-165)', () => {
   })
 })
 
-describe('packsStore — каталог UI-панелей (ADR-166 §3)', () => {
+describe('packsStore — каталог UI-панелей (ADR-166 §5)', () => {
   const CATALOG = [
     {
       name: 'synth-media',
       version: '1.0.0',
       configured: true,
+      singleTab: false,
       panels: [{ id: 'drafts', title: 'Черновики' }],
     },
   ]

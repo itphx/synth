@@ -63,12 +63,15 @@ export interface CenterTab {
   editingState?: 'idle' | 'dirty' | 'saving' | 'saved' | 'error'
 }
 
-/** Колонка рабочей области: порядок вкладок и активная вкладка колонки. */
+/** Секция рабочей области: порядок вкладок и активная вкладка секции. */
 export interface CenterPane {
   id: string
   tabIds: string[]
   activeTabId: string | null
 }
+
+/** Ось раскладки двух секций: рядом (`row`, слева→справа) или стопкой (`column`, сверху→вниз). */
+export type CenterPaneAxis = 'row' | 'column'
 
 export const CENTER_PANE_1 = 'pane-1'
 export const CENTER_PANE_2 = 'pane-2'
@@ -76,6 +79,8 @@ export const MAX_CENTER_PANES = 2
 export const CENTER_PANE_RATIO_MIN = 0.2
 export const CENTER_PANE_RATIO_MAX = 0.8
 export const DEFAULT_CENTER_PANE_RATIO = 0.5
+export const DEFAULT_CENTER_PANE_AXIS: CenterPaneAxis = 'row'
+export const DEFAULT_CENTER_PANE_COLUMN_RATIO = DEFAULT_CENTER_PANE_RATIO
 
 /** Доля первой колонки: clamp 0.2…0.8, нечисловое значение — дефолт 0.5. */
 export function clampCenterPaneRatio(ratio: unknown): number {
@@ -83,6 +88,11 @@ export function clampCenterPaneRatio(ratio: unknown): number {
     return DEFAULT_CENTER_PANE_RATIO
   }
   return Math.min(CENTER_PANE_RATIO_MAX, Math.max(CENTER_PANE_RATIO_MIN, ratio))
+}
+
+/** Ось раскладки: только `row`/`column`, остальное — дефолт `row`. */
+export function normalizeCenterPaneAxis(axis: unknown): CenterPaneAxis {
+  return axis === 'column' ? 'column' : DEFAULT_CENTER_PANE_AXIS
 }
 
 export function createDefaultCenterPane(): CenterPane {

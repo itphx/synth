@@ -6,7 +6,7 @@
 // перечитывается по событию шины `packs.updated` (`applyEvent` поднимает
 // `revision` и сбрасывает готовность; следующий потребитель перечитает).
 //
-// ADR-166 §3: для реек и вкладки `addon-panel` у обычного пользователя (в
+// ADR-166 §5: для реек и вкладки `addon-panel` у обычного пользователя (в
 // managed `GET /packs` — ADMIN-only) есть узкий каталог UI-панелей
 // `GET /api/v2/addons/ui-catalog` (`uiCatalog`). Тот же single-flight и тот же
 // `revision`: событие `packs.updated` сбрасывает готовность и каталога тоже.
@@ -35,7 +35,7 @@ interface PacksStore {
   load: (force?: boolean) => Promise<void>
 
   /**
-   * ADR-166 §3: каталог UI-панелей активных паков (`GET /addons/ui-catalog`).
+   * ADR-166 §5: каталог UI-панелей активных паков (`GET /addons/ui-catalog`).
    * `null` — ещё не загружен (или сброшен событием и ждёт перечитывания).
    */
   uiCatalog: AddonUiCatalogEntry[] | null

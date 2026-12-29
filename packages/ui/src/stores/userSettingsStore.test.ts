@@ -236,7 +236,7 @@ describe('userSettingsStore.setTreeSortMode — остаётся на PUT', () =
   })
 })
 
-describe('userSettingsStore — закрепления панелей аддонов (ADR-166 §3)', () => {
+describe('userSettingsStore — закрепления панелей аддонов (ADR-166 §5)', () => {
   const PINS = [
     { pack: 'synth-media', panel: 'drafts', side: 'right' as const },
     { pack: 'synth-media', panel: 'ideas', side: 'none' as const },

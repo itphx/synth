@@ -30,6 +30,7 @@ import { useUserSettingsStore } from '@/stores/userSettingsStore'
 import { useAddonUiCatalog } from '@/hooks/useAddonUiCatalog'
 import { resolveIconName, resolveSessionIconColor } from '@/lib/entityIcon'
 import { CENTER_TWO_PANE_MIN_WIDTH } from '@/lib/centerLayout'
+import { paneMoveItem } from '@/lib/centerPaneMenu'
 import { CENTER_TAB_TYPES } from './centerTabTypes'
 import { CursorMenu, type ContextMenuEntry } from '../ui/contextMenu'
 import { useCenterDnd } from './centerDnd'
@@ -289,10 +290,12 @@ export function CenterTabs({ paneId }: CenterTabsProps) {
   const { t } = useI18n()
   // ADR-166 §3: каталог UI-панелей нужен для иконки вкладки `addon-panel`.
   useAddonUiCatalog()
+  const uiCatalog = usePacksStore((s) => s.uiCatalog)
   const centerTabs = useUIStore((s) => s.centerTabs)
   const centerPanes = useUIStore((s) => s.centerPanes)
   const activePaneId = useUIStore((s) => s.activePaneId)
   const activeCenterTabId = useUIStore((s) => s.activeCenterTabId)
+  const centerPaneAxis = useUIStore((s) => s.centerPaneAxis)
   const closeTab = useUIStore((s) => s.closeTab)
   const reorderPaneTabs = useUIStore((s) => s.reorderPaneTabs)
   const splitPane = useUIStore((s) => s.splitPane)
@@ -479,19 +482,28 @@ export function CenterTabs({ paneId }: CenterTabsProps) {
   // PROP-165: в режиме разделения (две колонки) кнопка меняет назначение —
   // закрывает колонку целиком (вкладки переезжают в оставшуюся колонку).
   const twoPanes = norm.centerPanes.length > 1
-  // Направление переноса вкладки в соседнюю колонку: из левой — вправо,
-  // из правой — влево; при одной колонке вторая создаётся справа.
+  // Направление переноса вкладки в соседнюю секцию: из первой — во вторую
+  // (справа/ниже), из второй — в первую (слева/выше); при одной секции
+  // вторая создаётся после текущей.
   const moveSide = paneIndex === 0 ? 'right' : 'left'
+  const moveItem = paneMoveItem(centerPaneAxis, moveSide)
 
   // ADR-166 §3: для вкладки панели аддона — закрепление на рейке
-  // («Закрепить слева/справа», «Открепить»).
+  // («Закрепить слева/справа», «Открепить»). У пака с `singleTab` целевая
+  // панель пина — entry (`panels[0]`): закрепление с рейки и из меню вкладки
+  // согласовано (на рейке — одна кнопка entry-панели).
   const menuTab = menu ? tabs.find((tab) => tab.id === menu.tabId) : undefined
-  const addonPinTarget =
-    menuTab?.type === 'addon-panel' &&
-    menuTab.data.addonPack &&
-    menuTab.data.addonPanelId
-      ? { pack: menuTab.data.addonPack, panel: menuTab.data.addonPanelId }
-      : null
+  const menuAddonPack =
+    menuTab?.type === 'addon-panel' ? menuTab.data.addonPack : undefined
+  const menuAddonCatalog =
+    menuAddonPack ? uiCatalog?.find((p) => p.name === menuAddonPack) : undefined
+  const menuAddonPanelId =
+    menuAddonCatalog?.singleTab === true
+      ? menuAddonCatalog.panels?.[0]?.id
+      : menuTab?.data.addonPanelId
+  const addonPinTarget = menuAddonPack && menuAddonPanelId
+    ? { pack: menuAddonPack, panel: menuAddonPanelId }
+    : null
   const addonPinItems: ContextMenuEntry[] = addonPinTarget
     ? [
         'separator',
@@ -528,8 +540,8 @@ export function CenterTabs({ paneId }: CenterTabsProps) {
   const menuItems: ContextMenuEntry[] = menu
     ? [
         {
-          label: t(moveSide === 'right' ? 'center.moveToPaneRight' : 'center.moveToPaneLeft'),
-          icon: moveSide === 'right' ? 'contract-right-line' : 'contract-left-line',
+          label: t(moveItem.labelKey),
+          icon: moveItem.icon,
           onClick: () => openTabInOtherPane(menu.tabId),
         },
         ...addonPinItems,

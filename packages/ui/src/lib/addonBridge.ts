@@ -45,6 +45,11 @@ export interface AddonPanelUrlParams {
   projectId?: string
   /** id сессии (только для scope `session`). */
   sessionId?: string
+  /**
+   * Режим встраивания: `true` (по умолчанию) — `embed=1` (iframe внутри Synth);
+   * `false` — hosted-страница без `embed` (новая вкладка).
+   */
+  embed?: boolean
 }
 
 /**
@@ -73,7 +78,12 @@ export function buildAddonPanelUrl(
   const pathname = queryIndex >= 0 ? beforeHash.slice(0, queryIndex) : beforeHash
   const search = new URLSearchParams(queryIndex >= 0 ? beforeHash.slice(queryIndex + 1) : '')
 
-  search.set('embed', '1')
+  if (params.embed === false) {
+    // Hosted-режим: `embed` не передаём (и убираем, если он пришёл в `panel.path`).
+    search.delete('embed')
+  } else {
+    search.set('embed', '1')
+  }
   search.set('theme', params.theme)
   search.set('device', params.device)
   if (params.scope === 'project' || params.scope === 'session') {
@@ -89,6 +99,14 @@ export function buildAddonPanelUrl(
 
 /** Контекст панели для `synth:context` (parent → iframe). */
 export interface AddonBridgeContext {
+  /** Хост моста — всегда Synth (константа протокола). */
+  host?: 'synth'
+  /** Признак встроенности (константа протокола). */
+  embedded?: true
+  /** Публичный префикс прокси UI панели (без хвостового `/`). */
+  base: string
+  /** Версия Synth-хоста (если известна). */
+  hostVersion?: string
   theme: AddonBridgeTheme
   locale: string
   device: AddonBridgeDevice
@@ -126,6 +144,10 @@ export function scopeAddonContext(
   ids: { projectId?: string; sessionId?: string },
 ): AddonBridgeContext {
   return {
+    base: base.base,
+    ...(base.host ? { host: base.host } : {}),
+    ...(base.embedded === true ? { embedded: true } : {}),
+    ...(base.hostVersion ? { hostVersion: base.hostVersion } : {}),
     theme: base.theme,
     locale: base.locale,
     device: base.device,
@@ -232,12 +254,16 @@ export function createAddonBridge(options: AddonBridgeOptions): AddonBridge {
   }
 }
 
-/** Контекст `synth:context` с подставленной актуальной темой. */
+/** Контекст `synth:context` с подставленной актуальной темой (ровно по схеме shared). */
 function scopeAddonContextForContext(
   context: AddonBridgeContext,
   theme: AddonBridgeTheme,
 ): Omit<AddonBridgeContextMessage, 'type'> {
   return {
+    host: 'synth',
+    embedded: true,
+    base: context.base,
+    ...(context.hostVersion ? { hostVersion: context.hostVersion } : {}),
     theme,
     locale: context.locale,
     device: context.device,

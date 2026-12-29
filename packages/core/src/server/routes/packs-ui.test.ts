@@ -28,6 +28,7 @@ type PackDetailBody = PackInstallation & {
   authority?: unknown;
   ui?: {
     basePath: string;
+    singleTab: boolean;
     panels: Array<{ id: string; title: string; icon?: string; path: string; scope: string }>;
   };
 };
@@ -177,6 +178,7 @@ describe('PROP-165 §3: UI-панели аддона — ui / uiBaseUrl', () => 
     const listBody = (await list.json()) as PackListBody;
     expect(listBody.packs[0]!.ui).toEqual({
       basePath: '/ui',
+      singleTab: false,
       panels: [
         { id: 'drafts', title: 'Черновики', icon: 'newspaper', path: '/#/drafts', scope: 'project' },
         { id: 'presenter', title: 'Показ', path: '/present', scope: 'global' },
@@ -187,11 +189,36 @@ describe('PROP-165 §3: UI-панели аддона — ui / uiBaseUrl', () => 
     const one = await app.request('/api/v2/packs/synth-media');
     const oneBody = (await one.json()) as PackDetailBody;
     expect(oneBody.ui!.basePath).toBe('/ui');
+    expect(oneBody.ui!.singleTab).toBe(false);
     expect(oneBody.ui!.panels.map((panel) => panel.id)).toEqual(['drafts', 'presenter']);
     expect(oneBody.uiBaseUrl).toBe(UI_BASE_URL);
 
     // Запись реестра хранит нормализованный адрес.
     expect((await packStore.get('synth-media'))?.uiBaseUrl).toBe(UI_BASE_URL);
+  });
+
+  it('provides.ui.singleTab: true попадает в DTO пака (GET / и GET /:name)', async () => {
+    const app = createTestApp();
+    const manifest = {
+      ...UI_MANIFEST,
+      provides: {
+        ui: { ...UI_MANIFEST.provides.ui, singleTab: true },
+      },
+    };
+    const res = await app.request('/api/v2/packs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ manifest, files: UI_FILES }),
+    });
+    expect(res.status).toBe(201);
+
+    const list = await app.request('/api/v2/packs');
+    const listBody = (await list.json()) as PackListBody;
+    expect(listBody.packs[0]!.ui!.singleTab).toBe(true);
+
+    const one = await app.request('/api/v2/packs/synth-media');
+    const oneBody = (await one.json()) as PackDetailBody;
+    expect(oneBody.ui!.singleTab).toBe(true);
   });
 
   it('без панелей (`panels: []`) поле ui в DTO не появляется', async () => {

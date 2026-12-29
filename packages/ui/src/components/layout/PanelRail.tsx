@@ -14,7 +14,7 @@ import { useMemo, useState, type ReactNode } from 'react'
 import { Icon, isIconName } from '@/components/icon/Icon'
 import { useI18n } from '@/lib/i18n'
 import { cn } from '@/lib/utils'
-import { openAddonPanel, addonPanelTab } from '@/lib/addonTabs'
+import { addonPanelTab, addonTabId, openAddonPanel } from '@/lib/addonTabs'
 import type { AddonUiCatalogEntry, PackUiPanel } from '@/lib/api/packs'
 import { useAddonUiCatalog } from '@/hooks/useAddonUiCatalog'
 import { useSessionsStore } from '@/stores/sessionsStore'
@@ -40,11 +40,14 @@ export type PanelRailLayout = 'rail' | 'row'
 export interface PinnedAddonPanel {
   pack: AddonUiCatalogEntry
   panel: PackUiPanel
+  /** `provides.ui.singleTab`: одна кнопка на пак (entry — первая панель). */
+  singleTab: boolean
 }
 
 /**
  * Панели аддонов, закреплённые за стороной рейки: резолв по каталогу
  * активных паков и личным пинам (`userSettingsStore`), дефолт — `left`.
+ * У пака с `singleTab` — одна кнопка (entry-панель = первая), пин — по её id.
  */
 export function usePinnedAddonPanels(side: 'left' | 'right'): PinnedAddonPanel[] {
   const { catalog } = useAddonUiCatalog()
@@ -52,9 +55,18 @@ export function usePinnedAddonPanels(side: 'left' | 'right'): PinnedAddonPanel[]
   return useMemo(() => {
     const items: PinnedAddonPanel[] = []
     for (const pack of catalog ?? []) {
-      for (const panel of pack.panels ?? []) {
+      const panels = pack.panels ?? []
+      if (pack.singleTab === true) {
+        const entry = panels[0]
+        if (!entry) continue
+        if (resolveAddonRailSide(pins, pack.name, entry.id) === side) {
+          items.push({ pack, panel: entry, singleTab: true })
+        }
+        continue
+      }
+      for (const panel of panels) {
         if (resolveAddonRailSide(pins, pack.name, panel.id) === side) {
-          items.push({ pack, panel })
+          items.push({ pack, panel, singleTab: false })
         }
       }
     }
@@ -101,23 +113,40 @@ function AddonPanelButtons({ items, layout, side }: AddonButtonsProps) {
     y: number
     packName: string
     panel: PackUiPanel
+    singleTab: boolean
   } | null>(null)
 
   if (items.length === 0) return null
 
   const menuItems: ContextMenuEntry[] = menu
     ? [
-        {
-          label: t('panelRail.openInOtherPane'),
-          icon: 'layout-column-fill',
-          onClick: () => {
-            const ui = useUIStore.getState()
-            ui.openInOtherPane(
-              addonPanelTab(menu.packName, menu.panel, ui.selectedProjectId ?? undefined),
-            )
-          },
-        },
-        'separator',
+        // У singleTab вкладка одна: дублировать её во второй секции нельзя.
+        ...(menu.singleTab
+          ? []
+          : [
+              {
+                label: t('panelRail.openInOtherPane'),
+                icon: 'layout-column-fill',
+                onClick: () => {
+                  const ui = useUIStore.getState()
+                  ui.openInOtherPane(
+                    addonPanelTab(menu.packName, menu.panel, ui.selectedProjectId ?? undefined),
+                  )
+                },
+              },
+              {
+                label: t('center.openBelow'),
+                icon: 'layout-column-fill',
+                onClick: () => {
+                  const ui = useUIStore.getState()
+                  ui.openInOtherPane(
+                    addonPanelTab(menu.packName, menu.panel, ui.selectedProjectId ?? undefined),
+                    { axis: 'column' },
+                  )
+                },
+              },
+              'separator' as const,
+            ]),
         {
           label: t('panelRail.moveLeft'),
           icon: 'contract-left-line',
@@ -150,8 +179,8 @@ function AddonPanelButtons({ items, layout, side }: AddonButtonsProps) {
 
   return (
     <RailGroup layout={layout}>
-      {items.map(({ pack, panel }) => {
-        const tabId = `addon-${pack.name}-${panel.id}`
+      {items.map(({ pack, panel, singleTab }) => {
+        const tabId = addonTabId(pack.name, panel.id, singleTab)
         const active = activeCenterTabId === tabId
         return (
           <button
@@ -164,11 +193,13 @@ function AddonPanelButtons({ items, layout, side }: AddonButtonsProps) {
             title={panel.title}
             aria-label={panel.title}
             aria-pressed={active || undefined}
-            onClick={() => openAddonPanel(pack.name, panel)}
+            onClick={() =>
+              openAddonPanel(pack.name, panel, singleTab ? { singleTab: true } : undefined)
+            }
             onContextMenu={(e) => {
               e.preventDefault()
               e.stopPropagation()
-              setMenu({ x: e.clientX, y: e.clientY, packName: pack.name, panel })
+              setMenu({ x: e.clientX, y: e.clientY, packName: pack.name, panel, singleTab })
             }}
             className={cn(RAIL_BUTTON_BASE, active ? RAIL_BUTTON_ACTIVE : RAIL_BUTTON_INACTIVE)}
           >

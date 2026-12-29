@@ -3,6 +3,7 @@ import { cn } from '@/lib/utils'
 import { Icon } from '../icon/Icon'
 import { useI18n } from '@/lib/i18n'
 import { PanelHeaderTitle } from './PanelHeaderTitle'
+import { RightPanelSessionCaption } from './RightPanelSessionCaption'
 
 interface PanelShellProps {
   side: 'left' | 'right'
@@ -72,6 +73,7 @@ export const PanelShell: React.FC<PanelShellProps> = ({
         {side === 'right' ? (
           <>
             <PanelHeaderTitle side="right" />
+            <RightPanelSessionCaption />
             {headerActions}
             {pinButton}
             {closeButton}

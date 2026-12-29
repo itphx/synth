@@ -6,6 +6,12 @@ interface ResizeHandleProps {
   onResize: (delta: number) => void
   onResizeStart?: () => void
   onResizeEnd?: () => void
+  /** Ось перемещения разделителя: `x` — по горизонтали (по умолчанию), `y` — по вертикали. */
+  direction?: 'x' | 'y'
+  /** Подсказка при наведении (например, двойной клик — сменить ориентацию). */
+  title?: string
+  /** Двойной клик по разделителю. */
+  onDoubleClick?: () => void
   /**
    * Доп. классы позиционирования/ширины. По умолчанию — полоса 3px у края
    * (боковые панели); сплиттер центра передаёт `inset-x-0 w-full`, чтобы
@@ -19,22 +25,25 @@ export const ResizeHandle = ({
   onResize,
   onResizeStart,
   onResizeEnd,
+  direction = 'x',
+  title,
+  onDoubleClick,
   className,
 }: ResizeHandleProps) => {
   const isResizingRef = useRef(false)
   const activePointerIdRef = useRef<number | null>(null)
-  const lastXRef = useRef(0)
+  const lastPosRef = useRef(0)
 
   const handlePointerDown = useCallback(
     (event: React.PointerEvent) => {
       event.currentTarget.setPointerCapture(event.pointerId)
       activePointerIdRef.current = event.pointerId
-      lastXRef.current = event.clientX
+      lastPosRef.current = direction === 'y' ? event.clientY : event.clientX
       isResizingRef.current = true
       onResizeStart?.()
       event.preventDefault()
     },
-    [onResizeStart]
+    [direction, onResizeStart]
   )
 
   const handlePointerMove = useCallback(
@@ -43,12 +52,14 @@ export const ResizeHandle = ({
         return
       }
 
-      const delta = event.clientX - lastXRef.current
-      lastXRef.current = event.clientX
-      const signedDelta = position === 'left' ? -delta : delta
+      const coord = direction === 'y' ? event.clientY : event.clientX
+      const delta = coord - lastPosRef.current
+      lastPosRef.current = coord
+      // По вертикали первая секция — верхняя: движение вниз растёт её долю.
+      const signedDelta = direction === 'y' ? delta : position === 'left' ? -delta : delta
       onResize(signedDelta)
     },
-    [position, onResize]
+    [direction, position, onResize]
   )
 
   const handlePointerUp = useCallback(
@@ -65,16 +76,21 @@ export const ResizeHandle = ({
   return (
     <div
       className={cn(
-        'absolute top-0 h-full w-[0.1875rem] cursor-col-resize hover:bg-primary transition-colors',
-        position === 'right' ? 'right-0' : 'left-0',
+        'absolute hover:bg-primary transition-colors',
+        direction === 'y'
+          ? 'left-0 top-0 h-[0.1875rem] w-full cursor-row-resize'
+          : 'top-0 h-full w-[0.1875rem] cursor-col-resize',
+        direction === 'x' && (position === 'right' ? 'right-0' : 'left-0'),
         className,
       )}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerUp}
+      onDoubleClick={onDoubleClick}
+      title={title}
       role="separator"
-      aria-orientation="vertical"
+      aria-orientation={direction === 'y' ? 'horizontal' : 'vertical'}
     />
   )
 }

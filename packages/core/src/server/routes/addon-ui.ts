@@ -2,7 +2,7 @@
  * PROP-165 §3: прокси UI-панелей аддонов через origin Synth —
  * `/api/v2/addons/:name/ui` и `/api/v2/addons/:name/ui/*`.
  *
- * ADR-166 §3: `GET /api/v2/addons/ui-catalog` — узкий read-контур перечня UI-панелей
+ * ADR-166 §5: `GET /api/v2/addons/ui-catalog` — узкий read-контур перечня UI-панелей
  * активных паков для любого аутентифицированного (в managed реестр паков — только
  * ADMIN, а рейка панелей нужна всем): `{name, version, configured, panels[]}` без
  * значения `uiBaseUrl`, манифеста и секретов; service-key с `allowedProjects` —
@@ -336,7 +336,7 @@ function stripFrameAncestors(csp: string): string | null {
   return keptPolicies.length > 0 ? keptPolicies.join(', ') : null;
 }
 
-/** ADR-166 §3: панель аддона в каталоге UI-панелей (только поля контракта). */
+/** ADR-166 §5: панель аддона в каталоге UI-панелей (только поля контракта). */
 export interface AddonUiCatalogPanel {
   id: string;
   title: string;
@@ -345,12 +345,14 @@ export interface AddonUiCatalogPanel {
   scope: PackUiPanelScope;
 }
 
-/** ADR-166 §3: пак в каталоге UI-панелей — без `uiBaseUrl`, манифеста и секретов. */
+/** ADR-166 §5: пак в каталоге UI-панелей — без `uiBaseUrl`, манифеста и секретов. */
 export interface AddonUiCatalogPack {
   name: string;
   version: string;
   /** Адрес UI (`uiBaseUrl`) задан и валиден (http/https); само значение наружу не отдаётся. */
   configured: boolean;
+  /** `provides.ui.singleTab`: одна кнопка на рейке и одна вкладка `addon-<pack>`. */
+  singleTab: boolean;
   panels: AddonUiCatalogPanel[];
 }
 
@@ -413,7 +415,7 @@ export function createAddonUiRoutes(
   }
 
   /**
-   * ADR-166 §3: каталог UI-панелей активных аддонов для рейки панелей.
+   * ADR-166 §5: каталог UI-панелей активных аддонов для рейки панелей.
    *
    * Видимость — любой аутентифицированный (guard фабрики), но service-key с
    * непустым `allowedProjects` — fail-closed: каталог — instance-операция
@@ -436,6 +438,7 @@ export function createAddonUiRoutes(
         name: record.name,
         version: record.version,
         configured: isHttpUrl(record.uiBaseUrl),
+        singleTab: parsed.data.singleTab,
         panels: parsed.data.panels.map((panel) => ({
           id: panel.id,
           title: panel.title,
@@ -587,7 +590,7 @@ export function createAddonUiRoutes(
     });
   };
 
-  // ADR-166 §3: каталог UI-панелей активных аддонов — тот же пользовательский guard
+  // ADR-166 §5: каталог UI-панелей активных аддонов — тот же пользовательский guard
   // (`requireAuth`), что у прокси; наружу — без `uiBaseUrl`/манифеста/секретов.
   app.get('/ui-catalog', guard, catalogHandler);
 

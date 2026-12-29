@@ -123,6 +123,7 @@ describe('CenterTabs — иконка вкладки addon-panel из катал
           name: 'synth-media',
           version: '1.0.0',
           configured: true,
+          singleTab: false,
           panels: [{ id: 'drafts', title: 'Черновики', icon: 'newspaper' }],
         },
       ],

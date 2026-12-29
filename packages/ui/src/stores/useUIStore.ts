@@ -13,8 +13,10 @@ import {
   DEFAULT_CENTER_PANE_RATIO,
   clampCenterPaneRatio,
   createDefaultCenterPane,
+  normalizeCenterPaneAxis,
   normalizeCenterPanes,
   type CenterPane,
+  type CenterPaneAxis,
   type CenterTab,
 } from './centerTabs'
 import { createCenterTabsActions } from './centerTabsActions'
@@ -106,7 +108,7 @@ interface RightPanelState {
 /** Ключ-обёртка сворачивания блока «Другие проекты» в левой панели (Files/Git). */
 export const OTHER_PROJECTS_COLLAPSE_KEY = '__others__'
 
-export type { CenterPane, CenterTab, CenterTabType } from './centerTabs'
+export type { CenterPane, CenterPaneAxis, CenterTab, CenterTabType } from './centerTabs'
 
 export type StatusType = 'info' | 'warning' | 'error' | 'success' | 'stream'
 
@@ -134,11 +136,7 @@ export interface SettingsFocusRequest {
 export const UI_SETTINGS_STORAGE_KEY = 'synth-ui-settings'
 
 /** Поля режима отображения ленты, у которых бывает личный выбор пользователя. */
-export type ChatDisplayKey =
-  | 'chatViewMode'
-  | 'chatDensity'
-  | 'userMessageMarkdown'
-  | 'mermaidRenderingMode'
+export type ChatDisplayKey = 'chatViewMode' | 'chatDensity' | 'userMessageMarkdown' | 'mermaidRenderingMode'
 
 /**
  * Личный выбор режима отображения ленты, **зафиксированный до гидратации**
@@ -148,18 +146,12 @@ export type ChatDisplayKey =
 const persistedChatDisplay: Record<ChatDisplayKey, boolean> = readPersistedChatDisplay()
 /** Явный выбор в текущей сессии (Save в настройках или значение из профиля). */
 const explicitChatDisplay: Record<ChatDisplayKey, boolean> = {
-  chatViewMode: false,
-  chatDensity: false,
-  userMessageMarkdown: false,
-  mermaidRenderingMode: false,
+  chatViewMode: false, chatDensity: false, userMessageMarkdown: false, mermaidRenderingMode: false,
 }
 
 function readPersistedChatDisplay(): Record<ChatDisplayKey, boolean> {
   const empty: Record<ChatDisplayKey, boolean> = {
-    chatViewMode: false,
-    chatDensity: false,
-    userMessageMarkdown: false,
-    mermaidRenderingMode: false,
+    chatViewMode: false, chatDensity: false, userMessageMarkdown: false, mermaidRenderingMode: false,
   }
   if (typeof window === 'undefined') {
     return empty
@@ -314,11 +306,15 @@ interface UIStore {
 
   centerTabs: CenterTab[]
   activeCenterTabId: string | null
-  /** Колонки рабочей области (1–2) — PROP-165. */
+  /** Секции рабочей области (1–2) — PROP-165. */
   centerPanes: CenterPane[]
   activePaneId: string
-  /** Доля первой колонки (clamp 0.2…0.8). */
+  /** Доля первой секции по горизонтали (clamp 0.2…0.8). */
   centerPaneRatio: number
+  /** Ось раскладки двух секций: рядом (`row`) или стопкой (`column`). */
+  centerPaneAxis: CenterPaneAxis
+  /** Доля верхней секции по вертикали (clamp 0.2…0.8). */
+  centerPaneColumnRatio: number
   openTab: (tab: CenterTab) => void
   updateTabTitle: (tabId: string, newTitle: string) => void
   /**
@@ -332,14 +328,17 @@ interface UIStore {
   setActiveCenterTab: (tabId: string) => void
   reorderTabs: (fromIndex: number, toIndex: number) => void
   reorderPaneTabs: (paneId: string, fromIndex: number, toIndex: number) => void
-  splitPane: (tabId?: string) => void
+  splitPane: (tabId?: string, axis?: CenterPaneAxis) => void
   openTabInOtherPane: (tabId: string) => void
-  openInOtherPane: (tab: CenterTab) => void
+  openInOtherPane: (tab: CenterTab, opts?: { axis?: CenterPaneAxis; placement?: 'before' | 'after' }) => void
   moveTabToPane: (tabId: string, targetPaneId: string) => void
   closePane: (paneId: string) => void
   setActivePane: (paneId: string) => void
   setPaneActiveTab: (paneId: string, tabId: string) => void
   setCenterPaneRatio: (ratio: number) => void
+  setCenterPaneAxis: (axis: CenterPaneAxis) => void
+  setCenterPaneColumnRatio: (ratio: number) => void
+  collapseAddonTabs: (packNames: string[]) => void
   /** Прозрачно перевести вкладки viewer/editor с путём sourcePath (и потомками) на targetPath. */
   remapFileTabs: (
     sourceProjectId: string,
@@ -646,6 +645,8 @@ export const useUIStore = create<UIStore>()(
       centerPanes: [createDefaultCenterPane()],
       activePaneId: CENTER_PANE_1,
       centerPaneRatio: DEFAULT_CENTER_PANE_RATIO,
+      centerPaneAxis: 'row',
+      centerPaneColumnRatio: DEFAULT_CENTER_PANE_RATIO,
 
       ...createCenterTabsActions(set, get),
 
@@ -827,6 +828,8 @@ export const useUIStore = create<UIStore>()(
         centerPanes: state.centerPanes,
         activePaneId: state.activePaneId,
         centerPaneRatio: state.centerPaneRatio,
+        centerPaneAxis: state.centerPaneAxis,
+        centerPaneColumnRatio: state.centerPaneColumnRatio,
         collapsedProjects: [...state.collapsedProjects],
         onlyActiveProject: state.onlyActiveProject,
         settingsShowAdvanced: state.settingsShowAdvanced,
@@ -883,6 +886,8 @@ export const useUIStore = create<UIStore>()(
           centerPanes: panes.centerPanes,
           activePaneId: panes.activePaneId,
           centerPaneRatio: clampCenterPaneRatio(p?.centerPaneRatio ?? current.centerPaneRatio),
+          centerPaneAxis: normalizeCenterPaneAxis(p?.centerPaneAxis),
+          centerPaneColumnRatio: clampCenterPaneRatio(p?.centerPaneColumnRatio ?? current.centerPaneColumnRatio),
           collapsedProjects: new Set(p?.collapsedProjects as string[] ?? []),
           onlyActiveProject: (p?.onlyActiveProject as boolean) ?? current.onlyActiveProject,
           settingsShowAdvanced:
@@ -913,15 +918,10 @@ export const useUIStore = create<UIStore>()(
           // значение, иначе колонка (значение по умолчанию).
           fileViewerWidth: p?.fileViewerWidth === 'full' ? 'full' : 'column',
           // Сохранённая развёрнутая панель: только непустая строка.
-          expandedChatGroup:
-            typeof p?.expandedChatGroup === 'string' && p.expandedChatGroup !== ''
-              ? p.expandedChatGroup
-              : null,
+          expandedChatGroup: typeof p?.expandedChatGroup === 'string' && p.expandedChatGroup !== '' ? p.expandedChatGroup : null,
           // Мусор в массиве отбрасываем; порядок сохраняем, хвост ограничиваем.
           revealedServiceGroups: Array.isArray(p?.revealedServiceGroups)
-            ? (p.revealedServiceGroups as unknown[])
-                .filter((key): key is string => typeof key === 'string' && key !== '')
-                .slice(-MAX_REVEALED_SERVICE_GROUPS)
+            ? (p.revealedServiceGroups as unknown[]).filter((key): key is string => typeof key === 'string' && key !== '').slice(-MAX_REVEALED_SERVICE_GROUPS)
             : [],
           // Настройки терминала: битое значение → дефолты (нормализация).
           terminalPreferences: normalizeTerminalPreferences(p?.terminalPreferences),

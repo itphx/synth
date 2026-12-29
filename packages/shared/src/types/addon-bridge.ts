@@ -10,7 +10,7 @@
  * | Сообщение            | Направление    | Поля                                         |
  * |----------------------|----------------|----------------------------------------------|
  * | `synth:hello`        | iframe → parent| `{ protocol }` — готов                       |
- * | `synth:context`      | parent → iframe| `{ theme, locale, device, projectId?, sessionId? }` |
+ * | `synth:context`      | parent → iframe| `{ host, embedded, base, hostVersion?, theme, locale, device, projectId?, sessionId? }` |
  * | `synth:theme`        | parent → iframe| `{ theme }` — смена темы вживую             |
  * | `synth:navigate`     | iframe → parent| `{ kind, id?, path? }` — навигация Synth     |
  * | `synth:toast`        | iframe → parent| `{ text, level }`                            |
@@ -67,6 +67,20 @@ export type AddonBridgeHelloMessage = z.infer<typeof addonBridgeHelloMessageSche
 export const addonBridgeContextMessageSchema = z
   .object({
     type: z.literal('synth:context'),
+    // Аддон «встроен» ровно тогда, когда получен этот контекст (не по query `embed=1`).
+    host: z.literal('synth'),
+    embedded: z.literal(true),
+    // Публичный префикс прокси UI панели (например `/api/v2/addons/synth-media/ui`),
+    // без хвостового `/` — от него аддон строит собственные ссылки/запросы.
+    base: z
+      .string()
+      .min(1)
+      .max(512)
+      .refine(
+        (v) => v.startsWith('/') && !v.endsWith('/'),
+        'base должен начинаться с / и не заканчиваться /',
+      ),
+    hostVersion: z.string().min(1).max(64).optional(),
     theme: addonBridgeThemeSchema,
     locale: z.string().min(2).max(16),
     device: addonBridgeDeviceSchema,

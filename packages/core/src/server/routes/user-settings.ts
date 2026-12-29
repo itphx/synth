@@ -24,7 +24,7 @@
  * - тело `PUT` — те же snake_case поля;
  * - событие `user_settings.updated` в личный канал: `{ user_id, settings: {…}}`.
  *
- * `addon_rail_pins` (ADR-166 §3) — закрепления UI-панелей аддонов на рейках:
+ * `addon_rail_pins` (ADR-166 §5) — закрепления UI-панелей аддонов на рейках:
  * `{pack, panel, side: 'left'|'right'|'none'}`. Валидация строгая: `pack` —
  * `packNameSchema`, `panel` — `PACK_UI_PANEL_ID_REGEX`, `side` — enum; иначе
  * 400 `VALIDATION_ERROR`. Дубликаты по `pack+panel` — первая запись побеждает,
@@ -106,7 +106,7 @@ export type UserSettingsTreeSortMode = NonNullable<UserSettingsDoc['treeSortMode
 /** Дефолт режима (одно место — константа порта, без литерала в двух видах). */
 const DEFAULT_TREE_SORT_MODE: UserSettingsTreeSortMode = USER_SETTINGS_DEFAULT_TREE_SORT_MODE ?? 'updated';
 
-/** Wire-форма закрепления панели аддона на рейке (snake_case, ADR-166 §3). */
+/** Wire-форма закрепления панели аддона на рейке (snake_case, ADR-166 §5). */
 export interface UserSettingsWireRailPin {
   pack: string;
   panel: string;
@@ -248,7 +248,7 @@ export function wireToDoc(body: unknown): UserSettingsWireParse {
     patch.treeSortMode = mode;
   }
 
-  // ADR-166 §3: закрепления панелей аддонов. Отсутствие поля в теле — замена на
+  // ADR-166 §5: закрепления панелей аддонов. Отсутствие поля в теле — замена на
   // `[]` (как у списков); присутствующее — строгая валидация.
   if (body.addon_rail_pins === undefined) {
     patch.addonRailPins = [];

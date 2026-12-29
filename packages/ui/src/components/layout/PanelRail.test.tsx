@@ -58,6 +58,7 @@ const CATALOG = [
     name: 'synth-media',
     version: '1.0.0',
     configured: true,
+    singleTab: false,
     panels: [
       { id: 'drafts', title: 'Черновики', icon: 'newspaper' },
       { id: 'ideas', title: 'Идеи' },
@@ -277,6 +278,7 @@ describe('PanelRail — панели аддонов и закрепления (A
     const labels = [...menu.querySelectorAll('[role="menuitem"]')].map((b) => b.textContent)
     expect(labels).toEqual([
       enDict['panelRail.openInOtherPane'],
+      enDict['center.openBelow'],
       enDict['panelRail.moveLeft'],
       enDict['panelRail.moveRight'],
       enDict['panelRail.unpin'],
@@ -293,6 +295,32 @@ describe('PanelRail — панели аддонов и закрепления (A
     const arg = openOtherSpy.mock.calls[0]![0]
     expect(arg.id).toBe('addon-synth-media-drafts')
     expect(arg.type).toBe('addon-panel')
+    openOtherSpy.mockRestore()
+  })
+
+  it('ПКМ по кнопке аддона: «Открыть внизу» вызывает openInOtherPane с axis column', async () => {
+    const openOtherSpy = vi.spyOn(useUIStore.getState(), 'openInOtherPane')
+    const container = await renderRail('left')
+    const button = byTestId(container, 'panel-rail-addon-synth-media-drafts')!
+
+    await act(async () => {
+      button.dispatchEvent(
+        new MouseEvent('contextmenu', { bubbles: true, clientX: 20, clientY: 30 }),
+      )
+    })
+    const menu = byTestId(container, 'panel-rail-addon-menu') as HTMLElement
+    const item = [...menu.querySelectorAll('[role="menuitem"]')].find(
+      (b) => b.textContent === enDict['center.openBelow'],
+    ) as HTMLButtonElement
+    expect(item).toBeTruthy()
+    await act(async () => {
+      item.click()
+    })
+
+    expect(openOtherSpy).toHaveBeenCalledTimes(1)
+    expect(openOtherSpy.mock.calls[0]![1]).toEqual({ axis: 'column' })
+    const arg = openOtherSpy.mock.calls[0]![0]
+    expect(arg.id).toBe('addon-synth-media-drafts')
     openOtherSpy.mockRestore()
   })
 
@@ -332,6 +360,123 @@ describe('PanelRail — панели аддонов и закрепления (A
       ['synth-media', 'drafts', 'none'],
     ])
     pinSpy.mockRestore()
+  })
+})
+
+describe('PanelRail — provides.ui.singleTab (решение владельца 2026-12-29)', () => {
+  const SINGLE_CATALOG = [
+    {
+      name: 'synth-slides',
+      version: '0.1.5',
+      configured: true,
+      singleTab: true,
+      panels: [
+        { id: 'catalog', title: 'Каталог', icon: 'file-list' },
+        { id: 'present', title: 'Показ', icon: 'play' },
+      ],
+    },
+  ]
+
+  beforeEach(() => {
+    usePacksStore.setState({ uiCatalog: SINGLE_CATALOG })
+    useUserSettingsStore.setState({ addonRailPins: [] })
+  })
+
+  it('одна кнопка на пак — entry-панель (panels[0]); остальные панели кнопок не дают', async () => {
+    const container = await renderRail('left')
+
+    const entry = byTestId(container, 'panel-rail-addon-synth-slides-catalog')
+    expect(entry).toBeTruthy()
+    expect(entry?.getAttribute('title')).toBe('Каталог')
+    expect(entry?.getAttribute('data-addon-rail-panel')).toBe('catalog')
+    expect(byTestId(container, 'panel-rail-addon-synth-slides-present')).toBeNull()
+  })
+
+  it('клик открывает вкладку addon-<pack>; повторный клик — только фокус, раздел не сбрасывается', async () => {
+    useUIStore.setState({ selectedProjectId: 'p9' })
+    const container = await renderRail('left')
+
+    await click(byTestId(container, 'panel-rail-addon-synth-slides-catalog'))
+    const opened = useUIStore.getState().centerTabs.find((t) => t.id === 'addon-synth-slides')
+    expect(opened).toBeTruthy()
+    expect(opened?.type).toBe('addon-panel')
+    expect(opened?.title).toBe('Каталог')
+    expect(opened?.data).toEqual({
+      addonPack: 'synth-slides',
+      addonPanelId: 'catalog',
+      projectId: 'p9',
+    })
+    expect(useUIStore.getState().activeCenterTabId).toBe('addon-synth-slides')
+
+    // Глубинный переход на другую панель внутри той же вкладки + фокус на чат.
+    await act(async () => {
+      useUIStore.getState().openTab({
+        id: 'addon-synth-slides',
+        type: 'addon-panel',
+        title: 'Показ',
+        data: { addonPack: 'synth-slides', addonPanelId: 'present', projectId: 'p9' },
+      })
+      useUIStore.getState().openTab({
+        id: 'chat-1',
+        type: 'chat',
+        title: 'Чат',
+        data: { sessionId: 's1' },
+      })
+    })
+
+    await click(byTestId(container, 'panel-rail-addon-synth-slides-catalog'))
+    const s = useUIStore.getState()
+    expect(s.activeCenterTabId).toBe('addon-synth-slides')
+    const tab = s.centerTabs.find((t) => t.id === 'addon-synth-slides')!
+    expect(tab.title).toBe('Показ')
+    expect(tab.data.addonPanelId).toBe('present')
+  })
+
+  it('активность кнопки — по addon-<pack>; ПКМ-меню без «Открыть в соседней секции/внизу», pin — по entry-панели', async () => {
+    useUIStore.setState({
+      centerTabs: [
+        {
+          id: 'addon-synth-slides',
+          type: 'addon-panel',
+          title: 'Показ',
+          data: { addonPack: 'synth-slides', addonPanelId: 'present' },
+        },
+      ],
+      centerPanes: [{ id: 'pane-1', tabIds: ['addon-synth-slides'], activeTabId: 'addon-synth-slides' }],
+      activePaneId: 'pane-1',
+      activeCenterTabId: 'addon-synth-slides',
+    })
+    const pinSpy = vi
+      .spyOn(useUserSettingsStore.getState(), 'setAddonRailPin')
+      .mockResolvedValue()
+    const openOtherSpy = vi.spyOn(useUIStore.getState(), 'openInOtherPane')
+    const container = await renderRail('left')
+    const button = byTestId(container, 'panel-rail-addon-synth-slides-catalog')!
+    expect(button.getAttribute('aria-pressed')).toBe('true')
+
+    await act(async () => {
+      button.dispatchEvent(
+        new MouseEvent('contextmenu', { bubbles: true, clientX: 20, clientY: 30 }),
+      )
+    })
+    const menu = byTestId(container, 'panel-rail-addon-menu') as HTMLElement
+    const labels = [...menu.querySelectorAll('[role="menuitem"]')].map((b) => b.textContent)
+    expect(labels).toEqual([
+      enDict['panelRail.moveLeft'],
+      enDict['panelRail.moveRight'],
+      enDict['panelRail.unpin'],
+    ])
+    expect(openOtherSpy).not.toHaveBeenCalled()
+
+    const moveRight = [...menu.querySelectorAll('[role="menuitem"]')].find(
+      (b) => b.textContent === enDict['panelRail.moveRight'],
+    ) as HTMLButtonElement
+    await act(async () => {
+      moveRight.click()
+    })
+    expect(pinSpy).toHaveBeenCalledWith('synth-slides', 'catalog', 'right')
+    pinSpy.mockRestore()
+    openOtherSpy.mockRestore()
   })
 })
 

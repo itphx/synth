@@ -43,6 +43,7 @@ import { usePacksStore } from '@/stores/packsStore'
 import { useUIStore, type CenterTab } from '@/stores/useUIStore'
 import { useSessionsStore } from '@/stores/sessionsStore'
 import { useProjectsStore } from '@/stores/projectsStore'
+import { useInstanceCapabilitiesStore } from '@/stores/instanceCapabilitiesStore'
 import { AddonPanelTab } from './AddonPanelTab'
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -53,6 +54,7 @@ const PACK = {
   name: 'synth-media',
   version: '1.0.0',
   configured: true,
+  singleTab: false,
   panels: [
     { id: 'drafts', title: 'Черновики', icon: 'newspaper', path: '/#/drafts', scope: 'project' as const },
     { id: 'presenter', title: 'Показ', path: '/present', scope: 'session' as const },
@@ -119,6 +121,7 @@ beforeEach(() => {
   })
   useSessionsStore.setState({ sessions: [] } as never)
   useProjectsStore.setState({ projects: [] } as never)
+  useInstanceCapabilitiesStore.setState({ capabilities: null })
 })
 
 afterEach(async () => {
@@ -243,6 +246,9 @@ describe('AddonPanelTab — состояния и iframe (PROP-165 §3)', () => 
     expect(postMessage).toHaveBeenCalledWith(
       {
         type: 'synth:context',
+        host: 'synth',
+        embedded: true,
+        base: '/api/v2/addons/synth-media/ui',
         theme: 'light',
         locale: 'en',
         device: 'desktop',
@@ -250,6 +256,79 @@ describe('AddonPanelTab — состояния и iframe (PROP-165 §3)', () => 
       },
       window.location.origin,
     )
+  })
+
+  it('synth:context несёт hostVersion, если мета инстанса уже загружена', async () => {
+    useInstanceCapabilitiesStore.setState({
+      capabilities: {
+        messageModel: 2,
+        eventSeq: true,
+        replay: false,
+        version: '0.14.12',
+      } as never,
+    })
+    const container = await renderTab(
+      tabOf({ addonPack: 'synth-media', addonPanelId: 'drafts', projectId: 'p1' }),
+    )
+    const iframe = byTestId(container, 'addon-panel-iframe') as HTMLIFrameElement
+    const postMessage = vi.spyOn(iframe.contentWindow!, 'postMessage')
+
+    await act(async () => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          data: { type: 'synth:hello', protocol: 1 },
+          origin: window.location.origin,
+          source: iframe.contentWindow,
+        }),
+      )
+    })
+
+    const payload = postMessage.mock.calls[0]![0] as Record<string, unknown>
+    expect(payload.hostVersion).toBe('0.14.12')
+    expect(payload.base).toBe('/api/v2/addons/synth-media/ui')
+  })
+
+  it('«Открыть в новой вкладке» — hosted-URL без embed=1; iframe — с embed=1', async () => {
+    mocks.fetch.mockResolvedValueOnce({ ok: false, status: 502 } as unknown as Response)
+    const container = await renderTab(
+      tabOf({ addonPack: 'synth-media', addonPanelId: 'drafts', projectId: 'p1' }),
+    )
+    const card = byTestId(container, 'addon-panel-unavailable')
+    expect(card).toBeTruthy()
+    const openBtn = Array.from(card!.querySelectorAll('button')).find(
+      (btn) => btn.textContent === 'Open in a new tab',
+    ) as HTMLButtonElement | undefined
+    expect(openBtn).toBeTruthy()
+
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null)
+    await act(async () => {
+      openBtn!.click()
+    })
+    expect(openSpy).toHaveBeenCalledTimes(1)
+    const [openedUrl, target, features] = openSpy.mock.calls[0]!
+    expect(target).toBe('_blank')
+    expect(features).toBe('noopener,noreferrer')
+    const [beforeHash] = String(openedUrl).split('#')
+    const params = new URLSearchParams(beforeHash!.split('?')[1])
+    expect(String(openedUrl).startsWith('/api/v2/addons/synth-media/ui/?')).toBe(true)
+    expect(params.get('embed')).toBeNull()
+    expect(params.get('theme')).toBe('light')
+    expect(params.get('device')).toBe('desktop')
+    expect(params.get('projectId')).toBe('p1')
+
+    // Повторная успешная проверка — iframe по-прежнему с embed=1.
+    mocks.fetch.mockResolvedValueOnce(okResponse())
+    const retry = Array.from(card!.querySelectorAll('button')).find(
+      (btn) => btn.textContent === 'Retry',
+    ) as HTMLButtonElement | undefined
+    await act(async () => {
+      retry!.click()
+    })
+    await flush()
+    const iframe = byTestId(container, 'addon-panel-iframe') as HTMLIFrameElement | null
+    expect(iframe).toBeTruthy()
+    const iframeSrc = iframe!.getAttribute('src') ?? ''
+    expect(new URLSearchParams(iframeSrc.split('#')[0]!.split('?')[1]).get('embed')).toBe('1')
   })
 
   it('synth:toast → notify с уровнем в поле type', async () => {
@@ -318,5 +397,45 @@ describe('AddonPanelTab — состояния и iframe (PROP-165 §3)', () => 
     expect(fileTab).toBeTruthy()
     expect(fileTab?.data.projectId).toBe('p1')
     expect(fileTab?.data.filePath).toBe('src/a.ts')
+  })
+
+  it('singleTab-вкладка addon-<pack>: смена addonPanelId пересчитывает URL и перезагружает iframe', async () => {
+    useI18nStore.setState({ locale: 'en', dictionary: enDict, loadingLocale: null })
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    roots.push({ root, container })
+    const renderWith = async (tab: CenterTab): Promise<void> => {
+      await act(async () => {
+        root.render(
+          <I18nProvider>
+            <AddonPanelTab tab={tab} />
+          </I18nProvider>,
+        )
+      })
+      await flush()
+    }
+
+    const singleTab = (panelId: string, title: string): CenterTab => ({
+      id: 'addon-synth-media',
+      type: 'addon-panel',
+      title,
+      data: { addonPack: 'synth-media', addonPanelId: panelId, projectId: 'p1' },
+    })
+
+    await renderWith(singleTab('drafts', 'Черновики'))
+    let iframe = byTestId(container, 'addon-panel-iframe') as HTMLIFrameElement | null
+    expect(iframe).toBeTruthy()
+    expect(iframe!.getAttribute('src') ?? '').toContain('/api/v2/addons/synth-media/ui/?')
+    expect((iframe!.getAttribute('src') ?? '').endsWith('#/drafts')).toBe(true)
+    expect(mocks.fetch).toHaveBeenCalledTimes(1)
+
+    await renderWith(singleTab('presenter', 'Показ'))
+    iframe = byTestId(container, 'addon-panel-iframe') as HTMLIFrameElement | null
+    expect(iframe).toBeTruthy()
+    expect((iframe!.getAttribute('src') ?? '').startsWith('/api/v2/addons/synth-media/ui/present?')).toBe(
+      true,
+    )
+    expect(mocks.fetch).toHaveBeenCalledTimes(2)
   })
 })

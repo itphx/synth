@@ -141,6 +141,8 @@ export interface PackUiPanel {
 export interface PackUiProvides {
   /** Путь монтирования UI аддона на его хосте (по умолчанию `/`). */
   basePath?: string
+  /** Одна кнопка на рейке и одна вкладка `addon-<pack>` (решение владельца 2026-12-29). */
+  singleTab?: boolean
   /** Панели аддона. */
   panels: PackUiPanel[]
 }
@@ -198,7 +200,7 @@ export interface PacksListResponse {
 }
 
 /**
- * ADR-166 §3: запись узкого read-роута `GET /api/v2/addons/ui-catalog` —
+ * ADR-166 §5: запись узкого read-роута `GET /api/v2/addons/ui-catalog` —
  * активный пак с непустыми UI-панелями. Значения `uiBaseUrl` здесь нет
  * (только признак `configured` — задан ли адрес UI), служебных полей записи
  * пака — тоже; роут доступен любому аутентифицированному.
@@ -210,6 +212,8 @@ export interface AddonUiCatalogEntry {
   version: string
   /** Задан ли адрес UI аддона (`uiBaseUrl`). */
   configured: boolean
+  /** `provides.ui.singleTab`: одна кнопка на рейке и одна вкладка `addon-<pack>`. */
+  singleTab: boolean
   /** Панели `provides.ui.panels[]`. */
   panels: PackUiPanel[]
 }
@@ -232,7 +236,7 @@ export interface PackApprovalResult {
 
 export const packsApi = {
   /**
-   * ADR-166 §3: `GET /api/v2/addons/ui-catalog` — UI-панели активных паков
+   * ADR-166 §5: `GET /api/v2/addons/ui-catalog` — UI-панели активных паков
    * (любой аутентифицированный; для реек и вкладки `addon-panel`).
    */
   async getAddonUiCatalog(): Promise<AddonUiCatalogEntry[]> {

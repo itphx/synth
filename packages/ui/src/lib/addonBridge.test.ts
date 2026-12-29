@@ -1,5 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 
+import { addonBridgeInboundSchema } from '@itphx/synth-shared/types'
+
 import {
   addonProxyBase,
   buildAddonPanelUrl,
@@ -96,8 +98,14 @@ describe('addonProxyBase / buildAddonPanelUrl (PROP-165 §3)', () => {
     expect(hash).toBe('top')
   })
 
-  it('scopeAddonContext фильтрует id по скоупу', () => {
-    const base = { theme: 'dark' as const, locale: 'ru', device: 'desktop' as const }
+  it('scopeAddonContext фильтрует id по скоупу и пробрасывает новые поля', () => {
+    const base = {
+      base: '/api/v2/addons/synth-media/ui',
+      hostVersion: '0.14.12',
+      theme: 'dark' as const,
+      locale: 'ru',
+      device: 'desktop' as const,
+    }
     expect(scopeAddonContext('global', base, { projectId: 'p1', sessionId: 's1' })).toEqual(base)
     expect(scopeAddonContext('project', base, { projectId: 'p1', sessionId: 's1' })).toEqual({
       ...base,
@@ -108,6 +116,44 @@ describe('addonProxyBase / buildAddonPanelUrl (PROP-165 §3)', () => {
       projectId: 'p1',
       sessionId: 's1',
     })
+  })
+
+  it('embed: false — hosted-URL без embed (и убирает embed из пути), с `#` корректен', () => {
+    const url = buildAddonPanelUrl('synth-media', '/#/drafts?embed=1', {
+      theme: 'dark',
+      device: 'desktop',
+      scope: 'project',
+      projectId: 'p1',
+      embed: false,
+    })
+    const [beforeHash, hash] = url.split('#')
+    expect(hash).toBe('/drafts?embed=1')
+    const params = new URLSearchParams(beforeHash!.split('?')[1])
+    expect(params.get('embed')).toBeNull()
+    expect(params.get('theme')).toBe('dark')
+    expect(params.get('device')).toBe('desktop')
+    expect(params.get('projectId')).toBe('p1')
+
+    const withEmbedInQuery = buildAddonPanelUrl('pack', '/view?embed=1&tab=all', {
+      theme: 'light',
+      device: 'desktop',
+      scope: 'global',
+      embed: false,
+    })
+    const q = new URLSearchParams(withEmbedInQuery.split('?')[1])
+    expect(q.get('embed')).toBeNull()
+    expect(q.get('tab')).toBe('all')
+
+    // По умолчанию (и при embed: true) — embed=1.
+    for (const embed of [undefined, true]) {
+      const defaultUrl = buildAddonPanelUrl('pack', '/view', {
+        theme: 'light',
+        device: 'desktop',
+        scope: 'global',
+        ...(embed === undefined ? {} : { embed }),
+      })
+      expect(new URLSearchParams(defaultUrl.split('?')[1]).get('embed')).toBe('1')
+    }
   })
 })
 
@@ -137,11 +183,13 @@ describe('createAddonBridge (PROP-165 §4)', () => {
     )
   }
 
-  it('synth:hello → шлёт synth:context в iframe с origin Synth', () => {
+  it('synth:hello → шлёт synth:context в iframe с origin Synth (host/embedded/base)', () => {
     const postMessage = vi.spyOn(iframe.contentWindow!, 'postMessage')
     const bridge = createAddonBridge({
       iframe,
       getContext: () => ({
+        base: '/api/v2/addons/synth-media/ui',
+        hostVersion: '0.14.12',
         theme: 'dark',
         locale: 'ru',
         device: 'desktop',
@@ -153,17 +201,43 @@ describe('createAddonBridge (PROP-165 §4)', () => {
     fromIframe({ type: 'synth:hello', protocol: 1 })
 
     expect(postMessage).toHaveBeenCalledTimes(1)
-    expect(postMessage).toHaveBeenCalledWith(
-      {
-        type: 'synth:context',
-        theme: 'dark',
-        locale: 'ru',
-        device: 'desktop',
-        projectId: 'p1',
-        sessionId: 's1',
-      },
-      window.location.origin,
-    )
+    const expected = {
+      type: 'synth:context',
+      host: 'synth',
+      embedded: true,
+      base: '/api/v2/addons/synth-media/ui',
+      hostVersion: '0.14.12',
+      theme: 'dark',
+      locale: 'ru',
+      device: 'desktop',
+      projectId: 'p1',
+      sessionId: 's1',
+    }
+    expect(postMessage).toHaveBeenCalledWith(expected, window.location.origin)
+    // Payload проходит строгую схему shared.
+    expect(addonBridgeInboundSchema.safeParse(expected).success).toBe(true)
+    bridge.dispose()
+  })
+
+  it('без hostVersion поле не передаётся; payload без него тоже валиден', () => {
+    const postMessage = vi.spyOn(iframe.contentWindow!, 'postMessage')
+    const bridge = createAddonBridge({
+      iframe,
+      getContext: () => ({
+        base: '/api/v2/addons/acme/ui',
+        theme: 'light',
+        locale: 'en',
+        device: 'phone',
+      }),
+    })
+
+    fromIframe({ type: 'synth:hello', protocol: 1 })
+
+    const payload = postMessage.mock.calls[0]![0] as Record<string, unknown>
+    expect(payload).not.toHaveProperty('hostVersion')
+    expect(payload.host).toBe('synth')
+    expect(payload.embedded).toBe(true)
+    expect(addonBridgeInboundSchema.safeParse(payload).success).toBe(true)
     bridge.dispose()
   })
 
@@ -171,7 +245,12 @@ describe('createAddonBridge (PROP-165 §4)', () => {
     const postMessage = vi.spyOn(iframe.contentWindow!, 'postMessage')
     const bridge = createAddonBridge({
       iframe,
-      getContext: () => ({ theme: 'light', locale: 'en', device: 'desktop' }),
+      getContext: () => ({
+        base: '/api/v2/addons/pack/ui',
+        theme: 'light',
+        locale: 'en',
+        device: 'desktop',
+      }),
     })
 
     fromIframe({ type: 'synth:hello', protocol: 2 })
@@ -184,7 +263,12 @@ describe('createAddonBridge (PROP-165 §4)', () => {
     const onToast = vi.fn()
     const bridge = createAddonBridge({
       iframe,
-      getContext: () => ({ theme: 'light', locale: 'en', device: 'desktop' }),
+      getContext: () => ({
+        base: '/api/v2/addons/pack/ui',
+        theme: 'light',
+        locale: 'en',
+        device: 'desktop',
+      }),
       onToast,
     })
 
@@ -197,7 +281,12 @@ describe('createAddonBridge (PROP-165 §4)', () => {
     const onNavigate = vi.fn()
     const bridge = createAddonBridge({
       iframe,
-      getContext: () => ({ theme: 'light', locale: 'en', device: 'desktop' }),
+      getContext: () => ({
+        base: '/api/v2/addons/pack/ui',
+        theme: 'light',
+        locale: 'en',
+        device: 'desktop',
+      }),
       onNavigate,
     })
 
@@ -213,7 +302,12 @@ describe('createAddonBridge (PROP-165 §4)', () => {
     const onToast = vi.fn()
     const bridge = createAddonBridge({
       iframe,
-      getContext: () => ({ theme: 'light', locale: 'en', device: 'desktop' }),
+      getContext: () => ({
+        base: '/api/v2/addons/pack/ui',
+        theme: 'light',
+        locale: 'en',
+        device: 'desktop',
+      }),
       onToast,
     })
 
@@ -229,7 +323,12 @@ describe('createAddonBridge (PROP-165 §4)', () => {
     const onToast = vi.fn()
     const bridge = createAddonBridge({
       iframe,
-      getContext: () => ({ theme: 'light', locale: 'en', device: 'desktop' }),
+      getContext: () => ({
+        base: '/api/v2/addons/pack/ui',
+        theme: 'light',
+        locale: 'en',
+        device: 'desktop',
+      }),
       onNavigate,
       onToast,
     })
@@ -251,7 +350,12 @@ describe('createAddonBridge (PROP-165 §4)', () => {
     const onOpenExternal = vi.fn()
     const bridge = createAddonBridge({
       iframe,
-      getContext: () => ({ theme: 'light', locale: 'en', device: 'desktop' }),
+      getContext: () => ({
+        base: '/api/v2/addons/pack/ui',
+        theme: 'light',
+        locale: 'en',
+        device: 'desktop',
+      }),
       onOpenExternal,
     })
 
@@ -269,7 +373,12 @@ describe('createAddonBridge (PROP-165 §4)', () => {
     const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null)
     const bridge = createAddonBridge({
       iframe,
-      getContext: () => ({ theme: 'light', locale: 'en', device: 'desktop' }),
+      getContext: () => ({
+        base: '/api/v2/addons/pack/ui',
+        theme: 'light',
+        locale: 'en',
+        device: 'desktop',
+      }),
     })
 
     fromIframe({ type: 'synth:openExternal', url: 'https://example.com/a' })
@@ -285,7 +394,12 @@ describe('createAddonBridge (PROP-165 §4)', () => {
     let theme: 'light' | 'dark' = 'light'
     const bridge = createAddonBridge({
       iframe,
-      getContext: () => ({ theme, locale: 'en', device: 'desktop' }),
+      getContext: () => ({
+        base: '/api/v2/addons/pack/ui',
+        theme,
+        locale: 'en',
+        device: 'desktop',
+      }),
     })
 
     // До hello тема не шлётся — iframe ещё не готов.
@@ -313,7 +427,12 @@ describe('createAddonBridge (PROP-165 §4)', () => {
     const onToast = vi.fn()
     const bridge = createAddonBridge({
       iframe,
-      getContext: () => ({ theme: 'light', locale: 'en', device: 'desktop' }),
+      getContext: () => ({
+        base: '/api/v2/addons/pack/ui',
+        theme: 'light',
+        locale: 'en',
+        device: 'desktop',
+      }),
       onToast,
     })
     bridge.dispose()

@@ -112,7 +112,7 @@ describe('User Settings API Routes (PROP-154 Ф2)', () => {
     const body = (await res.json()) as WireBody;
     // Контракт границы — snake_case (camelCase в тело ответа не попадает).
     expect(body.settings).toEqual(DEFAULTS);
-    // ADR-166 §3: поле пинов рейки присутствует всегда (пустой список по умолчанию).
+    // ADR-166 §5: поле пинов рейки присутствует всегда (пустой список по умолчанию).
     expect(body.settings.addon_rail_pins).toEqual([]);
     expect(body.settings).not.toHaveProperty('pinnedSessions');
     expect(body.settings).not.toHaveProperty('addonRailPins');

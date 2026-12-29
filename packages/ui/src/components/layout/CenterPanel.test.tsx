@@ -55,6 +55,10 @@ vi.mock('../processes/BlockingLogTab', () => ({
   BlockingLogTab: () => <div data-testid="blocking-log-tab" />,
 }))
 vi.mock('../chat/search/ChatSearchLayer', () => ({ ChatSearchLayer: () => null }))
+// Вкладка аддона несёт iframe: проверяется фокус внутри iframe (pane-strict).
+vi.mock('../addon/AddonPanelTab', () => ({
+  AddonPanelTab: () => <iframe title="addon" data-testid="addon-iframe" />,
+}))
 
 import { I18nProvider, useI18nStore } from '@/lib/i18n'
 import { dict as enDict } from '@/lib/i18n/messages/en'
@@ -71,7 +75,7 @@ if (typeof Element !== 'undefined' && !Element.prototype.scrollIntoView) {
 
 const roots: Array<{ root: Root; container: HTMLElement }> = []
 
-async function renderPanel(paneId?: string): Promise<HTMLElement> {
+async function renderPanel(paneId?: string, showActiveHighlight?: boolean): Promise<HTMLElement> {
   useI18nStore.setState({ locale: 'en', dictionary: enDict, loadingLocale: null })
   const container = document.createElement('div')
   document.body.appendChild(container)
@@ -81,7 +85,7 @@ async function renderPanel(paneId?: string): Promise<HTMLElement> {
     root.render(
       <I18nProvider>
         <TooltipProvider>
-          <CenterPanel paneId={paneId} />
+          <CenterPanel paneId={paneId} showActiveHighlight={showActiveHighlight} />
         </TooltipProvider>
       </I18nProvider>,
     )
@@ -102,6 +106,13 @@ const file = (id: string, title: string): CenterTab => ({
   type: 'file-viewer',
   title,
   data: { projectId: 'p1', filePath: title },
+})
+
+const addon = (id: string, title: string): CenterTab => ({
+  id,
+  type: 'addon-panel',
+  title,
+  data: { addonPack: 'pack', addonPanelId: 'panel' },
 })
 
 beforeEach(() => {
@@ -157,5 +168,115 @@ describe('CenterPanel по paneId (PROP-165)', () => {
     })
     const container = await renderPanel('pane-1')
     expect(container.textContent).toContain('No open tabs')
+  })
+})
+
+describe('CenterPanel — drop-зоны кромок (вертикальный сплит)', () => {
+  it('при одной секции рендерит верхнюю и нижнюю кромки', async () => {
+    useUIStore.setState({
+      centerTabs: [chat('a', 'Chat A')],
+      centerPanes: [{ id: 'pane-1', tabIds: ['a'], activeTabId: 'a' }],
+      activePaneId: 'pane-1',
+      activeCenterTabId: 'a',
+    })
+    const container = await renderPanel('pane-1')
+    expect(
+      container.querySelector('[data-pane-drop-edge="pane-drop-edge-top:pane-1"]'),
+    ).not.toBeNull()
+    expect(
+      container.querySelector('[data-pane-drop-edge="pane-drop-edge-bottom:pane-1"]'),
+    ).not.toBeNull()
+  })
+
+  it('при двух секциях кромки не рендерятся', async () => {
+    const container = await renderPanel('pane-1')
+    expect(container.querySelectorAll('[data-pane-drop-edge]')).toHaveLength(0)
+  })
+})
+
+describe('CenterPanel — фокус секции и подсветка активной (pane-strict)', () => {
+  it('pointerdown внутри неактивной секции переводит активность на неё', async () => {
+    const container = await renderPanel('pane-2')
+    const section = container.querySelector('[data-pane-panel="pane-2"]')
+    expect(section?.getAttribute('data-pane-active')).toBe('false')
+
+    await act(async () => {
+      container
+        .querySelector('[data-testid="file-viewer-tab"]')!
+        .dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
+    })
+
+    const state = useUIStore.getState()
+    expect(state.activePaneId).toBe('pane-2')
+    // Производный activeCenterTabId — активная вкладка новой активной секции.
+    expect(state.activeCenterTabId).toBe('b')
+    expect(section?.getAttribute('data-pane-active')).toBe('true')
+  })
+
+  it('focusin на iframe внутри секции переводит активность на неё', async () => {
+    useUIStore.setState({
+      centerTabs: [chat('a', 'Chat A'), addon('x', 'Addon')],
+      centerPanes: [
+        { id: 'pane-1', tabIds: ['a'], activeTabId: 'a' },
+        { id: 'pane-2', tabIds: ['x'], activeTabId: 'x' },
+      ],
+      activePaneId: 'pane-1',
+      activeCenterTabId: 'a',
+    })
+    const container = await renderPanel('pane-2')
+    const iframe = container.querySelector('iframe')
+    expect(iframe).not.toBeNull()
+
+    await act(async () => {
+      iframe!.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    })
+
+    expect(useUIStore.getState().activePaneId).toBe('pane-2')
+    expect(useUIStore.getState().activeCenterTabId).toBe('x')
+  })
+
+  it('фокус в уже активной секции не пишет в стор повторно', async () => {
+    const container = await renderPanel('pane-1')
+    const before = useUIStore.getState()
+    const target = container.querySelector('[data-testid="chat-tab"]')!
+
+    await act(async () => {
+      target.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
+      target.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+    })
+
+    expect(useUIStore.getState()).toBe(before)
+  })
+
+  it('подсвечивает активную секцию при двух секциях', async () => {
+    const container = await renderPanel('pane-1')
+    expect(container.querySelectorAll('[data-pane-active-highlight]')).toHaveLength(1)
+    expect(container.querySelector('[data-pane-panel="pane-1"]')).not.toBeNull()
+    expect(
+      container
+        .querySelector('[data-pane-panel="pane-1"]')!
+        .querySelector('[data-pane-active-highlight]'),
+    ).not.toBeNull()
+  })
+
+  it('не подсвечивает неактивную секцию', async () => {
+    const container = await renderPanel('pane-2')
+    expect(container.querySelectorAll('[data-pane-active-highlight]')).toHaveLength(0)
+  })
+
+  it('при одной секции подсветки нет', async () => {
+    useUIStore.setState({
+      centerTabs: [chat('a', 'Chat A')],
+      centerPanes: [{ id: 'pane-1', tabIds: ['a'], activeTabId: 'a' }],
+      activePaneId: 'pane-1',
+      activeCenterTabId: 'a',
+    })
+    const container = await renderPanel('pane-1')
+    expect(container.querySelectorAll('[data-pane-active-highlight]')).toHaveLength(0)
+  })
+
+  it('showActiveHighlight=false (телефон) отключает подсветку', async () => {
+    const container = await renderPanel('pane-1', false)
+    expect(container.querySelectorAll('[data-pane-active-highlight]')).toHaveLength(0)
   })
 })

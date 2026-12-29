@@ -158,7 +158,7 @@ describe('UserSettingsService (PROP-154 Ф2)', () => {
     expect(view.pinnedSessions[LIST_MAX - 1]).toBe('s599'); // конец списка = порядок добавления
   });
 
-  it('addonRailPins (ADR-166 §3): дефолт [], нормализация/дедуп/потолок, merge без поля — не меняет', async () => {
+  it('addonRailPins (ADR-166 §5): дефолт [], нормализация/дедуп/потолок, merge без поля — не меняет', async () => {
     // Свежая запись — пустой список пинов.
     expect((await service.getUserSettings('u1')).addonRailPins).toEqual([]);
 

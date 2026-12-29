@@ -31,6 +31,7 @@ vi.mock('@/lib/terminalTabs', () => ({ verifyTerminalTabs: async () => {} }))
 
 import { I18nProvider, useI18nStore } from '@/lib/i18n'
 import { dict as enDict } from '@/lib/i18n/messages/en'
+import { parsePaneDropEdge } from '@/lib/centerLayout'
 import { CenterWorkspace } from './CenterWorkspace'
 import { useUIStore, type CenterTab } from '@/stores/useUIStore'
 
@@ -57,13 +58,14 @@ function installMatchMedia(): void {
 }
 
 let observedWidth = 0
+let observedHeight = 0
 class StubResizeObserver {
-  private cb: (entries: Array<{ contentRect: { width: number } }>) => void
-  constructor(cb: (entries: Array<{ contentRect: { width: number } }>) => void) {
+  private cb: (entries: Array<{ contentRect: { width: number; height: number } }>) => void
+  constructor(cb: (entries: Array<{ contentRect: { width: number; height: number } }>) => void) {
     this.cb = cb
   }
   observe(): void {
-    this.cb([{ contentRect: { width: observedWidth } }])
+    this.cb([{ contentRect: { width: observedWidth, height: observedHeight } }])
   }
   unobserve(): void {}
   disconnect(): void {}
@@ -103,6 +105,8 @@ function setTwoPanes(): void {
     activePaneId: 'pane-1',
     activeCenterTabId: 'a',
     centerPaneRatio: 0.5,
+    centerPaneAxis: 'row',
+    centerPaneColumnRatio: 0.5,
   })
 }
 
@@ -113,6 +117,8 @@ function setOnePane(): void {
     activePaneId: 'pane-1',
     activeCenterTabId: 'a',
     centerPaneRatio: 0.5,
+    centerPaneAxis: 'row',
+    centerPaneColumnRatio: 0.5,
   })
 }
 
@@ -130,6 +136,8 @@ beforeEach(() => {
   media.phone = false
   listeners.clear()
   observedWidth = 0
+  observedHeight = 0
+  useUIStore.setState({ centerPaneAxis: 'row', centerPaneColumnRatio: 0.5 })
   installMatchMedia()
   vi.stubGlobal('ResizeObserver', StubResizeObserver)
 })
@@ -178,6 +186,83 @@ describe('CenterWorkspace — раскладка колонок (PROP-165)', () 
     expect(container.querySelector('[role="separator"]')).toBeNull()
     // Вторая колонка не потеряна в состоянии.
     expect(useUIStore.getState().centerPanes).toHaveLength(2)
+  })
+
+  it('вертикальная ось (column) — секции стопкой, разделитель горизонтальный', async () => {
+    observedWidth = 1000
+    observedHeight = 800
+    setTwoPanes()
+    useUIStore.setState({ centerPaneAxis: 'column', centerPaneColumnRatio: 0.6 })
+    const container = await renderWorkspace()
+
+    const two = container.querySelector('[data-center-two-panes]') as HTMLElement
+    expect(two).not.toBeNull()
+    expect(two.getAttribute('data-pane-axis')).toBe('column')
+    expect(two.getAttribute('data-pane-layout')).toBe('column')
+    expect(two.className).toContain('flex-col')
+    expect(container.querySelector('[data-testid="panel-pane-1"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="panel-pane-2"]')).not.toBeNull()
+
+    const sep = container.querySelector('[role="separator"]') as HTMLElement
+    expect(sep).not.toBeNull()
+    expect(sep.getAttribute('aria-orientation')).toBe('horizontal')
+    expect(sep.className).toContain('cursor-row-resize')
+
+    // Доля первой секции из centerPaneColumnRatio (60% высоты).
+    const first = container.querySelector('[data-pane-column="pane-1"]') as HTMLElement
+    expect(first.style.flexBasis).toBe('60%')
+  })
+
+  it('горизонтальная ось по умолчанию — data-pane-axis=row и flex-row', async () => {
+    observedWidth = 1000
+    observedHeight = 800
+    setTwoPanes()
+    const container = await renderWorkspace()
+    const two = container.querySelector('[data-center-two-panes]') as HTMLElement
+    expect(two.getAttribute('data-pane-axis')).toBe('row')
+    expect(two.className).toContain('flex-row')
+    const sep = container.querySelector('[role="separator"]') as HTMLElement
+    expect(sep.getAttribute('aria-orientation')).toBe('vertical')
+    expect(sep.getAttribute('title')).toBe(enDict['center.splitHandleToggleHint'])
+  })
+
+  it('низкий контейнер при column (< 2×180 + разделитель) — только активная секция', async () => {
+    observedWidth = 1000
+    observedHeight = 300
+    setTwoPanes()
+    useUIStore.setState({ centerPaneAxis: 'column', activePaneId: 'pane-2', activeCenterTabId: 'b' })
+    const container = await renderWorkspace()
+
+    expect(container.querySelector('[data-testid="panel-pane-2"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="panel-pane-1"]')).toBeNull()
+    expect(container.querySelector('[role="separator"]')).toBeNull()
+    expect(useUIStore.getState().centerPanes).toHaveLength(2)
+  })
+
+  it('двойной клик по разделителю переключает ось row ↔ column', async () => {
+    observedWidth = 1000
+    observedHeight = 800
+    setTwoPanes()
+    const container = await renderWorkspace()
+    const sep = container.querySelector('[role="separator"]') as HTMLElement
+
+    await act(async () => {
+      sep.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    })
+    await act(async () => {})
+    expect(useUIStore.getState().centerPaneAxis).toBe('column')
+    expect(
+      container.querySelector('[data-center-two-panes]')?.getAttribute('data-pane-axis'),
+    ).toBe('column')
+
+    const sep2 = container.querySelector('[role="separator"]') as HTMLElement
+    await act(async () => {
+      sep2.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    })
+    await act(async () => {})
+    expect(useUIStore.getState().centerPaneAxis).toBe('row')
+    // Состав секций сохраняется.
+    expect(useUIStore.getState().centerPanes.map((p) => p.id)).toEqual(['pane-1', 'pane-2'])
   })
 })
 
@@ -277,5 +362,37 @@ describe('CenterWorkspace — мобильный пейджер (PROP-165)', () 
     const container = await renderWorkspace()
     expect(container.querySelector('[data-pane-switcher]')).toBeNull()
     expect(container.querySelector('[data-testid="panel-pane-1"]')).not.toBeNull()
+  })
+
+  it('на телефоне при column — пилюли и свайп остаются горизонтальными', async () => {
+    media.phone = true
+    setTwoPanes()
+    useUIStore.setState({ centerPaneAxis: 'column' })
+    const container = await renderWorkspace()
+
+    expect(container.querySelector('[data-pane-switcher]')).not.toBeNull()
+    expect(container.querySelector('[role="separator"]')).toBeNull()
+    const pager = container.querySelector('[data-pane-pager]') as HTMLElement
+    await act(async () => {
+      pager.dispatchEvent(pointer('pointerdown', 200, 100))
+      pager.dispatchEvent(pointer('pointermove', 120, 100))
+      pager.dispatchEvent(pointer('pointerup', 120, 100))
+    })
+    expect(useUIStore.getState().activePaneId).toBe('pane-2')
+  })
+})
+
+describe('CenterWorkspace — drop-зоны кромок (разбор цели)', () => {
+  it('верхняя кромка — новая секция первой (before), нижняя — второй (after)', () => {
+    expect(parsePaneDropEdge('pane-drop-edge-top:pane-1')).toEqual({
+      paneId: 'pane-1',
+      placement: 'before',
+    })
+    expect(parsePaneDropEdge('pane-drop-edge-bottom:pane-1')).toEqual({
+      paneId: 'pane-1',
+      placement: 'after',
+    })
+    expect(parsePaneDropEdge('pane-drop:pane-1')).toBeNull()
+    expect(parsePaneDropEdge('tab-a')).toBeNull()
   })
 })

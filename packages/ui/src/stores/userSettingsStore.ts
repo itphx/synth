@@ -1,6 +1,6 @@
 /**
  * PROP-154 (Ф2): per-user настройки UI — закреплённые сессии, избранные проекты,
- * режим сортировки дерева, закрепления панелей аддонов на рейках (ADR-166 §3).
+ * режим сортировки дерева, закрепления панелей аддонов на рейках (ADR-166 §5).
  *
  * Единственный источник состояния «Избранного» в UI: порядок списка = порядок
  * отображения (drag&drop — не в объёме, порядок меняется только добавлением).
@@ -34,7 +34,7 @@ export interface UserSettingsStore {
   pinnedSessions: string[]
   favoriteProjects: string[]
   treeSortMode: TreeSortMode
-  /** ADR-166 §3: закрепления панелей аддонов на рейках (ключ `{pack, panel}` → `side`). */
+  /** ADR-166 §5: закрепления панелей аддонов на рейках (ключ `{pack, panel}` → `side`). */
   addonRailPins: AddonRailPin[]
   loading: boolean
   error: string | null
@@ -51,7 +51,7 @@ export interface UserSettingsStore {
   /** Режим сортировки дерева (циклический выбор в Sidebar). `PUT /user-settings` с текущими списками. */
   setTreeSortMode: (mode: TreeSortMode) => Promise<void>
   /**
-   * ADR-166 §3: закрепить панель аддона за стороной рейки (`left`/`right`) или
+   * ADR-166 §5: закрепить панель аддона за стороной рейки (`left`/`right`) или
    * открепить (`none`). Оптимистично, затем `PUT /user-settings` полным
    * документом; при ошибке — откат и `load()`.
    */
@@ -115,7 +115,7 @@ function readPins(value: unknown): AddonRailPin[] | null {
 /**
  * Сторона рейки для панели аддона: запись в пинах — авторитетна (включая
  * `none`); панели без записи — `left` (решение владельца: при установке аддона
- * его панели появляются на левой рейке, ADR-166 §3).
+ * его панели появляются на левой рейке, ADR-166 §5).
  */
 export function resolveAddonRailSide(
   pins: readonly AddonRailPin[],

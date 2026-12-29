@@ -64,6 +64,11 @@ export const packUiProvidesSchema = z
   .object({
     /** Путь монтирования UI аддона на его хосте (по умолчанию `/`). */
     basePath: packUiPathSchema.default('/'),
+    /**
+     * Одна кнопка на рейке и одна вкладка `addon-<pack>` (решение владельца
+     * 2026-12-29); панели — точки входа/маршруты внутри неё. Opt-in.
+     */
+    singleTab: z.boolean().default(false),
     /** Панели аддона (id уникальны в паке). */
     panels: z.array(packUiPanelSchema).default([]),
   })
@@ -99,12 +104,15 @@ export function validatePackUiProvides(raw: unknown): string[] {
   ];
 }
 
-/** Нормализация формы `provides.ui` (basePath по умолчанию `/`, panels — массив). */
+/** Нормализация формы `provides.ui` (basePath `/`, singleTab `false`, panels — массив). */
 export function normalizePackUi(raw: unknown): unknown {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return raw;
   const source = raw as Record<string, unknown>;
   const panels = Array.isArray(source.panels) ? source.panels : [];
   const basePath =
     typeof source.basePath === 'string' && source.basePath.length > 0 ? source.basePath : '/';
-  return { ...source, basePath, panels };
+  // Отсутствие → `false` (opt-in); не-булево значение сохраняется как есть,
+  // чтобы строгая схема отвергла его на валидации.
+  const singleTab = source.singleTab === undefined ? false : source.singleTab;
+  return { ...source, basePath, singleTab, panels };
 }

@@ -1364,7 +1364,6 @@ export const dict = {
   'leftPanel.uncompleteSession': 'Снять отметку «завершена»',
   'leftPanel.completeSessionBlocked': 'Сессию нельзя завершить: в списке задач есть незакрытые пункты',
   'leftPanel.completeSessionFailed': 'Не удалось изменить отметку завершения: {error}',
-
   'git.repo': 'Репозиторий',
   'git.workspaceRoot': 'Корень workspace',
   'git.scan': 'Сканировать',
@@ -1451,7 +1450,6 @@ export const dict = {
   'errors.conflict.eventKeyLabel': 'Метка уже используется другим ключом — выберите другую.',
   'errors.conflict.serviceKeyLabel': 'Метка уже используется другим сервисным ключом — выберите другую.',
   'errors.conflict.webhookLabel': 'Метка уже используется другим webhook — выберите другую.',
-
   // Right panel
   'rightPanel.tab.stats': 'Статистика',
   'rightPanel.tab.session': 'Сессия',
@@ -1466,6 +1464,9 @@ export const dict = {
   // PROP-145: вкладка «Секреты» заняла имя у словаря обфускации (ADR-036).
   // Сессионная вкладка в режиме выделенного проекта — сессии нет.
   'rightPanel.tab.requiresSession': 'Нужна сессия',
+  // Решение владельца (2026-12-29): подпись привязанной сессии в шапке правой панели.
+  'rightPanel.sessionCaptionHint': 'Правая панель привязана к активной секции',
+  'rightPanel.noSession': 'Нет сессии',
   // Пагинация списков правой панели: порция 20, ряд кнопок как в футере группы проекта.
   'rightPanel.list.showLabel': 'Показать',
   'rightPanel.list.showMore': 'ещё {count}',
@@ -2056,7 +2057,6 @@ export const dict = {
   'rightPanel.scheduler.history.trigger.catchup': 'Догоняющий',
   'rightPanel.scheduler.contextHint.text': 'Для сессий, запускаемых планировщиком, рекомендуется включить оптимизацию контекста — это снижает расход токенов.',
   'rightPanel.scheduler.contextHint.action': 'Открыть «Контекст»',
-
   // Панель «Автоматизация» (PROP-141, этап 7b): расписания + таймеры + будильники
   'automation.filter.title': 'Фильтр автоматизаций',
   'automation.filter.all': 'Все',
@@ -2238,19 +2238,22 @@ export const dict = {
   'processes.row.exitCode': 'Код выхода',
   'processes.row.signal': 'Сигнал',
   'processes.summary.title': 'Результат',
-
   // Center panel (tabs)
   'center.tab.chat': 'Чат',
   'center.tab.fileViewer': 'Просмотр',
   'center.tab.fileEditor': 'Редактор',
   'center.noTabs': 'Нет открытых вкладок',
   'center.closeTab': 'Закрыть вкладку',
-  'center.splitPane': 'Разделить на две колонки',
-  'center.splitPaneHint': 'Нужно минимум две вкладки и достаточно ширины',
-  'center.moveToPaneLeft': 'Переместить в колонку слева',
-  'center.moveToPaneRight': 'Переместить в колонку справа',
-  'center.closePane': 'Закрыть колонку',
-  'center.paneSwitcher': 'Колонка',
+  'center.splitPane': 'Разделить на две секции',
+  'center.splitPaneHint': 'Нужно минимум две вкладки и достаточно места',
+  'center.moveToPaneLeft': 'Переместить в секцию слева',
+  'center.moveToPaneRight': 'Переместить в секцию справа',
+  'center.moveToPaneUp': 'Переместить в секцию выше',
+  'center.moveToPaneDown': 'Переместить в секцию ниже',
+  'center.openBelow': 'Открыть внизу',
+  'center.splitHandleToggleHint': 'Двойной клик — сменить ориентацию',
+  'center.closePane': 'Закрыть секцию',
+  'center.paneSwitcher': 'Секция',
   'center.tab.viewing': 'Просмотр: {title}',
   'center.tab.editing': 'Редактор: {title}',
   'center.tabTooltip.chat': 'Чат «{title}» — {project}',
@@ -2269,7 +2272,6 @@ export const dict = {
   'center.tabTooltip.noProject.pipelineRun': 'Прогон пайплайна «{title}»',
   'center.tabTooltip.processLog': 'Вывод процесса «{title}» — {project}',
   'center.tabTooltip.noProject.processLog': 'Вывод процесса «{title}»',
-
   // Files
   'file.binaryFile': 'Бинарный файл ({size} байт)',
   'file.upload': 'Загрузить файл',
@@ -2315,7 +2317,6 @@ export const dict = {
   'file.htmlSandboxed': 'Скрипты, формы и сеть отключены',
   'file.openInNewTab': 'Открыть в новой вкладке',
   'file.listTruncated': 'Показаны не все элементы: список обрезан по лимиту.',
-
   // Workspace picker
   'workspace.selectDirectory': 'Выбрать рабочую директорию',
   'workspace.select': 'Выбрать',
@@ -2346,7 +2347,6 @@ export const dict = {
   'workspace.policy.deny': 'Запрещать',
   'workspace.policy.overridden': 'Переопределено в runtime',
   'workspace.policy.default': 'По умолчанию',
-
   // Files tab
   'files.toolbar.newFolder': 'Новая папка',
   'files.toolbar.showHidden': 'Показать скрытые',
@@ -8484,7 +8484,6 @@ export const dict = {
   'projectTab.secrets.title': 'Секреты',
   'projectTab.secrets.description': 'Секреты проекта открываются в правой панели: значения показываются только маской.',
   'projectTab.secrets.open': 'Открыть панель «Секреты»',
-
   // PROP-165: UI-панели аддонов (вкладка `addon-panel`).
   'center.tabTooltip.addonPanel': 'Панель «{title}» — {project}',
   'center.tabTooltip.noProject.addonPanel': 'Панель «{title}»',
@@ -8504,9 +8503,10 @@ export const dict = {
   'addons.packs.ui.cleared': 'Адрес UI снят',
   'addons.packs.ui.saveError': 'Не удалось сохранить адрес UI: {error}',
   'addons.packs.ui.panels': 'Панели',
-  'addons.packs.ui.open': 'Открыть в колонке',
+  'addons.packs.ui.open': 'Открыть в секции',
   'addons.packs.ui.noPanels': 'Панели не объявлены',
-  // ADR-166 §3: рейки панелей и закрепление панелей аддонов.
+  'addons.packs.ui.singleTabHint': 'У аддона одна вкладка: панели открываются как разделы внутри неё',
+  // ADR-166 §5: рейки панелей и закрепление панелей аддонов.
   'addons.packs.ui.pin.label': 'Закрепление на рейке',
   'addons.packs.ui.pin.left': 'Слева',
   'addons.packs.ui.pin.right': 'Справа',
@@ -8518,7 +8518,7 @@ export const dict = {
   'panelRail.moveLeft': 'Переместить налево',
   'panelRail.moveRight': 'Переместить направо',
   'panelRail.unpin': 'Открепить',
-  'panelRail.openInOtherPane': 'Открыть в соседней колонке',
+  'panelRail.openInOtherPane': 'Открыть в соседней секции',
   'panelRail.needsSession': 'Нужна сессия',
   'panelRail.needsProject': 'Нужен проект сессии',
 };

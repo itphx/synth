@@ -215,6 +215,8 @@ beforeEach(() => {
     centerPanes: [{ id: CENTER_PANE_1, tabIds: [EXISTING.id], activeTabId: EXISTING.id }],
     activePaneId: CENTER_PANE_1,
     centerPaneRatio: 0.5,
+    centerPaneAxis: 'row',
+    centerPaneColumnRatio: 0.5,
     selectedProjectId: 'p1',
   })
 })
@@ -255,5 +257,34 @@ describe('ProjectsTab — «Открыть в соседней колонке» 
     })
     // Chat с sessionId снимает выделение проекта (как у обычного открытия).
     expect(s.selectedProjectId).toBeNull()
+  })
+
+  it('«Открыть внизу» открывает сессию во второй секции по вертикальной оси', async () => {
+    const container = await renderTree([session('s1')])
+
+    await openSessionMenu(container, 's1')
+    const openBelow = enDict['center.openBelow']
+    expect(menuItems().map((b) => (b.textContent ?? '').trim())).toContain(openBelow)
+
+    await clickMenuItem(openBelow)
+
+    const s = useUIStore.getState()
+    expect(s.centerPanes).toEqual([
+      { id: CENTER_PANE_1, tabIds: [EXISTING.id], activeTabId: EXISTING.id },
+      { id: CENTER_PANE_2, tabIds: ['chat-s1'], activeTabId: 'chat-s1' },
+    ])
+    expect(s.activePaneId).toBe(CENTER_PANE_2)
+    expect(s.centerPaneAxis).toBe('column')
+  })
+
+  it('подписи меню зависят от оси: при column — «вниз» и «внизу»', async () => {
+    useUIStore.setState({ centerPaneAxis: 'column' })
+    const container = await renderTree([session('s1')])
+
+    await openSessionMenu(container, 's1')
+    const labels = menuItems().map((b) => (b.textContent ?? '').trim())
+    expect(labels).toContain(enDict['center.moveToPaneDown'])
+    expect(labels).toContain(enDict['center.openBelow'])
+    expect(labels).not.toContain(enDict['center.moveToPaneRight'])
   })
 })

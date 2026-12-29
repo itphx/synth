@@ -4,6 +4,7 @@ import { Icon } from '../icon/Icon'
 import { useUIStore } from '../../stores/useUIStore'
 import { useI18n } from '@/lib/i18n'
 import { PanelHeaderTitle } from './PanelHeaderTitle'
+import { RightPanelSessionCaption } from './RightPanelSessionCaption'
 
 interface SidebarProps {
   side: 'left' | 'right'
@@ -76,6 +77,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           ) : (
             <>
               <PanelHeaderTitle side="right" />
+              <RightPanelSessionCaption />
               {headerActions}
               <button
                 onClick={togglePanel}

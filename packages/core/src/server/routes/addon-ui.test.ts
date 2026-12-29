@@ -548,11 +548,11 @@ describe('createAddonUiRoutes — прокси UI-панелей аддонов 
 });
 
 /**
- * ADR-166 §3: `GET /api/v2/addons/ui-catalog` — узкий read-контур перечня UI-панелей
+ * ADR-166 §5: `GET /api/v2/addons/ui-catalog` — узкий read-контур перечня UI-панелей
  * активных паков для любого аутентифицированного (не ADMIN); service-key с
  * непустым `allowedProjects` — fail-closed (`403 PROJECT_FORBIDDEN`).
  */
-describe('GET /api/v2/addons/ui-catalog (ADR-166 §3)', () => {
+describe('GET /api/v2/addons/ui-catalog (ADR-166 §5)', () => {
   let packs: MemoryPackRepository;
 
   beforeEach(() => {
@@ -591,6 +591,7 @@ describe('GET /api/v2/addons/ui-catalog (ADR-166 §3)', () => {
       name: string;
       version: string;
       configured: boolean;
+      singleTab: boolean;
       panels: Array<{ id: string; title: string; icon?: string; path: string; scope: string }>;
     }>;
   }
@@ -607,7 +608,14 @@ describe('GET /api/v2/addons/ui-catalog (ADR-166 §3)', () => {
       installation({
         name: 'alpha-media',
         version: '0.3.0',
-        manifest: { ...MANIFEST_WITH_UI, name: 'alpha-media', version: '0.3.0' },
+        manifest: {
+          ...MANIFEST_WITH_UI,
+          name: 'alpha-media',
+          version: '0.3.0',
+          provides: {
+            ui: { ...MANIFEST_WITH_UI.provides.ui, singleTab: true },
+          },
+        },
       }),
     );
     // Неактивный пак — отфильтрован.
@@ -650,10 +658,13 @@ describe('GET /api/v2/addons/ui-catalog (ADR-166 §3)', () => {
     expect(res.status).toBe(200);
     const body = (await res.json()) as CatalogBody;
     expect(body.packs.map((p) => p.name)).toEqual(['alpha-media', 'synth-media']);
+    // Флаг singleTab: true — как в манифесте, по умолчанию false.
+    expect(body.packs[0]!.singleTab).toBe(true);
     expect(body.packs[1]).toEqual({
       name: 'synth-media',
       version: '1.0.0',
       configured: true,
+      singleTab: false,
       panels: [
         { id: 'drafts', title: 'Черновики', path: '/#/drafts', scope: 'project' },
       ],
@@ -715,7 +726,13 @@ describe('GET /api/v2/addons/ui-catalog (ADR-166 §3)', () => {
     expect(text).not.toContain('basePath');
     const body = JSON.parse(text) as CatalogBody;
     expect(body.packs).toHaveLength(1);
-    expect(Object.keys(body.packs[0]!).sort()).toEqual(['configured', 'name', 'panels', 'version']);
+    expect(Object.keys(body.packs[0]!).sort()).toEqual([
+      'configured',
+      'name',
+      'panels',
+      'singleTab',
+      'version',
+    ]);
   });
 
   it('service-key с непустым allowedProjects → 403 PROJECT_FORBIDDEN (fail-closed); без allowedProjects → 200', async () => {

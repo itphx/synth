@@ -68,6 +68,7 @@ const CATALOG = [
     name: 'synth-media',
     version: '1.0.0',
     configured: true,
+    singleTab: false,
     panels: [
       { id: 'drafts', title: 'Черновики', icon: 'newspaper' },
       { id: 'ideas', title: 'Идеи' },

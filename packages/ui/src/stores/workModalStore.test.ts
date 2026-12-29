@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 
 import { useWorkModalStore } from './workModalStore'
 
-describe('workModalStore — разовый запрос WorkModal (ADR-166 §3)', () => {
+describe('workModalStore — разовый запрос WorkModal (ADR-166 §5)', () => {
   beforeEach(() => {
     useWorkModalStore.setState({ request: null })
   })

@@ -12,11 +12,11 @@ import { BASE_URL, fetchJSON } from './base'
 /** Режим сортировки дерева: `added` — по добавлению, `alpha` — по имени, `updated` — по обновлению. */
 export type UserSettingsTreeSortMode = 'added' | 'alpha' | 'updated'
 
-/** Сторона закрепления панели аддона на рейке (ADR-166 §3): `none` — откреплено явно. */
+/** Сторона закрепления панели аддона на рейке (ADR-166 §5): `none` — откреплено явно. */
 export type AddonRailPinSide = 'left' | 'right' | 'none'
 
 /**
- * Закрепление панели аддона на рейке (ADR-166 §3, per-user документ `user-settings`):
+ * Закрепление панели аддона на рейке (ADR-166 §5, per-user документ `user-settings`):
  * храним только ключи пака/панели и сторону — кнопки резолвятся по каталогу UI-панелей.
  */
 export interface AddonRailPin {
@@ -39,7 +39,7 @@ export interface UserSettingsDoc {
   favorite_projects?: string[]
   /** Режим сортировки дерева (см. {@link UserSettingsTreeSortMode}). */
   tree_sort_mode?: UserSettingsTreeSortMode
-  /** ADR-166 §3: закрепления панелей аддонов на рейках (snake_case на проводе). */
+  /** ADR-166 §5: закрепления панелей аддонов на рейках (snake_case на проводе). */
   addon_rail_pins?: AddonRailPin[]
 }
 

@@ -47,6 +47,8 @@ function reset(): void {
     centerPanes: [{ id: CENTER_PANE_1, tabIds: [], activeTabId: null }],
     activePaneId: CENTER_PANE_1,
     centerPaneRatio: 0.5,
+    centerPaneAxis: 'row',
+    centerPaneColumnRatio: 0.5,
     selectedProjectId: null,
     mobileLeftOpen: false,
     mobileLeftPinned: false,
@@ -74,6 +76,30 @@ describe('useUIStore — миграция и валидация колонок (
     expect(s.activePaneId).toBe(CENTER_PANE_1)
     expect(s.activeCenterTabId).toBe('chat-2')
     expect(s.centerPaneRatio).toBe(0.5)
+    // Старое состояние без новых полей оси/вертикальной доли — дефолты.
+    expect(s.centerPaneAxis).toBe('row')
+    expect(s.centerPaneColumnRatio).toBe(0.5)
+  })
+
+  it('валидация оси и вертикальной доли: дефолты и clamp', async () => {
+    await rehydrateWith({
+      centerTabs: [],
+      centerPaneAxis: 'column',
+      centerPaneColumnRatio: 0.3,
+    })
+    expect(useUIStore.getState().centerPaneAxis).toBe('column')
+    expect(useUIStore.getState().centerPaneColumnRatio).toBe(0.3)
+
+    await rehydrateWith({ centerTabs: [], centerPaneAxis: 'diagonal', centerPaneColumnRatio: 5 })
+    expect(useUIStore.getState().centerPaneAxis).toBe('row')
+    expect(useUIStore.getState().centerPaneColumnRatio).toBe(0.8)
+
+    await rehydrateWith({ centerTabs: [], centerPaneAxis: null, centerPaneColumnRatio: 0.01 })
+    expect(useUIStore.getState().centerPaneAxis).toBe('row')
+    expect(useUIStore.getState().centerPaneColumnRatio).toBe(0.2)
+
+    await rehydrateWith({ centerTabs: [], centerPaneColumnRatio: 'tall' })
+    expect(useUIStore.getState().centerPaneColumnRatio).toBe(0.5)
   })
 
   it('валидация: несуществующие id, дубли, третья колонка, чужой activeTabId, ratio', async () => {
@@ -142,12 +168,16 @@ describe('useUIStore — миграция и валидация колонок (
       ],
       activePaneId: 'pane-2',
       centerPaneRatio: 0.4,
+      centerPaneAxis: 'column',
+      centerPaneColumnRatio: 0.35,
     })
     const partialize = useUIStore.persist.getOptions().partialize
     const persisted = partialize!(useUIStore.getState()) as Record<string, unknown>
     expect(persisted.centerPanes).toHaveLength(2)
     expect(persisted.activePaneId).toBe('pane-2')
     expect(persisted.centerPaneRatio).toBe(0.4)
+    expect(persisted.centerPaneAxis).toBe('column')
+    expect(persisted.centerPaneColumnRatio).toBe(0.35)
   })
 })
 
@@ -275,6 +305,35 @@ describe('useUIStore — splitPane / openTabInOtherPane / moveTabToPane / closeP
     expect(useUIStore.getState().centerPanes).toBe(before)
   })
 
+  it('splitPane с axis задаёт ось новой раскладки, без axis — row', () => {
+    useUIStore.getState().openTab(tab('a'))
+    useUIStore.getState().openTab(tab('b'))
+    useUIStore.getState().splitPane(undefined, 'column')
+    expect(useUIStore.getState().centerPaneAxis).toBe('column')
+    expect(useUIStore.getState().centerPanes).toHaveLength(2)
+
+    reset()
+    useUIStore.getState().openTab(tab('a'))
+    useUIStore.getState().setCenterPaneAxis('column')
+    useUIStore.getState().openTab(tab('b'))
+    useUIStore.getState().splitPane()
+    expect(useUIStore.getState().centerPaneAxis).toBe('row')
+  })
+
+  it('setCenterPaneAxis и setCenterPaneColumnRatio: clamp и валидация', () => {
+    useUIStore.getState().setCenterPaneAxis('column')
+    expect(useUIStore.getState().centerPaneAxis).toBe('column')
+    useUIStore.getState().setCenterPaneAxis('weird' as never)
+    expect(useUIStore.getState().centerPaneAxis).toBe('row')
+
+    useUIStore.getState().setCenterPaneColumnRatio(0.1)
+    expect(useUIStore.getState().centerPaneColumnRatio).toBe(0.2)
+    useUIStore.getState().setCenterPaneColumnRatio(0.95)
+    expect(useUIStore.getState().centerPaneColumnRatio).toBe(0.8)
+    useUIStore.getState().setCenterPaneColumnRatio(Number.NaN)
+    expect(useUIStore.getState().centerPaneColumnRatio).toBe(0.5)
+  })
+
   it('openTabInOtherPane создаёт вторую колонку и переносит вкладку', () => {
     useUIStore.getState().openTab(tab('a'))
     useUIStore.getState().openTab(tab('b'))
@@ -338,6 +397,26 @@ describe('useUIStore — splitPane / openTabInOtherPane / moveTabToPane / closeP
     ])
     expect(s.activePaneId).toBe(CENTER_PANE_2)
     expect(s.activeCenterTabId).toBe('a')
+  })
+
+  it('closePane сбрасывает ось в row, когда осталась одна секция', () => {
+    useUIStore.getState().openTab(tab('a'))
+    useUIStore.getState().openTab(tab('b'))
+    useUIStore.getState().splitPane('b', 'column')
+    expect(useUIStore.getState().centerPaneAxis).toBe('column')
+
+    useUIStore.getState().closePane(CENTER_PANE_2)
+    expect(useUIStore.getState().centerPanes).toHaveLength(1)
+    expect(useUIStore.getState().centerPaneAxis).toBe('row')
+  })
+
+  it('закрытие последней вкладки второй секции тоже сбрасывает ось в row', () => {
+    useUIStore.getState().openTab(tab('a'))
+    useUIStore.getState().openTab(tab('b'))
+    useUIStore.getState().splitPane('b', 'column')
+    useUIStore.getState().closeTab('b')
+    expect(useUIStore.getState().centerPanes).toHaveLength(1)
+    expect(useUIStore.getState().centerPaneAxis).toBe('row')
   })
 
   it('closePane переносит вкладки в другую колонку, активной остаётся вкладка оставшейся колонки', () => {
@@ -488,6 +567,83 @@ describe('useUIStore — openInOtherPane (вкладка-описание)', () 
     ])
     expect(s.activePaneId).toBe(CENTER_PANE_2)
     expect(s.activeCenterTabId).toBe('a')
+  })
+
+  it('openInOtherPane: axis column и placement after — новая секция второй/снизу', () => {
+    useUIStore.getState().openTab(tab('a'))
+    useUIStore.getState().openInOtherPane(fileTab('file-p1/c.txt', 'c.txt'), { axis: 'column' })
+
+    const s = useUIStore.getState()
+    expect(s.centerPanes.map((p) => p.id)).toEqual([CENTER_PANE_1, CENTER_PANE_2])
+    expect(s.centerPanes[0].tabIds).toEqual(['a'])
+    expect(s.centerPanes[1].tabIds).toEqual(['file-p1/c.txt'])
+    expect(s.activePaneId).toBe(CENTER_PANE_2)
+    expect(s.centerPaneAxis).toBe('column')
+  })
+
+  it('openInOtherPane: placement before — новая секция первая/сверху', () => {
+    useUIStore.getState().openTab(tab('a'))
+    useUIStore.getState().openInOtherPane(fileTab('file-p1/c.txt', 'c.txt'), {
+      axis: 'column',
+      placement: 'before',
+    })
+
+    const s = useUIStore.getState()
+    // Новая секция (pane-2) встала первой (сверху), исходная — второй.
+    expect(s.centerPanes.map((p) => p.id)).toEqual([CENTER_PANE_2, CENTER_PANE_1])
+    expect(s.centerPanes[0].tabIds).toEqual(['file-p1/c.txt'])
+    expect(s.centerPanes[1].tabIds).toEqual(['a'])
+    expect(s.activePaneId).toBe(CENTER_PANE_2)
+    expect(s.activeCenterTabId).toBe('file-p1/c.txt')
+    expect(s.centerPaneAxis).toBe('column')
+  })
+
+  it('openInOtherPane: две секции row + axis column — вкладка в соседнюю, ось меняется', () => {
+    useUIStore.getState().openTab(tab('a'))
+    useUIStore.getState().openTab(tab('b'))
+    useUIStore.getState().splitPane('b')
+    // pane-1 [a], pane-2 [b], активна pane-2; ось row
+
+    useUIStore.getState().openInOtherPane(fileTab('file-p1/c.txt', 'c.txt'), { axis: 'column' })
+
+    const s = useUIStore.getState()
+    expect(s.centerPanes).toHaveLength(2)
+    expect(s.centerPanes[0].tabIds).toEqual(['a', 'file-p1/c.txt'])
+    expect(s.centerPanes[1].tabIds).toEqual(['b'])
+    expect(s.activePaneId).toBe(CENTER_PANE_1)
+    expect(s.centerPaneAxis).toBe('column')
+  })
+
+  it('openInOtherPane: уже открытая вкладка с axis/placement — перенос и смена оси/порядка', () => {
+    useUIStore.getState().openTab(tab('a'))
+    useUIStore.getState().openTab(tab('b'))
+
+    useUIStore.getState().openInOtherPane(tab('b'), { axis: 'column', placement: 'before' })
+
+    const s = useUIStore.getState()
+    expect(s.centerPanes.map((p) => p.id)).toEqual([CENTER_PANE_2, CENTER_PANE_1])
+    expect(s.centerPanes[0].tabIds).toEqual(['b'])
+    expect(s.centerPanes[1].tabIds).toEqual(['a'])
+    expect(s.activePaneId).toBe(CENTER_PANE_2)
+    expect(s.activeCenterTabId).toBe('b')
+    expect(s.centerPaneAxis).toBe('column')
+    expect(s.centerTabs).toHaveLength(2)
+  })
+
+  it('openInOtherPane: уже открытая вкладка в двух секциях с axis меняет ось', () => {
+    useUIStore.getState().openTab(tab('a'))
+    useUIStore.getState().openTab(tab('b'))
+    useUIStore.getState().splitPane('b')
+    // pane-1 [a], pane-2 [b], активна pane-2
+
+    useUIStore.getState().openInOtherPane(tab('b'), { axis: 'column' })
+
+    const s = useUIStore.getState()
+    // Вкладка перенеслась в соседнюю (pane-1), но секция осталась одна — axis=row.
+    expect(s.centerPanes).toEqual([
+      { id: CENTER_PANE_1, tabIds: ['a', 'b'], activeTabId: 'b' },
+    ])
+    expect(s.centerPaneAxis).toBe('row')
   })
 
   it('chat с sessionId снимает выделение проекта, файловая вкладка — сохраняет', () => {

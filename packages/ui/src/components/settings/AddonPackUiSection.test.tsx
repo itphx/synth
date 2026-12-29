@@ -294,4 +294,46 @@ describe('AddonPackUiSection — панели UI и адрес UI (PROP-165 §3)
     })
     expect(right.getAttribute('aria-pressed')).toBe('true')
   })
+
+  it('singleTab: подпись-пояснение, pin только у entry-панели, «Открыть» — одна вкладка addon-<pack> (navigate)', async () => {
+    const singlePack: PackInstallation = {
+      ...PACK,
+      ui: { ...PACK.ui!, singleTab: true },
+    }
+    const { container } = await renderSection({ pack: singlePack })
+
+    const hint = byTestId(container, 'addons-pack-ui-single-tab-synth-media')
+    expect(hint).toBeTruthy()
+    expect(hint?.textContent).toContain(enDict['addons.packs.ui.singleTabHint'])
+    // Закрепление — только у entry-панели (drafts), у остальных не дублируется.
+    expect(byTestId(container, 'addons-pack-ui-pin-group-synth-media-drafts')).toBeTruthy()
+    expect(byTestId(container, 'addons-pack-ui-pin-group-synth-media-ideas')).toBeNull()
+
+    // Открытие «Идеи» → единственная вкладка addon-synth-media с panelId ideas.
+    const openIdeas = byTestId(container, 'addons-pack-ui-open-synth-media-ideas')!
+    await act(async () => {
+      openIdeas.click()
+    })
+    await flush()
+    let tabs = useUIStore.getState().centerTabs
+    expect(tabs).toHaveLength(1)
+    expect(tabs[0]).toEqual({
+      id: 'addon-synth-media',
+      type: 'addon-panel',
+      title: 'Идеи',
+      data: { addonPack: 'synth-media', addonPanelId: 'ideas', projectId: undefined },
+    })
+
+    // Глубинная ссылка на другую панель (navigate) меняет раздел той же вкладки.
+    const openDrafts = byTestId(container, 'addons-pack-ui-open-synth-media-drafts')!
+    await act(async () => {
+      openDrafts.click()
+    })
+    await flush()
+    tabs = useUIStore.getState().centerTabs
+    expect(tabs).toHaveLength(1)
+    expect(tabs[0]!.id).toBe('addon-synth-media')
+    expect(tabs[0]!.title).toBe('Черновики')
+    expect(tabs[0]!.data.addonPanelId).toBe('drafts')
+  })
 })

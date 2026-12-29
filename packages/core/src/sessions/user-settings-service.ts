@@ -67,7 +67,7 @@ function isAddonRailPinSide(value: unknown): value is AddonRailPinSide {
 }
 
 /**
- * Нормализация закреплений панелей аддонов (ADR-166 §3): только валидные
+ * Нормализация закреплений панелей аддонов (ADR-166 §5): только валидные
  * записи (`pack` — имя пака, `panel` — kebab-case id панели, `side` — enum),
  * дедупликация по `pack+panel` (первая запись побеждает), порядок сохранён,
  * потолок 500. `undefined` — значение невалидно (не массив) → поле не пишется.
@@ -137,7 +137,7 @@ export class UserSettingsService {
     const next: UserSettingsDoc = { ...base };
     next.pinnedSessions = normalizeList(patch.pinnedSessions) ?? [];
     next.favoriteProjects = normalizeList(patch.favoriteProjects) ?? [];
-    // ADR-166 §3: пины рейки — отсутствие поля в патче список не меняет;
+    // ADR-166 §5: пины рейки — отсутствие поля в патче список не меняет;
     // семантику замены задаёт HTTP-граница (`wireToDoc`: отсутствующее поле → []).
     if (patch.addonRailPins !== undefined) {
       next.addonRailPins = normalizeAddonRailPins(patch.addonRailPins) ?? [];

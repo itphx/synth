@@ -22,11 +22,13 @@ import { useAddonUiCatalog } from '@/hooks/useAddonUiCatalog'
 import { useActiveProject } from '@/hooks/useActiveProject'
 import { getDeviceType } from '@/lib/device'
 import {
+  addonProxyBase,
   buildAddonPanelUrl,
   createAddonBridge,
   resolveAddonTheme,
   scopeAddonContext,
 } from '@/lib/addonBridge'
+import { useInstanceCapabilitiesStore } from '@/stores/instanceCapabilitiesStore'
 import { sessionChatTab } from '@/lib/chatTabs'
 import { openFileTab } from '@/lib/fileTabs'
 import { useUIStore, type CenterTab } from '@/stores/useUIStore'
@@ -73,6 +75,8 @@ export function AddonPanelTab({ tab }: { tab: CenterTab }) {
 
   const [phase, setPhase] = useState<'checking' | 'ready' | 'error'>('checking')
   const [panelUrl, setPanelUrl] = useState<string | null>(null)
+  /** URL для новой вкладки: hosted-режим без `embed` (не iframe). */
+  const [externalUrl, setExternalUrl] = useState<string | null>(null)
   const iframeRef = useRef<HTMLIFrameElement>(null)
   /** Номер последней проверки: ответ устаревшего запроса игнорируется. */
   const checkSeq = useRef(0)
@@ -84,14 +88,27 @@ export function AddonPanelTab({ tab }: { tab: CenterTab }) {
     if (!pack || !panel || !pack.configured) return
     const seq = ++checkSeq.current
     setPhase('checking')
+    const theme = resolveAddonTheme()
+    const device = getDeviceType()
+    const scope_ = panel.scope ?? 'global'
     const url = buildAddonPanelUrl(pack.name, panel.path, {
-      theme: resolveAddonTheme(),
-      device: getDeviceType(),
-      scope: panel.scope ?? 'global',
+      theme,
+      device,
+      scope: scope_,
       projectId,
       sessionId,
     })
     setPanelUrl(url)
+    setExternalUrl(
+      buildAddonPanelUrl(pack.name, panel.path, {
+        theme,
+        device,
+        scope: scope_,
+        projectId,
+        sessionId,
+        embed: false,
+      }),
+    )
     try {
       // Хэш (`#/drafts`) в HTTP-запрос не попадает — проверяем базу панели.
       const response = await fetch(url, {
@@ -125,6 +142,7 @@ export function AddonPanelTab({ tab }: { tab: CenterTab }) {
   useEffect(() => {
     if (!configured) {
       setPanelUrl(null)
+      setExternalUrl(null)
       return
     }
     void runCheckRef.current()
@@ -179,19 +197,24 @@ export function AddonPanelTab({ tab }: { tab: CenterTab }) {
   // через `MutationObserver` класса на `<html>` (`dark`/`light`).
   useEffect(() => {
     const iframe = iframeRef.current
-    if (phase !== 'ready' || !iframe || !panelUrl || !panel) return
+    if (phase !== 'ready' || !iframe || !panelUrl || !panel || !pack) return
     const bridge = createAddonBridge({
       iframe,
-      getContext: () =>
-        scopeAddonContext(
+      getContext: () => {
+        // Версия хоста — только если мета уже загружена (без нового запроса).
+        const hostVersion = useInstanceCapabilitiesStore.getState().capabilities?.version
+        return scopeAddonContext(
           scope,
           {
+            base: addonProxyBase(pack.name),
+            ...(hostVersion ? { hostVersion } : {}),
             theme: resolveAddonTheme(),
             locale: useI18nStore.getState().locale,
             device: getDeviceType(),
           },
           { projectId, sessionId },
-        ),
+        )
+      },
       onNavigate: handleNavigate,
       onToast: handleToast,
     })
@@ -204,7 +227,7 @@ export function AddonPanelTab({ tab }: { tab: CenterTab }) {
       observer.disconnect()
       bridge.dispose()
     }
-  }, [phase, panelUrl, panel, scope, projectId, sessionId, handleNavigate, handleToast])
+  }, [phase, panelUrl, panel, pack, scope, projectId, sessionId, handleNavigate, handleToast])
 
   // 1. Каталог UI-панелей ещё грузится / ошибка загрузки.
   if (catalog === null) {
@@ -258,11 +281,17 @@ export function AddonPanelTab({ tab }: { tab: CenterTab }) {
           <Button variant="primary" size="sm" onClick={() => void runCheckRef.current()}>
             {t('addons.panel.retry')}
           </Button>
-          {panelUrl && (
+          {(externalUrl ?? panelUrl) && (
             <Button
               variant="outline-muted"
               size="sm"
-              onClick={() => window.open(panelUrl, '_blank', 'noopener,noreferrer')}
+              onClick={() =>
+                window.open(
+                  externalUrl ?? panelUrl ?? '',
+                  '_blank',
+                  'noopener,noreferrer',
+                )
+              }
             >
               {t('addons.panel.openExternal')}
             </Button>

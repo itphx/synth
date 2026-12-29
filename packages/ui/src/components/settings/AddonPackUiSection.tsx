@@ -80,6 +80,8 @@ export function AddonPackUiSection({ pack, canManage, onChanged }: AddonPackUiSe
   )
 
   const panels = pack.ui?.panels ?? []
+  const singleTab = pack.ui?.singleTab === true
+  const entryPanelId = panels[0]?.id
 
   return (
     <div
@@ -87,6 +89,15 @@ export function AddonPackUiSection({ pack, canManage, onChanged }: AddonPackUiSe
       data-testid={`addons-pack-ui-${pack.name}`}
     >
       <p className="text-xs font-medium text-foreground">{t('addons.packs.ui.title')}</p>
+
+      {singleTab && panels.length > 0 && (
+        <p
+          className="text-xs text-muted-foreground"
+          data-testid={`addons-pack-ui-single-tab-${pack.name}`}
+        >
+          {t('addons.packs.ui.singleTabHint')}
+        </p>
+      )}
 
       {panels.length === 0 ? (
         <p className="text-xs text-muted-foreground" data-testid={`addons-pack-ui-empty-${pack.name}`}>
@@ -108,39 +119,43 @@ export function AddonPackUiSection({ pack, canManage, onChanged }: AddonPackUiSe
               <span className={cn(BADGE, 'bg-muted text-muted-foreground')}>
                 {panel.scope ?? 'global'}
               </span>
-              <div
-                role="group"
-                aria-label={t('addons.packs.ui.pin.label')}
-                className="flex items-center gap-0.5"
-                data-testid={`addons-pack-ui-pin-group-${pack.name}-${panel.id}`}
-              >
-                {PIN_OPTIONS.map((option) => {
-                  const current =
-                    resolveAddonRailSide(addonRailPins, pack.name, panel.id) === option.side
-                  return (
-                    <button
-                      key={option.side}
-                      type="button"
-                      aria-pressed={current}
-                      title={t(option.labelKey)}
-                      data-testid={`addons-pack-ui-pin-${pack.name}-${panel.id}-${option.side}`}
-                      onClick={() => void setAddonRailPin(pack.name, panel.id, option.side)}
-                      className={cn(
-                        'rounded px-1.5 py-0.5 text-[0.625rem] transition-colors',
-                        current
-                          ? 'bg-primary/15 text-foreground'
-                          : 'text-muted-foreground hover:bg-interactive-hover hover:text-foreground',
-                      )}
-                    >
-                      {t(option.labelKey)}
-                    </button>
-                  )
-                })}
-              </div>
+              {(!singleTab || panel.id === entryPanelId) && (
+                <div
+                  role="group"
+                  aria-label={t('addons.packs.ui.pin.label')}
+                  className="flex items-center gap-0.5"
+                  data-testid={`addons-pack-ui-pin-group-${pack.name}-${panel.id}`}
+                >
+                  {PIN_OPTIONS.map((option) => {
+                    const current =
+                      resolveAddonRailSide(addonRailPins, pack.name, panel.id) === option.side
+                    return (
+                      <button
+                        key={option.side}
+                        type="button"
+                        aria-pressed={current}
+                        title={t(option.labelKey)}
+                        data-testid={`addons-pack-ui-pin-${pack.name}-${panel.id}-${option.side}`}
+                        onClick={() => void setAddonRailPin(pack.name, panel.id, option.side)}
+                        className={cn(
+                          'rounded px-1.5 py-0.5 text-[0.625rem] transition-colors',
+                          current
+                            ? 'bg-primary/15 text-foreground'
+                            : 'text-muted-foreground hover:bg-interactive-hover hover:text-foreground',
+                        )}
+                      >
+                        {t(option.labelKey)}
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
               <Button
                 variant="outline-primary"
                 size="sm"
-                onClick={() => openAddonPanel(pack.name, panel)}
+                onClick={() =>
+                  openAddonPanel(pack.name, panel, { singleTab, navigate: true })
+                }
                 data-testid={`addons-pack-ui-open-${pack.name}-${panel.id}`}
               >
                 <Icon name="layout-column-fill" className="size-3.5" />

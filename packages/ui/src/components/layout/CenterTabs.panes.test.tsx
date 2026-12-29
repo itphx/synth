@@ -103,6 +103,7 @@ beforeEach(() => {
     'pane-1',
     [tab('a', 'A'), tab('b', 'B'), tab('c', 'C')],
   )
+  useUIStore.setState({ centerPaneAxis: 'row' })
 })
 
 afterEach(async () => {
@@ -205,10 +206,10 @@ describe('CenterTabs по paneId (PROP-165)', () => {
     const menu = container.querySelector('[data-testid="center-tab-menu"]') as HTMLElement
     expect(menu).not.toBeNull()
     const labels = [...menu.querySelectorAll('[role="menuitem"]')].map((b) => b.textContent)
-    expect(labels).toEqual(['Move to column on the right', 'Close tab'])
+    expect(labels).toEqual([enDict['center.moveToPaneRight'], 'Close tab'])
 
     const openOther = [...menu.querySelectorAll('[role="menuitem"]')].find(
-      (b) => b.textContent === 'Move to column on the right',
+      (b) => b.textContent === enDict['center.moveToPaneRight'],
     ) as HTMLButtonElement
     await act(async () => {
       openOther.click()
@@ -228,9 +229,31 @@ describe('CenterTabs по paneId (PROP-165)', () => {
     })
     const menu = container.querySelector('[data-testid="center-tab-menu"]') as HTMLElement
     const labels = [...menu.querySelectorAll('[role="menuitem"]')].map((b) => b.textContent)
-    expect(labels[0]).toBe('Move to column on the left')
+    expect(labels[0]).toBe(enDict['center.moveToPaneLeft'])
     // Иконка направленного переноса — svg внутри первого пункта.
     expect(menu.querySelector('[role="menuitem"] svg')).not.toBeNull()
+  })
+
+  it('при column подписи направленного переноса — «ниже/выше»', async () => {
+    useUIStore.setState({ centerPaneAxis: 'column' })
+    const left = await renderTabs('pane-1')
+    const tabA = left.querySelector('[data-tab-id="a"]') as HTMLElement
+    await act(async () => {
+      tabA.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 10, clientY: 20 }))
+    })
+    const menuLeft = left.querySelector('[data-testid="center-tab-menu"]') as HTMLElement
+    const leftLabels = [...menuLeft.querySelectorAll('[role="menuitem"]')].map((b) => b.textContent)
+    expect(leftLabels[0]).toBe(enDict['center.moveToPaneDown'])
+    expect(menuLeft.querySelector('[role="menuitem"] svg')).not.toBeNull()
+
+    const right = await renderTabs('pane-2')
+    const tabC = right.querySelector('[data-tab-id="c"]') as HTMLElement
+    await act(async () => {
+      tabC.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 10, clientY: 20 }))
+    })
+    const menuRight = right.querySelector('[data-testid="center-tab-menu"]') as HTMLElement
+    const rightLabels = [...menuRight.querySelectorAll('[role="menuitem"]')].map((b) => b.textContent)
+    expect(rightLabels[0]).toBe(enDict['center.moveToPaneUp'])
   })
 
   it('контекстное меню второй колонки содержит «Закрыть колонку»', async () => {
@@ -243,10 +266,10 @@ describe('CenterTabs по paneId (PROP-165)', () => {
 
     const menu = container.querySelector('[data-testid="center-tab-menu"]') as HTMLElement
     const labels = [...menu.querySelectorAll('[role="menuitem"]')].map((b) => b.textContent)
-    expect(labels).toContain('Close column')
+    expect(labels).toContain('Close section')
 
     const closePaneBtn = [...menu.querySelectorAll('[role="menuitem"]')].find(
-      (b) => b.textContent === 'Close column',
+      (b) => b.textContent === 'Close section',
     ) as HTMLButtonElement
     await act(async () => {
       closePaneBtn.click()
@@ -284,13 +307,60 @@ describe('CenterTabs по paneId (PROP-165)', () => {
     const menu = container.querySelector('[data-testid="center-tab-menu"]') as HTMLElement
     const labels = [...menu.querySelectorAll('[role="menuitem"]')].map((b) => b.textContent)
     expect(labels).toEqual([
-      'Move to column on the right',
+      enDict['center.moveToPaneRight'],
       enDict['panelRail.pin.left'],
       enDict['panelRail.pin.right'],
       enDict['panelRail.pin.none'],
       'Close tab',
     ])
 
+    const pinRight = [...menu.querySelectorAll('[role="menuitem"]')].find(
+      (b) => b.textContent === enDict['panelRail.pin.right'],
+    ) as HTMLButtonElement
+    await act(async () => {
+      pinRight.click()
+    })
+    expect(pinSpy).toHaveBeenCalledWith('synth-media', 'drafts', 'right')
+    pinSpy.mockRestore()
+  })
+
+  it('singleTab-пак: pin из меню вкладки — по entry-панели (panels[0])', async () => {
+    usePacksStore.setState({
+      uiCatalog: [
+        {
+          name: 'synth-media',
+          version: '1.0.0',
+          configured: true,
+          singleTab: true,
+          panels: [
+            { id: 'drafts', title: 'Черновики' },
+            { id: 'ideas', title: 'Идеи' },
+          ],
+        },
+      ],
+    })
+    setPanes(
+      [{ id: 'pane-1', tabIds: ['a'], activeTabId: 'a' }],
+      'pane-1',
+      [
+        {
+          id: 'addon-synth-media',
+          type: 'addon-panel',
+          title: 'Идеи',
+          data: { addonPack: 'synth-media', addonPanelId: 'ideas' },
+        },
+      ],
+    )
+    const pinSpy = vi
+      .spyOn(useUserSettingsStore.getState(), 'setAddonRailPin')
+      .mockResolvedValue()
+    const container = await renderTabs('pane-1')
+    const tabEl = container.querySelector('[data-tab-id="addon-synth-media"]') as HTMLElement
+
+    await act(async () => {
+      tabEl.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 10, clientY: 20 }))
+    })
+    const menu = container.querySelector('[data-testid="center-tab-menu"]') as HTMLElement
     const pinRight = [...menu.querySelectorAll('[role="menuitem"]')].find(
       (b) => b.textContent === enDict['panelRail.pin.right'],
     ) as HTMLButtonElement

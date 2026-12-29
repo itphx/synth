@@ -82,6 +82,7 @@ import { CENTER_PANE_1, CENTER_PANE_2 } from '@/stores/centerTabs'
 const roots: Array<{ root: Root; container: HTMLElement }> = []
 
 const OPEN_IN_OTHER_PANE = 'center.moveToPaneRight'
+const OPEN_BELOW = 'center.openBelow'
 
 async function renderTree(): Promise<HTMLElement> {
   const container = document.createElement('div')
@@ -127,6 +128,8 @@ beforeEach(() => {
     centerPanes: [{ id: CENTER_PANE_1, tabIds: ['file-p1/existing.txt'], activeTabId: 'file-p1/existing.txt' }],
     activePaneId: CENTER_PANE_1,
     centerPaneRatio: 0.5,
+    centerPaneAxis: 'row',
+    centerPaneColumnRatio: 0.5,
   })
   useFilesStore.setState({
     treesByProject: {
@@ -203,5 +206,29 @@ describe('FilesTab — «Открыть в соседней колонке» (PR
     const labels = menuItems().map((b) => (b.textContent ?? '').trim())
     expect(labels).toContain('file.move')
     expect(labels).not.toContain(OPEN_IN_OTHER_PANE)
+    expect(labels).not.toContain(OPEN_BELOW)
+  })
+
+  it('«Открыть внизу» открывает файл во второй секции по вертикальной оси', async () => {
+    const container = await renderTree()
+
+    await openNodeMenu(container, 'p1::a.txt')
+    expect(menuItems().map((b) => (b.textContent ?? '').trim())).toContain(OPEN_BELOW)
+
+    const item = menuItems().find((b) => (b.textContent ?? '').trim() === OPEN_BELOW)!
+    await act(async () => {
+      item.click()
+    })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+
+    const s = useUIStore.getState()
+    expect(s.centerPanes).toEqual([
+      { id: CENTER_PANE_1, tabIds: ['file-p1/existing.txt'], activeTabId: 'file-p1/existing.txt' },
+      { id: CENTER_PANE_2, tabIds: ['file-p1/a.txt'], activeTabId: 'file-p1/a.txt' },
+    ])
+    expect(s.activePaneId).toBe(CENTER_PANE_2)
+    expect(s.centerPaneAxis).toBe('column')
   })
 })

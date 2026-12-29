@@ -1,10 +1,11 @@
-import { useMemo } from 'react'
+import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { useDroppable } from '@dnd-kit/core'
 
 import { useUIStore } from '@/stores/useUIStore'
 import { normalizeCenterPanes } from '@/stores/centerTabs'
 import { useI18n } from '@/lib/i18n'
 import { cn } from '@/lib/utils'
+import { PANE_DROP_EDGE_BOTTOM_PREFIX, PANE_DROP_EDGE_TOP_PREFIX } from '@/lib/centerLayout'
 import { SynthLogo } from '../ui/SynthLogo'
 import { CenterTabs } from './CenterTabs'
 import { CENTER_TAB_TYPES } from './centerTabTypes'
@@ -35,9 +36,15 @@ function EmptyState() {
 interface CenterPanelProps {
   /** Колонка, чью активную вкладку рендерить (по умолчанию — активная). */
   paneId?: string
+  /**
+   * Подсвечивать ли активную секцию. По умолчанию — когда секций две
+   * (виден вертикальный/горизонтальный сплит); на телефоне и при одной секции
+   * подсветки нет (решение владельца 2026-12-29, pane-strict).
+   */
+  showActiveHighlight?: boolean
 }
 
-export function CenterPanel({ paneId }: CenterPanelProps) {
+export function CenterPanel({ paneId, showActiveHighlight }: CenterPanelProps) {
   const centerTabs = useUIStore((s) => s.centerTabs)
   const centerPanes = useUIStore((s) => s.centerPanes)
   const activePaneId = useUIStore((s) => s.activePaneId)
@@ -55,18 +62,69 @@ export function CenterPanel({ paneId }: CenterPanelProps) {
     : undefined
   const isActivePane = pane?.id === norm.activePaneId
 
-  // Зона сброса для переноса вкладки из соседней колонки (общий DndContext).
+  // Фокус секции: `activePaneId` — источник контекста правой/левой панели
+  // (через производный `activeCenterTabId`). Клик или фокус внутри содержимого
+  // секции переводит активность на неё. Секция уже активна — стор не трогаем
+  // (иначе лишний setState на каждый клик).
+  const sectionRef = useRef<HTMLElement>(null)
+  const paneKey = pane?.id
+  const activatePane = useCallback(() => {
+    if (!paneKey) return
+    const state = useUIStore.getState()
+    if (state.activePaneId === paneKey) return
+    state.setActivePane(paneKey)
+  }, [paneKey])
+
+  // Фокус внутри iframe приходит в родительский документ событием `focusin`
+  // на элементе `iframe` (его ловит `onFocusCapture` секции ниже) — страховка
+  // на `window`-`blur`: если активный элемент стал iframe внутри этой секции.
+  // Слушатель ограничен своей секцией и снимается при размонтировании.
+  useEffect(() => {
+    const section = sectionRef.current
+    if (!section) return
+    const onWindowBlur = () => {
+      const active = document.activeElement
+      if (!active || active.tagName !== 'IFRAME') return
+      if (!section.contains(active)) return
+      activatePane()
+    }
+    window.addEventListener('blur', onWindowBlur)
+    return () => window.removeEventListener('blur', onWindowBlur)
+  }, [activatePane])
+
+  // Зона сброса для переноса вкладки из соседней секции (общий DndContext).
   const { setNodeRef: setDropRef, isOver } = useDroppable({
     id: `pane-drop:${pane?.id ?? 'none'}`,
     disabled: !sharedDnd,
   })
+  // Кромки содержимого — только при одной секции (сброс создаёт вторую
+  // вертикальную секцию сверху/снизу).
+  const singlePane = norm.centerPanes.length === 1
+  const edgePaneId = pane?.id ?? 'none'
+  const topEdgeId = `${PANE_DROP_EDGE_TOP_PREFIX}${edgePaneId}`
+  const bottomEdgeId = `${PANE_DROP_EDGE_BOTTOM_PREFIX}${edgePaneId}`
+  const { setNodeRef: setTopEdgeRef, isOver: isTopEdgeOver } = useDroppable({
+    id: topEdgeId,
+    disabled: !sharedDnd || !singlePane,
+  })
+  const { setNodeRef: setBottomEdgeRef, isOver: isBottomEdgeOver } = useDroppable({
+    id: bottomEdgeId,
+    disabled: !sharedDnd || !singlePane,
+  })
 
   const def = activeTab ? CENTER_TAB_TYPES[activeTab.type] : undefined
   const content = activeTab && def ? def.render(activeTab) : <EmptyState />
+  // Подсветка активной секции: только когда секций действительно две и
+  // активная секция видна (на телефоне показывается одна — подсветка не нужна).
+  const highlight = isActivePane && (showActiveHighlight ?? !singlePane)
 
   return (
     <section
+      ref={sectionRef}
       data-pane-panel={pane?.id}
+      data-pane-active={isActivePane ? 'true' : 'false'}
+      onPointerDownCapture={activatePane}
+      onFocusCapture={activatePane}
       className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
     >
       <CenterTabs paneId={pane?.id} />
@@ -80,6 +138,35 @@ export function CenterPanel({ paneId }: CenterPanelProps) {
         {content}
         {/* Плавающая панель поиска поверх контента (любая вкладка) — одна на область. */}
         {isActivePane && <ChatSearchLayer />}
+        {/* Акцентная линия по верхнему краю содержимого активной секции:
+            абсолютная, не сдвигает layout и не перехватывает события. */}
+        {highlight && (
+          <div
+            data-pane-active-highlight
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 top-0 z-10 h-0.5 bg-primary/60"
+          />
+        )}
+        {singlePane && (
+          <>
+            <div
+              ref={setTopEdgeRef}
+              data-pane-drop-edge={topEdgeId}
+              className={cn(
+                'pointer-events-none absolute inset-x-0 top-0 z-20 h-6',
+                isTopEdgeOver && sharedDnd && 'bg-primary/10 ring-2 ring-inset ring-primary/40',
+              )}
+            />
+            <div
+              ref={setBottomEdgeRef}
+              data-pane-drop-edge={bottomEdgeId}
+              className={cn(
+                'pointer-events-none absolute inset-x-0 bottom-0 z-20 h-6',
+                isBottomEdgeOver && sharedDnd && 'bg-primary/10 ring-2 ring-inset ring-primary/40',
+              )}
+            />
+          </>
+        )}
       </div>
     </section>
   )

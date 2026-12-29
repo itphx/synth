@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { packManifestSchema, normalizePackProvides, validatePackManifest } from './pack.js';
+import { packUiProvidesSchema, validatePackUiProvides } from './pack-ui.js';
 
 describe('PROP-165 §3: provides.ui — UI-панели аддона', () => {
   const baseUi = {
@@ -75,6 +76,39 @@ describe('PROP-165 §3: provides.ui — UI-панели аддона', () => {
     expect('ui' in normalizePackProvides({})).toBe(false);
     const normalized = normalizePackProvides({ ui: { panels: [{ id: 'p', title: 'P' }] } });
     expect(normalized.ui?.basePath).toBe('/');
+    expect(normalized.ui?.singleTab).toBe(false);
     expect(normalized.ui?.panels).toHaveLength(1);
+  });
+
+  it('singleTab: по умолчанию false, true принимается, не-булево отвергается', () => {
+    const def = packUiProvidesSchema.parse({ panels: [{ id: 'home', title: 'Дом' }] });
+    expect(def.singleTab).toBe(false);
+
+    const on = packUiProvidesSchema.parse({
+      singleTab: true,
+      panels: [{ id: 'home', title: 'Дом' }],
+    });
+    expect(on.singleTab).toBe(true);
+
+    for (const bad of ['yes', 1, null, {}]) {
+      expect(packUiProvidesSchema.safeParse({ singleTab: bad, panels: [] }).success).toBe(false);
+      const problems = validatePackUiProvides({ singleTab: bad, panels: [] });
+      expect(problems.some((p) => p.includes('singleTab'))).toBe(true);
+    }
+  });
+
+  it('манифест с provides.ui.singleTab проходит validatePackUiProvides и парсинг', () => {
+    const manifest = withUi({
+      basePath: '/',
+      singleTab: true,
+      panels: [
+        { id: 'drafts', title: 'Черновики' },
+        { id: 'ideas', title: 'Идеи' },
+      ],
+    });
+    expect(validatePackUiProvides(manifest.provides.ui)).toEqual([]);
+    expect(validatePackManifest(manifest)).toEqual([]);
+    const parsed = packManifestSchema.parse(manifest);
+    expect(parsed.provides.ui?.singleTab).toBe(true);
   });
 });
