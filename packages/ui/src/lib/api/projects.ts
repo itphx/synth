@@ -3,7 +3,13 @@
 import type { ProjectMcpSettings } from '@itphx/synth-shared'
 // Типы плана — из subpath `/types` (value-импорты из корня `@itphx/synth-shared`
 // запрещены: корень тянет `node:fs` в бандл UI).
-import type { PlanDependency, PlanItem, ProjectPlan } from '@itphx/synth-shared/types'
+import type {
+  PlanDependency,
+  PlanItem,
+  ProjectPlan,
+  ReasoningLevel,
+  SessionMode,
+} from '@itphx/synth-shared/types'
 import type { EntityOrigin } from './common'
 import type { GitRepoConfigData } from './git'
 import type { UserSettingsResponse } from './user-settings'
@@ -130,6 +136,10 @@ export interface ProjectLlmState {
   defaultAgent?: string
   /** Модель по умолчанию: пара обязательна целиком. */
   defaultModel?: ProjectLlmPair
+  /** Уровень размышлений по умолчанию для новых сессий проекта. */
+  defaultReasoningLevel?: ReasoningLevel
+  /** Режим сессии по умолчанию (`plan`/`act`/`yolo`) для новых сессий проекта. */
+  defaultMode?: SessionMode
   /** Непустой список — только эти агенты разрешены в проекте. */
   allowedAgents?: string[]
   /** Непустой список — только эти пары разрешены в проекте. */
@@ -140,13 +150,18 @@ export interface ProjectLlmState {
  * Тело изменения `llm` (`PATCH/PUT /projects/:id`).
  *
  * Семантика сброса — как у `executor`: `null` у `defaultAgent`/`defaultModel`
- * снимает дефолт, `[]`/`null` у списков — «ограничения нет», отсутствующее
- * поле значение **не меняет** (сервер мержит поверх текущей секции). Дефолт
- * обязан входить в собственный allowlist — иначе `400 VALIDATION_ERROR`.
+ * (и новых умолчаний `defaultReasoningLevel`/`defaultMode`) снимает дефолт,
+ * `[]`/`null` у списков — «ограничения нет», отсутствующее поле значение **не
+ * меняет** (сервер мержит поверх текущей секции). Дефолт обязан входить в
+ * собственный allowlist — иначе `400 VALIDATION_ERROR`.
  */
 export interface ProjectLlmUpdate {
   defaultAgent?: string | null
   defaultModel?: ProjectLlmPair | null
+  /** `null` — снять умолчание (уровень — как у модели). */
+  defaultReasoningLevel?: ReasoningLevel | null
+  /** `null` — снять умолчание (режим — по умолчанию движка, `act`). */
+  defaultMode?: SessionMode | null
   allowedAgents?: string[] | null
   allowedModels?: ProjectLlmPair[] | null
 }

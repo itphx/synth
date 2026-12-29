@@ -1,8 +1,9 @@
 // п.13: секция «Модели и агенты» панели проекта.
 //
 // Что настраивается (`project.llm`):
-// - `defaultAgent` / `defaultModel` — дефолты для **новых** сессий проекта
-//   (приоритет при создании: явный запрос > дефолт проекта > дефолт инстанса);
+// - `defaultAgent` / `defaultModel` / `defaultReasoningLevel` / `defaultMode` —
+//   дефолты для **новых** сессий проекта (приоритет при создании: явный запрос >
+//   дефолт проекта > дефолт инстанса/движка);
 // - `allowedAgents` / `allowedModels` — allowlist проекта: непустой список
 //   разрешает только эти значения (`403 AGENT_FORBIDDEN`/`MODEL_FORBIDDEN` при
 //   нарушении), пустой/отсутствующий — «ограничения нет».
@@ -14,16 +15,24 @@
 // - модели — полный каталог (`useCatalogModels`, без `?project_id=`) — по той
 //   же причине: настраивать allowlist по его же пересечению бессмысленно.
 //
+// Контролы умолчаний — **те же**, что в области ввода (управляемый режим
+// `ModelSelector`/`AgentModeSelector`/`ReasoningLevelSelector`/`PlanActModeToggle`),
+// чтобы настройка проекта выглядела и работала так же, как выбор в чате.
+//
 // Запись — единственная секция тела `PATCH /projects/:id` (`llm`), как у
 // `executor`/`access`: чужие поля проекта не отправляются. Сервер мержит секцию
 // поверх текущей: `null` снимает дефолт, `[]` — «ограничения нет». Поле `llm`
 // **целиком** `null` сервер не принимает (схема ждёт объект), поэтому «сброс
-// секции» — это четыре пустых значения.
+// секции» — это пустые значения внутри неё.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { ReasoningLevel, SessionMode } from '@itphx/synth-shared/types'
 
-import { MultiSelectField, ModelPairSelect, SelectField } from '@/components/ui/settings'
-import { SelectContent, SelectItem } from '@/components/ui/select'
+import { MultiSelectField, SettingsField } from '@/components/ui/settings'
+import { AgentModeSelector } from '@/components/chat/AgentModeSelector'
+import { ModelSelector } from '@/components/chat/ModelSelector'
+import { PlanActModeToggle } from '@/components/chat/PlanActModeToggle'
+import { ReasoningLevelSelector } from '@/components/chat/ReasoningLevelSelector'
 import { useCatalogModels } from '@/hooks/useCatalogModels'
 import { useNotification } from '@/hooks/useNotification'
 import { usePanelSettingSave } from '@/hooks/usePanelSettingSave'
@@ -42,6 +51,10 @@ function pairKey(pair: ProjectLlmPair): string {
 interface LlmDraft {
   defaultAgent: string
   defaultModel: ProjectLlmPair | null
+  /** Уровень размышлений по умолчанию (`''` — не задано, как у модели). */
+  defaultReasoningLevel: ReasoningLevel | ''
+  /** Режим сессии по умолчанию (`''` — не задано, наследовать — `act`). */
+  defaultMode: SessionMode | ''
   allowedAgents: string[]
   allowedModels: ProjectLlmPair[]
 }
@@ -52,6 +65,8 @@ function draftOf(llm: ProjectData['llm']): LlmDraft {
     defaultModel: llm?.defaultModel
       ? { provider: llm.defaultModel.provider, model: llm.defaultModel.model }
       : null,
+    defaultReasoningLevel: llm?.defaultReasoningLevel ?? '',
+    defaultMode: llm?.defaultMode ?? '',
     allowedAgents: [...(llm?.allowedAgents ?? [])],
     allowedModels: (llm?.allowedModels ?? []).map((pair) => ({
       provider: pair.provider,
@@ -69,6 +84,8 @@ function llmDraftKey(draft: LlmDraft): string {
   return JSON.stringify([
     body.defaultAgent ?? '',
     body.defaultModel ? pairKey(body.defaultModel) : '',
+    body.defaultReasoningLevel ?? '',
+    body.defaultMode ?? '',
     [...(body.allowedAgents ?? [])].sort(),
     (body.allowedModels ?? []).map(pairKey).sort(),
   ])
@@ -106,6 +123,8 @@ export function projectLlmBody(draft: LlmDraft): ProjectLlmUpdate {
     defaultModel: draft.defaultModel
       ? { provider: draft.defaultModel.provider, model: draft.defaultModel.model }
       : null,
+    defaultReasoningLevel: draft.defaultReasoningLevel || null,
+    defaultMode: draft.defaultMode || null,
     allowedAgents,
     allowedModels,
   }
@@ -197,9 +216,9 @@ export interface ProjectLlmBlockProps {
 /**
  * Секция «Модели и агенты» панели проекта.
  *
- * Сохранение явное (кнопка), а не автосохранение: allowlist собирается из
- * нескольких списков, и отправлять его на каждый клик значит получить
- * десяток противоречивых состояний (сервер отверг бы промежуточные `400`).
+ * Сохранение — автосейв с debounce (`PROJECT_LLM_AUTOSAVE_DEBOUNCE_MS`): в тело
+ * `PATCH /projects/:id` уходит **только** секция `llm` целиком, а `null` снимает
+ * соответствующее умолчание; ошибки сервера показываются построчно в секции.
  */
 export function ProjectLlmBlock({ project, canManage, sessionId, onUpdated }: ProjectLlmBlockProps) {
   const { t } = useI18n()
@@ -254,7 +273,8 @@ export function ProjectLlmBlock({ project, canManage, sessionId, onUpdated }: Pr
     }
   }, [agentsRevision])
 
-  // Каталог моделей — общий (`useCatalogModels`), провайдеры — из стора.
+  // Каталог моделей — общий (`useCatalogModels`), провайдеры — из стора
+  // (`ReasoningLevelSelector` берёт из них тип провайдера для набора уровней).
   const catalogModels = useCatalogModels()
   const providers = useProvidersStore((s) => s.providers)
   const loadProviders = useProvidersStore((s) => s.loadProviders)
@@ -311,35 +331,6 @@ export function ProjectLlmBlock({ project, canManage, sessionId, onUpdated }: Pr
     if (draft.defaultModel) push(draft.defaultModel, false)
     return list.sort((a, b) => pairKey(a).localeCompare(pairKey(b)))
   }, [catalogModels, configured, draft.allowedModels, draft.defaultModel])
-
-  /** Модели выбранного провайдера (каскад «провайдер → модель»). */
-  const providerNames = useMemo(() => {
-    const names: string[] = []
-    const push = (name: string | undefined): void => {
-      const value = (name ?? '').trim()
-      if (!value || names.includes(value)) return
-      names.push(value)
-    }
-    for (const provider of providers) push(provider.name)
-    for (const model of catalogModels) push(model.provider)
-    if (draft.defaultModel) push(draft.defaultModel.provider)
-    if (configured?.defaultModel) push(configured.defaultModel.provider)
-    return names
-  }, [providers, catalogModels, draft.defaultModel, configured])
-
-  const modelsOfProvider = useMemo(() => {
-    const provider = draft.defaultModel?.provider ?? ''
-    const list: Array<{ name: string; provider?: string; enabled?: boolean }> = []
-    for (const model of catalogModels) {
-      if (provider && model.provider !== provider) continue
-      list.push({ name: model.name, provider: model.provider, enabled: model.enabled })
-    }
-    const current = draft.defaultModel
-    if (current && !list.some((item) => item.name === current.model)) {
-      list.push({ name: current.model, provider: current.provider, enabled: true })
-    }
-    return list
-  }, [catalogModels, draft.defaultModel])
 
   const searchedModels = useMemo(() => {
     const query = search.trim().toLowerCase()
@@ -402,6 +393,13 @@ export function ProjectLlmBlock({ project, canManage, sessionId, onUpdated }: Pr
     return () => clearTimeout(timer)
   }, [editKey])
 
+  /** Уровень размышлений по умолчанию (подпись read-only вида). */
+  const reasoningLabel = (level: ReasoningLevel | undefined): string =>
+    level ? t(`chat.reasoning.${level}`) : t('projectTab.llm.notSet')
+  /** Режим сессии по умолчанию (подпись read-only вида). */
+  const modeLabel = (mode: SessionMode | undefined): string =>
+    mode ? t(`chat.mode.${mode}`) : t('projectTab.llm.notSet')
+
   if (!canManage) {
     // Read-only вид: значения видны (человек понимает, почему селекты в чате
     // узкие), но контролов нет — менять секцию может владелец/LEAD/ADMIN.
@@ -419,6 +417,14 @@ export function ProjectLlmBlock({ project, canManage, sessionId, onUpdated }: Pr
               : t('projectTab.llm.notSet')
           }
           mono={!!configured?.defaultModel}
+        />
+        <ReadonlyRow
+          label={t('projectTab.llm.defaultReasoningLevel')}
+          value={reasoningLabel(configured?.defaultReasoningLevel)}
+        />
+        <ReadonlyRow
+          label={t('projectTab.llm.defaultMode')}
+          value={modeLabel(configured?.defaultMode)}
         />
         <ReadonlyRow
           label={t('projectTab.llm.allowedAgents')}
@@ -446,53 +452,76 @@ export function ProjectLlmBlock({ project, canManage, sessionId, onUpdated }: Pr
 
   return (
     <div className="flex min-w-0 flex-col gap-3" data-testid="project-llm">
-      {/* Агент по умолчанию: пусто — дефолт инстанса. */}
-      <SelectField
+      {/* Агент по умолчанию: тот же селектор, что в области ввода; пусто — дефолт инстанса. */}
+      <SettingsField
         label={t('projectTab.llm.defaultAgent')}
         tooltip={t('projectTab.llm.defaultAgentHint')}
-        value={draft.defaultAgent}
-        disabled={busy}
-        ariaLabel={t('projectTab.llm.defaultAgent')}
-        triggerTestId="project-llm-default-agent"
-        onValueChange={(value) => setDraft((prev) => ({ ...prev, defaultAgent: value }))}
       >
-        <SelectContent>
-          <SelectItem value="">{t('projectTab.llm.instanceDefault')}</SelectItem>
-          {agentOptions.map((option) => (
-            <SelectItem key={option.value} value={option.value}>
-              {option.label}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </SelectField>
+        <div className="flex min-w-0 items-center" data-testid="project-llm-default-agent-row">
+          <AgentModeSelector
+            value={draft.defaultAgent || null}
+            onChange={(value) => setDraft((prev) => ({ ...prev, defaultAgent: value ?? '' }))}
+            agentsScope="instance"
+            allowClear
+            placeholder={t('projectTab.llm.notSet')}
+            ariaLabel={t('projectTab.llm.defaultAgent')}
+            testId="project-llm-default-agent"
+            disabled={busy}
+          />
+        </div>
+      </SettingsField>
 
-      {/* Модель по умолчанию: каскад «провайдер → модель», пусто — не задано. */}
-      <ModelPairSelect
+      {/* Модель по умолчанию: селектор композера без проектного контекста
+          (полный каталог инстанса — чтобы выбрать модель вне текущего allowlist). */}
+      <SettingsField
         label={t('projectTab.llm.defaultModel')}
-        provider={draft.defaultModel?.provider ?? ''}
-        model={draft.defaultModel?.model ?? ''}
-        providers={providerNames.map((name) => ({ name }))}
-        models={modelsOfProvider}
-        providerLabel={t('projectTab.llm.notSet')}
-        modelLabel={t('projectTab.llm.modelNotSet')}
-        providerTooltip={t('projectTab.llm.defaultModelHint')}
-        providerTestId="project-llm-default-provider"
-        modelTestId="project-llm-default-model"
-        onProviderChange={(value) =>
-          setDraft((prev) => ({
-            ...prev,
-            // Смена провайдера сбрасывает модель: пара обязана быть согласованной.
-            defaultModel: value ? { provider: value, model: '' } : null,
-          }))
-        }
-        onModelChange={(value) =>
-          setDraft((prev) => {
-            const provider = prev.defaultModel?.provider ?? ''
-            if (!value || !provider) return { ...prev, defaultModel: null }
-            return { ...prev, defaultModel: { provider, model: value } }
-          })
-        }
-      />
+        tooltip={t('projectTab.llm.defaultModelHint')}
+      >
+        <div className="flex min-w-0 items-center" data-testid="project-llm-default-model-row">
+          <ModelSelector
+            value={draft.defaultModel}
+            onChange={(value) => setDraft((prev) => ({ ...prev, defaultModel: value }))}
+            allowClear
+            placeholder={t('projectTab.llm.modelNotSet')}
+            ariaLabel={t('projectTab.llm.defaultModel')}
+            testId="project-llm-default-model"
+            disabled={busy}
+          />
+        </div>
+      </SettingsField>
+
+      {/* Уровень размышлений по умолчанию: набор уровней — по типу провайдера
+          выбранной модели (не задан — глобальный выбор провайдера). */}
+      <SettingsField
+        label={t('projectTab.llm.defaultReasoningLevel')}
+        tooltip={t('projectTab.llm.defaultReasoningLevelHint')}
+      >
+        <div className="flex min-w-0 items-center" data-testid="project-llm-default-reasoning-level">
+          <ReasoningLevelSelector
+            value={draft.defaultReasoningLevel || null}
+            onChange={(value) =>
+              setDraft((prev) => ({ ...prev, defaultReasoningLevel: value ?? '' }))
+            }
+            providerName={draft.defaultModel?.provider}
+            allowClear
+          />
+        </div>
+      </SettingsField>
+
+      {/* Режим сессии по умолчанию: все три значения (plan/act/yolo). */}
+      <SettingsField
+        label={t('projectTab.llm.defaultMode')}
+        tooltip={t('projectTab.llm.defaultModeHint')}
+      >
+        <div className="flex min-w-0 items-center" data-testid="project-llm-default-mode">
+          <PlanActModeToggle
+            value={draft.defaultMode || null}
+            onChange={(value) => setDraft((prev) => ({ ...prev, defaultMode: value ?? '' }))}
+            allowClear
+            disabled={busy}
+          />
+        </div>
+      </SettingsField>
 
       {/* Разрешённые агенты: пусто — без ограничения. */}
       <MultiSelectField
