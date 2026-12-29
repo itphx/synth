@@ -370,6 +370,7 @@ export function TimerEditorDialog({
                 }
                 type="number"
                 min={1}
+                className="w-20 text-right"
                 id="timer-interval"
                 data-testid="timer-interval"
               />
@@ -391,6 +392,7 @@ export function TimerEditorDialog({
                 }
                 type="number"
                 min={1}
+                className="w-20 text-right"
                 id="timer-delay"
                 data-testid="timer-delay"
               />

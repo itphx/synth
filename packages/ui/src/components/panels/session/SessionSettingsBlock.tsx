@@ -255,7 +255,7 @@ export function SessionSettingsBlock({
                 value={askTimeoutSec}
                 onChange={(e) => setAskTimeoutSec(e.target.value)}
                 aria-label={t('sessionSettings.askTimeoutSeconds')}
-                className="w-24 shrink-0 text-right"
+                className="w-20 shrink-0 text-right"
               />
             </div>
           )}
@@ -281,7 +281,7 @@ export function SessionSettingsBlock({
               onChange={(e) => setMaxTokens(e.target.value)}
               aria-label={t('sessionSettings.maxTokens')}
               aria-invalid={maxTokensInvalid || undefined}
-              className={`w-24 shrink-0 text-right ${maxTokensInvalid ? 'border-destructive' : ''}`}
+              className={`w-20 shrink-0 text-right ${maxTokensInvalid ? 'border-destructive' : ''}`}
             />
           </div>
         </SettingGroup>
@@ -491,7 +491,7 @@ export function SessionSettingsBlock({
                           value={routingEscalationMinLength}
                           onChange={(e) => setRoutingEscalationMinLength(Number(e.target.value) || 1)}
                           aria-label={t('routing.escalation.minLength')}
-                          className="w-16 shrink-0 text-right"
+                          className="w-20 shrink-0 text-right"
                         />
                       </div>
                     </>

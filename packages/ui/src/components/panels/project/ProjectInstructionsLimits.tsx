@@ -341,38 +341,42 @@ export function ProjectInstructionsLimits({
 
       {LIMIT_FIELDS.map((field) => (
         <div key={field.key} className="flex min-w-0 flex-col gap-1">
-          <label
-            className="text-xs text-muted-foreground min-w-0 break-words"
-            htmlFor={`project-instructions-${field.key}`}
-          >
-            {t(field.labelKey)}
-          </label>
-          <PanelInput
-            id={`project-instructions-${field.key}`}
-            type="number"
-            inputMode="numeric"
-            min={PROJECT_INSTRUCTIONS_LIMITS_BOUNDS[field.key].min}
-            max={PROJECT_INSTRUCTIONS_LIMITS_BOUNDS[field.key].max}
-            step={1}
-            value={drafts[field.key] ?? String(values[field.key])}
-            onChange={(event) => {
-              const next = event.target.value
-              setDrafts((prev) => ({ ...prev, [field.key]: next }))
-              setFieldErrors((prev) => {
-                if (!(field.key in prev)) return prev
-                const copy = { ...prev }
-                delete copy[field.key]
-                return copy
-              })
-            }}
-            onBlur={() => handleNumberBlur(field.key)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') handleNumberBlur(field.key)
-            }}
-            disabled={busy}
-            aria-label={t(field.labelKey)}
-            data-testid={field.testId}
-          />
+          {/* Подпись слева — поле справа; ширина поля как у эталона вкладки «Контекст» (w-20). */}
+          <div className="flex min-w-0 items-center justify-between gap-2">
+            <label
+              className="text-xs text-muted-foreground min-w-0 break-words"
+              htmlFor={`project-instructions-${field.key}`}
+            >
+              {t(field.labelKey)}
+            </label>
+            <PanelInput
+              id={`project-instructions-${field.key}`}
+              type="number"
+              inputMode="numeric"
+              min={PROJECT_INSTRUCTIONS_LIMITS_BOUNDS[field.key].min}
+              max={PROJECT_INSTRUCTIONS_LIMITS_BOUNDS[field.key].max}
+              step={1}
+              value={drafts[field.key] ?? String(values[field.key])}
+              onChange={(event) => {
+                const next = event.target.value
+                setDrafts((prev) => ({ ...prev, [field.key]: next }))
+                setFieldErrors((prev) => {
+                  if (!(field.key in prev)) return prev
+                  const copy = { ...prev }
+                  delete copy[field.key]
+                  return copy
+                })
+              }}
+              onBlur={() => handleNumberBlur(field.key)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') handleNumberBlur(field.key)
+              }}
+              disabled={busy}
+              aria-label={t(field.labelKey)}
+              data-testid={field.testId}
+              className="w-20 shrink-0 text-right"
+            />
+          </div>
           <span className="text-[0.625rem] text-muted-foreground/60 min-w-0 break-words">
             {t(field.hintKey)}
           </span>
