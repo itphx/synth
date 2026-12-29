@@ -145,7 +145,8 @@ export function ProjectInstructionsLimits({
 
   const commit = useCallback(
     async (patch: Partial<Record<LimitKey, number>>) => {
-      if (!values || busy) return
+      // PROP-154: без права управления (в т.ч. архивный проект) в PUT не уходим.
+      if (!canManage || !values || busy) return
       const previous = values
       setSaving(Object.keys(patch)[0] ?? 'save')
       setActionError(null)
@@ -175,11 +176,11 @@ export function ProjectInstructionsLimits({
         setSaving(null)
       }
     },
-    [busy, notify, projectId, sessionId, t, values],
+    [busy, canManage, notify, projectId, sessionId, t, values],
   )
 
   const handleReset = useCallback(async () => {
-    if (busy) return
+    if (!canManage || busy) return
     const ok = await confirm({
       title: t('settings.confirm.resetTitle'),
       message: t('projectTab.instructionsLimits.resetConfirm'),
@@ -211,11 +212,11 @@ export function ProjectInstructionsLimits({
     } finally {
       setSaving(null)
     }
-  }, [busy, notify, projectId, sessionId, t])
+  }, [busy, canManage, notify, projectId, sessionId, t])
 
   const handleNumberBlur = useCallback(
     (key: LimitKey) => {
-      if (!values || busy) return
+      if (!canManage || !values || busy) return
       const raw = drafts[key]
       if (raw === undefined) return
       const parsed = parseLimitInput(key, raw)
@@ -245,7 +246,7 @@ export function ProjectInstructionsLimits({
       }
       void commit({ [key]: parsed.value })
     },
-    [busy, commit, drafts, t, values],
+    [busy, canManage, commit, drafts, t, values],
   )
 
   if (loadError) {

@@ -46,6 +46,8 @@ export interface ReasoningLevelSelectorProps {
   providerName?: string
   /** Пункт «Не задано» (`null`) в списке уровней (для проектного умолчания). */
   allowClear?: boolean
+  /** Заблокировано (архив/read-only): список не открывается, выбор не меняется. */
+  disabled?: boolean
 }
 
 export function ReasoningLevelSelector({
@@ -54,6 +56,7 @@ export function ReasoningLevelSelector({
   onChange,
   providerName,
   allowClear = false,
+  disabled = false,
 }: ReasoningLevelSelectorProps) {
   /** Управляемый режим: `onChange` задан — сессия не трогается. */
   const controlled = typeof onChange === 'function'
@@ -102,6 +105,7 @@ export function ReasoningLevelSelector({
   const closeSheet = useCallback(() => setOpen(false), [])
 
   const handleSelect = async (level: ReasoningLevel | null) => {
+    if (disabled) return
     if (level === currentLevel) {
       setOpen(false)
       return
@@ -186,7 +190,8 @@ export function ReasoningLevelSelector({
       >
         <button
           type="button"
-          className={`flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[0.6875rem] font-medium text-foreground hover:bg-interactive-hover transition-colors cursor-pointer${triggerOpen.className ? ` ${triggerOpen.className}` : ''}`}
+          disabled={disabled}
+          className={`flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[0.6875rem] font-medium text-foreground hover:bg-interactive-hover transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed${triggerOpen.className ? ` ${triggerOpen.className}` : ''}`}
           title={t('chat.reasoning.title')}
           aria-label={t('chat.reasoning.title')}
           aria-haspopup="menu"
@@ -232,7 +237,7 @@ export function ReasoningLevelSelector({
   }
 
   return (
-    <DropdownMenu.Root open={open} onOpenChange={setOpen}>
+    <DropdownMenu.Root open={open} onOpenChange={(next) => { if (!disabled) setOpen(next) }}>
       <div
         ref={frameRef}
         className="flex shrink-0 items-center gap-0.5 rounded-lg border border-border/80 bg-surface-subtle p-0.5"
@@ -240,7 +245,8 @@ export function ReasoningLevelSelector({
         <DropdownMenu.Trigger asChild>
           <button
             type="button"
-            className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[0.6875rem] font-medium text-foreground hover:bg-interactive-hover transition-colors cursor-pointer"
+            disabled={disabled}
+            className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[0.6875rem] font-medium text-foreground hover:bg-interactive-hover transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             title={t('chat.reasoning.title')}
             aria-label={t('chat.reasoning.title')}
           >

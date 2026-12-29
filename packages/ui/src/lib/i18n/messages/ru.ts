@@ -3132,7 +3132,7 @@ export const dict = {
   'sessionSettings.debug': 'Отладка',
   'sessionSettings.debugOn': 'Вкл',
   'sessionSettings.debugOff': 'Выкл',
-  'sessionSettings.debug.toggle': 'Режим отладки',
+  'sessionSettings.debug.toggle': 'Сбор отладочной информации',
   'sessionSettings.tokens': 'Токены',
   'sessionSettings.askTimeout': 'Таймаут подтверждения',
   'sessionSettings.askTimeoutSeconds': 'Таймаут подтверждения (сек)',
@@ -8549,4 +8549,7 @@ export const dict = {
   'panelRail.openInOtherPane': 'Открыть в соседней секции',
   'panelRail.needsSession': 'Нужна сессия',
   'panelRail.needsProject': 'Нужен проект сессии',
+  // PROP-154: баннер read-only архивной сущности (общий шов `ArchiveReadOnlyBanner`).
+  'archive.readOnly.session': 'Сессия в архиве — настройки доступны только для чтения',
+  'archive.readOnly.project': 'Проект в архиве — настройки доступны только для чтения',
 };

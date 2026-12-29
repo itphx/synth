@@ -66,10 +66,13 @@ export function ProjectAccessBlock({
   project,
   sessionId,
   onUpdated,
+  readOnly = false,
 }: {
   project: ProjectData
   sessionId?: string
   onUpdated: (updated: ProjectData) => void
+  /** PROP-154: архивный проект — read-only: автосохранение и правки выключены. */
+  readOnly?: boolean
 }) {
   const { t } = useI18n()
   const { run } = usePanelSettingSave({ sessionId })
@@ -125,6 +128,7 @@ export function ProjectAccessBlock({
 
   /** Автосохранение доступа: черновик уходит на сервер через debounce. */
   const persistAccess = async (): Promise<void> => {
+    if (readOnly) return
     const next = draftRef.current
     const key = accessDraftKey(next)
     if (key === savedKeyRef.current) return
@@ -169,12 +173,12 @@ export function ProjectAccessBlock({
   }
 
   useEffect(() => {
-    if (draftKey === savedKeyRef.current) return
+    if (readOnly || draftKey === savedKeyRef.current) return
     const timer = setTimeout(() => {
       void persistAccess()
     }, PROJECT_ACCESS_AUTOSAVE_DEBOUNCE_MS)
     return () => clearTimeout(timer)
-  }, [draftKey])
+  }, [draftKey, readOnly])
 
   const userLabel = (id: string): string => {
     const found = directory.users.find((u) => u.id === id)
@@ -204,7 +208,7 @@ export function ProjectAccessBlock({
 
   /** Смена проекции — переход между состояниями одного списка доступа. */
   const handleProjectionChange = (next: ProjectAccessProjection) => {
-    if (next === projection) return
+    if (readOnly || next === projection) return
     // Правило перехода — в `lib/projectAccess` (единственный источник правды).
     const draft = projectAccessDraftAfterProjection(
       next,
@@ -220,6 +224,7 @@ export function ProjectAccessBlock({
   }
 
   const handleMembersChange = (next: string[]) => {
+    if (readOnly) return
     setMembers((prev) => {
       const out: Record<string, ProjectGrantRole> = {}
       for (const id of next) out[id] = prev[id] ?? 'viewer'
@@ -228,6 +233,7 @@ export function ProjectAccessBlock({
   }
 
   const handleRoleChange = (id: string, role: ProjectGrantRole) => {
+    if (readOnly) return
     setMembers((prev) => ({ ...prev, [id]: role }))
   }
 
@@ -241,6 +247,7 @@ export function ProjectAccessBlock({
    * кнопкой «снять» в строке «не в каталоге».
    */
   const handleGroupMembersChange = (next: string[]) => {
+    if (readOnly) return
     setGroupMembers((prev) => {
       const out: Record<string, ProjectGrantRole> = {}
       for (const [name, role] of Object.entries(prev)) {
@@ -256,11 +263,13 @@ export function ProjectAccessBlock({
   }
 
   const handleGroupRoleChange = (name: string, role: ProjectGrantRole) => {
+    if (readOnly) return
     setGroupMembers((prev) => ({ ...prev, [name]: role }))
   }
 
   /** Явное снятие гранта группе (единственный способ снять грант вне каталога). */
   const handleRemoveGroup = (name: string) => {
+    if (readOnly) return
     setGroupMembers((prev) => {
       if (!(name in prev)) return prev
       const out = { ...prev }
@@ -285,7 +294,7 @@ export function ProjectAccessBlock({
         options={projectionOptions}
         onChange={handleProjectionChange}
         ariaLabel={t('project.access.title')}
-        disabled={!hasUsers}
+        disabled={!hasUsers || readOnly}
         testIdPrefix="project-access"
       />
 
@@ -306,6 +315,7 @@ export function ProjectAccessBlock({
             onChange={(e) => directory.setQuery(e.target.value)}
             placeholder={t('project.access.usersSearch')}
             aria-label={t('project.access.usersSearch')}
+            disabled={readOnly}
             data-testid="project-access-user-search"
           />
           <MultiSelectField
@@ -316,6 +326,7 @@ export function ProjectAccessBlock({
               label: u.display_name || u.username,
             }))}
             onChange={handleMembersChange}
+            disabled={readOnly}
             testIdPrefix="project-access-user"
             emptyText={directory.loading ? undefined : t('project.access.usersEmpty')}
           />
@@ -348,6 +359,7 @@ export function ProjectAccessBlock({
                       onChange={(e) =>
                         handleRoleChange(id, e.target.value as ProjectGrantRole)
                       }
+                      disabled={readOnly}
                       aria-label={t('project.access.roleOf', { name: userLabel(id) })}
                       data-testid={`project-access-role-${id}`}
                       className="shrink-0"
@@ -371,6 +383,7 @@ export function ProjectAccessBlock({
               onChange={(e) => groupsCatalog.setQuery(e.target.value)}
               placeholder={t('project.access.groups.search')}
               aria-label={t('project.access.groups.search')}
+              disabled={readOnly}
               data-testid="project-access-group-search"
             />
             <MultiSelectField
@@ -378,6 +391,7 @@ export function ProjectAccessBlock({
               values={selectedGroupNames}
               options={groupsCatalog.groups.map((g) => ({ value: g.name, label: g.name }))}
               onChange={handleGroupMembersChange}
+              disabled={readOnly}
               testIdPrefix="project-access-group"
               emptyText={
                 groupsCatalog.loading ? undefined : t('project.access.groups.empty')
@@ -422,6 +436,7 @@ export function ProjectAccessBlock({
                         onChange={(e) =>
                           handleGroupRoleChange(name, e.target.value as ProjectGrantRole)
                         }
+                        disabled={readOnly}
                         aria-label={t('project.access.groups.roleOf', { name })}
                         data-testid={`project-access-group-role-${name}`}
                         className="shrink-0"
@@ -431,7 +446,7 @@ export function ProjectAccessBlock({
                       </PanelSelect>
                     }
                     actions={
-                      inCatalog
+                      inCatalog || readOnly
                         ? undefined
                         : [
                             {
@@ -464,6 +479,7 @@ export function ProjectAccessBlock({
           <Toggle
             enabled={everyoneRole === 'editor'}
             onToggle={() => setEveryoneRole(everyoneRole === 'editor' ? 'viewer' : 'editor')}
+            disabled={readOnly}
             ariaLabel={t('project.access.allowEdit')}
           />
         </label>

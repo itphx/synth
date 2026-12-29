@@ -37,6 +37,7 @@ export function ProjectMcpBlock({
   onToggle,
   isPending,
   onRegistryChanged,
+  readOnly = false,
 }: {
   /** Проект скоупа — им же помечается создаваемая проектная запись (PROP-146). */
   projectId: string
@@ -54,6 +55,8 @@ export function ProjectMcpBlock({
   isPending: (name: string) => boolean
   /** PROP-146: перечитать скоуп и реестр после правки проектных записей. */
   onRegistryChanged: () => void
+  /** PROP-154: архивный проект — read-only: тумблеры заблокированы, правки/создания нет. */
+  readOnly?: boolean
 }) {
   const { t, locale } = useI18n()
   const { notify } = useNotification()
@@ -157,7 +160,7 @@ export function ProjectMcpBlock({
       count={String(mcp.knownServers.length)}
       testId="project-mcp-section"
       actions={
-        !editor.editing ? (
+        !editor.editing && !readOnly ? (
           <PanelAddButton
             label={t('projectTab.mcp.addServer')}
             onClick={editor.openAdd}
@@ -252,6 +255,7 @@ export function ProjectMcpBlock({
                           onIcon="checkbox-circle"
                           offIcon="checkbox-blank-circle"
                           pending={isPending(name)}
+                          disabled={readOnly}
                           ariaLabel={`${name}: ${t('projectTab.mcp.available')}`}
                           title={t('projectTab.mcp.available')}
                         />
@@ -261,6 +265,7 @@ export function ProjectMcpBlock({
                           onIcon="star"
                           offIcon="star-off"
                           pending={isPending(name)}
+                          disabled={readOnly}
                           ariaLabel={`${name}: ${t('projectTab.mcp.defaultOn')}`}
                           title={t('projectTab.mcp.defaultOn')}
                         />
@@ -279,7 +284,7 @@ export function ProjectMcpBlock({
                       : undefined
                   }
                   actions={
-                    isProjectEntry
+                    isProjectEntry && !readOnly
                       ? [
                           {
                             key: 'edit',

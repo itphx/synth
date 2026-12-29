@@ -155,6 +155,8 @@ export function ProjectExecutorBlock({
 
   /** Сохранение текущих значений блока (общий шаг для immediate/debounce). */
   const saveExecutor = useCallback(() => {
+    // PROP-154: без права управления (в т.ч. архивный проект) в PATCH не уходим.
+    if (!canManage) return
     const values = {
       profile: profileDraft.trim(),
       allowed: [...allowedDraft],
@@ -194,7 +196,7 @@ export function ProjectExecutorBlock({
         setBrowserAllowedDraft([...current.browserAllowed])
       },
     })
-  }, [allowedDraft, browserAllowedDraft, browserProfileDraft, onUpdated, profileDraft, project.id, run])
+  }, [allowedDraft, browserAllowedDraft, browserProfileDraft, canManage, onUpdated, profileDraft, project.id, run])
 
   // Автосохранение: селекты — сразу, списки — с debounce ~500 мс.
   useEffect(() => {

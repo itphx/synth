@@ -3,12 +3,14 @@ import { useI18n } from '@/lib/i18n'
 import { synthApi } from '@/lib/api/synthApi'
 import { confirm } from '@/lib/confirm'
 import { MESSAGES_PAGE_LIMIT } from '@/lib/api/messages'
+import { isArchived } from '@/lib/archive'
 import { applyHistoryPage } from '@/stores/transportStore'
 import { useUIStore } from '@/stores/useUIStore'
 import { useSessionsStore } from '@/stores/sessionsStore'
 import { usePanelPagination } from '@/hooks/usePanelPagination'
 import { Icon } from '@/components/icon/Icon'
 import { PanelCard, type PanelCardAction, type PanelCardField } from '@/components/ui/PanelCard'
+import { ArchiveReadOnlyBanner } from '@/components/ui/ArchiveReadOnlyBanner'
 import { PanelTab } from './PanelTab'
 import { PanelSection, PanelSectionEmpty } from './PanelSection'
 import { PanelListFooter } from './PanelListFooter'
@@ -45,11 +47,10 @@ export function ReferencesTab({ sessionId }: ReferencesTabProps) {
   const openTab = useUIStore((s) => s.openTab)
   const pagination = usePanelPagination({ total: refs.length, loaded: refs.length })
   // PROP-154: архивная сессия и дочерняя сессия саб-агента — read-only;
-  // слияние (перенос выделенного в другую сессию) для них недоступно.
+  // слияние и удаление ссылок для них недоступно (общий шов `lib/archive`).
   const session = useSessionsStore((s) => s.sessions.find((sess) => sess.id === sessionId))
-  const isReadOnly =
-    session?.session_origin === 'subagent' ||
-    (typeof session?.archived_at === 'string' && session.archived_at !== '')
+  const archived = isArchived(session)
+  const isReadOnly = session?.session_origin === 'subagent' || archived
 
   const load = async () => {
     setLoading(true)
@@ -92,6 +93,7 @@ export function ReferencesTab({ sessionId }: ReferencesTabProps) {
   }
 
   const handleRemove = async (refSessionId: string, name: string) => {
+    if (isReadOnly) return
     const ok = await confirm({
       title: t('reference.deleteConfirmTitle'),
       message: t('reference.deleteConfirmMessage', { name }),
@@ -132,13 +134,22 @@ export function ReferencesTab({ sessionId }: ReferencesTabProps) {
     </div>
   ) : null
 
+  // PROP-154: архивная сессия — общая плашка правой панели.
+  const banner = archived ? <ArchiveReadOnlyBanner kind="session" /> : null
+
   if (loading) {
-    return <PanelTab loading>{mergeButton}</PanelTab>
+    return (
+      <PanelTab loading>
+        {banner}
+        {mergeButton}
+      </PanelTab>
+    )
   }
 
   if (refs.length === 0) {
     return (
       <PanelTab>
+        {banner}
         {mergeButton}
         <PanelSectionEmpty
           icon="link"
@@ -151,6 +162,7 @@ export function ReferencesTab({ sessionId }: ReferencesTabProps) {
 
   return (
     <PanelTab>
+      {banner}
       {mergeButton}
       <PanelSection
         title={t('reference.section')}
@@ -181,6 +193,7 @@ export function ReferencesTab({ sessionId }: ReferencesTabProps) {
                 icon: 'trash-2',
                 label: t('reference.remove'),
                 onClick: () => void handleRemove(ref.sessionId, name),
+                disabled: isReadOnly,
                 destructive: true,
                 testId: `reference-remove-${ref.sessionId}`,
               },

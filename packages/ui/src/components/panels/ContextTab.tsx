@@ -8,10 +8,12 @@ import { useNotification } from '@/hooks/useNotification'
 import { usePanelSettingSave } from '@/hooks/usePanelSettingSave'
 import { synthApi, type ToolsMode, type ToolsPolicy } from '@/lib/api/synthApi'
 import { MESSAGES_PAGE_LIMIT } from '@/lib/api/messages'
+import { isArchived } from '@/lib/archive'
 import { Toggle } from '../ui/Toggle'
 import { confirm } from '@/lib/confirm'
 import { PanelField, PanelInput, PanelSelect } from '../ui/PanelControls'
 import { Icon } from '../icon/Icon'
+import { ArchiveReadOnlyBanner } from '@/components/ui/ArchiveReadOnlyBanner'
 import { PanelBlock } from './PanelSection'
 import { PanelTab } from './PanelTab'
 
@@ -64,11 +66,11 @@ export function ContextTab() {
   const [compEnabled, setCompEnabled] = useState(false)
   // Ручные действия панели: одновременно выполняется только одно.
   const [pendingAction, setPendingAction] = useState<'summarization' | 'compaction' | 'clear' | null>(null)
-  // PROP-154: архивная сессия — read-only; дочерняя сессия саб-агента — тоже
-  // (её историей управляет родитель). Записи в сторе ещё нет — показываем.
-  const isReadOnly =
-    session?.session_origin === 'subagent' ||
-    (typeof session?.archived_at === 'string' && session.archived_at !== '')
+  // PROP-154: архивная сессия — read-only (общий шов `lib/archive`); дочерняя
+  // сессия саб-агента — тоже (её историей управляет родитель). Записи в сторе
+  // ещё нет — считаем активной (признак архива не подтверждён).
+  const archived = isArchived(session)
+  const isReadOnly = session?.session_origin === 'subagent' || archived
   const [swMode, setSwMode] = useState<'messages' | 'tokens'>('messages')
   const [swMessageLimit, setSwMessageLimit] = useState(10)
   const [swTokenThreshold, setSwTokenThreshold] = useState(80)
@@ -126,7 +128,7 @@ export function ContextTab() {
     value: string,
     rollback: () => void,
   ) => {
-    if (!sessionId) return
+    if (!sessionId || isReadOnly) return
     await run({
       key: `tools:${key}`,
       run: () => synthApi.updateSession(sessionId, { settings: { [key]: value } }),
@@ -158,7 +160,7 @@ export function ContextTab() {
         : 'none'
 
   const handleSave = async (newMode: string, overrides: ContextOverrides = {}, rollback?: () => void) => {
-    if (!sessionId) return
+    if (!sessionId || isReadOnly) return
     await run({
       key: CONTEXT_SAVE_KEY,
       run: () => synthApi.updateOptimization(sessionId, {
@@ -189,7 +191,7 @@ export function ContextTab() {
   }
 
   const toggleMode = async (target: 'window' | 'sum' | 'comp') => {
-    if (!sessionId) return
+    if (!sessionId || isReadOnly) return
     const prev = { window: windowEnabled, sum: sumEnabled, comp: compEnabled }
     const next = {
       window: target === 'window' ? !windowEnabled : false,
@@ -219,7 +221,7 @@ export function ContextTab() {
    * сессии, поэтому кнопка не гейтится по `can_summarize`.
    */
   const handleSummarizeNow = async (runMode: 'summarization' | 'compaction') => {
-    if (!sessionId || pendingAction) return
+    if (!sessionId || pendingAction || isReadOnly) return
     setPendingAction(runMode)
     try {
       await synthApi.summarizeSession(sessionId, runMode)
@@ -260,7 +262,7 @@ export function ContextTab() {
 
   /** Очистка истории сессии (перенесено из шапки). */
   const handleClearSession = async () => {
-    if (!sessionId || pendingAction) return
+    if (!sessionId || pendingAction || isReadOnly) return
     const ok = await confirm({ title: t('leftPanel.confirmClearSession'), variant: 'warning' })
     if (!ok) return
     setPendingAction('clear')
@@ -279,7 +281,7 @@ export function ContextTab() {
   }
 
   const handleNoteDelete = async (noteId: string) => {
-    if (!sessionId) return
+    if (!sessionId || isReadOnly) return
     const ok = await confirm({
       title: t('chat.notes.deleteTitle'),
       message: t('chat.notes.deleteConfirm'),
@@ -295,7 +297,7 @@ export function ContextTab() {
   }
 
   const handleNoteToggle = async (noteId: string, disabled: boolean) => {
-    if (!sessionId) return
+    if (!sessionId || isReadOnly) return
     try {
       const result = await synthApi.updateStickyNote(sessionId, noteId, { disabled })
       setStickyNotes(sessionId, result.notes)
@@ -316,6 +318,9 @@ export function ContextTab() {
 
   return (
     <PanelTab>
+      {/* PROP-154: архивная сессия — read-only (общая плашка правой панели). */}
+      {archived && <ArchiveReadOnlyBanner kind="session" />}
+
       {/* Заметки — alwaysOpen */}
       <Block title={t('rightPanel.context.stickyNotes')}>
         {stickyNotes.length === 0 ? (
@@ -329,7 +334,8 @@ export function ContextTab() {
               <button
                 type="button"
                 onClick={() => handleNoteToggle(note.id, !note.disabled)}
-                className="shrink-0 rounded p-0.5 text-muted-foreground hover:text-foreground"
+                disabled={isReadOnly}
+                className="shrink-0 rounded p-0.5 text-muted-foreground hover:text-foreground disabled:opacity-40"
                 title={
                   note.disabled
                     ? t('rightPanel.context.stickyNotes.enable')
@@ -346,7 +352,8 @@ export function ContextTab() {
               <button
                 type="button"
                 onClick={() => handleNoteDelete(note.id)}
-                className="shrink-0 rounded p-0.5 text-muted-foreground hover:text-destructive"
+                disabled={isReadOnly}
+                className="shrink-0 rounded p-0.5 text-muted-foreground hover:text-destructive disabled:opacity-40"
                 title={t('common.delete')}
                 aria-label={t('common.delete')}
               >
@@ -371,6 +378,7 @@ export function ContextTab() {
               setToolsPolicy(next)
               void saveToolSetting('toolsPolicy', next, () => setToolsPolicy(prev))
             }}
+            disabled={isReadOnly}
             aria-label={t('toolsPolicy.label')}
           >
             <option value="">{inheritPolicyLabel('toolsPolicy', globalToolsPolicy)}</option>
@@ -389,6 +397,7 @@ export function ContextTab() {
               setMcpPolicy(next)
               void saveToolSetting('mcpPolicy', next, () => setMcpPolicy(prev))
             }}
+            disabled={isReadOnly}
             aria-label={t('mcpPolicy.label')}
           >
             <option value="">{inheritPolicyLabel('mcpPolicy', globalMcpPolicy)}</option>
@@ -407,6 +416,7 @@ export function ContextTab() {
               setToolsMode(next)
               void saveToolSetting('toolsMode', next, () => setToolsMode(prev))
             }}
+            disabled={isReadOnly}
             aria-label={t('toolsMode.label')}
           >
             <option value="">{inheritModeLabel(globalToolsMode)}</option>
@@ -421,12 +431,14 @@ export function ContextTab() {
       <Block
         title={t('rightPanel.context.optimization.sliding_window')}
         enabled={windowEnabled}
+        disabled={isReadOnly}
         onToggle={() => void toggleMode('window')}
         pending={isPending(CONTEXT_SAVE_KEY)}
       >
         <SectionHeader label={t('rightPanel.context.sectionWindowSize')} />
         <RadioSetting
           label={t('rightPanel.context.windowMessages')}
+          disabled={isReadOnly}
           value={swMessageLimit}
           onChange={(v) => {
             const prev = swMessageLimit
@@ -444,6 +456,7 @@ export function ContextTab() {
         />
         <RadioSetting
           label={t('rightPanel.context.windowTokens')}
+          disabled={isReadOnly}
           value={swTokenThreshold}
           onChange={(v) => {
             const prev = swTokenThreshold
@@ -469,6 +482,7 @@ export function ContextTab() {
       <Block
         title={t('rightPanel.context.optimization.summarization')}
         enabled={sumEnabled}
+        disabled={isReadOnly}
         onToggle={() => void toggleMode('sum')}
         pending={isPending(CONTEXT_SAVE_KEY)}
         footer={!isReadOnly ? (
@@ -483,6 +497,7 @@ export function ContextTab() {
         <SectionHeader label={t('rightPanel.context.triggersGroup')} />
         <RadioSetting
           label={t('rightPanel.context.afterN')}
+          disabled={isReadOnly}
           value={afterN}
           onChange={(v) => {
             const prev = afterN
@@ -500,6 +515,7 @@ export function ContextTab() {
         />
         <RadioSetting
           label={t('rightPanel.context.tokenThreshold')}
+          disabled={isReadOnly}
           value={tokenThreshold}
           onChange={(v) => {
             const prev = tokenThreshold
@@ -519,6 +535,7 @@ export function ContextTab() {
         <SectionHeader label={t('rightPanel.context.compressionGroup')} />
         <NumberSetting
           label={t('rightPanel.context.summarizationKeepTokens')}
+          disabled={isReadOnly}
           value={sumKeepTokens}
           onChange={(v) => {
             const prev = sumKeepTokens
@@ -537,6 +554,7 @@ export function ContextTab() {
       <Block
         title={t('rightPanel.context.optimization.compaction')}
         enabled={compEnabled}
+        disabled={isReadOnly}
         onToggle={() => void toggleMode('comp')}
         pending={isPending(CONTEXT_SAVE_KEY)}
         footer={!isReadOnly ? (
@@ -551,6 +569,7 @@ export function ContextTab() {
         <SectionHeader label={t('rightPanel.context.triggersGroup')} />
         <NumberSetting
           label={t('rightPanel.context.compactionThreshold')}
+          disabled={isReadOnly}
           value={compThreshold}
           onChange={(v) => {
             const prev = compThreshold
@@ -564,6 +583,7 @@ export function ContextTab() {
         <SectionHeader label={t('rightPanel.context.compressionGroup')} />
         <NumberSetting
           label={t('rightPanel.context.compactionKeepTokens')}
+          disabled={isReadOnly}
           value={compKeepTokens}
           onChange={(v) => {
             const prev = compKeepTokens
@@ -636,6 +656,7 @@ function Block({
   onToggle,
   pending = false,
   footer,
+  disabled = false,
 }: {
   title: string
   children: React.ReactNode
@@ -645,13 +666,15 @@ function Block({
   pending?: boolean
   /** Действие вне disabled-обёртки: доступно и при выключенном режиме. */
   footer?: ReactNode
+  /** PROP-154: архивная сессия — режим не переключается и поля заблокированы. */
+  disabled?: boolean
 }) {
   return (
     <PanelBlock
       title={title}
       actions={
         onToggle && enabled !== undefined ? (
-          <Toggle enabled={enabled} onToggle={onToggle} pending={pending} />
+          <Toggle enabled={enabled} onToggle={onToggle} pending={pending} disabled={disabled} />
         ) : undefined
       }
     >
@@ -659,7 +682,11 @@ function Block({
           Невыбранный пункт включённого режима «серым» быть не должен: радио
           лишь показывает, какой триггер активен, а значения обоих редактируемы. */}
       <div
-        className={enabled === false ? 'space-y-2 pointer-events-none opacity-50' : 'space-y-2'}
+        className={
+          enabled === false || disabled
+            ? 'space-y-2 pointer-events-none opacity-50'
+            : 'space-y-2'
+        }
         data-disabled={enabled === false ? 'true' : undefined}
       >
         {children}
@@ -678,6 +705,7 @@ function RadioSetting({
   suffix = '',
   selected,
   onSelect,
+  disabled = false,
 }: {
   label: string
   value: number
@@ -687,12 +715,14 @@ function RadioSetting({
   suffix?: string
   selected: boolean
   onSelect: () => void
+  disabled?: boolean
 }) {
   return (
     <div className="flex items-center justify-between gap-2">
       <div className="flex items-center gap-2">
         <button
           onClick={onSelect}
+          disabled={disabled}
           data-compact
           aria-pressed={selected}
           className={`flex items-center justify-center size-4 rounded-full border-2 transition-colors shrink-0 ${
@@ -708,6 +738,7 @@ function RadioSetting({
           type="number"
           value={value}
           onChange={(e) => onChange(Math.min(max, Math.max(min, parseInt(e.target.value) || 0)))}
+          disabled={disabled}
           aria-label={label}
           className={`w-full text-right${suffix ? ' pr-7' : ''}`}
           min={min}
@@ -730,6 +761,7 @@ function NumberSetting({
   min,
   max,
   suffix = '',
+  disabled = false,
 }: {
   label: string
   value: number
@@ -737,6 +769,7 @@ function NumberSetting({
   min: number
   max: number
   suffix?: string
+  disabled?: boolean
 }) {
   return (
     <div className="flex items-center justify-between gap-2">
@@ -746,6 +779,7 @@ function NumberSetting({
           type="number"
           value={value}
           onChange={(e) => onChange(Math.min(max, Math.max(min, parseInt(e.target.value) || 0)))}
+          disabled={disabled}
           aria-label={label}
           className={`w-full text-right${suffix ? ' pr-7' : ''}`}
           min={min}

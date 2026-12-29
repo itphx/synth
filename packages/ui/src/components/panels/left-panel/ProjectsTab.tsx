@@ -40,6 +40,7 @@ import { useAutoScroll } from './useAutoScroll'
 import { useEnsureTreeLists } from '@/hooks/useEnsureTreeLists'
 import { GroupNode } from './GroupNode'
 import { compareTreeItems } from '@/lib/sessionTreeSort'
+import { isArchived } from '@/lib/archive'
 import { sessionChatTab } from '@/lib/chatTabs'
 import { otherPaneSide } from '@/stores/centerTabs'
 import { centerPaneOpenItems } from '@/lib/centerPaneMenu'
@@ -47,17 +48,11 @@ import { useUserSettingsStore } from '@/stores/userSettingsStore'
 // A3: мутации в дереве запрещены при недоступном хранилище.
 import { useStorageMutationsBlocked } from '@/stores/storageHealthStore'
 
-/**
- * PROP-154 (Ф1): запись архивная?
- *
- * Метка `archived_at` — серверный факт: `null`/отсутствие — сущность активна.
- * Архивная сессия остаётся в группе своего проекта (с бейджем «архив»), а
- * архивный проект живёт в секции «Архив» — но дерево проверяет признак само,
- * второй разбор архива (отдельный список с сервера) больше не нужен.
- */
-function isArchived<T extends { archived_at?: string | null }>(item: T): boolean {
-  return typeof item.archived_at === 'string' && item.archived_at !== ''
-}
+// PROP-154 (Ф1): признак архива — единый предикат `isArchived` из
+// `@/lib/archive` (тот же, что в правой панели). `archived_at` — серверный
+// факт: `null`/отсутствие — сущность активна. Архивная сессия остаётся в
+// группе своего проекта (с бейджем «архив»), а архивный проект живёт в секции
+// «Архив» — второй разбор архива (отдельный список с сервера) не нужен.
 
 /**
  * Итог сессий проекта для бейджа группы: активные + архивные основные.
@@ -1179,7 +1174,8 @@ export function ProjectsTab() {
                 className="w-full rounded-md bg-input border border-border px-2 py-1.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
               >
                 <option value="">{t('projectTab.moveSession.noProject')}</option>
-                {projects.map((p) => (
+                {/* PROP-154: архивный проект — read-only, целью переноса не предлагается. */}
+                {projects.filter((p) => !isArchived(p)).map((p) => (
                   <option key={p.id} value={p.id}>{p.name}</option>
                 ))}
               </select>

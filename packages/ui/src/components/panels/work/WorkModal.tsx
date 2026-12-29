@@ -9,9 +9,11 @@ import {
   type ProjectLogEntryDto,
 } from '@/lib/api/synthApi'
 import { confirm as globalConfirm } from '@/lib/confirm'
+import { isArchived } from '@/lib/archive'
 import { useI18n } from '@/lib/i18n'
 import { MARKDOWN_LIMITS } from '@/lib/markdown/limits'
 import { useProjectsStore } from '@/stores/projectsStore'
+import { useSessionsStore } from '@/stores/sessionsStore'
 import { useProjectLogStore } from '@/stores/projectLogStore'
 import { Dialog, DialogContent } from '@/components/ui/dialog'
 import { Tabs } from '@/components/ui/settings/controls/Tabs'
@@ -89,6 +91,20 @@ export function WorkModal({
 }: WorkModalProps) {
   const { t } = useI18n()
   const [tab, setTab] = useState<WorkTab>(initialTab)
+
+  // PROP-154: архивный проект/сессия — read-only. Право записи у человека есть,
+  // но архив его перекрывает (сервер отвечает 409 `PROJECT_ARCHIVED`/
+  // `SESSION_ARCHIVED`), поэтому редакторы не предлагаются.
+  const projectArchived = useProjectsStore((s) =>
+    isArchived(projectId ? s.projects.find((entry) => entry.id === projectId) : undefined),
+  )
+  const sessionArchived = useSessionsStore((s) =>
+    isArchived(sessionId ? s.sessions.find((entry) => entry.id === sessionId) : undefined),
+  )
+  /** Право править содержимое проекта (с учётом архива). */
+  const editProject = canEdit && !projectArchived
+  /** Право править ToDo сессии (с учётом архива). */
+  const editTodos = canEditTodos && !sessionArchived
 
   const [plan, setPlan] = useState<ProjectPlan | null>(null)
   const [todos, setTodos] = useState<TodoItem[]>([])
@@ -665,14 +681,14 @@ export function WorkModal({
                 )}
                 <PlanBoard
                   plan={plan}
-                  readOnly={!canEdit}
+                  readOnly={!editProject}
                   onMoveItem={(itemId, columnId) => void moveItem(itemId, columnId)}
-                  onEditItem={canEdit ? startEditItem : undefined}
-                  onDeleteItem={canEdit ? (itemId) => void deleteItem(itemId) : undefined}
-                  onAddItem={canEdit ? (columnId, title) => void addItem(columnId, title) : undefined}
-                  onRenameColumn={canEdit ? (columnId, name) => void renameColumn(columnId, name) : undefined}
-                  onDeleteColumn={canEdit ? (columnId) => void deleteColumn(columnId) : undefined}
-                  onAddColumn={canEdit ? () => void addColumn() : undefined}
+                  onEditItem={editProject ? startEditItem : undefined}
+                  onDeleteItem={editProject ? (itemId) => void deleteItem(itemId) : undefined}
+                  onAddItem={editProject ? (columnId, title) => void addItem(columnId, title) : undefined}
+                  onRenameColumn={editProject ? (columnId, name) => void renameColumn(columnId, name) : undefined}
+                  onDeleteColumn={editProject ? (columnId) => void deleteColumn(columnId) : undefined}
+                  onAddColumn={editProject ? () => void addColumn() : undefined}
                   testId="work-modal-board"
                 />
               </div>
@@ -681,13 +697,15 @@ export function WorkModal({
             {tab === 'todos' && (
               <TodoSummary
                 todos={todos}
-                canEdit={canEditTodos}
-                onAdd={(content, status) => void addTodo(content, status)}
-                onUpdate={(todoId, patch) => void updateTodo(todoId, patch)}
-                onDelete={(todoId) => void deleteTodo(todoId)}
-                onClearCompleted={() => void clearTodos()}
-                onMoveUp={(todoId) => void moveTodo(todoId, -1)}
-                onMoveDown={(todoId) => void moveTodo(todoId, 1)}
+                canEdit={editTodos}
+                onAdd={editTodos ? (content, status) => void addTodo(content, status) : undefined}
+                onUpdate={
+                  editTodos ? (todoId, patch) => void updateTodo(todoId, patch) : undefined
+                }
+                onDelete={editTodos ? (todoId) => void deleteTodo(todoId) : undefined}
+                onClearCompleted={editTodos ? () => void clearTodos() : undefined}
+                onMoveUp={editTodos ? (todoId) => void moveTodo(todoId, -1) : undefined}
+                onMoveDown={editTodos ? (todoId) => void moveTodo(todoId, 1) : undefined}
                 testId="work-modal-todos"
               />
             )}
@@ -700,9 +718,9 @@ export function WorkModal({
                 loading={loading}
                 error={journal?.error ?? null}
                 onLoadMore={projectId ? () => loadMoreJournal(projectId) : undefined}
-                onAdd={canEdit ? (text) => void addJournalEntry(text) : undefined}
-                onEdit={canEdit ? (entryId, text) => void editJournalEntry(entryId, text) : undefined}
-                onDelete={canEdit ? (entryId) => void deleteJournalEntry(entryId) : undefined}
+                onAdd={editProject ? (text) => void addJournalEntry(text) : undefined}
+                onEdit={editProject ? (entryId, text) => void editJournalEntry(entryId, text) : undefined}
+                onDelete={editProject ? (entryId) => void deleteJournalEntry(entryId) : undefined}
                 bodyMode="render"
                 testId="work-modal-journal"
               />
@@ -711,11 +729,11 @@ export function WorkModal({
             {tab === 'invariants' && (
               <InvariantsList
                 items={invariantItems}
-                canEdit={canEdit}
+                canEdit={editProject}
                 saving={saving}
-                onAdd={canEdit ? (text) => void addInvariant(text) : undefined}
-                onEdit={canEdit ? (itemId, text) => void editInvariant(itemId, text) : undefined}
-                onDelete={canEdit ? (itemId) => void deleteInvariant(itemId) : undefined}
+                onAdd={editProject ? (text) => void addInvariant(text) : undefined}
+                onEdit={editProject ? (itemId, text) => void editInvariant(itemId, text) : undefined}
+                onDelete={editProject ? (itemId) => void deleteInvariant(itemId) : undefined}
                 testId="work-modal-invariants"
               />
             )}

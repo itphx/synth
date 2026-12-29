@@ -96,7 +96,8 @@ export function InvariantsSection({
   }
 
   const submitAdd = async () => {
-    if (!projectId || saving) return
+    // PROP-154: без права правки (в т.ч. архивный проект) в API не уходим.
+    if (!projectId || saving || !canEdit) return
     const text = addDraft.trim()
     if (!text || !checkLimit(text)) return
     setSaving(true)
@@ -113,7 +114,7 @@ export function InvariantsSection({
   }
 
   const submitEdit = async (itemId: string) => {
-    if (!projectId || saving) return
+    if (!projectId || saving || !canEdit) return
     const text = editDraft.trim()
     if (!text || !checkLimit(text)) return
     setSaving(true)
@@ -130,7 +131,7 @@ export function InvariantsSection({
   }
 
   const handleDelete = async (item: ProjectInvariant) => {
-    if (!projectId || saving) return
+    if (!projectId || saving || !canEdit) return
     setActionError(null)
     const ok = await confirm({
       title: t('projectTab.invariants.deleteConfirmTitle'),

@@ -353,6 +353,8 @@ export function ProjectLlmBlock({ project, canManage, sessionId, onUpdated }: Pr
 
   /** Автосохранение секции: в тело уходит **только** `llm`. */
   const persistLlm = async (): Promise<void> => {
+    // PROP-154: без права управления (в т.ч. архивный проект) в PATCH не уходим.
+    if (!canManage) return
     const next = draftRef.current
     const key = llmDraftKey(next)
     if (key === savedKeyRef.current) return
@@ -386,12 +388,12 @@ export function ProjectLlmBlock({ project, canManage, sessionId, onUpdated }: Pr
   }
 
   useEffect(() => {
-    if (editKey === savedKeyRef.current) return
+    if (!canManage || editKey === savedKeyRef.current) return
     const timer = setTimeout(() => {
       void persistLlm()
     }, PROJECT_LLM_AUTOSAVE_DEBOUNCE_MS)
     return () => clearTimeout(timer)
-  }, [editKey])
+  }, [editKey, canManage])
 
   /** Уровень размышлений по умолчанию (подпись read-only вида). */
   const reasoningLabel = (level: ReasoningLevel | undefined): string =>
@@ -504,6 +506,7 @@ export function ProjectLlmBlock({ project, canManage, sessionId, onUpdated }: Pr
             }
             providerName={draft.defaultModel?.provider}
             allowClear
+            disabled={busy}
           />
         </div>
       </SettingsField>

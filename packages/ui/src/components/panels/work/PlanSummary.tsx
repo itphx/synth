@@ -124,6 +124,8 @@ export function PlanSummary({
   }
 
   const submitAdd = () => {
+    // PROP-154: без права правки (в т.ч. архивный проект) мутацию не инициируем.
+    if (!canEdit) return
     const columnId = addingColumnId ?? columns[0]?.id
     const title = draftTitle.trim()
     const description = draftDescription
@@ -148,6 +150,7 @@ export function PlanSummary({
   }
 
   const submitEdit = (itemId: string) => {
+    if (!canEdit) return
     const title = editTitle.trim()
     const description = editDescription
     const priority = editPriority

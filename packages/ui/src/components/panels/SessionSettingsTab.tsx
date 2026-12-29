@@ -10,6 +10,7 @@ import { useCatalogModels } from '@/hooks/useCatalogModels'
 import { usePanelSettingSave } from '@/hooks/usePanelSettingSave'
 import { useEnsureModelsLoaded } from '@/hooks/useEnsureModelsLoaded'
 import { formatDateTime } from '@/lib/formatDate'
+import { isArchived } from '@/lib/archive'
 import { synthApi, type EffectiveSkillEntry } from '@/lib/api/synthApi'
 import { Icon } from '@/components/icon/Icon'
 import { DEFAULT_SESSION_ICON_COLOR, resolveIconName, resolveIconColor } from '@/lib/entityIcon'
@@ -136,7 +137,8 @@ export function SessionSettingsTab() {
 
   const session = sessions.find((s) => s.id === sessionId)
   // PROP-154: архивная сессия — read-only (сервер отказывает 409 SESSION_ARCHIVED).
-  const isArchived = typeof session?.archived_at === 'string' && session.archived_at !== ''
+  // Признак — общий шов `lib/archive` (единая проверка для всех панелей).
+  const archived = isArchived(session)
   const sessionWorktreesCount = useWorktreesStore((state) =>
     session?.project_id ? state.byProject[session.project_id]?.length : undefined,
   )
@@ -387,7 +389,7 @@ export function SessionSettingsTab() {
     target: { id: string; settings: Record<string, unknown> },
   ) => {
     // Архивная сессия — read-only: автосохранение не запускается.
-    if (isArchived) return
+    if (archived) return
     await run({
       key: `autosave:${field}`,
       errorKey: sessionSaveErrorKey,
@@ -421,7 +423,7 @@ export function SessionSettingsTab() {
         setBaseline(serverValues)
       },
     })
-  }, [run, applyFormValues, sessionSaveErrorKey, isArchived])
+  }, [run, applyFormValues, sessionSaveErrorKey, archived])
   const runSaveRef = useRef(runSave)
   runSaveRef.current = runSave
 
@@ -446,7 +448,7 @@ export function SessionSettingsTab() {
   // локальных отличий от эталона (dirtyKeys пуст) запрос не шлём.
   useEffect(() => {
     // Архивная сессия — read-only: автосохранение не запускаем (ни сразу, ни по debounce).
-    if (isArchived) return
+    if (archived) return
     if (
       !sessionId
       || !session
@@ -479,7 +481,7 @@ export function SessionSettingsTab() {
         save()
       }, AUTOSAVE_DEBOUNCE_MS)
     }
-  }, [dirtyKeys, form, session, sessionId, defaultAskTimeoutMs, hydrated, baseline, isArchived])
+  }, [dirtyKeys, form, session, sessionId, defaultAskTimeoutMs, hydrated, baseline, archived])
 
   // Best-effort дофлаш отложенного (debounce) сохранения при размонтировании/смене
   // сессии, чтобы не потерять последний ввод.
@@ -528,7 +530,7 @@ export function SessionSettingsTab() {
 
   /** ADR-071 §2.4: точечный toggle MCP-сервера в сессии (в т.ч. opt-out системного). */
   const handleToggleMcp = async (server: McpServerEffective) => {
-    if (!sessionId || isArchived) return
+    if (!sessionId || archived) return
     const key = `mcp:${server.name}`
     if (isPending(key)) return
     await run({
@@ -554,7 +556,7 @@ export function SessionSettingsTab() {
 
   /** ADR-126 §11: точечный toggle скилла в сессии (`{ name, enabled }`). */
   const handleToggleSkill = async (skill: EffectiveSkillEntry) => {
-    if (!sessionId || isArchived) return
+    if (!sessionId || archived) return
     const key = `skill:${skill.name}`
     if (isPending(key)) return
     await run({
@@ -590,7 +592,7 @@ export function SessionSettingsTab() {
 
   return (
     <PanelTab>
-        {isArchived && (
+        {archived && (
           <div
             role="status"
             data-testid="session-settings-archived"
@@ -607,9 +609,9 @@ export function SessionSettingsTab() {
               <button
                 type="button"
                 data-testid="session-edit-trigger"
-                disabled={isArchived}
+                disabled={archived}
                 onClick={() => {
-                  if (isArchived) return
+                  if (archived) return
                   useEntityEditStore.getState().openEntityEdit({
                     kind: 'session',
                     id: session.id,
@@ -650,11 +652,11 @@ export function SessionSettingsTab() {
           count={sessionWorktreesCount === undefined ? undefined : String(sessionWorktreesCount)}
           testId="session-worktrees-section"
         >
-          <WorktreeSelector sessionId={session.id} projectId={session.project_id} readOnly={isArchived} />
+          <WorktreeSelector sessionId={session.id} projectId={session.project_id} readOnly={archived} />
         </PanelSection>
 
         {/* Сессионные одобрения (ADR-029) */}
-        <SessionAllowSection session={session} sessionId={sessionId} run={run} isPending={isPending} readOnly={isArchived} />
+        <SessionAllowSection session={session} sessionId={sessionId} run={run} isPending={isPending} readOnly={archived} />
 
         {(mcpEffective.length > 0 || mcpLoading) && (
           <SessionMcpSection
@@ -662,7 +664,7 @@ export function SessionSettingsTab() {
             loading={mcpLoading}
             isPending={isPending}
             onToggle={handleToggleMcp}
-            readOnly={isArchived}
+            readOnly={archived}
           />
         )}
 
@@ -672,7 +674,7 @@ export function SessionSettingsTab() {
             loading={skillsLoading}
             isPending={isPending}
             onToggle={handleToggleSkill}
-            readOnly={isArchived}
+            readOnly={archived}
           />
         )}
 
@@ -681,7 +683,7 @@ export function SessionSettingsTab() {
           sessionId={sessionId}
           session={session}
           project={project}
-          readOnly={isArchived}
+          readOnly={archived}
           isFieldPending={isFieldPending}
           defaultAskTimeoutMs={defaultAskTimeoutMs}
           providers={providers}

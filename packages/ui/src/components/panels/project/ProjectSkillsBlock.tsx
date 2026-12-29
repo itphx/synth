@@ -13,11 +13,14 @@ export function ProjectSkillsBlock({
   failed,
   isPending,
   onToggle,
+  readOnly = false,
 }: {
   skills: ProjectSkillsResponse | null
   failed?: boolean
   isPending: (name: string) => boolean
   onToggle: (name: string, kind: 'enabled' | 'defaultOn') => void
+  /** PROP-154: архивный проект — read-only: тумблеры скоупа заблокированы. */
+  readOnly?: boolean
 }) {
   const { t } = useI18n()
   const skillList = skills?.skills ?? []
@@ -77,6 +80,7 @@ export function ProjectSkillsBlock({
                     onIcon="checkbox-circle"
                     offIcon="checkbox-blank-circle"
                     pending={isPending(skill.name)}
+                    disabled={readOnly}
                     ariaLabel={`${skill.name}: ${t('projectTab.skills.available')}`}
                     title={t('projectTab.skills.available')}
                   />
@@ -86,6 +90,7 @@ export function ProjectSkillsBlock({
                     onIcon="star"
                     offIcon="star-off"
                     pending={isPending(skill.name)}
+                    disabled={readOnly}
                     ariaLabel={`${skill.name}: ${t('projectTab.skills.defaultOn')}`}
                     title={t('projectTab.skills.defaultOn')}
                   />

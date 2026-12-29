@@ -7,6 +7,7 @@ import { useNotification } from '@/hooks/useNotification'
 import { usePanelSettingSave } from '@/hooks/usePanelSettingSave'
 import { useActiveProject } from '@/hooks/useActiveProject'
 import { formatDateTime } from '@/lib/formatDate'
+import { isArchived } from '@/lib/archive'
 import { synthApi, type ProjectData, type ProjectMcpResponse, type ProjectSkillsResponse } from '@/lib/api/synthApi'
 import { Icon } from '@/components/icon/Icon'
 import { Button } from '@/components/ui/button'
@@ -14,6 +15,7 @@ import { resolveIconName, resolveIconColor } from '@/lib/entityIcon'
 import { useEntityEditStore } from '@/stores/entityEditStore'
 import { InfoField as Field } from '@/components/ui/settings'
 import { PanelInput, PanelSelect } from '@/components/ui/PanelControls'
+import { ArchiveReadOnlyBanner } from '@/components/ui/ArchiveReadOnlyBanner'
 import { PanelBlock, PanelSection, PanelSectionHeader } from '@/components/panels/PanelSection'
 import { DirectoryPickerDialog } from '@/components/ui/DirectoryPickerDialog'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
@@ -94,6 +96,10 @@ export function ProjectTab() {
     projectId ? s.projects.find((p) => p.id === projectId) ?? null : null,
   )
 
+  // PROP-154: архивный проект — read-only (сервер отвечает 409 PROJECT_ARCHIVED).
+  // Признак — общий шов `lib/archive` (единая проверка для всех панелей).
+  const archived = isArchived(project) || isArchived(storeProject)
+
   const { run, isPending } = usePanelSettingSave({ sessionId: sessionId || undefined })
 
   /**
@@ -138,6 +144,11 @@ export function ProjectTab() {
   const canEditTodos = canEditSessionContent(session, user, project ?? storeProject, {
     standalone: deployment === 'standalone',
   })
+
+  // PROP-154: архивный проект ничего не мутирует — права записи сужаются архивом
+  // (сервер отвечает `409 PROJECT_ARCHIVED`).
+  const canManageMcpActive = canManageMcp && !archived
+  const canEditProjectActive = canEditProject && !archived
 
   useEffect(() => {
     if (!projectId || !canManageMcp) {
@@ -189,7 +200,7 @@ export function ProjectTab() {
   }, [projectId, canManageMcp, projectUpdatedAt, projectSkillsRevision])
 
   const handleToggleProjectMcp = async (name: string, kind: 'enabled' | 'defaultOn') => {
-    if (!projectId || !projectMcp) return
+    if (!projectId || !projectMcp || archived) return
     const key = `mcp:${name}`
     if (isPending(key)) return
     const enabled = new Set(projectMcp.enabled)
@@ -219,7 +230,7 @@ export function ProjectTab() {
 
   /** ADR-126 §11: проектный скоуп скиллов — «Доступен»/«Включён по умолчанию». */
   const handleToggleProjectSkill = async (name: string, kind: 'enabled' | 'defaultOn') => {
-    if (!projectId || !projectSkills) return
+    if (!projectId || !projectSkills || archived) return
     const key = `skill:${name}`
     if (isPending(key)) return
     const enabled = new Set(projectSkills.enabled)
@@ -315,6 +326,8 @@ export function ProjectTab() {
     }
 
     const handleAttachProject = async (e: React.ChangeEvent<HTMLSelectElement>) => {
+      // PROP-154: архивная сессия — read-only, привязка к проекту запрещена.
+      if (isArchived(session)) return
       const targetId = e.target.value
       if (!targetId) return
       const updated = await useSessionsStore.getState().moveSession(session.id, targetId)
@@ -357,10 +370,12 @@ export function ProjectTab() {
               <PanelSelect
                 value=""
                 onChange={handleAttachProject}
+                disabled={isArchived(session)}
                 aria-label={t('projectTab.noProject.attachPlaceholder')}
               >
                 <option value="" disabled>{t('projectTab.noProject.attachPlaceholder')}</option>
-                {projects.map((p) => (
+                {/* PROP-154: архивный проект — read-only, целью привязки не предлагается. */}
+                {projects.filter((p) => !isArchived(p)).map((p) => (
                   <option key={p.id} value={p.id}>{p.name}</option>
                 ))}
               </PanelSelect>
@@ -379,6 +394,9 @@ export function ProjectTab() {
   // — workspace задаётся сервером, поле только для чтения.
   const isRemoteProject = project?.origin === 'remote' || (project?.id?.startsWith('remote:') ?? false)
   const workspaceReadOnly = deployment === 'managed' || isRemoteProject
+  // PROP-154: архивный проект — путь не редактируется, кнопка выбора скрыта
+  // (причину объясняет плашка сверху; текст «managed» остаётся только для него).
+  const workspaceLocked = workspaceReadOnly || archived
 
   /**
    * ADR-075: сохранить workspace. При 409 `WORKSPACE_OUTSIDE_ROOT_CONFIRM_REQUIRED`
@@ -386,7 +404,7 @@ export function ProjectTab() {
    * повторяет запрос с `confirmOutsideRoot: true`; 403 — понятная ошибка.
    */
   const performSaveWorkspace = async (path: string, confirmOutsideRoot = false) => {
-    if (!project) return
+    if (!project || archived) return
     await run({
       key: 'workspace',
       run: () => synthApi.updateProject(project.id, { workspace: path, confirmOutsideRoot }),
@@ -415,7 +433,7 @@ export function ProjectTab() {
   }
 
   const handleSaveWorkspace = async (pathArg?: string) => {
-    if (!project) return
+    if (!project || archived) return
     const path = (pathArg ?? workspaceDraft).trim()
     if (!path) {
       notify({ text: t('projectTab.workspace.pathRequired'), type: 'warning', category: 'error', sessionId: sessionId || undefined })
@@ -429,7 +447,7 @@ export function ProjectTab() {
   const confirmOutsideSave = () => {
     const target = pendingWorkspace
     setPendingWorkspace(null)
-    if (target) void performSaveWorkspace(target, true)
+    if (target && !archived) void performSaveWorkspace(target, true)
   }
 
   /**
@@ -456,7 +474,7 @@ export function ProjectTab() {
 
   /** PROP-054: «+ пункт» — точечное создание пункта плана. */
   const handleAddPlanItem = async (input: PlanItemDraft) => {
-    if (!projectId) return
+    if (!projectId || archived) return
     try {
       const response = await synthApi.createProjectPlanItem(projectId, input)
       applyPlan(response.plan ?? null)
@@ -467,7 +485,7 @@ export function ProjectTab() {
 
   /** PROP-054: правка пункта плана — поля и (если сменилась) колонка. */
   const handleUpdatePlanItem = async (itemId: string, input: PlanItemDraft) => {
-    if (!projectId) return
+    if (!projectId || archived) return
     try {
       const current = project?.plan?.items.find((item) => item.id === itemId)
       let response = await synthApi.updateProjectPlanItem(projectId, itemId, {
@@ -488,7 +506,7 @@ export function ProjectTab() {
 
   /** PROP-054: удаление пункта плана (с подтверждением). */
   const handleDeletePlanItem = async (itemId: string) => {
-    if (!projectId) return
+    if (!projectId || archived) return
     const ok = await confirm({
       title: t('work.confirm.deleteItemTitle'),
       message: t('work.confirm.deleteItemMessage'),
@@ -505,7 +523,7 @@ export function ProjectTab() {
 
   /** Пустой план — создать его с дефолтными колонками. */
   const handleCreatePlan = async () => {
-    if (!projectId) return
+    if (!projectId || archived) return
     try {
       let plan: ProjectPlan | null = null
       for (const key of DEFAULT_PLAN_COLUMN_KEYS) {
@@ -519,7 +537,7 @@ export function ProjectTab() {
   }
 
   const openProjectEdit = () => {
-    if (!project) return
+    if (!project || archived) return
     useEntityEditStore.getState().openEntityEdit({
       kind: 'project',
       id: project.id,
@@ -532,6 +550,8 @@ export function ProjectTab() {
 
   return (
     <PanelTab>
+      {/* PROP-154: архивный проект — read-only (общая плашка правой панели). */}
+      {archived && <ArchiveReadOnlyBanner kind="project" />}
       <PanelBlock title={t('rightPanel.tab.project')}>
         <div className="space-y-1.5">
           <Field
@@ -541,9 +561,9 @@ export function ProjectTab() {
                 type="button"
                 data-testid="project-edit-trigger"
                 onClick={openProjectEdit}
-                disabled={!project}
+                disabled={!project || archived}
                 title={t('leftPanel.editProject')}
-                className="inline-flex min-w-0 items-center justify-end gap-1.5 rounded-md px-1 py-0.5 text-left align-middle transition-colors hover:bg-interactive-hover disabled:cursor-default"
+                className="inline-flex min-w-0 items-center justify-end gap-1.5 rounded-md px-1 py-0.5 text-left align-middle transition-colors hover:bg-interactive-hover disabled:cursor-default disabled:opacity-60"
               >
                 <Icon
                   name={resolveIconName(project?.icon) ?? 'folder-3'}
@@ -577,13 +597,13 @@ export function ProjectTab() {
       {/* PROP-054: компактный план — группы по колонкам, полный список — в модальном окне. */}
       <PlanSummary
         plan={project?.plan ?? null}
-        canEdit={canEditProject}
-        onAddItem={canEditProject ? (input) => void handleAddPlanItem(input) : undefined}
+        canEdit={canEditProjectActive}
+        onAddItem={canEditProjectActive ? (input) => void handleAddPlanItem(input) : undefined}
         onUpdateItem={
-          canEditProject ? (itemId, input) => void handleUpdatePlanItem(itemId, input) : undefined
+          canEditProjectActive ? (itemId, input) => void handleUpdatePlanItem(itemId, input) : undefined
         }
-        onDeleteItem={canEditProject ? (itemId) => void handleDeletePlanItem(itemId) : undefined}
-        onCreatePlan={canEditProject ? () => void handleCreatePlan() : undefined}
+        onDeleteItem={canEditProjectActive ? (itemId) => void handleDeletePlanItem(itemId) : undefined}
+        onCreatePlan={canEditProjectActive ? () => void handleCreatePlan() : undefined}
         onOpenBoard={() => setWorkTab('board')}
       />
 
@@ -594,7 +614,7 @@ export function ProjectTab() {
           project?.invariants_list
             ?? (project?.invariants?.trim() ? [{ id: 'legacy', text: project.invariants }] : [])
         }
-        canEdit={canEditProject}
+        canEdit={canEditProjectActive}
         onOpenBoard={() => setWorkTab('invariants')}
         onSaved={(state) => {
           const base = project ?? storeProject
@@ -623,7 +643,7 @@ export function ProjectTab() {
 
       {/* ADR-114 §9: инвентарь worktree проекта (per-session рабочий каталог). */}
       {project && session && (
-        <WorktreesBlock projectId={project.id} sessionId={session.id} />
+        <WorktreesBlock projectId={project.id} sessionId={session.id} readOnly={archived} />
       )}
 
       <ConfirmDialog
@@ -652,6 +672,7 @@ export function ProjectTab() {
           onToggle={handleToggleProjectMcp}
           isPending={(name) => isPending(`mcp:${name}`)}
           onRegistryChanged={() => setMcpRefreshToken((n) => n + 1)}
+          readOnly={archived}
         />
       )}
 
@@ -667,6 +688,7 @@ export function ProjectTab() {
             failed={skillsFailed}
             isPending={(name) => isPending(`skill:${name}`)}
             onToggle={handleToggleProjectSkill}
+            readOnly={archived}
           />
         </PanelSection>
       )}
@@ -677,14 +699,14 @@ export function ProjectTab() {
           variant="panel"
           scope="project"
           projectId={project.id}
-          canEdit={canEditProject}
+          canEdit={canEditProjectActive}
         />
       )}
 
       {/* PROP-054: журнал — пагинируемый список страницы (китовый футер); полный — в модальном окне. */}
       <ProjectJournalPreview
         projectId={projectId}
-        canEdit={canEditProject}
+        canEdit={canEditProjectActive}
         onOpenBoard={() => setWorkTab('journal')}
       />
 
@@ -699,13 +721,13 @@ export function ProjectTab() {
               value={workspaceDraft}
               onChange={(e) => setWorkspaceDraft(e.target.value)}
               placeholder={t('projectTab.workspace.placeholder')}
-              readOnly={workspaceReadOnly}
-              className={`flex-1 font-mono${workspaceReadOnly ? ' cursor-default opacity-70' : ''}`}
-              onKeyDown={(e) => !workspaceReadOnly && e.key === 'Enter' && void handleSaveWorkspace()}
-              onBlur={() => !workspaceReadOnly && void handleSaveWorkspace()}
+              readOnly={workspaceLocked}
+              className={`flex-1 font-mono${workspaceLocked ? ' cursor-default opacity-70' : ''}`}
+              onKeyDown={(e) => !workspaceLocked && e.key === 'Enter' && void handleSaveWorkspace()}
+              onBlur={() => !workspaceLocked && void handleSaveWorkspace()}
               data-testid="project-workspace-input"
             />
-            {!workspaceReadOnly && (
+            {!workspaceLocked && (
               <Button
                 variant="outline"
                 size="sm"
@@ -731,7 +753,7 @@ export function ProjectTab() {
             <PanelSectionHeader title={t('projectTab.executor.title')} />
             <ProjectExecutorBlock
               project={project}
-              canManage={canManageMcp}
+              canManage={canManageMcpActive}
               sessionId={sessionId ?? undefined}
               onUpdated={(updated) => {
                 setProject(updated)
@@ -747,7 +769,7 @@ export function ProjectTab() {
             <PanelSectionHeader title={t('projectTab.llm.title')} />
             <ProjectLlmBlock
               project={project}
-              canManage={canManageMcp}
+              canManage={canManageMcpActive}
               sessionId={sessionId ?? undefined}
               onUpdated={(updated) => {
                 setProject(updated)
@@ -764,7 +786,7 @@ export function ProjectTab() {
             <PanelSectionHeader title={t('projectTab.instructionsLimits.title')} />
             <ProjectInstructionsLimits
               projectId={project.id}
-              canManage={canManageMcp}
+              canManage={canManageMcpActive}
               sessionId={sessionId ?? undefined}
             />
           </div>
@@ -776,6 +798,7 @@ export function ProjectTab() {
             <ProjectAccessBlock
               project={project}
               sessionId={sessionId ?? undefined}
+              readOnly={archived}
               onUpdated={(updated) => {
                 setProject(updated)
                 useProjectsStore.getState().updateProjectInList(updated)

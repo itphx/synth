@@ -3145,7 +3145,7 @@ export const dict = {
   'sessionSettings.debug': 'Debug',
   'sessionSettings.debugOn': 'On',
   'sessionSettings.debugOff': 'Off',
-  'sessionSettings.debug.toggle': 'Debug mode',
+  'sessionSettings.debug.toggle': 'Collect debug information',
   'sessionSettings.tokens': 'Tokens',
   'sessionSettings.askTimeout': 'Approval timeout',
   'sessionSettings.askTimeoutSeconds': 'Approval timeout (sec)',
@@ -7630,4 +7630,7 @@ export const dict = {
   'panelRail.openInOtherPane': 'Open in the adjacent section',
   'panelRail.needsSession': 'Requires a session',
   'panelRail.needsProject': 'Requires a session project',
+  // PROP-154: read-only banner of an archived entity (shared `ArchiveReadOnlyBanner`).
+  'archive.readOnly.session': 'Session is archived — settings are read-only',
+  'archive.readOnly.project': 'Project is archived — settings are read-only',
 };

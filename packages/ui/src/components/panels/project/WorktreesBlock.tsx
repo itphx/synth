@@ -22,7 +22,16 @@ import { errorText, isForceRequired } from '@/components/panels/project/helpers'
  * — событие `worktree.updated` (стор `stores/worktreesStore.ts`). Привязка
  * сессии — `PATCH /api/v2/sessions/:id { worktreeId }`.
  */
-export function WorktreesBlock({ projectId, sessionId }: { projectId: string; sessionId: string }) {
+export function WorktreesBlock({
+  projectId,
+  sessionId,
+  readOnly = false,
+}: {
+  projectId: string
+  sessionId: string
+  /** PROP-154: архивный проект/сессия — read-only: создание/удаление/привязка заблокированы. */
+  readOnly?: boolean
+}) {
   const { t } = useI18n()
   const { notify } = useNotification()
 
@@ -59,7 +68,7 @@ export function WorktreesBlock({ projectId, sessionId }: { projectId: string; se
   }, [projectId, refresh])
 
   const handleCreate = async () => {
-    if (busy) return
+    if (busy || readOnly) return
     setBusy(true)
     try {
       await createWorktree(projectId, {
@@ -79,6 +88,7 @@ export function WorktreesBlock({ projectId, sessionId }: { projectId: string; se
 
   /** Удаление worktree: подтверждение → (при `forceRequired`) второй шаг → повтор с `force`. */
   const handleRemove = async (worktree: WorktreeSummary) => {
+    if (readOnly) return
     const ok = await confirm({
       title: t('worktrees.confirm.removeTitle'),
       message: t('worktrees.confirm.removeMessage', { name: worktree.name }),
@@ -112,6 +122,7 @@ export function WorktreesBlock({ projectId, sessionId }: { projectId: string; se
   }
 
   const handlePrune = async () => {
+    if (readOnly) return
     const ok = await confirm({
       title: t('worktrees.confirm.pruneTitle'),
       message: t('worktrees.confirm.pruneMessage'),
@@ -132,6 +143,7 @@ export function WorktreesBlock({ projectId, sessionId }: { projectId: string; se
   }
 
   const handleAttach = async (worktree: WorktreeSummary) => {
+    if (readOnly) return
     try {
       await bindWorktree(sessionId, worktree.id)
       notify({ text: t('worktrees.session.bound', { name: worktree.name }), type: 'success', category: 'system', sessionId })
@@ -141,6 +153,7 @@ export function WorktreesBlock({ projectId, sessionId }: { projectId: string; se
   }
 
   const handleDetach = async () => {
+    if (readOnly) return
     try {
       await bindWorktree(sessionId, null)
       notify({ text: t('worktrees.session.projectDir'), type: 'success', category: 'system', sessionId })
@@ -155,21 +168,23 @@ export function WorktreesBlock({ projectId, sessionId }: { projectId: string; se
       count={worktrees === undefined ? undefined : String(worktrees.length)}
       testId="project-worktrees-section"
       actions={
-        <>
-          <PanelIconButton
-            compact
-            icon="delete-bin"
-            label={t('worktrees.action.prune')}
-            onClick={() => void handlePrune()}
-            disabled={busy}
-            testId="worktrees-prune"
-          />
-          <PanelAddButton
-            label={t('worktrees.create')}
-            onClick={() => setFormOpen((v) => !v)}
-            testId="worktrees-create-toggle"
-          />
-        </>
+        readOnly ? undefined : (
+          <>
+            <PanelIconButton
+              compact
+              icon="delete-bin"
+              label={t('worktrees.action.prune')}
+              onClick={() => void handlePrune()}
+              disabled={busy}
+              testId="worktrees-prune"
+            />
+            <PanelAddButton
+              label={t('worktrees.create')}
+              onClick={() => setFormOpen((v) => !v)}
+              testId="worktrees-create-toggle"
+            />
+          </>
+        )
       }
     >
     <div className="worktrees-panel space-y-2" data-testid="project-worktrees">
@@ -274,6 +289,7 @@ export function WorktreesBlock({ projectId, sessionId }: { projectId: string; se
                         variant="outline-muted"
                         size="sm"
                         onClick={() => void handleDetach()}
+                        disabled={readOnly}
                         data-testid={`worktree-${worktree.id}-detach`}
                       >
                         {t('worktrees.action.detach')}
@@ -283,6 +299,7 @@ export function WorktreesBlock({ projectId, sessionId }: { projectId: string; se
                         variant="outline"
                         size="sm"
                         onClick={() => void handleAttach(worktree)}
+                        disabled={readOnly}
                         data-testid={`worktree-${worktree.id}-attach`}
                       >
                         {t('worktrees.action.attach')}
@@ -292,6 +309,7 @@ export function WorktreesBlock({ projectId, sessionId }: { projectId: string; se
                       variant="danger"
                       size="sm"
                       onClick={() => void handleRemove(worktree)}
+                      disabled={readOnly}
                       data-testid={`worktree-${worktree.id}-remove`}
                     >
                       {t('worktrees.action.remove')}

@@ -11,6 +11,7 @@ import {
   useSettingsDraft,
 } from '@/components/ui/settings'
 import { useI18n } from '@/lib/i18n'
+import { isArchived } from '@/lib/archive'
 import { useNotification } from '@/hooks/useNotification'
 import { synthApi } from '@/lib/api/synthApi'
 import { useProjectsStore } from '@/stores/projectsStore'
@@ -38,6 +39,17 @@ function draftFromTarget(target: EntityEditTarget): EntityEditDraft {
 function EntityEditForm({ target, onClose }: { target: EntityEditTarget; onClose: () => void }) {
   const { t } = useI18n()
   const { notify } = useNotification()
+
+  // PROP-154: архивный проект/сессия — read-only (сервер отвечает 409). Цель
+  // диалога — лишь снимок, поэтому архивность берём из стора: записи ещё нет —
+  // считаем активной (страховка на сохранении сработает только по факту).
+  const projectArchived = useProjectsStore((s) =>
+    target.kind === 'project' ? isArchived(s.projects.find((p) => p.id === target.id)) : false,
+  )
+  const sessionArchived = useSessionsStore((s) =>
+    target.kind === 'session' ? isArchived(s.sessions.find((sess) => sess.id === target.id)) : false,
+  )
+  const archived = projectArchived || sessionArchived
 
   // Снимок — стабильная ссылка на время жизни формы (target в сторе не меняется,
   // пока диалог открыт), чтобы `useSettingsDraft` не перетирал черновик.
@@ -92,6 +104,7 @@ function EntityEditForm({ target, onClose }: { target: EntityEditTarget; onClose
   const isProject = target.kind === 'project'
 
   const handleSave = async () => {
+    if (archived) return
     const ok = await draft.save()
     if (ok) onClose()
   }
@@ -146,7 +159,7 @@ function EntityEditForm({ target, onClose }: { target: EntityEditTarget; onClose
           onSave={() => void handleSave()}
           onCancel={onClose}
           saving={draft.saving}
-          saveDisabled={!draft.dirty}
+          saveDisabled={!draft.dirty || archived}
           saveTestId="entity-edit-save"
           cancelTestId="entity-edit-cancel"
         />

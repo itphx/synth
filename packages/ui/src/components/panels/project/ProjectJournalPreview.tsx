@@ -87,7 +87,8 @@ export function ProjectJournalPreview({
   }
 
   const submitAdd = async () => {
-    if (!projectId || saving) return
+    // PROP-154: без права правки (в т.ч. архивный проект) в API не уходим.
+    if (!projectId || saving || !canEdit) return
     const text = addDraft.trim()
     if (!text) {
       closeAdd()
