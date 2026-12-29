@@ -5008,6 +5008,7 @@ export const dict = {
   'routing.strategy.content': 'Контентная',
   'routing.strategy.cost': 'По стоимости',
   'routing.strategy.contentCost': 'Контентная + стоимость',
+  'routing.modelNotSet': 'Не задано (модель сессии)',
   'routing.content': 'Контентная',
   'routing.content.coding': 'Кодинг',
   'routing.content.chat': 'Чат',

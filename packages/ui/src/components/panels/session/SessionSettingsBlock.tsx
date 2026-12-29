@@ -167,6 +167,10 @@ export function SessionSettingsBlock({
   // Невалидный ввод лимита ответа не сохраняется и помечается для доступности.
   const maxTokensInvalid = parseMaxTokens(maxTokens) === null
 
+  /** Пара для `ModelSelector`: пустая половина пары — «не задано» (`null`). */
+  const pairValue = (provider: string, model: string) =>
+    provider || model ? { provider, model } : null
+
   return (
     <PanelBlock testId="session-settings">
       <div className="space-y-2">
@@ -358,45 +362,48 @@ export function SessionSettingsBlock({
                   <span className="text-[0.625rem] text-muted-foreground/60 uppercase tracking-wide">
                     {t('routing.content')}
                   </span>
-                  <ModelPairSelect
-                    variant="compact"
-                    filterOptions
-                    label={t('routing.content.coding')}
-                    provider={routingContentCodingProvider}
-                    model={routingContentCodingModel}
-                    providers={providers}
-                    models={models}
-                    providerLabel={t('settings.microFirst.provider')}
-                    modelLabel={t('settings.microFirst.model')}
-                    onProviderChange={setRoutingContentCodingProvider}
-                    onModelChange={setRoutingContentCodingModel}
-                  />
-                  <ModelPairSelect
-                    variant="compact"
-                    filterOptions
-                    label={t('routing.content.chat')}
-                    provider={routingContentChatProvider}
-                    model={routingContentChatModel}
-                    providers={providers}
-                    models={models}
-                    providerLabel={t('settings.microFirst.provider')}
-                    modelLabel={t('settings.microFirst.model')}
-                    onProviderChange={setRoutingContentChatProvider}
-                    onModelChange={setRoutingContentChatModel}
-                  />
-                  <ModelPairSelect
-                    variant="compact"
-                    filterOptions
-                    label={t('routing.content.research')}
-                    provider={routingContentResearchProvider}
-                    model={routingContentResearchModel}
-                    providers={providers}
-                    models={models}
-                    providerLabel={t('settings.microFirst.provider')}
-                    modelLabel={t('settings.microFirst.model')}
-                    onProviderChange={setRoutingContentResearchProvider}
-                    onModelChange={setRoutingContentResearchModel}
-                  />
+                  <PanelField label={t('routing.content.coding')}>
+                    <ModelSelector
+                      value={pairValue(routingContentCodingProvider, routingContentCodingModel)}
+                      onChange={(next) => {
+                        setRoutingContentCodingProvider(next?.provider ?? '')
+                        setRoutingContentCodingModel(next?.model ?? '')
+                      }}
+                      projectId={project?.id}
+                      allowClear
+                      placeholder={t('routing.modelNotSet')}
+                      ariaLabel={t('routing.content.coding')}
+                      testId="routing-model-coding"
+                    />
+                  </PanelField>
+                  <PanelField label={t('routing.content.chat')}>
+                    <ModelSelector
+                      value={pairValue(routingContentChatProvider, routingContentChatModel)}
+                      onChange={(next) => {
+                        setRoutingContentChatProvider(next?.provider ?? '')
+                        setRoutingContentChatModel(next?.model ?? '')
+                      }}
+                      projectId={project?.id}
+                      allowClear
+                      placeholder={t('routing.modelNotSet')}
+                      ariaLabel={t('routing.content.chat')}
+                      testId="routing-model-chat"
+                    />
+                  </PanelField>
+                  <PanelField label={t('routing.content.research')}>
+                    <ModelSelector
+                      value={pairValue(routingContentResearchProvider, routingContentResearchModel)}
+                      onChange={(next) => {
+                        setRoutingContentResearchProvider(next?.provider ?? '')
+                        setRoutingContentResearchModel(next?.model ?? '')
+                      }}
+                      projectId={project?.id}
+                      allowClear
+                      placeholder={t('routing.modelNotSet')}
+                      ariaLabel={t('routing.content.research')}
+                      testId="routing-model-research"
+                    />
+                  </PanelField>
                 </div>
 
                 {/* Эскалация */}
@@ -409,19 +416,20 @@ export function SessionSettingsBlock({
                   </div>
                   {routingEscalationEnabled && (
                     <>
-                      <ModelPairSelect
-                        variant="compact"
-                        filterOptions
-                        label={t('routing.escalation.fallback')}
-                        provider={routingEscalationFallbackProvider}
-                        model={routingEscalationFallbackModel}
-                        providers={providers}
-                        models={models}
-                        providerLabel={t('settings.microFirst.provider')}
-                        modelLabel={t('settings.microFirst.model')}
-                        onProviderChange={setRoutingEscalationFallbackProvider}
-                        onModelChange={setRoutingEscalationFallbackModel}
-                      />
+                      <PanelField label={t('routing.escalation.fallback')}>
+                        <ModelSelector
+                          value={pairValue(routingEscalationFallbackProvider, routingEscalationFallbackModel)}
+                          onChange={(next) => {
+                            setRoutingEscalationFallbackProvider(next?.provider ?? '')
+                            setRoutingEscalationFallbackModel(next?.model ?? '')
+                          }}
+                          projectId={project?.id}
+                          allowClear
+                          placeholder={t('routing.modelNotSet')}
+                          ariaLabel={t('routing.escalation.fallback')}
+                          testId="routing-model-escalation-fallback"
+                        />
+                      </PanelField>
                       <div className="flex items-center justify-between text-xs">
                         <span className="text-muted-foreground">{t('routing.escalation.minLength')}</span>
                         <PanelInput
@@ -447,19 +455,20 @@ export function SessionSettingsBlock({
                   </div>
                   {routingCostEnabled && (
                     <>
-                      <ModelPairSelect
-                        variant="compact"
-                        filterOptions
-                        label={t('routing.cost.cheap')}
-                        provider={routingCostCheapProvider}
-                        model={routingCostCheapModel}
-                        providers={providers}
-                        models={models}
-                        providerLabel={t('settings.microFirst.provider')}
-                        modelLabel={t('settings.microFirst.model')}
-                        onProviderChange={setRoutingCostCheapProvider}
-                        onModelChange={setRoutingCostCheapModel}
-                      />
+                      <PanelField label={t('routing.cost.cheap')}>
+                        <ModelSelector
+                          value={pairValue(routingCostCheapProvider, routingCostCheapModel)}
+                          onChange={(next) => {
+                            setRoutingCostCheapProvider(next?.provider ?? '')
+                            setRoutingCostCheapModel(next?.model ?? '')
+                          }}
+                          projectId={project?.id}
+                          allowClear
+                          placeholder={t('routing.modelNotSet')}
+                          ariaLabel={t('routing.cost.cheap')}
+                          testId="routing-model-cost-cheap"
+                        />
+                      </PanelField>
                       <div className="flex items-center justify-between text-xs">
                         <span className="text-muted-foreground">{t('routing.cost.threshold')}</span>
                         <PanelInput
@@ -485,49 +494,22 @@ export function SessionSettingsBlock({
                   </div>
                   {routingSubagentEnabled && (
                     <PanelField label={t('routing.subagent.model')}>
-                      <PanelSelect
-                        value={routingSubagentProvider ? `${routingSubagentProvider}:${routingSubagentModel}` : 'auto'}
-                        onChange={(event) => {
-                          const value = event.target.value
-                          if (value === 'auto') {
-                            setRoutingSubagentProvider('')
-                            setRoutingSubagentModel('')
-                          } else {
-                            const [provider, ...rest] = value.split(':')
-                            setRoutingSubagentProvider(provider!)
-                            setRoutingSubagentModel(rest.join(':'))
-                          }
+                      <ModelSelector
+                        value={
+                          routingSubagentProvider && routingSubagentModel
+                            ? { provider: routingSubagentProvider, model: routingSubagentModel }
+                            : null
+                        }
+                        onChange={(next) => {
+                          setRoutingSubagentProvider(next?.provider ?? '')
+                          setRoutingSubagentModel(next?.model ?? '')
                         }}
-                        aria-label={t('routing.subagent.model')}
-                      >
-                        <option value="auto">{t('routing.subagent.modelAuto')}</option>
-                        {[
-                          ...models.filter((m) => m.enabled),
-                          // Текущее значение видно всегда: каталог постраничный,
-                          // модель может быть не на загруженной странице.
-                          ...(routingSubagentModel &&
-                          !models.some(
-                            (m) =>
-                              m.enabled &&
-                              m.name === routingSubagentModel &&
-                              m.provider === routingSubagentProvider,
-                          )
-                            ? [
-                                {
-                                  id: `${routingSubagentProvider}/${routingSubagentModel}`,
-                                  name: routingSubagentModel,
-                                  provider: routingSubagentProvider,
-                                  enabled: true,
-                                  isDefault: false,
-                                },
-                              ]
-                            : []),
-                        ].map((m) => (
-                          <option key={`${m.provider}:${m.name}`} value={`${m.provider}:${m.name}`}>
-                            {m.provider}/{m.name}
-                          </option>
-                        ))}
-                      </PanelSelect>
+                        projectId={project?.id}
+                        allowClear
+                        placeholder={t('routing.subagent.modelAuto')}
+                        ariaLabel={t('routing.subagent.model')}
+                        testId="routing-model-subagent"
+                      />
                     </PanelField>
                   )}
                 </div>

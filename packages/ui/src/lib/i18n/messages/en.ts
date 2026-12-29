@@ -4987,6 +4987,7 @@ export const dict = {
   'routing.strategy.content': 'Content',
   'routing.strategy.cost': 'Cost',
   'routing.strategy.contentCost': 'Content + Cost',
+  'routing.modelNotSet': 'Not set (session model)',
   'routing.content': 'Content',
   'routing.content.coding': 'Coding',
   'routing.content.chat': 'Chat',
