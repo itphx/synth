@@ -1,20 +1,23 @@
 /**
- * PROP-154 (этап U2a): чат архивной сессии — только чтение.
+ * PROP-154 (этап U2a) + решение владельца: чат архивной сессии — только чтение.
  *
  * Сервер отвечает `409 SESSION_ARCHIVED` на любой write в архивную сессию
  * (кроме whitelist: fork/archive/unarchive/PATCH `:id` и view-state-меток), а
- * кнопка, которая всегда даёт 409, — обман. Поэтому в архиве:
- *  - в области чата есть плашка `archive-readonly-banner` (`archive.readOnly.session`);
- *  - композер остаётся на экране, но только для чтения: поле ввода `disabled`,
- *    кнопки отправки/заметки/вложений погашены, селекторы композера `disabled`;
- *  - отправка не уходит в API (ни кнопкой, ни Enter);
+ * кнопка, которая всегда даёт 409, — обман. Решение владельца: «у архивной
+ * сессии логично полностью отключать композер». Поэтому в архиве:
+ *  - в области чата есть плашка `chat-archive-banner` /
+ *    `archive-readonly-banner` (`archive.readOnly.session`);
+ *  - композер **не рендерится вовсе**: нет `session-composer`, `textarea`,
+ *    панели очереди, тулбара вложений и селекторов композера — отправить нечем;
+ *  - при прямом вызове `useSessionComposer(sessionId, true)` мутирующие
+ *    хендлеры — ранние возвраты (API не вызывается);
  *  - у действий сообщений нет мутирующих кнопок (toggle/pin/delete/retry), а
  *    «Копировать» и «Создать ветку» остаются (fork разрешён архивным whitelist);
- *  - панель очереди: управление неактивно, у строк нет кнопок действий;
  *  - заметки: мутирующие кнопки скрыты, правка по двойному клику не входит;
  *  - плашка «сессия завершена»: «Снять отметку» скрыта (`POST /complete` → 409);
  *  - подтверждения прав и док вопросов не показываются;
- *  - активная сессия — прежнее поведение (ни плашки, ни блокировок).
+ *  - активная сессия — прежнее поведение: композер на месте и работает,
+ *    ни плашки архива, ни блокировок.
  */
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest'
 import { act, type ReactNode } from 'react'
@@ -23,6 +26,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { I18nProvider, useI18nStore } from '@/lib/i18n'
 import { dict as enDict } from '@/lib/i18n/messages/en'
 import { ChatTab } from './ChatTab'
+import { useSessionComposer, type SessionComposerController } from './useSessionComposer'
 import type { MessageData } from '@/stores/chatStore'
 import { resetChatStore } from '@/stores/testUtils'
 import { useSessionsStore } from '@/stores/sessionsStore'
@@ -47,6 +51,7 @@ vi.mock('@/lib/api/synthApi', async (importOriginal) => {
       getAgents: vi.fn(),
       getSession: vi.fn(),
       enqueueMessage: vi.fn(),
+      addStickyNote: vi.fn(),
       toggleMessage: vi.fn(),
       pinMessage: vi.fn(),
       deleteMessage: vi.fn(),
@@ -56,6 +61,7 @@ vi.mock('@/lib/api/synthApi', async (importOriginal) => {
       steerQueue: vi.fn(),
       resumeQueue: vi.fn(),
       reorderQueue: vi.fn(),
+      cancelQueueRetry: vi.fn(),
       updateStickyNote: vi.fn(),
       deleteStickyNote: vi.fn(),
       listPendingPermissions: vi.fn(),
@@ -74,7 +80,7 @@ vi.mock('@/components/ui/OverlayScrollbar', () => ({ OverlayScrollbar: () => nul
 
 /**
  * Селекторы композера — заглушки с `disabled` на кнопке: так проверяется, что
- * `ChatInput` прокидывает `readOnly` в `disabled` каждого селектора.
+ * в активной сессии они доступны, а в архивной их нет вовсе.
  */
 vi.mock('./ModelSelector', () => ({
   ModelSelector: ({ disabled }: { disabled?: boolean }) => (
@@ -114,6 +120,12 @@ if (typeof (globalThis as unknown as { ResizeObserver?: unknown }).ResizeObserve
 const SESSION = 's1'
 const ARCHIVED_AT = '2026-11-04T10:00:00.000Z'
 const TAB: CenterTab = { id: 'chat-s1', type: 'chat', title: 'Сессия', data: { sessionId: SESSION } }
+const COMPOSER_SELECTOR_IDS = [
+  'model-selector',
+  'agent-mode-selector',
+  'plan-act-toggle',
+  'reasoning-level-selector',
+]
 
 const roots: Array<{ root: Root; container: HTMLElement }> = []
 
@@ -264,92 +276,56 @@ afterEach(async () => {
   document.body.innerHTML = ''
 })
 
-describe('ChatTab — архивная сессия: плашка и композер только для чтения', () => {
-  it('архивная сессия: плашка архива над композером и неактивный ввод', async () => {
+describe('ChatTab — архивная сессия: композера нет, остаётся плашка архива', () => {
+  it('архивная сессия: плашка архива есть, композера и ввода нет', async () => {
     const container = await mountChat({ archived: true })
 
     const banner = container.querySelector('[data-testid="archive-readonly-banner"]')
     expect(banner).not.toBeNull()
     expect(banner!.textContent).toContain(enDict['archive.readOnly.session'])
+    expect(container.querySelector('[data-testid="chat-archive-banner"]')).not.toBeNull()
 
-    const textarea = container.querySelector('textarea') as HTMLTextAreaElement
-    expect(textarea).not.toBeNull()
-    expect(textarea.disabled).toBe(true)
-    // Подсказка неактивного поля — причина, а не обычный placeholder.
-    expect(textarea.getAttribute('placeholder')).toBe(enDict['chat.input.readOnlyArchived'])
-
-    // Кнопки «Создать заметку» и «Отправить» погашены и объясняют причину
-    // (общий `title` = `chat.input.readOnlyArchived`).
-    const readOnlyButtons = container.querySelectorAll<HTMLButtonElement>(
-      `button[title="${enDict['chat.input.readOnlyArchived']}"]`,
-    )
-    expect(readOnlyButtons.length).toBeGreaterThanOrEqual(2)
-    for (const button of readOnlyButtons) {
-      expect(button.disabled).toBe(true)
+    // Композер не рендерится вовсе: ни контейнера, ни поля ввода.
+    expect(container.querySelector('[data-testid="session-composer"]')).toBeNull()
+    expect(container.querySelector('textarea')).toBeNull()
+    // Селекторы, вложения и кнопки композера отсутствуют.
+    for (const id of COMPOSER_SELECTOR_IDS) {
+      expect(
+        container.querySelector(`[data-testid="${id}"]`),
+        `селектор ${id}`,
+      ).toBeNull()
     }
-    // Кнопка вложений неактивна (`AttachmentButton` получает `disabled`).
-    const attach = buttonByTitle(container, enDict['chat.attachments.attach'])
-    expect(attach).not.toBeNull()
-    expect(attach!.disabled).toBe(true)
-
-    // Селекторы композера — `disabled`.
-    for (const id of [
-      'model-selector',
-      'agent-mode-selector',
-      'plan-act-toggle',
-      'reasoning-level-selector',
-    ]) {
-      const el = container.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)
-      expect(el, `селектор ${id}`).not.toBeNull()
-      expect(el!.disabled).toBe(true)
-    }
+    expect(buttonByTitle(container, enDict['chat.attachments.attach'])).toBeNull()
+    expect(sendButton(container)).toBeNull()
+    expect(
+      container.querySelectorAll(`button[title="${enDict['chat.input.readOnlyArchived']}"]`),
+    ).toHaveLength(0)
   })
 
-  it('пустая архивная сессия: та же плашка и неактивный композер', async () => {
+  it('пустая архивная сессия: плашка есть, композера нет', async () => {
     const container = await mountChat({ archived: true, messages: [] })
 
+    expect(container.querySelector('[data-testid="chat-archive-banner"]')).not.toBeNull()
     expect(container.querySelector('[data-testid="archive-readonly-banner"]')).not.toBeNull()
-    const textarea = container.querySelector('textarea') as HTMLTextAreaElement
-    expect(textarea).not.toBeNull()
-    expect(textarea.disabled).toBe(true)
-    const blocked = container.querySelector<HTMLButtonElement>(
-      `button[title="${enDict['chat.input.readOnlyArchived']}"]`,
-    )
-    expect(blocked).not.toBeNull()
-    expect(blocked!.disabled).toBe(true)
+    expect(container.querySelector('[data-testid="session-composer"]')).toBeNull()
+    expect(container.querySelector('textarea')).toBeNull()
+    for (const id of COMPOSER_SELECTOR_IDS) {
+      expect(container.querySelector(`[data-testid="${id}"]`), `селектор ${id}`).toBeNull()
+    }
   })
 
-  it('архивная сессия: отправка не уходит в API (ни кнопкой, ни Enter)', async () => {
+  it('архивная сессия: отправлять нечем — черновик никуда не уходит', async () => {
     const container = await mountChat({ archived: true })
 
-    // Черновик есть — без read-only отправка была бы доступна.
+    // Черновик есть — без отключения композера отправка была бы доступна.
     act(() => {
       useComposerDraftsStore.getState().setText(SESSION, 'привет из архива')
     })
     await flush(2)
 
-    const textarea = container.querySelector('textarea') as HTMLTextAreaElement
-    expect(textarea.value).toBe('привет из архива')
-    expect(textarea.disabled).toBe(true)
-    // Даже с текстом кнопка отправки неактивна (обычный title «Send»).
+    expect(container.querySelector('textarea')).toBeNull()
     expect(sendButton(container)).toBeNull()
-    const blocked = [
-      ...container.querySelectorAll<HTMLButtonElement>(
-        `button[title="${enDict['chat.input.readOnlyArchived']}"]`,
-      ),
-    ]
-    expect(blocked.length).toBeGreaterThanOrEqual(2)
-    for (const button of blocked) {
-      expect(button.disabled).toBe(true)
-      await act(async () => {
-        button.click()
-      })
-    }
-    await act(async () => {
-      textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
-    })
-    await flush(2)
-
+    expect(container.querySelector('[data-testid="session-composer"]')).toBeNull()
     expect(synthApi.enqueueMessage).not.toHaveBeenCalled()
   })
 
@@ -376,12 +352,15 @@ describe('ChatTab — архивная сессия: плашка и компо�
     const container = await mountChat({ archived: false })
 
     expect(container.querySelector('[data-testid="archive-readonly-banner"]')).toBeNull()
+    expect(container.querySelector('[data-testid="chat-archive-banner"]')).toBeNull()
+    expect(container.querySelector('[data-testid="session-composer"]')).not.toBeNull()
 
     const textarea = container.querySelector('textarea') as HTMLTextAreaElement
+    expect(textarea).not.toBeNull()
     expect(textarea.disabled).toBe(false)
 
-    // Селекторы композера не заблокированы.
-    for (const id of ['model-selector', 'agent-mode-selector', 'plan-act-toggle', 'reasoning-level-selector']) {
+    // Селекторы композера на месте и не заблокированы.
+    for (const id of COMPOSER_SELECTOR_IDS) {
       const el = container.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)
       expect(el, `селектор ${id}`).not.toBeNull()
       expect(el!.disabled).toBe(false)
@@ -402,40 +381,79 @@ describe('ChatTab — архивная сессия: плашка и компо�
     expect(buttonByTitle(container, enDict['chat.actions.delete'])).not.toBeNull()
     expect(buttonByTitle(container, enDict['chat.actions.retry'])).not.toBeNull()
   })
+
+  it('активная сессия: панель очереди и вложения на месте', async () => {
+    const container = await mountChat({
+      archived: false,
+      pending: [{ id: 'q1', content: 'в очереди', queue_status: 'queued' }],
+    })
+
+    expect(container.querySelector('[data-testid="queue-header-toggle"]')).not.toBeNull()
+    expect(buttonByTitle(container, enDict['chat.attachments.attach'])).not.toBeNull()
+  })
+})
+
+describe('useSessionComposer — guard архивной сессии (прямой вызов)', () => {
+  it('readOnly=true: мутирующие хендлеры — ранний возврат без API', async () => {
+    let controller: SessionComposerController | null = null
+    function Harness() {
+      controller = useSessionComposer(SESSION, true)
+      return null
+    }
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    roots.push({ root, container })
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <Harness />
+        </I18nProvider>,
+      )
+    })
+    await flush(2)
+    expect(controller).not.toBeNull()
+
+    await act(async () => {
+      const c = controller!
+      await c.handleSend('привет из архива')
+      await c.handleCreateNote('заметка')
+      await c.handleResumeQueue()
+      await c.handleClearQueue()
+      await c.handleReturnQueue()
+      await c.handleReturnMsg('q1')
+      await c.handleSteerMsg('q1')
+      await c.handleRemoveMsg('q1')
+      await c.handleReorderQueue(['q1', 'q2'])
+      await c.handleStop()
+      await c.handleStopAll()
+    })
+    await flush(2)
+
+    expect(synthApi.enqueueMessage).not.toHaveBeenCalled()
+    expect(synthApi.addStickyNote).not.toHaveBeenCalled()
+    expect(synthApi.resumeQueue).not.toHaveBeenCalled()
+    expect(synthApi.clearQueue).not.toHaveBeenCalled()
+    expect(synthApi.returnQueue).not.toHaveBeenCalled()
+    expect(synthApi.steerQueue).not.toHaveBeenCalled()
+    expect(synthApi.reorderQueue).not.toHaveBeenCalled()
+    expect(synthApi.cancelQueueRetry).not.toHaveBeenCalled()
+  })
 })
 
 describe('ChatTab — архивная сессия: очередь, заметки, завершение, доки', () => {
-  it('панель очереди: управление неактивно, у строк нет кнопок действий', async () => {
+  it('панель очереди в архиве не рендерится (вместе с композером)', async () => {
     const container = await mountChat({
       archived: true,
       pending: [{ id: 'q1', content: 'в очереди', queue_status: 'queued' }],
     })
 
-    const toggle = container.querySelector<HTMLButtonElement>('[data-testid="queue-header-toggle"]')
-    expect(toggle).not.toBeNull()
-    // Кнопки управления очередью погашены.
+    expect(container.querySelector('[data-testid="session-composer"]')).toBeNull()
+    expect(container.querySelector('[data-testid="queue-header-toggle"]')).toBeNull()
+    expect(container.querySelector('[data-testid="queue-item-0"]')).toBeNull()
     for (const id of ['queue-resume', 'queue-return-all', 'queue-clear']) {
-      const btn = container.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)
-      expect(btn, `кнопка ${id}`).not.toBeNull()
-      expect(btn!.disabled).toBe(true)
+      expect(container.querySelector(`[data-testid="${id}"]`), `кнопка ${id}`).toBeNull()
     }
-
-    // Раскрываем панель: у строк очереди нет действий (вернуть/убрать/в разрыв).
-    await act(async () => {
-      toggle!.click()
-    })
-    await flush(2)
-    expect(container.querySelector('[data-testid="queue-item-0"]')).not.toBeNull()
-    expect(container.querySelector('[data-testid="queue-return-0"]')).toBeNull()
-    expect(container.querySelector('[data-testid="queue-remove-0"]')).toBeNull()
-    expect(container.querySelector('[data-testid="queue-steer-0"]')).toBeNull()
-
-    // И клики по погашенным кнопкам ничего не отправляют.
-    const clear = container.querySelector<HTMLButtonElement>('[data-testid="queue-clear"]')!
-    await act(async () => {
-      clear.click()
-    })
-    await flush(2)
     expect(synthApi.clearQueue).not.toHaveBeenCalled()
     expect(synthApi.returnQueue).not.toHaveBeenCalled()
   })

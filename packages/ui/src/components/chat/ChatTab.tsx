@@ -164,7 +164,7 @@ export function ChatTab({ tab }: ChatTabProps) {
    * (`archived_at` приходит сервером и обновляется событиями `session.updated`),
    * отдельных запросов не делаем.
    *
-   * Зачем компоненту: в архиве read-only всё — композер (только чтение),
+   * Зачем компоненту: в архиве read-only всё — композер не рендерится вовсе,
    * действия ленты, заметки, панель очереди, а действия плашки ошибки
    * гарантированно падают (`409 SESSION_ARCHIVED`) — поэтому durable-плашки в
    * архиве нет вовсе, а живая показывается без действия. Сама метка снятия
@@ -372,8 +372,8 @@ export function ChatTab({ tab }: ChatTabProps) {
   /**
    * Read-only — сессия, в которой правки и действия недоступны: всё
    * вышеперечисленное плюс архив (PROP-154: архив read-only). В архивной сессии
-   * композер остаётся на экране, но только для чтения (`readOnly`), а лента и
-   * действия сообщений — без мутирующих кнопок.
+   * композер не рендерится вовсе (решение владельца), а лента и действия
+   * сообщений — без мутирующих кнопок.
    */
   const isReadOnly = isInputBlocked || sessionArchived
   const [inputExpanded, setInputExpanded] = useState(false)
@@ -1469,13 +1469,16 @@ export function ChatTab({ tab }: ChatTabProps) {
                 </p>
               </div>
             </div>
-          ) : (
+          ) : sessionArchived ? null : (
             // Композерная зона, часть 2: плашка «отправка заблокирована», панель
             // очереди и поле ввода — общим компонентом (`SessionComposer`).
             // Баннеры (контекст, права, вопросы) — слотами: их порядок прежний.
             // Вертикальный ритм задаёт контейнер композера (`gap-2` + `pt-2`),
             // у самих плашек своих `mt-*`/`mb-*` нет — поэтому интервал до
             // плашек из `chat-composer-zone` выше равен интервалу между ними.
+            // PROP-154: архивная сессия (решение владельца) — композера нет
+            // вовсе: ни поля ввода, ни очереди, ни тулбара вложений; выше уже
+            // показана плашка `chat-archive-banner`.
             <SessionComposer
               controller={composer}
               agents={agentsRef.current}
@@ -1483,16 +1486,9 @@ export function ChatTab({ tab }: ChatTabProps) {
               expanded={inputExpanded}
               onToggleExpand={() => setInputExpanded((v) => !v)}
               banner={<ComposerBanners sessionId={sessionId} />}
-              readOnly={sessionArchived}
             >
-              {/* PROP-154: в архивной сессии подтверждения прав и вопросы не
-                  показываются: ответ ушёл бы в `409 SESSION_ARCHIVED`. */}
-              {!sessionArchived && (
-                <>
-                  <PermissionRequestBar sessionId={sessionId} />
-                  <QuestionDock sessionId={sessionId} />
-                </>
-              )}
+              <PermissionRequestBar sessionId={sessionId} />
+              <QuestionDock sessionId={sessionId} />
             </SessionComposer>
           )}
 
