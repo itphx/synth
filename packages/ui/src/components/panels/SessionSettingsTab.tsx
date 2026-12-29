@@ -24,9 +24,9 @@ import {
   AUTOSAVE_DEBOUNCE_MS,
   IMMEDIATE_FORM_KEYS,
   buildSettingsBody,
+  changedFormKeys,
   formValuesFromSettings,
-  normalizeAskTimeout,
-  normalizeMaxTokens,
+  sameFormValues,
   type SessionFormValues,
 } from '@/components/panels/session/settingsForm'
 // Секции вкладки «Сессия» (вынесены без изменения поведения)
@@ -262,8 +262,15 @@ export function SessionSettingsTab() {
   const hydratedRef = useRef<{ id: string | undefined; defaultMs: number } | null>(null)
   const [hydrated, setHydrated] = useState<{ id: string | undefined; defaultMs: number } | null>(null)
 
-  // Слепок текущих значений формы и эталон «как в session.settings» (с дефолтами).
-  // Равенство `form` ↔ `sessionValues` означает «изменений нет» — сохранять нечего.
+  // Эталон автосохранения (`baseline`): последний синхронизированный снимок
+  // серверных значений формы (гидратация, успешное сохранение, принятое внешнее
+  // изменение). «Локальная правка» = отличие формы от эталона, а не от текущего
+  // `session.settings`: иначе вкладка с устаревшей формой считала чужие изменения
+  // своей правкой, отправляла полный снимок старых значений и два клиента
+  // затирали друг друга бесконечно.
+  const [baseline, setBaseline] = useState<SessionFormValues | null>(null)
+
+  // Слепок текущих значений формы; эталон «нет изменений» — `baseline` выше.
   const form = useMemo<SessionFormValues>(() => ({
     debugEnabled,
     routingEnabled,
@@ -306,18 +313,21 @@ export function SessionSettingsTab() {
     askTimeoutEnabled, askTimeoutSec, maxTokens,
   ])
 
+  // Актуальный слепок формы для async-колбэков автосохранения (`onSuccess`).
+  const formRef = useRef(form)
+  formRef.current = form
+
   const sessionValues = useMemo(
     () => formValuesFromSettings(session?.settings, defaultAskTimeoutMs),
     [session?.settings, defaultAskTimeoutMs],
   )
 
+  // «Локальные правки» — отличия формы от эталона (`baseline`). Внешнее изменение
+  // `session.settings` само по себе правкой не считается.
   const dirtyKeys = useMemo(() => {
-    if (!session) return []
-    const formForCompare = normalizeMaxTokens(normalizeAskTimeout(form), sessionValues)
-    const sessionForCompare = normalizeMaxTokens(normalizeAskTimeout(sessionValues), sessionValues)
-    return (Object.keys(formForCompare) as Array<keyof SessionFormValues>)
-      .filter((key) => formForCompare[key] !== sessionForCompare[key])
-  }, [form, sessionValues, session])
+    if (!session || !baseline) return []
+    return changedFormKeys(form, baseline)
+  }, [form, baseline, session])
 
   // Провайдер/модель берём из стора (как раньше в `handleSave`) — через ref, чтобы
   // не пересоздавать сохранение на каждое изменение выбора модели.
@@ -380,24 +390,52 @@ export function SessionSettingsTab() {
         if (updated.context_usage) {
           useChatStore.getState().setContextUsage(updated.id, updated.context_usage)
         }
+        // Эталон — значения из ответа сервера (он мог нормализовать поля). Если
+        // пользователь не успел изменить форму ещё раз — принимаем их и в форму:
+        // серверная нормализация не должна оставаться «локальной правкой» и
+        // крутить цикл автосохранения.
+        const serverValues = updated.settings
+          ? formValuesFromSettings(updated.settings, defaultTimeoutRef.current)
+          : values
+        setBaseline(serverValues)
+        if (sameFormValues(formRef.current, values)) applyFormValues(serverValues)
       },
       onError: () => {
-        // Ошибка сохранения: форма возвращается к последнему серверному состоянию —
-        // никаких «залипших» оптимистичных значений.
-        applyFormValues(formValuesFromSettings(target.settings, defaultTimeoutRef.current))
+        // Ошибка сохранения: форма и эталон возвращаются к последнему серверному
+        // состоянию — никаких «залипших» оптимистичных значений.
+        const serverValues = formValuesFromSettings(target.settings, defaultTimeoutRef.current)
+        applyFormValues(serverValues)
+        setBaseline(serverValues)
       },
     })
   }, [run, applyFormValues])
   const runSaveRef = useRef(runSave)
   runSaveRef.current = runSave
 
+  // Внешнее изменение настроек (другой клиент, API, WS-событие) при отсутствии
+  // локальных правок: форма равна эталону — принимаем серверные значения, ничего
+  // не отправляя. Эффект объявлен раньше автосохранения; в рендере с внешним
+  // изменением `dirtyKeys` пуст (form == baseline), поэтому PATCH в этом такте
+  // не уходит. При наличии локальных правок они побеждают (last-writer-wins):
+  // baseline обновится значениями ответа после сохранения.
+  useEffect(() => {
+    if (!session || !session.settings) return
+    if (hydrated?.id !== session.id || hydrated.defaultMs !== defaultAskTimeoutMs) return
+    if (!baseline) return
+    if (changedFormKeys(formRef.current, baseline).length > 0) return
+    if (changedFormKeys(sessionValues, baseline).length === 0) return
+    applyFormValues(sessionValues)
+    setBaseline(sessionValues)
+  }, [session, sessionValues, baseline, hydrated, defaultAskTimeoutMs, applyFormValues])
+
   // Автосохранение: тумблеры/селекты — сразу, инпуты/слайдеры — с debounce ~500 мс.
   // До гидратации формы под текущую сессию/дефолт (hydrated) и при отсутствии
-  // реальных отличий от session.settings (dirtyKeys пуст) запрос не шлём.
+  // локальных отличий от эталона (dirtyKeys пуст) запрос не шлём.
   useEffect(() => {
     if (
       !sessionId
       || !session
+      || !baseline
       || hydrated?.id !== session.id
       || hydrated.defaultMs !== defaultAskTimeoutMs
     ) {
@@ -426,7 +464,7 @@ export function SessionSettingsTab() {
         save()
       }, AUTOSAVE_DEBOUNCE_MS)
     }
-  }, [dirtyKeys, form, session, sessionId, defaultAskTimeoutMs, hydrated])
+  }, [dirtyKeys, form, session, sessionId, defaultAskTimeoutMs, hydrated, baseline])
 
   // Best-effort дофлаш отложенного (debounce) сохранения при размонтировании/смене
   // сессии, чтобы не потерять последний ввод.
@@ -464,7 +502,10 @@ export function SessionSettingsTab() {
 
     // Остальные поля заполняем безусловно (отсутствующие → дефолт), чтобы форма точно
     // отражала session.settings.
-    applyFormValues(formValuesFromSettings(session.settings, defaultAskTimeoutMs))
+    const values = formValuesFromSettings(session.settings, defaultAskTimeoutMs)
+    applyFormValues(values)
+    // Эталон автосохранения — то, к чему форма только что пригидратирована.
+    setBaseline(values)
     // Публикуем гидратацию как state — гейт автосохранения зафиксируется вместе с
     // закоммиченными значениями формы (см. комментарий у `hydrated`).
     setHydrated({ id: session.id, defaultMs: defaultAskTimeoutMs })

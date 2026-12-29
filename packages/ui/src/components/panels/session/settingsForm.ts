@@ -111,11 +111,47 @@ export function normalizeMaxTokens(values: SessionFormValues, serverValues: Sess
   return { ...values, maxTokens: String(parsed ?? serverValue) }
 }
 
+/** Нормализованный слепок формы для сравнения с эталоном (`baseline`). */
+function normalizeFormForCompare(
+  values: SessionFormValues,
+  baseline: SessionFormValues,
+): SessionFormValues {
+  return normalizeMaxTokens(normalizeAskTimeout(values), baseline)
+}
+
+/**
+ * Ключи, по которым форма отличается от эталона автосохранения (`baseline` —
+ * последний синхронизированный снимок серверных значений). Сравнение
+ * нормализованное: неактивный/нулевой таймаут и невалидный ввод лимита правкой
+ * не считаются (см. `normalizeAskTimeout`/`normalizeMaxTokens`).
+ *
+ * Именно этот набор (а не сравнение с текущими `session.settings`) решает, есть
+ * ли что сохранять: внешнее изменение настроек само по себе — не локальная
+ * правка, иначе два клиента затирали бы изменения друг друга бесконечно.
+ */
+export function changedFormKeys(
+  values: SessionFormValues,
+  baseline: SessionFormValues,
+): Array<keyof SessionFormValues> {
+  const formForCompare = normalizeFormForCompare(values, baseline)
+  const baselineForCompare = normalizeFormForCompare(baseline, baseline)
+  return (Object.keys(formForCompare) as Array<keyof SessionFormValues>)
+    .filter((key) => formForCompare[key] !== baselineForCompare[key])
+}
+
+/**
+ * По-полевое равенство двух слепков формы без нормализации: «пользователь не
+ * менял форму с момента, когда снимок был отправлен на сервер».
+ */
+export function sameFormValues(a: SessionFormValues, b: SessionFormValues): boolean {
+  return (Object.keys(a) as Array<keyof SessionFormValues>).every((key) => a[key] === b[key])
+}
+
 /**
  * Нормализованный слепок формы из настроек сессии: отсутствующие ключи заменяются
  * дефолтами формы, `askTimeoutMs` — эффективным значением (per-session override или
- * глобальный дефолт). Используется и для гидратации, и как эталон «нет изменений»
- * при автосохранении (сравнение `form` ↔ `sessionValues`).
+ * глобальный дефолт). Используется и для гидратации, и как источник эталона
+ * автосохранения (`baseline`; сравнение `form` ↔ `baseline` через `changedFormKeys`).
  */
 export function formValuesFromSettings(
   settings: Record<string, unknown> | undefined,
