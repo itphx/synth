@@ -2413,7 +2413,7 @@ export const dict = {
   // Child subagent session: user input is blocked (UI + core).
   'chat.input.readOnlySubagent': 'Read-only — this is a subagent session',
   // PROP-154: archived session — the composer is read-only.
-  'chat.input.readOnlyArchived': 'Session is archived — read-only',
+  'chat.input.readOnlyArchived': 'Read-only — archived session',
   'chat.input.send': 'Send',
   'chat.input.createNote': 'Create note',
   'chat.input.createNoteLimit': 'Note limit reached ({maxCount})',

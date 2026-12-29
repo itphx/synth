@@ -31,7 +31,6 @@ import {
 import { SubagentResumeBar, type SubagentSessionError } from './SubagentResumeBar'
 import { RecoveryRetryButton, useRecoveryRetry } from './recoveryRetry'
 import { Icon } from '../icon/Icon'
-import { ArchiveReadOnlyBanner } from '../ui/ArchiveReadOnlyBanner'
 import { useBackgroundHotkey } from './useBackgroundHotkey'
 import type { CenterTab } from '@/stores/useUIStore'
 import { useUIStore } from '@/stores/useUIStore'
@@ -1377,14 +1376,6 @@ export function ChatTab({ tab }: ChatTabProps) {
             рисуются.
           */}
           <CompletedSessionBanner sessionId={sessionId} />
-          {/* PROP-154: архивная сессия — read-only: та же плашка, что в правой
-              панели (`ArchiveReadOnlyBanner`), над композером — рядом с
-              плашкой «сессия завершена». */}
-          {sessionArchived && (
-            <div data-testid="chat-archive-banner" className="mx-auto w-4/5 shrink-0">
-              <ArchiveReadOnlyBanner kind="session" />
-            </div>
-          )}
           {(isSubagent || showFinalError || showRecoveryBanner) && (
             <div
               data-testid="chat-composer-zone"
@@ -1469,16 +1460,25 @@ export function ChatTab({ tab }: ChatTabProps) {
                 </p>
               </div>
             </div>
-          ) : sessionArchived ? null : (
+          ) : sessionArchived ? (
+            // PROP-154: архивная сессия — композера нет; на его месте жёлтая
+            // плашка в геометрии блока «Сессия сабагента».
+            <div data-testid="chat-archive-zone" className="flex shrink-0 flex-col gap-2 pt-2">
+              <div
+                role="status"
+                data-testid="chat-archive-banner"
+                className="mx-auto mb-2 w-4/5 rounded-xl border border-status-warning/30 bg-status-warning/10 px-4 py-3 text-center"
+              >
+                <p className="text-xs text-status-warning">{t('chat.input.readOnlyArchived')}</p>
+              </div>
+            </div>
+          ) : (
             // Композерная зона, часть 2: плашка «отправка заблокирована», панель
             // очереди и поле ввода — общим компонентом (`SessionComposer`).
             // Баннеры (контекст, права, вопросы) — слотами: их порядок прежний.
             // Вертикальный ритм задаёт контейнер композера (`gap-2` + `pt-2`),
             // у самих плашек своих `mt-*`/`mb-*` нет — поэтому интервал до
             // плашек из `chat-composer-zone` выше равен интервалу между ними.
-            // PROP-154: архивная сессия (решение владельца) — композера нет
-            // вовсе: ни поля ввода, ни очереди, ни тулбара вложений; выше уже
-            // показана плашка `chat-archive-banner`.
             <SessionComposer
               controller={composer}
               agents={agentsRef.current}

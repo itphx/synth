@@ -5,8 +5,10 @@
  * (кроме whitelist: fork/archive/unarchive/PATCH `:id` и view-state-меток), а
  * кнопка, которая всегда даёт 409, — обман. Решение владельца: «у архивной
  * сессии логично полностью отключать композер». Поэтому в архиве:
- *  - в области чата есть плашка `chat-archive-banner` /
- *    `archive-readonly-banner` (`archive.readOnly.session`);
+ *  - в области чата (на месте композера) есть плашка `chat-archive-banner` в
+ *    зоне `chat-archive-zone` с текстом `chat.input.readOnlyArchived` и
+ *    жёлтыми токенами предупреждения (`status-warning`); общего баннера
+ *    правой панели `archive-readonly-banner` в чате нет;
  *  - композер **не рендерится вовсе**: нет `session-composer`, `textarea`,
  *    панели очереди, тулбара вложений и селекторов композера — отправить нечем;
  *  - при прямом вызове `useSessionComposer(sessionId, true)` мутирующие
@@ -277,13 +279,20 @@ afterEach(async () => {
 })
 
 describe('ChatTab — архивная сессия: композера нет, остаётся плашка архива', () => {
-  it('архивная сессия: плашка архива есть, композера и ввода нет', async () => {
+  it('архивная сессия: жёлтая плашка архива на месте композера, композера и ввода нет', async () => {
     const container = await mountChat({ archived: true })
 
-    const banner = container.querySelector('[data-testid="archive-readonly-banner"]')
+    const zone = container.querySelector('[data-testid="chat-archive-zone"]')
+    expect(zone).not.toBeNull()
+    const banner = zone!.querySelector('[data-testid="chat-archive-banner"]') as HTMLElement | null
     expect(banner).not.toBeNull()
-    expect(banner!.textContent).toContain(enDict['archive.readOnly.session'])
-    expect(container.querySelector('[data-testid="chat-archive-banner"]')).not.toBeNull()
+    expect(banner!.textContent).toContain(enDict['chat.input.readOnlyArchived'])
+    // Жёлтые токены предупреждения (как у ArchiveReadOnlyBanner/StreamErrorPanel).
+    expect(banner!.className).toContain('border-status-warning/30')
+    expect(banner!.className).toContain('bg-status-warning/10')
+    expect(banner!.querySelector('.text-status-warning')).not.toBeNull()
+    // Общего баннера правой панели в чате больше нет.
+    expect(container.querySelector('[data-testid="archive-readonly-banner"]')).toBeNull()
 
     // Композер не рендерится вовсе: ни контейнера, ни поля ввода.
     expect(container.querySelector('[data-testid="session-composer"]')).toBeNull()
@@ -305,8 +314,11 @@ describe('ChatTab — архивная сессия: композера нет, 
   it('пустая архивная сессия: плашка есть, композера нет', async () => {
     const container = await mountChat({ archived: true, messages: [] })
 
-    expect(container.querySelector('[data-testid="chat-archive-banner"]')).not.toBeNull()
-    expect(container.querySelector('[data-testid="archive-readonly-banner"]')).not.toBeNull()
+    const banner = container.querySelector('[data-testid="chat-archive-banner"]')
+    expect(banner).not.toBeNull()
+    expect(banner!.textContent).toContain(enDict['chat.input.readOnlyArchived'])
+    expect(banner!.className).toContain('bg-status-warning/10')
+    expect(container.querySelector('[data-testid="archive-readonly-banner"]')).toBeNull()
     expect(container.querySelector('[data-testid="session-composer"]')).toBeNull()
     expect(container.querySelector('textarea')).toBeNull()
     for (const id of COMPOSER_SELECTOR_IDS) {
@@ -352,6 +364,7 @@ describe('ChatTab — архивная сессия: композера нет, 
     const container = await mountChat({ archived: false })
 
     expect(container.querySelector('[data-testid="archive-readonly-banner"]')).toBeNull()
+    expect(container.querySelector('[data-testid="chat-archive-zone"]')).toBeNull()
     expect(container.querySelector('[data-testid="chat-archive-banner"]')).toBeNull()
     expect(container.querySelector('[data-testid="session-composer"]')).not.toBeNull()
 

@@ -2386,7 +2386,7 @@ export const dict = {
   // Дочерняя сессия саб-агента: ввод пользователя запрещён (UI + ядро).
   'chat.input.readOnlySubagent': 'Только чтение — это сессия сабагента',
   // PROP-154: архивная сессия — композер только для чтения.
-  'chat.input.readOnlyArchived': 'Сессия в архиве — только чтение',
+  'chat.input.readOnlyArchived': 'Только чтение — архивная сессия',
   'chat.input.send': 'Отправить',
   'chat.input.createNote': 'Создать заметку',
   'chat.input.createNoteLimit': 'Достигнут лимит заметок ({maxCount})',
