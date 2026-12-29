@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect, useRef, useCallback, memo } from 'react'
+import { useState, useMemo, useEffect, useRef, useCallback } from 'react'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { useProvidersStore } from '@/stores/providersStore'
@@ -18,7 +18,7 @@ import { OverlayScrollbar } from '../ui/OverlayScrollbar'
 import { Divider } from '../ui/Divider'
 import { SelectorSearchRow } from './SelectorSearchRow'
 import { balancerTooltipLines, balancerTooltipText, modelTooltipLines, modelTooltipText } from '@/lib/composerTooltips'
-import { modelHasDistinctDisplayName, modelTechnicalName, modelVisibleName } from '@/lib/modelLabel'
+import { modelTechnicalName } from '@/lib/modelLabel'
 import { useAgentModelView } from '@/hooks/useAgentModelView'
 import { useSelectedModelInfo } from '@/hooks/useSelectedModelInfo'
 import { AgentModelTrigger } from './AgentModelTrigger'
@@ -30,25 +30,54 @@ import {
 } from '../ui/MobileMenuSheet'
 import type { ModelGroupDoc, ModelInfo, ProviderInfo } from '@/lib/api/synthApi'
 import { modelGroupTitle } from '@/lib/api/synthApi'
+import {
+  VirtualBalancerRow,
+  VirtualModelRow,
+  modelGroupComposition,
+  type DropdownItem,
+} from './ModelSelectorRows'
+import { ModelSelectorCompact } from './ModelSelectorCompact'
 
-type DropdownItem =
-  | { type: 'empty'; text: string; id: string }
-  // ADR-156: балансир — **одна** строка вместо перечисления его вариантов.
-  | { type: 'balancer'; group: ModelGroupDoc; isSelected: boolean; id: string }
-  | { type: 'label'; text: string; icon: string; id: string; isProvider?: boolean; collapsed?: boolean; providerUrl?: string; providerIconUrl?: string; providerEnabled?: boolean }
-  | { type: 'separator'; id: string }
-  | { type: 'model'; model: ModelInfo; provider: ProviderInfo; isFavorite: boolean; id: string }
+export { modelGroupComposition } from './ModelSelectorRows'
 
-/**
- * Состав балансира для подсказки: `provider/model, provider/model, …`.
- *
- * Показывается в `title` строки и в подсказке триггера: одна строка «Балансир»
- * без состава не отвечает на главный вопрос — какие пары за ней стоят.
- */
-export function modelGroupComposition(group: Pick<ModelGroupDoc, 'variants'>): string {
-  return (group.variants ?? [])
-    .map((variant) => `${variant.provider}/${variant.model}`)
-    .join(', ')
+export interface ModelSelectorValue {
+  provider: string
+  model: string
+}
+
+export interface ModelSelectorProps {
+  /** Компактный триггер (панель сессии, мобильная шапка). */
+  compact?: boolean
+  /** Сессия композера (обычный режим). В управляемом режиме не используется. */
+  sessionId?: string
+  /** Показывать подпись провайдера и на мобильном. */
+  alwaysShowLabel?: boolean
+  /**
+   * Управляемый режим: выбранная пара (`null` — не задано).
+   *
+   * Если задан `onChange`, компонент **управляемый**: значение берётся отсюда,
+   * сессия не читается и не пишется, глобальный выбор `providersStore` не меняется.
+   */
+  value?: ModelSelectorValue | null
+  /**
+   * Управляемый режим: вызывается при выборе пары или сбросе.
+   *
+   * Задан — компонент управляемый: `synthApi.updateSession` не зовётся,
+   * `setSelectedProvider`/`setSelectedModel` не вызываются.
+   */
+  onChange?: (next: ModelSelectorValue | null) => void
+  /** Контекст каталога (как у сессии: `?project_id=`). Не задан — каталог инстанса. */
+  projectId?: string
+  /** Пункт «не задано» в начале списка (`null`) и действие «сбросить» в шапке. */
+  allowClear?: boolean
+  /** Подпись триггера, когда значения нет (по умолчанию `—`). */
+  placeholder?: string
+  /** Отключить триггер. */
+  disabled?: boolean
+  /** Доступное имя триггера (`aria-label`). */
+  ariaLabel?: string
+  /** `data-testid` триггера. */
+  testId?: string
 }
 
 /**
@@ -87,10 +116,26 @@ function projectIdOfSession(
   return sessions.find((session) => session.id === sessionId)?.project_id ?? ''
 }
 
-export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = false }: { compact?: boolean; sessionId?: string; alwaysShowLabel?: boolean }) {
+export function ModelSelector({
+  compact = false,
+  sessionId,
+  alwaysShowLabel = false,
+  value,
+  onChange,
+  projectId: projectIdProp,
+  allowClear = false,
+  placeholder = '—',
+  disabled = false,
+  ariaLabel,
+  testId,
+}: ModelSelectorProps) {
+  /** Управляемый режим: `onChange` задан — сессия и глобальный выбор не трогаются. */
+  const controlled = typeof onChange === 'function'
   const providers = useProvidersStore(s => s.providers)
   /** п.13: проект сессии — каталог модели запрашивается с `?project_id=`. */
-  const projectId = useSessionsStore((s) => projectIdOfSession(s.sessions, sessionId))
+  const sessionProjectId = useSessionsStore((s) => projectIdOfSession(s.sessions, sessionId))
+  /** Управляемый режим: проект приходит пропом; иначе — проект сессии. */
+  const projectId = controlled ? (projectIdProp ?? '') : sessionProjectId
   /**
    * Селектор чата работает по **полному каталогу** (`catalogModels`):
    * пагинация и серверный поиск не нужны — фильтрация локальная, поэтому
@@ -139,16 +184,16 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
   const [balancersLoading, setBalancersLoading] = useState(false)
   // Пара — по единому правилу (`lib/composerSelection`): настройки сессии →
   // глобальный выбор (фоллбек для новой/незагруженной сессии).
-  const composerSelection = useComposerSelection(sessionId)
-  const selectedProviderName = composerSelection.provider ?? ''
-  const selectedModelName = composerSelection.model ?? ''
+  const composerSelection = useComposerSelection(controlled ? undefined : sessionId)
+  const selectedProviderName = controlled ? (value?.provider ?? '') : (composerSelection.provider ?? '')
+  const selectedModelName = controlled ? (value?.model ?? '') : (composerSelection.model ?? '')
   /**
    * ADR-156: выбранный балансир (`session.settings.modelGroup`). Задан — в
    * триггере показывается **имя группы**, а пара `provider/model` из настроек
    * сессии — фактический результат последнего резолва (её пишет движок на
    * границе хода), поэтому показываем её вторичной подписью/подсказкой.
    */
-  const selectedGroupId = composerSelection.modelGroup ?? ''
+  const selectedGroupId = controlled ? '' : (composerSelection.modelGroup ?? '')
   const selectedGroup = balancers.find((group) => group.id === selectedGroupId) ?? null
   /**
    * Фактическая пара резолва (`session.settings.provider/model`) — **без**
@@ -165,7 +210,12 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
    * отключается (иначе человек видел бы модель, которой ход не пойдёт).
    * Правило достройки половины пары — серверное (`resolveAgentModelPair`).
    */
-  const agentModelView = useAgentModelView(sessionId, composerSelection.agentRole, projectId || undefined)
+  // Управляемый режим: пара агента не применяется (значение задаёт вызывающий).
+  const agentModelView = useAgentModelView(
+    controlled ? undefined : sessionId,
+    controlled ? undefined : composerSelection.agentRole,
+    projectId || undefined,
+  )
   /**
    * Основная подпись балансира: `displayName`, иначе `id`. Пока реестр групп не
    * загружен (или группа удалена), честно показываем сам id — пустая подпись
@@ -252,6 +302,8 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
    * остаётся явная пара), поэтому молча не показываем секцию.
    */
   const requestBalancers = useCallback(() => {
+    // Управляемый режим: вопрос про явную пару — секция балансиров не нужна.
+    if (controlled) return
     if (balancersLoaded || balancersLoading) return
     setBalancersLoading(true)
     synthApi.listModelGroups({ limit: 200 })
@@ -266,17 +318,18 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
       .finally(() => {
         setBalancersLoading(false)
       })
-  }, [balancersLoaded, balancersLoading])
+  }, [controlled, balancersLoaded, balancersLoading])
 
   const handleOpenChange = useCallback(
     (next: boolean) => {
+      if (disabled && next) return
       setOpen(next)
       if (next) {
         requestCatalog()
         requestBalancers()
       }
     },
-    [requestCatalog, requestBalancers],
+    [disabled, requestCatalog, requestBalancers],
   )
 
   /** Закрытие мобильной панели (Escape/тап вне/выбор пункта идут одним путём). */
@@ -320,73 +373,27 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
     })
   }
 
-  if (compact) {
+  // Управляемый режим всегда работает по полному (десктопному/мобильному) триггеру.
+  if (compact && !controlled) {
     const compactModels = catalogModels.filter(selectable).slice(0, 10)
-    /**
-     * Компактный триггер (узкие места: панель сессии, мобильная шапка).
-     * Модель агента авторитетна — показываем её и **не** даём открыть список;
-     * иначе — имя балансира либо видимое имя модели сессии.
-     */
-    if (agentModelView) {
-      return <AgentModelTrigger view={agentModelView} compact provider={agentProviderInfo} />
-    }
     return (
-      <DropdownMenu.Root
-        onOpenChange={(next) => {
-          if (next) requestCatalog()
+      <ModelSelectorCompact
+        models={compactModels}
+        providers={providers}
+        catalogLoading={catalogLoading}
+        modelsError={modelsError}
+        hasCatalog={catalogModels.length > 0}
+        selectedProviderName={selectedProviderName}
+        selectedModelName={selectedModelName}
+        label={groupLabel || modelLabel || placeholder}
+        agentModelView={agentModelView}
+        agentProviderInfo={agentProviderInfo}
+        onRequestCatalog={requestCatalog}
+        onSelect={(m) => {
+          setSelectedProvider(m.provider)
+          setSelectedModel(m.name)
         }}
-      >
-        <DropdownMenu.Trigger asChild>
-          <button className="model-selector-trigger flex shrink-0 items-center gap-1.5 cursor-pointer hover:opacity-70 min-w-0">
-            <ProviderIcon icon={currentProvider?.icon ?? ''} iconUrl={currentProvider?.icon_url} enabled={currentProvider?.enabled !== false} baseUrl={currentProvider?.url} size={14} className="text-muted-foreground shrink-0" />
-            <span className="font-medium text-foreground text-xs truncate">
-              {/* ADR-156: выбран балансир — в компактном триггере его имя. */}
-              {groupLabel || modelLabel || '—'}
-            </span>
-          </button>
-        </DropdownMenu.Trigger>
-        <DropdownMenu.Portal>
-          <DropdownMenu.Content
-            side="top"
-            sideOffset={4}
-            className="min-w-[12.5rem] p-1 bg-popover text-popover-foreground rounded-xl ring-1 ring-foreground/10 shadow-lg z-50"
-            align="end"
-            collisionPadding={8}
-          >
-            {compactModels.length === 0 ? (
-              <div className="px-2 py-1.5 text-xs text-muted-foreground">
-                {catalogLoading
-                  ? t('chat.modelControls.loadingMore')
-                  : modelsError && catalogModels.length === 0
-                    ? modelsError
-                    : t('chat.modelControls.noModelsFound')}
-              </div>
-            ) : compactModels.map((m) => {
-              const p = providers.find((pv) => pv.name === m.provider)
-              return (
-              <DropdownMenu.Item
-                key={`${m.provider}:${m.name}`}
-                onClick={() => {
-                  setSelectedProvider(m.provider)
-                  setSelectedModel(m.name)
-                }}
-                className="text-xs flex items-center gap-2 px-2 py-1.5 rounded-lg cursor-pointer hover:bg-interactive-hover data-[highlighted]:bg-interactive-selection outline-none"
-              >
-                <ProviderIcon icon={p?.icon ?? ''} iconUrl={p?.icon_url} enabled={p?.enabled !== false} baseUrl={p?.url} size={14} className="text-muted-foreground shrink-0" />
-                <span
-                  className="font-medium truncate flex-1"
-                  title={modelHasDistinctDisplayName(m) ? modelTechnicalName(m) : undefined}
-                >
-                  {modelVisibleName(m)}
-                </span>
-                {selectedModelName === m.name && (
-                  <Icon name="check" className="size-3.5 text-primary shrink-0" />
-                )}
-              </DropdownMenu.Item>
-            )})}
-          </DropdownMenu.Content>
-        </DropdownMenu.Portal>
-      </DropdownMenu.Root>
+      />
     )
   }
 
@@ -492,6 +499,16 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
       return id
     }
 
+    // Управляемый режим: пункт «не задано» — в начале списка.
+    if (controlled && allowClear) {
+      items.push({
+        type: 'clear',
+        text: t('chat.modelControls.notSet'),
+        isSelected: !selectedProviderName && !selectedModelName,
+        id: uniqueId('clear'),
+      })
+    }
+
     if (!hasSearch && favoriteModels.length > 0) {
       items.push({ type: 'label', text: t('chat.modelControls.favorites'), icon: 'star-fill', id: uniqueId('label-fav') })
       for (const { model, provider } of favoriteModels) {
@@ -527,7 +544,7 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
      * перед группировкой по провайдерам: сверху то, что человек выбирал сам,
      * внизу — весь каталог. В поиске секция фильтруется по имени группы.
      */
-    if (searchedBalancers.length > 0) {
+    if (!controlled && searchedBalancers.length > 0) {
       if (items.length > 0) {
         items.push({ type: 'separator', id: uniqueId('sep-balancers') })
       }
@@ -592,7 +609,7 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
     }
 
     return items
-  }, [favoriteModels, recentModels, searchedBalancers, selectedGroupId, groupedByProvider, searchQuery, isFavorite, collapsedProviders, catalogLoading, catalogModels.length, modelsError, error, providers.length, t])
+  }, [controlled, allowClear, selectedProviderName, selectedModelName, favoriteModels, recentModels, searchedBalancers, selectedGroupId, groupedByProvider, searchQuery, isFavorite, collapsedProviders, catalogLoading, catalogModels.length, modelsError, error, providers.length, t])
 
   /**
    * Записать выбор модели в сессию (PATCH `settings`) и применить ответ.
@@ -614,7 +631,7 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
    */
   const patchSessionSelection = useCallback(
     (settings: Record<string, unknown>) => {
-      if (!sessionId) return
+      if (controlled || !sessionId) return
       synthApi.updateSession(sessionId, { settings })
         .then((updated) => {
           if (updated && typeof updated.id === 'string') {
@@ -626,7 +643,7 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
         })
         .catch(() => {})
     },
-    [sessionId],
+    [controlled, sessionId],
   )
 
   /** Выбор явной пары: группа снимается (`modelGroup: ''`). */
@@ -639,14 +656,26 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
 
   const handleSelectModel = useCallback(
     (model: ModelInfo, provider: ProviderInfo) => {
-      setSelectedProvider(provider.name)
-      setSelectedModel(model.name)
-      patchSessionModel(provider.name, model.name)
+      if (controlled) {
+        // Управляемый режим: только колбэк — сессия и глобальный выбор не трогаются.
+        onChange?.({ provider: provider.name, model: model.name })
+      } else {
+        setSelectedProvider(provider.name)
+        setSelectedModel(model.name)
+        patchSessionModel(provider.name, model.name)
+      }
       setOpen(false)
       setSearchQuery('')
     },
-    [setSelectedProvider, setSelectedModel, patchSessionModel],
+    [controlled, onChange, setSelectedProvider, setSelectedModel, patchSessionModel],
   )
+
+  /** Сброс значения (управляемый режим, пункт «не задано»). */
+  const handleClear = useCallback(() => {
+    onChange?.(null)
+    setOpen(false)
+    setSearchQuery('')
+  }, [onChange])
 
   /**
    * Выбор балансира: в настройках остаётся **только** `modelGroup`, пара
@@ -655,11 +684,13 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
    */
   const handleSelectGroup = useCallback(
     (group: ModelGroupDoc) => {
+      // Управляемый режим: балансиры не показываются и не выбираются.
+      if (controlled) return
       patchSessionSelection({ modelGroup: group.id, provider: '', model: '' })
       setOpen(false)
       setSearchQuery('')
     },
-    [patchSessionSelection],
+    [controlled, patchSessionSelection],
   )
 
   const getItemSize = useCallback(
@@ -673,6 +704,8 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
         case 'model': return 28
         // Балансир (ADR-156) — строка модели с меткой; высота как у модели.
         case 'balancer': return 28
+        // Пункт «не задано» (управляемый режим) — строка модели.
+        case 'clear': return 28
       }
     },
     [listItems],
@@ -718,11 +751,24 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
     () => catalogModels.find((m) => m.isDefault && m.enabled) ?? null,
     [catalogModels],
   )
-  const showResetModel =
-    !!defaultModel
-    && !(selectedProviderName === defaultModel.provider && selectedModelName === defaultModel.name)
+  const hasValue = !!(selectedProviderName || selectedModelName)
+  /**
+   * Кнопка сброса в строке поиска:
+   * - обычный режим — на модель по умолчанию;
+   * - управляемый (`allowClear`) — сброс значения, если оно задано.
+   */
+  const showResetModel = controlled
+    ? (allowClear && hasValue)
+    : (!!defaultModel
+      && !(selectedProviderName === defaultModel.provider && selectedModelName === defaultModel.name))
 
   const handleResetModel = useCallback(() => {
+    if (controlled) {
+      onChange?.(null)
+      setOpen(false)
+      setSearchQuery('')
+      return
+    }
     if (!defaultModel) return
     setSelectedProvider(defaultModel.provider)
     setSelectedModel(defaultModel.name)
@@ -731,7 +777,7 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
     // на мобильном лист иначе остаётся открытым, хотя сброс уже выполнен.
     setOpen(false)
     setSearchQuery('')
-  }, [defaultModel, setSelectedProvider, setSelectedModel, patchSessionModel])
+  }, [controlled, onChange, defaultModel, setSelectedProvider, setSelectedModel, patchSessionModel])
 
   /**
    * Строка поиска — общая для селекторов композера (`SelectorSearchRow`):
@@ -772,9 +818,9 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
           },
           ...(showResetModel
             ? [{
-                icon: 'arrow-go-back',
-                title: t('chat.modelControls.resetModelToDefault'),
-                testId: 'models-reset-default',
+                icon: controlled ? 'close' : 'arrow-go-back',
+                title: controlled ? t('chat.modelControls.clear') : t('chat.modelControls.resetModelToDefault'),
+                testId: controlled ? 'models-clear' : 'models-reset-default',
                 onClick: (event: React.MouseEvent<HTMLButtonElement>) => {
                   event.stopPropagation()
                   handleResetModel()
@@ -903,6 +949,20 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
           )
         }
 
+        if (item.type === 'clear') {
+          return (
+            <div key={item.id} style={style} data-testid="model-selector-clear">
+              <div
+                onClick={handleClear}
+                className="text-xs flex items-center gap-2 px-4 py-1.5 rounded-lg cursor-pointer hover:bg-interactive-hover outline-none"
+              >
+                <span className="font-medium truncate flex-1 text-muted-foreground">{item.text}</span>
+                {item.isSelected && <Icon name="check" className="h-3.5 w-3.5 text-primary shrink-0" />}
+              </div>
+            </div>
+          )
+        }
+
         return null
       })}
     </div>
@@ -965,7 +1025,15 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
     ? agentModelView.label
     : selectedGroupId
       ? groupLabel
-      : (modelLabel || '—')
+      : (modelLabel || placeholder)
+  /** Есть ли какое-то значение в триггере (для aria и пункта «не задано»). */
+  const hasSelection = !!(modelLabel || selectedGroupId || agentModelView)
+  /** Доступное имя триггера: явный `ariaLabel` важнее вычисленного. */
+  const triggerAriaLabel = ariaLabel ?? (
+    hasSelection
+      ? triggerLabel
+      : (placeholder !== '—' ? placeholder : t('chat.modelControls.searchModels'))
+  )
   /**
    * Подсказка кнопки — через `title`: её показывает общий `TitleTooltipBridge`
    * (тот же вид, что у соседних кнопок тулбара). Многострочно: провайдер,
@@ -1070,10 +1138,12 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
     <DropdownMenu.Trigger asChild>
       <button
         ref={triggerRef}
-        className="model-selector-trigger flex shrink-0 items-center gap-1.5 cursor-pointer hover:opacity-70 min-w-0"
-        aria-label={triggerLabel === '—' ? t('chat.modelControls.searchModels') : triggerLabel}
+        className="model-selector-trigger flex shrink-0 items-center gap-1.5 cursor-pointer hover:opacity-70 min-w-0 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:opacity-50"
+        aria-label={triggerAriaLabel}
         title={tooltipText || undefined}
         data-title-tip-lines={tooltipLines}
+        data-testid={testId}
+        disabled={disabled}
       >
         {triggerInner}
       </button>
@@ -1104,12 +1174,14 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
         <button
           ref={triggerRef}
           type="button"
-          className={`model-selector-trigger flex shrink-0 items-center gap-1.5 cursor-pointer hover:opacity-70 min-w-0${triggerOpen.className ? ` ${triggerOpen.className}` : ''}`}
-          aria-label={triggerLabel === '—' ? t('chat.modelControls.searchModels') : triggerLabel}
+          className={`model-selector-trigger flex shrink-0 items-center gap-1.5 cursor-pointer hover:opacity-70 min-w-0 disabled:opacity-50 disabled:cursor-not-allowed${triggerOpen.className ? ` ${triggerOpen.className}` : ''}`}
+          aria-label={triggerAriaLabel}
           aria-haspopup="menu"
           aria-expanded={open}
           title={tooltipText || undefined}
           data-title-tip-lines={tooltipLines}
+          data-testid={testId}
+          disabled={disabled}
           // Маркер открытого листа: подсветка триггера читается программно.
           data-sheet-open={triggerOpen['data-sheet-open']}
           {...triggerHandlers}
@@ -1177,103 +1249,3 @@ export function ModelSelector({ compact = false, sessionId, alwaysShowLabel = fa
   )
 }
 
-interface ModelRowProps {
-  model: ModelInfo
-  provider: ProviderInfo
-  isSelected: boolean
-  isFavorite: boolean
-  onToggleFavorite: () => void
-  onSelect: () => void
-}
-
-const VirtualModelRow = memo(function VirtualModelRow({
-  model,
-  provider,
-  isSelected,
-  isFavorite,
-  onToggleFavorite,
-  onSelect,
-}: ModelRowProps) {
-  const { t } = useI18n()
-  const favoriteLabel = isFavorite
-    ? t('chat.modelControls.removeFromFavorites')
-    : t('chat.modelControls.addToFavorites')
-  return (
-    <div
-      onClick={onSelect}
-      className="text-xs group flex items-center gap-2 pl-4 pr-2 py-1.5 rounded-lg cursor-pointer hover:bg-interactive-hover outline-none"
-    >
-      <ProviderIcon icon={provider.icon || ''} iconUrl={provider.icon_url} enabled={provider.enabled !== false} baseUrl={provider.url} size={14} className="text-muted-foreground shrink-0" />
-      {/* Подпись — видимое имя (`displayName`), техническое — в подсказке строки. */}
-      <span
-        className="font-medium truncate flex-1"
-        title={modelHasDistinctDisplayName(model) ? modelTechnicalName(model) : undefined}
-      >
-        {modelVisibleName(model)}
-      </span>
-      {isSelected && <Icon name="check" className="h-3.5 w-3.5 text-primary shrink-0" />}
-      {model.context_window != null && model.context_window > 0 && (
-        <span className="text-[0.625rem] text-muted-foreground shrink-0">{model.context_window}</span>
-      )}
-      <button
-        onClick={(e) => {
-          e.stopPropagation()
-          onToggleFavorite()
-        }}
-        aria-label={favoriteLabel}
-        title={favoriteLabel}
-        className={`shrink-0 p-0.5 hover:text-primary transition-opacity ${
-          isFavorite ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
-        }`}
-      >
-        <Icon
-          name={isFavorite ? 'star-fill' : 'star'}
-          className={`h-3 w-3 ${isFavorite ? 'text-primary' : 'text-muted-foreground'}`}
-        />
-      </button>
-    </div>
-  )
-})
-
-interface BalancerRowProps {
-  group: ModelGroupDoc
-  isSelected: boolean
-  onSelect: () => void
-}
-
-/**
- * Строка балансира в селекте модели (ADR-156).
- *
- * Одна строка на группу — варианты не перечисляются: их выбирает движок на
- * границе хода, а человеку важно только «какая это модель». Иконка — `git-branch`
- * (ветвление вариантов), метка «балансир» отличает группу от обычной модели,
- * `title` показывает **состав** (`provider/model, …`): без него непонятно, что
- * за парой стоит, пока админка закрыта.
- */
-const VirtualBalancerRow = memo(function VirtualBalancerRow({
-  group,
-  isSelected,
-  onSelect,
-}: BalancerRowProps) {
-  const { t } = useI18n()
-  const title = modelGroupTitle(group)
-  const composition = modelGroupComposition(group)
-  return (
-    <div
-      onClick={onSelect}
-      data-testid={`balancer-row-${group.id}`}
-      title={composition || undefined}
-      className="text-xs group flex items-center gap-2 pl-4 pr-2 py-1.5 rounded-lg cursor-pointer hover:bg-interactive-hover outline-none"
-    >
-      <Icon name="git-branch" className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-      <span className="font-medium truncate flex-1">{title}</span>
-      <span
-        data-testid="balancer-badge"
-        className="shrink-0 text-[0.625rem] uppercase tracking-wider text-muted-foreground"
-      >
-        {t('chat.modelControls.balancerBadge')}
-      </span>
-      {isSelected && <Icon name="check" className="h-3.5 w-3.5 text-primary shrink-0" />}
-    </div>
-  )
-})

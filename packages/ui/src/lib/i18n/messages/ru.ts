@@ -3007,6 +3007,7 @@ export const dict = {
   'chat.mode.yoloEnabled': 'Включён режим «YOLO»',
   'chat.mode.unavailable': 'У этого агента нет инструментов изменения — режим недоступен',
   'chat.mode.error': 'Ошибка смены режима:',
+  'chat.mode.clear': 'Сбросить',
 
   // Connection indicator
   'connection.idle': 'Нет сессии',
@@ -3638,6 +3639,8 @@ export const dict = {
   'chat.modelControls.agentProjectOnly': 'Доступен только в проекте',
   // ADR-156: балансиры в селекте модели
   'chat.modelControls.balancers': 'Балансиры',
+  'chat.modelControls.notSet': 'Не задано',
+  'chat.modelControls.clear': 'Сбросить',
   'chat.modelControls.balancerBadge': 'балансир',
   'chat.modelControls.balancerComposition': 'Состав',
   'chat.modelControls.groupPairPending': 'пара определится после первого хода',
@@ -3652,6 +3655,7 @@ export const dict = {
 
   // Уровень размышлений
   'chat.reasoning.title': 'Уровень размышлений',
+  'chat.reasoning.notSet': 'Не задано',
   'chat.reasoning.default': 'По умолчанию',
   'chat.reasoning.none': 'Отключено',
   'chat.reasoning.low': 'Низкий',

@@ -3022,6 +3022,7 @@ export const dict = {
   'chat.mode.yoloEnabled': 'YOLO mode enabled',
   'chat.mode.unavailable': 'This agent has no mutation tools — mode unavailable',
   'chat.mode.error': 'Failed to change mode:',
+  'chat.mode.clear': 'Reset',
 
   // Connection indicator
   'connection.idle': 'No session',
@@ -3619,6 +3620,8 @@ export const dict = {
   'chat.modelControls.agentProjectOnly': 'Available in project only',
   // ADR-156: balancers in the model selector
   'chat.modelControls.balancers': 'Balancers',
+  'chat.modelControls.notSet': 'Not set',
+  'chat.modelControls.clear': 'Reset',
   'chat.modelControls.balancerBadge': 'balancer',
   'chat.modelControls.balancerComposition': 'Composition',
   'chat.modelControls.groupPairPending': 'the pair is decided on the first turn',
@@ -3633,6 +3636,7 @@ export const dict = {
 
   // Reasoning level
   'chat.reasoning.title': 'Reasoning level',
+  'chat.reasoning.notSet': 'Not set',
   'chat.reasoning.default': 'Default',
   'chat.reasoning.none': 'None',
   'chat.reasoning.low': 'Low',

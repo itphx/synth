@@ -32,7 +32,31 @@ const REASONING_LEVELS_BY_PROVIDER_TYPE: Record<string, ReasoningLevel[]> = {
 const LEVEL_ITEM_CLASS =
   'text-xs flex items-center gap-2 px-2 py-1.5 rounded-lg cursor-pointer hover:bg-interactive-hover data-[highlighted]:bg-interactive-selection outline-none w-full text-left'
 
-export function ReasoningLevelSelector({ sessionId }: { sessionId: string }) {
+export interface ReasoningLevelSelectorProps {
+  /** Сессия композера (обычный режим). В управляемом режиме не используется. */
+  sessionId?: string
+  /** Управляемый режим: текущий уровень (`null` — не задано). */
+  value?: ReasoningLevel | null
+  /**
+   * Управляемый режим: выбор → только колбэк `onChange` — сессия не пишется
+   * (`synthApi.updateSession` не зовётся).
+   */
+  onChange?: (level: ReasoningLevel | null) => void
+  /** Провайдер для набора уровней; не задан — выбранный провайдер стора. */
+  providerName?: string
+  /** Пункт «Не задано» (`null`) в списке уровней (для проектного умолчания). */
+  allowClear?: boolean
+}
+
+export function ReasoningLevelSelector({
+  sessionId,
+  value,
+  onChange,
+  providerName,
+  allowClear = false,
+}: ReasoningLevelSelectorProps) {
+  /** Управляемый режим: `onChange` задан — сессия не трогается. */
+  const controlled = typeof onChange === 'function'
   const { t } = useI18n()
   const { deviceType } = useDevice()
   const centralNarrow = useUIStore((s) => s.centralNarrow)
@@ -41,8 +65,10 @@ export function ReasoningLevelSelector({ sessionId }: { sessionId: string }) {
   const isMobile = deviceType !== 'desktop' || centralNarrow || paneCompact
   const [open, setOpen] = useState(false)
   const providers = useProvidersStore((s) => s.providers)
-  const selectedProviderName = useProvidersStore((s) => s.selectedProviderName)
-  const session = useSessionsStore((s) => s.sessions.find((x) => x.id === sessionId))
+  const storeProviderName = useProvidersStore((s) => s.selectedProviderName)
+  /** Провайдер набора уровней: проп важнее глобального выбора (управляемый режим). */
+  const effectiveProviderName = providerName ?? storeProviderName
+  const session = useSessionsStore((s) => (sessionId ? s.sessions.find((x) => x.id === sessionId) : undefined))
   /**
    * Рамка кнопки — якорь мобильного листа: панель встаёт над **рамкой**, а не над
    * внутренней кнопкой (она ниже на толщину рамки и паддинга).
@@ -56,10 +82,16 @@ export function ReasoningLevelSelector({ sessionId }: { sessionId: string }) {
    */
   const triggerGap = useTriggerGap(open && !isMobile, frameRef)
 
-  const currentProvider = providers.find((p) => p.name === selectedProviderName)
+  const currentProvider = providers.find((p) => p.name === effectiveProviderName)
   const availableLevels = REASONING_LEVELS_BY_PROVIDER_TYPE[currentProvider?.type ?? ''] ?? ['default', 'none']
   // Уровень — по единому правилу композера (`lib/composerSelection`).
-  const currentLevel = useComposerSelection(sessionId).reasoningLevel as ReasoningLevel
+  const composerLevel = useComposerSelection(controlled ? undefined : sessionId).reasoningLevel as ReasoningLevel
+  /** Текущее значение: в управляемом режиме — из `value` (`null` — не задано). */
+  const currentLevel: ReasoningLevel | null = controlled ? (value ?? null) : composerLevel
+  /** Подпись триггера: при `null` — уровень по умолчанию. */
+  const shownLevel: ReasoningLevel = currentLevel ?? 'default'
+  /** Пункт «Не задано» — только в управляемом режиме с `allowClear`. */
+  const showClear = controlled && allowClear
 
   /**
    * Открытие/закрытие — стабильные колбэки, как у модели и агента: одна и та же
@@ -69,12 +101,18 @@ export function ReasoningLevelSelector({ sessionId }: { sessionId: string }) {
   const openSheet = useCallback(() => setOpen(true), [])
   const closeSheet = useCallback(() => setOpen(false), [])
 
-  const handleSelect = async (level: ReasoningLevel) => {
+  const handleSelect = async (level: ReasoningLevel | null) => {
     if (level === currentLevel) {
       setOpen(false)
       return
     }
     setOpen(false)
+    if (controlled) {
+      // Управляемый режим: только колбэк, без записи в сессию.
+      onChange?.(level)
+      return
+    }
+    if (!level || !sessionId) return
     try {
       const updated = await synthApi.updateSession(sessionId, {
         settings: { ...(session?.settings ?? {}), reasoningLevel: level },
@@ -83,6 +121,40 @@ export function ReasoningLevelSelector({ sessionId }: { sessionId: string }) {
     } catch {
       // ignore
     }
+  }
+
+  /** Пункт «Не задано»: сброс значения (управляемый режим + `allowClear`). */
+  const clearRow = (inSheet: boolean) => {
+    const active = currentLevel === null
+    const content = (
+      <>
+        <span className={`font-medium truncate flex-1 ${active ? 'text-primary' : 'text-foreground'}`}>
+          {t('chat.reasoning.notSet')}
+        </span>
+        {active && <Icon name="check" className="size-3.5 text-primary shrink-0" />}
+      </>
+    )
+    return inSheet ? (
+      <button
+        key="__not_set"
+        type="button"
+        role="menuitem"
+        onClick={() => void handleSelect(null)}
+        className={LEVEL_ITEM_CLASS}
+        data-testid="reasoning-clear"
+      >
+        {content}
+      </button>
+    ) : (
+      <DropdownMenu.Item
+        key="__not_set"
+        onSelect={() => void handleSelect(null)}
+        className={LEVEL_ITEM_CLASS}
+        data-testid="reasoning-clear"
+      >
+        {content}
+      </DropdownMenu.Item>
+    )
   }
 
   /**
@@ -136,6 +208,7 @@ export function ReasoningLevelSelector({ sessionId }: { sessionId: string }) {
           <div className="px-2 py-1 text-[0.625rem] font-medium uppercase tracking-wide text-muted-foreground">
             {t('chat.reasoning.title')}
           </div>
+          {showClear ? clearRow(true) : null}
           {availableLevels.map((level) => {
             const active = currentLevel === level
             return (
@@ -172,7 +245,7 @@ export function ReasoningLevelSelector({ sessionId }: { sessionId: string }) {
             aria-label={t('chat.reasoning.title')}
           >
             <Icon name="brain" className="size-3 shrink-0 text-muted-foreground" />
-            <span className="@max-[212px]:hidden">{t(`chat.reasoning.${currentLevel}`)}</span>
+            <span className="@max-[212px]:hidden">{t(`chat.reasoning.${shownLevel}`)}</span>
           </button>
         </DropdownMenu.Trigger>
       </div>
@@ -188,6 +261,7 @@ export function ReasoningLevelSelector({ sessionId }: { sessionId: string }) {
           <div className="px-2 py-1 text-[0.625rem] font-medium uppercase tracking-wide text-muted-foreground">
             {t('chat.reasoning.title')}
           </div>
+          {showClear ? clearRow(false) : null}
           {availableLevels.map((level) => {
             const active = currentLevel === level
             return (

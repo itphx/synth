@@ -7,7 +7,7 @@ import { useDevice } from '@/hooks/useDevice'
 import { useUIStore } from '@/stores/useUIStore'
 import { usePaneCompact } from '@/components/layout/PaneNarrowContext'
 import { useComposerSelection } from '@/lib/composerSelection'
-import { synthApi } from '@/lib/api/synthApi'
+import { synthApi, type AgentInfo } from '@/lib/api/synthApi'
 import { resolveColor } from '@/lib/utils'
 import { Icon } from '../icon/Icon'
 import { ScrollableOverlay } from '../ui/ScrollableOverlay'
@@ -21,8 +21,33 @@ import { Divider } from '../ui/Divider'
 import { SelectorSearchRow } from './SelectorSearchRow'
 import { agentTooltipLines, agentTooltipText } from '@/lib/composerTooltips'
 
-interface AgentModeSelectorProps {
-  sessionId: string
+export interface AgentModeSelectorProps {
+  /** Сессия композера (обычный режим). В управляемом режиме не используется. */
+  sessionId?: string
+  /** Управляемый режим: id выбранного агента (`null` — не задано). */
+  value?: string | null
+  /**
+   * Управляемый режим: выбор → только колбэк (`onChange`) — сессия не пишется,
+   * `useSessionsStore`/`useAgentsStore.activeAgentId` не меняются.
+   */
+  onChange?: (agentId: string | null) => void
+  /** Контекст реестра (как у сессии: `?project_id=`). Не задан — реестр инстанса. */
+  projectId?: string
+  /**
+   * Какой реестр грузить: `project` — `GET /agents` (как у сессии),
+   * `instance` — весь реестр `GET /agents/all` (для умолчаний проекта и т.п.).
+   */
+  agentsScope?: 'project' | 'instance'
+  /** Пункт «Не задано» вверху списка (`null`); в управляемом режиме заменяет сброс на умолчание. */
+  allowClear?: boolean
+  /** Подпись триггера, когда значения нет. */
+  placeholder?: string
+  /** Отключить триггер. */
+  disabled?: boolean
+  /** Доступное имя триггера (`aria-label`). */
+  ariaLabel?: string
+  /** `data-testid` триггера. */
+  testId?: string
 }
 
 /**
@@ -52,14 +77,39 @@ function projectIdOfSession(
   return sessions.find((session) => session.id === sessionId)?.project_id ?? ''
 }
 
-export function AgentModeSelector({ sessionId }: AgentModeSelectorProps) {
-  const agents = useAgentsStore(s => s.agents)
+export function AgentModeSelector({
+  sessionId,
+  value,
+  onChange,
+  projectId: projectIdProp,
+  agentsScope = 'project',
+  allowClear = false,
+  placeholder,
+  disabled = false,
+  ariaLabel,
+  testId,
+}: AgentModeSelectorProps) {
+  /** Управляемый режим: `onChange` задан — сессия и глобальный выбор не трогаются. */
+  const controlled = typeof onChange === 'function'
+  const storeAgents = useAgentsStore(s => s.agents)
   const defaultAgentId = useAgentsStore(s => s.defaultAgentId)
   const setActiveAgentId = useAgentsStore(s => s.setActiveAgentId)
   const loadAgents = useAgentsStore(s => s.loadAgents)
-  const agentsLoading = useAgentsStore(s => s.loading)
+  const storeLoading = useAgentsStore(s => s.loading)
+  const revision = useAgentsStore(s => s.revision)
   /** п.13: проект сессии — реестр запрашивается с `?project_id=`. */
-  const projectId = useSessionsStore((s) => projectIdOfSession(s.sessions, sessionId))
+  const sessionProjectId = useSessionsStore((s) => (sessionId ? projectIdOfSession(s.sessions, sessionId) : ''))
+  /** Управляемый режим: проект приходит пропом; иначе — проект сессии. */
+  const projectId = controlled ? (projectIdProp ?? '') : sessionProjectId
+  /**
+   * Локальный реестр (управляемый режим или `agentsScope='instance'`):
+   * запрос идёт мимо стора, чтобы не менять `activeAgentId` и не сужать allowlist.
+   */
+  const useLocalRegistry = controlled || agentsScope === 'instance'
+  const [localAgents, setLocalAgents] = useState<AgentInfo[] | null>(null)
+  const [localLoading, setLocalLoading] = useState(false)
+  const agents = useLocalRegistry ? (localAgents ?? []) : storeAgents
+  const agentsLoading = useLocalRegistry ? localLoading : storeLoading
   const { t } = useI18n()
   const { deviceType } = useDevice()
   const centralNarrow = useUIStore((s) => s.centralNarrow)
@@ -76,19 +126,42 @@ export function AgentModeSelector({ sessionId }: AgentModeSelectorProps) {
    */
   const triggerGap = useTriggerGap(open && !isMobile, triggerRef)
 
+  /** Загрузка реестра: стор (обычный режим) или локально (`instance`/управляемый). */
+  const reloadAgents = useCallback(async () => {
+    if (!useLocalRegistry) {
+      await loadAgents(sessionId, projectId || undefined)
+      return
+    }
+    setLocalLoading(true)
+    try {
+      const response = agentsScope === 'instance'
+        ? await synthApi.getAllAgents()
+        : await synthApi.getAgents(sessionId, projectId ? { projectId } : undefined)
+      setLocalAgents(response.agents)
+    } catch {
+      // Ошибка загрузки — список остаётся пустым (в управляемом режиме нечего показать).
+    } finally {
+      setLocalLoading(false)
+    }
+  }, [useLocalRegistry, agentsScope, sessionId, projectId, loadAgents])
+
   useEffect(() => {
-    // п.13: в сессии проекта реестр сужается проектным allowlist.
-    void loadAgents(sessionId, projectId || undefined)
-  }, [sessionId, projectId])
+    void reloadAgents()
+  }, [reloadAgents, revision])
 
   // Показ — по единому правилу (`lib/composerSelection`): настройки сессии →
   // глобальный выбор. Глобальный `activeAgentId` один на клиент и
   // переключается при открытии любой вкладки, поэтому раньше после смены
   // сессии в поле ввода показывался агент предыдущей.
   // Фоллбек на глобальный выбор уже внутри правила — здесь только результат.
-  const shownAgentId = useComposerSelection(sessionId).agentRole
+  // В управляемом режиме значение берётся только из `value`.
+  const composerShownAgentId = useComposerSelection(controlled ? undefined : sessionId).agentRole
+  const shownAgentId: string | null = controlled ? (value ?? null) : (composerShownAgentId ?? null)
   const activeAgent = agents.find((a) => a.id === shownAgentId)
   const defaultAgent = agents.find((a) => a.id === defaultAgentId)
+  /** Подпись пустого значения: у управляемого — `placeholder`, у обычного — `Agent`. */
+  const emptyLabel = placeholder ?? (controlled ? '—' : 'Agent')
+  const shownLabel = activeAgent?.display_name || shownAgentId || emptyLabel
 
   const sortedAgents = useMemo(() => {
     const list = [...agents]
@@ -119,18 +192,32 @@ export function AgentModeSelector({ sessionId }: AgentModeSelectorProps) {
     setSearchQuery('')
   }, [])
   /** Один путь открытия — та же последовательность, что у модели и размышлений. */
-  const openMenu = useCallback(() => setOpen(true), [])
+  const openMenu = useCallback(() => {
+    if (disabled) return
+    setOpen(true)
+  }, [disabled])
 
-  const selectAgent = (agentId: string) => {
+  const selectAgent = (agentId: string | null) => {
+    if (controlled) {
+      onChange?.(agentId)
+      closeMenu()
+      return
+    }
+    if (!agentId) {
+      closeMenu()
+      return
+    }
     setActiveAgentId(agentId)
-    synthApi.updateSession(sessionId, { settings: { agentRole: agentId } }).catch(() => {})
+    if (sessionId) {
+      synthApi.updateSession(sessionId, { settings: { agentRole: agentId } }).catch(() => {})
+    }
     closeMenu()
   }
 
   // Сравниваем с **эффективным** агентом (как показывает кнопка), а не с
   // глобальным выбором: иначе «сбросить к умолчанию» пропадала/появлялась
-  // ложно после смены вкладки.
-  const showResetToDefault = !searchQuery.trim() && defaultAgent && shownAgentId !== defaultAgent.id
+  // ложно после смены вкладки. В управляемом режиме сброс заменён пунктом «не задано».
+  const showResetToDefault = !controlled && !searchQuery.trim() && defaultAgent && shownAgentId !== defaultAgent.id
 
   /**
    * Шапка с поиском — общая для дропдауна и мобильной панели.
@@ -160,7 +247,7 @@ export function AgentModeSelector({ sessionId }: AgentModeSelectorProps) {
             spinning: agentsLoading,
             onClick: (event: React.MouseEvent<HTMLButtonElement>) => {
               event.stopPropagation()
-              void loadAgents(sessionId, projectId || undefined)
+              void reloadAgents()
             },
           },
           ...(showResetToDefault && defaultAgent
@@ -248,6 +335,44 @@ export function AgentModeSelector({ sessionId }: AgentModeSelectorProps) {
     </div>
   ) : null
 
+  /**
+   * Пункт «Не задано» (начало списка, управляемый режим + `allowClear`):
+   * сброс значения → `onChange(null)`.
+   */
+  const renderClearItem = (inSheet: boolean) => {
+    const clearSelected = shownAgentId == null
+    const className = 'text-xs group flex items-center gap-2 px-2 py-1.5 rounded-lg outline-none text-left w-full cursor-pointer hover:bg-interactive-hover data-[highlighted]:bg-interactive-selection data-[highlighted]:text-foreground'
+    const content = (
+      <>
+        <Icon name="close" className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+        <span className="font-medium truncate flex-1">{t('chat.modelControls.notSet')}</span>
+        {clearSelected && <Icon name="check" className="h-3.5 w-3.5 text-primary shrink-0" />}
+      </>
+    )
+    return inSheet ? (
+      <button
+        key="__not_set"
+        type="button"
+        role="menuitem"
+        onClick={() => selectAgent(null)}
+        className={className}
+        data-testid="agent-selector-clear"
+      >
+        {content}
+      </button>
+    ) : (
+      <DropdownMenu.Item
+        key="__not_set"
+        onClick={() => selectAgent(null)}
+        className={className}
+        data-testid="agent-selector-clear"
+      >
+        {content}
+      </DropdownMenu.Item>
+    )
+  }
+  const clearAllowed = controlled && allowClear
+
   const triggerInner = (
     <>
       {activeAgent?.icon ? (
@@ -267,7 +392,7 @@ export function AgentModeSelector({ sessionId }: AgentModeSelectorProps) {
           className={`font-medium text-xs whitespace-nowrap max-w-[12.5rem] truncate ${activeAgent?.color ? '' : 'text-foreground'}`}
           style={activeAgent?.color ? { color: resolveColor(activeAgent.color) } : undefined}
         >
-          {activeAgent?.display_name || shownAgentId || 'Agent'}
+          {shownLabel}
         </span>
       )}
     </>
@@ -291,6 +416,9 @@ export function AgentModeSelector({ sessionId }: AgentModeSelectorProps) {
     }),
   )
 
+  /** Доступное имя триггера: явный `ariaLabel` важнее вычисленного. */
+  const triggerAriaLabel = ariaLabel ?? (activeAgent?.display_name || shownAgentId || placeholder || t('chat.modelControls.searchAgents'))
+
   /**
    * Кнопка выбора агента с подсказкой (наведение мышью): имя и описание роли.
    * Описание есть у всех встроенных агентов; пустое — подсказка без него.
@@ -299,10 +427,12 @@ export function AgentModeSelector({ sessionId }: AgentModeSelectorProps) {
     <DropdownMenu.Trigger asChild>
       <button
         ref={triggerRef}
-        className="model-selector-trigger flex shrink-0 items-center gap-1.5 cursor-pointer hover:opacity-70 min-w-0"
-        aria-label={activeAgent?.display_name || shownAgentId || t('chat.modelControls.searchAgents')}
+        className="model-selector-trigger flex shrink-0 items-center gap-1.5 cursor-pointer hover:opacity-70 min-w-0 disabled:opacity-50 disabled:cursor-not-allowed"
+        aria-label={triggerAriaLabel}
         title={tooltipText || undefined}
         data-title-tip-lines={tooltipLines}
+        data-testid={testId}
+        disabled={disabled}
       >
         {triggerInner}
       </button>
@@ -340,12 +470,14 @@ export function AgentModeSelector({ sessionId }: AgentModeSelectorProps) {
         <button
           ref={triggerRef}
           type="button"
-          className={`model-selector-trigger flex shrink-0 items-center gap-1.5 cursor-pointer hover:opacity-70 min-w-0${triggerOpen.className ? ` ${triggerOpen.className}` : ''}`}
-          aria-label={activeAgent?.display_name || shownAgentId || t('chat.modelControls.searchAgents')}
+          className={`model-selector-trigger flex shrink-0 items-center gap-1.5 cursor-pointer hover:opacity-70 min-w-0 disabled:opacity-50 disabled:cursor-not-allowed${triggerOpen.className ? ` ${triggerOpen.className}` : ''}`}
+          aria-label={triggerAriaLabel}
           aria-haspopup="menu"
           aria-expanded={open}
           title={tooltipText || undefined}
           data-title-tip-lines={tooltipLines}
+          data-testid={testId}
+          disabled={disabled}
           // Маркер открытого листа: подсветка триггера читается программно.
           data-sheet-open={triggerOpen['data-sheet-open']}
           {...triggerHandlers}
@@ -366,6 +498,7 @@ export function AgentModeSelector({ sessionId }: AgentModeSelectorProps) {
             </>
           }
         >
+          {clearAllowed ? renderClearItem(true) : null}
           {emptyRow}
           {filtered.map((agent) => renderAgentItem(agent, true))}
         </MobileMenuSheet>
@@ -395,6 +528,7 @@ export function AgentModeSelector({ sessionId }: AgentModeSelectorProps) {
             outerClassName="flex-1 min-h-0"
             className="p-1"
           >
+            {clearAllowed ? renderClearItem(false) : null}
             {emptyRow}
 
             {filtered.map((agent) => renderAgentItem(agent, false))}
