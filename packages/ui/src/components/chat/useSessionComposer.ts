@@ -125,8 +125,12 @@ export interface SessionComposerController {
  * Состояние очереди берётся из `chatStore`, отправка — из `transportStore`,
  * провайдер/модель/агент — из их сторов. Хук не монтирует транспорт и не
  * знает про разметку — только правила отправки и очереди.
+ *
+ * `readOnly` (PROP-154) — архивная сессия: все мутирующие хендлеры
+ * (отправка, «Стоп», заметка, управление очередью) — ранний возврат без
+ * вызова `synthApi`/очереди (сервер всё равно ответил бы `409 SESSION_ARCHIVED`).
  */
-export function useSessionComposer(sessionId: string): SessionComposerController {
+export function useSessionComposer(sessionId: string, readOnly = false): SessionComposerController {
   const { t } = useI18n()
   const { notify } = useNotification()
 
@@ -157,6 +161,8 @@ export function useSessionComposer(sessionId: string): SessionComposerController
 
   const handleSend = useCallback<SessionComposerSend>(
     async (text, agentRole, mode, attachmentIds, options) => {
+      // PROP-154: архивная сессия — только чтение: отправка не уходит.
+      if (readOnly) return
       // Показ и отправка — ОДНО правило (`lib/composerSelection`): настройки
       // сессии → глобальный выбор. Раньше каждое из значений бралось по-своему,
       // из-за чего отправка в окне переключения сессии уходила агенту/модели
@@ -224,10 +230,12 @@ export function useSessionComposer(sessionId: string): SessionComposerController
         throw e
       }
     },
-    [sessionId, notify, t]
+    [sessionId, notify, t, readOnly]
   )
 
   const handleStop = useCallback(async () => {
+    // PROP-154: архивная сессия — только чтение: отменять нечего.
+    if (readOnly) return
     // Во время ретрая «Стоп» = отмена повторных попыток (иначе abort оставит
     // pending-сообщение и сессия зависнет до queue.stalled).
     const retry = useChatStore.getState().retryBySession[sessionId]
@@ -245,9 +253,11 @@ export function useSessionComposer(sessionId: string): SessionComposerController
     } catch {
       // ignore
     }
-  }, [sessionId])
+  }, [sessionId, readOnly])
 
   const handleStopAll = useCallback(async () => {
+    // PROP-154: архивная сессия — только чтение.
+    if (readOnly) return
     const pendingCount = (useChatStore.getState().pendingBySession[sessionId] ?? []).length
     if (pendingCount > 0) {
       const ok = await confirm({
@@ -264,9 +274,11 @@ export function useSessionComposer(sessionId: string): SessionComposerController
     } catch {
       // ignore
     }
-  }, [sessionId, t])
+  }, [sessionId, t, readOnly])
 
   const handleCreateNote = useCallback(async (text: string) => {
+    // PROP-154: архивная сессия — только чтение: заметка не создаётся.
+    if (readOnly) return
     try {
       const result = await synthApi.addStickyNote(sessionId, text)
       useChatStore.getState().setStickyNotes(sessionId, result.notes)
@@ -287,7 +299,7 @@ export function useSessionComposer(sessionId: string): SessionComposerController
         sessionId,
       })
     }
-  }, [sessionId, notify, t, stickyNotesLimits.maxCount, stickyNotesLimits.maxChars])
+  }, [sessionId, notify, t, stickyNotesLimits.maxCount, stickyNotesLimits.maxChars, readOnly])
 
   /**
    * Полный рефреш очереди с сервера: после отказа steer (409 `NO_ACTIVE_TURN`,
@@ -301,6 +313,8 @@ export function useSessionComposer(sessionId: string): SessionComposerController
   }, [sessionId])
 
   const handleResumeQueue = useCallback(async () => {
+    // PROP-154: архивная сессия — только чтение.
+    if (readOnly) return
     try {
       await synthApi.resumeQueue(sessionId)
       useChatStore.getState().clearQueueState(sessionId)
@@ -308,9 +322,11 @@ export function useSessionComposer(sessionId: string): SessionComposerController
     } catch {
       notify({ text: t('chat.error.resumeQueue'), type: 'error', category: 'queue', sessionId })
     }
-  }, [sessionId, notify, t])
+  }, [sessionId, notify, t, readOnly])
 
   const handleClearQueue = useCallback(async () => {
+    // PROP-154: архивная сессия — только чтение.
+    if (readOnly) return
     const ok = await confirm({
       title: t('chat.queue.clearConfirmTitle'),
       message: t('chat.queue.clearConfirmMessage'),
@@ -324,7 +340,7 @@ export function useSessionComposer(sessionId: string): SessionComposerController
     } catch {
       notify({ text: t('chat.error.clearQueue'), type: 'error', category: 'queue', sessionId })
     }
-  }, [sessionId, notify, t])
+  }, [sessionId, notify, t, readOnly])
 
   /**
    * Локальное снятие строки очереди **по id** (единственный способ).
@@ -345,6 +361,8 @@ export function useSessionComposer(sessionId: string): SessionComposerController
   }, [sessionId])
 
   const handleReturnQueue = useCallback(async () => {
+    // PROP-154: архивная сессия — только чтение.
+    if (readOnly) return
     try {
       const resp = await synthApi.returnQueue(sessionId)
       const data = resp as { texts?: string[]; messages?: Array<{ parts?: Part[] }> }
@@ -377,9 +395,11 @@ export function useSessionComposer(sessionId: string): SessionComposerController
         sessionId,
       })
     }
-  }, [sessionId, notify, t])
+  }, [sessionId, notify, t, readOnly])
 
   const handleReturnMsg = useCallback(async (id: string) => {
+    // PROP-154: архивная сессия — только чтение.
+    if (readOnly) return
     // Адресация — только по серверному id: индекс мог сдвинуться (стрим/очередь,
     // перестановка DnD), поэтому позиция не годится.
     if (!id) {
@@ -414,10 +434,12 @@ export function useSessionComposer(sessionId: string): SessionComposerController
       // с сервером: перечитываем состав очереди.
       if (isQueueItemNotFoundError(err) || isMessageRunningError(err)) void refreshQueueFromApi()
     }
-  }, [sessionId, notify, t, dropPendingById, refreshQueueFromApi])
+  }, [sessionId, notify, t, dropPendingById, refreshQueueFromApi, readOnly])
 
   /** «В разрыв»: принудительный steer сообщения из очереди в текущий ход (ADR-104). */
   const handleSteerMsg = useCallback(async (id: string) => {
+    // PROP-154: архивная сессия — только чтение.
+    if (readOnly) return
     if (!id) {
       notify({ text: t('chat.error.steerQueue'), type: 'error', category: 'queue', sessionId })
       void refreshQueueFromApi()
@@ -439,7 +461,7 @@ export function useSessionComposer(sessionId: string): SessionComposerController
       })
       void refreshQueueFromApi()
     }
-  }, [sessionId, dropPendingById, refreshQueueFromApi, notify, t])
+  }, [sessionId, dropPendingById, refreshQueueFromApi, notify, t, readOnly])
 
   /**
    * DnD-переупорядочивание очереди: локально применяем порядок сразу
@@ -450,6 +472,8 @@ export function useSessionComposer(sessionId: string): SessionComposerController
    * предупреждаем пользователя. Прочие ошибки — перечитываем с тостом ошибки.
    */
   const handleReorderQueue = useCallback(async (ids: string[]) => {
+    // PROP-154: архивная сессия — только чтение (ни локально, ни на сервере).
+    if (readOnly) return
     if (ids.length === 0) return
     useChatStore.getState().reorderPending(sessionId, ids)
     // ADR-118 §4: сервер сверяет список с **полным** `pendingMessages`, поэтому
@@ -468,10 +492,12 @@ export function useSessionComposer(sessionId: string): SessionComposerController
       }
       void refreshQueueFromApi()
     }
-  }, [sessionId, refreshQueueFromApi, notify, t])
+  }, [sessionId, refreshQueueFromApi, notify, t, readOnly])
 
   /** «Удалить»: сообщение снимается с сервера, возвращённый текст выбрасывается. */
   const handleRemoveMsg = useCallback(async (id: string) => {
+    // PROP-154: архивная сессия — только чтение.
+    if (readOnly) return
     if (!id) {
       notify({ text: t('chat.error.returnQueue'), type: 'error', category: 'queue', sessionId })
       void refreshQueueFromApi()
@@ -500,7 +526,7 @@ export function useSessionComposer(sessionId: string): SessionComposerController
       })
       if (isQueueItemNotFoundError(err) || isMessageRunningError(err)) void refreshQueueFromApi()
     }
-  }, [sessionId, dropPendingById, refreshQueueFromApi, notify, t])
+  }, [sessionId, dropPendingById, refreshQueueFromApi, notify, t, readOnly])
 
   return {
     sessionId,

@@ -9,9 +9,21 @@ interface StickyNotesPanelProps {
   onUpdate: (noteId: string, content: string) => void
   onToggle: (noteId: string, disabled: boolean) => void
   onDelete: (noteId: string) => void
+  /**
+   * PROP-154: архивная сессия — заметки только для чтения: правка, переключение
+   * и удаление недоступны (сервер ответил бы `409 SESSION_ARCHIVED`). Обзор и
+   * сворачивание панели остаются.
+   */
+  readOnly?: boolean
 }
 
-export function StickyNotesPanel({ notes, onUpdate, onToggle, onDelete }: StickyNotesPanelProps) {
+export function StickyNotesPanel({
+  notes,
+  onUpdate,
+  onToggle,
+  onDelete,
+  readOnly = false,
+}: StickyNotesPanelProps) {
   const { t } = useI18n()
   const [collapsed, setCollapsed] = useState(true)
   const activeNotes = notes.filter((n) => !n.disabled)
@@ -62,6 +74,7 @@ export function StickyNotesPanel({ notes, onUpdate, onToggle, onDelete }: Sticky
               onUpdate={onUpdate}
               onToggle={onToggle}
               onDelete={onDelete}
+              readOnly={readOnly}
             />
           ))}
         </div>
@@ -75,16 +88,23 @@ function StickyNoteItem({
   onUpdate,
   onToggle,
   onDelete,
+  readOnly,
 }: {
   note: StickyNoteData
   onUpdate: (noteId: string, content: string) => void
   onToggle: (noteId: string, disabled: boolean) => void
   onDelete: (noteId: string) => void
+  readOnly?: boolean
 }) {
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(note.content)
 
   const handleSave = () => {
+    // PROP-154: архивная сессия — правка заметки недоступна.
+    if (readOnly) {
+      setEditing(false)
+      return
+    }
     const trimmed = draft.trim()
     if (trimmed && trimmed !== note.content) {
       onUpdate(note.id, trimmed)
@@ -123,11 +143,12 @@ function StickyNoteItem({
         />
       ) : (
         <span
-          className={`flex-1 cursor-pointer whitespace-pre-wrap break-words ${
-            note.disabled ? 'line-through' : ''
-          }`}
+          className={`flex-1 whitespace-pre-wrap break-words ${
+            readOnly ? '' : 'cursor-pointer'
+          } ${note.disabled ? 'line-through' : ''}`}
           onDoubleClick={() => {
-            if (note.disabled) return
+            // PROP-154: в архивной сессии текст заметки не редактируется.
+            if (readOnly || note.disabled) return
             setDraft(note.content)
             setEditing(true)
           }}
@@ -135,22 +156,24 @@ function StickyNoteItem({
           {note.content}
         </span>
       )}
-      <div className="flex items-center gap-0.5 shrink-0 opacity-0 group-hover:opacity-100 transition-opacity">
-        <button
-          onClick={() => onToggle(note.id, !note.disabled)}
-          className="inline-flex items-center justify-center p-0.5 rounded hover:bg-interactive-hover text-muted-foreground hover:text-foreground"
-          title={note.disabled ? 'Включить' : 'Отключить'}
-        >
-          <Icon name={note.disabled ? 'eye-off' : 'eye'} className="size-3" />
-        </button>
-        <button
-          onClick={() => onDelete(note.id)}
-          className="inline-flex items-center justify-center p-0.5 rounded hover:bg-destructive/10 text-muted-foreground hover:text-destructive"
-          title="Удалить"
-        >
-          <Icon name="close" className="size-3" />
-        </button>
-      </div>
+      {!readOnly && (
+        <div className="flex items-center gap-0.5 shrink-0 opacity-0 group-hover:opacity-100 transition-opacity">
+          <button
+            onClick={() => onToggle(note.id, !note.disabled)}
+            className="inline-flex items-center justify-center p-0.5 rounded hover:bg-interactive-hover text-muted-foreground hover:text-foreground"
+            title={note.disabled ? 'Включить' : 'Отключить'}
+          >
+            <Icon name={note.disabled ? 'eye-off' : 'eye'} className="size-3" />
+          </button>
+          <button
+            onClick={() => onDelete(note.id)}
+            className="inline-flex items-center justify-center p-0.5 rounded hover:bg-destructive/10 text-muted-foreground hover:text-destructive"
+            title="Удалить"
+          >
+            <Icon name="close" className="size-3" />
+          </button>
+        </div>
+      )}
     </div>
   )
 }

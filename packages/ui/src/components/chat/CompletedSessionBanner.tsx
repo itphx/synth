@@ -3,6 +3,7 @@ import { useSessionsStore } from '@/stores/sessionsStore'
 import { Icon } from '@/components/icon/Icon'
 import { useI18n } from '@/lib/i18n'
 import { cn } from '@/lib/utils'
+import { isArchived } from '@/lib/archive'
 
 /**
  * PROP-154 (Ф3): плашка «сессия завершена» над композером (рядом с плашкой
@@ -23,8 +24,15 @@ export function CompletedSessionBanner({ sessionId }: { sessionId: string }) {
   const text = isOwn
     ? t('chat.completedBanner.you')
     : t('chat.completedBanner.user', { name: session.completed_by ?? '' })
+  /**
+   * PROP-154: архивная сессия — только чтение: снятие отметки (`POST /complete`)
+   * ответило бы `409 SESSION_ARCHIVED`. Сама плашка остаётся (она сообщает, кто
+   * и когда отметил), кнопка действия — нет.
+   */
+  const archived = isArchived(session)
 
   const clear = () => {
+    if (archived) return
     // Исход не важен: плашка гаснет сама — запись в сторе обновляется ответом
     // сервера (при отказе остаётся как есть).
     void useSessionsStore.getState().completeSession(sessionId, false)
@@ -40,13 +48,16 @@ export function CompletedSessionBanner({ sessionId }: { sessionId: string }) {
     >
       <Icon name="check" className="size-3.5 shrink-0 text-status-success" />
       <span className="min-w-0 flex-1 text-xs text-status-success">{text}</span>
-      <button
-        type="button"
-        onClick={clear}
-        className="shrink-0 rounded px-2 py-0.5 text-xs text-muted-foreground hover:text-foreground hover:bg-interactive-hover transition-colors"
-      >
-        {t('chat.completedBanner.clear')}
-      </button>
+      {!archived && (
+        <button
+          type="button"
+          onClick={clear}
+          data-testid="chat-completed-banner-clear"
+          className="shrink-0 rounded px-2 py-0.5 text-xs text-muted-foreground hover:text-foreground hover:bg-interactive-hover transition-colors"
+        >
+          {t('chat.completedBanner.clear')}
+        </button>
+      )}
     </div>
   )
 }

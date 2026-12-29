@@ -9,6 +9,8 @@ import { useQuestionStore, pendingFor, type QuestionDraft } from '@/stores/quest
 import { formatRemaining } from '@/lib/formatDuration'
 import { isEditableEventTarget, isImeEvent, matchShortcut } from '@/lib/shortcuts'
 import { cn } from '@/lib/utils'
+import { isArchived } from '@/lib/archive'
+import { useSessionsStore } from '@/stores/sessionsStore'
 
 interface QuestionDockProps {
   sessionId: string
@@ -45,6 +47,12 @@ export function QuestionDock({ sessionId }: QuestionDockProps) {
   const { t } = useI18n()
   const { notify } = useNotification()
   const records = useQuestionStore((s) => s.bySession[sessionId])
+  /**
+   * PROP-154: архивная сессия — только чтение: док не показывается (ответ и
+   * отмена ушли бы в `409 SESSION_ARCHIVED`), а хендлеры гасятся guard'ом —
+   * страховка на случай иной точки монтирования.
+   */
+  const sessionArchived = useSessionsStore((s) => isArchived(s.sessions.find((x) => x.id === sessionId)))
 
   const pending = useMemo(
     () => pendingFor(sessionId, records),
@@ -200,6 +208,7 @@ export function QuestionDock({ sessionId }: QuestionDockProps) {
   }
 
   const handleSubmit = useCallback(async () => {
+    if (sessionArchived) return
     if (!record || busy || !allAnswered) return
     const payload = questions.map((_, index) => answerFor(index))
     setBusy(true)
@@ -217,9 +226,10 @@ export function QuestionDock({ sessionId }: QuestionDockProps) {
     } finally {
       setBusy(false)
     }
-  }, [record, busy, allAnswered, questions, answerFor, sessionId, notify, t])
+  }, [record, busy, allAnswered, questions, answerFor, sessionId, notify, t, sessionArchived])
 
   const handleCancel = useCallback(async () => {
+    if (sessionArchived) return
     if (!record || busy) return
     setBusy(true)
     try {
@@ -242,7 +252,7 @@ export function QuestionDock({ sessionId }: QuestionDockProps) {
     } finally {
       setBusy(false)
     }
-  }, [record, busy, sessionId, notify, t])
+  }, [record, busy, sessionId, notify, t, sessionArchived])
 
   /**
    * Переход к другому вопросу (точки/«Назад»/«Изменить») сбрасывает «попытку»:
@@ -352,6 +362,8 @@ export function QuestionDock({ sessionId }: QuestionDockProps) {
   }, [customText, step, customVisible, autoResizeCustom])
 
   if (!record || !current) return null
+  // PROP-154: в архивной сессии вопрос не показывается — ответить нельзя.
+  if (sessionArchived) return null
 
   const selectedValues = selected[step] ?? []
 

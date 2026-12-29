@@ -11,6 +11,8 @@ import {
   splitTokenSegments,
 } from '@/lib/permissionHighlight'
 import { describePermissionCause } from '@/lib/permissionCause'
+import { isArchived } from '@/lib/archive'
+import { useSessionsStore } from '@/stores/sessionsStore'
 
 interface PermissionRequestBarProps {
   sessionId: string
@@ -79,6 +81,12 @@ export function PermissionRequestBar({ sessionId }: PermissionRequestBarProps) {
   const { t } = useI18n()
   const { notify } = useNotification()
   const requests = usePermissionStore((s) => s.requestsBySession[sessionId])
+  /**
+   * PROP-154: архивная сессия — только чтение: полоса подтверждения не
+   * показывается (ответ ушёл бы в `409 SESSION_ARCHIVED`), хендлеры гасятся
+   * guard'ом — страховка на случай иной точки монтирования.
+   */
+  const sessionArchived = useSessionsStore((s) => isArchived(s.sessions.find((x) => x.id === sessionId)))
   const [expanded, setExpanded] = useState(false)
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [now, setNow] = useState(() => Date.now())
@@ -105,6 +113,7 @@ export function PermissionRequestBar({ sessionId }: PermissionRequestBarProps) {
   }, [requests?.[0]?.held, requests?.[0]?.approvalId, requests?.[0]?.timeoutMs])
 
   if (!requests || requests.length === 0) return null
+  if (sessionArchived) return null
   const current = requests[0]
   if (!current) return null
 
@@ -157,6 +166,7 @@ export function PermissionRequestBar({ sessionId }: PermissionRequestBarProps) {
     && findTokenRange(commandValue, culpritToken) !== null
 
   const handleAction = async (approved: boolean, once?: boolean) => {
+    if (sessionArchived) return
     const sent = await useTransportStore
       .getState()
       .sendPermissionReply(sessionId, current.approvalId, approved, once)
@@ -203,6 +213,7 @@ export function PermissionRequestBar({ sessionId }: PermissionRequestBarProps) {
   }
 
   const handleHold = async () => {
+    if (sessionArchived) return
     const sent = await useTransportStore.getState().sendPermissionHold(sessionId, current.approvalId)
     if (!sent) {
       // «Остановить таймер» не доставлен — локально таймер не снимаем (иначе

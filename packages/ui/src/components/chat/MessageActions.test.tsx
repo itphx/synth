@@ -150,3 +150,39 @@ describe('MessageActions: два режима копирования', () => {
     expect(onCopy).toHaveBeenCalledWith('msg-1', true)
   })
 })
+
+/**
+ * PROP-154: архивная сессия — действия сообщения без мутирующих кнопок.
+ *
+ * `readOnly` — тот же проп, что `ChatTab` передаёт для архива: переключать,
+ * пинить, удалять и повторять сообщение в архиве нельзя (409), а копия, форк
+ * (разрешён архивным whitelist) и отладка остаются.
+ */
+describe('MessageActions: readOnly (архивная сессия)', () => {
+  useI18nStore.setState({ locale: 'en', dictionary: enDict, loadingLocale: null })
+
+  const hiddenTitles = [
+    enDict['chat.actions.toggleOff'],
+    enDict['chat.actions.pin'],
+    enDict['chat.actions.delete'],
+    enDict['chat.actions.retry'],
+  ]
+
+  it('мутирующие кнопки скрыты, копия и форк остаются', async () => {
+    const container = await renderActions({ role: 'user', canRetry: true, readOnly: true })
+
+    for (const title of hiddenTitles) {
+      expect(container.querySelector(`button[title="${title}"]`), `кнопка «${title}»`).toBeNull()
+    }
+    expect(container.querySelector(`button[title="${enDict['chat.actions.copyHint']}"]`)).not.toBeNull()
+    expect(container.querySelector(`button[title="${enDict['chat.actions.fork']}"]`)).not.toBeNull()
+  })
+
+  it('без readOnly те же кнопки на месте', async () => {
+    const container = await renderActions({ role: 'user', canRetry: true })
+
+    for (const title of hiddenTitles) {
+      expect(container.querySelector(`button[title="${title}"]`), `кнопка «${title}»`).not.toBeNull()
+    }
+  })
+})

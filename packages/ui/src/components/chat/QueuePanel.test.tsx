@@ -40,6 +40,10 @@ interface RenderOptions {
   canResume?: boolean
   locale?: 'en' | 'ru'
   handlers?: Handlers
+  /** PROP-154: архивная сессия — панель только для чтения. */
+  readOnly?: boolean
+  /** DnD-переупорядочивание (есть — строки перетаскиваются). */
+  onReorder?: (ids: string[]) => void
 }
 
 async function renderPanel(options: RenderOptions = {}): Promise<HTMLElement> {
@@ -53,6 +57,8 @@ async function renderPanel(options: RenderOptions = {}): Promise<HTMLElement> {
     canResume = false,
     locale = 'en',
     handlers = makeHandlers(),
+    readOnly = false,
+    onReorder,
   } = options
 
   useI18nStore.setState({
@@ -80,6 +86,8 @@ async function renderPanel(options: RenderOptions = {}): Promise<HTMLElement> {
           onReturnMsg={handlers.onReturnMsg}
           onSteerMsg={handlers.onSteerMsg}
           onRemoveMsg={handlers.onRemoveMsg}
+          readOnly={readOnly}
+          {...(onReorder ? { onReorder } : {})}
         />
       </I18nProvider>,
     )
@@ -342,5 +350,52 @@ describe('QueuePanel — возобновление очереди', () => {
   it('при остановленной очереди кнопка «Продолжить» есть независимо от canResume', async () => {
     const container = await renderPanel({ isStalled: true, canResume: false })
     expect(container.querySelector('[data-testid="queue-resume"]')).not.toBeNull()
+  })
+})
+
+/**
+ * PROP-154: архивная сессия — панель очереди только для чтения.
+ *
+ * Управление очередью (вернуть/убрать/очистить/продолжить/в разрыв/DnD) —
+ * write-операции: сервер ответил бы `409 SESSION_ARCHIVED`. Кнопки погашены,
+ * действия строк скрыты, перетаскивание выключено.
+ */
+describe('QueuePanel — архивная сессия (readOnly)', () => {
+  it('кнопки заголовка погашены, клик не зовёт обработчики', async () => {
+    const handlers = makeHandlers()
+    const container = await renderPanel({ readOnly: true, canResume: true, handlers })
+
+    for (const id of ['queue-resume', 'queue-return-all', 'queue-clear']) {
+      const btn = container.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)
+      expect(btn, `кнопка ${id}`).not.toBeNull()
+      expect(btn!.disabled).toBe(true)
+      await click(btn)
+    }
+
+    expect(handlers.onResume).not.toHaveBeenCalled()
+    expect(handlers.onReturnAll).not.toHaveBeenCalled()
+    expect(handlers.onClear).not.toHaveBeenCalled()
+  })
+
+  it('у строк очереди нет действий (вернуть/убрать/в разрыв)', async () => {
+    const container = await renderPanel({ readOnly: true, canResume: true })
+    await click(container.querySelector('[data-testid="queue-header-toggle"]'))
+
+    expect(container.querySelector('[data-testid="queue-item-0"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="queue-return-0"]')).toBeNull()
+    expect(container.querySelector('[data-testid="queue-remove-0"]')).toBeNull()
+    expect(container.querySelector('[data-testid="queue-steer-0"]')).toBeNull()
+  })
+
+  it('DnD-перестановка выключена; в активной сессии — включена', async () => {
+    const onReorder = vi.fn<(ids: string[]) => void>()
+    const archived = await renderPanel({ readOnly: true, onReorder })
+    // Панель по умолчанию свёрнута — раскрываем её.
+    await click(archived.querySelector('[data-testid="queue-header-toggle"]'))
+    expect(archived.querySelector('[data-testid="queue-item-0"]')!.getAttribute('draggable')).toBe('false')
+
+    const active = await renderPanel({ onReorder })
+    await click(active.querySelector('[data-testid="queue-header-toggle"]'))
+    expect(active.querySelector('[data-testid="queue-item-0"]')!.getAttribute('draggable')).toBe('true')
   })
 })

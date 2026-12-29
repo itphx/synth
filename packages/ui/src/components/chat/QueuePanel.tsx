@@ -27,6 +27,12 @@ interface QueuePanelProps {
    * Не задан — перетаскивание выключено.
    */
   onReorder?: (ids: string[]) => void
+  /**
+   * PROP-154: архивная сессия — панель только для чтения: управление очередью
+   * (вернуть / убрать / очистить / продолжить / «в разрыв» / DnD) недоступно —
+   * сервер ответил бы `409 SESSION_ARCHIVED`.
+   */
+  readOnly?: boolean
 }
 
 /** Компактная иконка-действие строки очереди; на тач-указателе — таргет ≥40px (ADR-044). */
@@ -52,6 +58,7 @@ export function QueuePanel({
   onSteerMsg,
   onRemoveMsg,
   onReorder,
+  readOnly = false,
 }: QueuePanelProps) {
   const { t } = useI18n()
   const { isTouch } = useDevice()
@@ -83,7 +90,7 @@ export function QueuePanel({
    * Неподтверждённая (`sending`) строка тоже блокирует перестановку.
    */
   const canReorder =
-    !!onReorder && !isTouch && pending.length > 1
+    !!onReorder && !readOnly && !isTouch && pending.length > 1
     && pending.every((msg) => !!msg.id && !msg.sending)
 
   const finishDrag = () => {
@@ -92,7 +99,7 @@ export function QueuePanel({
   }
 
   const handleDragStart = (event: DragEvent<HTMLDivElement>, index: number) => {
-    if (!canReorder) {
+    if (readOnly || !canReorder) {
       event.preventDefault()
       return
     }
@@ -103,14 +110,14 @@ export function QueuePanel({
   }
 
   const handleDragOver = (event: DragEvent<HTMLDivElement>, index: number) => {
-    if (!canReorder || dragIndex === null) return
+    if (readOnly || !canReorder || dragIndex === null) return
     event.preventDefault()
     event.dataTransfer.dropEffect = 'move'
     if (index !== overIndex) setOverIndex(index)
   }
 
   const handleDrop = (event: DragEvent<HTMLDivElement>, index: number) => {
-    if (!canReorder || dragIndex === null) return
+    if (readOnly || !canReorder || dragIndex === null) return
     event.preventDefault()
     const from = dragIndex
     finishDrag()
@@ -168,9 +175,11 @@ export function QueuePanel({
           {(isStalled || canResume) && (
             <button
               onClick={onResume}
+              disabled={readOnly}
               data-testid="queue-resume"
               className={cn(
                 'rounded px-2 py-0.5 text-[0.6875rem] font-medium transition-colors pointer-coarse:min-h-10',
+                'disabled:opacity-30 disabled:cursor-not-allowed',
                 isStalled
                   ? 'bg-status-warning/20 text-status-warning hover:bg-status-warning/30'
                   : 'text-muted-foreground hover:text-foreground hover:bg-interactive-hover',
@@ -181,13 +190,17 @@ export function QueuePanel({
           )}
           <button
             onClick={onReturnAll}
-            className="rounded px-2 py-0.5 text-[0.6875rem] text-muted-foreground hover:text-foreground hover:bg-interactive-hover transition-colors pointer-coarse:min-h-10"
+            disabled={readOnly}
+            data-testid="queue-return-all"
+            className="rounded px-2 py-0.5 text-[0.6875rem] text-muted-foreground hover:text-foreground hover:bg-interactive-hover transition-colors pointer-coarse:min-h-10 disabled:opacity-30 disabled:cursor-not-allowed disabled:hover:bg-transparent"
           >
             {t('chat.queue.return')}
           </button>
           <button
             onClick={onClear}
-            className="rounded px-2 py-0.5 text-[0.6875rem] text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors pointer-coarse:min-h-10"
+            disabled={readOnly}
+            data-testid="queue-clear"
+            className="rounded px-2 py-0.5 text-[0.6875rem] text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors pointer-coarse:min-h-10 disabled:opacity-30 disabled:cursor-not-allowed disabled:hover:text-muted-foreground disabled:hover:bg-transparent"
           >
             {t('chat.queue.clear')}
           </button>
@@ -203,7 +216,7 @@ export function QueuePanel({
             // или вклинить её нельзя (сервер ответит 409), поэтому действий у
             // неё нет. То же правило — у неподтверждённой строки: нужен
             // серверный id.
-            const rowActions = !msg.sending && msg.status !== 'starting'
+            const rowActions = !readOnly && !msg.sending && msg.status !== 'starting'
             const rowId = msg.id ?? ''
             return (
               <div

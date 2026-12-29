@@ -66,6 +66,16 @@ export interface SessionComposerProps {
    * отдельным полем `context`).
    */
   showAttachments?: boolean
+  /**
+   * PROP-154: архивная сессия — композер только для чтения.
+   *
+   * Прокидывается в `ChatInput` (неактивное поле, погашенные кнопки,
+   * `disabled`-селекторы) и в `QueuePanel` (кнопки управления очередью
+   * неактивны). Мутирующие хендлеры контроллера тоже гасятся
+   * (`useSessionComposer(sessionId, readOnly)`). Док терминала проп не передаёт
+   * — его поведение не меняется.
+   */
+  readOnly?: boolean
 }
 
 /** Композер сессии: очередь + ввод. */
@@ -79,6 +89,7 @@ export function SessionComposer({
   banner,
   children,
   showAttachments = true,
+  readOnly = false,
 }: SessionComposerProps) {
   const { pending, queue, sendBlocked, sessionId } = controller
   const { t } = useI18n()
@@ -135,6 +146,7 @@ export function SessionComposer({
           onSteerMsg={controller.handleSteerMsg}
           onRemoveMsg={controller.handleRemoveMsg}
           onReorder={controller.handleReorderQueue}
+          readOnly={readOnly}
         />
       )}
 
@@ -153,6 +165,7 @@ export function SessionComposer({
         onToggleExpand={onToggleExpand}
         showAttachments={showAttachments}
         blockedReason={storageBlockedText}
+        readOnly={readOnly}
       />
     </div>
   )

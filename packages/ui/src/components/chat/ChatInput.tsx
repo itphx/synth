@@ -96,6 +96,14 @@ interface ChatInputProps {
    * текст остаётся в поле и переживает восстановление.
    */
   blockedReason?: string | null
+  /**
+   * PROP-154: архивная сессия — композер только для чтения.
+   *
+   * Поле ввода неактивно (`disabled`), кнопки действий (вложения, заметка,
+   * отправка / «В очередь», «Стоп») погашены, селекторы композера — `disabled`;
+   * черновик не теряется. Кнопка разворота остаётся: она ничего не меняет.
+   */
+  readOnly?: boolean
 }
 
 export interface TagPart {
@@ -416,7 +424,14 @@ export function ChatInput({
   onToggleExpand,
   showAttachments = true,
   blockedReason = null,
-}: ChatInputProps) {  const { t } = useI18n()
+  readOnly = false,
+}: ChatInputProps) {
+  const { t } = useI18n()
+  /**
+   * Подпись-причина read-only режима (PROP-154): идёт в `title` погашенных
+   * кнопок и в `placeholder` неактивного поля — человек видит, почему нельзя.
+   */
+  const readOnlyTitle = readOnly ? t('chat.input.readOnlyArchived') : null
   // Есть грубый указатель (тач): Enter на композере = перенос строки;
   // отправка — только кнопкой «Отправить». На устройствах с тачем это также
   // касается десктопов с тачскрином (isTouch = pointer: coarse).
@@ -674,6 +689,9 @@ export function ChatInput({
   }, [loadMentionData])
 
   const handleInput = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    // PROP-154: архивная сессия — только чтение; поле неактивно, но guard
+    // держим и здесь (событие может прийти из иного пути).
+    if (readOnly) return
     const newValue = e.target.value
     setValue(newValue)
 
@@ -1067,6 +1085,8 @@ export function ChatInput({
   const attachFiles = useCallback(
     async (files: File[]) => {
       if (files.length === 0) return
+      // PROP-154: в архивной сессии вложения не прикрепляются (только чтение).
+      if (readOnly) return
 
       // Имена, уже занятые в композере: подготовка не должна создать дубль.
       const reserved = new Set(
@@ -1180,7 +1200,7 @@ export function ChatInput({
         sessionId,
       })
     },
-    [addFiles, insertMediaMarkers, sessionId, t],
+    [addFiles, insertMediaMarkers, sessionId, t, readOnly],
   )
 
   const { isDragging, dropProps } = useAttachmentDrop((files) => {
@@ -1192,6 +1212,8 @@ export function ChatInput({
   const pasteFiles = useAttachmentPaste()
   const handlePaste = useCallback(
     (event: ReactClipboardEvent<HTMLTextAreaElement>) => {
+      // PROP-154: вставка файлов в архивной сессии — только чтение.
+      if (readOnly) return
       const files = pasteFiles(event.nativeEvent)
       if (files.length === 0) return
 
@@ -1204,7 +1226,7 @@ export function ChatInput({
       if (!hasText) event.preventDefault()
       void attachFiles(files)
     },
-    [pasteFiles, attachFiles],
+    [pasteFiles, attachFiles, readOnly],
   )
 
   /**
@@ -1306,6 +1328,9 @@ export function ChatInput({
   ])
 
   const handleSend = useCallback(async () => {
+    // PROP-154: архивная сессия — только чтение: отправка не уходит (сервер
+    // ответил бы `409 SESSION_ARCHIVED`).
+    if (readOnly) return
     // Попытка уже в полёте: повторный клик/Enter — no-op (ни дублей, ни тоста).
     // Guard — до первой `await`: иначе второй клик проскочил бы до ре-рендера.
     if (busyRef.current) return
@@ -1382,6 +1407,7 @@ export function ChatInput({
     contextUsage,
     openContextConfirm,
     resetAfterSend,
+    readOnly,
   ])
 
   /** «Отмена» в диалоге: ничего не отправлено, текст остаётся в композере. */
@@ -1441,6 +1467,8 @@ export function ChatInput({
   /** «Всё равно отправить»: та же отправка, но с `allowOverContext: true`. */
   const handleContextSendAnyway = useCallback(async () => {
     const pending = contextConfirm
+    // PROP-154: в архивной сессии отправка запрещена (только чтение).
+    if (readOnly) return
     if (!pending || busyRef.current) return
     setContextConfirm(null)
     busyRef.current = true
@@ -1470,9 +1498,12 @@ export function ChatInput({
     resetAfterSend,
     expanded,
     onToggleExpand,
+    readOnly,
   ])
 
   const handleEnqueue = useCallback(async () => {
+    // PROP-154: архивная сессия — только чтение: в очередь тоже не отправляем.
+    if (readOnly) return
     // Та же защита, что у `handleSend`: очередь не должна получить дубль.
     if (busyRef.current) return
     busyRef.current = true
@@ -1520,9 +1551,11 @@ export function ChatInput({
       busyRef.current = false
       setSending(false)
     }
-  }, [value, agents, sendWithAttachments, sessionId, openContextConfirm, resetAfterSend])
+  }, [value, agents, sendWithAttachments, sessionId, openContextConfirm, resetAfterSend, readOnly])
 
   const handleCreateNote = () => {
+    // PROP-154: в архивной сессии заметки не создаются (только чтение).
+    if (readOnly) return
     const text = value.trim()
     if (!text) return
     // Слишком длинная заметка не создаётся локально: сервер ответит 400.
@@ -1555,6 +1588,9 @@ export function ChatInput({
   }
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    // PROP-154: в архивной сессии клавиатура композера ничего не делает
+    // (в т.ч. двойной Esc = «Стоп»).
+    if (readOnly) return
     if (isImeEvent(e.nativeEvent)) return // IME: Enter/Esc принадлежат IME
     if (mentionState) {
       // ADR-126 §2: пока список `@`-пикера непуст — выбор у MentionPopup,
@@ -1745,9 +1781,10 @@ export function ChatInput({
               expanded ? 'h-full' : ''
             }`}
             style={{ caretColor: 'var(--foreground)' }}
-            placeholder={t('chat.input.placeholder')}
+            placeholder={readOnlyTitle ?? t('chat.input.placeholder')}
             data-chat-input="true"
             rows={1}
+            disabled={readOnly}
             value={value}
             onChange={handleInput}
             onKeyDown={handleKeyDown}
@@ -1840,7 +1877,7 @@ export function ChatInput({
             {/* Кнопка вложений — только там, где вложения уместны (чат).
                 В доке терминала её нет (`showAttachments={false}`). */}
             {showAttachments && (
-              <AttachmentButton sessionId={sessionId} onFiles={attachFiles} />
+              <AttachmentButton sessionId={sessionId} onFiles={attachFiles} disabled={readOnly} />
             )}
             {/* Кнопка разворота — только там, где разворот есть (чат).
                 В доке терминала разворачивать нечего — кнопки нет. */}
@@ -1854,16 +1891,16 @@ export function ChatInput({
           </div>
 
           <div className="chat-toolbar-actions flex flex-wrap items-center justify-end gap-1.5 pr-1 min-w-0 ml-auto">
-            <PlanActModeToggle sessionId={sessionId} />
-            <ReasoningLevelSelector sessionId={sessionId} />
-            <ModelSelector sessionId={sessionId} />
-            <AgentModeSelector sessionId={sessionId} />
+            <PlanActModeToggle sessionId={sessionId} disabled={readOnly} />
+            <ReasoningLevelSelector sessionId={sessionId} disabled={readOnly} />
+            <ModelSelector sessionId={sessionId} disabled={readOnly} />
+            <AgentModeSelector sessionId={sessionId} disabled={readOnly} />
 
             {isStreaming ? (
               <div className="flex shrink-0 items-center gap-0.5">
                 <button
                   onClick={handleEnqueue}
-                  disabled={!value.trim() || pendingUpload || failed || sending || !!blockedReason}
+                  disabled={!value.trim() || pendingUpload || failed || sending || !!blockedReason || readOnly}
                   aria-busy={sending || undefined}
                   // Блокировка только через `disabled` (неактивная кнопка и спиннер):
                   // курсор не меняем — на телефоне `cursor-not-allowed` не читается
@@ -1871,6 +1908,7 @@ export function ChatInput({
                   className="inline-flex items-center justify-center rounded-lg p-1.5 text-primary hover:bg-primary/10 transition-colors disabled:opacity-30"
                   title={
                     blockedReason
+                      ?? readOnlyTitle
                       ?? (sending
                         ? t('chat.input.enqueue')
                         : failed
@@ -1889,8 +1927,9 @@ export function ChatInput({
                 </button>
                 <button
                   onClick={onStop}
-                  className="inline-flex items-center justify-center rounded-lg p-1.5 text-destructive hover:bg-destructive/10 transition-colors"
-                  title={t('chat.input.stop')}
+                  disabled={readOnly}
+                  className="inline-flex items-center justify-center rounded-lg p-1.5 text-destructive hover:bg-destructive/10 transition-colors disabled:opacity-30"
+                  title={readOnlyTitle ?? t('chat.input.stop')}
                 >
                   <Icon name="stop" className="size-5" />
                 </button>
@@ -1900,10 +1939,11 @@ export function ChatInput({
               <div className="flex shrink-0 items-center gap-0.5">
                 <button
                   onClick={handleCreateNote}
-                  disabled={!value.trim() || notesAtLimit || !!blockedReason}
+                  disabled={!value.trim() || notesAtLimit || !!blockedReason || readOnly}
                   className="inline-flex items-center justify-center rounded-lg p-1.5 text-status-warning/70 hover:text-status-warning hover:bg-status-warning/10 transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
                   title={
                     blockedReason
+                      ?? readOnlyTitle
                       ?? (notesAtLimit
                         ? t('chat.input.createNoteLimit', {
                             maxCount: stickyNotesLimits.limits.maxCount,
@@ -1915,7 +1955,7 @@ export function ChatInput({
                 </button>
                 <button
                   onClick={handleSend}
-                  disabled={!value.trim() || pendingUpload || failed || sending || !!blockedReason}
+                  disabled={!value.trim() || pendingUpload || failed || sending || !!blockedReason || readOnly}
                   aria-busy={sending || undefined}
                   // Блокировка только через `disabled` (неактивная кнопка и спиннер):
                   // курсор не меняем — на телефоне `cursor-not-allowed` не читается
@@ -1923,6 +1963,7 @@ export function ChatInput({
                   className="inline-flex items-center justify-center rounded-lg p-1.5 text-primary hover:bg-primary/10 transition-colors disabled:opacity-30"
                   title={
                     blockedReason
+                      ?? readOnlyTitle
                       ?? (sending
                         ? t('chat.input.send')
                         : failed

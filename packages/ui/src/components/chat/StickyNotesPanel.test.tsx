@@ -26,7 +26,7 @@ function note(id: string, disabled = false): StickyNoteData {
   }
 }
 
-async function renderPanel(notes: StickyNoteData[]): Promise<HTMLElement> {
+async function renderPanel(notes: StickyNoteData[], readOnly = false): Promise<HTMLElement> {
   useI18nStore.setState({ locale: 'en', dictionary: enDict, loadingLocale: null })
   const container = document.createElement('div')
   document.body.appendChild(container)
@@ -40,6 +40,7 @@ async function renderPanel(notes: StickyNoteData[]): Promise<HTMLElement> {
           onUpdate={vi.fn()}
           onToggle={vi.fn()}
           onDelete={vi.fn()}
+          readOnly={readOnly}
         />
       </I18nProvider>,
     )
@@ -87,5 +88,55 @@ describe('StickyNotesPanel — счётчик с лимитом', () => {
       'Notes: 1',
     )
     expect(container.querySelector('[data-testid="sticky-notes-limit-badge"]')).toBeNull()
+  })
+})
+
+/**
+ * PROP-154: архивная сессия — заметки только для чтения.
+ *
+ * В панели остаётся только сворачивание: кнопки «включить/выключить» и
+ * «удалить» скрыты, а двойной клик по тексту не открывает редактор.
+ */
+describe('StickyNotesPanel — архивная сессия (readOnly)', () => {
+  it('мутирующие кнопки скрыты, текст не редактируется', async () => {
+    const container = await renderPanel([note('n1')], true)
+    const counter = container.querySelector('[data-testid="sticky-notes-counter"]')!
+    // Раскрываем панель.
+    await act(async () => {
+      counter.closest('button')!.click()
+    })
+    await act(async () => {})
+
+    // Единственная кнопка в панели — сворачивание.
+    expect(container.querySelectorAll('button')).toHaveLength(1)
+
+    const content = [...container.querySelectorAll('span')].find(
+      (el) => el.textContent === 'заметка n1',
+    ) as HTMLElement | undefined
+    expect(content).toBeTruthy()
+    await act(async () => {
+      content!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    })
+    expect(container.querySelector('textarea')).toBeNull()
+  })
+
+  it('в активной сессии кнопки есть и текст редактируется двойным кликом', async () => {
+    const container = await renderPanel([note('n1')], false)
+    const counter = container.querySelector('[data-testid="sticky-notes-counter"]')!
+    await act(async () => {
+      counter.closest('button')!.click()
+    })
+    await act(async () => {})
+
+    // Сворачивание + две кнопки заметки.
+    expect(container.querySelectorAll('button')).toHaveLength(3)
+
+    const content = [...container.querySelectorAll('span')].find(
+      (el) => el.textContent === 'заметка n1',
+    ) as HTMLElement | undefined
+    await act(async () => {
+      content!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    })
+    expect(container.querySelector('textarea')).not.toBeNull()
   })
 })

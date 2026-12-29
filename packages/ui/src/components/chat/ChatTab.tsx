@@ -31,6 +31,7 @@ import {
 import { SubagentResumeBar, type SubagentSessionError } from './SubagentResumeBar'
 import { RecoveryRetryButton, useRecoveryRetry } from './recoveryRetry'
 import { Icon } from '../icon/Icon'
+import { ArchiveReadOnlyBanner } from '../ui/ArchiveReadOnlyBanner'
 import { useBackgroundHotkey } from './useBackgroundHotkey'
 import type { CenterTab } from '@/stores/useUIStore'
 import { useUIStore } from '@/stores/useUIStore'
@@ -41,6 +42,7 @@ import { isStopRecord, isSupersededStopRecord } from '@/lib/stopRecord'
 import { toQueuedMessage } from './queueMessages'
 import { splitQueueRows } from '@/lib/queueRows'
 import { restoreAttachmentsFromMessage } from '@/lib/attachments/restore'
+import { isArchived } from '@/lib/archive'
 import { registerChatSearchBridge } from './search/chatSearchBridge'
 import { MAX_SEARCH_LOAD_PAGES } from './search/chatSearchNavigate'
 
@@ -156,6 +158,22 @@ export function ChatTab({ tab }: ChatTabProps) {
   const sessionId = tab.data.sessionId || tab.id
   // Проект сессии — для плавающей кнопки «Терминал» (терминал живёт в проекте).
   const activeProjectId = useSessionsStore((s) => s.sessions.find((x) => x.id === sessionId)?.project_id ?? null)
+  /**
+   * Сессия в архиве (PROP-154: архив read-only) — признак из общего хелпера
+   * `lib/archive` (один на весь UI). Источник — сводка в сторе сессий
+   * (`archived_at` приходит сервером и обновляется событиями `session.updated`),
+   * отдельных запросов не делаем.
+   *
+   * Зачем компоненту: в архиве read-only всё — композер (только чтение),
+   * действия ленты, заметки, панель очереди, а действия плашки ошибки
+   * гарантированно падают (`409 SESSION_ARCHIVED`) — поэтому durable-плашки в
+   * архиве нет вовсе, а живая показывается без действия. Сама метка снятия
+   * (`POST /:id/dismiss-error`) архив не нарушает: это view-state, такой же,
+   * как `viewedTurnKey` у `/:id/view`.
+   */
+  const sessionArchived = useSessionsStore((s) =>
+    isArchived(s.sessions.find((sess) => sess.id === sessionId)),
+  )
   // Ключ текущего исхода последнего хода (`turnKey(status.last_turn)`) —
   // «идентичность» записи для метки «просмотрено». Источник — уже загруженный
   // стор сессий: новых запросов нет.
@@ -243,7 +261,8 @@ export function ChatTab({ tab }: ChatTabProps) {
 
   // Общий контроллер композера (UI-1): отправка, «Стоп», заметки и очередь.
   // Логика живёт в хуке — её переиспользует док «Спросить агента» в терминале.
-  const composer = useSessionComposer(sessionId)
+  // `readOnly` (PROP-154) — архивная сессия: мутирующие хендлеры гасятся в хуке.
+  const composer = useSessionComposer(sessionId, sessionArchived)
 
   // ADR-111 §detach: `ctrl+b` переводит все блокирующие прогоны активной сессии
   // в фон — только пока ход идёт (вне стрима переводить нечего).
@@ -328,24 +347,8 @@ export function ChatTab({ tab }: ChatTabProps) {
   const isSubagent = storeSessionOrigin
     ? storeSessionOrigin === 'subagent'
     : sessionOrigin === 'subagent'
-  /** Сессии больше нет (удалена/архивирована) — ввод недоступен. */
+  /** Сессии больше нет (удалена) — ввод недоступен. */
   const [sessionUnavailable, setSessionUnavailable] = useState(false)
-  /**
-   * Сессия в архиве (PROP-154: архив read-only). Источник — сводка в сторе
-   * сессий (`archived_at` приходит сервером и обновляется событиями
-   * `session.updated`), отдельных запросов не делаем.
-   *
-   * Зачем компоненту: действия плашки ошибки на архивной сессии гарантированно
-   * падают — «Повторить» (`POST /:id/recovery/retry`) отвечает
-   * `409 SESSION_ARCHIVED`. Кнопка, которая всегда даёт 409, — обман, поэтому в
-   * архиве durable-плашки нет вовсе, а живая показывается без действия.
-   * Сама метка снятия (`POST /:id/dismiss-error`) архив не нарушает: это
-   * view-state, такой же, как `viewedTurnKey` у `/:id/view`.
-   */
-  const sessionArchived = useSessionsStore((s) => {
-    const archivedAt = s.sessions.find((sess) => sess.id === sessionId)?.archived_at
-    return typeof archivedAt === 'string' && archivedAt !== ''
-  })
   /**
    * Запись сессии **уже есть** в сторе (поиск по id, новых запросов не делаем).
    *
@@ -359,13 +362,20 @@ export function ChatTab({ tab }: ChatTabProps) {
    */
   const sessionKnownInStore = useSessionsStore((s) => s.sessions.some((sess) => sess.id === sessionId))
   /**
-   * Read-only — сессия, в которой ввод невозможен:
+   * Ввод невозможен **вовсе** — композер заменяется плашкой:
    * - дочерняя сессия саб-агента (решение владельца): в неё пишет только
    *   родительский агент (тул `task`, `delivery: steer|queue`), человек —
    *   не пишет; ядро отвечает `403 SUBAGENT_INPUT_BLOCKED`;
-   * - сессии больше нет (удалена/архивирована).
+   * - сессии больше нет (удалена: 404).
    */
-  const isReadOnly = isSubagent || sessionUnavailable
+  const isInputBlocked = isSubagent || sessionUnavailable
+  /**
+   * Read-only — сессия, в которой правки и действия недоступны: всё
+   * вышеперечисленное плюс архив (PROP-154: архив read-only). В архивной сессии
+   * композер остаётся на экране, но только для чтения (`readOnly`), а лента и
+   * действия сообщений — без мутирующих кнопок.
+   */
+  const isReadOnly = isInputBlocked || sessionArchived
   const [inputExpanded, setInputExpanded] = useState(false)
 
   const agentsRef = useRef<AgentInfo[]>([])
@@ -1152,6 +1162,8 @@ export function ChatTab({ tab }: ChatTabProps) {
   )
 
   const handleSummarizeNow = useCallback(async () => {
+    // PROP-154: архивная сессия — только чтение (сервер ответил бы 409).
+    if (sessionArchived) return
     try {
       await synthApi.summarizeSession(sessionId)
       setSummarizationPending(sessionId, false)
@@ -1159,9 +1171,11 @@ export function ChatTab({ tab }: ChatTabProps) {
     } catch {
       notify({ text: t('rightPanel.context.summarizeError'), type: 'error', category: 'error', sessionId })
     }
-  }, [sessionId, setSummarizationPending, notify, t])
+  }, [sessionId, setSummarizationPending, notify, t, sessionArchived])
 
   const handleCancelSummarization = useCallback(async () => {
+    // PROP-154: архивная сессия — только чтение (сервер ответил бы 409).
+    if (sessionArchived) return
     try {
       await synthApi.cancelSummarization(sessionId)
       setSummarizationPending(sessionId, false)
@@ -1169,7 +1183,7 @@ export function ChatTab({ tab }: ChatTabProps) {
     } catch {
       // ignore
     }
-  }, [sessionId, setSummarizationPending, notify, t])
+  }, [sessionId, setSummarizationPending, notify, t, sessionArchived])
 
   // --- Selection mode handlers ---
 
@@ -1237,24 +1251,30 @@ export function ChatTab({ tab }: ChatTabProps) {
   }, [handleForwardConfirm])
 
   const handleUpdateNote = useCallback(async (noteId: string, content: string) => {
+    // PROP-154: архивная сессия — заметки только для чтения.
+    if (sessionArchived) return
     try {
       const result = await synthApi.updateStickyNote(sessionId, noteId, { content })
       setStickyNotes(sessionId, result.notes)
     } catch {
       notify({ text: t('common.saveError'), type: 'error', category: 'error', sessionId })
     }
-  }, [sessionId, setStickyNotes, notify, t])
+  }, [sessionId, setStickyNotes, notify, t, sessionArchived])
 
   const handleToggleNote = useCallback(async (noteId: string, disabled: boolean) => {
+    // PROP-154: архивная сессия — заметки только для чтения.
+    if (sessionArchived) return
     try {
       const result = await synthApi.updateStickyNote(sessionId, noteId, { disabled })
       setStickyNotes(sessionId, result.notes)
     } catch {
       // ignore
     }
-  }, [sessionId, setStickyNotes])
+  }, [sessionId, setStickyNotes, sessionArchived])
 
   const handleDeleteNote = useCallback(async (noteId: string) => {
+    // PROP-154: архивная сессия — заметки только для чтения.
+    if (sessionArchived) return
     const ok = await confirm({
       title: t('chat.notes.deleteTitle'),
       message: t('chat.notes.deleteConfirm'),
@@ -1267,11 +1287,11 @@ export function ChatTab({ tab }: ChatTabProps) {
     } catch {
       notify({ text: t('common.saveError'), type: 'error', category: 'error', sessionId })
     }
-  }, [sessionId, setStickyNotes, notify, t])
+  }, [sessionId, setStickyNotes, notify, t, sessionArchived])
 
   return (
     <div className="relative flex flex-1 flex-col overflow-hidden bg-background w-full">
-      {summarizationPending && !isSubagent && (
+      {summarizationPending && !isSubagent && !sessionArchived && (
         <div className="flex items-center gap-2 px-4 py-2 bg-status-warning/10 border-b border-status-warning/20">
           <span className="text-xs text-status-warning flex-1">
             {t('rightPanel.context.summarizationPendingBanner')}
@@ -1297,6 +1317,7 @@ export function ChatTab({ tab }: ChatTabProps) {
           onUpdate={handleUpdateNote}
           onToggle={handleToggleNote}
           onDelete={handleDeleteNote}
+          readOnly={sessionArchived}
         />
       )}
 
@@ -1356,6 +1377,14 @@ export function ChatTab({ tab }: ChatTabProps) {
             рисуются.
           */}
           <CompletedSessionBanner sessionId={sessionId} />
+          {/* PROP-154: архивная сессия — read-only: та же плашка, что в правой
+              панели (`ArchiveReadOnlyBanner`), над композером — рядом с
+              плашкой «сессия завершена». */}
+          {sessionArchived && (
+            <div data-testid="chat-archive-banner" className="mx-auto w-4/5 shrink-0">
+              <ArchiveReadOnlyBanner kind="session" />
+            </div>
+          )}
           {(isSubagent || showFinalError || showRecoveryBanner) && (
             <div
               data-testid="chat-composer-zone"
@@ -1424,9 +1453,9 @@ export function ChatTab({ tab }: ChatTabProps) {
             </div>
           )}
 
-          {isReadOnly ? (
+          {isInputBlocked ? (
             // Ввода нет: дочерняя сессия саб-агента (запрет ввода — UI + ядро)
-            // или сессии больше нет (удалена/архивирована). Плашка одна, текст
+            // или сессии больше нет (удалена: 404). Плашка одна, текст
             // — по причине; зазоры всё равно даёт контейнер ритма (сверху —
             // `pt-2`, снизу — `mb-2` у самой плашки): собственных `mt-*`/`mb-*`
             // у неё нет.
@@ -1454,9 +1483,16 @@ export function ChatTab({ tab }: ChatTabProps) {
               expanded={inputExpanded}
               onToggleExpand={() => setInputExpanded((v) => !v)}
               banner={<ComposerBanners sessionId={sessionId} />}
+              readOnly={sessionArchived}
             >
-              <PermissionRequestBar sessionId={sessionId} />
-              <QuestionDock sessionId={sessionId} />
+              {/* PROP-154: в архивной сессии подтверждения прав и вопросы не
+                  показываются: ответ ушёл бы в `409 SESSION_ARCHIVED`. */}
+              {!sessionArchived && (
+                <>
+                  <PermissionRequestBar sessionId={sessionId} />
+                  <QuestionDock sessionId={sessionId} />
+                </>
+              )}
             </SessionComposer>
           )}
 
@@ -1465,7 +1501,7 @@ export function ChatTab({ tab }: ChatTabProps) {
               сессии с лентой (не read-only/архив/развёрнутый композер). */}
           <ChatSelectionToolbar
             sessionId={sessionId}
-            selectionEnabled={!isReadOnly && !sessionArchived && !inputExpanded && !isEmpty}
+            selectionEnabled={!isReadOnly && !inputExpanded && !isEmpty}
           />
         </div>
       )}
