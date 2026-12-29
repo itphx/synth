@@ -21,6 +21,8 @@ export interface SessionAllowSectionProps {
   /** Единый шаг сохранения вкладки: pending по ключу, тосты, откат. */
   run: PanelSettingSave['run']
   isPending: (key: string) => boolean
+  /** Архивная сессия — read-only: удаление правил недоступно. */
+  readOnly?: boolean
 }
 
 /**
@@ -28,7 +30,7 @@ export interface SessionAllowSectionProps {
  * Правило может быть строкой ('allow' — весь тул) или объектом { путь: 'allow' }
  * (конкретный путь). Панель показывает «тул: путь» для объектных правил.
  */
-export function SessionAllowSection({ session, sessionId, run, isPending }: SessionAllowSectionProps) {
+export function SessionAllowSection({ session, sessionId, run, isPending, readOnly = false }: SessionAllowSectionProps) {
   const { t, locale } = useI18n()
   const sessionPermission = session?.settings.permission as { rules?: Record<string, string | Record<string, string>>; askTimeoutMs?: number } | undefined
   const sessionAllowRules = sessionPermission?.rules
@@ -62,7 +64,7 @@ export function SessionAllowSection({ session, sessionId, run, isPending }: Sess
   })
 
   const handleRemoveAllowRule = async (rule: { tool: string; path?: string; label: string }) => {
-    if (!sessionId || !session) return
+    if (!sessionId || !session || readOnly) return
     const ok = await confirm({
       title: t('sessionSettings.allow.removeConfirmTitle'),
       message: t('sessionSettings.allow.removeConfirmMessage', { rule: rule.label }),
@@ -151,7 +153,7 @@ export function SessionAllowSection({ session, sessionId, run, isPending }: Sess
                     label: t('sessionSettings.allow.remove'),
                     destructive: true,
                     onClick: () => void handleRemoveAllowRule(rule),
-                    disabled: isPending(`permission:${rule.tool}:${rule.path ?? ''}`),
+                    disabled: readOnly || isPending(`permission:${rule.tool}:${rule.path ?? ''}`),
                   },
                 ]}
               />

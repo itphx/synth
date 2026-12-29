@@ -27,6 +27,8 @@ export interface ModelPairSelectProps {
   modelLabel: string
   onProviderChange: (v: string) => void
   onModelChange: (v: string) => void
+  /** Отключить оба селектора (архивная сессия — настройки только для чтения). */
+  disabled?: boolean
   /**
    * `compact` — плотная раскладка панели сессии; `settings` — стандартная
    * раскладка панели настроек (колонка на теле, строка с `sm`).
@@ -60,6 +62,7 @@ export function ModelPairSelect({
   modelLabel,
   onProviderChange,
   onModelChange,
+  disabled = false,
   variant = 'settings',
   filterOptions = false,
   ariaLabelPrefix,
@@ -108,6 +111,7 @@ export function ModelPairSelect({
       label={compact ? undefined : providerLabel}
       value={provider}
       onValueChange={handleProviderChange}
+      disabled={disabled}
       ariaLabel={providerAria}
       tooltip={compact ? undefined : providerTooltip}
       triggerTestId={providerTestId}
@@ -126,6 +130,7 @@ export function ModelPairSelect({
       label={compact ? undefined : modelLabel}
       value={model}
       onValueChange={onModelChange}
+      disabled={disabled}
       ariaLabel={modelAria}
       tooltip={compact ? undefined : modelTooltip}
       triggerTestId={modelTestId}

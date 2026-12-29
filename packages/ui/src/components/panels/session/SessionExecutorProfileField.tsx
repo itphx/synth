@@ -21,9 +21,12 @@ import { PanelField, PanelSelect } from '@/components/ui/PanelControls'
 export function SessionExecutorProfileField({
   session,
   project,
+  readOnly = false,
 }: {
   session: SessionData
   project: ProjectData | null
+  /** Архивная сессия — read-only: селект недоступен. */
+  readOnly?: boolean
 }) {
   const { t } = useI18n()
   const { notify } = useNotification()
@@ -88,7 +91,7 @@ export function SessionExecutorProfileField({
   }
 
   const handleChange = async (value: string) => {
-    if (value === current) return
+    if (readOnly || value === current) return
     await run({
       key: 'executorProfile',
       // Пустая строка — явный сброс: сервер не сохраняет ключ, сессия наследует.
@@ -122,7 +125,7 @@ export function SessionExecutorProfileField({
         <PanelSelect
           value={current}
           onChange={(e) => void handleChange(e.target.value)}
-          disabled={isPending('executorProfile')}
+          disabled={readOnly || isPending('executorProfile')}
           aria-label={t('sessionSettings.executor.label')}
           data-testid="session-executor-profile"
         >

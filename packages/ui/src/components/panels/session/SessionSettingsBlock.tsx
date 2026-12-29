@@ -27,6 +27,8 @@ export interface SessionSettingsBlockProps {
   session: SessionData
   /** Проект сессии (подписи наследования профилей). */
   project: ProjectData | null
+  /** Архивная сессия — read-only: все контролы недоступны. */
+  readOnly?: boolean
   /** Pending конкретного поля формы (проп `Toggle.pending`). */
   isFieldPending: (field: string) => boolean
   /** Глобальный дефолт таймаута подтверждения (подстановка при включении). */
@@ -99,6 +101,7 @@ export function SessionSettingsBlock({
   sessionId,
   session,
   project,
+  readOnly = false,
   isFieldPending,
   defaultAskTimeoutMs,
   providers,
@@ -175,14 +178,14 @@ export function SessionSettingsBlock({
     <PanelBlock testId="session-settings">
       <div className="space-y-2">
         <SettingGroup title={t('sessionSettings.providerModel')} testId="session-settings-group-provider-model">
-          <ModelSelector sessionId={sessionId} alwaysShowLabel />
+          <ModelSelector sessionId={sessionId} alwaysShowLabel disabled={readOnly} />
         </SettingGroup>
 
         {/* PROP-135 Ф6b: профиль исполнения сессии (пусто — наследовать). */}
         <SettingGroup title={t('sessionSettings.executor.title')} testId="session-settings-group-execution">
-          <SessionExecutorProfileField session={session} project={project} />
+          <SessionExecutorProfileField session={session} project={project} readOnly={readOnly} />
           {/* PROP-135 (браузерный контур): второй блок «Браузер». */}
-          <SessionBrowserProfileField session={session} project={project} />
+          <SessionBrowserProfileField session={session} project={project} readOnly={readOnly} />
         </SettingGroup>
 
         {/* Таймаут подтверждения (ask) */}
@@ -199,6 +202,7 @@ export function SessionSettingsBlock({
                 setAskTimeoutEnabled(!askTimeoutEnabled)
               }}
               pending={isFieldPending('askTimeoutEnabled')}
+              disabled={readOnly}
             />
             <span className="text-xs text-foreground">
               {askTimeoutEnabled ? t('sessionSettings.askTimeoutEnabled') : t('sessionSettings.askTimeoutDisabled')}
@@ -210,6 +214,7 @@ export function SessionSettingsBlock({
               <PanelInput
                 type="number"
                 min={0}
+                disabled={readOnly}
                 value={askTimeoutSec}
                 onChange={(e) => setAskTimeoutSec(e.target.value)}
                 aria-label={t('sessionSettings.askTimeoutSeconds')}
@@ -234,6 +239,7 @@ export function SessionSettingsBlock({
               max={MAX_TOKENS_LIMIT}
               step={1}
               placeholder="0"
+              disabled={readOnly}
               value={maxTokens}
               onChange={(e) => setMaxTokens(e.target.value)}
               aria-label={t('sessionSettings.maxTokens')}
@@ -250,7 +256,7 @@ export function SessionSettingsBlock({
           testId="session-settings-group-micro"
         >
           <label className="flex items-center gap-3 cursor-pointer">
-            <Toggle enabled={microFirst} onToggle={() => setMicroFirst(!microFirst)} pending={isFieldPending('microFirst')} />
+            <Toggle enabled={microFirst} onToggle={() => setMicroFirst(!microFirst)} pending={isFieldPending('microFirst')} disabled={readOnly} />
             <span className="text-xs text-foreground">
               {microFirst ? t('common.enabled') : t('common.disabled')}
             </span>
@@ -262,6 +268,7 @@ export function SessionSettingsBlock({
               max={1}
               step={0.05}
               value={microConfidenceThreshold}
+              disabled={readOnly}
               onValueChange={setMicroConfidenceThreshold}
               formatValue={(value) => value.toFixed(2)}
             />
@@ -276,7 +283,7 @@ export function SessionSettingsBlock({
               nested
             >
               <label className="flex items-center gap-3 cursor-pointer">
-                <Toggle enabled={embeddingEnabled} onToggle={() => setEmbeddingEnabled(!embeddingEnabled)} pending={isFieldPending('embeddingEnabled')} />
+                <Toggle enabled={embeddingEnabled} onToggle={() => setEmbeddingEnabled(!embeddingEnabled)} pending={isFieldPending('embeddingEnabled')} disabled={readOnly} />
                 <span className="text-xs text-foreground">
                   {embeddingEnabled ? t('common.enabled') : t('common.disabled')}
                 </span>
@@ -293,6 +300,7 @@ export function SessionSettingsBlock({
                     models={models}
                     providerLabel={t('settings.microFirst.provider')}
                     modelLabel={t('settings.microFirst.model')}
+                    disabled={readOnly}
                     onProviderChange={setEmbedProvider}
                     onModelChange={setEmbedModel}
                   />
@@ -317,6 +325,7 @@ export function SessionSettingsBlock({
                   enabled={decisionFirst}
                   onToggle={() => setDecisionFirst(!decisionFirst)}
                   pending={isFieldPending('decisionFirst')}
+                  disabled={readOnly}
                 />
                 <span className="text-xs text-foreground">
                   {decisionFirst ? t('common.enabled') : t('common.disabled')}
@@ -335,7 +344,7 @@ export function SessionSettingsBlock({
           <div className="space-y-3">
             {/* Вкл/Выкл */}
             <label className="flex items-center gap-3 cursor-pointer">
-              <Toggle enabled={routingEnabled} onToggle={() => setRoutingEnabled(!routingEnabled)} pending={isFieldPending('routingEnabled')} />
+              <Toggle enabled={routingEnabled} onToggle={() => setRoutingEnabled(!routingEnabled)} pending={isFieldPending('routingEnabled')} disabled={readOnly} />
               <span className="text-xs text-foreground">
                 {routingEnabled ? t('common.enabled') : t('common.disabled')}
               </span>
@@ -347,6 +356,7 @@ export function SessionSettingsBlock({
                 <PanelField label={t('routing.strategy')}>
                   <PanelSelect
                     value={routingStrategy}
+                    disabled={readOnly}
                     onChange={(value) => setRoutingStrategy(value.target.value as typeof routingStrategy)}
                     aria-label={t('routing.strategy')}
                   >
@@ -371,6 +381,7 @@ export function SessionSettingsBlock({
                       }}
                       projectId={project?.id}
                       allowClear
+                      disabled={readOnly}
                       placeholder={t('routing.modelNotSet')}
                       ariaLabel={t('routing.content.coding')}
                       testId="routing-model-coding"
@@ -385,6 +396,7 @@ export function SessionSettingsBlock({
                       }}
                       projectId={project?.id}
                       allowClear
+                      disabled={readOnly}
                       placeholder={t('routing.modelNotSet')}
                       ariaLabel={t('routing.content.chat')}
                       testId="routing-model-chat"
@@ -399,6 +411,7 @@ export function SessionSettingsBlock({
                       }}
                       projectId={project?.id}
                       allowClear
+                      disabled={readOnly}
                       placeholder={t('routing.modelNotSet')}
                       ariaLabel={t('routing.content.research')}
                       testId="routing-model-research"
@@ -412,7 +425,7 @@ export function SessionSettingsBlock({
                     <span className="text-[0.625rem] text-muted-foreground/60 uppercase tracking-wide">
                       {t('routing.escalation')}
                     </span>
-                    <Toggle enabled={routingEscalationEnabled} onToggle={() => setRoutingEscalationEnabled(!routingEscalationEnabled)} pending={isFieldPending('routingEscalationEnabled')} />
+                    <Toggle enabled={routingEscalationEnabled} onToggle={() => setRoutingEscalationEnabled(!routingEscalationEnabled)} pending={isFieldPending('routingEscalationEnabled')} disabled={readOnly} />
                   </div>
                   {routingEscalationEnabled && (
                     <>
@@ -425,6 +438,7 @@ export function SessionSettingsBlock({
                           }}
                           projectId={project?.id}
                           allowClear
+                          disabled={readOnly}
                           placeholder={t('routing.modelNotSet')}
                           ariaLabel={t('routing.escalation.fallback')}
                           testId="routing-model-escalation-fallback"
@@ -435,6 +449,7 @@ export function SessionSettingsBlock({
                         <PanelInput
                           type="number"
                           min={1}
+                          disabled={readOnly}
                           value={routingEscalationMinLength}
                           onChange={(e) => setRoutingEscalationMinLength(Number(e.target.value) || 1)}
                           aria-label={t('routing.escalation.minLength')}
@@ -451,7 +466,7 @@ export function SessionSettingsBlock({
                     <span className="text-[0.625rem] text-muted-foreground/60 uppercase tracking-wide">
                       {t('routing.cost')}
                     </span>
-                    <Toggle enabled={routingCostEnabled} onToggle={() => setRoutingCostEnabled(!routingCostEnabled)} pending={isFieldPending('routingCostEnabled')} />
+                    <Toggle enabled={routingCostEnabled} onToggle={() => setRoutingCostEnabled(!routingCostEnabled)} pending={isFieldPending('routingCostEnabled')} disabled={readOnly} />
                   </div>
                   {routingCostEnabled && (
                     <>
@@ -464,6 +479,7 @@ export function SessionSettingsBlock({
                           }}
                           projectId={project?.id}
                           allowClear
+                          disabled={readOnly}
                           placeholder={t('routing.modelNotSet')}
                           ariaLabel={t('routing.cost.cheap')}
                           testId="routing-model-cost-cheap"
@@ -474,6 +490,7 @@ export function SessionSettingsBlock({
                         <PanelInput
                           type="number"
                           min={1}
+                          disabled={readOnly}
                           value={routingCostMaxTokens}
                           onChange={(e) => setRoutingCostMaxTokens(Number(e.target.value) || 1)}
                           aria-label={t('routing.cost.threshold')}
@@ -490,7 +507,7 @@ export function SessionSettingsBlock({
                     <span className="text-[0.625rem] text-muted-foreground/60 uppercase tracking-wide">
                       {t('routing.subagent')}
                     </span>
-                    <Toggle enabled={routingSubagentEnabled} onToggle={() => setRoutingSubagentEnabled(!routingSubagentEnabled)} pending={isFieldPending('routingSubagentEnabled')} />
+                    <Toggle enabled={routingSubagentEnabled} onToggle={() => setRoutingSubagentEnabled(!routingSubagentEnabled)} pending={isFieldPending('routingSubagentEnabled')} disabled={readOnly} />
                   </div>
                   {routingSubagentEnabled && (
                     <PanelField label={t('routing.subagent.model')}>
@@ -506,6 +523,7 @@ export function SessionSettingsBlock({
                         }}
                         projectId={project?.id}
                         allowClear
+                        disabled={readOnly}
                         placeholder={t('routing.subagent.modelAuto')}
                         ariaLabel={t('routing.subagent.model')}
                         testId="routing-model-subagent"
@@ -520,7 +538,7 @@ export function SessionSettingsBlock({
 
         <SettingGroup title={t('sessionSettings.debug')} testId="session-settings-group-debug">
           <label className="flex items-center gap-3 cursor-pointer">
-            <Toggle enabled={debugEnabled} onToggle={() => setDebugEnabled(!debugEnabled)} pending={isFieldPending('debugEnabled')} />
+            <Toggle enabled={debugEnabled} onToggle={() => setDebugEnabled(!debugEnabled)} pending={isFieldPending('debugEnabled')} disabled={readOnly} />
             <span className="text-xs text-foreground">{debugEnabled ? t('sessionSettings.debugOn') : t('sessionSettings.debugOff')}</span>
           </label>
         </SettingGroup>

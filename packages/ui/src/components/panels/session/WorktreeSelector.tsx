@@ -21,7 +21,7 @@ import { usePanelTabLoading } from '@/components/panels/PanelTab'
  * привязки (`session.worktree`), поэтому шапка сессии показывает актуальный
  * worktree без дополнительного запроса.
  */
-export function WorktreeSelector({ sessionId, projectId }: { sessionId: string; projectId: string | null }) {
+export function WorktreeSelector({ sessionId, projectId, readOnly = false }: { sessionId: string; projectId: string | null; /** Архивная сессия — read-only: привязка недоступна. */ readOnly?: boolean }) {
   const { t } = useI18n()
   const { notify } = useNotification()
   const worktrees = useWorktreesStore((s) => (projectId ? s.byProject[projectId] : undefined))
@@ -45,6 +45,7 @@ export function WorktreeSelector({ sessionId, projectId }: { sessionId: string; 
   }, [projectId, refresh])
 
   const handleBind = async (value: string | null) => {
+    if (readOnly) return
     await run({
       key: 'worktree',
       run: () => bind(sessionId, value),
@@ -90,7 +91,7 @@ export function WorktreeSelector({ sessionId, projectId }: { sessionId: string; 
               <Toggle
                 enabled={boundId === ''}
                 onToggle={() => void handleBind(null)}
-                disabled={pending}
+                disabled={readOnly || pending}
                 pending={pending}
                 ariaLabel={t('worktrees.session.projectDir')}
               />
@@ -120,7 +121,7 @@ export function WorktreeSelector({ sessionId, projectId }: { sessionId: string; 
                   <Toggle
                     enabled={active}
                     onToggle={() => void handleBind(active ? null : worktree.id)}
-                    disabled={pending}
+                    disabled={readOnly || pending}
                     pending={pending}
                     ariaLabel={worktree.name}
                   />

@@ -3124,6 +3124,8 @@ export const dict = {
   'hybrid.forkDialog.success': 'Проект «{name}» склонирован локально',
 
   // Session settings
+  'sessionSettings.archived.readOnly': 'Сессия в архиве — настройки доступны только для чтения',
+  'sessionSettings.archived.saveError': 'Сессия в архиве — изменения запрещены',
   'sessionSettings.section.title': 'Настройки',
   'sessionSettings.providerModel': 'Провайдер и модель',
   'sessionSettings.model': 'Модель',

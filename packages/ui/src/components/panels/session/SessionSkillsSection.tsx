@@ -12,10 +12,12 @@ export interface SessionSkillsSectionProps {
   isPending: (key: string) => boolean
   /** Точечный toggle скилла в сессии (ADR-126 §11). */
   onToggle: (skill: EffectiveSkillEntry) => void
+  /** Архивная сессия — read-only: переключатели недоступны. */
+  readOnly?: boolean
 }
 
 /** Скоуп скиллов сессии (ADR-126 §11): эффективный набор и точечные переключатели. */
-export function SessionSkillsSection({ skills, loading, isPending, onToggle }: SessionSkillsSectionProps) {
+export function SessionSkillsSection({ skills, loading, isPending, onToggle, readOnly = false }: SessionSkillsSectionProps) {
   const { t } = useI18n()
   const pagination = usePanelPagination({ total: skills.length, loaded: skills.length })
 
@@ -62,7 +64,7 @@ export function SessionSkillsSection({ skills, loading, isPending, onToggle }: S
                       onToggle={() => onToggle(skill)}
                       onIcon="eye"
                       offIcon="eye-off"
-                      disabled={skill.disabledReason === 'system' || skill.disabledReason === 'project'}
+                      disabled={readOnly || skill.disabledReason === 'system' || skill.disabledReason === 'project'}
                       pending={isPending(`skill:${skill.name}`)}
                       title={t('sessionSettings.scope.visibleToAgent')}
                       ariaLabel={skill.enabled ? t('sessionSettings.skills.disable') : t('sessionSettings.skills.enable')}

@@ -20,9 +20,12 @@ import { PanelField, PanelSelect } from '@/components/ui/PanelControls'
 export function SessionBrowserProfileField({
   session,
   project,
+  readOnly = false,
 }: {
   session: SessionData
   project: ProjectData | null
+  /** Архивная сессия — read-only: селект недоступен. */
+  readOnly?: boolean
 }) {
   const { t } = useI18n()
   const { notify } = useNotification()
@@ -87,7 +90,7 @@ export function SessionBrowserProfileField({
   }
 
   const handleChange = async (value: string) => {
-    if (value === current) return
+    if (readOnly || value === current) return
     await run({
       key: 'browserProfile',
       run: () => synthApi.updateSession(session.id, { settings: { browserProfile: value } }),
@@ -119,7 +122,7 @@ export function SessionBrowserProfileField({
         <PanelSelect
           value={current}
           onChange={(e) => void handleChange(e.target.value)}
-          disabled={isPending('browserProfile')}
+          disabled={readOnly || isPending('browserProfile')}
           aria-label={t('sessionSettings.browserProfile.label')}
           data-testid="session-browser-profile-select"
         >

@@ -169,3 +169,23 @@ describe('ModelPairSelect — постраничный каталог модел
     expect(options.filter((o) => o === 'model-a')).toHaveLength(1)
   })
 })
+
+describe('ModelPairSelect — disabled (архивная сессия)', () => {
+  it('пробрасывает disabled в оба селектора (провайдер и модель)', async () => {
+    const host = await renderPair({ disabled: true })
+
+    const provider = host.querySelector('[data-testid="pair-provider"]') as HTMLButtonElement
+    const model = host.querySelector('[data-testid="pair-model"]') as HTMLButtonElement
+    expect(provider.disabled).toBe(true)
+    expect(model.disabled).toBe(true)
+  })
+
+  it('по умолчанию селекторы активны', async () => {
+    const host = await renderPair()
+
+    const provider = host.querySelector('[data-testid="pair-provider"]') as HTMLButtonElement
+    const model = host.querySelector('[data-testid="pair-model"]') as HTMLButtonElement
+    expect(provider.disabled).toBe(false)
+    expect(model.disabled).toBe(false)
+  })
+})

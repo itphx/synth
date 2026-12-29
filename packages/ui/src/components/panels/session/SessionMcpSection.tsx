@@ -13,10 +13,12 @@ export interface SessionMcpSectionProps {
   isPending: (key: string) => boolean
   /** Точечный toggle сервера в сессии (ADR-071 §2.4). */
   onToggle: (server: McpServerEffective) => void
+  /** Архивная сессия — read-only: переключатели недоступны. */
+  readOnly?: boolean
 }
 
 /** MCP-скоуп сессии (ADR-071 §2.4): эффективные серверы и их точечные переключатели. */
-export function SessionMcpSection({ servers, loading, isPending, onToggle }: SessionMcpSectionProps) {
+export function SessionMcpSection({ servers, loading, isPending, onToggle, readOnly = false }: SessionMcpSectionProps) {
   const { t, locale } = useI18n()
   const pagination = usePanelPagination({ total: servers.length, loaded: servers.length })
 
@@ -93,7 +95,7 @@ export function SessionMcpSection({ servers, loading, isPending, onToggle }: Ses
                       onToggle={() => onToggle(srv)}
                       onIcon="eye"
                       offIcon="eye-off"
-                      disabled={srv.reason === 'system_disabled' || srv.reason === 'project_disabled'}
+                      disabled={readOnly || srv.reason === 'system_disabled' || srv.reason === 'project_disabled'}
                       pending={isPending(`mcp:${srv.name}`)}
                       title={t('sessionSettings.scope.visibleToAgent')}
                       ariaLabel={srv.enabled ? t('mcp.disable') : t('mcp.enable')}

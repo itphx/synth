@@ -34,7 +34,9 @@ export function SessionTodosSection({
   const [adding, setAdding] = useState(false)
 
   const todos = session.todos ?? []
-  const canEdit = canEditSessionContent(session, user, project, {
+  // PROP-154: архивная сессия — read-only: кнопки правки ToDo не показываем.
+  const isArchived = typeof session.archived_at === 'string' && session.archived_at !== ''
+  const canEdit = !isArchived && canEditSessionContent(session, user, project, {
     standalone: deployment === 'standalone',
   })
   /** Есть что очищать — «Очистить выполненные» показывается только тогда. */

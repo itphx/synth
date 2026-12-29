@@ -3137,6 +3137,8 @@ export const dict = {
   'hybrid.forkDialog.success': 'Project «{name}» cloned locally',
 
   // Session settings
+  'sessionSettings.archived.readOnly': 'Session is archived — settings are read-only',
+  'sessionSettings.archived.saveError': 'Session is archived — changes are not allowed',
   'sessionSettings.section.title': 'Settings',
   'sessionSettings.providerModel': 'Provider & Model',
   'sessionSettings.model': 'Model',
