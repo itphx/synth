@@ -152,7 +152,16 @@ describe('панельный токен и CORS прокси UI-панели а�
     return (await res.json()) as { token: string; expiresAt: string };
   }
 
-  it('POST /:name/ui-session: cookie-сессия → 200 { token: synth_uipt_…, expiresAt }; без cookie → 401', async () => {
+  /** Пара `synth_addon_ui=<token>` из `Set-Cookie` ответа `ui-session`. */
+  function panelCookieFrom(res: Response): { pair: string; token: string } {
+    const setCookie = res.headers.get('set-cookie') ?? '';
+    const match = /synth_addon_ui=([^;]+)/.exec(setCookie);
+    expect(match, setCookie).not.toBeNull();
+    const token = match![1]!;
+    return { pair: `synth_addon_ui=${token}`, token };
+  }
+
+  it('POST /:name/ui-session: cookie-сессия → 200 { token: synth_uipt_…, expiresAt } и Set-Cookie; без cookie → 401', async () => {
     const user = { id: 'u1', username: 'developer', roles: ['USER', 'LEAD'] };
     const app = createPanelApp(user, {}, { cookieOnlyAuth: true });
 
@@ -169,6 +178,29 @@ describe('панельный токен и CORS прокси UI-панели а�
     // TTL 3600 с от текущих часов фабрики.
     expect(body.expiresAt).toBe('2026-01-01T01:00:00.000Z');
     expect(Object.keys(body).sort()).toEqual(['expiresAt', 'token']);
+    expect(res.headers.get('set-cookie')).toBe(
+      `synth_addon_ui=${body.token}; Path=/api/v2/addons/synth-media/ui; ` +
+        'Max-Age=3600; HttpOnly; SameSite=None; Secure',
+    );
+  });
+
+  it('ui-session: Max-Age cookie = TTL фабрики (tokenTtlSeconds)', async () => {
+    const app = createPanelApp(
+      { id: 'u1', username: 'developer', roles: ['USER'] },
+      { tokenTtlSeconds: 120 },
+      { cookieOnlyAuth: true },
+    );
+    const res = await app.request('/api/v2/addons/synth-media/ui-session', {
+      method: 'POST',
+      headers: { cookie: 'user_session=ok' },
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { token: string; expiresAt: string };
+    expect(body.expiresAt).toBe('2026-01-01T00:02:00.000Z');
+    expect(res.headers.get('set-cookie')).toBe(
+      `synth_addon_ui=${body.token}; Path=/api/v2/addons/synth-media/ui; ` +
+        'Max-Age=120; HttpOnly; SameSite=None; Secure',
+    );
   });
 
   it('ui-session не принимает панельный токен в Authorization (только cookie-сессия)', async () => {
@@ -317,5 +349,152 @@ describe('панельный токен и CORS прокси UI-панели а�
     });
     expect(noOrigin.status).toBe(200);
     expect(noOrigin.headers.get('access-control-allow-origin')).toBeNull();
+  });
+
+  it('GET/HEAD прокси с валидной панельной cookie (без сессии Synth) → 200, контекст из токена', async () => {
+    const user = { id: 'u1', username: 'developer', roles: ['USER', 'LEAD'] };
+    const app = createPanelApp(user, {}, { cookieOnlyAuth: true });
+    const issued = await app.request('/api/v2/addons/synth-media/ui-session', {
+      method: 'POST',
+      headers: { cookie: 'user_session=ok' },
+    });
+    const { pair } = panelCookieFrom(issued);
+    calls = [];
+
+    const get = await app.request('/api/v2/addons/synth-media/ui/page?x=1', {
+      headers: { cookie: pair },
+    });
+    expect(get.status).toBe(200);
+    expect(calls).toHaveLength(1);
+    const sent = new Headers(calls[0]!.init.headers);
+    expect(sent.get('x-synth-user')).toBe('developer');
+    expect(sent.get('x-synth-roles')).toBe('USER,LEAD');
+    expect(sent.get('x-synth-proxy')).toBe('1');
+    // Панельная cookie upstream не форвардится.
+    expect(sent.get('cookie')).toBeNull();
+
+    const head = await app.request('/api/v2/addons/synth-media/ui/page', {
+      method: 'HEAD',
+      headers: { cookie: pair },
+    });
+    expect(head.status).toBe(200);
+    expect(calls).toHaveLength(2);
+    expect(calls[1]!.init.method).toBe('HEAD');
+    const headSent = new Headers(calls[1]!.init.headers);
+    expect(headSent.get('x-synth-user')).toBe('developer');
+    expect(headSent.get('x-synth-roles')).toBe('USER,LEAD');
+    expect(headSent.get('x-synth-proxy')).toBe('1');
+  });
+
+  it('панельная cookie другого пака → 401 (привязка к name из пути)', async () => {
+    const app = createPanelApp(
+      { id: 'u1', username: 'developer', roles: ['USER'] },
+      {},
+      { cookieOnlyAuth: true },
+    );
+    const issued = await app.request('/api/v2/addons/synth-slides/ui-session', {
+      method: 'POST',
+      headers: { cookie: 'user_session=ok' },
+    });
+    const { pair } = panelCookieFrom(issued);
+    calls = [];
+    const res = await app.request('/api/v2/addons/synth-media/ui/page', {
+      headers: { cookie: pair },
+    });
+    expect(res.status).toBe(401);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('POST/PUT/PATCH/DELETE с панельной cookie (без Bearer/сессии) → 401', async () => {
+    const app = createPanelApp(
+      { id: 'u1', username: 'developer', roles: ['USER'] },
+      {},
+      { cookieOnlyAuth: true },
+    );
+    const issued = await app.request('/api/v2/addons/synth-media/ui-session', {
+      method: 'POST',
+      headers: { cookie: 'user_session=ok' },
+    });
+    const { pair } = panelCookieFrom(issued);
+    calls = [];
+    for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+      const res = await app.request('/api/v2/addons/synth-media/ui/page', {
+        method,
+        headers: { cookie: pair },
+      });
+      expect(res.status, method).toBe(401);
+    }
+    expect(calls).toHaveLength(0);
+  });
+
+  it('протухшая/битая панельная cookie без сессии → 401; с валидной сессией Synth → доступ по сессии', async () => {
+    const app = createPanelApp(
+      { id: 'u1', username: 'developer', roles: ['USER'] },
+      {},
+      { cookieOnlyAuth: true },
+    );
+    const issued = await app.request('/api/v2/addons/synth-media/ui-session', {
+      method: 'POST',
+      headers: { cookie: 'user_session=ok' },
+    });
+    const { pair } = panelCookieFrom(issued);
+    calls = [];
+
+    const broken = await app.request('/api/v2/addons/synth-media/ui/page', {
+      headers: { cookie: 'synth_addon_ui=not-a-token' },
+    });
+    expect(broken.status).toBe(401);
+
+    // TTL 3600 с: на границе и позже токен недействителен.
+    nowMs += 3600 * 1000 + 1;
+    const expired = await app.request('/api/v2/addons/synth-media/ui/page', {
+      headers: { cookie: pair },
+    });
+    expect(expired.status).toBe(401);
+
+    const viaSession = await app.request('/api/v2/addons/synth-media/ui/page', {
+      headers: { cookie: `user_session=ok; ${pair}` },
+    });
+    expect(viaSession.status).toBe(200);
+    expect(calls).toHaveLength(1);
+    const sent = new Headers(calls[0]!.init.headers);
+    expect(sent.get('x-synth-user')).toBe('developer');
+  });
+
+  it('невалидный Bearer synth_uipt_… → 401 даже при валидной панельной cookie и сессии', async () => {
+    const app = createPanelApp(
+      { id: 'u1', username: 'developer', roles: ['USER'] },
+      {},
+      { cookieOnlyAuth: true },
+    );
+    const { token: panelToken } = await issueToken(app);
+    calls = [];
+    const res = await app.request('/api/v2/addons/synth-media/ui/page', {
+      headers: {
+        cookie: `user_session=ok; synth_addon_ui=${panelToken}`,
+        // Литерал capability-токена собирается в рантайме (secret-scan).
+        authorization: `Bearer ${['synth', 'uipt', 'unknown', 'token'].join('_')}`,
+      },
+    });
+    expect(res.status).toBe(401);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('Origin: null + панельная cookie → 200 с CORS-заголовками без Allow-Credentials', async () => {
+    const app = createPanelApp(
+      { id: 'u1', username: 'developer', roles: ['USER'] },
+      {},
+      { cookieOnlyAuth: true },
+    );
+    const { token } = await issueToken(app);
+    calls = [];
+    const res = await app.request('/api/v2/addons/synth-media/ui/page', {
+      headers: { origin: 'null', cookie: `synth_addon_ui=${token}` },
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('access-control-allow-origin')).toBe('null');
+    expect(res.headers.get('vary')).toContain('Origin');
+    expect(res.headers.get('access-control-allow-credentials')).toBeNull();
+    expect(calls).toHaveLength(1);
   });
 });

@@ -637,7 +637,7 @@ export async function createStandaloneApp(config: StandaloneConfig) {
       return;
     }
     // PROP-165 §3: панельный токен/`Origin: null` на прокси UI-аддона — proxyGuard фабрики.
-    if (isAddonUiDeferredAuthRequest(c.req.method, c.req.path, c.req.header('authorization'), c.req.header('origin'))) {
+    if (isAddonUiDeferredAuthRequest(c.req.method, c.req.path, c.req.header('authorization'), c.req.header('origin'), c.req.header('cookie'))) {
       await next();
       return;
     }

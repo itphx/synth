@@ -4,7 +4,8 @@
  *
  * Панель аддона встраивается в `sandbox` без `allow-same-origin`: origin
  * документа opaque, запросы к прокси идут как cross-origin с `Origin: null`
- * и без cookie (аутентификация — панельным токеном `synth_uipt_…`).
+ * и без cookie Synth (аутентификация — панельным токеном `synth_uipt_…`:
+ * `Authorization: Bearer` или cookie `synth_addon_ui` для `GET`/`HEAD`).
  *
  * CORS (только для `Origin: null`, на путях прокси):
  * - preflight `OPTIONS` — до guard (без аутентификации) → 204 с фиксированным
@@ -17,7 +18,7 @@
 import { cors } from 'hono/cors';
 import type { MiddlewareHandler } from 'hono';
 import type { Context } from 'hono';
-import { hasAddonUiPanelToken } from './addon-ui-tokens.js';
+import { ADDON_UI_COOKIE_NAME, hasAddonUiPanelToken } from './addon-ui-tokens.js';
 
 /** Тип middleware, совпадающий с core/backend AuthKit. */
 type Middleware = MiddlewareHandler;
@@ -53,21 +54,35 @@ export function isAddonUiNullOrigin(c: Context): boolean {
  * Запрос, аутентификацию которого выполняет фабрика аддонов (`proxyGuard`), а
  * не общий fail-closed гейт приложения: прокси UI-панели + панельный токен
  * (`Authorization: Bearer synth_uipt_…`) либо `Origin: null` (CORS-preflight
- * и 401 с CORS-заголовками). Всё остальное — обычный гейт.
+ * и 401 с CORS-заголовками), либо панельная cookie `synth_addon_ui` на
+ * `GET`/`HEAD` (подзапросы и навигации sandboxed-iframe). Всё остальное —
+ * обычный гейт.
  */
 export function isAddonUiDeferredAuthRequest(
   method: string,
   path: string,
   authorization: string | undefined,
   origin: string | undefined,
+  cookie?: string,
 ): boolean {
   // Отложенная аутентификация — только на путях прокси UI-панелей аддонов:
   // глобальный fail-closed гейт приложения (`/api/v2/*`) не ослабляется для
   // остальных маршрутов (в т.ч. `OPTIONS` — preflight бывает только от
   // sandboxed-iframe, `Origin: null`, и только к прокси).
   if (!isAddonUiProxyPath(path)) return false;
-  if (method.toUpperCase() === 'OPTIONS') return origin === 'null';
-  return origin === 'null' || hasAddonUiPanelToken(authorization);
+  const upper = method.toUpperCase();
+  if (upper === 'OPTIONS') return origin === 'null';
+  if (origin === 'null' || hasAddonUiPanelToken(authorization)) return true;
+  return (upper === 'GET' || upper === 'HEAD') && hasAddonUiCookie(cookie);
+}
+
+/** В заголовке `Cookie` есть панельная cookie `synth_addon_ui`? */
+function hasAddonUiCookie(cookie: string | undefined): boolean {
+  if (typeof cookie !== 'string' || cookie.length === 0) return false;
+  return cookie.split(';').some((part) => {
+    const eq = part.indexOf('=');
+    return eq >= 0 && part.slice(0, eq).trim() === ADDON_UI_COOKIE_NAME;
+  });
 }
 
 /** Добавить `Origin` в `Vary`, не дублируя токен. */

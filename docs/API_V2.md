@@ -5056,8 +5056,10 @@ ADR-165 §4), а его ресурсы отдаёт Synth по `/api/v2/addons/:
 прокси — **cookie-сессия** (`requireAuth`, любой аутентифицированный пользователь, **не**
 ADMIN: панель пользовательская; адрес и токен пака — под управлением ADMIN) **или** панельный
 токен `Authorization: Bearer synth_uipt_…` (короткоживущий capability-токен панели для
-sandboxed-iframe: cookie в opaque origin не уходят; выдаёт
-`POST /api/v2/addons/:name/ui-session`). В **managed** реестр паков `GET /api/v2/packs` закрыт
+sandboxed-iframe: cookie Synth в opaque origin не уходят; выдаёт
+`POST /api/v2/addons/:name/ui-session`) **или** — только для `GET`/`HEAD` — панельная
+cookie `synth_addon_ui` с тем же токеном (подзапросы `script`/`css`/`img` и навигации-ссылки
+sandboxed-iframe). В **managed** реестр паков `GET /api/v2/packs` закрыт
 ролью ADMIN, поэтому в v1 панели аддонов открываются из админ-раздела «Аддоны» (ADMIN), а сам
 прокси `/api/v2/addons/:name/ui/*` доступен любому аутентифицированному пользователю. Для
 рейки панелей (ADR-166 §5) есть отдельный узкий read-роут `GET /api/v2/addons/ui-catalog` —
@@ -5065,8 +5067,8 @@ sandboxed-iframe: cookie в opaque origin не уходят; выдаёт
 
 | Метод | Путь | Сборка | Guard | Назначение |
 |---|---|---|---|---|
-| GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS | `/api/v2/addons/:name/ui`, `/api/v2/addons/:name/ui/*` | оба | `requireAuth` **или** панельный токен (`Authorization: Bearer synth_uipt_…`) | Прокси к UI аддона `uiBaseUrl` (+ `basePath` из `provides.ui`) |
-| POST | `/api/v2/addons/:name/ui-session` | оба | `requireAuth` (только cookie-сессия; панельный токен не принимается) | Capability-токен панели для sandboxed-iframe: `{token: 'synth_uipt_…', expiresAt}` (TTL 3600 с, привязка к паку и пользователю, in-memory). Пакет не active / нет `ui` / `uiBaseUrl` не задан → **404** `ADDON_UI_NOT_FOUND`; нет пользователя в контексте → **401** `UNAUTHORIZED`; service-key с непустым `allowedProjects` → **403** `PROJECT_FORBIDDEN` |
+| GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS | `/api/v2/addons/:name/ui`, `/api/v2/addons/:name/ui/*` | оба | `requireAuth` **или** панельный токен (`Authorization: Bearer synth_uipt_…`; для `GET`/`HEAD` — также cookie `synth_addon_ui`) | Прокси к UI аддона `uiBaseUrl` (+ `basePath` из `provides.ui`) |
+| POST | `/api/v2/addons/:name/ui-session` | оба | `requireAuth` (только cookie-сессия; панельный токен не принимается) | Capability-токен панели для sandboxed-iframe: `{token: 'synth_uipt_…', expiresAt}` (TTL 3600 с, привязка к паку и пользователю, in-memory) и `Set-Cookie: synth_addon_ui=…; Path=/api/v2/addons/<name>/ui; Max-Age=<ttl>; HttpOnly; SameSite=None; Secure`. Пакет не active / нет `ui` / `uiBaseUrl` не задан → **404** `ADDON_UI_NOT_FOUND`; нет пользователя в контексте → **401** `UNAUTHORIZED`; service-key с непустым `allowedProjects` → **403** `PROJECT_FORBIDDEN` |
 | GET | `/api/v2/addons/ui-catalog` | оба | `requireAuth` | ADR-166 §5: каталог UI-панелей **активных** аддонов для рейки панелей (любой аутентифицированный, **не** ADMIN): `{packs: [{name, version, configured, singleTab, panels: [{id, title, icon?, path, scope}]}]}`, сортировка по `name` |
 
 **Каталог UI-панелей (`GET /api/v2/addons/ui-catalog`, ADR-166 §5).** В managed реестр паков
@@ -5105,12 +5107,27 @@ fail-closed `403 PROJECT_FORBIDDEN` (`checkServiceProjectProjection(c)` без `
 пакет не установлен/не active/без `provides.ui`/`uiBaseUrl` не задан → **404**
 `ADDON_UI_NOT_FOUND`; пользователя нет в контексте → **401** `UNAUTHORIZED`.
 
+**Панельная cookie (`synth_addon_ui`, только `GET`/`HEAD`).** Тот же панельный токен
+`ui-session` дополнительно ставит cookie `synth_addon_ui` (атрибуты: `Path=/api/v2/addons/<name>/ui`
+— строго прокси этого пака, `Max-Age` = TTL панельного токена, `HttpOnly`, `SameSite=None`,
+`Secure`); тело ответа `{token, expiresAt}` не меняется. Cookie нужна подзапросам
+`<script>`/`<link rel=stylesheet>`/`<img>` и навигациям-ссылкам внутри sandboxed-iframe: они
+несут её без `Authorization`. Правила прокси: `Authorization: Bearer synth_uipt_…` —
+как раньше (невалидный панельный токен → **401** fail-closed, без отката на cookie/сессию);
+иначе **только для `GET`/`HEAD`** валидная cookie (проверка `tokenStore.resolve` с привязкой к
+паку из пути) восстанавливает пользователя из записи (`X-Synth-User`/`X-Synth-Roles`); нет
+cookie / она битая / истекла / чужой пак — не **401**, а штатный `guard` (cookie-сессия Synth:
+валидная сессия пропускает, иначе **401**) — чтобы протухшая панельная cookie не ломала
+сессионную навигацию. Для методов кроме `GET`/`HEAD` панельная cookie не принимается вовсе
+(мутации — только `Authorization: Bearer` или cookie-сессия).
+
 **Аутентификация прокси и CORS sandboxed-iframe (ADR-165 §8).** Прокси принимает
-**cookie-сессию** (`requireAuth`) **или** панельный токен `Authorization: Bearer synth_uipt_…`:
-токен обязан совпадать по `name` из пути и быть неистёкшим, контекст пользователя
-(`X-Synth-User`/`X-Synth-Roles` форвард-заголовков) восстанавливается из записи; невалидный /
-чужой пак / истёкший токен → **401** `{error:{code:'UNAUTHORIZED', message}}` (fail-closed, без
-отката на cookie). Прокси, как и каталог, — instance-операция: service-key с непустым
+**cookie-сессию** (`requireAuth`), **панельный токен** `Authorization: Bearer synth_uipt_…`
+(токен обязан совпадать по `name` из пути и быть неистёкшим, контекст пользователя
+`X-Synth-User`/`X-Synth-Roles` форвард-заголовков восстанавливается из записи; невалидный /
+чужой пак / истёкший токен → **401** `{error:{code:'UNAUTHORIZED', message}}`, fail-closed, без
+отката на cookie/сессию) или для `GET`/`HEAD` — **панельную cookie** `synth_addon_ui` (тот же
+токен; невалидная/протухшая cookie просто проваливается в штатный `guard`). Прокси, как и каталог, — instance-операция: service-key с непустым
 `allowedProjects` → **403** `PROJECT_FORBIDDEN` (`checkServiceProjectProjection(c)`). CORS
 действует **только на путях прокси и только для `Origin: null`** (`addon-ui-cors.ts`):
 preflight `OPTIONS` обрабатывается **до** guard'а → **204** (`Access-Control-Allow-Origin:
@@ -5125,7 +5142,8 @@ cache-control, etag, last-event-id, location`; при отсутствии `Orig
 CORS-заголовков нет. Глобальный CORS приложения пути прокси не обрабатывает
 (`createAddonUiAwareCors`), а общий fail-closed гейт приложения откладывает аутентификацию
 только на этих путях (`isAddonUiDeferredAuthRequest`: `OPTIONS` с `Origin: null` либо
-`Origin: null` / панельный токен в `Authorization`) — остальные маршруты не ослаблены.
+`Origin: null` / панельный токен в `Authorization` / панельная cookie `synth_addon_ui` на
+`GET`/`HEAD`) — остальные маршруты не ослаблены.
 
 **Проверки (fail-closed).** Пакет установлен и `status === 'active'`, у манифеста валидный
 `provides.ui` (`packUiProvidesSchema`) с `panels.length > 0`, `uiBaseUrl` задан и валиден

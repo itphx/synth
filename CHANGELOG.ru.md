@@ -22,6 +22,20 @@
 заметки. Каждая запись ниже отслеживается либо до подготовленной заметки о релизе, либо до
 коммитов соответствующего диапазона тегов.
 
+## [Unreleased]
+
+### Исправлено
+
+- **UI-панели аддонов: подзапросы и навигации из sandboxed-iframe.** `POST /api/v2/addons/:name/ui-session`
+  дополнительно ставит cookie `synth_addon_ui` с тем же панельным capability-токеном
+  (`Path=/api/v2/addons/<name>/ui`, `Max-Age` = TTL токена, `HttpOnly; SameSite=None; Secure`);
+  прокси `GET`/`HEAD` принимает её (проверка `tokenStore.resolve` с привязкой к паку) — `<script>`,
+  `<link rel=stylesheet>`, `<img>` и переходы по ссылкам внутри sandboxed-iframe больше не получают
+  401. Мутации — только `Authorization: Bearer synth_uipt_…` или cookie-сессия; протухшая/битая
+  панельная cookie не 401 сама по себе, а проваливается в штатный `guard` (cookie-сессия Synth);
+  невалидный Bearer панельного токена — по-прежнему fail-closed 401. CORS не меняется
+  (`Access-Control-Allow-Credentials` не ставится).
+
 ## [0.14.12] — 2026-12-30
 
 Рабочая область из двух секций и рейки панелей, UI-панели аддонов через прокси Synth, секреты

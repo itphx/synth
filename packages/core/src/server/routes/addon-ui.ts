@@ -40,7 +40,10 @@
  *   панельный токен `Authorization: Bearer synth_uipt_…` (хранилище в памяти
  *   фабрики, `addon-ui-tokens.ts`): токен обязан совпадать по `packName` из
  *   пути и быть неистёкшим, контекст пользователя (`X-Synth-User/Roles`)
- *   восстанавливается из записи; невалидный панельный токен → 401;
+ *   восстанавливается из записи; невалидный панельный токен → 401; для
+ *   `GET`/`HEAD` тот же токен принимается панельной cookie `synth_addon_ui`
+ *   (`Path` — прокси пака, `HttpOnly; SameSite=None; Secure`), которую ставит
+ *   `ui-session`; мутации cookie не принимают;
  * - CORS — только на прокси-путях и только для `Origin: null` (sandboxed-iframe):
  *   preflight `OPTIONS` до guard → 204 (без `Access-Control-Allow-Credentials`),
  *   обычные ответы — `Access-Control-Allow-Origin: null` + `Vary: Origin` +
@@ -75,10 +78,22 @@ import type { FetchLike } from '../../security/tls.js';
 import type { HostResolver } from '../../engine/mcp/network-policy.js';
 import { EgressBlockedError, fetchWithEgressGuard } from '../../engine/net/egress-guard.js';
 import { currentEgressLog, resolveToolsEgressPolicy } from '../../engine/net/egress-runtime.js';
+import {
+  queryHeaderValue,
+  sanitizeHeaderValue,
+  userHeaderValue,
+} from './addon-ui-headers.js';
 import { hasControlChar, rawProvides } from './pack-manifest.js';
 import { checkServiceProjectProjection } from '../service-scope.js';
 import { createAddonUiCorsMiddleware } from './addon-ui-cors.js';
-import { ADDON_UI_TOKEN_PREFIX, createAddonUiTokenStore } from './addon-ui-tokens.js';
+import {
+  ADDON_UI_TOKEN_PREFIX,
+  addonUiTokenUser,
+  createAddonUiTokenStore,
+  parseAddonUiCookie,
+  resolveAddonUiTokenTtlSeconds,
+  serializeAddonUiCookie,
+} from './addon-ui-tokens.js';
 
 /** Тип middleware, совпадающий с core/backend AuthKit (оба на createMiddleware). */
 type Middleware = ReturnType<typeof createMiddleware>;
@@ -186,54 +201,6 @@ const HOP_BY_HOP_RESPONSE_HEADERS = new Set([
   'content-encoding',
   'set-cookie',
 ]);
-
-/** Только видимые ASCII-символы (0x20–0x7e)? */
-function isVisibleAscii(value: string): boolean {
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    if (code < 0x20 || code > 0x7e) return false;
-  }
-  return true;
-}
-
-/**
- * Значение заголовка: только видимые ASCII (0x20–0x7e), одна строка, ≤200.
- * Не-ASCII отбрасывается — `Headers.set` не бросает `TypeError` (не 500).
- */
-function sanitizeHeaderValue(value: unknown): string {
-  if (typeof value !== 'string') return '';
-  let out = '';
-  for (const ch of value) {
-    if (isVisibleAscii(ch)) out += ch;
-  }
-  return out.trim().slice(0, 200);
-}
-
-/** Значение из query для `X-Synth-*`: charset `[A-Za-z0-9._:-]{1,200}`, иначе пусто. */
-function queryHeaderValue(value: unknown): string {
-  return typeof value === 'string' && /^[A-Za-z0-9._:-]{1,200}$/.test(value) ? value : '';
-}
-
-/**
- * `X-Synth-User`: ASCII-безопасное имя пользователя. Не-ASCII username
- * percent-кодируется (≤200), битое кодирование → fallback на `id` (только
- * ASCII); не-ASCII `id` отбрасывается — заголовок не ставится, не 500.
- */
-function userHeaderValue(user: { id?: string; username?: string } | undefined): string {
-  const pick = (raw: unknown, percent: boolean): string => {
-    if (typeof raw !== 'string') return '';
-    const trimmed = raw.trim();
-    if (!trimmed) return '';
-    if (isVisibleAscii(trimmed)) return trimmed.slice(0, 200);
-    if (!percent) return '';
-    try {
-      return encodeURIComponent(trimmed).slice(0, 200);
-    } catch {
-      return '';
-    }
-  };
-  return pick(user?.username, true) || pick(user?.id, false);
-}
 
 /**
  * Остаток пути после `/ui` (может быть пустым). Ищет сегмент `ui` по `name`,
@@ -445,8 +412,9 @@ export function createAddonUiRoutes(
   const app = new Hono();
   const guard: Middleware = opts.guard ?? auth.requireAuth;
   const messages: AddonUiRouteMessages = { ...DEFAULT_MESSAGES, ...opts.messages };
+  const tokenTtlSeconds = resolveAddonUiTokenTtlSeconds(deps.tokenTtlSeconds);
   const tokenStore = createAddonUiTokenStore({
-    ...(deps.tokenTtlSeconds !== undefined ? { ttlSeconds: deps.tokenTtlSeconds } : {}),
+    ttlSeconds: tokenTtlSeconds,
     ...(deps.tokenMaxEntries !== undefined ? { maxEntries: deps.tokenMaxEntries } : {}),
     ...(deps.now !== undefined ? { now: deps.now } : {}),
   });
@@ -516,6 +484,13 @@ export function createAddonUiRoutes(
     return c.json({ packs } satisfies AddonUiCatalogResponse, 200);
   };
 
+  /** Восстановить пользователя из записи панельного токена (Bearer или cookie). */
+  const applyPanelToken = (c: Context, token: string): boolean => {
+    const record = tokenStore.resolve(token, c.req.param('name') ?? '');
+    if (record) c.set('user' as never, addonUiTokenUser(record) as never);
+    return record !== null;
+  };
+
   /**
    * Аутентификация прокси: cookie-сессия (штатный `guard` фабрики) **или**
    * панельный токен `Authorization: Bearer synth_uipt_…` из хранилища фабрики
@@ -523,20 +498,29 @@ export function createAddonUiRoutes(
    * паку из пути и быть неистёкшим; контекст пользователя восстанавливается из
    * записи (иначе `X-Synth-User`/`X-Synth-Roles` не работали бы). Невалидный
    * панельный токен — fail-closed 401, без отката на cookie.
+   *
+   * Cookie `synth_addon_ui` (тот же панельный токен) принимается только для
+   * `GET`/`HEAD`: подзапросы (`script`/`css`/`img`) и навигации-ссылки
+   * sandboxed-iframe несут её вместо Bearer. Протухшая/битая/чужая cookie не
+   * 401 — запрос проваливается в штатный `guard` (cookie-сессия Synth), чтобы
+   * не ломать валидную сессионную навигацию. Мутации — только Bearer или
+   * сессия.
    */
   const proxyGuard: Middleware = createMiddleware(async (c, next) => {
     const authorization = c.req.header('authorization');
     const bearer = /^Bearer\s+(\S+)$/i.exec((authorization ?? '').trim())?.[1];
     if (bearer && bearer.startsWith(ADDON_UI_TOKEN_PREFIX)) {
-      const record = tokenStore.resolve(bearer, c.req.param('name') ?? '');
-      if (!record) return unauthorized(c);
-      c.set('user' as never, {
-        id: record.userId,
-        ...(record.username !== undefined ? { username: record.username } : {}),
-        roles: record.roles ?? [],
-      } as never);
+      if (!applyPanelToken(c, bearer)) return unauthorized(c);
       await next();
       return;
+    }
+    const method = c.req.method.toUpperCase();
+    if (method === 'GET' || method === 'HEAD') {
+      const cookieToken = parseAddonUiCookie(c.req.header('cookie'));
+      if (cookieToken && applyPanelToken(c, cookieToken)) {
+        await next();
+        return;
+      }
     }
     return guard(c, next);
   });
@@ -545,7 +529,8 @@ export function createAddonUiRoutes(
    * `POST /api/v2/addons/:name/ui-session` — capability-токен панели
    * (`synth_uipt_…`, TTL 3600 с): guard — cookie-сессия (панельный токен здесь
    * не принимается), service-key с `allowedProjects` — fail-closed (instance-
-   * операция, как у каталога и прокси).
+   * операция, как у каталога и прокси). Тело ответа `{token, expiresAt}` и
+   * `Set-Cookie` панельной cookie (`synth_addon_ui`, см. `addon-ui-tokens.ts`).
    */
   const uiSessionHandler = async (c: Context): Promise<Response> => {
     const denied = checkServiceProjectProjection(c);
@@ -565,6 +550,7 @@ export function createAddonUiRoutes(
         ? { roles: user.roles.filter((role): role is string => typeof role === 'string') }
         : {}),
     });
+    c.header('set-cookie', serializeAddonUiCookie(name, issued.token, tokenTtlSeconds));
     return c.json({ token: issued.token, expiresAt: issued.expiresAt }, 200);
   };
 

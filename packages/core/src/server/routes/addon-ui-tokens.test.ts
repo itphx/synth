@@ -1,10 +1,16 @@
 import { describe, it, expect } from 'vitest';
 import {
+  ADDON_UI_COOKIE_NAME,
   ADDON_UI_TOKEN_MAX_ENTRIES,
   ADDON_UI_TOKEN_PREFIX,
   ADDON_UI_TOKEN_TTL_SECONDS,
+  addonUiTokenUser,
+  buildAddonUiCookiePath,
   createAddonUiTokenStore,
   hasAddonUiPanelToken,
+  parseAddonUiCookie,
+  resolveAddonUiTokenTtlSeconds,
+  serializeAddonUiCookie,
 } from './addon-ui-tokens.js';
 
 /**
@@ -89,5 +95,59 @@ describe('createAddonUiTokenStore — панельные токены UI-пан�
     expect(hasAddonUiPanelToken(`Bearer  ${ADDON_UI_TOKEN_PREFIX}abc extra`)).toBe(false);
     expect(hasAddonUiPanelToken(undefined)).toBe(false);
     expect(hasAddonUiPanelToken('')).toBe(false);
+  });
+
+  it('панельная cookie: имя, Path пака, Set-Cookie с HttpOnly/SameSite=None/Secure и Max-Age', () => {
+    expect(ADDON_UI_COOKIE_NAME).toBe('synth_addon_ui');
+    expect(buildAddonUiCookiePath('synth-media')).toBe('/api/v2/addons/synth-media/ui');
+    expect(buildAddonUiCookiePath('a/b c')).toBe('/api/v2/addons/a%2Fb%20c/ui');
+    expect(serializeAddonUiCookie('synth-media', `${ADDON_UI_TOKEN_PREFIX}abc`, 3600)).toBe(
+      `synth_addon_ui=${ADDON_UI_TOKEN_PREFIX}abc; Path=/api/v2/addons/synth-media/ui; ` +
+        'Max-Age=3600; HttpOnly; SameSite=None; Secure',
+    );
+  });
+
+  it('parseAddonUiCookie: только значение synth_addon_ui с префиксом, первое совпадение', () => {
+    expect(
+      parseAddonUiCookie(
+        `user_session=ok; synth_addon_ui=${ADDON_UI_TOKEN_PREFIX}abc; other=1`,
+      ),
+    ).toBe(`${ADDON_UI_TOKEN_PREFIX}abc`);
+    expect(
+      parseAddonUiCookie(
+        `synth_addon_ui=${ADDON_UI_TOKEN_PREFIX}first; synth_addon_ui=${ADDON_UI_TOKEN_PREFIX}second`,
+      ),
+    ).toBe(`${ADDON_UI_TOKEN_PREFIX}first`);
+    expect(parseAddonUiCookie('synth_addon_ui=plain-token')).toBeNull();
+    expect(parseAddonUiCookie('synth_addon_ui=')).toBeNull();
+    expect(parseAddonUiCookie('other=1')).toBeNull();
+    expect(parseAddonUiCookie(undefined)).toBeNull();
+    expect(parseAddonUiCookie('')).toBeNull();
+  });
+
+  it('addonUiTokenUser и resolveAddonUiTokenTtlSeconds: контекст пользователя и дефолт TTL', () => {
+    expect(
+      addonUiTokenUser({
+        packName: 'p',
+        userId: 'u1',
+        roles: ['USER'],
+        expiresAt: '2026-01-01T01:00:00.000Z',
+      }),
+    ).toEqual({
+      id: 'u1',
+      roles: ['USER'],
+    });
+    expect(
+      addonUiTokenUser({
+        packName: 'p',
+        userId: 'u1',
+        username: 'developer',
+        roles: ['USER', 'LEAD'],
+        expiresAt: '2026-01-01T01:00:00.000Z',
+      }),
+    ).toEqual({ id: 'u1', username: 'developer', roles: ['USER', 'LEAD'] });
+    expect(resolveAddonUiTokenTtlSeconds(undefined)).toBe(ADDON_UI_TOKEN_TTL_SECONDS);
+    expect(resolveAddonUiTokenTtlSeconds(0)).toBe(ADDON_UI_TOKEN_TTL_SECONDS);
+    expect(resolveAddonUiTokenTtlSeconds(120)).toBe(120);
   });
 });

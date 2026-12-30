@@ -20,6 +20,20 @@ What follows is a compressed, human-readable journal of the released versions wi
 notes. Every entry below is traceable either to a prepared release note or to the commits of the
 corresponding tag range.
 
+## [Unreleased]
+
+### Fixed
+
+- **Addon UI panels: subresources and navigations from the sandboxed iframe.** `POST /api/v2/addons/:name/ui-session`
+  now also sets the `synth_addon_ui` cookie with the same panel capability token
+  (`Path=/api/v2/addons/<name>/ui`, `Max-Age` = the token TTL, `HttpOnly; SameSite=None; Secure`);
+  the proxy accepts it on `GET`/`HEAD` (checked with `tokenStore.resolve` bound to the pack) — `<script>`,
+  `<link rel=stylesheet>`, `<img>` and link navigations inside the sandboxed iframe no longer get a
+  401. Mutations accept only `Authorization: Bearer synth_uipt_…` or the session cookie; a stale/broken
+  panel cookie is not a 401 by itself and falls through to the regular `guard` (Synth cookie session);
+  an invalid panel Bearer token stays fail-closed 401. CORS is unchanged
+  (`Access-Control-Allow-Credentials` is not set).
+
 ## [0.14.12] — 2026-12-30
 
 A two-section workspace with panel rails, addon UI panels through the Synth proxy, MCP server secrets of extension packs, archived sessions/projects read-only, project defaults, step 0 of the keyboard model, one-liner installers; the 0.14.12 audit findings (F1–F4) are closed. PostgreSQL migration — `067-pack-ui-base-url` (`pack_installations.ui_base_url`). Full notes — [docs/releases/0.14.12.en.md](./docs/releases/0.14.12.en.md).

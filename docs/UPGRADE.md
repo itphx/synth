@@ -527,10 +527,12 @@
   `allow-same-origin` (opaque origin `'null'`): cookie сессии Synth в неё не уходят, а доступ
   к прокси `/api/v2/addons/:name/ui/*` — по короткоживущему панельному capability-токену
   (`POST /api/v2/addons/:name/ui-session` → `synth_uipt_…`, TTL 3600 с, мост
-  `synth:context.token`, `Authorization: Bearer`, CORS только для `Origin: null`). Аддон,
-  написанный под прежний same-origin-контракт, до обновления не сможет обращаться к API через
-  прокси. Обновите пакеты (`POST /api/v2/packs` / UI «Аддоны»), при необходимости —
-  перевыпустите пакеты.
+  `synth:context.token`, `Authorization: Bearer`, CORS только для `Origin: null`). Для
+  подзапросов и навигаций прокси `GET`/`HEAD` принимает также панельную cookie
+  `synth_addon_ui` (её ставит `ui-session`; `HttpOnly; Secure; SameSite=None`, `Path` — прокси
+  пака, TTL = TTL токена); мутации — только Bearer/сессия. Аддон, написанный под прежний
+  same-origin-контракт, до обновления не сможет обращаться к API через прокси. Обновите пакеты
+  (`POST /api/v2/packs` / UI «Аддоны»), при необходимости — перевыпустите пакеты.
 - `[!]` **Перезапуск инстанса после обновления.** Миграция схемы в релизе одна —
   `067-pack-ui-base-url` (колонка `pack_installations.ui_base_url`), применяется при старте;
   перелогин не нужен, cookie-сессия не менялась. `npm i -g @itphx/synth@0.14.12` (или обновить

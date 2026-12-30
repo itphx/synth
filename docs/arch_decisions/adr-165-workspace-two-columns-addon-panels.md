@@ -3,7 +3,7 @@
 > **Статус:** ✅ Реализовано
 > **Дата:** 2026-12-28
 > **Источник:** PROP-165 (принят 2026-12-28; файл удалён после принятия).
-> **Обновлено:** 2026-12-30 — границы доверия переписаны по итогам аудита 0.14.12 (находки F1–F4): панель аддона встраивается в `sandbox` **без** `allow-same-origin` (opaque origin `'null'`), доступ к прокси — по короткоживущему capability-токену панели (`POST /api/v2/addons/:name/ui-session`, `Authorization: Bearer synth_uipt_…`, TTL 3600 с, привязка к паку и пользователю) и CORS только для `Origin: null`; прокси применяет проекцию service-key (`checkServiceProjectProjection`, fail-closed), строго переписывает `Location` (иначе 502 `ADDON_UI_UNAVAILABLE`), нормализует path traversal до неподвижной точки; `clipboard-read` убран; мост — `synth:context.token?` и `sendContext()` для продления токена, `targetOrigin: '*'`, приём `origin === 'null'` при обязательном `source === iframe.contentWindow`. Ранее (2026-12-29) — `provides.ui.singleTab` (одна кнопка на рейке и одна вкладка `addon-<pack>`; включён в `synth-media`/`synth-slides`), контракт встроенности моста v1 (три состояния аддона `standalone`/`hosted`/`embedded`; `synth:context` получил `host`/`embedded`/`base`/`hostVersion?`, протокол остаётся 1; `embed=1` — только подсказка), доработки аддонов (`synth-slides`, `synth-media`), контракт в `synth-addon-template` (`docs/contract.md` §4.2). Ранее (2026-12-28) — разделение по решению владельца: часть о рабочей области (две секции вкладок, мобильный пейджер) вынесена в [ADR-166](./adr-166-workspace-columns-panel-rails.md); здесь — только UI-панели аддонов. Имя файла сохранено (ADR-файлы не переносятся).
+> **Обновлено:** 2026-12-30 — границы доверия переписаны по итогам аудита 0.14.12 (находки F1–F4): панель аддона встраивается в `sandbox` **без** `allow-same-origin` (opaque origin `'null'`), доступ к прокси — по короткоживущему capability-токену панели (`POST /api/v2/addons/:name/ui-session`, `Authorization: Bearer synth_uipt_…`, TTL 3600 с, привязка к паку и пользователю; для `GET`/`HEAD`-подзапросов и навигаций — та же cookie `synth_addon_ui`, `HttpOnly; Secure; SameSite=None`, `Path` — прокси пака) и CORS только для `Origin: null`; прокси применяет проекцию service-key (`checkServiceProjectProjection`, fail-closed), строго переписывает `Location` (иначе 502 `ADDON_UI_UNAVAILABLE`), нормализует path traversal до неподвижной точки; `clipboard-read` убран; мост — `synth:context.token?` и `sendContext()` для продления токена, `targetOrigin: '*'`, приём `origin === 'null'` при обязательном `source === iframe.contentWindow`. Ранее (2026-12-29) — `provides.ui.singleTab` (одна кнопка на рейке и одна вкладка `addon-<pack>`; включён в `synth-media`/`synth-slides`), контракт встроенности моста v1 (три состояния аддона `standalone`/`hosted`/`embedded`; `synth:context` получил `host`/`embedded`/`base`/`hostVersion?`, протокол остаётся 1; `embed=1` — только подсказка), доработки аддонов (`synth-slides`, `synth-media`), контракт в `synth-addon-template` (`docs/contract.md` §4.2). Ранее (2026-12-28) — разделение по решению владельца: часть о рабочей области (две секции вкладок, мобильный пейджер) вынесена в [ADR-166](./adr-166-workspace-columns-panel-rails.md); здесь — только UI-панели аддонов. Имя файла сохранено (ADR-файлы не переносятся).
 > **Связано:** [ADR-019](./adr-019-react-spa.md), [ADR-024](./adr-024-eventhub-transport.md), [ADR-044](./adr-044-mobile-adaptive-ui-pwa.md), [ADR-086](./adr-086-extensibility-plugins-editions.md), [ADR-090](./adr-090-extension-api.md), [ADR-094](./adr-094-observability-metrics.md), [ADR-095](./adr-095-god-object-decomposition.md), [ADR-099](./adr-099-egress-tls-trust.md), [ADR-100](./adr-100-extension-packs-pipelines.md), [ADR-106](./adr-106-authority-layer.md), [ADR-132](./adr-132-ui-terminal.md), [ADR-140](./adr-140-project-access-sharing.md), [ADR-151](./adr-151-vault-secrets-layer.md), [ADR-153](./adr-153-secret-references.md), [ADR-154](./adr-154-archive-favorites-completed.md), [ADR-162](./adr-162-project-event-channel.md), [ADR-164](./adr-164-pack-mcp-secrets.md), [ADR-166](./adr-166-workspace-columns-panel-rails.md).
 > Спецификации: [docs/API_V2.md](../API_V2.md) §5.33/§5.49, [docs/ui/features.md](../ui/features.md), `packages/ui/AGENTS.md`.
 
@@ -68,8 +68,18 @@ Synth) или открыт как самостоятельный сайт/чер
      `userId`/`username`/`roles`; невалидный/чужой пак/истёкший токен → **401**, без
      отката на cookie). Токен выдаёт `POST /api/v2/addons/:name/ui-session` (guard —
      только cookie-сессия, 404 как у прокси, 403 для service-key с `allowedProjects`;
-     ответ `{ token, expiresAt }`) — он нужен sandboxed-iframe (opaque origin, cookie не
-     уходят).
+     ответ `{ token, expiresAt }` и `Set-Cookie` панельной cookie) — он нужен
+     sandboxed-iframe (opaque origin, cookie Synth не уходят). **Панельная cookie**
+     `synth_addon_ui` (тот же capability-токен; `Path=/api/v2/addons/<name>/ui`,
+     `Max-Age` = TTL токена, `HttpOnly; SameSite=None; Secure`) принимается прокси
+     **только на `GET`/`HEAD`** — ею идут подзапросы (`script`/`css`/`img`) и
+     навигации-ссылки sandboxed-iframe, куда `Authorization` не подставить; запись
+     токена проверяется `tokenStore.resolve` с привязкой к паку, пользователь
+     восстанавливается из неё. Протухшая/битая/чужая cookie не даёт **401** сама по
+     себе — запрос проваливается в штатный `guard` (cookie-сессия Synth); мутации
+     (не `GET`/`HEAD`) панельную cookie не принимают вовсе (только Bearer или сессия).
+     Невалидный Bearer `synth_uipt_…` — по-прежнему **401** fail-closed даже при
+     валидной cookie/сессии.
    - **CORS — только на путях прокси и только для `Origin: null`** (`addon-ui-cors.ts`):
      preflight `OPTIONS` до guard → 204 (`Access-Control-Allow-Origin: null`,
      `Access-Control-Allow-Methods/Headers`, `Access-Control-Max-Age`;
@@ -78,7 +88,7 @@ Synth) или открыт как самостоятельный сайт/чер
      при ином `Origin` CORS-заголовков нет. Глобальный CORS приложения пути прокси не
      обрабатывает (`createAddonUiAwareCors`), а общий fail-closed гейт откладывает
      аутентификацию только для этих путей (`isAddonUiDeferredAuthRequest`: `OPTIONS` с
-     `Origin: null` либо `Origin: null`/панельный токен).
+     `Origin: null`, `Origin: null`/панельный токен, либо панельная cookie на `GET`/`HEAD`).
    - Заголовки запроса: убрать `Cookie/Authorization/Origin/Referer/Host` (в т.ч.
      панельный токен клиента в прокси не форвардится); добавить `X-Synth-Proxy: 1`,
      `X-Synth-User`, `X-Synth-Roles` (из записи панельного токена либо cookie-сессии),
@@ -149,7 +159,9 @@ Synth) или открыт как самостоятельный сайт/чер
    **короткоживущему capability-токену панели** (`POST /api/v2/addons/:name/ui-session`,
    `synth_uipt_…`, TTL 3600 с, in-memory; привязан к паку из пути и пользователю; выдаётся
    по cookie-сессии; прокси принимает его как `Authorization: Bearer` с CORS только для
-   `Origin: null` и без `Access-Control-Allow-Credentials`). Токен ходит мостом
+   `Origin: null` и без `Access-Control-Allow-Credentials`, а для `GET`/`HEAD`-подзапросов
+   и навигаций — той же панельной cookie `synth_addon_ui`, `HttpOnly; Secure; SameSite=None`,
+   с `Path` строго на прокси пака и TTL токена). Токен ходит мостом
    (`synth:context.token`) и продлевается до истечения (`sendContext()`); при этом
    `targetOrigin: '*'` (opaque origin не задаётся), а граница на приёме сообщений —
    обязательный `event.source === iframe.contentWindow` плюс сам `sandbox`.
@@ -211,8 +223,10 @@ Synth) или открыт как самостоятельный сайт/чер
   `rewriteAddonLocation` → 502; нормализация остатка пути до неподвижной точки),
   `server/routes/addon-ui-tokens.ts` (in-memory `Map` панельных токенов `synth_uipt_…`,
   TTL 3600 с, привязка к паку/пользователю, предел 5000 записей),
+  `server/routes/addon-ui-headers.ts` (санитизация форвард-заголовков `X-Synth-*`),
   `server/routes/addon-ui-cors.ts` (CORS только для `Origin: null` на путях прокси,
-  `isAddonUiDeferredAuthRequest`, `createAddonUiAwareCors`), `pack-dto.ts`/`packs.ts` (DTO
+  `isAddonUiDeferredAuthRequest` — в т.ч. панельная cookie на `GET`/`HEAD`,
+  `createAddonUiAwareCors`), `pack-dto.ts`/`packs.ts` (DTO
   пака с `ui.singleTab`, `PUT /:name/ui-base-url`, `uiBaseUrl` и `secretValues` в установке —
   ADMIN), `pack-manifest.ts`, `engine/net/egress-guard.ts` (`stopOnRedirect`);
   `storage/ports/pack-repository.ts` (`uiBaseUrl`); `engine/net` — политика `egress.tools`.

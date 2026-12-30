@@ -53,4 +53,48 @@ describe('isAddonUiDeferredAuthRequest — глобальный гейт не о
     ).toBe(false);
     expect(isAddonUiDeferredAuthRequest('GET', '/api/v2/secrets', undefined, 'null')).toBe(false);
   });
+
+  it('панельная cookie — только GET/HEAD на прокси-пути', () => {
+    const cookie = 'user_session=ok; synth_addon_ui=synth_uipt_abc123';
+    expect(isAddonUiDeferredAuthRequest('GET', PROXY, undefined, undefined, cookie)).toBe(true);
+    expect(isAddonUiDeferredAuthRequest('HEAD', PROXY, undefined, undefined, cookie)).toBe(true);
+    expect(isAddonUiDeferredAuthRequest('get', PROXY, undefined, undefined, cookie)).toBe(true);
+    // Мутации cookie не открывают отложенный гейт.
+    expect(isAddonUiDeferredAuthRequest('POST', PROXY, undefined, undefined, cookie)).toBe(false);
+    expect(isAddonUiDeferredAuthRequest('PUT', PROXY, undefined, undefined, cookie)).toBe(false);
+    expect(isAddonUiDeferredAuthRequest('PATCH', PROXY, undefined, undefined, cookie)).toBe(false);
+    expect(isAddonUiDeferredAuthRequest('DELETE', PROXY, undefined, undefined, cookie)).toBe(
+      false,
+    );
+    // Без cookie — как раньше.
+    expect(isAddonUiDeferredAuthRequest('GET', PROXY, undefined, undefined)).toBe(false);
+    expect(isAddonUiDeferredAuthRequest('GET', PROXY, undefined, undefined, '')).toBe(false);
+    expect(
+      isAddonUiDeferredAuthRequest('GET', PROXY, undefined, undefined, 'other=1'),
+    ).toBe(false);
+  });
+
+  it('панельная cookie вне прокси-пути глобальный гейт не открывает', () => {
+    const cookie = 'synth_addon_ui=synth_uipt_abc123';
+    expect(isAddonUiDeferredAuthRequest('GET', '/api/v2/sessions', undefined, undefined, cookie)).toBe(
+      false,
+    );
+    expect(
+      isAddonUiDeferredAuthRequest('GET', '/api/v2/addons/ui-catalog', undefined, undefined, cookie),
+    ).toBe(false);
+    expect(
+      isAddonUiDeferredAuthRequest(
+        'GET',
+        '/api/v2/addons/synth-slides/ui-session',
+        undefined,
+        undefined,
+        cookie,
+      ),
+    ).toBe(false);
+    // OPTIONS по-прежнему только Origin: null (cookie не влияет).
+    expect(isAddonUiDeferredAuthRequest('OPTIONS', PROXY, undefined, 'https://evil', cookie)).toBe(
+      false,
+    );
+    expect(isAddonUiDeferredAuthRequest('OPTIONS', PROXY, undefined, 'null', cookie)).toBe(true);
+  });
 });
