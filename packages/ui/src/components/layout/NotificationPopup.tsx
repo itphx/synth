@@ -136,7 +136,13 @@ export function NotificationPopup() {
       </button>
 
       {isOpen && (
-        <div className="notifications-popup absolute right-0 top-full mt-1 w-[45rem] max-w-[calc(100vw-1rem)] rounded-lg border bg-card shadow-lg z-50">
+        // `data-native-context-menu="off"` — браузерное меню в списке уведомлений
+        // не появляется никогда (в т.ч. при выделенном тексте); см. `lib/nativeContextMenu.ts`.
+        // На тач-устройствах нативное выделение/каллют гасит CSS (`.notifications-popup`).
+        <div
+          className="notifications-popup absolute right-0 top-full mt-1 w-[45rem] max-w-[calc(100vw-1rem)] rounded-lg border bg-card shadow-lg z-50"
+          data-native-context-menu="off"
+        >
           <div className="flex items-center justify-between px-3 py-2 border-b border-border">
             <span className="text-sm font-medium text-foreground">{t('notifications.popup.title')}</span>
             <div className="flex items-center gap-0.5">

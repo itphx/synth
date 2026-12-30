@@ -1,7 +1,8 @@
 /**
  * Глобальный guard нативного контекстного меню: обычные поверхности гасят
  * `contextmenu`, исключения (поля ввода, contenteditable, CodeMirror, xterm,
- * `data-native-context-menu`, непустое выделение) — нет; init идемпотентен.
+ * `data-native-context-menu`, непустое выделение) — нет; `data-native-context-menu="off"`
+ * запрещает нативное меню всегда (даже при выделении); init идемпотентен.
  */
 import { describe, it, expect, afterEach } from 'vitest'
 import { isNativeContextMenuAllowed, initNativeContextMenuGuard } from './nativeContextMenu'
@@ -85,6 +86,34 @@ describe('isNativeContextMenuAllowed', () => {
     window.getSelection()?.removeAllRanges()
     expect(isNativeContextMenuAllowed(el)).toBe(false)
   })
+
+  it('data-native-context-menu="off" на элементе и предке запрещает меню даже при выделении', () => {
+    const host = freshElement('div', { 'data-native-context-menu': 'off' })
+    host.textContent = 'текст уведомления'
+    const child = document.createElement('span')
+    child.textContent = 'строка'
+    host.appendChild(child)
+
+    // Без выделения и с выделением — запрещено.
+    expect(isNativeContextMenuAllowed(host)).toBe(false)
+    expect(isNativeContextMenuAllowed(child)).toBe(false)
+    // Выделяем самим диапазоном (без перезаписи textContent — потомок остаётся в DOM).
+    const range = document.createRange()
+    range.selectNodeContents(host)
+    const selection = window.getSelection()!
+    selection.removeAllRanges()
+    selection.addRange(range)
+    expect(window.getSelection()?.toString().trim()).not.toBe('')
+    expect(isNativeContextMenuAllowed(host)).toBe(false)
+    expect(isNativeContextMenuAllowed(child)).toBe(false)
+  })
+
+  it('data-native-context-menu (без off) по-прежнему разрешает — даже рядом с off-значением', () => {
+    const on = freshElement('div', { 'data-native-context-menu': '' })
+    const onTrue = freshElement('div', { 'data-native-context-menu': 'true' })
+    expect(isNativeContextMenuAllowed(on)).toBe(true)
+    expect(isNativeContextMenuAllowed(onTrue)).toBe(true)
+  })
 })
 
 describe('initNativeContextMenuGuard', () => {
@@ -119,6 +148,31 @@ describe('initNativeContextMenuGuard', () => {
     const el = freshElement()
     selectText(el, 'копируемый текст')
     expect(dispatchContextMenu(el).defaultPrevented).toBe(false)
+  })
+
+  it('data-native-context-menu="off": гасит contextmenu и при выделении, и на вложенном элементе', () => {
+    disposers.push(initNativeContextMenuGuard())
+    const host = freshElement('div', { 'data-native-context-menu': 'off' })
+    host.textContent = 'уведомление'
+    const child = document.createElement('span')
+    host.appendChild(child)
+
+    expect(dispatchContextMenu(host).defaultPrevented).toBe(true)
+    expect(dispatchContextMenu(child).defaultPrevented).toBe(true)
+
+    // Выделяем диапазоном по host (потомок остаётся в DOM).
+    const range = document.createRange()
+    range.selectNodeContents(host)
+    const selection = window.getSelection()!
+    selection.removeAllRanges()
+    selection.addRange(range)
+    expect(window.getSelection()?.toString().trim()).not.toBe('')
+    expect(dispatchContextMenu(child).defaultPrevented).toBe(true)
+
+    // А без off тот же текст с выделением — нативное меню разрешено.
+    window.getSelection()?.removeAllRanges()
+    const allowed = freshElement('div', { 'data-native-context-menu': '' })
+    expect(dispatchContextMenu(allowed).defaultPrevented).toBe(false)
   })
 
   it('идемпотентен: двойной init не плодит слушатели, отписка снимает guard', () => {

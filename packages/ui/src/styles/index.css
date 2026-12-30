@@ -974,6 +974,17 @@ html.device-tablet .notifications-popup {
   margin-top: 0;
 }
 
+/* Список уведомлений: нативное меню браузера отключено (`data-native-context-menu="off"`
+   на контейнере — `lib/nativeContextMenu.ts`), а на тач-устройствах (iOS Safari
+   `contextmenu` на долгий тап не присылает) гасим само нативное выделение/каллют:
+   иначе долгий тап открывал бы «Скопировать / Посмотреть». Как у строк
+   дерева/вкладок ([data-tree-node], [role='tab']). */
+.notifications-popup {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
 .ui-range {
   -webkit-appearance: none;
   appearance: none;
