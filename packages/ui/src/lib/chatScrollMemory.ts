@@ -25,6 +25,23 @@ export interface ChatScrollState {
   atBottom: boolean
   /** Числовая позиция (px от начала ленты) — восстанавливается, если не были внизу. */
   scrollTop: number
+  /**
+   * Якорь позиции: первая видимая сверху группа ленты и её отступ от верха
+   * области прокрутки.
+   *
+   * Зачем: абсолютный `scrollTop` ломается, если, пока смотрели другую
+   * сессию, сверху приехали сообщения (стрим в фоне) или догрузилась страница
+   * истории — старый px указывает на другое место. Группа с тем же offset'ом
+   * остаётся тем же местом ленты. Необязателен: старые записи памяти без
+   * якоря валидны и восстанавливаются по `scrollTop`.
+   */
+  anchor?: ChatScrollAnchor | null
+}
+
+/** Якорь позиции ленты: ключ группы и её отступ от верха контейнера (px). */
+export interface ChatScrollAnchor {
+  groupKey: string
+  offset: number
 }
 
 /** Сколько сессий помним (последние записанные). */
@@ -41,11 +58,24 @@ const memory = new Map<string, ChatScrollState>()
  * `scrollTop` нормализуется: отрицательные/нечисловые значения не должны
  * ломать восстановление.
  */
+/** Нормализовать якорь: пустой ключ/нечисловой offset — не якорь. */
+function normalizeAnchor(anchor: ChatScrollState['anchor']): ChatScrollAnchor | null {
+  if (!anchor) return null
+  if (typeof anchor.groupKey !== 'string' || anchor.groupKey.length === 0) return null
+  if (!Number.isFinite(anchor.offset)) return null
+  return { groupKey: anchor.groupKey, offset: anchor.offset }
+}
+
 export function rememberChatScroll(sessionId: string, state: ChatScrollState): void {
   if (!sessionId) return
   const scrollTop = Number.isFinite(state.scrollTop) ? Math.max(0, state.scrollTop) : 0
+  const atBottom = state.atBottom === true
+  const normalized: ChatScrollState = { atBottom, scrollTop }
+  // При «приклеен к низу» якорь не нужен: позицию держит низ.
+  const anchor = atBottom ? null : normalizeAnchor(state.anchor)
+  if (anchor) normalized.anchor = anchor
   memory.delete(sessionId)
-  memory.set(sessionId, { atBottom: state.atBottom === true, scrollTop })
+  memory.set(sessionId, normalized)
   while (memory.size > CHAT_SCROLL_MEMORY_LIMIT) {
     const oldest = memory.keys().next()
     if (oldest.done) break
@@ -57,7 +87,9 @@ export function rememberChatScroll(sessionId: string, state: ChatScrollState): v
 export function readChatScroll(sessionId: string): ChatScrollState | null {
   const state = memory.get(sessionId)
   if (!state) return null
-  return { atBottom: state.atBottom, scrollTop: state.scrollTop }
+  const copy: ChatScrollState = { atBottom: state.atBottom, scrollTop: state.scrollTop }
+  if (state.anchor) copy.anchor = { ...state.anchor }
+  return copy
 }
 
 /** Забыть сессию (удаление сессии, «забыть всё» в тестах). */

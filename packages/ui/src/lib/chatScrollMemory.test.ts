@@ -105,4 +105,47 @@ describe('chatScrollMemory', () => {
     // Забывание несуществующей сессии — no-op.
     expect(() => forgetChatScroll('nope')).not.toThrow()
   })
+
+  it('хранит якорь позиции (группа + offset) и отдаёт его копией', () => {
+    rememberChatScroll('s1', {
+      atBottom: false,
+      scrollTop: 1200,
+      anchor: { groupKey: 'turn:t1:m2', offset: -200 },
+    })
+
+    const state = readChatScroll('s1')!
+    expect(state).toEqual({
+      atBottom: false,
+      scrollTop: 1200,
+      anchor: { groupKey: 'turn:t1:m2', offset: -200 },
+    })
+    // Копия: изменение прочитанного не ломает запись.
+    state.anchor!.offset = 999
+    expect(readChatScroll('s1')?.anchor?.offset).toBe(-200)
+  })
+
+  it('при atBottom якорь не нужен и не сохраняется', () => {
+    rememberChatScroll('s1', {
+      atBottom: true,
+      scrollTop: 3500,
+      anchor: { groupKey: 'turn:t1:m2', offset: -200 },
+    })
+    expect(readChatScroll('s1')).toEqual({ atBottom: true, scrollTop: 3500 })
+  })
+
+  it('невалидный якорь (пустой ключ/NaN offset) игнорируется', () => {
+    rememberChatScroll('s1', {
+      atBottom: false,
+      scrollTop: 100,
+      anchor: { groupKey: '', offset: -10 },
+    })
+    expect(readChatScroll('s1')).toEqual({ atBottom: false, scrollTop: 100 })
+
+    rememberChatScroll('s1', {
+      atBottom: false,
+      scrollTop: 100,
+      anchor: { groupKey: 'turn:t1:m2', offset: Number.NaN },
+    })
+    expect(readChatScroll('s1')).toEqual({ atBottom: false, scrollTop: 100 })
+  })
 })

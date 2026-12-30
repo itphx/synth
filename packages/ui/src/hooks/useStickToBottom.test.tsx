@@ -21,6 +21,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import React from 'react'
 
 import { useStickToBottom, type StickToBottomApi } from './useStickToBottom'
+import { clearChatScrollMemory, readChatScroll } from '@/lib/chatScrollMemory'
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -158,6 +159,7 @@ function expectNoBottomShadow(el: HTMLElement): void {
 beforeEach(() => {
   ResizeObserverMock.instances = []
   ;(globalThis as unknown as { ResizeObserver: unknown }).ResizeObserver = ResizeObserverMock
+  clearChatScrollMemory()
 })
 
 afterEach(async () => {
@@ -236,6 +238,52 @@ describe('useStickToBottom — рост высоты контента', () => {
 
     // Позицию держит restore-цикл `MessageList`, не этот шов.
     expect(scroller.scrollTop).toBe(700)
+  })
+
+  it('пока идёт восстановление, scroll не меняет автоскролл/кнопку и не пишет память', async () => {
+    const probe: Probe = {}
+    const scroller = await mount(probe)
+    installLayout(scroller, 1000, 300)
+    probe.restoringRef!.current = true
+
+    await act(async () => {
+      scroller.scrollTop = 100
+      probe.api!.handleScroll()
+    })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30))
+    })
+
+    // Программный сдвиг/клип во время restore — не повод снимать «приклеен»
+    // и записывать транзитную середину в память сессии.
+    expect(probe.autoScroll).toBe(true)
+    expect(probe.showScrollBtn).toBe(false)
+    expect(readChatScroll('s1')).toBeNull()
+  })
+
+  it('после restore syncScrollState(true) пишет итоговое состояние в память', async () => {
+    const probe: Probe = {}
+    const scroller = await mount(probe)
+    installLayout(scroller, 1000, 300)
+    probe.restoringRef!.current = true
+
+    await act(async () => {
+      scroller.scrollTop = 100
+    })
+    // Восстановление закончилось — состояние пересчитывается и пишется.
+    probe.restoringRef!.current = false
+    await act(async () => {
+      probe.api!.syncScrollState(true)
+    })
+
+    let stored = readChatScroll('s1')
+    for (let i = 0; i < 10 && !stored; i += 1) {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      })
+      stored = readChatScroll('s1')
+    }
+    expect(stored).toEqual({ atBottom: false, scrollTop: 100 })
   })
 })
 

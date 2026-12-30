@@ -47,6 +47,7 @@
 
 - **Мутация, видимая другому клиенту, публикует событие, а UI обязан его обработать** (инвариант 27); `fs.changed` обновляет дерево/редакторы/Git с debounce.
 - **«Нет ответа» — не ошибка загрузки:** `isNetworkError` + не затирать данные + понятный i18n-текст; опрос — самопланирующийся `setTimeout` + single-flight.
+- **Позиция прокрутки ленты — на сессию и по якорю** (`lib/chatScrollMemory.ts`, `lib/chatScrollRestore.ts`): пока идёт восстановление (`restoringRef`), `hooks/useStickToBottom.ts` не меняет `autoScroll`/кнопку и не пишет память; restore обрывается только реальным вводом (`wheel`/`touchstart`/`pointerdown`/клавиши прокрутки), а по завершении пишет итог (`syncScrollState(true)`). Детали — [docs/ui/conventions.md](../../docs/ui/conventions.md).
 - **Счётчик `pending_approvals`:** отсутствие поля ≠ «ожиданий нет» — целиком заменяющие правки сохраняют прежний счётчик (`mergeSession`).
 - **Элемент «в работе» (`starting`) — не строка панели очереди:** маркер `startingBySession` ставят живые события (`queue.state`, `stream.start` по найденной строке), он переживает сверку (`clearQueueRows`, не `clearQueueState`) и сбрасывается на терминале хода (`finishTurn`); `message.accepted` не заводит строку для реплики, уже показанной в ленте. Детали — [docs/ui/conventions.md](../../docs/ui/conventions.md).
 - **Вопрос — док над композером; фоновые прогоны — вкладка «Процессы»; worktrees — «Проект» + селектор каталога; вложения из тулов — служебный `Notice`.**

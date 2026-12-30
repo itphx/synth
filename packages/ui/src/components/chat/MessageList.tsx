@@ -23,6 +23,7 @@ import { useUIStore } from '@/stores/useUIStore'
 import { useBackClose } from '@/hooks/useBackClose'
 import { useI18n } from '@/lib/i18n'
 import { readChatScroll } from '@/lib/chatScrollMemory'
+import { findGroupElement, startChatScrollRestore } from '@/lib/chatScrollRestore'
 import { useStickToBottom } from '@/hooks/useStickToBottom'
 import {
   groupMessagesByTurn,
@@ -34,7 +35,7 @@ import {
 import { ChatNavigatorLayer } from './navigator/ChatNavigatorLayer'
 import type { ChatAnchor, ChatAnchorKind } from './navigator/useChatAnchors'
 import { flashAnswer, flashMessage } from './messageFlash'
-import { alignMessageInView, findGroupElement, SCROLL_TARGET_INSET, settleGroupScroll } from './scrollSettle'
+import { alignMessageInView, SCROLL_TARGET_INSET, settleGroupScroll } from './scrollSettle'
 
 export {
   groupMessagesByTurn,
@@ -94,16 +95,6 @@ interface MessageListProps {
 
 const VIRTUALIZE_THRESHOLD = 30
 const OVERSCAN = 30
-
-/**
- * Предел кадров, отведённых на восстановление позиции после смены сессии.
- *
- * Лента меряется асинхронно (виртуализатор считает высоты шагов, markdown и
- * шрифты догружаются), поэтому позицию доводим кадрами, а не одним выстрелом;
- * бюджет — страховка от бесконечного цикла. Дальше позицию держит обычный
- * автоскролл вниз (если прокрутка была к нему «приклеена»).
- */
-const SCROLL_RESTORE_MAX_FRAMES = 30
 
 /**
  * ADR-118 §1: «пузырьными» классами рисует группа-ход из нескольких сегментов —
@@ -277,6 +268,8 @@ export function MessageList({
    * (`useStickToBottom`).
    */
   const restoringRef = useRef(false)
+  /** Остановить активный restore (программная навигация/кнопка «вниз»). */
+  const restoreStopRef = useRef<(() => void) | null>(null)
 
   /**
    * «Приклеен к низу», кнопка «вниз», затенение краёв и память позиции —
@@ -637,134 +630,62 @@ export function MessageList({
   })
 
   /**
+   * Живой контекст восстановления: эффект запускается только на смену сессии,
+   * а `groups`/виртуализация могут прийти позже (история грузится асинхронно).
+   */
+  const restoreCtxRef = useRef<{ groups: MessageGroup[]; shouldVirtualize: boolean }>({
+    groups: [],
+    shouldVirtualize: false,
+  })
+
+  /**
    * Смена плотности или вида меняет высоту каждой группы (свёрнутые ходы
    * заметно ниже, «лента» снимает пузырь и отступы): без сброса кэша
    * `estimateSize` виртуализатор считал бы позиции по старым оценкам и лента
    * «прыгала». Авто-скролл вниз — в эффекте ниже (зависимости `chatDensity` и
    * `chatViewMode`).
+   *
+   * На **первом** монтировании не вызывается: замеров ещё нет, а `measure()`
+   * сбросил бы их к оценке 200 сразу после восстановления позиции.
    */
+  const measuredKeyRef = useRef<string | null>(null)
   useEffect(() => {
+    const key = `${chatDensity}:${chatViewMode}`
+    if (measuredKeyRef.current === null) {
+      measuredKeyRef.current = key
+      return
+    }
+    if (measuredKeyRef.current === key) return
+    measuredKeyRef.current = key
     virtualizer.measure()
   }, [chatDensity, chatViewMode, virtualizer])
 
   /**
-   * Восстановление позиции прокрутки сессии — **после фактической отрисовки**
-   * ленты.
-   *
-   * Одного кадра недостаточно: при монтировании и при смене сессии высота ещё
-   * не реальная — виртуализатор считает её оценками (`estimateSize`), а
-   * сообщения могут прийти позже. Позиция доводится кадрами до стабилизации
-   * высоты и через `ResizeObserver` на контенте (догрузились сообщения,
-   * отрисовался markdown, подтянулись шрифты).
-   *
-   * Если человек был внизу (`atBottom`) — держим низ (новые сообщения
-   * продолжают прокручивать ленту обычным автоскроллом); иначе возвращаем
-   * `scrollTop` с ограничением по фактической высоте. Восстановление
-   * прекращается, как только ленту сдвинули не мы (ручная прокрутка): дальше
-   * позицией владеет человек.
+   * Восстановление позиции прокрутки сессии — через `lib/chatScrollRestore`:
+   * кадры до стабилизации высоты, `ResizeObserver` на контенте, якорь группы
+   * и отмена только по реальному вводу человека. Пока идёт восстановление,
+   * `restoringRef` держит `useStickToBottom` от пересчёта состояния.
    */
   useLayoutEffect(() => {
     const saved = sessionId ? readChatScroll(sessionId) : null
     // Нет памяти о сессии — прежнее поведение: лента открывается внизу.
     setAutoScroll(saved ? saved.atBottom : true)
     restoringRef.current = true
-
-    const target: number | null = saved && !saved.atBottom ? saved.scrollTop : null
-    let raf: number | null = null
-    let frames = 0
-    let lastHeight = -1
-    let stable = 0
-    /** Позиция, которую выставили мы сами; клип по новой высоте — тоже «наша». */
-    let applied: number | null = null
-    let done = false
-    let observer: ResizeObserver | null = null
-
-    const stop = () => {
-      done = true
-      restoringRef.current = false
-      if (raf != null) {
-        cancelAnimationFrame(raf)
-        raf = null
-      }
-      observer?.disconnect()
-      observer = null
-    }
-
-    /**
-     * Восстановление закончено на реальной высоте: снять флаг и **сразу**
-     * пересчитать состояние по факту (маска краёв, кнопка «вниз», «приклеен»).
-     *
-     * Без этого до первого `scroll`/изменения высоты затенение оставалось от
-     * прошлого состояния ленты — лента «не доходила» до низа с маской снизу.
-     */
-    const finish = () => {
-      stop()
-      syncScrollState(false)
-    }
-
-    /** Есть ли у ленты реальная высота (пустая/схлопнутая — контент ещё не отрисован). */
-    const hasContent = (el: HTMLElement) => el.scrollHeight > el.clientHeight + 1
-
-    const apply = () => {
-      const el = scrollRef.current
-      if (!el) {
-        stop()
-        return
-      }
-      const max = Math.max(0, el.scrollHeight - el.clientHeight)
-      const wanted = target == null ? max : Math.min(target, max)
-      // Клип браузера — не ручная прокрутка: обрываем, если позиция не наша и не целевая.
-      const foreign = applied != null && Math.abs(el.scrollTop - applied) > 1
-      if (foreign && Math.abs(el.scrollTop - wanted) > 1) {
-        stop()
-        return
-      }
-      if (Math.abs(el.scrollTop - wanted) > 1) el.scrollTop = wanted
-      applied = el.scrollTop
-
-      const height = el.scrollHeight
-      stable = height === lastHeight ? stable + 1 : 0
-      lastHeight = height
-      frames += 1
-      // Позиция выставлена на реальной и уже установившейся высоте — готово.
-      if (stable >= 2 && frames >= 2 && hasContent(el)) {
-        finish()
-      }
-    }
-
-    apply()
-    if (!done) {
-      const tick = () => {
-        raf = null
-        if (done) return
-        apply()
-        if (done) return
-        if (frames >= SCROLL_RESTORE_MAX_FRAMES) {
-          // Бюджет кадров исчерпан: если лента уже отрисована — восстановление
-          // закончено, иначе дальше ждём только роста высоты (`ResizeObserver`)
-          // и не крутим кадры вхолостую.
-          const node = scrollRef.current
-          if (!node || hasContent(node)) finish()
-          raf = null
-          return
-        }
-        raf = requestAnimationFrame(tick)
-      }
-      raf = requestAnimationFrame(tick)
-      // Поздний рост контента (догрузка истории, markdown, шрифты) — доводим
-      // позицию сразу по факту изменения высоты, не дожидаясь кадра.
-      const content = scrollRef.current?.firstElementChild
-      if (content && typeof ResizeObserver !== 'undefined') {
-        observer = new ResizeObserver(() => {
-          if (!done) apply()
-        })
-        observer.observe(content)
-      }
-    }
-
+    const stop = startChatScrollRestore({
+      getScrollEl: () => scrollRef.current,
+      saved,
+      findGroupIndex: (groupKey) =>
+        restoreCtxRef.current.groups.findIndex((group) => group.key === groupKey),
+      isVirtualized: () => restoreCtxRef.current.shouldVirtualize,
+      scrollToIndex: (index) => virtualizer.scrollToIndex(index, { align: 'start' }),
+      restoringRef,
+      onFinish: () => syncScrollState(true),
+      onCancel: () => syncScrollState(true),
+    })
+    restoreStopRef.current = stop
     return () => {
+      if (restoreStopRef.current === stop) restoreStopRef.current = null
       stop()
-      restoringRef.current = false
     }
   }, [sessionId])
 
@@ -821,6 +742,8 @@ export function MessageList({
   }, [messages.length])
 
   const shouldVirtualize = visibleMessages.length > VIRTUALIZE_THRESHOLD
+  restoreCtxRef.current.groups = groups
+  restoreCtxRef.current.shouldVirtualize = shouldVirtualize
   const virtualItems = virtualizer.getVirtualItems()
 
   /** Императивная прокрутка к якорю (шкала/поиск); автоскролл снимается. */
@@ -833,6 +756,8 @@ export function MessageList({
       )
       if (index < 0) return false
       const group = groups[index]!
+      // Навигация — сознательный уход от восстановленной позиции.
+      restoreStopRef.current?.()
       setAutoScroll(false)
       const scrollEl = scrollRef.current
       if (shouldVirtualize) {
@@ -856,6 +781,12 @@ export function MessageList({
   )
 
   useImperativeHandle(ref, () => ({ scrollToAnchor }), [scrollToAnchor])
+
+  /** Кнопка «вниз»: жест человека — восстановление позиции больше не доводим. */
+  const handleScrollToBottomClick = useCallback(() => {
+    restoreStopRef.current?.()
+    scrollToBottom()
+  }, [scrollToBottom])
 
   const handleSelectAnchor = useCallback(
     (anchor: ChatAnchor) => {
@@ -1321,7 +1252,7 @@ export function MessageList({
       )}
 
       {!expandedGroup && (
-        <ScrollToBottomButton visible={showScrollBtn} onClick={() => scrollToBottom()} left={btnLeft ?? undefined} />
+        <ScrollToBottomButton visible={showScrollBtn} onClick={handleScrollToBottomClick} left={btnLeft ?? undefined} />
       )}
 
       {!expandedGroup && (

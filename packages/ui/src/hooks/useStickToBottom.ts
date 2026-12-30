@@ -30,6 +30,7 @@ import {
   snapToBottom,
 } from '@/lib/chatStickToBottom'
 import { readChatScroll, rememberChatScroll, type ChatScrollState } from '@/lib/chatScrollMemory'
+import { readChatScrollAnchor } from '@/lib/chatScrollRestore'
 
 /**
  * Порог «приклеен к низу» для автоскролла (px) — **порог ручного отрыва**.
@@ -132,6 +133,11 @@ export function useStickToBottom({
     (remember = true) => {
       const el = scrollRef.current
       if (!el) return
+      // Восстановление позиции — единственный владелец состояния, пока идёт
+      // оно: программные присваивания `scrollTop` (виртуализатор, клип
+      // браузера, сам restore-цикл) порождают события `scroll`, но не должны
+      // менять «приклеен»/кнопку и писать транзитный снимок в память.
+      if (restoringRef.current) return
       const gap = scrollGap(el)
       // Автоскролл — по порогу ручного отрыва, маска — по фактическому зазору
       // (допуск на дробные пиксели масштаба UI).
@@ -144,7 +150,21 @@ export function useStickToBottom({
       // Снимок — при **каждом** вызове, в том числе программном: иначе после
       // «довели до низа» в памяти оставалась старая середина (репорт владельца:
       // после сбоя провайдера лента возвращалась в середину сессии).
-      scrollStatesRef.current.set(sessionId, { atBottom: stick, scrollTop: el.scrollTop })
+      const snapshot: ChatScrollState = { atBottom: stick, scrollTop: el.scrollTop }
+      if (!stick) {
+        if (remember) {
+          // Якорь читаем только на записи (реальный `scroll`/завершение
+          // restore), а не на каждом `syncScrollState` из `ResizeObserver`.
+          const anchor = readChatScrollAnchor(el)
+          if (anchor) snapshot.anchor = anchor
+        } else {
+          // Программный пересчёт (RO) якорь не перетирает: он читается на
+          // следующей записи, а до неё позиция та же.
+          const prev = scrollStatesRef.current.get(sessionId)
+          if (prev?.anchor) snapshot.anchor = prev.anchor
+        }
+      }
+      scrollStatesRef.current.set(sessionId, snapshot)
       // Запись в глобальную память — только по реальному `scroll` и не чаще
       // кадра: программные сдвиги не должны «знакомить» память с сессией.
       if (!remember || memoryFrameRef.current != null) return
@@ -155,7 +175,7 @@ export function useStickToBottom({
         if (state) rememberChatScroll(sid, state)
       })
     },
-    [scrollRef, sessionId, setAutoScroll],
+    [restoringRef, scrollRef, sessionId, setAutoScroll],
   )
 
   /**

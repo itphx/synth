@@ -8,14 +8,7 @@
  * окна — ждём кадр-другой (кап кадров).
  */
 
-/** DOM-обёртка группы по ключу (для императивной прокрутки без CSS.escape). */
-export function findGroupElement(root: HTMLElement, key: string): HTMLElement | null {
-  const nodes = root.querySelectorAll<HTMLElement>('[data-group-key]')
-  for (const node of nodes) {
-    if (node.dataset.groupKey === key) return node
-  }
-  return null
-}
+import { findGroupElement } from '@/lib/chatScrollRestore'
 
 /** Элемент сообщения по `id` внутри группы (сегмент блока хода или пузырь). */
 export function findMessageElement(root: HTMLElement, messageId: string): HTMLElement | null {
