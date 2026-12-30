@@ -219,8 +219,10 @@ describe('CenterTabs по paneId (PROP-165)', () => {
     expect(menu).not.toBeNull()
     const labels = [...menu.querySelectorAll('[role="menuitem"]')].map((b) => b.textContent)
     expect(labels).toEqual([
+      enDict['center.pinTab'],
       enDict['center.moveToPaneRight'],
       'Close tab',
+      enDict['center.closeOtherTabs'],
       enDict['center.closeTabsRight'],
       enDict['center.closeAllTabs'],
     ])
@@ -246,9 +248,11 @@ describe('CenterTabs по paneId (PROP-165)', () => {
     })
     const menu = container.querySelector('[data-testid="center-tab-menu"]') as HTMLElement
     const labels = [...menu.querySelectorAll('[role="menuitem"]')].map((b) => b.textContent)
-    expect(labels[0]).toBe(enDict['center.moveToPaneLeft'])
-    // Иконка направленного переноса — svg внутри первого пункта.
-    expect(menu.querySelector('[role="menuitem"] svg')).not.toBeNull()
+    // Первый пункт — закрепление, второй — направленный перенос (с иконкой).
+    expect(labels[1]).toBe(enDict['center.moveToPaneLeft'])
+    // Иконка направленного переноса — svg внутри пункта.
+    const items = menu.querySelectorAll('[role="menuitem"]')
+    expect(items[1]?.querySelector('svg')).not.toBeNull()
   })
 
   it('при column подписи направленного переноса — «ниже/выше»', async () => {
@@ -260,8 +264,8 @@ describe('CenterTabs по paneId (PROP-165)', () => {
     })
     const menuLeft = left.querySelector('[data-testid="center-tab-menu"]') as HTMLElement
     const leftLabels = [...menuLeft.querySelectorAll('[role="menuitem"]')].map((b) => b.textContent)
-    expect(leftLabels[0]).toBe(enDict['center.moveToPaneDown'])
-    expect(menuLeft.querySelector('[role="menuitem"] svg')).not.toBeNull()
+    expect(leftLabels[1]).toBe(enDict['center.moveToPaneDown'])
+    expect(menuLeft.querySelectorAll('[role="menuitem"]')[1]?.querySelector('svg')).not.toBeNull()
 
     const right = await renderTabs('pane-2')
     const tabC = right.querySelector('[data-tab-id="c"]') as HTMLElement
@@ -270,7 +274,7 @@ describe('CenterTabs по paneId (PROP-165)', () => {
     })
     const menuRight = right.querySelector('[data-testid="center-tab-menu"]') as HTMLElement
     const rightLabels = [...menuRight.querySelectorAll('[role="menuitem"]')].map((b) => b.textContent)
-    expect(rightLabels[0]).toBe(enDict['center.moveToPaneUp'])
+    expect(rightLabels[1]).toBe(enDict['center.moveToPaneUp'])
   })
 
   it('контекстное меню второй колонки содержит «Закрыть колонку»', async () => {
@@ -324,11 +328,13 @@ describe('CenterTabs по paneId (PROP-165)', () => {
     const menu = container.querySelector('[data-testid="center-tab-menu"]') as HTMLElement
     const labels = [...menu.querySelectorAll('[role="menuitem"]')].map((b) => b.textContent)
     expect(labels).toEqual([
+      enDict['center.pinTab'],
       enDict['center.moveToPaneRight'],
       enDict['panelRail.pin.left'],
       enDict['panelRail.pin.right'],
       enDict['panelRail.pin.none'],
       'Close tab',
+      enDict['center.closeOtherTabs'],
       enDict['center.closeTabsRight'],
       enDict['center.closeAllTabs'],
     ])

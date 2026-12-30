@@ -308,6 +308,7 @@ export function ChatSearchPanel({
             sessionId: row.session.id,
             ...(row.session.project_id ? { projectId: row.session.project_id } : {}),
           },
+          preview: true,
         })
       } else {
         const sid = row.message.session_id
@@ -320,6 +321,7 @@ export function ChatSearchPanel({
             sessionId: sid,
             ...(row.message.project_id ? { projectId: row.message.project_id } : {}),
           },
+          preview: true,
         })
       }
       close()

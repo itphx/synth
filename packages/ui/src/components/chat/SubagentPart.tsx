@@ -278,6 +278,7 @@ export function SubagentPart({ subagent }: { subagent: SubagentPartData }) {
       type: 'chat',
       title: `${t('chat.subagent.title')}: ${subagent.name}`,
       data: { sessionId: subagent.sessionId },
+      preview: true,
     })
   }
 

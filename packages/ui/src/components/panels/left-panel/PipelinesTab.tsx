@@ -94,12 +94,13 @@ export function PipelinesTab() {
     })
   }, [expanded, loadedProjects, loadProjectPipelines])
 
-  const openPipeline = useCallback((project: ProjectData, pipelineId: string, name: string) => {
+  const openPipeline = useCallback((project: ProjectData, pipelineId: string, name: string, preview = false) => {
     openTab({
       id: `pipeline-${project.id}-${pipelineId}`,
       type: 'pipeline',
       title: name,
       data: { projectId: project.id, pipelineId },
+      ...(preview ? { preview: true } : {}),
     })
   }, [openTab])
 
@@ -171,7 +172,8 @@ export function PipelinesTab() {
                   subtitle={pipeline.publishedVersion
                     ? t('pipelines.publishedVersion', { version: String(pipeline.publishedVersion) })
                     : t('pipelines.draftOnly')}
-                  onClick={() => openPipeline(project, pipeline.id, pipeline.name)}
+                  onClick={() => openPipeline(project, pipeline.id, pipeline.name, true)}
+                  onDoubleClick={() => openPipeline(project, pipeline.id, pipeline.name)}
                 />
               ))}
             </TreeChildren>

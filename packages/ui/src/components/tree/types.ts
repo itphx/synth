@@ -124,6 +124,8 @@ export interface TreeNodeBase {
   contextItems?: ContextMenuEntry[]
 
   onClick?: () => void
+  /** Двойной клик по строке (например, открыть вкладку сразу постоянной). */
+  onDoubleClick?: () => void
 
   className?: string
   rowClassName?: string

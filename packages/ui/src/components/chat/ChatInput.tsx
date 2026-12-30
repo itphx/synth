@@ -7,6 +7,7 @@ import { useDevice } from '@/hooks/useDevice'
 import { ComposerDensityContext } from '@/components/layout/PaneNarrowContext'
 import { useComposerDensity } from './useComposerDensity'
 import { useChatStore } from '@/stores/chatStore'
+import { makeChatTabPermanent } from '@/lib/chatTabs'
 import { useProvidersStore } from '@/stores/providersStore'
 import { confirm } from '@/lib/confirm'
 import { notifyMessage } from '@/hooks/useNotification'
@@ -694,6 +695,9 @@ export function ChatInput({
     if (readOnly) return
     const newValue = e.target.value
     setValue(newValue)
+    // Пользовательский ввод в композер делает вкладку сессии постоянной
+    // (даже если сообщение ещё не отправлено).
+    if (newValue !== '') makeChatTabPermanent(sessionId)
 
     const cursorPos = e.target.selectionStart
     const textBeforeCursor = newValue.slice(0, cursorPos)

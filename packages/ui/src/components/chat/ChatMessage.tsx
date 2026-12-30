@@ -392,6 +392,7 @@ function ChatMessageInner({
       type: 'chat',
       title: title || id.slice(0, 8),
       data: { sessionId: id },
+      preview: true,
     })
   }, [])
   // Сессия — из пропа (MessageList/ChatTab), фоллбек — активная вкладка:
@@ -580,6 +581,7 @@ function ChatMessageInner({
         type: 'chat',
         title: 'Родительская сессия',
         data: { sessionId: parentSessionId },
+        preview: true,
       })
     }
   }
@@ -2275,6 +2277,7 @@ function SessionReferenceCard({
       type: 'chat' as const,
       title: displayName,
       data: { sessionId },
+      preview: true,
     })
   }
 

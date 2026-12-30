@@ -58,16 +58,19 @@ export interface FileTabTarget {
   /** Путь файла относительно корня workspace. */
   filePath: string
   viewMode?: FileViewMode
+  /** Открыть временной (preview) вкладкой — одиночный клик в дереве. */
+  preview?: boolean
 }
 
 /** Вкладка просмотра файла (без открытия) — тот же id/`data`, что у `openFileTab`. */
 export function fileViewerTab(target: FileTabTarget): CenterTab {
-  const { projectId, filePath, viewMode } = target
+  const { projectId, filePath, viewMode, preview } = target
   return {
     id: fileViewerTabId(projectId, filePath),
     type: 'file-viewer',
     title: fileNameOf(filePath),
     data: viewMode ? { projectId, filePath, viewMode } : { projectId, filePath },
+    ...(preview === true ? { preview: true } : {}),
   }
 }
 
@@ -84,7 +87,7 @@ export function openFileDiffTab(openTab: OpenTab, target: Omit<FileTabTarget, 'v
   openFileTab(openTab, { ...target, viewMode: 'diff' })
 }
 
-/** Открыть (или активировать) вкладку редактора файла. */
+/** Открыть (или активировать) вкладку редактора файла (всегда постоянная). */
 export function openFileEditorTab(openTab: OpenTab, target: Omit<FileTabTarget, 'viewMode'>): void {
   const { projectId, filePath } = target
   openTab({

@@ -554,8 +554,13 @@ export function FilesTab() {
       onClick: () => {
         if (pendingDeleteRef.current.has(`${projectId}::${entry.path}`)) return
         if (isDir) { toggleDir(projectId, entry.path) } else {
-          openFileTab(openTab, { projectId, filePath: entry.path })
+          openFileTab(openTab, { projectId, filePath: entry.path, preview: true })
         }
+      },
+      onDoubleClick: isDir ? undefined : () => {
+        if (pendingDeleteRef.current.has(`${projectId}::${entry.path}`)) return
+        // Двойной клик открывает файл сразу постоянной вкладкой.
+        openFileTab(openTab, { projectId, filePath: entry.path })
       },
       actions: entryActions,
       contextItems: entryContextItems,

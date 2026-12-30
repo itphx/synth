@@ -877,6 +877,14 @@ export function ProjectsTab() {
         clearSessionUnread(session.id)
         // Переход в сессионный контекст снимает выделение проекта.
         selectProject(null)
+        openTab({ ...sessionChatTab(session), preview: true })
+      },
+      onDoubleClick: () => {
+        // Двойной клик открывает сессию сразу постоянной вкладкой.
+        if (forwardMode.active || selectionMode) return
+        if (pendingDeleteRef.current.has(session.id)) return
+        clearSessionUnread(session.id)
+        selectProject(null)
         openTab(sessionChatTab(session))
       },
     }

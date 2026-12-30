@@ -16,6 +16,7 @@ import { restoreAttachmentsFromMessage } from '@/lib/attachments/restore'
 import { useNotification } from '@/hooks/useNotification'
 import { composerGlobalDefaults, composerSessionSettings, resolveComposerSelection, useComposerSelection } from '@/lib/composerSelection'
 import { useChatStore, type QueuedMessage, type QueueState } from '@/stores/chatStore'
+import { makeChatTabPermanent } from '@/lib/chatTabs'
 import { useTransportStore } from '@/stores/transportStore'
 import { reconcileQueueFromApi } from '@/stores/transport/queue'
 import { synthApi } from '@/lib/api/synthApi'
@@ -208,6 +209,8 @@ export function useSessionComposer(sessionId: string, readOnly = false): Session
             : undefined,
         )
         setSendBlocked(null)
+        // Отправка сообщения делает вкладку сессии постоянной.
+        makeChatTabPermanent(sessionId)
         notify({
           text: t('chat.message.sent'),
           type: 'info',

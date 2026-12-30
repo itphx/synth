@@ -719,6 +719,7 @@ export function TerminalView({ tab, onTerminalMissing }: TerminalViewProps) {
       type: 'chat',
       title: name,
       data: { sessionId },
+      preview: true,
     })
   }, [sessionNames, terminal?.sessionId])
 

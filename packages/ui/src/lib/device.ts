@@ -89,9 +89,17 @@ export function getDeviceType(): DeviceType {
   return 'desktop'
 }
 
+/**
+ * Грубый указатель (палец, тач-устройство). Смотрим `matchMedia('(pointer: coarse)')`,
+ * а также класс `pointer-coarse` на `<html>` (его ставит `initDeviceClasses`).
+ * Без `matchMedia`/`document` (node/vitest) — тихий `false`.
+ */
 export function isCoarsePointer(): boolean {
-  if (!hasMatchMedia()) return false
-  return window.matchMedia(POINTER_QUERIES[0]).matches
+  if (hasMatchMedia() && window.matchMedia(POINTER_QUERIES[0]).matches) return true
+  if (typeof document !== 'undefined') {
+    return document.documentElement?.classList?.contains('pointer-coarse') === true
+  }
+  return false
 }
 
 /**

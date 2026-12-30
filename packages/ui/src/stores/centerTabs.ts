@@ -61,6 +61,45 @@ export interface CenterTab {
     addonPanelId?: string
   }
   editingState?: 'idle' | 'dirty' | 'saving' | 'saved' | 'error'
+  /**
+   * Закреплённая вкладка: идёт в начале полосы своей секции, защищена от
+   * массовых операций закрытия (UI) и не может быть временной (`preview`).
+   */
+  pinned?: boolean
+  /**
+   * Временная (preview) вкладка: новая временная в той же секции заменяет её,
+   * закрывается при переходе на другую вкладку секции и становится постоянной
+   * при изменении файла, перетаскивании, закреплении и т.п.
+   */
+  preview?: boolean
+}
+
+/** Закреплена ли вкладка (`pinned: true`). */
+export function isPinnedTab(tab: CenterTab | undefined | null): boolean {
+  return tab?.pinned === true
+}
+
+/** Временная ли вкладка: закреплённая вкладка временной быть не может. */
+export function isPreviewTab(tab: CenterTab | undefined | null): boolean {
+  return tab?.preview === true && tab.pinned !== true
+}
+
+/**
+ * Стабильно переставить закреплённые вкладки вперёд: относительный порядок
+ * внутри групп «закреплённые» и «незакреплённые» сохраняется.
+ */
+export function partitionPinnedTabIds(tabIds: string[], tabs: CenterTab[]): string[] {
+  const pinnedIds = new Set<string>()
+  for (const tab of tabs) {
+    if (isPinnedTab(tab)) pinnedIds.add(tab.id)
+  }
+  const pinned: string[] = []
+  const rest: string[] = []
+  for (const id of tabIds) {
+    if (pinnedIds.has(id)) pinned.push(id)
+    else rest.push(id)
+  }
+  return pinned.length === 0 ? rest : [...pinned, ...rest]
 }
 
 /** Секция рабочей области: порядок вкладок и активная вкладка секции. */
@@ -146,6 +185,11 @@ export function normalizeCenterPanes(
     list[0]!.tabIds.push(...orphans)
   }
 
+  // Закреплённые вкладки всегда идут впереди незакреплённых (стабильно).
+  for (const pane of list) {
+    pane.tabIds = partitionPinnedTabIds(pane.tabIds, tabs)
+  }
+
   let activePaneId =
     preferredActivePaneId && list.some((p) => p.id === preferredActivePaneId)
       ? preferredActivePaneId
@@ -202,6 +246,109 @@ export function otherPaneSide(panes: CenterPane[], activePaneId: string): PaneSi
   return panes[0]?.id === activePaneId ? 'right' : 'left'
 }
 
+/** Вкладка без признака `preview` (постоянная). */
+export function withoutPreview(tab: CenterTab): CenterTab {
+  if (tab.preview === undefined) return tab
+  const { preview: _preview, ...rest } = tab
+  return rest
+}
+
+/** Вкладка без признака `pinned` (незакреплённая). */
+export function withoutPinned(tab: CenterTab): CenterTab {
+  if (tab.pinned === undefined) return tab
+  const { pinned: _pinned, ...rest } = tab
+  return rest
+}
+
+/** Применить флаг `pinned`: закреплённая вкладка не может быть временной. */
+export function applyPinnedFlag(tab: CenterTab, pinned: boolean): CenterTab {
+  if (pinned) {
+    if (tab.pinned === true && tab.preview === undefined) return tab
+    return { ...withoutPreview(tab), pinned: true }
+  }
+  return tab.pinned === undefined ? tab : withoutPinned(tab)
+}
+
+/** Убрать id вкладки из секций: активная вкладка секции — соседняя или null */
+export function removeTabFromPanes(panes: CenterPane[], tabId: string): CenterPane[] {
+  return panes.map((pane) => {
+    const idx = pane.tabIds.indexOf(tabId)
+    if (idx < 0) return pane
+    const tabIds = pane.tabIds.filter((id) => id !== tabId)
+    let activeTabId = pane.activeTabId
+    if (activeTabId === tabId) {
+      activeTabId = tabIds.length === 0 ? null : tabIds[Math.min(idx, tabIds.length - 1)]!
+    }
+    return { ...pane, tabIds, activeTabId }
+  })
+}
+
+/** id активной временной (preview) вкладки секции, отличной от `excludeId` */
+export function activePreviewTabId(
+  panes: CenterPane[],
+  paneId: string,
+  tabs: CenterTab[],
+  excludeId?: string,
+): string | null {
+  const activeId = panes.find((p) => p.id === paneId)?.activeTabId
+  if (!activeId || activeId === excludeId) return null
+  return isPreviewTab(tabs.find((t) => t.id === activeId)) ? activeId : null
+}
+
+export interface InsertTabInPaneResult {
+  centerTabs: CenterTab[]
+  panes: CenterPane[]
+  /** Закрытая прежняя активная preview-вкладка (нужна для cleanup черновика). */
+  closedTab?: CenterTab
+}
+
+/**
+ * Добавить новую вкладку в секцию и активировать её: прежняя активная preview
+ * закрывается; новая preview встаёт на её позицию (replace), иначе — в конец.
+ * `tabs` уже содержит новую вкладку.
+ */
+export function insertNewTabInPane(
+  tabs: CenterTab[],
+  panes: CenterPane[],
+  paneId: string,
+  tab: CenterTab,
+  incomingPreview: boolean,
+): InsertTabInPaneResult {
+  const pane = panes.find((p) => p.id === paneId)
+  if (!pane) return { centerTabs: tabs, panes }
+  const prevPreviewId = activePreviewTabId(panes, paneId, tabs, tab.id)
+  if (!prevPreviewId) {
+    return {
+      centerTabs: tabs,
+      panes: panes.map((p) =>
+        p.id === paneId ? { ...p, tabIds: [...p.tabIds, tab.id], activeTabId: tab.id } : p,
+      ),
+    }
+  }
+  const prevIndex = pane.tabIds.indexOf(prevPreviewId)
+  const closedTab = tabs.find((t) => t.id === prevPreviewId)
+  const centerTabs = tabs.filter((t) => t.id !== prevPreviewId)
+  if (incomingPreview) {
+    return {
+      centerTabs,
+      closedTab,
+      panes: panes.map((p) => {
+        if (p.id !== paneId) return p
+        const tabIds = [...p.tabIds]
+        tabIds[prevIndex] = tab.id
+        return { ...p, tabIds, activeTabId: tab.id }
+      }),
+    }
+  }
+  return {
+    centerTabs,
+    closedTab,
+    panes: removeTabFromPanes(panes, prevPreviewId).map((p) =>
+      p.id === paneId ? { ...p, tabIds: [...p.tabIds, tab.id], activeTabId: tab.id } : p,
+    ),
+  }
+}
+
 /** Переставить вкладку внутри колонки; невалидные индексы — без изменений. */
 export function reorderPaneTabIds(tabIds: string[], fromIndex: number, toIndex: number): string[] {
   if (
@@ -217,4 +364,36 @@ export function reorderPaneTabIds(tabIds: string[], fromIndex: number, toIndex: 
   const [moved] = next.splice(fromIndex, 1)
   next.splice(toIndex, 0, moved!)
   return next
+}
+
+/**
+ * Перестановка вкладки без смешивания групп «закреплённые» и «незакреплённые»:
+ * индекс назначения прижимается к границе своей группы. Ожидает порядок после
+ * `normalizeCenterPanes` (закреплённые впереди); порядок внутри группы сохраняется.
+ */
+export function reorderPaneTabIdsInGroup(
+  tabIds: string[],
+  tabs: CenterTab[],
+  fromIndex: number,
+  toIndex: number,
+): string[] {
+  if (fromIndex < 0 || fromIndex >= tabIds.length || toIndex < 0 || toIndex >= tabIds.length) {
+    return tabIds
+  }
+  if (fromIndex === toIndex) return tabIds
+  const pinnedIds = new Set<string>()
+  for (const tab of tabs) {
+    if (isPinnedTab(tab)) pinnedIds.add(tab.id)
+  }
+  const firstUnpinned = tabIds.findIndex((id) => !pinnedIds.has(id))
+  let start = 0
+  let end = tabIds.length
+  if (pinnedIds.has(tabIds[fromIndex]!)) {
+    if (firstUnpinned >= 0) end = firstUnpinned
+  } else if (firstUnpinned >= 0) {
+    start = firstUnpinned
+  }
+  if (end <= start) return tabIds
+  const clamped = Math.min(Math.max(toIndex, start), end - 1)
+  return reorderPaneTabIds(tabIds, fromIndex, clamped)
 }

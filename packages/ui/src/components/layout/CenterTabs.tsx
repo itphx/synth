@@ -22,7 +22,7 @@ import { Tooltip, TooltipTrigger, TooltipContent } from '../ui/tooltip'
 import { useI18n } from '@/lib/i18n'
 import { confirm } from '@/lib/confirm'
 import { useUIStore, type CenterTab } from '@/stores/useUIStore'
-import { normalizeCenterPanes } from '@/stores/centerTabs'
+import { isPinnedTab, isPreviewTab, normalizeCenterPanes } from '@/stores/centerTabs'
 import { useProjectsStore } from '@/stores/projectsStore'
 import { useSessionsStore } from '@/stores/sessionsStore'
 import { usePacksStore } from '@/stores/packsStore'
@@ -231,6 +231,12 @@ function SortableTab({
           )}
           onKeyDown={handleTabKeyDown}
           onClick={() => setActiveCenterTab(tab.id)}
+          onDoubleClick={(e) => {
+            // Двойной клик по вкладке делает временную (preview) постоянной;
+            // клики по вложенным кнопкам (крестик) сюда не относятся.
+            if ((e.target as HTMLElement | null)?.closest('button')) return
+            useUIStore.getState().makeTabPermanent(tab.id)
+          }}
           onContextMenu={(e) => {
             setTipOpen(false)
             setTipSuppressed(true)
@@ -239,25 +245,42 @@ function SortableTab({
           onPointerLeave={() => setTipSuppressed(false)}
           onMouseDown={(e) => {
             if (e.button === 1) {
+              // Закреплённая вкладка средним кликом не закрывается.
+              if (isPinnedTab(tab)) return
               e.preventDefault()
               onClose(tab.id)
             }
           }}
         >
           <Icon name={icon} className="size-4 shrink-0" style={color ? { color } : undefined} />
-          <span className="text-xs font-medium truncate">{tab.title}</span>
-          <button
-            // PROP-167 (шаг 0, п 6): кнопка достижима Tab, поэтому при фокусе с
-            // клавиатуры она должна быть видна (hover-подсветка тут не участвует).
-            className="ml-0.5 rounded-sm p-0.5 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-interactive-hover transition-opacity shrink-0"
-            onClick={(e) => {
-              e.stopPropagation()
-              onClose(tab.id)
-            }}
-            title={t('center.closeTab')}
-          >
-            <Icon name="close" className="size-3" />
-          </button>
+          <span className={cn('text-xs font-medium truncate', isPreviewTab(tab) && 'italic')}>
+            {tab.title}
+          </span>
+          {isPinnedTab(tab) ? (
+            // У закреплённой вкладки вместо кнопки закрытия — некликабельная
+            // иконка булавки (закрыть её можно только открепив).
+            <span
+              className="ml-0.5 rounded-sm p-0.5 shrink-0 text-muted-foreground"
+              title={t('center.pinnedTab')}
+              aria-label={t('center.pinnedTab')}
+              data-testid="tab-pinned-icon"
+            >
+              <Icon name="pushpin" className="size-3" />
+            </span>
+          ) : (
+            <button
+              // PROP-167 (шаг 0, п 6): кнопка достижима Tab, поэтому при фокусе с
+              // клавиатуры она должна быть видна (hover-подсветка тут не участвует).
+              className="ml-0.5 rounded-sm p-0.5 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-interactive-hover transition-opacity shrink-0"
+              onClick={(e) => {
+                e.stopPropagation()
+                onClose(tab.id)
+              }}
+              title={t('center.closeTab')}
+            >
+              <Icon name="close" className="size-3" />
+            </button>
+          )}
         </div>
       </TooltipTrigger>
       <TooltipContent>
@@ -275,8 +298,10 @@ export function DraggingTabOverlay({ tab }: { tab: CenterTab }) {
       style={{ maxWidth: TAB_MAX_WIDTH }}
     >
       <Icon name={icon} className="size-4 shrink-0" style={color ? { color } : undefined} />
-      <span className="text-xs font-medium truncate">{tab.title}</span>
-      <Icon name="close" className="size-3 ml-0.5" />
+      <span className={cn('text-xs font-medium truncate', isPreviewTab(tab) && 'italic')}>
+        {tab.title}
+      </span>
+      <Icon name={isPinnedTab(tab) ? 'pushpin' : 'close'} className="size-3 ml-0.5" />
     </div>
   )
 }
@@ -297,6 +322,7 @@ export function CenterTabs({ paneId }: CenterTabsProps) {
   const activeCenterTabId = useUIStore((s) => s.activeCenterTabId)
   const centerPaneAxis = useUIStore((s) => s.centerPaneAxis)
   const closeTab = useUIStore((s) => s.closeTab)
+  const setTabPinned = useUIStore((s) => s.setTabPinned)
   const reorderPaneTabs = useUIStore((s) => s.reorderPaneTabs)
   const splitPane = useUIStore((s) => s.splitPane)
   const openTabInOtherPane = useUIStore((s) => s.openTabInOtherPane)
@@ -385,7 +411,7 @@ export function CenterTabs({ paneId }: CenterTabsProps) {
    * есть несохранённые (`dirty`), иначе — сразу. Закрываем последовательно
    * через `closeTab`: он сам чистит черновики файлов и нормализует секции.
    */
-  const handleCloseMany = useCallback((tabIds: string[], title: string) => {
+  const handleCloseMany = useCallback((tabIds: string[], title: string, activateId?: string) => {
     if (tabIds.length === 0) return
     const hasDirty = tabIds.some((id) => {
       const tab = useUIStore.getState().centerTabs.find((t) => t.id === id)
@@ -393,6 +419,10 @@ export function CenterTabs({ paneId }: CenterTabsProps) {
     })
     const closeAll = () => {
       for (const id of tabIds) closeTab(id)
+      // «Закрыть другие»: выбранная вкладка становится активной.
+      if (activateId && useUIStore.getState().centerTabs.some((t) => t.id === activateId)) {
+        useUIStore.getState().setActiveCenterTab(activateId)
+      }
     }
     if (hasDirty) {
       void confirm({
@@ -566,39 +596,67 @@ export function CenterTabs({ paneId }: CenterTabsProps) {
     : []
 
   const menuTabIndex = menu ? tabs.findIndex((tab) => tab.id === menu.tabId) : -1
-  const tabsToRight = menuTabIndex >= 0 ? tabs.slice(menuTabIndex + 1).map((tab) => tab.id) : []
-  const allTabIds = tabs.map((tab) => tab.id)
+  const menuTabPinned = menuTab ? isPinnedTab(menuTab) : false
+  // «Закрыть другие»: все незакреплённые вкладки секции, кроме выбранной.
+  const closeOthersIds = menu
+    ? tabs.filter((tab) => tab.id !== menu.tabId && !isPinnedTab(tab)).map((tab) => tab.id)
+    : []
+  // «Закрыть вкладки справа»: правее выбранной, закреплённые не трогаем.
+  const tabsToRightIds = menuTabIndex >= 0
+    ? tabs.slice(menuTabIndex + 1).filter((tab) => !isPinnedTab(tab)).map((tab) => tab.id)
+    : []
+  // «Закрыть все вкладки»: только незакреплённые вкладки этой секции.
+  const closableIds = tabs.filter((tab) => !isPinnedTab(tab)).map((tab) => tab.id)
 
   const menuItems: ContextMenuEntry[] = menu
     ? [
+        {
+          label: menuTabPinned ? t('center.unpinTab') : t('center.pinTab'),
+          icon: 'pushpin',
+          onClick: () => setTabPinned(menu.tabId, !menuTabPinned),
+        },
         {
           label: t(moveItem.labelKey),
           icon: moveItem.icon,
           onClick: () => openTabInOtherPane(menu.tabId),
         },
         ...addonPinItems,
+        'separator',
+        ...(menuTabPinned
+          ? []
+          : [
+              {
+                label: t('center.closeTab'),
+                icon: 'close' as const,
+                onClick: () => handleClose(menu.tabId),
+              },
+            ]),
         {
-          label: t('center.closeTab'),
+          label: t('center.closeOtherTabs'),
           icon: 'close',
-          onClick: () => handleClose(menu.tabId),
+          disabled: closeOthersIds.length === 0,
+          onClick: () => handleCloseMany(closeOthersIds, t('center.closeOtherTabs'), menu.tabId),
         },
         {
           label: t('center.closeTabsRight'),
           icon: 'close',
-          disabled: tabsToRight.length === 0,
-          onClick: () => handleCloseMany(tabsToRight, t('center.closeTabsRight')),
+          disabled: tabsToRightIds.length === 0,
+          onClick: () => handleCloseMany(tabsToRightIds, t('center.closeTabsRight')),
         },
+        'separator',
         {
           label: t('center.closeAllTabs'),
           icon: 'close',
-          onClick: () => handleCloseMany(allTabIds, t('center.closeAllTabs')),
+          destructive: true,
+          disabled: closableIds.length === 0,
+          onClick: () => handleCloseMany(closableIds, t('center.closeAllTabs')),
         },
         ...(paneIndex > 0
           ? [
               'separator' as const,
               {
                 label: t('center.closePane'),
-                icon: 'close',
+                icon: 'close' as const,
                 destructive: true,
                 onClick: () => closePane(pane.id),
               },

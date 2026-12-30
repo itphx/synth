@@ -1009,6 +1009,13 @@ export function GitTab() {
                               type: 'git-diff',
                               title: t('git.changes.all'),
                               data: { projectId: project.id, repoPath: repo.path, gitStaged: false },
+                              preview: true,
+                            })}
+                            onDoubleClick={() => openTab({
+                              id: `git-diff-${project.id}-${repo.path}-`,
+                              type: 'git-diff',
+                              title: t('git.changes.all'),
+                              data: { projectId: project.id, repoPath: repo.path, gitStaged: false },
                             })}
                           />
                           {hasStaged && (
@@ -1018,6 +1025,13 @@ export function GitTab() {
                               icon="arrow-left-right"
                               isActive={activeCenterTabId === `git-diff-${project.id}-${repo.path}-staged`}
                               onClick={() => openTab({
+                                id: `git-diff-${project.id}-${repo.path}-staged`,
+                                type: 'git-diff',
+                                title: t('git.changes.index'),
+                                data: { projectId: project.id, repoPath: repo.path, gitStaged: true },
+                                preview: true,
+                              })}
+                              onDoubleClick={() => openTab({
                                 id: `git-diff-${project.id}-${repo.path}-staged`,
                                 type: 'git-diff',
                                 title: t('git.changes.index'),
@@ -1041,6 +1055,13 @@ export function GitTab() {
                                 vcsStatus={file.kind}
                                 isActive={activeCenterTabId === tabId}
                                 onClick={() =>
+                                  openFileDiffTab(openTab, {
+                                    projectId: project.id,
+                                    filePath: workspacePath,
+                                    preview: true,
+                                  })
+                                }
+                                onDoubleClick={() =>
                                   openFileDiffTab(openTab, {
                                     projectId: project.id,
                                     filePath: workspacePath,
@@ -1080,6 +1101,13 @@ export function GitTab() {
                                   isActive={activeCenterTabId === `commit-${project.id}-${repo.path}-${commit.hash}`}
                                   isTabOpen={commitTabOpenSet.has(commitKey)}
                                   onClick={() => openTab({
+                                    id: `commit-${project.id}-${repo.path}-${commit.hash}`,
+                                    type: 'commit-detail',
+                                    title: commit.subject,
+                                    data: { projectId: project.id, repoPath: repo.path, commitHash: commit.hash },
+                                    preview: true,
+                                  })}
+                                  onDoubleClick={() => openTab({
                                     id: `commit-${project.id}-${repo.path}-${commit.hash}`,
                                     type: 'commit-detail',
                                     title: commit.subject,

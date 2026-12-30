@@ -19,7 +19,7 @@ import {
   type CenterPaneAxis,
   type CenterTab,
 } from './centerTabs'
-import { createCenterTabsActions } from './centerTabsActions'
+import { createCenterTabsActions, type CenterTabsSliceActions } from './centerTabsActions'
 import {
   applyChatScale,
   applyUiScale,
@@ -209,7 +209,7 @@ export interface SettingsFocusTarget extends SettingsFocusRequest {
   nonce: number
 }
 
-interface UIStore {
+interface UIStore extends CenterTabsSliceActions {
   leftPanel: LeftPanelState
   rightPanel: RightPanelState
   toggleLeftPanel: () => void
@@ -325,37 +325,7 @@ interface UIStore {
   centerPaneAxis: CenterPaneAxis
   /** Доля верхней секции по вертикали (clamp 0.2…0.8). */
   centerPaneColumnRatio: number
-  openTab: (tab: CenterTab) => void
-  updateTabTitle: (tabId: string, newTitle: string) => void
-  /**
-   * Точечная правка `data` вкладки (например, активный терминал во вкладке
-   * сессии: `terminalId`). Данные **сливаются** — переданные ключи
-   * перезаписывают прежние, остальные сохраняются.
-   */
-  updateTabData: (tabId: string, data: Partial<CenterTab['data']>) => void
-  setTabEditingState: (tabId: string, editingState: CenterTab['editingState']) => void
-  closeTab: (tabId: string) => void
-  setActiveCenterTab: (tabId: string) => void
-  reorderTabs: (fromIndex: number, toIndex: number) => void
-  reorderPaneTabs: (paneId: string, fromIndex: number, toIndex: number) => void
-  splitPane: (tabId?: string, axis?: CenterPaneAxis) => void
-  openTabInOtherPane: (tabId: string) => void
-  openInOtherPane: (tab: CenterTab, opts?: { axis?: CenterPaneAxis; placement?: 'before' | 'after' }) => void
-  moveTabToPane: (tabId: string, targetPaneId: string) => void
-  closePane: (paneId: string) => void
-  setActivePane: (paneId: string) => void
-  setPaneActiveTab: (paneId: string, tabId: string) => void
-  setCenterPaneRatio: (ratio: number) => void
-  setCenterPaneAxis: (axis: CenterPaneAxis) => void
-  setCenterPaneColumnRatio: (ratio: number) => void
-  collapseAddonTabs: (packNames: string[]) => void
-  /** Прозрачно перевести вкладки viewer/editor с путём sourcePath (и потомками) на targetPath. */
-  remapFileTabs: (
-    sourceProjectId: string,
-    sourcePath: string,
-    targetProjectId: string,
-    targetPath: string,
-  ) => void
+  // Действия вкладок/секций центра наследуются от CenterTabsSliceActions.
 
   transportMode: TransportMode
   setTransportMode: (mode: TransportMode) => void

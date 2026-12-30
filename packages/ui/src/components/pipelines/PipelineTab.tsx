@@ -350,6 +350,7 @@ export function PipelineTab({ tab }: { tab: CenterTab }) {
       type: 'pipeline-run',
       title: t('pipelines.runTitle', { name: detail?.pipeline.name ?? '' }),
       data: { projectId, pipelineId, runId: run.id },
+      preview: true,
     })
   }
 

@@ -446,6 +446,7 @@ export const ProcessesTab: React.FC = () => {
       type: 'chat',
       title: sessionNames.get(childId) ?? run.description ?? childId,
       data: { sessionId: childId },
+      preview: true,
     })
   }, [sessionNames])
 
@@ -462,6 +463,7 @@ export const ProcessesTab: React.FC = () => {
         type: 'chat',
         title: sessionNames.get(childId) ?? run.title ?? childId,
         data: { sessionId: childId },
+        preview: true,
       })
       return
     }

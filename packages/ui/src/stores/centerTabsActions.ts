@@ -3,13 +3,21 @@
 // Вынесены из `useUIStore` отдельным модулем: стор остаётся в бюджете размера,
 // а вся логика колонок/вкладок — чистые функции над снимком состояния.
 
+import { isCoarsePointer } from '@/lib/device'
 import { useFilesStore } from './filesStore'
 import {
+  activePreviewTabId,
+  applyPinnedFlag,
   clampCenterPaneRatio,
+  insertNewTabInPane,
+  isPinnedTab,
+  isPreviewTab,
   nextPaneId,
   normalizeCenterPaneAxis,
   normalizeCenterPanes,
-  reorderPaneTabIds,
+  removeTabFromPanes,
+  reorderPaneTabIdsInGroup,
+  withoutPreview,
   type CenterPane,
   type CenterPaneAxis,
   type CenterPanesSnapshot,
@@ -45,6 +53,10 @@ export interface CenterTabsSliceActions {
    */
   updateTabData: (tabId: string, data: Partial<CenterTab['data']>) => void
   setTabEditingState: (tabId: string, editingState: CenterTab['editingState']) => void
+  /** Закрепить/открепить вкладку: pinned — в конец закреплённых, unpinned — в начало незакреплённых. */
+  setTabPinned: (tabId: string, pinned: boolean) => void
+  /** Сделать временную (preview) вкладку постоянной; для постоянной — no-op. */
+  makeTabPermanent: (tabId: string) => void
   closeTab: (tabId: string) => void
   setActiveCenterTab: (tabId: string) => void
   /** Перестановка вкладок в пределах активной колонки. */
@@ -119,6 +131,36 @@ function applyPanes(
   return { centerTabs: tabs, ...extra, ...next, ...axisReset }
 }
 
+/** Убрать черновик файловой вкладки (editor/viewer с projectId и filePath). */
+function clearTabDraft(tab: CenterTab | undefined): void {
+  if (
+    (tab?.type === 'file-editor' || tab?.type === 'file-viewer') &&
+    tab.data.projectId &&
+    tab.data.filePath
+  ) {
+    useFilesStore.getState().clearDraft(tab.data.projectId, tab.data.filePath)
+  }
+}
+
+/** Убрать вкладку из списка с очисткой черновика файловой вкладки. */
+function removeTab(tabs: CenterTab[], tabId: string): CenterTab[] {
+  const tab = tabs.find((t) => t.id === tabId)
+  if (!tab) return tabs
+  clearTabDraft(tab)
+  return tabs.filter((t) => t.id !== tabId)
+}
+
+/** Снять `preview` у вкладки в списке (идемпотентно). */
+function clearPreviewInTabs(tabs: CenterTab[], tabId: string): CenterTab[] {
+  const idx = tabs.findIndex((t) => t.id === tabId)
+  if (idx < 0) return tabs
+  const tab = tabs[idx]!
+  if (tab.preview === undefined) return tabs
+  const next = [...tabs]
+  next[idx] = withoutPreview(tab)
+  return next
+}
+
 /** Перенос вкладки в целевую колонку; опустевшая исходная колонка удаляется. */
 function moveTab(
   state: CenterTabsSliceState,
@@ -129,13 +171,25 @@ function moveTab(
   const source = norm.centerPanes.find((p) => p.tabIds.includes(tabId))
   const target = norm.centerPanes.find((p) => p.id === targetPaneId)
   if (!source || !target || source.id === target.id) return {}
-  const idx = source.tabIds.indexOf(tabId)
-  const rest = source.tabIds.filter((id) => id !== tabId)
-  const panes = norm.centerPanes.map((pane) => {
-    if (pane.id === target.id) {
+  // Перенос в другую секцию — осознанное действие: preview становится постоянной.
+  let centerTabs = clearPreviewInTabs(state.centerTabs, tabId)
+  let basePanes = norm.centerPanes
+  // Прежняя активная preview целевой секции закрывается при активации вкладки.
+  const prevPreviewId = activePreviewTabId(basePanes, target.id, centerTabs, tabId)
+  if (prevPreviewId) {
+    centerTabs = removeTab(centerTabs, prevPreviewId)
+    basePanes = removeTabFromPanes(basePanes, prevPreviewId)
+  }
+  const sourcePane = basePanes.find((p) => p.tabIds.includes(tabId))
+  const targetPane = basePanes.find((p) => p.id === targetPaneId)
+  if (!sourcePane || !targetPane) return {}
+  const idx = sourcePane.tabIds.indexOf(tabId)
+  const rest = sourcePane.tabIds.filter((id) => id !== tabId)
+  const panes = basePanes.map((pane) => {
+    if (pane.id === targetPane.id) {
       return { ...pane, tabIds: [...pane.tabIds, tabId], activeTabId: tabId }
     }
-    if (pane.id === source.id) {
+    if (pane.id === sourcePane.id) {
       const activeTabId =
         pane.activeTabId === tabId
           ? (rest[Math.min(idx, rest.length - 1)] ?? null)
@@ -144,8 +198,9 @@ function moveTab(
     }
     return pane
   })
-  const next = normalizeCenterPanes(panes, state.centerTabs, tabId, target.id)
-  return next.centerPanes.length < 2 ? { ...next, centerPaneAxis: 'row' as const } : next
+  const next = normalizeCenterPanes(panes, centerTabs, tabId, target.id)
+  const axisReset = next.centerPanes.length < 2 ? { centerPaneAxis: 'row' as const } : null
+  return { centerTabs, ...next, ...axisReset }
 }
 
 /** Перенести уже открытую вкладку в соседнюю секцию с учётом опций оси/порядка. */
@@ -168,6 +223,7 @@ function moveExistingTabToOtherPane(
       : moved
   }
   const rest = source.tabIds.filter((id) => id !== tabId)
+  const centerTabs = clearPreviewInTabs(state.centerTabs, tabId)
   const newPane: CenterPane = {
     id: nextPaneId(norm.centerPanes),
     tabIds: [tabId],
@@ -184,16 +240,39 @@ function moveExistingTabToOtherPane(
     }
     panes = opts?.placement === 'before' ? [newPane, kept] : [kept, newPane]
   }
-  return applyPanes(state.centerTabs, panes, newPane.id, tabId, {
+  return applyPanes(centerTabs, panes, newPane.id, tabId, {
     centerPaneAxis: axis ?? 'row',
   })
 }
 
-export function createCenterTabsActions(set: SetState, get: GetState): CenterTabsSliceActions {
+/** Перестановка вкладки в секции: drag делает preview постоянной, группы не смешиваются. */
+function reorderInPane(
+  state: CenterTabsSliceState,
+  paneId: string,
+  fromIndex: number,
+  toIndex: number,
+): Partial<CenterTabsSliceState> {
+  const norm = snapshot(state)
+  const pane = norm.centerPanes.find((p) => p.id === paneId)
+  if (!pane) return state
+  const movedId = pane.tabIds[fromIndex]
+  const centerTabs = movedId ? clearPreviewInTabs(state.centerTabs, movedId) : state.centerTabs
+  const tabIds = reorderPaneTabIdsInGroup(pane.tabIds, centerTabs, fromIndex, toIndex)
+  if (tabIds === pane.tabIds && centerTabs === state.centerTabs) return state
+  const panes = norm.centerPanes.map((p) =>
+    p.id === pane.id ? { ...p, tabIds } : p,
+  )
+  return applyPanes(centerTabs, panes, norm.activePaneId, norm.activeCenterTabId)
+}
+
+export function createCenterTabsActions(set: SetState, _get: GetState): CenterTabsSliceActions {
   return {
     openTab: (tab) =>
       set((state) => {
         const norm = snapshot(state)
+        // На тач-устройствах preview не применяется — вкладка сразу постоянная.
+        const incomingPreview =
+          !isCoarsePointer() && tab.pinned !== true && tab.preview === true
         // Переход в сессионный контекст снимает выделение проекта.
         const selectedProjectId =
           tab.type === 'chat' && tab.data?.sessionId ? null : state.selectedProjectId
@@ -208,24 +287,45 @@ export function createCenterTabsActions(set: SetState, get: GetState): CenterTab
           const existing = centerTabs[existingIdx]!
           // Данные сливаются: повторное открытие файла с `viewMode: 'diff'`
           // переключает режим открытой вкладки, но не теряет остальные ключи.
-          centerTabs[existingIdx] = {
+          // Новая вкладка не понижает постоянную/закреплённую до временной.
+          const nextPreview = isPreviewTab(existing) && incomingPreview
+          let nextTab: CenterTab = {
             ...existing,
             title: tab.title,
             data: { ...existing.data, ...tab.data },
           }
+          if (!nextPreview && nextTab.preview !== undefined) {
+            nextTab = withoutPreview(nextTab)
+          }
+          centerTabs[existingIdx] = nextTab
           // Фокус на существующую вкладку: её колонка становится активной.
           const pane = panes.find((p) => p.tabIds.includes(tab.id))
           if (pane) {
+            // Переход на другую вкладку секции закрывает прежнюю активную preview.
+            const prevPreviewId = activePreviewTabId(panes, pane.id, centerTabs, tab.id)
+            if (prevPreviewId) {
+              centerTabs = removeTab(centerTabs, prevPreviewId)
+              panes = removeTabFromPanes(panes, prevPreviewId)
+            }
             activePaneId = pane.id
             panes = panes.map((p) => (p.id === pane.id ? { ...p, activeTabId: tab.id } : p))
           }
         } else {
-          centerTabs = [...state.centerTabs, tab]
-          panes = panes.map((p) =>
-            p.id === activePaneId
-              ? { ...p, tabIds: [...p.tabIds, tab.id], activeTabId: tab.id }
-              : p,
+          const nextTab: CenterTab = incomingPreview
+            ? { ...tab, preview: true }
+            : tab.preview !== undefined
+              ? withoutPreview(tab)
+              : tab
+          const inserted = insertNewTabInPane(
+            [...state.centerTabs, nextTab],
+            panes,
+            activePaneId,
+            nextTab,
+            incomingPreview,
           )
+          if (inserted.closedTab) clearTabDraft(inserted.closedTab)
+          centerTabs = inserted.centerTabs
+          panes = inserted.panes
         }
         return applyPanes(centerTabs, panes, activePaneId, tab.id, {
           mobileLeftOpen,
@@ -249,38 +349,63 @@ export function createCenterTabsActions(set: SetState, get: GetState): CenterTab
 
     setTabEditingState: (tabId, editingState) =>
       set((state) => ({
-        centerTabs: state.centerTabs.map((t) =>
-          t.id === tabId ? { ...t, editingState } : t,
-        ),
+        centerTabs: state.centerTabs.map((t) => {
+          if (t.id !== tabId) return t
+          const next = { ...t, editingState }
+          // Изменение файла (dirty) делает временную вкладку постоянной.
+          return editingState === 'dirty' && next.preview !== undefined
+            ? withoutPreview(next)
+            : next
+        }),
       })),
 
-    closeTab: (tabId) => {
-      // Закрываем файловую вкладку — убираем её черновик, чтобы он не «залипал».
-      const tab = get().centerTabs.find((t) => t.id === tabId)
-      if (
-        (tab?.type === 'file-editor' || tab?.type === 'file-viewer') &&
-        tab.data.projectId &&
-        tab.data.filePath
-      ) {
-        useFilesStore.getState().clearDraft(tab.data.projectId, tab.data.filePath)
-      }
+    setTabPinned: (tabId, pinned) =>
       set((state) => {
         const norm = snapshot(state)
-        const centerTabs = state.centerTabs.filter((t) => t.id !== tabId)
-        const panes = norm.centerPanes.map((pane) => {
-          const idx = pane.tabIds.indexOf(tabId)
-          if (idx < 0) return pane
-          const tabIds = pane.tabIds.filter((id) => id !== tabId)
-          let activeTabId = pane.activeTabId
-          if (activeTabId === tabId) {
-            activeTabId = tabIds.length === 0 ? null : tabIds[Math.min(idx, tabIds.length - 1)]!
-          }
-          return { ...pane, tabIds, activeTabId }
-        })
+        const idx = state.centerTabs.findIndex((t) => t.id === tabId)
+        const pane = norm.centerPanes.find((p) => p.tabIds.includes(tabId))
+        if (idx < 0 || !pane) return state
+        const updated = applyPinnedFlag(state.centerTabs[idx]!, pinned)
+        const centerTabs =
+          updated === state.centerTabs[idx]!
+            ? state.centerTabs
+            : state.centerTabs.map((t) => (t.id === tabId ? updated : t))
+        // Переставляем к границе своей группы: pinned — в конец закреплённых,
+        // unpinned — в начало незакреплённых (сразу после последней pinned).
+        const rest = pane.tabIds.filter((id) => id !== tabId)
+        const byId = new Map(centerTabs.map((t) => [t.id, t]))
+        const pinnedRest = rest.filter((id) => isPinnedTab(byId.get(id)))
+        const unpinnedRest = rest.filter((id) => !isPinnedTab(byId.get(id)))
+        const tabIds = [...pinnedRest, tabId, ...unpinnedRest]
+        const orderChanged =
+          tabIds.length !== pane.tabIds.length ||
+          tabIds.some((id, i) => id !== pane.tabIds[i])
+        if (centerTabs === state.centerTabs && !orderChanged) return state
+        const panes = norm.centerPanes.map((p) =>
+          p.id === pane.id ? { ...p, tabIds } : p,
+        )
+        return applyPanes(centerTabs, panes, norm.activePaneId, norm.activeCenterTabId)
+      }),
+
+    makeTabPermanent: (tabId) =>
+      set((state) => {
+        const idx = state.centerTabs.findIndex((t) => t.id === tabId)
+        if (idx < 0) return state
+        const tab = state.centerTabs[idx]!
+        if (tab.preview === undefined) return state
+        const centerTabs = [...state.centerTabs]
+        centerTabs[idx] = withoutPreview(tab)
+        return { centerTabs }
+      }),
+
+    closeTab: (tabId) =>
+      set((state) => {
+        const norm = snapshot(state)
+        const centerTabs = removeTab(state.centerTabs, tabId)
+        const panes = removeTabFromPanes(norm.centerPanes, tabId)
         const activePane = panes.find((p) => p.id === norm.activePaneId)
         return applyPanes(centerTabs, panes, norm.activePaneId, activePane?.activeTabId ?? null)
-      })
-    },
+      }),
 
     setActiveCenterTab: (tabId) =>
       set((state) => {
@@ -293,33 +418,25 @@ export function createCenterTabsActions(set: SetState, get: GetState): CenterTab
         if (!pane) {
           return { activeCenterTabId: tabId, selectedProjectId }
         }
-        const panes = norm.centerPanes.map((p) =>
+        let centerTabs = state.centerTabs
+        let normPanes = norm.centerPanes
+        // Переход на другую вкладку секции закрывает прежнюю активную preview.
+        const prevPreviewId = activePreviewTabId(normPanes, pane.id, centerTabs, tabId)
+        if (prevPreviewId) {
+          centerTabs = removeTab(centerTabs, prevPreviewId)
+          normPanes = removeTabFromPanes(normPanes, prevPreviewId)
+        }
+        const panes = normPanes.map((p) =>
           p.id === pane.id ? { ...p, activeTabId: tabId } : p,
         )
-        return applyPanes(state.centerTabs, panes, pane.id, tabId, { selectedProjectId })
+        return applyPanes(centerTabs, panes, pane.id, tabId, { selectedProjectId })
       }),
 
     reorderTabs: (fromIndex, toIndex) =>
-      set((state) => {
-        const norm = snapshot(state)
-        const pane = norm.centerPanes.find((p) => p.id === norm.activePaneId)
-        if (!pane) return state
-        const tabIds = reorderPaneTabIds(pane.tabIds, fromIndex, toIndex)
-        if (tabIds === pane.tabIds) return state
-        const panes = norm.centerPanes.map((p) => (p.id === pane.id ? { ...p, tabIds } : p))
-        return applyPanes(state.centerTabs, panes, norm.activePaneId, norm.activeCenterTabId)
-      }),
+      set((state) => reorderInPane(state, snapshot(state).activePaneId, fromIndex, toIndex)),
 
     reorderPaneTabs: (paneId, fromIndex, toIndex) =>
-      set((state) => {
-        const norm = snapshot(state)
-        const pane = norm.centerPanes.find((p) => p.id === paneId)
-        if (!pane) return state
-        const tabIds = reorderPaneTabIds(pane.tabIds, fromIndex, toIndex)
-        if (tabIds === pane.tabIds) return state
-        const panes = norm.centerPanes.map((p) => (p.id === pane.id ? { ...p, tabIds } : p))
-        return applyPanes(state.centerTabs, panes, norm.activePaneId, norm.activeCenterTabId)
-      }),
+      set((state) => reorderInPane(state, paneId, fromIndex, toIndex)),
 
     splitPane: (tabId, axis) =>
       set((state) => {
@@ -338,8 +455,9 @@ export function createCenterTabsActions(set: SetState, get: GetState): CenterTab
           activeTabId: targetId,
         }
         const sourceActive = source.activeTabId === targetId ? rest[0]! : source.activeTabId
+        const centerTabs = clearPreviewInTabs(state.centerTabs, targetId)
         const panes = [{ ...source, tabIds: rest, activeTabId: sourceActive }, newPane]
-        return applyPanes(state.centerTabs, panes, newPane.id, targetId, {
+        return applyPanes(centerTabs, panes, newPane.id, targetId, {
           centerPaneAxis: axis ?? 'row',
         })
       }),
@@ -370,7 +488,9 @@ export function createCenterTabsActions(set: SetState, get: GetState): CenterTab
                 newPane,
               ]
             : [newPane]
-        return applyPanes(state.centerTabs, panes, newPane.id, tabId)
+        // Перенос в другую секцию делает временную вкладку постоянной.
+        const centerTabs = clearPreviewInTabs(state.centerTabs, tabId)
+        return applyPanes(centerTabs, panes, newPane.id, tabId)
       }),
 
     openInOtherPane: (tab, opts) => {
@@ -386,7 +506,7 @@ export function createCenterTabsActions(set: SetState, get: GetState): CenterTab
         const selectedProjectId =
           tab.type === 'chat' && tab.data?.sessionId ? null : state.selectedProjectId
         const mobileLeftOpen = state.mobileLeftPinned ? state.mobileLeftOpen : false
-        const centerTabs = [...state.centerTabs, tab]
+        let centerTabs = [...state.centerTabs, tab]
         const first = norm.centerPanes[0]!
         // Соседняя секция = неактивная (при двух секциях).
         const other =
@@ -396,18 +516,27 @@ export function createCenterTabsActions(set: SetState, get: GetState): CenterTab
         let panes: CenterPane[]
         let targetPaneId: string
         let axis: CenterPaneAxis | undefined
+        // Новые вкладки "как пришли": флаги preview не меняем, но временная в
+        // целевой секции заменяет прежнюю активную временную (если она есть).
+        const incomingPreview = isPreviewTab(tab)
         if (other) {
           targetPaneId = other.id
-          panes = norm.centerPanes.map((pane) =>
-            pane.id === other.id
-              ? { ...pane, tabIds: [...pane.tabIds, tab.id], activeTabId: tab.id }
-              : pane,
+          const inserted = insertNewTabInPane(
+            centerTabs, norm.centerPanes, other.id, tab, incomingPreview,
           )
+          if (inserted.closedTab) clearTabDraft(inserted.closedTab)
+          centerTabs = inserted.centerTabs
+          panes = inserted.panes
           if (opts?.axis && opts.axis !== state.centerPaneAxis) axis = opts.axis
         } else if (first.tabIds.length === 0) {
           // Пустая секция: вторая не нужна — вкладка ложится в первую.
           targetPaneId = first.id
-          panes = [{ ...first, tabIds: [tab.id], activeTabId: tab.id }]
+          const inserted = insertNewTabInPane(
+            centerTabs, norm.centerPanes, first.id, tab, incomingPreview,
+          )
+          if (inserted.closedTab) clearTabDraft(inserted.closedTab)
+          centerTabs = inserted.centerTabs
+          panes = inserted.panes
         } else {
           // Одна секция: создаётся вторая; первая остаётся нетронутой (пустой
           // она не становится — вкладки у неё уже есть), минимум 2 вкладок
@@ -456,11 +585,19 @@ export function createCenterTabsActions(set: SetState, get: GetState): CenterTab
         const norm = snapshot(state)
         const pane = norm.centerPanes.find((p) => p.id === paneId)
         if (!pane || !pane.tabIds.includes(tabId)) return state
-        const panes = norm.centerPanes.map((p) =>
+        let centerTabs = state.centerTabs
+        let normPanes = norm.centerPanes
+        // Переход на другую вкладку секции закрывает прежнюю активную preview.
+        const prevPreviewId = activePreviewTabId(normPanes, paneId, centerTabs, tabId)
+        if (prevPreviewId) {
+          centerTabs = removeTab(centerTabs, prevPreviewId)
+          normPanes = removeTabFromPanes(normPanes, prevPreviewId)
+        }
+        const panes = normPanes.map((p) =>
           p.id === paneId ? { ...p, activeTabId: tabId } : p,
         )
         const activeTabId = paneId === norm.activePaneId ? tabId : norm.activeCenterTabId
-        return applyPanes(state.centerTabs, panes, norm.activePaneId, activeTabId)
+        return applyPanes(centerTabs, panes, norm.activePaneId, activeTabId)
       }),
 
     setCenterPaneRatio: (ratio) => set({ centerPaneRatio: clampCenterPaneRatio(ratio) }),

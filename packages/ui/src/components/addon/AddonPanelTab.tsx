@@ -155,18 +155,19 @@ export function AddonPanelTab({ tab }: { tab: CenterTab }) {
         const session = useSessionsStore.getState().sessions.find((s) => s.id === message.id)
         ui.openTab(
           session
-            ? sessionChatTab(session)
+            ? { ...sessionChatTab(session), preview: true }
             : {
                 id: `chat-${message.id}`,
                 type: 'chat',
                 title: message.id,
                 data: { sessionId: message.id },
+                preview: true,
               },
         )
         return
       }
       if (message.kind === 'file' && message.path && projectId) {
-        openFileTab(ui.openTab, { projectId, filePath: message.path })
+        openFileTab(ui.openTab, { projectId, filePath: message.path, preview: true })
         return
       }
       if (message.kind === 'project' && message.id) {

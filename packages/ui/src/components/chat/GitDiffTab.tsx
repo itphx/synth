@@ -4,6 +4,7 @@ import { synthApi } from '@/lib/api/synthApi'
 import { useI18n } from '@/lib/i18n'
 import { Icon } from '@/components/icon/Icon'
 import { useUIStore, type CenterTab } from '@/stores/useUIStore'
+import { openFileTab } from '@/lib/fileTabs'
 import { DiffView } from './DiffView'
 
 interface GitDiffTabProps {
@@ -98,14 +99,10 @@ export function GitDiffTab({ tab }: GitDiffTabProps) {
         {gitPath && projectId && (
           <button
             type="button"
-            onClick={() => openTab({
-              id: `file-${projectId}/${repoPath ? `${repoPath}/${gitPath}` : gitPath}`,
-              type: 'file-viewer',
-              title: gitPath.split('/').pop() ?? gitPath,
-              data: {
-                projectId,
-                filePath: repoPath ? `${repoPath}/${gitPath}` : gitPath,
-              },
+            onClick={() => openFileTab(openTab, {
+              projectId,
+              filePath: repoPath ? `${repoPath}/${gitPath}` : gitPath,
+              preview: true,
             })}
             data-testid="git-diff-open-file"
             className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground pointer-coarse:min-h-10"

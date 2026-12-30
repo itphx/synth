@@ -225,6 +225,7 @@ export function TreeNode({
   contextItems,
 
   onClick,
+  onDoubleClick,
 
   className,
   rowClassName,
@@ -339,6 +340,12 @@ export function TreeNode({
       onDragOver={onDragOver}
       onDrop={onDrop}
       onClick={handleRowClick}
+      onDoubleClick={(e) => {
+        if (isRenaming || selectionMode) return
+        // Двойной клик по вложенной кнопке (действие/меню) строку не трогает.
+        if ((e.target as HTMLElement | null)?.closest('button')) return
+        onDoubleClick?.()
+      }}
       onKeyDown={handleRowKeyDown}
       data-tree-node={id}
     >

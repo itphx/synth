@@ -171,6 +171,7 @@ describe('GitDiffTab — diff рабочего дерева (ADR-076, этап 1
       type: 'file-viewer',
       title: 'a.ts',
       data: { projectId: 'p1', filePath: 'sub/src/a.ts' },
+      preview: true,
     })
   })
 })

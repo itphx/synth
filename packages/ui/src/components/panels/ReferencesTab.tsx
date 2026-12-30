@@ -89,6 +89,7 @@ export function ReferencesTab({ sessionId }: ReferencesTabProps) {
       type: 'chat',
       title: sessionNames[refSessionId] || refSessionId,
       data: { sessionId: refSessionId },
+      preview: true,
     })
   }
 

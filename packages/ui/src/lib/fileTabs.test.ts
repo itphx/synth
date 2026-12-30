@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import {
   defaultFileViewMode,
   fileEditorTabId,
+  fileViewerTab,
   fileViewerTabId,
   openFileDiffTab,
   openFileEditorTab,
@@ -65,5 +66,43 @@ describe('lib/fileTabs — id и открытие файловых вкладо�
       title: 'a.ts',
       data: { projectId: 'p1', filePath: 'src/a.ts' },
     })
+  })
+})
+
+describe('lib/fileTabs — preview (одиночный/двойной клик)', () => {
+  it('fileViewerTab: preview: true попадает во вкладку только при target.preview === true', () => {
+    expect(fileViewerTab({ projectId: 'p1', filePath: 'a.ts', preview: true }).preview).toBe(true)
+    expect('preview' in fileViewerTab({ projectId: 'p1', filePath: 'a.ts' })).toBe(false)
+    expect('preview' in fileViewerTab({ projectId: 'p1', filePath: 'a.ts', preview: false })).toBe(false)
+  })
+
+  it('openFileTab: пробрасывает preview', () => {
+    const openTab = vi.fn()
+    openFileTab(openTab, { projectId: 'p1', filePath: 'src/a.ts', preview: true })
+    expect(openTab).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'file-p1/src/a.ts', preview: true }),
+    )
+    openTab.mockClear()
+    // Без флага (двойной клик) — вкладка постоянная.
+    openFileTab(openTab, { projectId: 'p1', filePath: 'src/a.ts' })
+    expect(openTab.mock.calls[0]![0]).not.toHaveProperty('preview')
+  })
+
+  it('openFileDiffTab: пробрасывает preview', () => {
+    const openTab = vi.fn()
+    openFileDiffTab(openTab, { projectId: 'p1', filePath: 'src/a.ts', preview: true })
+    expect(openTab).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'file-p1/src/a.ts',
+        preview: true,
+        data: { projectId: 'p1', filePath: 'src/a.ts', viewMode: 'diff' },
+      }),
+    )
+  })
+
+  it('openFileEditorTab: всегда постоянная — preview игнорируется', () => {
+    const openTab = vi.fn()
+    openFileEditorTab(openTab, { projectId: 'p1', filePath: 'src/a.ts', preview: true })
+    expect(openTab.mock.calls[0]![0]).not.toHaveProperty('preview')
   })
 })
