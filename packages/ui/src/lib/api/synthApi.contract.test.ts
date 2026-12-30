@@ -17,7 +17,7 @@ const EXPECTED_API_METHODS = [
   'cancel', 'cancelApply', 'cancelPipelineRun', 'cancelQueueRetry',
   'cancelRestore', 'cancelSummarization', 'checkEgress', 'checkProxy', 'checkUpdate', 'checkUpdates', 'claimIdentity',
   'clearAudit', 'clearProfilePassword', 'clearProviderData', 'clearProxyPassword', 'clearQueue', 'clearSession', 'clearSessionTodos',
-  'clearWorkspacePolicy', 'cloneGitRepo', 'closeTerminal', 'compactContext', 'completeSession', 'consolidateMemory', 'createAgentSshKey', 'createBackup',
+  'clearWorkspacePolicy', 'cloneGitRepo', 'closeTerminal', 'compactContext', 'completeSession', 'consolidateMemory', 'createAddonUiSession', 'createAgentSshKey', 'createBackup',
   'createDirectory', 'createEventBindingKey', 'createEventRoute', 'createMemoryIndex', 'createOAuthCredential',
   'createProject', 'createProjectInvariant', 'createProjectLogEntry', 'createProjectPipeline', 'createProjectPlanColumn',
   'createProjectPlanItem', 'createProvider', 'createSchedule', 'createSecret', 'createServiceKey', 'createSession',
@@ -108,7 +108,7 @@ const EXPECTED_API_METHODS = [
 ] as const
 
 describe('synthApi contract (ADR-095)', () => {
-  it('набор методов совпадает с зафиксированным (500)', () => {
+  it('набор методов совпадает с зафиксированным (526)', () => {
     expect(Object.keys(synthApi).sort()).toEqual([...EXPECTED_API_METHODS])
   })
 
