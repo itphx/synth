@@ -273,6 +273,57 @@ describe('ADR-163: секретный доступ MCP-пакета (auth + secr
     expect(body.error.code).toBe('SECRET_NOT_ACTIVE');
   });
 
+  it('secretValues: не-ADMIN (service-key) → 403 FORBIDDEN, секрет не создан', async () => {
+    const installer = createApp([], 'service:key-1');
+    const res = await install(installer, { secretValues: { 'mcp-token': 'tok-evil' } });
+    expect(res.status).toBe(403);
+    expect(((await res.json()) as { error: { code: string } }).error.code).toBe('FORBIDDEN');
+    expect(await secrets.list(INSTANCE_REF)).toHaveLength(0);
+    expect(await packStore.get('synth-pres')).toBeNull();
+  });
+
+  it('approve: secretValues от не-ADMIN → 403 (секрет не создан); ADMIN → 200', async () => {
+    const approvalManifest = {
+      ...AUTH_MANIFEST,
+      provides: {
+        ...AUTH_MANIFEST.provides,
+        pipelines: [{ id: 'pres-flow', path: 'pipelines/pres-flow.yaml' }],
+      },
+    };
+    const files = {
+      'pipelines/pres-flow.yaml':
+        'id: pres-flow\nname: Поток\nsteps:\n  - id: draft\n    agent: publisher\n' +
+        '    waitsFor:\n      source: synth-pres\n      type: draft_ready\n',
+    };
+    const installer = createApp([], 'service:key-1');
+    const pending = await installer.request('/api/v2/packs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ manifest: approvalManifest, files }),
+    });
+    expect(pending.status).toBe(202);
+    const denied = await installer.request('/api/v2/packs/synth-pres/approve', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ secretValues: { 'mcp-token': 'tok-evil' } }),
+    });
+    expect(denied.status).toBe(403);
+    expect(((await denied.json()) as { error: { code: string } }).error.code).toBe('FORBIDDEN');
+    expect(await secrets.list(INSTANCE_REF)).toHaveLength(0);
+
+    const admin = createApp(['ADMIN']);
+    const ok = await admin.request('/api/v2/packs/synth-pres/approve', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ secretValues: { 'mcp-token': 'tok-ok' } }),
+    });
+    expect(ok.status).toBe(200);
+    const vaultName = packSecretVaultName('synth-pres', 'mcp-token');
+    const meta = await secrets.findByName(INSTANCE_REF, vaultName);
+    expect(meta?.state).toBe('active');
+    expect(await secrets.reveal(INSTANCE_REF, meta!.id)).toBe('tok-ok');
+  });
+
   it('снятие пакета: пакетный секрет отзывается и удаляется, обычный — остаётся', async () => {
     const app = createApp(['ADMIN']);
     await install(app, { secretValues: { 'mcp-token': 'tok-1' } });

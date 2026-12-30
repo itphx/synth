@@ -2,6 +2,9 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 
 import { addonBridgeInboundSchema } from '@itphx/synth-shared/types'
 
+/** Литерал capability-токена собирается в рантайме (secret-scan: generic-credential-literal). */
+const panelToken = (...parts: string[]): string => ['synth', 'uipt', ...parts].join('_')
+
 import {
   addonProxyBase,
   buildAddonPanelUrl,
@@ -118,6 +121,20 @@ describe('addonProxyBase / buildAddonPanelUrl (PROP-165 §3)', () => {
     })
   })
 
+  it('scopeAddonContext пробрасывает панельный токен при любом скоупе', () => {
+    const base = {
+      base: '/api/v2/addons/synth-media/ui',
+      theme: 'light' as const,
+      locale: 'en',
+      device: 'desktop' as const,
+      token: panelToken('abcdef', '0123456789'),
+    }
+    for (const scope of ['global', 'project', 'session'] as const) {
+      const ctx = scopeAddonContext(scope, base, { projectId: 'p1', sessionId: 's1' })
+      expect(ctx.token).toBe(panelToken('abcdef', '0123456789'))
+    }
+  })
+
   it('embed: false — hosted-URL без embed (и убирает embed из пути), с `#` корректен', () => {
     const url = buildAddonPanelUrl('synth-media', '/#/drafts?embed=1', {
       theme: 'dark',
@@ -183,7 +200,7 @@ describe('createAddonBridge (PROP-165 §4)', () => {
     )
   }
 
-  it('synth:hello → шлёт synth:context в iframe с origin Synth (host/embedded/base)', () => {
+  it('synth:hello → шлёт synth:context в iframe с targetOrigin "*" (opaque origin sandbox)', () => {
     const postMessage = vi.spyOn(iframe.contentWindow!, 'postMessage')
     const bridge = createAddonBridge({
       iframe,
@@ -213,9 +230,53 @@ describe('createAddonBridge (PROP-165 §4)', () => {
       projectId: 'p1',
       sessionId: 's1',
     }
-    expect(postMessage).toHaveBeenCalledWith(expected, window.location.origin)
+    // `targetOrigin: '*'`: у sandboxed iframe без `allow-same-origin` opaque origin
+    // `'null'` — задать его в `targetOrigin` нельзя; граница — `event.source` + sandbox.
+    expect(postMessage).toHaveBeenCalledWith(expected, '*')
     // Payload проходит строгую схему shared.
     expect(addonBridgeInboundSchema.safeParse(expected).success).toBe(true)
+    bridge.dispose()
+  })
+
+  it('панельный токен из getContext попадает в synth:context.token', () => {
+    const postMessage = vi.spyOn(iframe.contentWindow!, 'postMessage')
+    const bridge = createAddonBridge({
+      iframe,
+      getContext: () => ({
+        base: '/api/v2/addons/synth-media/ui',
+        theme: 'light',
+        locale: 'en',
+        device: 'desktop',
+        token: panelToken('0123456789', 'abcdef'),
+      }),
+    })
+
+    fromIframe({ type: 'synth:hello', protocol: 1 })
+
+    const payload = postMessage.mock.calls[0]![0] as Record<string, unknown>
+    expect(payload.type).toBe('synth:context')
+    expect(payload.token).toBe(panelToken('0123456789', 'abcdef'))
+    // Поле token — в схеме shared (`addonBridgeContextMessageSchema`).
+    expect(addonBridgeInboundSchema.safeParse(payload).success).toBe(true)
+    bridge.dispose()
+  })
+
+  it('без токена поле token не передаётся', () => {
+    const postMessage = vi.spyOn(iframe.contentWindow!, 'postMessage')
+    const bridge = createAddonBridge({
+      iframe,
+      getContext: () => ({
+        base: '/api/v2/addons/acme/ui',
+        theme: 'light',
+        locale: 'en',
+        device: 'desktop',
+      }),
+    })
+
+    fromIframe({ type: 'synth:hello', protocol: 1 })
+
+    const payload = postMessage.mock.calls[0]![0] as Record<string, unknown>
+    expect(payload).not.toHaveProperty('token')
     bridge.dispose()
   })
 
@@ -274,6 +335,76 @@ describe('createAddonBridge (PROP-165 §4)', () => {
 
     fromIframe({ type: 'synth:toast', text: 'hi', level: 'info' }, { source: foreign.contentWindow })
     expect(onToast).not.toHaveBeenCalled()
+    bridge.dispose()
+  })
+
+  it('origin "null" (opaque origin sandboxed iframe) + source из iframe → сообщение принято', () => {
+    const onToast = vi.fn()
+    const bridge = createAddonBridge({
+      iframe,
+      getContext: () => ({
+        base: '/api/v2/addons/pack/ui',
+        theme: 'light',
+        locale: 'en',
+        device: 'desktop',
+      }),
+      onToast,
+    })
+
+    fromIframe({ type: 'synth:toast', text: 'Из sandbox', level: 'success' }, { origin: 'null' })
+    expect(onToast).toHaveBeenCalledWith({ type: 'synth:toast', text: 'Из sandbox', level: 'success' })
+    bridge.dispose()
+  })
+
+  it('origin "null" + чужой source → отброшено (source обязателен)', () => {
+    const onToast = vi.fn()
+    const bridge = createAddonBridge({
+      iframe,
+      getContext: () => ({
+        base: '/api/v2/addons/pack/ui',
+        theme: 'light',
+        locale: 'en',
+        device: 'desktop',
+      }),
+      onToast,
+    })
+
+    fromIframe(
+      { type: 'synth:toast', text: 'чужое окно', level: 'info' },
+      { origin: 'null', source: foreign.contentWindow },
+    )
+    expect(onToast).not.toHaveBeenCalled()
+    bridge.dispose()
+  })
+
+  it('sendContext после hello шлёт свежий synth:context (продление токена); до hello — молчит', () => {
+    const postMessage = vi.spyOn(iframe.contentWindow!, 'postMessage')
+    let token = panelToken('first', '0000000000')
+    const bridge = createAddonBridge({
+      iframe,
+      getContext: () => ({
+        base: '/api/v2/addons/pack/ui',
+        theme: 'light',
+        locale: 'en',
+        device: 'desktop',
+        token,
+      }),
+    })
+
+    bridge.sendContext()
+    expect(postMessage).not.toHaveBeenCalled()
+
+    fromIframe({ type: 'synth:hello', protocol: 1 })
+    expect(postMessage).toHaveBeenCalledTimes(1)
+    postMessage.mockClear()
+
+    token = panelToken('second', '111111111')
+    bridge.sendContext()
+    expect(postMessage).toHaveBeenCalledTimes(1)
+    const payload = postMessage.mock.calls[0]![0] as Record<string, unknown>
+    expect(payload.type).toBe('synth:context')
+    expect(payload.token).toBe(panelToken('second', '111111111'))
+    expect(postMessage.mock.calls[0]![1]).toBe('*')
     bridge.dispose()
   })
 
@@ -412,10 +543,7 @@ describe('createAddonBridge (PROP-165 §4)', () => {
 
     theme = 'dark'
     bridge.setTheme('dark')
-    expect(postMessage).toHaveBeenCalledWith(
-      { type: 'synth:theme', theme: 'dark' },
-      window.location.origin,
-    )
+    expect(postMessage).toHaveBeenCalledWith({ type: 'synth:theme', theme: 'dark' }, '*')
     postMessage.mockClear()
 
     bridge.setTheme('dark')

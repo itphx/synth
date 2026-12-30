@@ -34,14 +34,15 @@
 #   --no-start       не запускать инстанс после установки (подразумевает --no-autostart)
 #   --print-key      всегда печатать значение API-ключа
 #   --no-print-key   никогда не печатать значение API-ключа (только путь)
+#   --sha256 <hex>   сверить sha256 установщика перед запуском (64 hex-символа;
+#                    для скачанного файла — сверка с SHA256SUMS на synth.itphx.ru)
 #
 # API-ключ: по умолчанию значение печатается только при выводе в терминал
 # (stdout — TTY); при перенаправленном выводе печатается путь к файлу.
 #
 # Переменные окружения:
 #   SYNTH_INSTALL_CHANNEL  канал установки (stable|beta); --beta эквивалентен beta
-#   SYNTH_INSTALL_URL      URL раздачи скрипта (используется при re-exec в bash
-#                          для запуска через `curl | sh`)
+#   SYNTH_INSTALL_SHA256   ожидаемый sha256 установщика (как --sha256 <hex>)
 #
 # Примеры:
 #   curl -fsSL https://synth.itphx.ru/install.sh | sh
@@ -49,44 +50,130 @@
 #   sh install.sh --no-autostart
 #
 
-# --- re-exec в bash ----------------------------------------------------------
+# --- re-exec в bash: тело во временный файл ----------------------------------
 #
 # Скрипт использует возможности bash (set -euo pipefail, массивы). Если запущен
 # POSIX-шеллом (dash на Debian, sh при `curl | sh`) — re-exec в bash.
 #
-# Два случая запуска:
-#   * как файл (`sh install.sh`): $0 — путь к скрипту, re-exec напрямую;
-#   * из pipe (`curl -fsSL URL | sh`): $0 — имя шелла ("sh"), а не файл. При этом
-#     dash буферизует весь stdin вперёд (проверено: `exec cat` первой строкой
-#     получает EOF), поэтому «exec bash < stdin» потерял бы скрипт. Единственный
-#     надёжный путь — перечитать скрипт по URL раздачи и re-exec в bash.
+# Тело НЕ перечитывается по сети (TOCTOU: исполнялось то, что сервер отдал в
+# момент re-exec, а не то, что пользователь начал исполнять) и НЕ передаётся
+# через `bash -c` (тело было видно в argv `ps`). Вместо этого тело пишется в
+# приватный временный файл (mktemp, mode 700) и исполняется `bash "$tmp" "$@"`:
+#   * как файл (`sh install.sh`): копируется сам $0 — байт-в-байт;
+#   * из pipe (`curl -fsSL URL | sh`): тело читается из stdin.
+#
+# Временный файл удаляет trap EXIT в порождённом bash (переменная
+# SYNTH_INSTALL_TMPFILE). Для запуска из файла копия совпадает с опубликованным
+# скриптом байт-в-байт — проверка --sha256/SYNTH_INSTALL_SHA256 сверяет именно её.
+#
+# Из pipe под не-bash шеллом, который буферизует stdin вперёд (dash), тело может
+# прийти не полностью: это распознаётся по маркерам начала/конца и приводит к
+# понятному отказу с советом `curl … | bash` или сохранить файл в файл.
 if [ -z "${BASH_VERSION:-}" ]; then
+  _synth_tmp="$(mktemp "${TMPDIR:-/tmp}/synth-install.XXXXXX" 2>/dev/null)" || {
+    printf 'Ошибка: не удалось создать временный файл (mktemp).\n' >&2
+    exit 1
+  }
+  chmod 700 "$_synth_tmp" 2>/dev/null || true
+
+  # Ожидаемый sha256: SYNTH_INSTALL_SHA256 или --sha256 <hex> / --sha256=<hex>.
+  # Аргументы не сдвигаем — они целиком передаются в bash.
+  _synth_expect="${SYNTH_INSTALL_SHA256:-}"
+  _synth_pending=0
+  for _synth_arg in "$@"; do
+    if [ "$_synth_pending" -eq 1 ]; then
+      _synth_expect="$_synth_arg"
+      _synth_pending=0
+      continue
+    fi
+    case "$_synth_arg" in
+      --sha256) _synth_pending=1 ;;
+      --sha256=*) _synth_expect="${_synth_arg#--sha256=}" ;;
+    esac
+  done
+
+  _synth_sha256_file() {
+    if command -v sha256sum >/dev/null 2>&1; then
+      sha256sum "$1" 2>/dev/null | awk '{print $1}'
+    elif command -v shasum >/dev/null 2>&1; then
+      shasum -a 256 "$1" 2>/dev/null | awk '{print $1}'
+    elif command -v openssl >/dev/null 2>&1; then
+      openssl dgst -sha256 "$1" 2>/dev/null | awk '{print $NF}'
+    else
+      return 1
+    fi
+  }
+
+  _synth_verify_file() {
+    [ -n "$_synth_expect" ] || return 0
+    case "$_synth_expect" in
+      *[!0-9a-fA-F]*|'')
+        printf 'Ошибка: некорректный ожидаемый sha256: %s (нужно 64 hex-символа).\n' "$_synth_expect" >&2
+        return 1 ;;
+    esac
+    [ "${#_synth_expect}" -eq 64 ] || {
+      printf 'Ошибка: некорректный ожидаемый sha256: %s (нужно 64 hex-символа).\n' "$_synth_expect" >&2
+      return 1
+    }
+    _synth_expected_lc="$(printf '%s' "$_synth_expect" | tr 'A-F' 'a-f')"
+    _synth_actual="$(_synth_sha256_file "$1")" || {
+      printf 'Ошибка: нет инструмента для sha256 (sha256sum/shasum/openssl) — проверка целостности невозможна.\n' >&2
+      return 1
+    }
+    _synth_actual_lc="$(printf '%s' "$_synth_actual" | tr 'A-F' 'a-f')"
+    if [ "$_synth_actual_lc" = "$_synth_expected_lc" ]; then
+      return 0
+    fi
+    printf 'Ошибка: sha256 установщика не совпал.\n  ожидалось: %s\n  получено:  %s\n' \
+      "$_synth_expected_lc" "$_synth_actual_lc" >&2
+    return 1
+  }
+
+  _synth_ok=0
   if [ -f "$0" ] && [ -r "$0" ]; then
-    # Запущен как файл — re-exec напрямую.
-    exec bash "$0" "$@"
+    # Запущен как файл — копия байт-в-байт (sha256 совпадает с файлом).
+    if cat "$0" > "$_synth_tmp" 2>/dev/null && [ -s "$_synth_tmp" ]; then
+      _synth_ok=1
+    fi
   fi
-  # Запущен из pipe — перечитываем скрипт по URL раздачи.
-  _reexec_url="${SYNTH_INSTALL_URL:-https://synth.itphx.ru/install.sh}"
-  _reexec_src=""
-  if command -v curl >/dev/null 2>&1; then
-    _reexec_src="$(curl -fsSL "$_reexec_url" 2>/dev/null)" || _reexec_src=""
-  elif command -v wget >/dev/null 2>&1; then
-    _reexec_src="$(wget -qO- "$_reexec_url" 2>/dev/null)" || _reexec_src=""
-  else
-    printf 'Ошибка: bash не найден, а скрипт запущен из pipe без curl/wget.\n' >&2
-    printf 'Сохраните скрипт в файл и запустите: sh install.sh\n' >&2
+  if [ "$_synth_ok" -eq 0 ]; then
+    # Запущен из pipe — читаем тело из stdin. Заголовок восстанавливает
+    # структуру, потерянную при чтении из stdin: незакрытый `if` открывается
+    # здесь и закрывается строкой `fi` из захваченного хвоста; в bash при
+    # установленном BASH_VERSION тело этого блока пропускается.
+    printf '#!/usr/bin/env bash\nif [ -z "${BASH_VERSION:-}" ]; then\n' > "$_synth_tmp"
+    cat >> "$_synth_tmp"
+    # Захват считается полным, только если пришла первая строка хвоста
+    # (exec в bash) и финальная строка скрипта (`main "$@"`).
+    if [ -s "$_synth_tmp" ] \
+      && grep -q '^  exec bash "\$_synth_tmp" "\$@"$' "$_synth_tmp" 2>/dev/null \
+      && grep -q '^main "\$@"$' "$_synth_tmp" 2>/dev/null; then
+      _synth_ok=1
+    fi
+  fi
+  if [ "$_synth_ok" -ne 1 ]; then
+    rm -f "$_synth_tmp" 2>/dev/null || true
+    printf 'Ошибка: не удалось прочитать тело установщика (запуск не-bash шеллом из pipe).\n' >&2
+    printf 'Запустите через bash: curl -fsSL https://synth.itphx.ru/install.sh | bash\n' >&2
+    printf 'или сохраните скрипт в файл и запустите: sh install.sh\n' >&2
     exit 1
   fi
-  if [ -z "$_reexec_src" ]; then
-    printf 'Ошибка: не удалось загрузить скрипт установщика по URL: %s\n' "$_reexec_url" >&2
-    printf 'Проверьте сеть/URL (SYNTH_INSTALL_URL) или сохраните скрипт в файл и запустите: sh install.sh\n' >&2
+  if ! _synth_verify_file "$_synth_tmp"; then
+    rm -f "$_synth_tmp" 2>/dev/null || true
     exit 1
   fi
-  exec bash -c "$_reexec_src" bash "$@"
+  SYNTH_INSTALL_TMPFILE="$_synth_tmp"
+  export SYNTH_INSTALL_TMPFILE
+  exec bash "$_synth_tmp" "$@"
 fi
 
 # Теперь мы в bash.
 set -euo pipefail
+
+# Временная копия тела (re-exec из не-bash) удаляется при выходе.
+if [ -n "${SYNTH_INSTALL_TMPFILE:-}" ]; then
+  trap 'rm -f -- "$SYNTH_INSTALL_TMPFILE"' EXIT HUP INT TERM
+fi
 
 # --- дефолты -----------------------------------------------------------------
 PORT=4300                 # SERVICE_DEFAULT_PORT (packages/core/src/cli/service-commands.ts)
@@ -100,6 +187,12 @@ SYNTH_PKG="@itphx/synth"
 BETA_REGISTRY="https://git.itphx.ru/api/packages/itphx/npm"
 DOCS_URL="https://docs.synth.itphx.ru/"
 NODE_MAJOR_REQUIRED=22
+# Установщик nvm v0.40.3 — пин по URL и sha256 (файл проверяется до запуска).
+NVM_INSTALL_URL="https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh"
+NVM_INSTALL_SHA256="2d8359a64a3cb07c02389ad88ceecd43f2fa469c06104f92f98df5b6f315275f"
+# Ожидаемый sha256 самого установщика (--sha256 <hex> / SYNTH_INSTALL_SHA256);
+# пусто — проверка целостности не запрошена.
+SHA256_EXPECT="${SYNTH_INSTALL_SHA256:-}"
 
 # Канал из env (флаг --beta перекрывает ниже при разборе аргументов).
 case "${SYNTH_INSTALL_CHANNEL:-}" in
@@ -129,13 +222,14 @@ usage() {
   --no-start       не запускать инстанс после установки (подразумевает --no-autostart)
   --print-key      всегда печатать значение API-ключа
   --no-print-key   никогда не печатать значение API-ключа (только путь)
+  --sha256 <hex>   сверить sha256 установщика перед запуском
 
 API-ключ: по умолчанию значение печатается только при выводе в терминал
 (stdout — TTY); при перенаправленном выводе печатается путь к файлу.
 
 Окружение:
   SYNTH_INSTALL_CHANNEL  канал установки (stable|beta)
-  SYNTH_INSTALL_URL      URL раздачи скрипта (для re-exec при `curl | sh`)
+  SYNTH_INSTALL_SHA256   ожидаемый sha256 установщика (как --sha256 <hex>)
 
 Примеры:
   curl -fsSL https://synth.itphx.ru/install.sh | sh
@@ -158,6 +252,10 @@ while [ $# -gt 0 ]; do
     --no-start)    DO_START=0; DO_AUTOSTART=0; shift ;;
     --print-key)   PRINT_KEY_MODE="always"; shift ;;
     --no-print-key) PRINT_KEY_MODE="never"; shift ;;
+    --sha256)
+      [ $# -ge 2 ] && [ -n "${2:-}" ] || die "опция --sha256 требует значение"
+      SHA256_EXPECT="$2"; shift 2 ;;
+    --sha256=*)    SHA256_EXPECT="${1#*=}"; shift ;;
     *)             die "неизвестная опция: $arg (см. --help)" ;;
   esac
 done
@@ -193,15 +291,30 @@ setup_nvm() {
 install_node_via_nvm() {
   if ! setup_nvm; then
     info "nvm не найден — устанавливаю nvm (user-level, без sudo)..."
-    local nvm_install_url="https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh"
-    if command -v curl >/dev/null 2>&1; then
-      curl -fsSL "$nvm_install_url" | bash || return 1
-    elif command -v wget >/dev/null 2>&1; then
-      wget -qO- "$nvm_install_url" | bash || return 1
-    else
-      warn "нет curl/wget — не могу установить nvm"
+    local nvm_tmp nvm_actual
+    nvm_tmp="$(mktemp "${TMPDIR:-/tmp}/synth-nvm-install.XXXXXX" 2>/dev/null)" || {
+      warn "не удалось создать временный файл для установщика nvm"
+      return 1
+    }
+    chmod 700 "$nvm_tmp" 2>/dev/null || true
+    # Качаем в файл (не pipe в интерпретатор) и сверяем закреплённый sha256.
+    if ! fetch_to_file "$NVM_INSTALL_URL" "$nvm_tmp" || [ ! -s "$nvm_tmp" ]; then
+      rm -f "$nvm_tmp"
+      warn "не удалось скачать установщик nvm: $NVM_INSTALL_URL"
       return 1
     fi
+    nvm_actual="$(sha256_of_file "$nvm_tmp")" || nvm_actual=""
+    if [ "$nvm_actual" != "$NVM_INSTALL_SHA256" ]; then
+      rm -f "$nvm_tmp"
+      warn "sha256 установщика nvm не совпал (ожидалось $NVM_INSTALL_SHA256, получено ${nvm_actual:-нет данных}) — отказываюсь исполнять"
+      return 1
+    fi
+    if ! bash "$nvm_tmp"; then
+      rm -f "$nvm_tmp"
+      warn "установщик nvm завершился с ошибкой"
+      return 1
+    fi
+    rm -f "$nvm_tmp"
     # После установки nvm нужно перечитать nvm.sh в текущей сессии.
     setup_nvm || return 1
   fi
@@ -215,16 +328,72 @@ install_node_via_nvm() {
   have_node_required
 }
 
-# Загрузка URL в stdout: curl, иначе wget. Возвращает 1, если нет ни того, ни другого.
-fetch_to_stdout() {
-  local url="$1"
+# Загрузка URL в файл (curl -o, wget -O): без pipe в интерпретатор.
+# Возвращает 1, если нет ни curl, ни wget, либо загрузка не удалась.
+fetch_to_file() {
+  local url="$1" dest="$2"
   if command -v curl >/dev/null 2>&1; then
-    curl -fsSL "$url"
+    curl -fsSL -o "$dest" "$url"
   elif command -v wget >/dev/null 2>&1; then
-    wget -qO- "$url"
+    wget -q -O "$dest" "$url"
   else
     return 1
   fi
+}
+
+# sha256 файла в hex (нижний регистр); 1 — нет доступного инструмента.
+sha256_of_file() {
+  local file="$1" out=""
+  if command -v sha256sum >/dev/null 2>&1; then
+    out="$(sha256sum "$file" 2>/dev/null | awk '{print $1}')" || out=""
+  elif command -v shasum >/dev/null 2>&1; then
+    out="$(shasum -a 256 "$file" 2>/dev/null | awk '{print $1}')" || out=""
+  elif command -v openssl >/dev/null 2>&1; then
+    out="$(openssl dgst -sha256 "$file" 2>/dev/null | awk '{print $NF}')" || out=""
+  fi
+  [ -n "$out" ] || return 1
+  printf '%s' "$out" | tr 'A-F' 'a-f'
+}
+
+# Установщик NodeSource: скачиваем в файл и проверяем форму — непустой
+# текстовый shell-скрипт с shebang и упоминанием nodesource.
+# Известный остаточный риск: закрепить sha256 setup_NN.x нельзя — файл по
+# этому URL меняется upstream (обновления репозитория NodeSource), сверка
+# по фиксированному хешу ломала бы установку; проверка целостности по
+# подписи/контрольной сумме на стороне NodeSource недоступна.
+run_nodesource_setup() {
+  local url="$1" setup_file first_line
+  setup_file="$(mktemp "${TMPDIR:-/tmp}/synth-nodesource.XXXXXX" 2>/dev/null)" || {
+    warn "не удалось создать временный файл для установщика NodeSource"
+    return 1
+  }
+  chmod 700 "$setup_file" 2>/dev/null || true
+  if ! fetch_to_file "$url" "$setup_file" || [ ! -s "$setup_file" ]; then
+    rm -f "$setup_file"
+    warn "установщик NodeSource не скачан: $url"
+    return 1
+  fi
+  first_line="$(head -n 1 "$setup_file" 2>/dev/null || true)"
+  case "$first_line" in
+    \#\!*) ;;
+    *)
+      rm -f "$setup_file"
+      warn "скачанный файл NodeSource не начинается с shebang — не похож на shell-скрипт"
+      return 1 ;;
+  esac
+  if ! grep -qi 'nodesource' "$setup_file" 2>/dev/null; then
+    rm -f "$setup_file"
+    warn "скачанный файл NodeSource не содержит признаков скрипта NodeSource"
+    return 1
+  fi
+  # Без -E: окружение пользователя не должно попадать в root-скрипт.
+  if ! sudo bash "$setup_file"; then
+    rm -f "$setup_file"
+    warn "установщик NodeSource завершился с ошибкой"
+    return 1
+  fi
+  rm -f "$setup_file"
+  return 0
 }
 
 # NodeSource через sudo (только если sudo доступен). Возвращает 0 при успехе.
@@ -232,12 +401,11 @@ install_node_via_nodesource() {
   command -v sudo >/dev/null 2>&1 || return 1
   if command -v apt-get >/dev/null 2>&1; then
     info "Устанавливаю Node.js через NodeSource (apt, sudo)..."
-    # Без -E: окружение пользователя не должно попадать в root-скрипт.
-    fetch_to_stdout "https://deb.nodesource.com/setup_${NODE_MAJOR_REQUIRED}.x" | sudo bash - || return 1
+    run_nodesource_setup "https://deb.nodesource.com/setup_${NODE_MAJOR_REQUIRED}.x" || return 1
     sudo apt-get install -y nodejs || return 1
   elif command -v dnf >/dev/null 2>&1; then
     info "Устанавливаю Node.js через NodeSource (dnf, sudo)..."
-    fetch_to_stdout "https://rpm.nodesource.com/setup_${NODE_MAJOR_REQUIRED}.x" | sudo bash - || return 1
+    run_nodesource_setup "https://rpm.nodesource.com/setup_${NODE_MAJOR_REQUIRED}.x" || return 1
     sudo dnf install -y nodejs || return 1
   else
     return 1
@@ -985,6 +1153,30 @@ main() {
   info "откройте новый) — PATH настраивается автоматически; в nvm-сценарии также"
   info "достаточно: source ~/.bashrc."
 }
+
+# --- проверка целостности самого установщика --------------------------------
+# --sha256 <hex> / SYNTH_INSTALL_SHA256: сверяем sha256 файла, из которого
+# исполняется установщик, ДО любых действий (установка, сервис, запись в профиль).
+verify_installer_integrity() {
+  [ -n "$SHA256_EXPECT" ] || return 0
+  case "$SHA256_EXPECT" in
+    *[!0-9a-fA-F]*)
+      die "некорректный ожидаемый sha256: '$SHA256_EXPECT' (нужно 64 hex-символа)" ;;
+  esac
+  [ "${#SHA256_EXPECT}" -eq 64 ] || die "некорректный ожидаемый sha256: '$SHA256_EXPECT' (нужно 64 hex-символа)"
+  local expected actual
+  expected="$(printf '%s' "$SHA256_EXPECT" | tr 'A-F' 'a-f')"
+  if [ ! -f "$0" ] || [ ! -r "$0" ]; then
+    die "проверка --sha256/SYNTH_INSTALL_SHA256 возможна только при запуске из файла (сохраните скрипт на диск и запустите sh install.sh --sha256 <hex>)"
+  fi
+  actual="$(sha256_of_file "$0")" || die "нет инструмента для sha256 (sha256sum/shasum/openssl) — проверка целостности невозможна"
+  if [ "$actual" != "$expected" ]; then
+    die "sha256 установщика не совпал (ожидалось $expected, получено $actual)"
+  fi
+  info "sha256 установщика подтверждён."
+}
+
+verify_installer_integrity
 
 # --- сохранение настроек существующего юнита/LaunchAgent ---------------------
 read_existing_settings

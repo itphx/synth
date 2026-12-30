@@ -335,20 +335,23 @@ export function createGitRoutes(
     const denied = checkServiceProjectProjection(c, id);
     if (denied) return denied;
     c.set(GIT_PROJECT_ID_CONTEXT_KEY as never, id as never);
+    // Порядок ответов единый (404→403→409): сначала `authorize` (право на проект),
+    // затем архив (только write) — не-участник архивного проекта получает 403, а не 409.
+    const authorize = kind === 'read'
+      ? (opts.authorizeRead ?? opts.authorizeProject)
+      : opts.authorizeProject;
+    if (authorize) {
+      const allowed = await authorize(c, id).catch(() => false);
+      if (!allowed) return forbidden(c);
+    }
     // PROP-154: архив проекта — read-only. Реестр репозиториев пишется через
     // `projectStore.save` в обход `mutate` (шов хранения не сработает), поэтому
-    // проверка архива — здесь, до RBAC-колбэка и до записи (только write).
+    // проверка архива — здесь, после RBAC-колбэка и до записи (только write).
     if (kind === 'write') {
       const project = await projectStore.load(id).catch(() => null);
       const archived = projectArchivedError(project);
       if (archived) return c.json(archived.body, archived.status);
     }
-    const authorize = kind === 'read'
-      ? (opts.authorizeRead ?? opts.authorizeProject)
-      : opts.authorizeProject;
-    if (!authorize) return next();
-    const allowed = await authorize(c, id).catch(() => false);
-    if (!allowed) return forbidden(c);
     return next();
   };
 

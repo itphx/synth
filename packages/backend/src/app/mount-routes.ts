@@ -1211,7 +1211,7 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
   ));
 
   // ADR-086 §5: установка пакетов (скиллы/MCP/агенты/пайплайны) и реестр установок. Managed RBAC:
-  // установка — ADMIN или service-key со scope `automation:install`; одобрение и снятие — **только ADMIN**.
+  // установка и снятие — ADMIN или service-key со scope `automation:install`; одобрение — **только ADMIN**.
   app.route('/api/v2/packs', createPacksRoutes(
     { requireAuth: auth.requireAuth },
     {

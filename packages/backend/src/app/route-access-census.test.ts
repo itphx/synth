@@ -111,7 +111,6 @@ const OWNERSHIP_GUARDS = new Set<string>([
   G_MCP_REGISTRY_ENTRY,
   G_OWNER,
 ]);
-
 // ---------------------------------------------------------------------------
 // Реестр динамических маршрутов
 // ---------------------------------------------------------------------------
@@ -147,11 +146,12 @@ function r(
  * получает 404 `ADDON_UI_NOT_FOUND` (fail-closed до форварда).
  */
 const ADDON_UI_PARAM_ROUTES: readonly ParamRoute[] = [
-  '/api/v2/addons/:name/ui',
-  '/api/v2/addons/:name/ui/*',
-].flatMap((path) =>
-  ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].map((method) => r(method, path, G_AUTH, [404])),
-);
+  ...['/api/v2/addons/:name/ui', '/api/v2/addons/:name/ui/*'].flatMap((path) =>
+    ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].map((method) => r(method, path, G_AUTH, [404])),
+  ),
+  // PROP-165: выдача панельного токена (`synth_uipt_…`) — cookie-сессия, не ADMIN.
+  r('POST', '/api/v2/addons/:name/ui-session', G_AUTH, [404]),
+];
 
 /**
  * ADR-166 §5: каталог UI-панелей аддонов — **статический** маршрут (без `:param`),

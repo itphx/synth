@@ -1,10 +1,23 @@
 // PROP-165 §3–4: вкладка `addon-panel` — UI-панель аддона в рабочей области.
 //
-// Панель встраивается iframe'ом под прокси Synth (`/api/v2/addons/:name/ui/*`,
-// same-origin), контекст и тема доходят по postMessage-мосту v1
-// (`lib/addonBridge.ts`). Перед показом iframe аддон проверяется обычным GET
-// (хэш в запрос не попадает): недоступный аддон показывает карточку ошибки с
-// «Повторить» и «Открыть в новой вкладке», а не пустой/битый iframe.
+// Панель встраивается iframe'ом под прокси Synth (`/api/v2/addons/:name/ui/*`),
+// контекст и тема доходят по postMessage-мосту v1 (`lib/addonBridge.ts`).
+//
+// Безопасность: iframe работает в `sandbox` **без** `allow-same-origin` — у
+// панели opaque origin (`'null'`), она не видит DOM/cookie Synth. Cookie
+// сессии в такую панель не уходят, поэтому доступ к прокси UI аддона идёт по
+// короткоживущему **панельному токену** (`POST /api/v2/addons/:name/ui-session`):
+// iframe получает его в `synth:context.token` и шлёт в `Authorization: Bearer`
+// с `credentials: 'omit'` (прокси отвечает CORS `Access-Control-Allow-Origin:
+// null`). Токен продлевается до истечения (`expiresAt`): новый `synth:context`
+// уходит в уже открытый iframe.
+//
+// Перед показом iframe аддон проверяется обычным GET (хэш в запрос не
+// попадает): недоступный аддон (или отказ выдачи токена) показывает карточку
+// ошибки с «Повторить» и «Открыть в новой вкладке», а не пустой/битый iframe.
+// Успешный результат проверки кэшируется по ключу панели/контекста
+// (`lib/addonAvailabilityCache.ts`) — возврат к вкладке рисует iframe сразу, а
+// проверка идёт фоном (без мерцания «Проверка доступности аддона…»).
 //
 // ADR-166 §3: метаданные панели (имя/подпись/путь/скоуп и признак заданного
 // адреса UI) берутся из узкого каталога `GET /addons/ui-catalog`, доступного
@@ -27,7 +40,16 @@ import {
   createAddonBridge,
   resolveAddonTheme,
   scopeAddonContext,
+  type AddonBridge,
 } from '@/lib/addonBridge'
+import {
+  isAddonCheckReady,
+  markAddonCheckFailed,
+  markAddonCheckReady,
+  syncAddonCheckCatalog,
+} from '@/lib/addonAvailabilityCache'
+import { synthApi } from '@/lib/api/synthApi'
+import type { AddonUiCatalogEntry, AddonUiSession, PackUiPanel } from '@/lib/api/packs'
 import { useInstanceCapabilitiesStore } from '@/stores/instanceCapabilitiesStore'
 import { sessionChatTab } from '@/lib/chatTabs'
 import { openFileTab } from '@/lib/fileTabs'
@@ -35,6 +57,35 @@ import { useUIStore, type CenterTab } from '@/stores/useUIStore'
 import { useSessionsStore } from '@/stores/sessionsStore'
 import { Button } from '../ui/button'
 import { Icon } from '../icon/Icon'
+
+/** За сколько до истечения панельного токена запрашивается новый. */
+const TOKEN_RENEW_LEAD_MS = 5 * 60_000
+/** Минимальная пауза до продления (защита от цикла на почти истёкшем токене). */
+const TOKEN_RENEW_MIN_DELAY_MS = 30_000
+/** Повтор после ошибки продления: прежний токен ещё может быть жив. */
+const TOKEN_RENEW_RETRY_MS = 60_000
+
+/**
+ * Ключ проверки доступности панели: пак/панель/скоуп/проект/сессия.
+ * Тема и устройство в ключ не входят — их смена iframe не перезагружает
+ * (тема уходит мостом `synth:theme`).
+ */
+function buildCheckKey(
+  pack: AddonUiCatalogEntry | undefined,
+  panel: PackUiPanel | undefined,
+  projectId: string | undefined,
+  sessionId: string | undefined,
+): string {
+  return [
+    pack?.name ?? '',
+    pack?.configured ? '1' : '0',
+    panel?.id ?? '',
+    panel?.path ?? '/',
+    panel?.scope ?? 'global',
+    projectId ?? '',
+    sessionId ?? '',
+  ].join('|')
+}
 
 /** Карточка состояния панели (ошибка/недоступность/не найден пак). */
 function PanelNotice({ testId, text, children }: { testId: string; text: string; children?: ReactNode }) {
@@ -72,35 +123,58 @@ export function AddonPanelTab({ tab }: { tab: CenterTab }) {
   const projectId = tab.data.projectId ?? active.projectId ?? selectedProjectId ?? undefined
   const sessionId = tab.data.sessionId
   const scope = panel?.scope ?? 'global'
+  const configured = Boolean(pack && panel && pack.configured)
 
-  const [phase, setPhase] = useState<'checking' | 'ready' | 'error'>('checking')
-  const [panelUrl, setPanelUrl] = useState<string | null>(null)
-  /** URL для новой вкладки: hosted-режим без `embed` (не iframe). */
-  const [externalUrl, setExternalUrl] = useState<string | null>(null)
+  // Перечитанный каталог UI-панелей инвалидирует кэш проверок — обязательно до
+  // первого чтения кэша (порядок хуков: memo раньше useState).
+  useMemo(() => syncAddonCheckCatalog(catalog), [catalog])
+
+  // Ключ проверки — только идентичность панели/контекста.
+  const checkKey = buildCheckKey(pack, panel, projectId, sessionId)
+
+  // Известная готовая панель — сразу `ready`: iframe рисуется без ожидания,
+  // проверка идёт фоном (в `checking` UI не возвращается, ошибка — `error`).
+  const [phase, setPhase] = useState<'checking' | 'ready' | 'error'>(() =>
+    configured && isAddonCheckReady(checkKey) ? 'ready' : 'checking',
+  )
   const iframeRef = useRef<HTMLIFrameElement>(null)
+  /** Мост живого iframe (нужен для продления токена — повторный `synth:context`). */
+  const bridgeRef = useRef<AddonBridge | null>(null)
+  /** Текущий панельный токен (уходит iframe в `synth:context.token`). */
+  const tokenRef = useRef<string | null>(null)
+  /** Таймер продления панельного токена. */
+  const renewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  /** Компонент смонтирован: ответы после unmount игнорируются. */
+  const mountedRef = useRef(true)
   /** Номер последней проверки: ответ устаревшего запроса игнорируется. */
   const checkSeq = useRef(0)
 
-  const configured = Boolean(pack && panel && pack.configured)
+  const clearRenewTimer = useCallback(() => {
+    if (renewTimerRef.current !== null) {
+      clearTimeout(renewTimerRef.current)
+      renewTimerRef.current = null
+    }
+  }, [])
 
-  /** Проверка доступности аддона обычным GET (перед показом iframe). */
-  const runCheck = useCallback(async () => {
-    if (!pack || !panel || !pack.configured) return
-    const seq = ++checkSeq.current
-    setPhase('checking')
+  /**
+   * URL iframe и hosted-страницы («Открыть в новой вкладке»). Строятся на момент
+   * запуска проверки (и в начальном состоянии — синхронно): смена темы вживую
+   * iframe не перезагружает (тема уходит мостом `synth:theme`).
+   */
+  const buildUrls = useCallback((): { iframe: string | null; external: string | null } => {
+    if (!pack || !panel || !pack.configured) return { iframe: null, external: null }
     const theme = resolveAddonTheme()
     const device = getDeviceType()
     const scope_ = panel.scope ?? 'global'
-    const url = buildAddonPanelUrl(pack.name, panel.path, {
-      theme,
-      device,
-      scope: scope_,
-      projectId,
-      sessionId,
-    })
-    setPanelUrl(url)
-    setExternalUrl(
-      buildAddonPanelUrl(pack.name, panel.path, {
+    return {
+      iframe: buildAddonPanelUrl(pack.name, panel.path, {
+        theme,
+        device,
+        scope: scope_,
+        projectId,
+        sessionId,
+      }),
+      external: buildAddonPanelUrl(pack.name, panel.path, {
         theme,
         device,
         scope: scope_,
@@ -108,36 +182,121 @@ export function AddonPanelTab({ tab }: { tab: CenterTab }) {
         sessionId,
         embed: false,
       }),
-    )
+    }
+  }, [pack, panel, projectId, sessionId])
+
+  const [panelUrl, setPanelUrl] = useState<string | null>(() => buildUrls().iframe)
+  /** URL для новой вкладки: hosted-режим без `embed` (не iframe). */
+  const [externalUrl, setExternalUrl] = useState<string | null>(() => buildUrls().external)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      clearRenewTimer()
+    }
+  }, [clearRenewTimer])
+
+  /** Запрос панельного токена; `null` — отказ выдачи (карточка ошибки). */
+  const requestToken = useCallback(async (name: string): Promise<AddonUiSession | null> => {
+    try {
+      const session = await synthApi.createAddonUiSession(name)
+      if (!session || typeof session.token !== 'string' || session.token.length === 0) return null
+      return session
+    } catch {
+      return null
+    }
+  }, [])
+
+  /** Запланировать продление токена по `expiresAt` (за `TOKEN_RENEW_LEAD_MS`). */
+  const scheduleRenew = useCallback(
+    (name: string, expiresAt: string) => {
+      clearRenewTimer()
+      const at = Date.parse(expiresAt)
+      if (!Number.isFinite(at)) return
+      const delay = Math.max(at - Date.now() - TOKEN_RENEW_LEAD_MS, TOKEN_RENEW_MIN_DELAY_MS)
+      renewTimerRef.current = setTimeout(() => {
+        void renewTokenRef.current(name)
+      }, delay)
+    },
+    [clearRenewTimer],
+  )
+
+  /** Продление: новый токен + повторный `synth:context` в уже открытый iframe. */
+  const renewToken = useCallback(
+    async (name: string) => {
+      // Номер проверки на старте: если за время запроса сменилась панель/контекст,
+      // ответ устарел (токен чужого пака в iframe не уйдёт).
+      const seq = checkSeq.current
+      const session = await requestToken(name)
+      if (!mountedRef.current || seq !== checkSeq.current) return
+      if (!session) {
+        // Прежний токен ещё может быть жив — повторим позже, iframe не трогаем.
+        renewTimerRef.current = setTimeout(() => {
+          void renewTokenRef.current(name)
+        }, TOKEN_RENEW_RETRY_MS)
+        return
+      }
+      tokenRef.current = session.token
+      // Мост шлёт `synth:context` только после `synth:hello` панели: если он
+      // ещё не пришёл, свежий токен уйдёт с самим `hello`.
+      bridgeRef.current?.sendContext()
+      scheduleRenew(name, session.expiresAt)
+    },
+    [requestToken, scheduleRenew],
+  )
+  const renewTokenRef = useRef(renewToken)
+  renewTokenRef.current = renewToken
+
+  /** Проверка доступности аддона + выдача панельного токена (перед показом iframe). */
+  const runCheck = useCallback(async () => {
+    if (!pack || !panel || !pack.configured) return
+    const seq = ++checkSeq.current
+    const key = buildCheckKey(pack, panel, projectId, sessionId)
+    // Уже известный `ready` — iframe не прячем: перепроверка идёт фоном.
+    const knownReady = isAddonCheckReady(key)
+    setPhase(knownReady ? 'ready' : 'checking')
+    clearRenewTimer()
+    const urls = buildUrls()
+    setPanelUrl(urls.iframe)
+    setExternalUrl(urls.external)
+    if (!urls.iframe) return
     try {
       // Хэш (`#/drafts`) в HTTP-запрос не попадает — проверяем базу панели.
-      const response = await fetch(url, {
+      const response = await fetch(urls.iframe, {
         method: 'GET',
         credentials: 'same-origin',
         headers: { Accept: 'text/html' },
       })
       if (seq !== checkSeq.current) return
-      setPhase(response.ok ? 'ready' : 'error')
+      if (!response.ok) {
+        markAddonCheckFailed(key)
+        setPhase('error')
+        return
+      }
+      const session = await requestToken(pack.name)
+      if (seq !== checkSeq.current) return
+      if (!session) {
+        markAddonCheckFailed(key)
+        setPhase('error')
+        return
+      }
+      tokenRef.current = session.token
+      markAddonCheckReady(key)
+      setPhase('ready')
+      // Iframe мог уже загрузиться и поздороваться (`synth:hello`) до ответа
+      // проверки — токен доезжает повторным `synth:context` (до `hello` — no-op).
+      bridgeRef.current?.sendContext()
+      scheduleRenew(pack.name, session.expiresAt)
     } catch {
       if (seq !== checkSeq.current) return
+      markAddonCheckFailed(key)
       setPhase('error')
     }
-  }, [pack, panel, projectId, sessionId])
+  }, [pack, panel, projectId, sessionId, buildUrls, requestToken, scheduleRenew, clearRenewTimer])
 
   const runCheckRef = useRef(runCheck)
   runCheckRef.current = runCheck
-
-  // Ключ проверки — только идентичность панели/контекста: смена темы вживую
-  // iframe не перезагружает (тема уходит мостом `synth:theme`).
-  const checkKey = [
-    pack?.name ?? '',
-    pack?.configured ? '1' : '0',
-    panel?.id ?? '',
-    panel?.path ?? '/',
-    panel?.scope ?? 'global',
-    projectId ?? '',
-    sessionId ?? '',
-  ].join('|')
 
   useEffect(() => {
     if (!configured) {
@@ -204,6 +363,7 @@ export function AddonPanelTab({ tab }: { tab: CenterTab }) {
       getContext: () => {
         // Версия хоста — только если мета уже загружена (без нового запроса).
         const hostVersion = useInstanceCapabilitiesStore.getState().capabilities?.version
+        const token = tokenRef.current
         return scopeAddonContext(
           scope,
           {
@@ -212,6 +372,9 @@ export function AddonPanelTab({ tab }: { tab: CenterTab }) {
             theme: resolveAddonTheme(),
             locale: useI18nStore.getState().locale,
             device: getDeviceType(),
+            // Панельный токен: sandboxed iframe шлёт его в `Authorization: Bearer`
+            // к прокси UI аддона (cookie сессии у него нет).
+            ...(token ? { token } : {}),
           },
           { projectId, sessionId },
         )
@@ -219,6 +382,7 @@ export function AddonPanelTab({ tab }: { tab: CenterTab }) {
       onNavigate: handleNavigate,
       onToast: handleToast,
     })
+    bridgeRef.current = bridge
     const observer = new MutationObserver(() => bridge.setTheme(resolveAddonTheme()))
     observer.observe(document.documentElement, {
       attributes: true,
@@ -227,6 +391,7 @@ export function AddonPanelTab({ tab }: { tab: CenterTab }) {
     return () => {
       observer.disconnect()
       bridge.dispose()
+      if (bridgeRef.current === bridge) bridgeRef.current = null
     }
   }, [phase, panelUrl, panel, pack, scope, projectId, sessionId, handleNavigate, handleToast])
 
@@ -309,7 +474,11 @@ export function AddonPanelTab({ tab }: { tab: CenterTab }) {
       title={panel.title}
       className="h-full w-full border-0 bg-background"
       data-testid="addon-panel-iframe"
-      allow="clipboard-read; clipboard-write; fullscreen"
+      // sandbox без `allow-same-origin`: opaque origin `'null'` — панель не видит
+      // DOM/cookie Synth; доступ к прокси UI аддона — по панельному токену.
+      sandbox="allow-scripts allow-forms allow-popups allow-modals allow-downloads"
+      // `clipboard-read` не выдаём: читать буфер обмена панели незачем.
+      allow="clipboard-write; fullscreen"
     />
   )
 }

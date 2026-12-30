@@ -223,6 +223,23 @@ export interface AddonUiCatalogResponse {
   packs: AddonUiCatalogEntry[]
 }
 
+/**
+ * Ответ `POST /api/v2/addons/:name/ui-session` — панельный токен для iframe
+ * панели аддона.
+ *
+ * iframe панели живёт в `sandbox` **без** `allow-same-origin` (opaque origin
+ * `'null'`): cookie сессии он не отправляет, поэтому запросы к прокси
+ * `/api/v2/addons/:name/ui/*` идут с `Authorization: Bearer <token>` и
+ * `credentials: 'omit'` (CORS прокси: `Access-Control-Allow-Origin: null`).
+ * Значение токена в UI никуда, кроме моста, не попадает (в DOM/логах — нет).
+ */
+export interface AddonUiSession {
+  /** Панельный токен (`synth_uipt_…`), действует до `expiresAt`. */
+  token: string
+  /** ISO-время истечения токена. */
+  expiresAt: string
+}
+
 /** Ответ `POST /api/v2/packs/:name/approve` — результат фактической установки. */
 export interface PackApprovalResult {
   installed: boolean
@@ -242,6 +259,20 @@ export const packsApi = {
   async getAddonUiCatalog(): Promise<AddonUiCatalogEntry[]> {
     const response = await fetchJSON<AddonUiCatalogResponse>(`${BASE_URL}/addons/ui-catalog`)
     return response.packs ?? []
+  },
+
+  /**
+   * `POST /api/v2/addons/:name/ui-session` — панельный токен для iframe
+   * панели (cookie-auth). Ошибки — как у прокси UI аддона: 404
+   * `ADDON_UI_NOT_FOUND` (адрес UI не задан), 403 (service-key с
+   * `allowedProjects`). Токен запрашивается перед показом iframe и продлевается
+   * до истечения (`AddonPanelTab`).
+   */
+  async createAddonUiSession(packName: string): Promise<AddonUiSession> {
+    return fetchJSON<AddonUiSession>(
+      `${BASE_URL}/addons/${encodeURIComponent(packName)}/ui-session`,
+      { method: 'POST' },
+    )
   },
 
   // --- ADR-086 §5: реестр установок пакетов расширений ---

@@ -2,6 +2,16 @@
 
 > 🌐 **English** · [Russian](../API_V2.md)
 
+> ⚠️ RU-версия обновлена 2026-12-30 (аудит 0.14.12 — UI-панели аддонов): **перевод отстаёт** — в
+> RU §5.49 добавлен роут `POST /api/v2/addons/:name/ui-session` (capability-токен панели
+> `synth_uipt_…`, TTL 3600 с, привязка к паку и пользователю), аутентификация прокси —
+> cookie-сессия **или** панельный токен, CORS только для `Origin: null` (preflight `OPTIONS`
+> до guard, без `Access-Control-Allow-Credentials`), строгий `Location` (иначе `502
+> ADDON_UI_UNAVAILABLE`), нормализация остатка пути до неподвижной точки, `token?` в
+> `synth:context`; в §5.33 — непустой `secretValues` только ADMIN у `POST /packs` и
+> `POST /packs/:name/approve` (`403 FORBIDDEN` прочим, включая `automation:install`) (в
+> EN-файле этих разделов нет).
+
 > ⚠️ RU-версия обновлена 2026-12-29 (ADR-166 §5 — рейки панелей): **перевод отстаёт** — в RU
 > §5.47 (`user-settings`) добавлено поле `addon_rail_pins` (закрепления UI-панелей аддонов на
 > рейках: форма `{pack, panel, side: 'left'|'right'|'none'}`, строгая валидация, семантика замены,

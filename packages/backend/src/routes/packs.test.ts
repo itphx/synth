@@ -200,6 +200,45 @@ describe('Packs API Routes (backend) — RBAC (ADR-052/ADR-086 §5)', () => {
     expect(allowed.status).toBe(201);
   });
 
+  it('ADR-164: secretValues в установке — только ADMIN (service-key automation:install → 403)', async () => {
+    const secretManifest = {
+      ...MANIFEST,
+      provides: {
+        ...MANIFEST.provides,
+        mcp: [
+          {
+            name: 'media-gateway',
+            transport: 'http',
+            port: 8080,
+            path: '/mcp',
+            auth: { kind: 'secret', secretName: 'mcp-token' },
+          },
+        ],
+      },
+    };
+    const body = JSON.stringify({
+      manifest: secretManifest,
+      files: FILES,
+      secretValues: { 'mcp-token': 'tok-1' },
+    });
+    const scopedApp = createTestApp(createMockKit(null, ['automation:install']));
+    const denied = await scopedApp.request('/api/v2/packs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body,
+    });
+    expect(denied.status).toBe(403);
+    expect(((await denied.json()) as ApiErrorBody).error.code).toBe('FORBIDDEN');
+
+    const adminApp = createTestApp(createMockKit({ id: 'admin', roles: ['ADMIN'] }));
+    const ok = await adminApp.request('/api/v2/packs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body,
+    });
+    expect(ok.status).toBe(201);
+  });
+
   it('PROP-165: PUT /:name/ui-base-url — только ADMIN (uiGuard по умолчанию = approveGuard)', async () => {
     const adminApp = createTestApp(createMockKit({ id: 'admin', roles: ['ADMIN'] }));
     await adminApp.request('/api/v2/packs', {

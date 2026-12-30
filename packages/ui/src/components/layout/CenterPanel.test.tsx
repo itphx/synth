@@ -55,9 +55,16 @@ vi.mock('../processes/BlockingLogTab', () => ({
   BlockingLogTab: () => <div data-testid="blocking-log-tab" />,
 }))
 vi.mock('../chat/search/ChatSearchLayer', () => ({ ChatSearchLayer: () => null }))
-// Вкладка аддона несёт iframe: проверяется фокус внутри iframe (pane-strict).
+// Вкладка аддона несёт iframe: проверяется фокус внутри iframe (pane-strict)
+// и keep-alive такой вкладки в секции (iframe остаётся в DOM при переключении).
+const addonMounts = vi.hoisted(() => ({ count: 0 }))
 vi.mock('../addon/AddonPanelTab', () => ({
-  AddonPanelTab: () => <iframe title="addon" data-testid="addon-iframe" />,
+  AddonPanelTab: ({ tab }: { tab: { id: string; title: string } }) => {
+    React.useEffect(() => {
+      addonMounts.count += 1
+    }, [])
+    return <iframe title={tab.title} data-testid={`addon-iframe-${tab.id}`} />
+  },
 }))
 
 import { I18nProvider, useI18nStore } from '@/lib/i18n'
@@ -278,5 +285,118 @@ describe('CenterPanel — фокус секции и подсветка акти
   it('showActiveHighlight=false (телефон) отключает подсветку', async () => {
     const container = await renderPanel('pane-1', false)
     expect(container.querySelectorAll('[data-pane-active-highlight]')).toHaveLength(0)
+  })
+})
+
+describe('CenterPanel — keep-alive вкладок addon-panel', () => {
+  beforeEach(() => {
+    addonMounts.count = 0
+    useUIStore.setState({
+      centerTabs: [addon('x', 'Addon X'), addon('y', 'Addon Y')],
+      centerPanes: [{ id: 'pane-1', tabIds: ['x', 'y'], activeTabId: 'x' }],
+      activePaneId: 'pane-1',
+      activeCenterTabId: 'x',
+    })
+  })
+
+  it('переключение двух addon-panel вкладок не размонтирует скрытую (iframe остаётся в DOM)', async () => {
+    const container = await renderPanel('pane-1')
+    expect(container.querySelectorAll('iframe')).toHaveLength(2)
+    expect(addonMounts.count).toBe(2)
+    // Активная — видима (`display: contents`), неактивная — скрыта (`hidden`).
+    expect(container.querySelector('[data-keepalive-tab="x"]')?.className).toContain('contents')
+    expect(container.querySelector('[data-keepalive-tab="y"]')?.className).toContain('hidden')
+
+    await act(async () => {
+      useUIStore.getState().setActiveCenterTab('y')
+    })
+
+    expect(container.querySelectorAll('iframe')).toHaveLength(2)
+    expect(container.querySelector('[data-keepalive-tab="x"]')?.className).toContain('hidden')
+    expect(container.querySelector('[data-keepalive-tab="y"]')?.className).toContain('contents')
+    // Переключение — только смена видимости: iframe не пересоздавались.
+    expect(addonMounts.count).toBe(2)
+
+    // Обратно — тоже без перемонтирования.
+    await act(async () => {
+      useUIStore.getState().setActiveCenterTab('x')
+    })
+    expect(container.querySelectorAll('iframe')).toHaveLength(2)
+    expect(addonMounts.count).toBe(2)
+  })
+
+  it('addon-panel вкладка остаётся смонтированной рядом с обычной (chat) вкладкой', async () => {
+    useUIStore.setState({
+      centerTabs: [chat('a', 'Chat A'), addon('x', 'Addon X')],
+      centerPanes: [{ id: 'pane-1', tabIds: ['a', 'x'], activeTabId: 'a' }],
+      activePaneId: 'pane-1',
+      activeCenterTabId: 'a',
+    })
+    const container = await renderPanel('pane-1')
+    expect(container.querySelector('[data-testid="chat-tab"]')?.textContent).toBe('Chat A')
+    // Скрытый iframe аддона уже в DOM.
+    expect(container.querySelectorAll('iframe')).toHaveLength(1)
+    expect(container.querySelector('[data-keepalive-tab="x"]')?.className).toContain('hidden')
+
+    await act(async () => {
+      useUIStore.getState().setActiveCenterTab('x')
+    })
+    // chat-вкладка (не keep-alive) размонтируется, как и раньше.
+    expect(container.querySelector('[data-testid="chat-tab"]')).toBeNull()
+    expect(container.querySelector('[data-keepalive-tab="x"]')?.className).toContain('contents')
+    expect(addonMounts.count).toBe(1)
+
+    await act(async () => {
+      useUIStore.getState().setActiveCenterTab('a')
+    })
+    expect(container.querySelector('[data-testid="chat-tab"]')?.textContent).toBe('Chat A')
+    expect(container.querySelectorAll('iframe')).toHaveLength(1)
+    expect(addonMounts.count).toBe(1)
+  })
+
+  it('обычные вкладки (не addon-panel) ведут себя как раньше: рендерится только активная', async () => {
+    useUIStore.setState({
+      centerTabs: [chat('a', 'Chat A'), chat('b', 'Chat B')],
+      centerPanes: [{ id: 'pane-1', tabIds: ['a', 'b'], activeTabId: 'a' }],
+      activePaneId: 'pane-1',
+      activeCenterTabId: 'a',
+    })
+    const container = await renderPanel('pane-1')
+    expect(container.querySelectorAll('[data-testid="chat-tab"]')).toHaveLength(1)
+    expect(container.querySelector('[data-testid="chat-tab"]')?.textContent).toBe('Chat A')
+
+    await act(async () => {
+      useUIStore.getState().setActiveCenterTab('b')
+    })
+    expect(container.querySelectorAll('[data-testid="chat-tab"]')).toHaveLength(1)
+    expect(container.querySelector('[data-testid="chat-tab"]')?.textContent).toBe('Chat B')
+    // Keep-alive обёрток нет.
+    expect(container.querySelectorAll('[data-keepalive-tab]')).toHaveLength(0)
+  })
+
+  it('закрытие addon-panel вкладки размонтирует её (keep-alive ≠ вечная жизнь)', async () => {
+    const container = await renderPanel('pane-1')
+    expect(container.querySelectorAll('iframe')).toHaveLength(2)
+
+    await act(async () => {
+      useUIStore.getState().closeTab('y')
+    })
+    expect(container.querySelectorAll('iframe')).toHaveLength(1)
+    expect(container.querySelector('[data-keepalive-tab="y"]')).toBeNull()
+  })
+
+  it('вкладка другой секции не рендерится в этой (keep-alive в пределах своей секции)', async () => {
+    useUIStore.setState({
+      centerTabs: [chat('a', 'Chat A'), addon('x', 'Addon X')],
+      centerPanes: [
+        { id: 'pane-1', tabIds: ['a'], activeTabId: 'a' },
+        { id: 'pane-2', tabIds: ['x'], activeTabId: 'x' },
+      ],
+      activePaneId: 'pane-1',
+      activeCenterTabId: 'a',
+    })
+    const container = await renderPanel('pane-1')
+    expect(container.querySelectorAll('iframe')).toHaveLength(0)
+    expect(container.querySelector('[data-keepalive-tab="x"]')).toBeNull()
   })
 })

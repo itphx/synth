@@ -10,7 +10,7 @@
  * | Сообщение            | Направление    | Поля                                         |
  * |----------------------|----------------|----------------------------------------------|
  * | `synth:hello`        | iframe → parent| `{ protocol }` — готов                       |
- * | `synth:context`      | parent → iframe| `{ host, embedded, base, hostVersion?, theme, locale, device, projectId?, sessionId? }` |
+ * | `synth:context`      | parent → iframe| `{ host, embedded, base, hostVersion?, theme, locale, device, projectId?, sessionId?, token? }` |
  * | `synth:theme`        | parent → iframe| `{ theme }` — смена темы вживую             |
  * | `synth:navigate`     | iframe → parent| `{ kind, id?, path? }` — навигация Synth     |
  * | `synth:toast`        | iframe → parent| `{ text, level }`                            |
@@ -20,6 +20,10 @@
  * Проверка на стороне Synth: `event.source === iframe.contentWindow`,
  * `event.origin === window.location.origin` (при прокси origin совпадает с
  * Synth — проверка `source` обязательна), версия протокола и zod-схема.
+ *
+ * `token?` — capability-токен панели (`synth_uipt_…`, выдаёт
+ * `POST /api/v2/addons/:name/ui-session`): нужен sandboxed-iframe
+ * (`Origin: null`, без cookie) для запросов к прокси UI-панели. Протокол — 1.
  */
 import { z } from 'zod';
 
@@ -86,6 +90,8 @@ export const addonBridgeContextMessageSchema = z
     device: addonBridgeDeviceSchema,
     projectId: z.string().min(1).max(128).optional(),
     sessionId: z.string().min(1).max(128).optional(),
+    // Capability-токен панели (`ui-session`): sandboxed-iframe шлёт его в прокси.
+    token: z.string().min(16).max(256).optional(),
   })
   .strict();
 export type AddonBridgeContextMessage = z.infer<typeof addonBridgeContextMessageSchema>;

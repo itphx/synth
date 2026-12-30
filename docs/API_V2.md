@@ -3585,9 +3585,9 @@ RBAC/скоуп и i18n задаются через `opts` (`readGuard`/`writeGu
 |---|---|---|---|---|
 | GET | `/api/v2/packs` | оба | ADMIN / auth | Список установок `{packs}`: имя, версия, `kind`, `status` (`active\|pending_approval\|disabled`), `requiresApproval`, `provides` (id'ы агентов/скиллов/MCP/пайплайнов), `installedBy`, `authority` (сводка контента полномочий — если пакет приносит `provides.authority`), `ui` (ADR-165 §1: нормализованный `provides.ui` — `{basePath, singleTab, panels}`; только если `panels.length > 0`), `uiBaseUrl` (ADR-165 §1: адрес стенда UI аддона — если задан), `secretBindings` (ADR-164: привязанные секреты — ссылки), `pendingSecretBindings` (ждут привязки) |
 | GET | `/api/v2/packs/:name` | оба | ADMIN / auth | Одна установка (включая сырой манифест и файлы пакета); `authority` — сводка контента полномочий; `ui`/`uiBaseUrl` — как в списке |
-| POST | `/api/v2/packs` | оба | ADMIN **или** scope `automation:install` | Установка: тело `{manifest, files, secretValues?, uiBaseUrl?}` (манифест + карта файлов пакета + **write-only** значения секретов `provides.mcp[].auth` — ADR-164, только для объявленных имён; в реестр/лог/ответ значения не попадают + `uiBaseUrl` — ADR-165 §1: адрес стенда UI аддона `http(s)` без завершающего `/`, `null`/`""` снимает поле, отсутствие при переустановке сохраняет прежнее значение; **поле `uiBaseUrl` в теле установки допускается только ADMIN** — scoped-кредит (`automation:install`, не ADMIN) с любым значением поля, включая `null`/`""`, получает **403** `{error: {code: 'FORBIDDEN', message}}` (без поля установка scoped-кредиту доступна как раньше); невалидно → 400 `VALIDATION_ERROR` со списком `problems`). Некорректный манифест → 400 `VALIDATION_ERROR` со списком `problems`; нехватка файлов → 400. → **201** `{installed: true, requiresApproval: false, name, version, provides, pendingSecretBindings?}`; пакет с capability-грантами, пайплайнами, расписаниями или **контентом полномочий** (`provides.authority`) → **202** `{installed: false, requiresApproval: true, authority?, …}` (фактическая установка **не** выполняется; `uiBaseUrl` сохраняется в записи `pending_approval` и не теряется при `approve`) |
+| POST | `/api/v2/packs` | оба | ADMIN **или** scope `automation:install` | Установка: тело `{manifest, files, secretValues?, uiBaseUrl?}` (манифест + карта файлов пакета + **write-only** значения секретов `provides.mcp[].auth` — ADR-164, только для объявленных имён; в реестр/лог/ответ значения не попадают + `uiBaseUrl` — ADR-165 §1: адрес стенда UI аддона `http(s)` без завершающего `/`, `null`/`""` снимает поле, отсутствие при переустановке сохраняет прежнее значение; **поле `uiBaseUrl` в теле установки допускается только ADMIN** — scoped-кредит (`automation:install`, не ADMIN) с любым значением поля, включая `null`/`""`, получает **403** `{error: {code: 'FORBIDDEN', message}}` (без поля установка scoped-кредиту доступна как раньше); **непустой `secretValues` — тоже только ADMIN** (`resolveInstallSecretValues`, ADR-164): scoped-кредит `automation:install` без роли ADMIN со значениями секретов получает **403** `FORBIDDEN` (значения создают instance-секрет vault); пустой или отсутствующий `secretValues` — не ошибка; невалидно → 400 `VALIDATION_ERROR` со списком `problems`). Некорректный манифест → 400 `VALIDATION_ERROR` со списком `problems`; нехватка файлов → 400. → **201** `{installed: true, requiresApproval: false, name, version, provides, pendingSecretBindings?}`; пакет с capability-грантами, пайплайнами, расписаниями или **контентом полномочий** (`provides.authority`) → **202** `{installed: false, requiresApproval: true, authority?, …}` (фактическая установка **не** выполняется; `uiBaseUrl` сохраняется в записи `pending_approval` и не теряется при `approve`) |
 | PUT | `/api/v2/packs/:name/ui-base-url` | оба | **только ADMIN** (`uiGuard`, по умолчанию = `approveGuard`) | ADR-165 §1: адрес стенда UI аддона. Тело `{uiBaseUrl: string \| null}`: `null` или пустая строка — снять поле; иначе `http(s)`-URL без пробелов/управляющих символов, без userinfo (`user:pass@`), query/hash, длина ≤ 512, нормализуется (завершающий `/` снимается). Невалидно → 400 `VALIDATION_ERROR`; пакет не установлен → 404 `NOT_FOUND`. → 200 — DTO записи (как `GET /:name`: запись + `authority` + `ui` + `uiBaseUrl`); публикует `packs.updated {action: 'update'}` |
-| POST | `/api/v2/packs/:name/approve` | оба | **только ADMIN** | Одобрение пакета в статусе `pending_approval` → 200 `{installed: true, authority?, authorityActivation?, pendingSecretBindings?, …}`; тело — необязательное `{secretValues?}` (ADR-164: значения секретов пакета, write-only); нет записи → 404; статус не `pending_approval` → 409 `CONFLICT` |
+| POST | `/api/v2/packs/:name/approve` | оба | **только ADMIN** | Одобрение пакета в статусе `pending_approval` → 200 `{installed: true, authority?, authorityActivation?, pendingSecretBindings?, …}`; тело — необязательное `{secretValues?}` (ADR-164: значения секретов пакета, write-only; **только ADMIN** — `resolveInstallSecretValues`, не-ADMIN вызывающий с непустым `secretValues` получает **403** `FORBIDDEN`); нет записи → 404; статус не `pending_approval` → 409 `CONFLICT` |
 | POST | `/api/v2/packs/:name/bind-secret` | оба | **только ADMIN** | ADR-164: привязка секрета vault к MCP-записи пакета: тело `{mcp, secretId? \| secretName?}` (instance-скоуп, секрет обязан быть `state: 'active'`). Запись реестра получает `auth: {kind:'secret', secretId, scope:'instance'}`, включается; привязка — в `secretBindings`, pending снимается. → 200 `{bound: true, name, mcp, secretId, secretName}`; секрет не найден → 404 `SECRET_NOT_FOUND`; `pending`/`revoked`/`expired` → 409 `SECRET_NOT_ACTIVE`; пакет/`mcp` не объявлены → 400/404 |
 | DELETE | `/api/v2/packs/:name` | оба | **ADMIN или scope `automation:install`** (ADR-164: пакет может откатить сам себя) | Снятие установки вместе с поставленными артефактами (агент + роль, скилл, MCP-запись, определение пайплайна, порождённые правила) → 204; идемпотентно (нет пакета — тоже 204). Из политики полномочий инстанса убираются **роли и привязки агентов**, принесённые пакетом (идемпотентно). **Пакетные секреты** (`secretBindings[].ownedByPack`) отзываются и удаляются; привязанный администратором «обычный» секрет остаётся |
 
@@ -3600,7 +3600,9 @@ RBAC/скоуп и i18n задаются через `opts` (`readGuard`/`writeGu
 **Секреты MCP-серверов пакета (ADR-164).** В манифесте `provides.mcp[].auth` —
 только **ссылка по имени**, значения там нет (инвариант 13):
 `{ kind: 'secret', secretName, secretKind?: 'token' | 'basic', header?, prefix? }` (для
-`transport: 'http'`). При установке `secretValues[secretName]` (write-only) → ядро заводит
+`transport: 'http'`). При установке `secretValues[secretName]` (write-only; **только ADMIN** —
+непустой `secretValues` от scoped-кредита `automation:install` без роли ADMIN даёт **403**
+`FORBIDDEN`, `resolveInstallSecretValues`) → ядро заводит
 (или ротирует) запись vault с каноническим именем `pack-<слаг>-<хеш8>-<secretName>` и ставит
 `config.auth = { kind: 'secret', secretId, scope: 'instance' }` (вариант A); если значения нет,
 но у установщика есть право на instance-секрет (ADMIN/LEAD) — привязывается существующая запись
@@ -5048,19 +5050,23 @@ in-memory и PostgreSQL (`documents(kind='model-group')`).
 ### 5.49 UI-панели аддонов — прокси `/api/v2/addons/:name/ui/*` и каталог `/api/v2/addons/ui-catalog` (оба, ADR-165 §1, ADR-166 §5)
 
 Прокси UI-панелей аддонов **через origin Synth**: панель аддона открывается в рабочей области
-same-origin iframe'ом (мост `postMessage`, ADR-165 §4), а его ресурсы отдаёт Synth по
-`/api/v2/addons/:name/ui` и `/api/v2/addons/:name/ui/*`. Единая core-фабрика
-`createAddonUiRoutes`; guard — `requireAuth` (**любой** аутентифицированный пользователь, **не**
-ADMIN: панель пользовательская; адрес и токен пака — под управлением ADMIN). В **managed**
-реестр паков `GET /api/v2/packs` закрыт ролью ADMIN, поэтому в v1 панели аддонов
-открываются из админ-раздела «Аддоны» (ADMIN), а сам прокси `/api/v2/addons/:name/ui/*`
-доступен любому аутентифицированному пользователю. Для рейки панелей (ADR-166 §5) есть
-отдельный узкий read-роут `GET /api/v2/addons/ui-catalog` — перечень UI-панелей активных
-аддонов любому аутентифицированному (см. ниже).
+iframe'ом в `sandbox` **без** `allow-same-origin` (opaque origin `'null'`; мост `postMessage`,
+ADR-165 §4), а его ресурсы отдаёт Synth по `/api/v2/addons/:name/ui` и
+`/api/v2/addons/:name/ui/*`. Единая core-фабрика `createAddonUiRoutes`. Аутентификация
+прокси — **cookie-сессия** (`requireAuth`, любой аутентифицированный пользователь, **не**
+ADMIN: панель пользовательская; адрес и токен пака — под управлением ADMIN) **или** панельный
+токен `Authorization: Bearer synth_uipt_…` (короткоживущий capability-токен панели для
+sandboxed-iframe: cookie в opaque origin не уходят; выдаёт
+`POST /api/v2/addons/:name/ui-session`). В **managed** реестр паков `GET /api/v2/packs` закрыт
+ролью ADMIN, поэтому в v1 панели аддонов открываются из админ-раздела «Аддоны» (ADMIN), а сам
+прокси `/api/v2/addons/:name/ui/*` доступен любому аутентифицированному пользователю. Для
+рейки панелей (ADR-166 §5) есть отдельный узкий read-роут `GET /api/v2/addons/ui-catalog` —
+перечень UI-панелей активных аддонов любому аутентифицированному (см. ниже).
 
 | Метод | Путь | Сборка | Guard | Назначение |
 |---|---|---|---|---|
-| GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS | `/api/v2/addons/:name/ui`, `/api/v2/addons/:name/ui/*` | оба | `requireAuth` | Прокси к UI аддона `uiBaseUrl` (+ `basePath` из `provides.ui`) |
+| GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS | `/api/v2/addons/:name/ui`, `/api/v2/addons/:name/ui/*` | оба | `requireAuth` **или** панельный токен (`Authorization: Bearer synth_uipt_…`) | Прокси к UI аддона `uiBaseUrl` (+ `basePath` из `provides.ui`) |
+| POST | `/api/v2/addons/:name/ui-session` | оба | `requireAuth` (только cookie-сессия; панельный токен не принимается) | Capability-токен панели для sandboxed-iframe: `{token: 'synth_uipt_…', expiresAt}` (TTL 3600 с, привязка к паку и пользователю, in-memory). Пакет не active / нет `ui` / `uiBaseUrl` не задан → **404** `ADDON_UI_NOT_FOUND`; нет пользователя в контексте → **401** `UNAUTHORIZED`; service-key с непустым `allowedProjects` → **403** `PROJECT_FORBIDDEN` |
 | GET | `/api/v2/addons/ui-catalog` | оба | `requireAuth` | ADR-166 §5: каталог UI-панелей **активных** аддонов для рейки панелей (любой аутентифицированный, **не** ADMIN): `{packs: [{name, version, configured, singleTab, panels: [{id, title, icon?, path, scope}]}]}`, сортировка по `name` |
 
 **Каталог UI-панелей (`GET /api/v2/addons/ui-catalog`, ADR-166 §5).** В managed реестр паков
@@ -5083,6 +5089,44 @@ instance-операция, `checkServiceProjectProjection(c)` без `projectId`
   в элементе, если не объявлен в манифесте.
 - Нет активных паков с панелями — `200 {packs: []}`.
 
+**Панельный токен (`POST /api/v2/addons/:name/ui-session`, ADR-165 §8).** Панель аддона
+встраивается в `sandbox` без `allow-same-origin` — у неё opaque origin (`'null'`), cookie
+Synth в её запросы не уходят. Поэтому окно Synth по cookie-сессии запрашивает короткоживущий
+capability-токен панели: `POST /api/v2/addons/:name/ui-session` → **200**
+`{token: 'synth_uipt_…', expiresAt: <ISO-8601>}` (32 случайных байта base64url с префиксом
+`synth_uipt_`, TTL **3600 с**, запись привязана к паку из пути и пользователю
+`userId`/`username`/`roles`). Хранилище — только в памяти процесса (фабрика роутов,
+`addon-ui-tokens.ts`; истёкшие записи чистятся при создании/проверке, предел 5000 записей с
+вытеснением самых старых). Токен уходит в iframe мостом `synth:context.token` (ADR-165 §4),
+панель шлёт его в прокси как `Authorization: Bearer synth_uipt_…` (UI продлевает токен до
+`expiresAt` повторным `synth:context`). Правила роута: guard — только `requireAuth`
+(панельный токен здесь **не** принимается); service-key с непустым `allowedProjects` —
+fail-closed `403 PROJECT_FORBIDDEN` (`checkServiceProjectProjection(c)` без `projectId`);
+пакет не установлен/не active/без `provides.ui`/`uiBaseUrl` не задан → **404**
+`ADDON_UI_NOT_FOUND`; пользователя нет в контексте → **401** `UNAUTHORIZED`.
+
+**Аутентификация прокси и CORS sandboxed-iframe (ADR-165 §8).** Прокси принимает
+**cookie-сессию** (`requireAuth`) **или** панельный токен `Authorization: Bearer synth_uipt_…`:
+токен обязан совпадать по `name` из пути и быть неистёкшим, контекст пользователя
+(`X-Synth-User`/`X-Synth-Roles` форвард-заголовков) восстанавливается из записи; невалидный /
+чужой пак / истёкший токен → **401** `{error:{code:'UNAUTHORIZED', message}}` (fail-closed, без
+отката на cookie). Прокси, как и каталог, — instance-операция: service-key с непустым
+`allowedProjects` → **403** `PROJECT_FORBIDDEN` (`checkServiceProjectProjection(c)`). CORS
+действует **только на путях прокси и только для `Origin: null`** (`addon-ui-cors.ts`):
+preflight `OPTIONS` обрабатывается **до** guard'а → **204** (`Access-Control-Allow-Origin:
+null`, `Access-Control-Allow-Methods: GET, HEAD, POST, PUT, PATCH, DELETE`,
+`Access-Control-Allow-Headers: authorization, content-type, accept, accept-language,
+cache-control, last-event-id, x-requested-with, range, if-none-match, if-modified-since,
+if-range`, `Access-Control-Max-Age: 600`, `Vary: Origin`);
+`Access-Control-Allow-Credentials` **не** ставится (запросы идут с панельным токеном, а не с
+cookie). Обычные ответы при `Origin: null` получают `Access-Control-Allow-Origin: null`,
+`Vary: Origin` (без дублей) и `Access-Control-Expose-Headers: content-type, content-length,
+cache-control, etag, last-event-id, location`; при отсутствии `Origin` или другом `Origin`
+CORS-заголовков нет. Глобальный CORS приложения пути прокси не обрабатывает
+(`createAddonUiAwareCors`), а общий fail-closed гейт приложения откладывает аутентификацию
+только на этих путях (`isAddonUiDeferredAuthRequest`: `OPTIONS` с `Origin: null` либо
+`Origin: null` / панельный токен в `Authorization`) — остальные маршруты не ослаблены.
+
 **Проверки (fail-closed).** Пакет установлен и `status === 'active'`, у манифеста валидный
 `provides.ui` (`packUiProvidesSchema`) с `panels.length > 0`, `uiBaseUrl` задан и валиден
 (`http`/`https`) — иначе **404** `{error: {code: 'ADDON_UI_NOT_FOUND', message}}` (до любого
@@ -5091,15 +5135,19 @@ instance-операция, `checkServiceProjectProjection(c)` без `projectId`
 **Путь.** Остаток после `/ui/` (`rel`, может быть пустым) + query форвардятся на
 `uiBaseUrl` + `basePath` + `/<rel>` (при `basePath: '/'` — от корня). Запрещены `..` (включая
 percent-encoded `%2e%2e` и многократное кодирование), `\`, NUL/управляющие символы, абсолютные
-URL и `//`; после нормализации URL обязан остаться на origin `uiBaseUrl` и под префиксом
+URL и `//`; декодирование остатка идёт **до неподвижной точки** с жёстким пределом (8 итераций,
+длина до и после декодирования ≤ 4096 байт): не сошлось за предел, стало пустым из непустого
+или слишком длинным → небезопасно (**400**). После нормализации URL обязан остаться на origin
+`uiBaseUrl` и под префиксом
 `basePath` (граница сегмента) — иначе **400** `{error: {code: 'ADDON_UI_BAD_PATH', message}}`.
 Методы допустимы только `GET`/`HEAD`/`POST`/`PUT`/`PATCH`/`DELETE`/`OPTIONS`, остальные — **405**
 `{error: {code: 'ADDON_UI_METHOD_NOT_ALLOWED', message}}` (`Allow`).
 
 **Форвард-заголовки запроса.** Копируется только allowlist: `accept`, `accept-language`,
 `content-type`, `range`, `if-none-match`, `if-modified-since`, `if-range`, `cache-control`,
-`last-event-id`, `x-requested-with`. **Не форвардятся** `cookie`, `authorization`, `origin`,
-`referer`, `host` и прочее. Добавляются: `X-Synth-Proxy: 1`, `X-Synth-User` (username/`id`
+`last-event-id`, `x-requested-with`. **Не форвардятся** `cookie`, `authorization` (в т.ч.
+панельный токен клиента), `origin`, `referer`, `host` и прочее. Добавляются: `X-Synth-Proxy: 1`,
+`X-Synth-User` (username/`id`
 пользователя; не-ASCII username percent-кодируется, не-ASCII `id` отбрасывается — заголовок не
 ставится, запрос не падает), `X-Synth-Roles` (роли через запятую; только видимые ASCII),
 `X-Synth-Base` (публичный префикс прокси `/api/v2/addons/<name>/ui` — серверные аддоны строят из него URL ресурсов/API), `X-Synth-Theme` (подсказка темы из query `theme`: значение ставится только при допустимом
@@ -5118,7 +5166,8 @@ charset `[A-Za-z0-9._:-]{1,200}`, иначе заголовок не стави�
 и не пишет в журнал egress. Аддон обязан авторизовать доступ к данным проекта/сессии сам
 (например, через API Synth от имени пользователя). Доверенный контекст (тема, локаль,
 устройство, `projectId`/`sessionId` по scope панели, а также `host: 'synth'`, `embedded: true`,
-`base` — префикс прокси панели без хвостового `/` и `hostVersion?` — версия Synth) доходит до
+`base` — префикс прокси панели без хвостового `/`, `hostVersion?` — версия Synth и `token?` —
+панельный capability-токен для запросов к прокси, ADR-165 §8) доходит до
 аддона мостом postMessage `synth:context` (ADR-165 §4). `embed=1` в query iframe — только
 подсказка для первой отрисовки, не доказательство встроенности: «Открыть в новой вкладке»
 открывает прокси-URL без `embed=1` (ADR-165 §5).
@@ -5139,9 +5188,12 @@ hostname-правила/исключения, DNS-резолв всех A/AAAA �
 **Редиректы не следятся сервером.** Вызов выполняется с `redirect: 'manual'` и
 `stopOnRedirect`: при 3xx-ответе upstream guard пишет запись egress (`allowed`, статус 3xx) и
 возвращает ответ как есть — сервер **не** идёт по `Location` сам (иначе редирект увёл бы
-запрос на непроверенный хост в обход политики). `Location` переписывается на прокси-префикс
-`/api/v2/addons/<encodeURIComponent(name)>/ui` (абсолютный URL на origin `uiBaseUrl` под
-`basePath` либо path-absolute под `basePath`); `Location` на чужой origin и прочее — как есть.
+запрос на непроверенный хост в обход политики). `Location` переписывается **строго**
+(`rewriteAddonLocation` → `string | null`): на прокси-префикс
+`/api/v2/addons/<encodeURIComponent(name)>/ui` переводится только абсолютный URL на origin
+`uiBaseUrl` под `basePath` либо path-absolute под `basePath`; всё прочее (чужой origin,
+path-absolute вне `basePath`, `//host`, не-HTTP схема, невалидный URL, относительный путь) —
+**502** `{error: {code: 'ADDON_UI_UNAVAILABLE', message}}`: чужой редирект наружу не отдаётся.
 Каждый следующий хоп браузер проходит через прокси **заново** — с новой проверкой egress.
 
 **Транспорт и ответ.** Исходящий вызов — `egressFetchLong` (ADR-099, TLS/прокси инстанса) с
@@ -5156,12 +5208,19 @@ PROP-100/ADR-158; для тестовой инъекции транспорта 
 обрабатывается каждая политика; остальные директивы сохраняются, пустые политики и пустой
 заголовок удаляются); `location` обрабатывается как описано выше.
 
-**Trust-модель.** Панель встраивается в рабочую область **same-origin iframe без `sandbox`**:
-код аддона имеет доступ к origin Synth (DOM, API от имени пользователя). Это принятый риск
-при доверии «аддон установлен и одобрен ADMIN» (адрес стенда и токен пака — под управлением
-ADMIN; `uiBaseUrl` в теле установки — только ADMIN). Остаточный риск CSRF: cookie-сессия
-имеет `SameSite=Lax`; отдельной проверки `Origin` у прокси нет (как у остальных мутирующих
-роутов платформы). Аудит открытий панелей не ведётся.
+**Trust-модель.** Панель встраивается в рабочую область iframe'ом в `sandbox` **без**
+`allow-same-origin` (`sandbox="allow-scripts allow-forms allow-popups allow-modals
+allow-downloads"`): у панели opaque origin (`'null'`) — она не видит DOM Synth, не читает
+cookie сессии и не ходит в API Synth от имени пользователя; `clipboard-read` не выдаётся
+(`allow="clipboard-write; fullscreen"`). Доступ к прокси UI-панели — по короткоживущему
+capability-токену панели (`POST /api/v2/addons/:name/ui-session`, `synth_uipt_…`, TTL 3600 с,
+привязка к паку и пользователю), который панель получает мостом `synth:context.token` и шлёт
+в `Authorization: Bearer` (CORS только для `Origin: null`, без
+`Access-Control-Allow-Credentials`). Остаточный риск — принятое доверие «аддон установлен и
+одобрен ADMIN» (адрес стенда и токен пака — под управлением ADMIN; `uiBaseUrl` в теле
+установки — только ADMIN): одобренный код аддона распоряжается выданным ему панельным токеном
+(прокси этого пака в пределах TTL) и видит `X-Synth-User`/`X-Synth-Roles`. Аудит открытий
+панелей не ведётся; панельный токен в журнал egress не пишется.
 
 ## 6. Источники
 
@@ -5178,7 +5237,7 @@ ADMIN; `uiBaseUrl` в теле установки — только ADMIN). Ос�
 | Admin-API обслуживания инстанса (ADR-091/ADR-092) | `packages/core/src/server/routes/maintenance.ts`, `packages/core/src/maintenance/*` |
 | Аналитика и отчёты (ADR-102) | `packages/core/src/server/routes/analytics.ts`, `packages/core/src/analytics/*`, `packages/shared/src/types/analytics.ts` |
 | Пакеты расширений и пайплайны (ADR-100) | `packages/core/src/server/routes/packs.ts`, `packages/core/src/server/routes/pipelines.ts`, `packages/core/src/engine/events/pipeline-tracker.ts`, `packages/core/src/storage/ports/pack-repository.ts`, `packages/core/src/storage/ports/pipeline-repository.ts`, `packages/shared/src/types/pack.ts`, `packages/shared/src/types/pipeline.ts` |
-| UI-панели аддонов: прокси и `uiBaseUrl` (ADR-165 §1) | `packages/core/src/server/routes/addon-ui.ts`, `packages/core/src/server/routes/packs.ts`, `packages/core/src/storage/ports/pack-repository.ts`, `packages/storage-postgres/src/{ports/packs.ts,migrations/067-pack-ui-base-url.ts}`, `packages/shared/src/types/pack.ts` |
+| UI-панели аддонов: прокси, панельный токен, CORS и `uiBaseUrl` (ADR-165 §1/§8) | `packages/core/src/server/routes/addon-ui.ts`, `packages/core/src/server/routes/addon-ui-tokens.ts`, `packages/core/src/server/routes/addon-ui-cors.ts`, `packages/core/src/server/routes/packs.ts`, `packages/core/src/storage/ports/pack-repository.ts`, `packages/storage-postgres/src/{ports/packs.ts,migrations/067-pack-ui-base-url.ts}`, `packages/shared/src/types/{pack,addon-bridge}.ts`, `packages/ui/src/lib/{addonBridge.ts,addonAvailabilityCache.ts}`, `packages/ui/src/components/addon/AddonPanelTab.tsx` |
 | Пайплайны проекта, прогоны и шаблоны (ADR-101, Э6) | `packages/core/src/server/routes/pipeline-project-routes.ts`, `packages/core/src/engine/pipelines/*`, `packages/core/src/storage/ports/project-pipeline-repository.ts`, `packages/core/src/storage/ports/pipeline-run-repository.ts`, `packages/shared/src/types/pipeline-engine.ts` |
 | Плагины (ADR-090) | `packages/core/src/server/routes/plugins.ts`, `packages/core/src/engine/plugins/*` (хост, загрузчик, установщик, рантайм), `packages/shared/src/types/{pack,plugin-audit,plugin-lock,plugin-scan,prompt-blocks,llm-filters,plugin-tools}.ts` |
 | Внешние доступы (ADR-105) | `packages/core/src/server/routes/oauth.ts`, `packages/core/src/engine/oauth/*` (клиент, сервис, реестр, аудит), `packages/core/src/storage/external-credential-store.ts`, `packages/core/src/storage/ports/{external-credential-repository,credential-audit-repository}.ts`, `packages/shared/src/types/external-credentials.ts` |

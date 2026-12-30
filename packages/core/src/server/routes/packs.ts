@@ -70,6 +70,7 @@ import {
   packSummaryDtoOf,
   packUiBaseUrlHandler,
   resolveInstallUiBaseUrl,
+  resolveInstallSecretValues,
 } from './pack-dto.js';
 
 /**
@@ -132,6 +133,7 @@ export interface PacksRouteMessages {
   packInvalid: (c: Context) => string;
   invalidBody: (c: Context) => string;
   uiBaseUrlAdminOnly: (c: Context) => string;
+  secretValuesAdminOnly: (c: Context) => string;
 }
 
 /**
@@ -272,6 +274,7 @@ const DEFAULT_MESSAGES: PacksRouteMessages = {
   packInvalid: () => 'Сохранённый манифест пакета не проходит валидацию',
   invalidBody: () => 'Некорректное тело запроса',
   uiBaseUrlAdminOnly: () => 'Установка пакета с полем uiBaseUrl доступна только администратору',
+  secretValuesAdminOnly: () => 'Установка пакета со значениями секретов (secretValues) доступна только администратору',
 };
 
 /** Ответ установки пакета. */
@@ -728,6 +731,9 @@ export function createPacksRoutes(
   app.post('/', writeGuard, scoped('automation:install'), async (c) => {
     const body = await c.req.json().catch(() => ({}));
     const { manifest: rawManifest, files, secretValues, secretValuesProblems } = readInstallBody(body);
+    // ADR-164: значения секретов создают instance-секрет vault — только ADMIN.
+    const secretDenied = resolveInstallSecretValues(c, secretValues, messages, opts.isAdminCaller);
+    if (secretDenied) return secretDenied;
 
     const problems = manifestProblems(rawManifest);
     if (problems.length > 0) {
@@ -750,7 +756,6 @@ export function createPacksRoutes(
       );
     }
     const manifest = prepared.manifest;
-
     const missing = missingFiles(manifest, files);
     if (missing.length > 0) {
       return c.json(
@@ -764,7 +769,6 @@ export function createPacksRoutes(
         400,
       );
     }
-
     // ADR-163: значения секретов пакета — только для объявленных манифестом имён.
     const secretProblems = [
       ...secretValuesProblems,
@@ -782,11 +786,9 @@ export function createPacksRoutes(
         400,
       );
     }
-
     // PROP-165 §3: адрес стенда UI аддона — необязательное поле тела, только ADMIN.
     const uiBaseInput = resolveInstallUiBaseUrl(c, body, messages, opts.isAdminCaller);
     if (!uiBaseInput.ok) return uiBaseInput.response;
-
     const requiresApproval = needsApproval(prepared);
     const now = nowISO();
     const userId = deps.resolveUserId?.(c);
@@ -796,7 +798,6 @@ export function createPacksRoutes(
     // PROP-165: повторная установка без `uiBaseUrl` сохраняет прежний адрес UI.
     const prevRecord = await deps.packs.get(manifest.name);
     const uiBaseUrl = uiBaseInput.provided ? uiBaseInput.value : prevRecord?.uiBaseUrl;
-
     if (requiresApproval) {
       // Фактическая установка НЕ выполняется — только запись в реестре.
       // В реестре хранится **сырой** манифест (порядок полей/legacy-форма
@@ -837,7 +838,6 @@ export function createPacksRoutes(
         202,
       );
     }
-
     const outcome = await performInstall(
       prepared,
       files,
@@ -896,7 +896,6 @@ export function createPacksRoutes(
       201,
     );
   });
-
   // POST /api/v2/packs/:name/approve — одобрение пакета (только ADMIN).
   app.post('/:name/approve', approveGuard, async (c) => {
     const name = c.req.param('name');
@@ -907,7 +906,6 @@ export function createPacksRoutes(
     if (record.status !== 'pending_approval') {
       return c.json({ error: { code: 'CONFLICT', message: messages.packNotPending(c) } }, 409);
     }
-
     // Манифест в реестре хранится **сырым** (как пришёл) — нормализуем его
     // тем же preparePack, что и при установке, иначе approve установил бы
     // пакет по другой схеме, чем его ставил POST.
@@ -920,6 +918,8 @@ export function createPacksRoutes(
     // write-only полем `secretValues` (по умолчанию — пусто → привязка ADMIN'ом).
     const approveBody = await c.req.json().catch(() => ({}));
     const { secretValues, secretValuesProblems } = readInstallBody(approveBody);
+    const secretDenied = resolveInstallSecretValues(c, secretValues, messages, opts.isAdminCaller);
+    if (secretDenied) return secretDenied;
     const secretProblems = [
       ...secretValuesProblems,
       ...secretValueProblems(prepared.manifest, secretValues),

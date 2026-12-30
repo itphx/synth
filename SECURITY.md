@@ -53,8 +53,13 @@ reasonable window to release a fix before public disclosure.
 Secrets (tokens, keys, passwords) must **never** be committed. They live in
 `secrets/`, outside the git repository. The repository ships a
 [`.gitleaks.toml`](./.gitleaks.toml) config and runs `scripts/secret-scan.mjs`
-(dependency-free, same allowlist) in CI — on every push/PR and as a mandatory step of
-the release gate — to catch accidental leaks in the working tree and in the history.
+(dependency-free, same allowlist) in CI to catch accidental leaks:
+
+- `ci.yaml` (push/PR with code changes) scans `worktree,commits,blobs` — the working
+  tree, the added lines of the history, and every unique historical blob;
+- `ci-docs.yaml` (documentation-only changes) runs a fast `worktree` scan;
+- the release gate (`security-gate` in `release.yaml`) runs the full scan.
+
 If you believe a secret has been exposed, contact us privately at the addresses above
 so we can rotate it.
 

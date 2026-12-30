@@ -17,7 +17,6 @@
 import { createServer } from 'node:http';
 import { WebSocketServer } from 'ws';
 import { Hono } from 'hono';
-import { cors } from 'hono/cors';
 import { logger } from 'hono/logger';
 import { createMiddleware } from 'hono/factory';
 import {
@@ -35,7 +34,9 @@ import {
   // его читают `createAuthMiddleware` и роут `/api/v2/settings/auth`.
   createLiveSessionMaxAge,
   KeyRateLimiter,
+  createAddonUiAwareCors,
   getServiceCredential,
+  isAddonUiDeferredAuthRequest,
   MetricsRegistry,
   registerProcessMetrics,
   resolveMetricsEnabled,
@@ -325,7 +326,9 @@ export async function createBackendApp(opts: CreateBackendAppOptions = {}): Prom
     const envCorsOrigin = process.env.SYNTH_CORS_ORIGIN || undefined;
     const allowAllOrigins = process.env.SYNTH_CORS_ALLOW_ALL === 'true';
 
-    app.use(cors({
+    // PROP-165 §3: на путях прокси UI-панелей аддонов свой CORS-контур фабрики
+    // (только `Origin: null`), глобальный CORS эти пути не трогает.
+    app.use(createAddonUiAwareCors({
       origin: (origin) => resolveCorsOrigin(origin, {
         allowedOrigins,
         envOrigin: envCorsOrigin,
@@ -461,6 +464,11 @@ export async function createBackendApp(opts: CreateBackendAppOptions = {}): Prom
     // там остаются только RBAC/область доступа (инвариант 16).
     app.use('/api/v2/*', createMiddleware(async (c, next) => {
       if (isPublicApiV2Path(c.req.method, c.req.path)) {
+        await next();
+        return;
+      }
+      // PROP-165 §3: панельный токен/`Origin: null` на прокси UI-аддона — proxyGuard фабрики.
+      if (isAddonUiDeferredAuthRequest(c.req.method, c.req.path, c.req.header('authorization'), c.req.header('origin'))) {
         await next();
         return;
       }

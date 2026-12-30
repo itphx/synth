@@ -20,6 +20,39 @@ What follows is a compressed, human-readable journal of the released versions wi
 notes. Every entry below is traceable either to a prepared release note or to the commits of the
 corresponding tag range.
 
+## [0.14.12] — 2026-12-30
+
+A two-section workspace with panel rails, addon UI panels through the Synth proxy, MCP server secrets of extension packs, archived sessions/projects read-only, project defaults, step 0 of the keyboard model, one-liner installers; the 0.14.12 audit findings (F1–F4) are closed. PostgreSQL migration — `067-pack-ui-base-url` (`pack_installations.ui_base_url`). Full notes — [docs/releases/0.14.12.en.md](./docs/releases/0.14.12.en.md).
+
+### Added
+
+- **A two-section workspace, panel rails and tabs (ADR-166, PROP-165/166).** The centre holds 1–2 tab sections sharing the `row`/`column` axis (`CenterWorkspace`, `ResizeHandle`, a double click on the divider toggles the axis), a mobile pager, directional “Move to …”/“Open in the other section”/“Open below” entries, drag-and-drop of tabs between sections, section focus and active highlight, split buttons, `fullscreen` and temporary section expansion. Pinned and temporary (preview) tabs, a tab menu “Pin/Unpin”, “Close other tabs”, “Close all tabs”, “Close section”. Panel rails at the window edges (`PanelRail`), a “Kanban” quick button (`kanban`), the “Terminal” button removed (terminals live in the “Processes” tab, which also got a new section order), personal addon panel pins in `user-settings.addon_rail_pins`; the `GET /api/v2/addons/ui-catalog` catalog is available to any authenticated user. Context menus `CursorMenu` (right click/long press/`Shift+F10`, the browser native menu is disabled), feed scroll memory.
+- **Addon UI panels (ADR-165).** `provides.ui` (`basePath`, `singleTab?`, `panels[]`), the stand address `uiBaseUrl` in the pack record (ADMIN only, migration `067`), the proxy `/api/v2/addons/:name/ui/*` through the egress guard, the `addon-panel` tab, the postMessage bridge v1 (`synth:context` with `host`/`embedded`/`base`/`hostVersion?`), the `X-Synth-Base` header, the three addon states (`standalone`/`hosted`/`embedded`) and the embedding contract.
+- **MCP server secrets of extension packs (ADR-164).** The manifest declares the `provides.mcp[].auth.secretName` reference, values are write-only `secretValues` on install/approve (the canonical vault record `pack-<slug>-<hash8>-<secretName>`, re-installing with a new value rotates the same record), ADMIN binding — `POST /api/v2/packs/:name/bind-secret`, vault audit without the value; uninstalling a pack — ADMIN or the installer (`automation:install`).
+- **Archived sessions/projects are read-only (PROP-154, U1–U2b).** The server seam `archive-guard.ts` (`409 SESSION_ARCHIVED`/`PROJECT_ARCHIVED`) on write routes outside the session/project factories; UI: a yellow archived-session banner, no composer, a read-only “Session” card and right-panel tabs, 409 toasts.
+- **Project defaults and composer selectors.** `project.llm.defaultReasoningLevel` and `defaultMode` (`null` clears; explicit user sessions only), agent/model selectors in session routing.
+- **Keyboard model, step 0 (PROP-167).** The shared shortcut matcher `lib/shortcuts.ts` (`event.code`, `mod` = Cmd on macOS, field/IME guards), a double `Esc` stops the turn, Tab navigation of the tree and tabs (`role=treeitem`/`role=tab`, roving tabindex, `:focus-visible`).
+- **All-in-One one-liner installers.** `scripts/install/install.sh` and `install.ps1` (Node.js ≥ 22, a user-level npm prefix, `@itphx/synth`, autostart), delivery to `synth.itphx.ru` (`scripts/ci-sync-installers.mjs`, `SHA256SUMS`, a step in `release.yaml`).
+
+### Changed
+
+- **Archives:** write routes answer `409`, the answer order is `404` → `403` → `409` (including `git.ts`).
+- **UI:** “Session” settings autosaved on the baseline (no `PATCH` ping-pong), “Session” toggles, a floating chat toolbar, collapse/clear buttons in “Context”, “Merge” in “References”, numeric field widths `w-20`, a Radix selector height cap, composer compactness steps, terminal dock margins.
+- **Installers:** `install.sh` — re-exec without re-downloading over the network and without `bash -c` (a private 700 temp file + trap), `--sha256`/`SYNTH_INSTALL_SHA256`, the nvm installer with a pinned sha256, NodeSource to a file with a shape check; `install.ps1` — BOM-less, the Scheduled Task via `cmd.exe /c` without `-ExecutionPolicy Bypass`, TLS 1.2+TLS 1.3; `ci-sync-installers.mjs` — `SHA256SUMS`, verification by downloading, `::warning::`.
+
+### Fixed
+
+- **The “Проверка доступности аддона…” flicker and disappearing content** when switching tabs/sections: a cache of a successful check (`lib/addonAvailabilityCache.ts`, 5 min TTL, invalidated by the catalog) + keep-alive of inactive `addon-panel` tabs in a section (`CenterPanel`).
+- **An `@agent` mention in the composer** switches the turn agent again; **a forked session** can call `task` again (subagent depth by `sessionOrigin`); an empty context menu is not opened; feed scroll memory — a group anchor.
+
+### Security
+
+- **F1:** the UI panel proxy and `ui-session` apply the service-key projection (`checkServiceProjectProjection` → `403 PROJECT_FORBIDDEN`, the `service-projection-census` census).
+- **F2:** `secretValues` on pack install/approve is ADMIN-only (`resolveInstallSecretValues`, `403 FORBIDDEN` to others, including a service-key with `automation:install`).
+- **F3:** a strict addon proxy `Location` (`rewriteAddonLocation` → `null` → `502 ADDON_UI_UNAVAILABLE`); path traversal is normalised to a fixed point (8 iterations, 4096 bytes).
+- **F4:** the addon panel iframe — `sandbox="allow-scripts allow-forms allow-popups allow-modals allow-downloads"` without `allow-same-origin` (an opaque origin `'null'`, `clipboard-read` removed); the new `POST /api/v2/addons/:name/ui-session` (a panel capability token `synth_uipt_…`, 3600 s TTL, bound to the pack and the user); the proxy accepts `Authorization: Bearer` or a cookie; CORS for `Origin: null` only (no `Access-Control-Allow-Credentials`); the bridge — `synth:context.token?`, `sendContext()`, `targetOrigin: '*'`, accepting `origin === 'null'` with a mandatory `event.source`.
+- **Hygiene:** `.dockerignore` hides `config.yaml`, `data/`, `*.pem`, `*.key`; `ci-docs.yaml` — a `secret-scan --mode worktree` step; `SECURITY.md`/`SECURITY.ru.md` synced with the pipeline; `docs/security/policy.json` — `authMatrix.minFiles: 2`, baseline `post-upgrade.high: 0`.
+
 ## [0.14.6] — 2026-12-17
 
 ### Added

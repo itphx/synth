@@ -24,6 +24,13 @@ export interface CenterTabTypeDef {
   icon: string
   /** Содержимое вкладки. */
   render: (tab: CenterTab) => ReactNode
+  /**
+   * Keep-alive: неактивные вкладки этого типа в секции остаются смонтированными
+   * (скрыты `hidden`), чтобы не терять своё состояние при переключении вкладок.
+   * Нужно вкладкам с iframe (`addon-panel`): иначе панель аддона перезагружалась
+   * бы на каждом переключении. Не указано — вкладка монтируется только активной.
+   */
+  keepAlive?: boolean
 }
 
 export const CENTER_TAB_TYPES: Record<CenterTabType, CenterTabTypeDef> = {
@@ -77,8 +84,11 @@ export const CENTER_TAB_TYPES: Record<CenterTabType, CenterTabTypeDef> = {
   },
   // PROP-165 §3: UI-панель аддона. Иконка по умолчанию — `rocket`; реальную
   // (если она есть в реестре иконок Synth) таб-стрип берёт из манифеста пака.
+  // keep-alive: вкладка несёт iframe — держим смонтированной в секции, чтобы не
+  // перезагружать панель аддона при переключении вкладок (`CenterPanel`).
   'addon-panel': {
     icon: 'rocket',
+    keepAlive: true,
     render: (tab) => <AddonPanelTab key={tab.id} tab={tab} />,
   },
 }

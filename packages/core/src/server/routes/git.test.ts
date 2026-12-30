@@ -151,36 +151,30 @@ describe('Git API Routes (ADR-076 §T3)', () => {
     const app = makeApp();
     const res = await post(app, '/repos/init', { projectId, path: 'repos/app', defaultBranch: 'main' });
     expect(res.status).toBe(201);
-
     const saved = await projectStore.load(projectId);
     expect(saved?.repos?.[0]).toMatchObject({ path: 'repos/app', defaultBranch: 'main' });
     expect(saved?.repos?.[0]?.id).toBeTruthy();
   });
-
   it('register идемпотентен по path', async () => {
     const app = makeApp();
     const first = await post(app, '/repos/register', { projectId, path: 'vendor/lib', url: 'https://example.com/lib.git' });
     expect(first.status).toBe(200);
     const firstEntry = await first.json() as { id: string };
     expect(firstEntry.id).toBeTruthy();
-
     const second = await post(app, '/repos/register', { projectId, path: 'vendor/lib' });
     expect(second.status).toBe(200);
     const secondEntry = await second.json() as { id: string; url?: string };
     expect(secondEntry.id).toBe(firstEntry.id);
     // url не затирается, если новый не задан.
     expect(secondEntry.url).toBe('https://example.com/lib.git');
-
     const saved = await projectStore.load(projectId);
     expect(saved?.repos).toHaveLength(1);
   });
-
   it('register `./app` поверх `app` не создаёт дубль (канонический путь)', async () => {
     const app = makeApp();
     const first = await post(app, '/repos/register', { projectId, path: 'app', url: 'https://example.com/app.git' });
     expect(first.status).toBe(200);
     const firstEntry = await first.json() as { id: string };
-
     const second = await post(app, '/repos/register', { projectId, path: './app' });
     expect(second.status).toBe(200);
     const secondEntry = await second.json() as { id: string; path: string; url?: string };
@@ -924,6 +918,12 @@ describe('Git API Routes: единый источник id проекта (IDOR)
       expect(((await res.json()) as { error: { code: string } }).error.code).toBe('PROJECT_ARCHIVED');
     }
     expect((await projectStore.load(ownProjectId))?.repos ?? []).toHaveLength(0);
+    // Не-участник архивного проекта → 403 (порядок 404→403→409), а не 409.
+    const foreign = (await projectStore.load(foreignProjectId))!;
+    await projectStore.save({ ...foreign, archivedAt: new Date().toISOString() });
+    const stranger = await post(app, '/repos/register', { projectId: foreignProjectId, path: 'vendor/lib' });
+    expect(stranger.status).toBe(403);
+    expect(((await stranger.json()) as { error: { code: string } }).error.code).toBe('FORBIDDEN');
     // Чтение (GET /status) архивного проекта — не 409.
     expect((await app.request(`/api/v2/git/status?project_id=${ownProjectId}`)).status).not.toBe(409);
   });

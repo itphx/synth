@@ -515,3 +515,84 @@
   тулы `synth_session_debug` и `synth_search`; дефолт
   `execution.remote.provisioner.timeoutMs` 10 000 → 150 000 (и `provisioner.timeoutMs` в
   чарте); блок `mcp.servers` промпта больше не перечисляет тулы серверов.
+
+## 0.14.12 (2026-12-30)
+
+Заметки: [0.14.12.md](./releases/0.14.12.md) · [0.14.12.en.md](./releases/0.14.12.en.md)
+
+### Требуется действие
+
+- `[!]` **Аддоны с UI-панелями (`synth-slides`, `synth-media`) — обновить до версии с
+  sandbox-контрактом.** Панель аддона теперь встраивается iframe'ом в `sandbox` **без**
+  `allow-same-origin` (opaque origin `'null'`): cookie сессии Synth в неё не уходят, а доступ
+  к прокси `/api/v2/addons/:name/ui/*` — по короткоживущему панельному capability-токену
+  (`POST /api/v2/addons/:name/ui-session` → `synth_uipt_…`, TTL 3600 с, мост
+  `synth:context.token`, `Authorization: Bearer`, CORS только для `Origin: null`). Аддон,
+  написанный под прежний same-origin-контракт, до обновления не сможет обращаться к API через
+  прокси. Обновите пакеты (`POST /api/v2/packs` / UI «Аддоны»), при необходимости —
+  перевыпустите пакеты.
+- `[!]` **Перезапуск инстанса после обновления.** Миграция схемы в релизе одна —
+  `067-pack-ui-base-url` (колонка `pack_installations.ui_base_url`), применяется при старте;
+  перелогин не нужен, cookie-сессия не менялась. `npm i -g @itphx/synth@0.14.12` (или обновить
+  образы и чарт) → перезапуск; после старта — `synth doctor`, `GET /health`, `GET /ready`.
+- `[!]` **`secretValues` — только ADMIN** у `POST /api/v2/packs` и
+  `POST /api/v2/packs/:name/approve`: непустой `secretValues` от не-ADMIN вызывающего, включая
+  service-key со scope `automation:install`, → **403 `FORBIDDEN`** (значения создают
+  instance-секрет vault). Установка без значений и привязка через `bind-secret` — как раньше.
+- `[!]` **Прокси UI-панели и `ui-session` — instance-операции:** service-key с непустым
+  `allowedProjects` → **403 `PROJECT_FORBIDDEN`** (как у каталога `ui-catalog`).
+- `[!]` **Строгий `Location`:** редирект upstream, который нельзя однозначно переписать в
+  прокси-префикс (чужой origin, path вне `basePath`, `//host`, не-HTTP схема, относительный
+  путь), больше не отдаётся как есть — прокси отвечает **502 `ADDON_UI_UNAVAILABLE`**.
+- `[!]` **Архив сессии/проекта — read-only:** write-роуты вне фабрик сессий/проектов
+  (project-plan/log, git, mcp-registry, timers, schedules, processes, terminals, secrets,
+  snippets, pipeline-project-routes, events, memory, project-transfer, `PUT /sessions/:id/mcp`)
+  отвечают **409 `SESSION_ARCHIVED` / `PROJECT_ARCHIVED`**; порядок ответов `404` → `403` →
+  `409`.
+- `[!]` **Новые маршруты и поле моста:** `POST /api/v2/addons/:name/ui-session` (`{token,
+  expiresAt}`, guard `requireAuth` — только cookie-сессия), `token?` в `synth:context`
+  (протокол остаётся 1), CORS `Origin: null` на прокси UI-панели (для прочих `Origin`
+  CORS-заголовков нет).
+- Запись аудита безопасности версии (`docs/security/releases/<version>.json`) и CI-прогон
+  `security-gate` оформляются релиз-менеджером при выпуске.
+- После старта проверить: рейки панелей и две секции центра (drag-and-drop вкладок,
+  закрепление/preview), UI-панель аддона (`sandbox`, панельный токен, нет мерцания), архивная
+  сессия (плашка и read-only), автосохранение настроек «Сессии», контекстные меню.
+
+### Автоматически / миграции
+
+- Миграция PostgreSQL `067-pack-ui-base-url` — колонка `pack_installations.ui_base_url`
+  (адрес стенда UI аддона, поле записи пака, не манифеста), применяется при старте.
+- Новый серверный шов `server/archive-guard.ts` (`SESSION_ARCHIVED`/`PROJECT_ARCHIVED`,
+  409) подключён в `mount-routes.ts` core и backend.
+- Прокси UI-панели: проекция service-key, строгий `Location`, нормализация остатка пути до
+  неподвижной точки (8 итераций, 4096 байт), панельные токены в памяти процесса
+  (`addon-ui-tokens.ts`, TTL 3600 с, предел 5000), CORS `Origin: null` (`addon-ui-cors.ts`,
+  preflight `OPTIONS` до guard, глобальный CORS приложения пути прокси не трогает).
+- UI: кэш проверки доступности панели аддона (`addonAvailabilityCache`, TTL 5 мин, инвалидация
+  по каталогу) и keep-alive неактивных вкладок `addon-panel` в секции.
+- CI: `ci-docs.yaml` — шаг `secret-scan --mode worktree`; `release.yaml` — шаг синка
+  установщиков публикует `SHA256SUMS` и проверяет скачиванием (ошибка не блокирует релиз,
+  расхождение — `::warning::`); `docs/security/policy.json` — `authMatrix.minFiles: 2` и
+  baseline `post-upgrade.high: 0`.
+
+### Ломающие изменения API и поведения
+
+- **UI-панели аддонов:** iframe панели — `sandbox` без `allow-same-origin` (opaque origin
+  `'null'`), `clipboard-read` убран; доступ к прокси — по панельному токену
+  (`Authorization: Bearer synth_uipt_…`) или cookie-сессии; аддонам нужна поддержка
+  `synth:context.token` (обновлённые `synth-slides`/`synth-media`/`synth-addon-template`).
+- **Прокси UI-панели:** `Location` вне прокси-префикса → **502 `ADDON_UI_UNAVAILABLE`**
+  (раньше отдавался как есть); service-key с `allowedProjects` → **403 `PROJECT_FORBIDDEN`**.
+- **`POST /api/v2/packs` и `POST /api/v2/packs/:name/approve`:** непустой `secretValues`
+  только ADMIN (403 прочим, включая `automation:install`).
+- **Архивные сессия/проект:** write-роуты вне фабрик → **409**
+  `SESSION_ARCHIVED`/`PROJECT_ARCHIVED`; порядок `404` → `403` → `409`.
+- **`project.llm`:** аддитивные `defaultReasoningLevel` и `defaultMode` (`null` — снять),
+  применяются к явным пользовательским сессиям.
+- **`synth:context`:** аддитивное `token?` (протокол 1); `sendContext()` в мосте UI,
+  `targetOrigin: '*'`, приём `origin === 'null'` при обязательном `event.source`.
+- **Новые маршруты:** `POST /api/v2/addons/:name/ui-session`; `GET /api/v2/addons/ui-catalog`;
+  `POST /api/v2/packs/:name/bind-secret`; `PUT /api/v2/packs/:name/ui-base-url`.
+
+

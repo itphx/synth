@@ -56,6 +56,12 @@ jobs:
       - name: Проверка записей внутреннего аудита
         run: node scripts/security-gate.mjs --lint-records
 
+      # Быстрый secret-scan по рабочему дереву (без зависимостей): ловит секреты,
+      # попавшие в док-изменения на PR/push. Полный прогон (worktree,commits,blobs) —
+      # в ci.yaml на изменениях кода и в релизном гейте security-gate.
+      - name: Проверка секретов в рабочем дереве
+        run: node scripts/secret-scan.mjs --mode worktree --quiet
+
       # Версия в шапке README — единственное место, где версия продукта написана руками.
       # Здесь, а не только в ci.yaml: там `**/*.md` и `README.md` в `paths-ignore`, то есть
       # правка только README тяжёлый workflow не запускает вовсе (именно так версия

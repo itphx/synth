@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { Hono } from 'hono';
 import type { Context, Next } from 'hono';
-import { createAddonUiRoutes } from './addon-ui.js';
+import { createAddonUiRoutes, type AddonUiRoutesDeps } from './addon-ui.js';
 import { MemoryPackRepository } from '../../storage/memory/content.js';
 import type { PackInstallation } from '../../storage/ports/pack-repository.js';
 import type { FetchLike } from '../../security/tls.js';
@@ -31,6 +31,7 @@ vi.mock('../../security/tls.js', async (importOriginal) => {
 
 /** Политика «разрешено всё» для тестов обычной прокси-механики. */
 const ALLOW_ALL_POLICY: EgressPolicy = { mode: 'deny', list: [], exceptions: [] };
+
 /** Детерминированный DNS-резолвер: любой хост → публичный адрес. */
 const PUBLIC_RESOLVER: HostResolver = async () => ['93.184.216.34'];
 
@@ -284,6 +285,9 @@ describe('createAddonUiRoutes — прокси UI-панелей аддонов 
       '/api/v2/addons/synth-media/ui//evil',
       '/api/v2/addons/synth-media/ui/a//b',
       '/api/v2/addons/synth-media/ui/http:%2f%2fevil.example',
+      // Многослойное кодирование: 4 уровня и глубже за предел 8 итераций.
+      '/api/v2/addons/synth-media/ui/%2525252e%2525252e%2525252fsecret',
+      `/api/v2/addons/synth-media/ui/${'%25'.repeat(10)}2e`,
     ];
     for (const path of badPaths) {
       const res = await app.request(path);
@@ -294,14 +298,12 @@ describe('createAddonUiRoutes — прокси UI-панелей аддонов 
     expect(calls).toHaveLength(0);
   });
 
-  it('Location переписывается на прокси-префикс (абсолютный и path-absolute); чужой — как есть', async () => {
+  it('Location переписывается на прокси-префикс (абсолютный и path-absolute под basePath)', async () => {
     await packs.save(installation());
     const locations: Array<[string, string]> = [
       ['https://addon.example.test/ui/drafts?x=1#h', '/api/v2/addons/synth-media/ui/drafts?x=1#h'],
       ['https://addon.example.test/ui', '/api/v2/addons/synth-media/ui/'],
       ['/ui/other', '/api/v2/addons/synth-media/ui/other'],
-      ['https://evil.example.test/ui/x', 'https://evil.example.test/ui/x'],
-      ['/other', '/other'],
     ];
     for (const [upstreamLocation, expected] of locations) {
       calls = [];
@@ -314,6 +316,29 @@ describe('createAddonUiRoutes — прокси UI-панелей аддонов 
       // Сервер редиректы не следит: один хоп, ответ 3xx отдан как есть.
       expect(calls, upstreamLocation).toHaveLength(1);
       expect((calls[0]!.init as RequestInit).redirect, upstreamLocation).toBe('manual');
+    }
+  });
+
+  it('непереписываемый Location (чужой origin, вне basePath, //host, не-HTTP) → 502 ADDON_UI_UNAVAILABLE', async () => {
+    await packs.save(installation());
+    const badLocations = [
+      'https://evil.example.test/ui/x',
+      '/other',
+      '//evil.example.test/ui/x',
+      'javascript:alert(1)',
+      'ftp://addon.example.test/ui/x',
+      'relative/path',
+    ];
+    for (const upstreamLocation of badLocations) {
+      calls = [];
+      const app = createApp({
+        fetchImpl: stubFetch(() => new Response(null, { status: 302, headers: { location: upstreamLocation } })),
+      });
+      const res = await app.request('/api/v2/addons/synth-media/ui/go');
+      expect(res.status, upstreamLocation).toBe(502);
+      expect(res.headers.get('location'), upstreamLocation).toBeNull();
+      const body = (await res.json()) as { error: { code: string } };
+      expect(body.error.code, upstreamLocation).toBe('ADDON_UI_UNAVAILABLE');
     }
   });
 
@@ -565,7 +590,10 @@ describe('GET /api/v2/addons/ui-catalog (ADR-166 §5)', () => {
     serviceKey?: { id: string; roles: string[]; scopes: string[]; allowedProjects?: string[] };
   }
 
-  function createCatalogApp(user: CatalogUser | null = { id: 'u1', roles: ['USER'] }): Hono {
+  function createCatalogApp(
+    user: CatalogUser | null = { id: 'u1', roles: ['USER'] },
+    deps: Partial<AddonUiRoutesDeps> = {},
+  ): Hono {
     const app = new Hono();
     app.route(
       '/api/v2/addons',
@@ -580,7 +608,7 @@ describe('GET /api/v2/addons/ui-catalog (ADR-166 §5)', () => {
             await next();
           },
         },
-        { packs },
+        { packs, ...deps },
       ),
     );
     return app;
@@ -755,5 +783,17 @@ describe('GET /api/v2/addons/ui-catalog (ADR-166 §5)', () => {
     });
     const allowed = await unrestricted.request('/api/v2/addons/ui-catalog');
     expect(allowed.status).toBe(200);
+  });
+
+  it('service-key с allowedProjects → 403 PROJECT_FORBIDDEN и на прокси (instance-операция)', async () => {
+    await packs.save(installation());
+    const deps: Partial<AddonUiRoutesDeps> = { fetchImpl: async () => new Response('ok', { status: 200 }), resolveHost: PUBLIC_RESOLVER, egressPolicy: async () => ALLOW_ALL_POLICY };
+    const key = (id: string, allowedProjects?: string[]): CatalogUser => ({
+      id: `service:${id}`, roles: ['ADMIN'], serviceKey: { id: `service:${id}`, roles: ['ADMIN'], scopes: [], ...(allowedProjects ? { allowedProjects } : {}) },
+    });
+    const denied = await createCatalogApp(key('k1', ['p1']), deps).request('/api/v2/addons/synth-media/ui/page');
+    expect(denied.status).toBe(403);
+    expect(((await denied.json()) as { error: { code: string } }).error.code).toBe('PROJECT_FORBIDDEN');
+    expect((await createCatalogApp(key('k2'), deps).request('/api/v2/addons/synth-media/ui/page')).status).toBe(200);
   });
 });

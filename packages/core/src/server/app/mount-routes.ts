@@ -1912,7 +1912,7 @@ export function mountStandaloneRoutes(
   ));
 
   // ADR-086 §5: установка пакетов (скиллы/MCP/агенты/пайплайны) и реестр установок; standalone —
-  // `requireAuth` (single-user) + scope-гейт `automation:install` для service-key (ADR-052).
+  // `requireAuth` (локальный владелец ADMIN): установка — scope `automation:install` для service-key (ADR-052).
   app.route('/api/v2/packs', createPacksRoutes(
     auth,
     {

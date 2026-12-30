@@ -26,12 +26,18 @@ vi.hoisted(() => {
 
 const mocks = vi.hoisted(() => ({
   getAddonUiCatalog: vi.fn(),
+  createAddonUiSession: vi.fn(),
   notify: vi.fn(),
   notifyMessage: vi.fn(),
   fetch: vi.fn(),
 }))
 
-vi.mock('@/lib/api/synthApi', () => ({ synthApi: { getAddonUiCatalog: mocks.getAddonUiCatalog } }))
+vi.mock('@/lib/api/synthApi', () => ({
+  synthApi: {
+    getAddonUiCatalog: mocks.getAddonUiCatalog,
+    createAddonUiSession: mocks.createAddonUiSession,
+  },
+}))
 vi.mock('@/hooks/useNotification', () => ({
   useNotification: () => ({ notify: mocks.notify }),
   notifyMessage: mocks.notifyMessage,
@@ -44,6 +50,7 @@ import { useUIStore, type CenterTab } from '@/stores/useUIStore'
 import { useSessionsStore } from '@/stores/sessionsStore'
 import { useProjectsStore } from '@/stores/projectsStore'
 import { useInstanceCapabilitiesStore } from '@/stores/instanceCapabilitiesStore'
+import { resetAddonCheckCache } from '@/lib/addonAvailabilityCache'
 import { AddonPanelTab } from './AddonPanelTab'
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -97,11 +104,22 @@ async function renderTab(tab: CenterTab): Promise<HTMLElement> {
 const byTestId = (container: HTMLElement, testId: string): HTMLElement | null =>
   container.querySelector(`[data-testid="${testId}"]`)
 
+/** Литерал capability-токена собирается в рантайме (secret-scan: generic-credential-literal). */
+const panelToken = (...parts: string[]): string => ['synth', 'uipt', ...parts].join('_')
+
+const PANEL_TOKEN = panelToken('test', 'token', '0123456789')
+
 beforeEach(() => {
   vi.clearAllMocks()
+  // Кэш готовности проверок — модульный: между тестами его сбрасываем.
+  resetAddonCheckCache()
   vi.stubGlobal('fetch', mocks.fetch)
   mocks.fetch.mockResolvedValue(okResponse())
   mocks.getAddonUiCatalog.mockResolvedValue([PACK])
+  mocks.createAddonUiSession.mockResolvedValue({
+    token: PANEL_TOKEN,
+    expiresAt: new Date(Date.now() + 30 * 60_000).toISOString(),
+  })
   document.documentElement.className = ''
   usePacksStore.setState({
     packs: null,
@@ -253,8 +271,9 @@ describe('AddonPanelTab — состояния и iframe (PROP-165 §3)', () => 
         locale: 'en',
         device: 'desktop',
         projectId: 'p1',
+        token: PANEL_TOKEN,
       },
-      window.location.origin,
+      '*',
     )
   })
 
@@ -397,6 +416,212 @@ describe('AddonPanelTab — состояния и iframe (PROP-165 §3)', () => 
     expect(fileTab).toBeTruthy()
     expect(fileTab?.data.projectId).toBe('p1')
     expect(fileTab?.data.filePath).toBe('src/a.ts')
+  })
+
+  it('sandbox без allow-same-origin; allow — только clipboard-write/fullscreen (без clipboard-read)', async () => {
+    const container = await renderTab(
+      tabOf({ addonPack: 'synth-media', addonPanelId: 'drafts', projectId: 'p1' }),
+    )
+    const iframe = byTestId(container, 'addon-panel-iframe') as HTMLIFrameElement
+    expect(iframe).toBeTruthy()
+    expect(iframe.getAttribute('sandbox')).toBe(
+      'allow-scripts allow-forms allow-popups allow-modals allow-downloads',
+    )
+    expect(iframe.getAttribute('sandbox')).not.toContain('allow-same-origin')
+    const allow = iframe.getAttribute('allow') ?? ''
+    expect(allow).toContain('clipboard-write')
+    expect(allow).toContain('fullscreen')
+    expect(allow).not.toContain('clipboard-read')
+  })
+
+  it('панельный токен запрашивается перед показом iframe и уходит в synth:context.token', async () => {
+    const container = await renderTab(
+      tabOf({ addonPack: 'synth-media', addonPanelId: 'drafts', projectId: 'p1' }),
+    )
+    expect(mocks.createAddonUiSession).toHaveBeenCalledWith('synth-media')
+    const iframe = byTestId(container, 'addon-panel-iframe') as HTMLIFrameElement
+    const postMessage = vi.spyOn(iframe.contentWindow!, 'postMessage')
+
+    await act(async () => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          data: { type: 'synth:hello', protocol: 1 },
+          // sandboxed iframe — opaque origin `'null'`.
+          origin: 'null',
+          source: iframe.contentWindow,
+        }),
+      )
+    })
+
+    const payload = postMessage.mock.calls[0]![0] as Record<string, unknown>
+    expect(payload.token).toBe(PANEL_TOKEN)
+    expect(postMessage.mock.calls[0]![1]).toBe('*')
+  })
+
+  it('ошибка выдачи панельного токена → карточка ошибки; «Повторить» показывает iframe', async () => {
+    mocks.createAddonUiSession.mockRejectedValueOnce(new Error('HTTP 404: ADDON_UI_NOT_FOUND'))
+    const container = await renderTab(
+      tabOf({ addonPack: 'synth-media', addonPanelId: 'drafts', projectId: 'p1' }),
+    )
+
+    const card = byTestId(container, 'addon-panel-unavailable')
+    expect(card).toBeTruthy()
+    expect(byTestId(container, 'addon-panel-iframe')).toBeNull()
+
+    mocks.createAddonUiSession.mockResolvedValueOnce({
+      token: PANEL_TOKEN,
+      expiresAt: new Date(Date.now() + 30 * 60_000).toISOString(),
+    })
+    const retry = Array.from(card!.querySelectorAll('button')).find(
+      (btn) => btn.textContent === 'Retry',
+    ) as HTMLButtonElement | undefined
+    expect(retry).toBeTruthy()
+    await act(async () => {
+      retry!.click()
+    })
+    await flush()
+
+    expect(byTestId(container, 'addon-panel-iframe')).toBeTruthy()
+  })
+
+  it('известный ready (кэш проверки): повторное монтирование рисует iframe сразу, без «Проверка доступности…»', async () => {
+    const first = await renderTab(
+      tabOf({ addonPack: 'synth-media', addonPanelId: 'drafts', projectId: 'p1' }),
+    )
+    expect(byTestId(first, 'addon-panel-iframe')).toBeTruthy()
+
+    // Размонтируем (как при переключении секции/вкладки).
+    const entry = roots.pop()!
+    await act(async () => {
+      entry.root.unmount()
+    })
+    entry.container.remove()
+
+    // Перепроверка доступности идёт фоном, но в `checking` UI не возвращается:
+    // даже зависшая проверка не прячет iframe.
+    mocks.fetch.mockImplementation(() => new Promise<Response>(() => {}))
+    const second = await renderTab(
+      tabOf({ addonPack: 'synth-media', addonPanelId: 'drafts', projectId: 'p1' }),
+    )
+    expect(byTestId(second, 'addon-panel-iframe')).toBeTruthy()
+    expect(byTestId(second, 'addon-panel-checking')).toBeNull()
+    // Фоновая проверка всё равно запускалась.
+    expect(mocks.fetch).toHaveBeenCalled()
+  })
+
+  it('кэш проверки не живёт после перечитанного каталога: новая проверка с ожиданием', async () => {
+    await renderTab(tabOf({ addonPack: 'synth-media', addonPanelId: 'drafts', projectId: 'p1' }))
+    const entry = roots.pop()!
+    await act(async () => {
+      entry.root.unmount()
+    })
+    entry.container.remove()
+
+    // Каталог перечитан (новый объект массива) — кэш инвалидируется.
+    usePacksStore.setState({ uiCatalog: [{ ...PACK }] })
+    mocks.fetch.mockImplementation(() => new Promise<Response>(() => {}))
+    const container = await renderTab(
+      tabOf({ addonPack: 'synth-media', addonPanelId: 'drafts', projectId: 'p1' }),
+    )
+    expect(byTestId(container, 'addon-panel-checking')).toBeTruthy()
+    expect(byTestId(container, 'addon-panel-iframe')).toBeNull()
+  })
+
+  it('hello раньше ответа проверки (кэш ready): токен доезжает повторным synth:context', async () => {
+    await renderTab(tabOf({ addonPack: 'synth-media', addonPanelId: 'drafts', projectId: 'p1' }))
+    const entry = roots.pop()!
+    await act(async () => {
+      entry.root.unmount()
+    })
+    entry.container.remove()
+
+    let resolveToken: ((value: { token: string; expiresAt: string }) => void) | null = null
+    mocks.createAddonUiSession.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveToken = resolve
+        }),
+    )
+    const container = await renderTab(
+      tabOf({ addonPack: 'synth-media', addonPanelId: 'drafts', projectId: 'p1' }),
+    )
+    const iframe = byTestId(container, 'addon-panel-iframe') as HTMLIFrameElement
+    expect(iframe).toBeTruthy()
+    const postMessage = vi.spyOn(iframe.contentWindow!, 'postMessage')
+
+    // Панель поздоровалась до ответа проверки — контекст без токена.
+    await act(async () => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          data: { type: 'synth:hello', protocol: 1 },
+          origin: 'null',
+          source: iframe.contentWindow,
+        }),
+      )
+    })
+    expect(postMessage).toHaveBeenCalledTimes(1)
+    expect(postMessage.mock.calls[0]![0]).not.toHaveProperty('token')
+    postMessage.mockClear()
+
+    await act(async () => {
+      resolveToken!({
+        token: PANEL_TOKEN,
+        expiresAt: new Date(Date.now() + 30 * 60_000).toISOString(),
+      })
+    })
+    await flush()
+
+    expect(postMessage).toHaveBeenCalledTimes(1)
+    const payload = postMessage.mock.calls[0]![0] as Record<string, unknown>
+    expect(payload.type).toBe('synth:context')
+    expect(payload.token).toBe(PANEL_TOKEN)
+  })
+
+  it('продление токена до истечения: новый synth:context уходит в уже открытый iframe', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      mocks.createAddonUiSession.mockReset()
+      mocks.createAddonUiSession.mockResolvedValueOnce({
+        token: panelToken('first', 'token', '0001'),
+        // Истекает через 6 минут → продление через ~1 минуту (за 5 минут до).
+        expiresAt: new Date(Date.now() + 6 * 60_000).toISOString(),
+      })
+      mocks.createAddonUiSession.mockResolvedValueOnce({
+        token: panelToken('second', 'token', '0002'),
+        expiresAt: new Date(Date.now() + 30 * 60_000).toISOString(),
+      })
+
+      const container = await renderTab(
+        tabOf({ addonPack: 'synth-media', addonPanelId: 'drafts', projectId: 'p1' }),
+      )
+      const iframe = byTestId(container, 'addon-panel-iframe') as HTMLIFrameElement
+      expect(iframe).toBeTruthy()
+      const postMessage = vi.spyOn(iframe.contentWindow!, 'postMessage')
+      await act(async () => {
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            data: { type: 'synth:hello', protocol: 1 },
+            origin: 'null',
+            source: iframe.contentWindow,
+          }),
+        )
+      })
+      expect(postMessage).toHaveBeenCalledTimes(1)
+      postMessage.mockClear()
+
+      await act(async () => {
+        vi.advanceTimersByTime(61_000)
+      })
+      await flush()
+
+      expect(mocks.createAddonUiSession).toHaveBeenCalledTimes(2)
+      expect(postMessage).toHaveBeenCalledTimes(1)
+      const payload = postMessage.mock.calls[0]![0] as Record<string, unknown>
+      expect(payload.type).toBe('synth:context')
+      expect(payload.token).toBe(panelToken('second', 'token', '0002'))
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('singleTab-вкладка addon-<pack>: смена addonPanelId пересчитывает URL и перезагружает iframe', async () => {

@@ -76,6 +76,28 @@ describe('PROP-165 §4: протокол моста postMessage Synth ↔ iframe
     }
   });
 
+  it('synth:context — token (capability-токен панели) опционален и ограничен по длине', () => {
+    const base = {
+      type: 'synth:context',
+      host: 'synth',
+      embedded: true,
+      base: '/api/v2/addons/pack/ui',
+      theme: 'light',
+      locale: 'en',
+      device: 'desktop',
+    };
+    const token = `synth_uipt_${'a'.repeat(32)}`;
+    const ok = addonBridgeInboundSchema.safeParse({ ...base, token });
+    expect(ok.success).toBe(true);
+    if (ok.success && ok.data.type === 'synth:context') expect(ok.data.token).toBe(token);
+    expect(addonBridgeMessageSchema.safeParse({ ...base, token }).success).toBe(true);
+    // Без токена — валидно (протокол 1 обратно совместим).
+    expect(addonBridgeInboundSchema.safeParse(base).success).toBe(true);
+    for (const bad of ['short', 'a'.repeat(15), 'a'.repeat(257), 123, null]) {
+      expect(addonBridgeInboundSchema.safeParse({ ...base, token: bad }).success).toBe(false);
+    }
+  });
+
   it('synth:theme — смена темы вживую', () => {
     expect(addonBridgeInboundSchema.safeParse({ type: 'synth:theme', theme: 'light' }).success).toBe(
       true,

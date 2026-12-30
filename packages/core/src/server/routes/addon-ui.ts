@@ -6,28 +6,50 @@
  * активных паков для любого аутентифицированного (в managed реестр паков — только
  * ADMIN, а рейка панелей нужна всем): `{name, version, configured, panels[]}` без
  * значения `uiBaseUrl`, манифеста и секретов; service-key с `allowedProjects` —
- * fail-closed (`403 PROJECT_FORBIDDEN`, instance-операция).
+ * fail-closed (`403 PROJECT_FORBIDDEN`, instance-операция). То же правило
+ * проекции — у прокси (instance-операция: читает instance-секрет пака).
+ *
+ * `POST /api/v2/addons/:name/ui-session` — выдача capability-токена панели
+ * (`synth_uipt_…`, TTL 3600 с) для sandboxed-iframe (`Origin: null`, без
+ * cookie): окно Synth получает токен по cookie-сессии и передаёт его в iframe
+ * мостом `synth:context.token`; сам роут панельный токен НЕ принимает.
  *
  * Зачем прокси: UI аддона (synth-media/synth-slides) живёт на своём стенде
  * (`uiBaseUrl` записи пака), но встраивается в рабочую область Synth iframe'ом
- * same-origin (мост postMessage требует совпадения origin). Прокси форвардит
+ * (мост postMessage; sandboxed-вариант — opaque origin). Прокси форвардит
  * запрос на зарегистрированный `uiBaseUrl` (SSRF-allowlist: только запись пака),
  * вырезает из ответа то, что мешает встраиванию (`X-Frame-Options`,
- * `frame-ancestors` в CSP, `Set-Cookie`), и переписывает `Location` на
+ * `frame-ancestors` в CSP, `Set-Cookie`), и строго переписывает `Location` на
  * прокси-префикс.
  *
  * Правила (fail-closed):
  * - пакет установлен и `status === 'active'`, у манифеста валидный непустой
  *   `provides.ui.panels`, `uiBaseUrl` задан и валиден (http/https) — иначе 404
  *   `ADDON_UI_NOT_FOUND`;
- * - остаток пути после `/ui/`: запрет `..` (включая percent-encoded `%2e%2e`),
- *   `\`, NUL, абсолютных URL/`//`; нормализованный URL обязан остаться на
- *   origin `uiBaseUrl` и под префиксом `basePath` — иначе 400 `ADDON_UI_BAD_PATH`;
+ * - остаток пути после `/ui/`: запрет `..` (включая percent-encoded `%2e%2e`;
+ *   декодирование — до неподвижной точки с жёстким пределом 8 итераций и
+ *   длиной 4096, не сошлось → небезопасно), `\`, NUL, абсолютных URL/`//`;
+ *   нормализованный URL обязан остаться на origin `uiBaseUrl` и под префиксом
+ *   `basePath` — иначе 400 `ADDON_UI_BAD_PATH`;
+ * - `Location` ответа переписывается на прокси-префикс **только** если это
+ *   однозначно (абсолютный URL на origin `uiBaseUrl` под `basePath` либо
+ *   path-absolute под `basePath`); иначе — 502 `ADDON_UI_UNAVAILABLE`
+ *   (редирект наружу не отдаётся);
  * - методы — GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS, иначе 405;
+ * - аутентификация прокси — cookie-сессия (`requireAuth` фабрики) **или**
+ *   панельный токен `Authorization: Bearer synth_uipt_…` (хранилище в памяти
+ *   фабрики, `addon-ui-tokens.ts`): токен обязан совпадать по `packName` из
+ *   пути и быть неистёкшим, контекст пользователя (`X-Synth-User/Roles`)
+ *   восстанавливается из записи; невалидный панельный токен → 401;
+ * - CORS — только на прокси-путях и только для `Origin: null` (sandboxed-iframe):
+ *   preflight `OPTIONS` до guard → 204 (без `Access-Control-Allow-Credentials`),
+ *   обычные ответы — `Access-Control-Allow-Origin: null` + `Vary: Origin` +
+ *   `Access-Control-Expose-Headers`; иной `Origin` — без CORS-заголовков;
  * - в запрос уходят только заголовки из allowlist + `X-Synth-Proxy/User/Roles`
  *   + `X-Synth-Theme` (подсказка темы из query, санитизируется) + токен
  *   (`resolveUiToken` → `Authorization: Bearer`, значение наружу не отдаётся);
- *   `Cookie`, `Authorization`, `Origin`, `Referer`, `Host` клиента не форвардятся;
+ *   `Cookie`, `Authorization` клиента (в т.ч. панельный токен), `Origin`,
+ *   `Referer`, `Host` не форвардятся;
  *   `projectId`/`sessionId` из query **не** превращаются в заголовки и не пишутся
  *   в журнал egress — это клиентский контекст iframe (не подтверждение доступа:
  *   аддон обязан авторизовать сам), доверенный контекст доходит мостом
@@ -43,7 +65,7 @@
  */
 import { Hono } from 'hono';
 import type { Context } from 'hono';
-import type { createMiddleware } from 'hono/factory';
+import { createMiddleware } from 'hono/factory';
 import { packSecretVaultName, packUiProvidesSchema } from '@itphx/synth-shared';
 import type { EgressPolicy, PackUiProvides, PackUiPanelScope } from '@itphx/synth-shared';
 import type { PackRepository } from '../../storage/ports/pack-repository.js';
@@ -55,6 +77,8 @@ import { EgressBlockedError, fetchWithEgressGuard } from '../../engine/net/egres
 import { currentEgressLog, resolveToolsEgressPolicy } from '../../engine/net/egress-runtime.js';
 import { hasControlChar, rawProvides } from './pack-manifest.js';
 import { checkServiceProjectProjection } from '../service-scope.js';
+import { createAddonUiCorsMiddleware } from './addon-ui-cors.js';
+import { ADDON_UI_TOKEN_PREFIX, createAddonUiTokenStore } from './addon-ui-tokens.js';
 
 /** Тип middleware, совпадающий с core/backend AuthKit (оба на createMiddleware). */
 type Middleware = ReturnType<typeof createMiddleware>;
@@ -71,6 +95,7 @@ export interface AddonUiRouteMessages {
   methodNotAllowed: (c: Context) => string;
   unavailable: (c: Context) => string;
   egressBlocked: (c: Context) => string;
+  unauthorized: (c: Context) => string;
 }
 
 export interface AddonUiRoutesDeps {
@@ -91,6 +116,12 @@ export interface AddonUiRoutesDeps {
   egressPolicy?: () => Promise<EgressPolicy>;
   /** Инъекция DNS-резолвера (тесты) для egress-проверки цели. */
   resolveHost?: HostResolver;
+  /** TTL панельного токена, сек (тесты); по умолчанию `ADDON_UI_TOKEN_TTL_SECONDS`. */
+  tokenTtlSeconds?: number;
+  /** Предел панельных токенов в памяти (тесты); по умолчанию 5000. */
+  tokenMaxEntries?: number;
+  /** Часы (мс, тесты) для срока панельных токенов; по умолчанию `Date.now`. */
+  now?: () => number;
 }
 
 export interface AddonUiRoutesOptions {
@@ -106,6 +137,7 @@ const DEFAULT_MESSAGES: AddonUiRouteMessages = {
   methodNotAllowed: () => 'Метод не поддерживается',
   unavailable: () => 'Сервис UI аддона недоступен',
   egressBlocked: () => 'Запрос к UI аддона заблокирован сетевой политикой',
+  unauthorized: () => 'Требуется аутентификация',
 };
 
 /** Разрешённые методы прокси (остальные — 405). */
@@ -223,25 +255,42 @@ function uiRemainder(path: string, name: string): string {
   return '';
 }
 
+/** Жёсткий предел итераций декодирования остатка пути (обход нормализации). */
+const MAX_REMAINDER_DECODE_STEPS = 8;
+/** Жёсткий предел длины остатка пути (до и после декодирования). */
+const MAX_REMAINDER_LENGTH = 4096;
+
 /**
  * Небезопасный остаток пути? Запрещены `..` (включая многократно
  * percent-encoded), `\`, NUL/управляющие символы, абсолютные URL и `//`.
+ *
+ * Декодирование идёт до неподвижной точки с жёстким пределом
+ * (`MAX_REMAINDER_DECODE_STEPS`, `MAX_REMAINDER_LENGTH`): не сошлось за предел,
+ * стало пустым (из непустого) или слишком длинным → небезопасно.
  */
 function isUnsafeRemainder(rel: string): boolean {
   if (rel.startsWith('/')) return true; // `//evil` и любой absolute-path
+  if (rel.length > MAX_REMAINDER_LENGTH) return true;
+  if (rel === '') return false;
   const decodedVariants: string[] = [rel];
   let current = rel;
-  for (let i = 0; i < 3; i += 1) {
+  let settled = false;
+  for (let i = 0; i < MAX_REMAINDER_DECODE_STEPS; i += 1) {
     let next: string;
     try {
       next = decodeURIComponent(current);
     } catch {
       return true; // битый percent-encoding — тоже небезопасно
     }
-    if (next === current) break;
+    if (next === current) {
+      settled = true;
+      break;
+    }
+    if (next === '' || next.length > MAX_REMAINDER_LENGTH) return true;
     decodedVariants.push(next);
     current = next;
   }
+  if (!settled) return true; // предел итераций: нормализация не сошлась
   for (const variant of decodedVariants) {
     if (variant.includes('..')) return true;
     if (variant.includes('\\')) return true;
@@ -253,36 +302,43 @@ function isUnsafeRemainder(rel: string): boolean {
 }
 
 /**
- * Переписывание `Location` ответа на прокси-префикс: абсолютный URL на origin
- * `uiBaseUrl` (под `basePath`) либо path-absolute под `basePath`. Прочее — как есть.
+ * Строгое переписывание `Location` ответа на прокси-префикс: абсолютный URL на
+ * origin `uiBaseUrl` (под `basePath`) либо path-absolute под `basePath`.
+ * `null` — `Location` нельзя однозначно переписать в `proxyPrefix` (чужой
+ * origin, path-absolute вне `basePath`, невалидный URL, `//host`, не-HTTP
+ * схема, относительный путь) — наружу такой редирект не отдаётся.
  */
 export function rewriteAddonLocation(
   location: string,
   uiBaseUrl: string,
   basePath: string,
   proxyPrefix: string,
-): string {
+): string | null {
   const base = basePath === '/' ? '' : basePath.replace(/\/+$/, '');
   const withPrefix = (rest: string): string => `${proxyPrefix}${rest === '' ? '/' : rest}`;
 
-  // Абсолютный URL (`https://…`).
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(location)) {
+  // Абсолютный URL со схемой — только http(s) на origin `uiBaseUrl`.
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(location)) {
+    if (!/^https?:\/\//i.test(location)) return null;
     let url: URL;
+    let baseUrl: URL;
     try {
       url = new URL(location);
+      baseUrl = new URL(uiBaseUrl);
     } catch {
-      return location;
+      return null;
     }
-    if (url.origin !== new URL(uiBaseUrl).origin) return location;
+    if (url.origin !== baseUrl.origin) return null;
     if (base !== '' && !(url.pathname === base || url.pathname.startsWith(`${base}/`))) {
-      return location;
+      return null;
     }
     const rest = base === '' ? url.pathname : url.pathname.slice(base.length);
     return `${withPrefix(rest)}${url.search}${url.hash}`;
   }
 
   // Path-absolute (`/…`, но не `//…`).
-  if (location.startsWith('/') && !location.startsWith('//')) {
+  if (location.startsWith('/')) {
+    if (location.startsWith('//')) return null;
     const match = /^([^?#]*)(.*)$/.exec(location);
     const pathPart = match?.[1] ?? location;
     const suffix = match?.[2] ?? '';
@@ -290,8 +346,9 @@ export function rewriteAddonLocation(
     if (pathPart === base || pathPart.startsWith(`${base}/`)) {
       return `${withPrefix(pathPart.slice(base.length))}${suffix}`;
     }
+    return null;
   }
-  return location;
+  return null;
 }
 
 /**
@@ -388,9 +445,16 @@ export function createAddonUiRoutes(
   const app = new Hono();
   const guard: Middleware = opts.guard ?? auth.requireAuth;
   const messages: AddonUiRouteMessages = { ...DEFAULT_MESSAGES, ...opts.messages };
+  const tokenStore = createAddonUiTokenStore({
+    ...(deps.tokenTtlSeconds !== undefined ? { ttlSeconds: deps.tokenTtlSeconds } : {}),
+    ...(deps.tokenMaxEntries !== undefined ? { maxEntries: deps.tokenMaxEntries } : {}),
+    ...(deps.now !== undefined ? { now: deps.now } : {}),
+  });
 
   const notFound = (c: Context): Response =>
     c.json({ error: { code: 'ADDON_UI_NOT_FOUND', message: messages.notFound(c) } }, 404);
+  const unauthorized = (c: Context): Response =>
+    c.json({ error: { code: 'UNAUTHORIZED', message: messages.unauthorized(c) } }, 401);
   const badPath = (c: Context): Response =>
     c.json({ error: { code: 'ADDON_UI_BAD_PATH', message: messages.badPath(c) } }, 400);
   const unavailable = (c: Context): Response =>
@@ -452,7 +516,61 @@ export function createAddonUiRoutes(
     return c.json({ packs } satisfies AddonUiCatalogResponse, 200);
   };
 
+  /**
+   * Аутентификация прокси: cookie-сессия (штатный `guard` фабрики) **или**
+   * панельный токен `Authorization: Bearer synth_uipt_…` из хранилища фабрики
+   * (sandboxed-iframe, `Origin: null`, без cookie). Токен обязан совпадать по
+   * паку из пути и быть неистёкшим; контекст пользователя восстанавливается из
+   * записи (иначе `X-Synth-User`/`X-Synth-Roles` не работали бы). Невалидный
+   * панельный токен — fail-closed 401, без отката на cookie.
+   */
+  const proxyGuard: Middleware = createMiddleware(async (c, next) => {
+    const authorization = c.req.header('authorization');
+    const bearer = /^Bearer\s+(\S+)$/i.exec((authorization ?? '').trim())?.[1];
+    if (bearer && bearer.startsWith(ADDON_UI_TOKEN_PREFIX)) {
+      const record = tokenStore.resolve(bearer, c.req.param('name') ?? '');
+      if (!record) return unauthorized(c);
+      c.set('user' as never, {
+        id: record.userId,
+        ...(record.username !== undefined ? { username: record.username } : {}),
+        roles: record.roles ?? [],
+      } as never);
+      await next();
+      return;
+    }
+    return guard(c, next);
+  });
+
+  /**
+   * `POST /api/v2/addons/:name/ui-session` — capability-токен панели
+   * (`synth_uipt_…`, TTL 3600 с): guard — cookie-сессия (панельный токен здесь
+   * не принимается), service-key с `allowedProjects` — fail-closed (instance-
+   * операция, как у каталога и прокси).
+   */
+  const uiSessionHandler = async (c: Context): Promise<Response> => {
+    const denied = checkServiceProjectProjection(c);
+    if (denied) return denied;
+    const name = c.req.param('name') ?? '';
+    const addon = await resolveAddonUi(name);
+    if (!addon) return notFound(c);
+    const user = c.get('user') as
+      | { id?: string; username?: string; roles?: string[] }
+      | undefined;
+    if (!user || typeof user.id !== 'string' || user.id.length === 0) return unauthorized(c);
+    const issued = tokenStore.issue({
+      packName: name,
+      userId: user.id,
+      ...(typeof user.username === 'string' ? { username: user.username } : {}),
+      ...(Array.isArray(user.roles)
+        ? { roles: user.roles.filter((role): role is string => typeof role === 'string') }
+        : {}),
+    });
+    return c.json({ token: issued.token, expiresAt: issued.expiresAt }, 200);
+  };
+
   const handler = async (c: Context): Promise<Response> => {
+    const denied = checkServiceProjectProjection(c);
+    if (denied) return denied;
     const name = c.req.param('name') ?? '';
     const addon = await resolveAddonUi(name);
     if (!addon) return notFound(c);
@@ -577,10 +695,15 @@ export function createAddonUiRoutes(
     }
     const location = upstream.headers.get('location');
     if (location) {
-      responseHeaders.set(
-        'location',
-        rewriteAddonLocation(location, addon.uiBaseUrl, addon.ui.basePath, proxyPrefix),
+      const rewritten = rewriteAddonLocation(
+        location,
+        addon.uiBaseUrl,
+        addon.ui.basePath,
+        proxyPrefix,
       );
+      // Строгий `Location`: не переписывается однозначно → наружу не отдаём.
+      if (rewritten === null) return unavailable(c);
+      responseHeaders.set('location', rewritten);
     }
 
     const nullBodyStatus = upstream.status === 204 || upstream.status === 205 || upstream.status === 304;
@@ -590,6 +713,17 @@ export function createAddonUiRoutes(
     });
   };
 
+  // CORS-контур sandboxed-iframe (`Origin: null`) — ДО guard'а: preflight
+  // отвечает 204 без аутентификации; на прокси-путях глобальный CORS не действует.
+  const addonCors = createAddonUiCorsMiddleware();
+  for (const path of ['/:name/ui', '/:name/ui/*']) {
+    app.use(path, addonCors);
+  }
+
+  // Панельный токен для sandboxed-iframe (`Origin: null`, без cookie): только
+  // cookie-сессия (`guard`), панельный токен на этом роуте не принимается.
+  app.post('/:name/ui-session', guard, uiSessionHandler);
+
   // ADR-166 §5: каталог UI-панелей активных аддонов — тот же пользовательский guard
   // (`requireAuth`), что у прокси; наружу — без `uiBaseUrl`/манифеста/секретов.
   app.get('/ui-catalog', guard, catalogHandler);
@@ -597,8 +731,8 @@ export function createAddonUiRoutes(
   // Явные методы — перечень маршрутов в переписи доступа (`route-access-census`),
   // `app.all` — HEAD/OPTIONS и остальные методы (405 из обработчика).
   for (const path of ['/:name/ui', '/:name/ui/*']) {
-    app.on([...ADDON_UI_EXPLICIT_METHODS], path, guard, handler);
-    app.all(path, guard, handler);
+    app.on([...ADDON_UI_EXPLICIT_METHODS], path, proxyGuard, handler);
+    app.all(path, proxyGuard, handler);
   }
 
   return app;

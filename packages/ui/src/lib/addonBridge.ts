@@ -1,8 +1,14 @@
 // PROP-165 §3–4: URL UI-панели аддона под прокси Synth и postMessage-мост v1.
 //
 // UI аддона раздаётся через origin Synth: `/api/v2/addons/:name/ui/*` (прокси
-// core, аутентификация — cookie сессии). Поэтому iframe same-origin с Synth и
-// проверяется не только `origin`, но и `event.source === iframe.contentWindow`.
+// core). iframe панели работает в `sandbox` **без** `allow-same-origin`
+// (opaque origin `'null'`): cookie сессии он не шлёт, доступ к прокси — по
+// панельному токену (`synth:context.token`, `Authorization: Bearer`, CORS
+// `Access-Control-Allow-Origin: null`). Поэтому `postMessage` уходит с
+// `targetOrigin: '*'` (у opaque origin нельзя задать origin в `targetOrigin`), а
+// граница безопасности на приёме — `event.source === iframe.contentWindow` плюс
+// сам `sandbox`; `origin` принимается либо `'null'` (sandboxed iframe), либо
+// origin Synth (не-sandboxed контекст/тесты).
 // Контракт сообщений — shared (`@itphx/synth-shared/types`, `addon-bridge.ts`).
 
 import {
@@ -112,6 +118,11 @@ export interface AddonBridgeContext {
   device: AddonBridgeDevice
   projectId?: string
   sessionId?: string
+  /**
+   * Панельный токен (`POST /addons/:name/ui-session`) — sandboxed iframe шлёт
+   * его в `Authorization: Bearer` к прокси UI аддона (cookie недоступны).
+   */
+  token?: string
 }
 
 export interface AddonBridgeOptions {
@@ -131,6 +142,13 @@ export interface AddonBridgeOptions {
 export interface AddonBridge {
   /** Отправить в iframe сообщение протокола (parent → iframe). */
   send(message: AddonBridgeInboundMessage): void
+  /**
+   * Повторно отправить `synth:context` с текущим `getContext()` — продление
+   * панельного токена: iframe уже открыт, `synth:hello` второй раз не придёт.
+   * До `synth:hello` не шлётся: контекст принесёт обработка самого `hello`
+   * (к тому моменту токен уже свежий).
+   */
+  sendContext(): void
   /** Сообщить о смене темы вживую (`synth:theme`, только после `synth:hello`). */
   setTheme(theme: AddonBridgeTheme): void
   /** Снять слушатель `message` (unmount панели). */
@@ -153,6 +171,8 @@ export function scopeAddonContext(
     device: base.device,
     ...(scope !== 'global' && ids.projectId ? { projectId: ids.projectId } : {}),
     ...(scope === 'session' && ids.sessionId ? { sessionId: ids.sessionId } : {}),
+    // Панельный токен от скоупа не зависит — уходит панели всегда.
+    ...(base.token ? { token: base.token } : {}),
   }
 }
 
@@ -160,7 +180,8 @@ export function scopeAddonContext(
  * Мост postMessage «Synth ↔ iframe UI-панели аддона» (протокол v1).
  *
  * Входящие сообщения (`synth:hello`/`navigate`/`toast`/`resize`/`openExternal`)
- * принимаются только от `iframe.contentWindow` и только с `origin` Synth;
+ * принимаются только от `iframe.contentWindow` и только с `origin` `'null'`
+ * (sandboxed iframe, opaque origin) либо Synth (не-sandboxed контекст/тесты);
  * валидация — `addonBridgeOutboundSchema` (неизвестное/битое — молча игнор).
  */
 export function createAddonBridge(options: AddonBridgeOptions): AddonBridge {
@@ -177,7 +198,11 @@ export function createAddonBridge(options: AddonBridgeOptions): AddonBridge {
     if (disposed) return
     const target = iframe.contentWindow
     if (!target) return
-    target.postMessage(message, win.location.origin)
+    // `targetOrigin: '*'`: у sandboxed iframe без `allow-same-origin` opaque
+    // origin `'null'`, задать его в `targetOrigin` нельзя — браузер отбросил бы
+    // сообщение. Граница безопасности — сам `sandbox` iframe и `event.source`
+    // на приёме: получатель — ровно окно нашего iframe.
+    target.postMessage(message, '*')
   }
 
   const handleOutbound = (message: AddonBridgeOutboundMessage): void => {
@@ -203,14 +228,20 @@ export function createAddonBridge(options: AddonBridgeOptions): AddonBridge {
 
   const handleHello = (message: AddonBridgeHelloMessage): void => {
     if (message.protocol !== ADDON_BRIDGE_PROTOCOL) return
+    ready = true
+    sendContext()
+  }
+
+  const sendContext = (): void => {
+    // До `hello` не шлём: контекст придёт в обработке `hello` (свежий токен
+    // и актуальная тема на тот момент).
+    if (disposed || !ready) return
     const context = getContext()
     // Тему, пришедшую до `hello`, не теряем: она уже могла измениться вживую.
     const theme = liveTheme ?? context.theme
     liveTheme = theme
     const payload = scopeAddonContextForContext(context, theme)
     send({ type: 'synth:context', ...payload })
-    if (ready) return
-    ready = true
   }
 
   const handleOpenExternal = (message: AddonBridgeOpenExternalMessage): void => {
@@ -226,9 +257,11 @@ export function createAddonBridge(options: AddonBridgeOptions): AddonBridge {
   const listener = (event: MessageEvent): void => {
     const iframeWindow = iframe.contentWindow
     if (!iframeWindow) return
-    // Обе проверки обязательны: при прокси origin iframe совпадает с Synth.
+    // Обе проверки обязательны: `source` — ровно окно нашего iframe (граница
+    // безопасности), `origin` — `'null'` у sandboxed iframe (opaque origin,
+    // `allow-same-origin` не выдан) либо origin Synth (не-sandboxed контекст).
     if (event.source !== iframeWindow) return
-    if (event.origin !== win.location.origin) return
+    if (event.origin !== 'null' && event.origin !== win.location.origin) return
     const parsed = addonBridgeOutboundSchema.safeParse(event.data)
     if (!parsed.success) return
     handleOutbound(parsed.data)
@@ -238,6 +271,7 @@ export function createAddonBridge(options: AddonBridgeOptions): AddonBridge {
 
   return {
     send,
+    sendContext,
     setTheme: (theme) => {
       if (disposed) return
       const previous = liveTheme ?? getContext().theme
@@ -269,6 +303,9 @@ function scopeAddonContextForContext(
     device: context.device,
     ...(context.projectId ? { projectId: context.projectId } : {}),
     ...(context.sessionId ? { sessionId: context.sessionId } : {}),
+    // Панельный токен (`addonBridgeContextMessageSchema.token`): по нему sandboxed
+    // iframe получает доступ к прокси UI аддона (cookie у него нет).
+    ...(context.token ? { token: context.token } : {}),
   }
 }
 

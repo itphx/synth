@@ -129,6 +129,29 @@ export interface UiBaseUrlInstallMessages {
 }
 
 /**
+ * ADR-164: `secretValues` в теле установки/одобрения — только ADMIN.
+ *
+ * Значения создают/ротируют **instance**-секрет vault
+ * (`pack-<slug>-<hash>-<secretName>`), а `writeGuard` установки пропускает
+ * и scoped-кредит (`automation:install`): без ADMIN-гейта установщик мог бы
+ * записать секрет инстанса в обход прав (как и `uiBaseUrl` в том же теле).
+ * Пустой `secretValues` (нет ни одного значения) — не ошибка.
+ */
+export function resolveInstallSecretValues(
+  c: Context,
+  secretValues: Record<string, string>,
+  messages: { secretValuesAdminOnly: (c: Context) => string },
+  isAdminCaller?: (c: Context) => boolean,
+): Response | null {
+  if (Object.keys(secretValues).length === 0) return null;
+  if (isPackAdminCaller(c, isAdminCaller)) return null;
+  return c.json(
+    { error: { code: 'FORBIDDEN', message: messages.secretValuesAdminOnly(c) } },
+    403,
+  );
+}
+
+/**
  * PROP-165 §3: разбор `uiBaseUrl` в теле установки (`POST /api/v2/packs`).
  *
  * Поле `uiBaseUrl` (в т.ч. `null`/пустая строка) в теле установки допускается

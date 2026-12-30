@@ -267,11 +267,20 @@ if ($Help) {
 function Invoke-SynthInstall {
     $ErrorActionPreference = 'Stop'
 
-    # --- TLS 1.2 для PS 5.1 (irm по HTTPS на старых Windows может не включать его) ---
-    # Тип Tls12 есть не во всех .NET Framework — проверяем наличие перед установкой.
+    # --- TLS 1.2/1.3 для PS 5.1 (irm по HTTPS на старых Windows может не включать их) ---
+    # Tls12 есть не во всех .NET Framework — проверяем наличие; Tls13 добавляем
+    # только если платформа его знает ([Net.SecurityProtocolType]::Tls13 иначе
+    # бросил бы ошибку разбора), без ослабления: Tls12 остаётся в наборе.
     $tlsType = [Net.SecurityProtocolType]
-    if ($tlsType -and ([Enum]::GetNames($tlsType) -contains 'Tls12')) {
-        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    if ($tlsType) {
+        $tlsNames = [Enum]::GetNames($tlsType)
+        if ($tlsNames -contains 'Tls12') {
+            $tlsProtocol = [Net.SecurityProtocolType]::Tls12
+            if ($tlsNames -contains 'Tls13') {
+                $tlsProtocol = $tlsProtocol -bor [Net.SecurityProtocolType]::Tls13
+            }
+            [Net.ServicePointManager]::SecurityProtocol = $tlsProtocol
+        }
     }
 
 # ===============================================================================
@@ -547,12 +556,13 @@ if ($noAutostart) {
 } else {
     Write-Step "автозапуск при входе (Scheduled Task '$TaskName')"
     try {
-        # Скрытый запуск через powershell.exe -WindowStyle Hidden (паттерн
-        # scripts/offline/install.ps1): путь к synth.cmd в одинарных кавычках
-        # (защита от пробелов в %APPDATA%), весь -Command в двойных.
-        $taskCommand = "& '$SynthCmd' serve --port $effectivePort --host 127.0.0.1"
-        $taskArgument = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -Command `"$taskCommand`""
-        $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $taskArgument
+        # Запуск synth.cmd напрямую через cmd.exe /c — без сборки PowerShell
+        # -Command из пути (инъекция через кавычки в пути) и без
+        # -ExecutionPolicy Bypass. Путь в двойных кавычках (пробелы в %APPDATA%:
+        # ""…" serve …" — внешние кавычки требует cmd /c для строки с кавычками);
+        # аргументы — только числовой порт и фиксированный host.
+        $taskArguments = "/c `"`"$SynthCmd`" serve --port $effectivePort --host 127.0.0.1`""
+        $action = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument $taskArguments
         # Триггер — только для текущего пользователя: «At log on» без -User
         # означает вход любого пользователя и требует прав администратора
         # (иначе Register-ScheduledTask → «Отказано в доступе»).

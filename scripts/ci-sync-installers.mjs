@@ -1,12 +1,15 @@
 #!/usr/bin/env node
 /**
- * Синхронизирует one-liner установщики (install.sh / install.ps1) в репозиторий
- * лендинга `synth-landing` через Gitea API — чтобы synth.itphx.ru отдавал
- * актуальные скрипты по URL /install.sh и /install.ps1.
+ * Синхронизирует one-liner установщики (install.sh / install.ps1) и контрольные
+ * суммы SHA256SUMS в репозиторий лендинга `synth-landing` через Gitea API —
+ * чтобы synth.itphx.ru отдавал актуальные скрипты по URL /install.sh,
+ * /install.ps1 и /SHA256SUMS.
  *
  * Исходники — `scripts/install/` этого репозитория (канон). Лендинг — только
  * раздача: файлы здесь руками не правятся, обновляются исключительно этим
  * скриптом на релизе (шаг create-release в .gitverse/workflows/release.yaml).
+ * SHA256SUMS генерируется здесь — в формате `sha256sum -c` (два пробела между
+ * хешем и именем): `<sha256>  install.sh` и `<sha256>  install.ps1`.
  *
  * Механизм (Gitea contents API, https://git.itphx.ru/api/v1):
  *   GET  /repos/{owner}/{repo}/contents/{path}?ref=main  → sha + content (если файл есть)
@@ -16,8 +19,14 @@
  * уже совпадает (после декодирования base64 и нормализации переводов строк),
  * PUT не выполняется — файл считается актуальным.
  *
+ * После PUT (и для уже актуальных файлов тоже) выполняется проверка
+ * скачиванием (GET): sha256 опубликованного файла должен совпасть с sha256
+ * локального. Расхождение печатается аннотацией `::warning::…` и даёт
+ * ненулевой код выхода.
+ *
  * Сеть: таймаут 30 с на запрос (AbortSignal.timeout), до 3 попыток с паузой
  * 1с/2с/4с для GET и PUT (повторяются сетевые ошибки, таймауты, HTTP 429/5xx).
+ * Токен передаётся только заголовком Authorization и никогда не печатается.
  *
  * Использование в CI (release.yaml, джоба create-release):
  *   GITEA_TOKEN=<GT_TOKEN> node scripts/ci-sync-installers.mjs
@@ -30,10 +39,12 @@
  *   LANDING_BRANCH (default main) ветка назначения
  *   VERSION      (optional) версия релиза — попадает в сообщение коммита
  *
- * Коды выхода: 0 — все файлы синхронизированы (или уже актуальны);
- * 1 — хотя бы один файл не синхронизирован (детали в stderr).
+ * Коды выхода: 0 — все файлы синхронизированы (или уже актуальны) и
+ * подтверждены скачиванием; 1 — хотя бы один файл не синхронизирован или
+ * sha256 после синхронизации не подтверждён (детали в stderr).
  */
 
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -47,6 +58,7 @@ const BRANCH = process.env.LANDING_BRANCH || 'main';
 const VERSION = process.env.VERSION || '';
 
 const FILES = ['install.sh', 'install.ps1'];
+const SUMS_FILE = 'SHA256SUMS';
 
 const FETCH_TIMEOUT_MS = 30_000;
 const MAX_ATTEMPTS = 3;
@@ -116,17 +128,25 @@ async function getFileInfo(path) {
     throw new Error(`GET ${path}: неожиданный ответ API`);
   }
   let content = null;
+  let bytes = null;
   if (typeof data.content === 'string') {
-    content =
-      data.encoding === 'base64' || data.encoding === undefined
-        ? Buffer.from(data.content, 'base64').toString('utf8')
-        : data.content;
+    if (data.encoding === 'base64' || data.encoding === undefined) {
+      bytes = Buffer.from(data.content, 'base64');
+      content = bytes.toString('utf8');
+    } else {
+      bytes = Buffer.from(data.content, 'utf8');
+      content = data.content;
+    }
   }
-  return { sha: data.sha ?? null, content };
+  return { sha: data.sha ?? null, content, bytes };
 }
 
 function normalizeContent(text) {
   return text.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+}
+
+function sha256Hex(buf) {
+  return createHash('sha256').update(buf).digest('hex');
 }
 
 async function putFile(path, contentBase64, sha, message) {
@@ -149,35 +169,79 @@ async function putFile(path, contentBase64, sha, message) {
   return res.status;
 }
 
-let failed = 0;
+// Собираем локальные файлы и генерируем SHA256SUMS (sha256sum -c совместимо).
+const entries = [];
 for (const file of FILES) {
+  const raw = await readFile(join(ROOT, 'scripts', 'install', file));
+  entries.push({
+    name: file,
+    raw,
+    text: raw.toString('utf8'),
+    hash: sha256Hex(raw),
+  });
+}
+const sumsText = `${entries.map((e) => `${e.hash}  ${e.name}`).join('\n')}\n`;
+const sumsRaw = Buffer.from(sumsText, 'utf8');
+entries.push({
+  name: SUMS_FILE,
+  raw: sumsRaw,
+  text: sumsText,
+  hash: sha256Hex(sumsRaw),
+});
+
+const failedFiles = new Set();
+const commitMessage = VERSION
+  ? `chore: sync installers from synth v${VERSION}`
+  : 'chore: sync installers from synth';
+
+for (const entry of entries) {
+  const { name, text, raw, hash } = entry;
   try {
-    const raw = await readFile(join(ROOT, 'scripts', 'install', file));
-    const localText = raw.toString('utf8');
-    const contentBase64 = raw.toString('base64');
-    const info = await getFileInfo(file);
-    if (
-      info &&
-      info.content !== null &&
-      normalizeContent(info.content) === normalizeContent(localText)
-    ) {
-      console.log(`Актуально: ${file} → ${REPO}@${BRANCH} (без изменений)`);
+    const info = await getFileInfo(name);
+    if (info && info.content !== null && normalizeContent(info.content) === normalizeContent(text)) {
+      console.log(`Актуально: ${name} → ${REPO}@${BRANCH} (без изменений)`);
       continue;
     }
     const sha = info?.sha ?? null;
-    const message = VERSION
-      ? `chore: sync installers from synth v${VERSION}`
-      : 'chore: sync installers from synth';
-    const code = await putFile(file, contentBase64, sha, message);
-    console.log(`OK: ${file} → ${REPO}@${BRANCH} (HTTP ${code}, sha ${sha ? 'update' : 'create'})`);
+    const code = await putFile(name, raw.toString('base64'), sha, commitMessage);
+    console.log(
+      `OK: ${name} → ${REPO}@${BRANCH} (HTTP ${code}, sha ${sha ? 'update' : 'create'}, sha256 ${hash})`,
+    );
   } catch (err) {
-    failed++;
-    console.error(`ОШИБКА: ${file}: ${err.message ?? err}`);
+    failedFiles.add(name);
+    console.error(`ОШИБКА: ${name}: ${err.message ?? err}`);
   }
 }
 
-if (failed > 0) {
-  console.error(`Итог: ${failed} из ${FILES.length} файлов не синхронизировано.`);
+// Подтверждение скачиванием (GET): sha256 опубликованного файла == локальному.
+for (const entry of entries) {
+  const { name, hash } = entry;
+  try {
+    const info = await getFileInfo(name);
+    if (!info || info.bytes === null) {
+      failedFiles.add(name);
+      console.error(`::warning::${name}: не найден в ${REPO}@${BRANCH} при проверке скачиванием`);
+      continue;
+    }
+    const remoteHash = sha256Hex(info.bytes);
+    if (remoteHash !== hash) {
+      failedFiles.add(name);
+      console.error(
+        `::warning::${name}: sha256 после синхронизации не совпал (ожидалось ${hash}, получено ${remoteHash}) — ${REPO}@${BRANCH}`,
+      );
+    } else {
+      console.log(`Проверено: ${name} sha256=${remoteHash}`);
+    }
+  } catch (err) {
+    failedFiles.add(name);
+    console.error(`::warning::${name}: проверка скачиванием не удалась: ${err.message ?? err}`);
+  }
+}
+
+if (failedFiles.size > 0) {
+  console.error(
+    `Итог: ${failedFiles.size} из ${entries.length} файлов не синхронизировано или не подтверждено.`,
+  );
   process.exit(1);
 }
-console.log('Итог: все установщики синхронизированы.');
+console.log('Итог: все установщики и SHA256SUMS синхронизированы и подтверждены.');

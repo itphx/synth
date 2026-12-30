@@ -1,0 +1,56 @@
+/**
+ * PROP-165 §3: отложенная аутентификация глобального fail-closed гейта —
+ * только на путях прокси UI-панелей аддонов (`isAddonUiDeferredAuthRequest`).
+ */
+import { describe, expect, it } from 'vitest';
+import { isAddonUiDeferredAuthRequest, isAddonUiProxyPath } from './addon-ui-cors.js';
+
+const PROXY = '/api/v2/addons/synth-slides/ui/app/index.html';
+
+describe('isAddonUiProxyPath', () => {
+  it('распознаёт прокси и не трогает соседние пути', () => {
+    expect(isAddonUiProxyPath(PROXY)).toBe(true);
+    expect(isAddonUiProxyPath('/api/v2/addons/synth-slides/ui')).toBe(true);
+    expect(isAddonUiProxyPath('/api/v2/addons/synth-slides/ui-session')).toBe(false);
+    expect(isAddonUiProxyPath('/api/v2/addons/ui-catalog')).toBe(false);
+    expect(isAddonUiProxyPath('/api/v2/sessions/abc')).toBe(false);
+  });
+});
+
+describe('isAddonUiDeferredAuthRequest — глобальный гейт не ослабляется', () => {
+  it('OPTIONS вне прокси-пути — НЕ откладывается (даже с Origin: null)', () => {
+    expect(isAddonUiDeferredAuthRequest('OPTIONS', '/api/v2/sessions/abc', undefined, 'null')).toBe(
+      false,
+    );
+    expect(isAddonUiDeferredAuthRequest('OPTIONS', '/api/v2/packs', undefined, 'null')).toBe(false);
+    expect(isAddonUiDeferredAuthRequest('OPTIONS', '/api/v2/addons/ui-catalog', undefined, undefined)).toBe(
+      false,
+    );
+  });
+
+  it('OPTIONS на прокси-пути — только от sandboxed-iframe (Origin: null)', () => {
+    expect(isAddonUiDeferredAuthRequest('OPTIONS', PROXY, undefined, 'null')).toBe(true);
+    expect(isAddonUiDeferredAuthRequest('OPTIONS', PROXY, undefined, 'https://evil.example')).toBe(
+      false,
+    );
+    expect(isAddonUiDeferredAuthRequest('OPTIONS', PROXY, undefined, undefined)).toBe(false);
+  });
+
+  it('прокси-путь: Origin: null или панельный токен — откладывается', () => {
+    expect(isAddonUiDeferredAuthRequest('GET', PROXY, undefined, 'null')).toBe(true);
+    expect(
+      isAddonUiDeferredAuthRequest('POST', PROXY, 'Bearer synth_uipt_abc123', undefined),
+    ).toBe(true);
+    expect(isAddonUiDeferredAuthRequest('GET', PROXY, undefined, undefined)).toBe(false);
+    expect(isAddonUiDeferredAuthRequest('GET', PROXY, 'Bearer обычный-ключ', undefined)).toBe(
+      false,
+    );
+  });
+
+  it('панельный токен вне прокси-пути не открывает глобальный гейт', () => {
+    expect(
+      isAddonUiDeferredAuthRequest('GET', '/api/v2/sessions', 'Bearer synth_uipt_abc123', undefined),
+    ).toBe(false);
+    expect(isAddonUiDeferredAuthRequest('GET', '/api/v2/secrets', undefined, 'null')).toBe(false);
+  });
+});

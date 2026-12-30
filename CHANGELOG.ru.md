@@ -22,6 +22,94 @@
 заметки. Каждая запись ниже отслеживается либо до подготовленной заметки о релизе, либо до
 коммитов соответствующего диапазона тегов.
 
+## [0.14.12] — 2026-12-30
+
+Рабочая область из двух секций и рейки панелей, UI-панели аддонов через прокси Synth, секреты
+MCP-серверов пакетов, архив сессии/проекта read-only, проектные умолчания, шаг 0 клавиатурной
+модели, one-liner установщики; закрыты находки аудита 0.14.12 (F1–F4). Миграция PostgreSQL —
+`067-pack-ui-base-url` (`pack_installations.ui_base_url`). Полные заметки —
+[docs/releases/0.14.12.md](./docs/releases/0.14.12.md).
+
+### Добавлено
+
+- **Рабочая область из двух секций, рейки панелей и вкладки (ADR-166, PROP-165/166).** Центр —
+  1–2 секции вкладок с общей осью `row`/`column` (`CenterWorkspace`, `ResizeHandle`,
+  двойной клик по разделителю меняет ось), мобильный пейджер, направленные пункты
+  «Переместить в …»/«Открыть в соседней секции»/«Открыть внизу», drag-and-drop вкладок между
+  секциями, фокус секции и подсветка активной, кнопки разделения, `fullscreen` и временное
+  расширение секции. Закреплённые (`pinned`) и временные (`preview`) вкладки, меню вкладки
+  «Закрепить/Открепить», «Закрыть другие», «Закрыть все вкладки», «Закрыть секцию». Рейки панелей
+  у краёв окна (`PanelRail`), быстрая кнопка «Канбан» (`kanban`), кнопка «Терминал» убрана
+  (терминалы — во вкладке «Процессы», там же новый порядок секций), личные закрепления панелей
+  аддонов в `user-settings.addon_rail_pins`; каталог `GET /api/v2/addons/ui-catalog` доступен
+  любому аутентифицированному. Контекстные меню `CursorMenu` (ПКМ/долгий тап/`Shift+F10`,
+  нативное меню браузера отключено), память прокрутки ленты.
+- **UI-панели аддонов (ADR-165).** `provides.ui` (`basePath`, `singleTab?`, `panels[]`), адрес
+  стенда `uiBaseUrl` в записи пака (только ADMIN, миграция `067`), прокси
+  `/api/v2/addons/:name/ui/*` через egress-guard, вкладка `addon-panel`, мост postMessage v1
+  (`synth:context` с `host`/`embedded`/`base`/`hostVersion?`), заголовок `X-Synth-Base`, три
+  состояния аддона (`standalone`/`hosted`/`embedded`) и контракт встроенности.
+- **Секреты MCP-серверов пакетов (ADR-164).** Манифест объявляет ссылку
+  `provides.mcp[].auth.secretName`, значения — write-only `secretValues` при установке/одобрении
+  (каноническая запись vault `pack-<slug>-<hash8>-<secretName>`, ротация той же записи),
+  привязка ADMIN — `POST /api/v2/packs/:name/bind-secret`, аудит vault без значения; снятие
+  пакета — ADMIN или установщик (`automation:install`).
+- **Архив сессии/проекта — read-only (PROP-154, U1–U2b).** Серверный шов `archive-guard.ts`
+  (`409 SESSION_ARCHIVED`/`PROJECT_ARCHIVED`) на write-роутах вне фабрик сессий/проектов; UI:
+  жёлтая плашка архивной сессии, композер скрыт, карточка «Сессия» и вкладки правой панели
+  read-only, тосты 409.
+- **Проектные умолчания и селекторы композера.** `project.llm.defaultReasoningLevel` и
+  `defaultMode` (`null` — снять; только явные пользовательские сессии), селекторы агента/модели
+  в маршрутизации сессии.
+- **Клавиатурная модель, шаг 0 (PROP-167).** Общий matcher шорткатов `lib/shortcuts.ts`
+  (`event.code`, `mod` = Cmd на macOS, guard полей/IME), двойной `Esc` = стоп, Tab-обход дерева
+  и вкладок (`role=treeitem`/`role=tab`, roving tabindex, `:focus-visible`).
+- **One-liner установщики All-in-One.** `scripts/install/install.sh` и `install.ps1` (Node.js
+  ≥ 22, user-level npm prefix, `@itphx/synth`, автозапуск), доставка на `synth.itphx.ru`
+  (`scripts/ci-sync-installers.mjs`, `SHA256SUMS`, шаг в `release.yaml`).
+
+### Изменено
+
+- **Архив:** write-роуты отвечают `409`, порядок ответов `404` → `403` → `409` (в т.ч. `git.ts`).
+- **UI:** автосохранение настроек «Сессии» на baseline (без пинг-понга `PATCH`), тумблеры
+  «Сессии», плавающий тулбар чата, кнопки сжатия/очистки в «Контексте», «Слияние» в «Ссылках»,
+  ширина числовых полей `w-20`, потолок высоты селекторов Radix, ступени компактности
+  композера, отступы дока терминала.
+- **Установщики:** `install.sh` — re-exec без повторной загрузки по сети и без `bash -c`
+  (приватный temp-файл 700 + trap), `--sha256`/`SYNTH_INSTALL_SHA256`, nvm-установщик с
+  закреплённым sha256, NodeSource в файл с проверкой формы; `install.ps1` — без BOM, Scheduled
+  Task через `cmd.exe /c` без `-ExecutionPolicy Bypass`, TLS 1.2+TLS 1.3;
+  `ci-sync-installers.mjs` — `SHA256SUMS`, проверка скачиванием, `::warning::`.
+
+### Исправлено
+
+- **Мерцание «Проверка доступности аддона…» и пропадание содержимого** при переключении
+  вкладок/секций: кэш успешной проверки (`lib/addonAvailabilityCache.ts`, TTL 5 мин, инвалидация
+  по каталогу) + keep-alive неактивных вкладок `addon-panel` в секции (`CenterPanel`).
+- **`@agent`-упоминание в композере** снова переключает агента хода; **форк-сессия** снова может
+  вызывать `task` (глубина саб-агентов по `sessionOrigin`); пустое контекстное меню не
+  открывается; память прокрутки ленты — якорь группы.
+
+### Безопасность
+
+- **F1:** прокси UI-панели и `ui-session` применяют проекцию service-key
+  (`checkServiceProjectProjection` → `403 PROJECT_FORBIDDEN`, перепись `service-projection-census`).
+- **F2:** `secretValues` при установке/одобрении пакета — только ADMIN (`resolveInstallSecretValues`,
+  `403 FORBIDDEN` прочим, включая service-key `automation:install`).
+- **F3:** строгий `Location` прокси аддона (`rewriteAddonLocation` → `null` → `502
+  ADDON_UI_UNAVAILABLE`); path traversal нормализуется до неподвижной точки (8 итераций, 4096 байт).
+- **F4:** iframe панели аддона — `sandbox="allow-scripts allow-forms allow-popups allow-modals
+  allow-downloads"` без `allow-same-origin` (opaque origin `'null'`, `clipboard-read` убран);
+  новый `POST /api/v2/addons/:name/ui-session` (capability-токен панели `synth_uipt_…`, TTL
+  3600 с, привязка к паку и пользователю); прокси принимает `Authorization: Bearer` или cookie;
+  CORS только для `Origin: null` (без `Access-Control-Allow-Credentials`); мост —
+  `synth:context.token?`, `sendContext()`, `targetOrigin: '*'`, приём `origin === 'null'` при
+  обязательном `event.source`.
+- **Гигиена:** `.dockerignore` скрывает `config.yaml`, `data/`, `*.pem`, `*.key`; `ci-docs.yaml`
+  — шаг `secret-scan --mode worktree`; `SECURITY.md`/`SECURITY.ru.md` синхронизированы с
+  пайплайном; `docs/security/policy.json` — `authMatrix.minFiles: 2`, baseline
+  `post-upgrade.high: 0`.
+
 ## [0.14.6] — 2026-12-17
 
 ### Добавлено

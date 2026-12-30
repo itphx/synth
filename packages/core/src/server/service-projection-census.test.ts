@@ -343,6 +343,15 @@ const PROJECT_PATH: Record<string, DeclaredRoute> = {
       + 'fail-closed для ограниченного ключа (hard-gate скиллов — исполняемый контент, '
       + 'волна 3).',
   },
+  'addon-ui.ts': {
+    projection: 'applied',
+    reason:
+      'ADR-052 / ADR-166: прокси UI-панелей аддонов (`/:name/ui*`), каталог '
+      + '(`/ui-catalog`) и выдача панельного токена (`/:name/ui-session`) — '
+      + 'instance-операции: проекция на всех трёх точках входа до RBAC и до порта '
+      + '(у прокси — первой строкой обработчика), ключ с `allowedProjects` — '
+      + 'fail-closed `403 PROJECT_FORBIDDEN`.',
+  },
 };
 
 /**

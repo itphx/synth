@@ -2,6 +2,13 @@
 
 > **Статус:** ✅ Реализовано
 > **Дата:** 2026-12-26
+> **Обновлено:** 2026-12-30 — по итогам аудита 0.14.12 (находка F2): `secretValues` в теле
+> установки (`POST /api/v2/packs`) и одобрения (`POST /api/v2/packs/:name/approve`) —
+> **только ADMIN** (`resolveInstallSecretValues`, 403 `FORBIDDEN` для прочих, включая
+> service-key со scope `automation:install`; пустой `secretValues` — не ошибка). Снятие пакета
+> (`DELETE /api/v2/packs/:name`) — ADMIN или установщик (`automation:install`, решение
+> владельца); одобрение пакета с `requiresApproval` — только ADMIN. Комментарий
+> `uninstallGuard` приведён к коду.
 > **Связано:** [ADR-105](./adr-105-external-credentials.md) (запрет секретов в заголовках MCP; внешние доступы), [ADR-151](./adr-151-vault-secrets-layer.md) (единый слой секретов — vault), PROP-145 (ссылки потребителей на секреты vault), [ADR-153](./adr-153-secret-references.md) (адрес секрета), [ADR-100](./adr-100-extension-packs-pipelines.md) / [ADR-086](./adr-086-extensibility-plugins-editions.md) §5 (манифест `synth.pack`), [ADR-090](./adr-090-extension-api.md) (Extension API), [ADR-071](./adr-071-mcp-servers-prompt.md) (реестр MCP), [ADR-052](./adr-052-public-api-platform.md) (service-key и скоупы), [ADR-095](./adr-095-god-object-decomposition.md) (бюджет размера файлов), инварианты 13, 16, 34, 36 корневого `AGENTS.md`.
 > Спецификации — [docs/API_V2.md](../API_V2.md) §5.33, `packages/core/AGENTS.md`.
 
@@ -49,7 +56,12 @@ MCP-сервера (`enabledByDefault: true`, без одобрения). Есл
   `secretValues: { <secretName>: '<значение>' }` — только для объявленных имён
   (неизвестное имя → 400), ≤ 16 значений, ≤ 16 КБ на значение. В `packs.json`
   (`manifest`/`files`), в ответ, в лог и в аудит значения **не попадают** — только `secretId`,
-  имя и метаданные.
+  имя и метаданные. **Только ADMIN** (`resolveInstallSecretValues`, `pack-dto.ts`): значения
+  создают/ротируют **instance**-секрет vault, поэтому непустой `secretValues` от не-ADMIN
+  вызывающего — **403** `FORBIDDEN` (включая service-key со scope `automation:install`, у
+  которого прав на instance-секреты нет — тот же шов и то же правило, что у `uiBaseUrl`);
+  пустой `secretValues` (`{}` или отсутствие поля) — не ошибка, установка scoped-кредиту
+  доступна как раньше.
 
 ### 2. Установка: A (значение передано) → B (есть право) → pending
 
@@ -83,7 +95,8 @@ MCP-сервера (`enabledByDefault: true`, без одобрения). Есл
 ### 4. Снятие пакета
 
 `DELETE /api/v2/packs/:name` — **ADMIN или установщик** (`automation:install`; решение
-владельца: пакет может откатить сам себя). Пакетные секреты (`ownedByPack: true`) — **revoke
+владельца: пакет может откатить сам себя; guard — `uninstallGuard`: `ADMIN` или service-key со
+scope `automation:install`, одобрение же — только `ADMIN`, `approveGuard`). Пакетные секреты (`ownedByPack: true`) — **revoke
 и delete**; привязанный администратором «обычный» секрет остаётся у владельца. После правок
 реестра MCP вызывается `syncMcpManagerFromRegistry` — сервер подхватывается/гасится без
 рестарта. Событие `packs.updated` с `action: 'update'` — для привязки.
@@ -125,6 +138,7 @@ MCP-сервера (`enabledByDefault: true`, без одобрения). Есл
   `packages/shared/src/types/pack.ts` (`packMcpProvideSchema.auth`, `provides.mcp`).
 - Ядро: `packages/core/src/server/routes/pack-mcp.ts` (резолв A/B/pending, установка MCP,
   `bindSecretToPack`, `uninstallPackSecrets`), `pack-manifest.ts` (разбор манифеста),
+  `pack-dto.ts` (`resolveInstallSecretValues` — `secretValues` только ADMIN, 403 прочим),
   `packs.ts` (маршруты `POST /`, `POST /:name/approve`, `POST /:name/bind-secret`,
   `DELETE /:name`, DTO);
   `packages/core/src/storage/ports/pack-repository.ts` (`secretBindings`,
@@ -133,5 +147,7 @@ MCP-сервера (`enabledByDefault: true`, без одобрения). Есл
 - UI: `packages/ui/src/lib/api/packs.ts` (`bindPackSecret`, типы), `AddonsSettings.tsx`
   (блок «ждёт секрет» + пикер + привязка), i18n ru/en.
 - Тесты: `packages/shared/src/types/pack-mcp.test.ts`,
-  `packages/core/src/server/routes/packs-mcp-secrets.test.ts`,
+  `packages/core/src/server/routes/packs-mcp-secrets.test.ts`
+  (в т.ч. `secretValues` от не-ADMIN → 403, включая `automation:install`),
+  `packages/backend/src/routes/packs.test.ts`,
   `packages/ui/src/components/settings/AddonsSettings.test.tsx`.

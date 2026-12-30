@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { useDroppable } from '@dnd-kit/core'
 
-import { useUIStore } from '@/stores/useUIStore'
+import { useUIStore, type CenterTab } from '@/stores/useUIStore'
 import { normalizeCenterPanes } from '@/stores/centerTabs'
 import { useI18n } from '@/lib/i18n'
 import { cn } from '@/lib/utils'
@@ -119,7 +119,24 @@ export function CenterPanel({ paneId, showActiveHighlight, fullscreen }: CenterP
   })
 
   const def = activeTab ? CENTER_TAB_TYPES[activeTab.type] : undefined
-  const content = activeTab && def ? def.render(activeTab) : <EmptyState />
+  /** Активная вкладка типа с keep-alive: рендерится из списка keep-alive (ниже). */
+  const activeKeepAlive = def?.keepAlive === true
+  // Keep-alive вкладки секции (`addon-panel`): неактивные остаются в DOM, но
+  // скрыты (`hidden` → `display: none`), чтобы iframe панели аддона не
+  // перезагружался и не терял состояние при переключении вкладок. Активная
+  // вкладка идёт через **тот же** список и ту же позицию — переключение
+  // «addon ↔ addon» тоже не пересоздаёт iframe. Порядок — по `pane.tabIds`
+  // (стабильный): вкладка ушла из секции/закрыта — исчезает из списка и
+  // размонтируется.
+  const keepAliveTabs = (pane?.tabIds ?? [])
+    .map((id) => centerTabs.find((t) => t.id === id))
+    .filter((t): t is CenterTab => Boolean(t) && CENTER_TAB_TYPES[t!.type]?.keepAlive === true)
+  const content =
+    activeTab && def && !activeKeepAlive ? (
+      def.render(activeTab)
+    ) : activeKeepAlive ? null : (
+      <EmptyState />
+    )
   // Подсветка активной секции: только когда секций действительно две и
   // активная секция видна (на телефоне показывается одна — подсветка не нужна).
   const highlight = isActivePane && (showActiveHighlight ?? !singlePane)
@@ -146,6 +163,18 @@ export function CenterPanel({ paneId, showActiveHighlight, fullscreen }: CenterP
         )}
       >
         {content}
+        {keepAliveTabs.map((tab) => (
+          <div
+            key={tab.id}
+            data-keepalive-tab={tab.id}
+            data-keepalive-hidden={tab.id === activeTab?.id ? undefined : 'true'}
+            // Активная — `display: contents` (бокса нет, раскладка как у прямого
+            // потомка), неактивная — `display: none` (скрыта, но смонтирована).
+            className={tab.id === activeTab?.id ? 'contents' : 'hidden'}
+          >
+            {CENTER_TAB_TYPES[tab.type].render(tab)}
+          </div>
+        ))}
         {/* Плавающая панель поиска поверх контента (любая вкладка) — одна на область. */}
         {isActivePane && <ChatSearchLayer />}
         {/* Акцентная линия по верхнему краю содержимого активной секции:

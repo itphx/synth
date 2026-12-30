@@ -1,7 +1,6 @@
 import { existsSync } from 'node:fs';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
-import { cors } from 'hono/cors';
 import { logger } from 'hono/logger';
 import { createMiddleware } from 'hono/factory';
 import type { PermissionConfig, PlanMode, McpServerConfig, SecurityConfig, LLMGatewayConfig, ToolsPolicy, ToolsDisabledConfig, McpNetworkPolicy, SkillsConfig, CommandsConfig, ScriptsConfig, InstructionsConfig, WorkspaceOutsideRootPolicy, WebhooksConfig, SynthConfig, PostgresStorageConfig, ResolvedExecutionConfig, PluginServerPolicy } from '@itphx/synth-shared';
@@ -14,6 +13,8 @@ import {
   initTlsTrust,
   applyStartupProxyConfig,
   requirePluginTokenBinding,
+  createAddonUiAwareCors,
+  isAddonUiDeferredAuthRequest,
 } from '../index.js';
 import type { StorageBackendKind } from '../index.js';
 import { resolvePluginServerPolicy } from '../engine/plugins/hybrid-policy.js';
@@ -403,7 +404,6 @@ export interface StandaloneConfig {
  * remoteBlockLocalProviders удалены — при необходимости подключите приложение
  * через connectRemoteWithApiKey/connectRemoteFromSaved.
  */
-
 // ADR-095 (шаг 4a): `RemoteProviderSpec`/`injectRemoteProvider` вынесены в
 // `app/hybrid-remote.ts`; реэкспорт сохраняет прежний импорт из `server/app.js`.
 export { injectRemoteProvider } from './app/hybrid-remote.js';
@@ -497,7 +497,6 @@ export async function createStandaloneApp(config: StandaloneConfig) {
       };
     },
   });
-
   app.use(logger());
 
   // ADR-094: метрики — реестр до middleware; при `metrics.enabled=false` ничего
@@ -516,12 +515,8 @@ export async function createStandaloneApp(config: StandaloneConfig) {
   const metrics = new MetricsRegistry();
   const stopProcessMetrics = metricsEnabled ? registerProcessMetrics(metrics) : null;
   if (metricsEnabled) app.use('*', createHttpMetricsMiddleware(metrics));
-
-  app.use(cors({
-    origin: (_origin) => _origin || '*',
-    credentials: true,
-  }));
-
+  // PROP-165 §3: CORS прокси UI-панелей аддонов — свой контур (только `Origin: null`).
+  app.use(createAddonUiAwareCors({ origin: (_origin) => _origin || '*', credentials: true }));
   // Runtime-подключение к удалённому backend (гибрид). Connection создаётся
   // всегда: без defaultBackendUrl/credentials он остаётся disconnected, а
   // пользователь логинится в UI (POST /auth/login) в рантайме.
@@ -638,6 +633,11 @@ export async function createStandaloneApp(config: StandaloneConfig) {
   // дублируются (инвариант 16).
   app.use('/api/*', createMiddleware(async (c, next) => {
     if (isPublicApiV2Path(c.req.method, c.req.path)) {
+      await next();
+      return;
+    }
+    // PROP-165 §3: панельный токен/`Origin: null` на прокси UI-аддона — proxyGuard фабрики.
+    if (isAddonUiDeferredAuthRequest(c.req.method, c.req.path, c.req.header('authorization'), c.req.header('origin'))) {
       await next();
       return;
     }
