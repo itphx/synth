@@ -28,6 +28,7 @@ import { I18nProvider, useI18nStore } from '@/lib/i18n'
 import { dict as enDict } from '@/lib/i18n/messages/en'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { CenterTabs } from './CenterTabs'
+import { Icon, type IconName } from '@/components/icon/Icon'
 import { useUIStore, type CenterTab } from '@/stores/useUIStore'
 import { useSessionsStore } from '@/stores/sessionsStore'
 import { usePacksStore } from '@/stores/packsStore'
@@ -43,6 +44,17 @@ if (typeof Element !== 'undefined' && !Element.prototype.scrollIntoView) {
 }
 
 const roots: Array<{ root: Root; container: HTMLElement }> = []
+
+async function iconMarkup(name: IconName): Promise<string> {
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  roots.push({ root, container })
+  await act(async () => {
+    root.render(<Icon name={name} className="size-4" />)
+  })
+  return container.innerHTML
+}
 
 async function renderTabs(paneId?: string): Promise<HTMLElement> {
   useI18nStore.setState({ locale: 'en', dictionary: enDict, loadingLocale: null })
@@ -491,5 +503,141 @@ describe('CenterTabs по paneId (PROP-165)', () => {
     const s = useUIStore.getState()
     expect(s.activePaneId).toBe('pane-2')
     expect(s.activeCenterTabId).toBe('c')
+  })
+})
+
+describe('CenterTabs — две кнопки разделения в одной секции', () => {
+  const twoTabsInOnePane = (): void => {
+    setPanes(
+      [{ id: 'pane-1', tabIds: ['a', 'b'], activeTabId: 'b' }],
+      'pane-1',
+      [tab('a', 'A'), tab('b', 'B')],
+    )
+  }
+
+  it('в одной секции с двумя вкладками обе кнопки активны, aria-label и иконки соответствуют', async () => {
+    twoTabsInOnePane()
+    const container = await renderTabs('pane-1')
+
+    const splitVertical = container.querySelector('[data-action="split-pane"]') as HTMLButtonElement | null
+    const splitHorizontal = container.querySelector(
+      '[data-action="split-pane-column"]',
+    ) as HTMLButtonElement | null
+
+    expect(splitVertical).not.toBeNull()
+    expect(splitHorizontal).not.toBeNull()
+    expect(splitVertical!.disabled).toBe(false)
+    expect(splitHorizontal!.disabled).toBe(false)
+    expect(splitVertical!.getAttribute('aria-label')).toBe(enDict['center.splitPane'])
+    expect(splitHorizontal!.getAttribute('aria-label')).toBe(enDict['center.splitPaneHorizontal'])
+
+    // Иконки внутри кнопок: layout-column-fill (вертикальное разделение) и layout-row-fill (горизонтальное).
+    expect(splitVertical!.innerHTML).toBe(await iconMarkup('layout-column-fill'))
+    expect(splitHorizontal!.innerHTML).toBe(await iconMarkup('layout-row-fill'))
+  })
+
+  it('при одной вкладке обе кнопки разделения disabled', async () => {
+    setPanes(
+      [{ id: 'pane-1', tabIds: ['a'], activeTabId: 'a' }],
+      'pane-1',
+      [tab('a', 'A')],
+    )
+    const container = await renderTabs('pane-1')
+    const splitVertical = container.querySelector('[data-action="split-pane"]') as HTMLButtonElement
+    const splitHorizontal = container.querySelector(
+      '[data-action="split-pane-column"]',
+    ) as HTMLButtonElement
+
+    expect(splitVertical).not.toBeNull()
+    expect(splitHorizontal).not.toBeNull()
+    expect(splitVertical.disabled).toBe(true)
+    expect(splitHorizontal.disabled).toBe(true)
+  })
+
+  it('клик по split-pane-column создаёт вторую секцию с осью column', async () => {
+    twoTabsInOnePane()
+    useUIStore.setState({ centerPaneAxis: 'row' })
+    const container = await renderTabs('pane-1')
+    const btn = container.querySelector('[data-action="split-pane-column"]') as HTMLButtonElement
+
+    await act(async () => {
+      btn.click()
+    })
+
+    const s = useUIStore.getState()
+    expect(s.centerPanes).toHaveLength(2)
+    expect(s.centerPanes[1].tabIds).toEqual(['b'])
+    expect(s.activePaneId).toBe('pane-2')
+    expect(s.centerPaneAxis).toBe('column')
+  })
+
+  it('клик по split-pane создаёт вторую секцию с осью row', async () => {
+    twoTabsInOnePane()
+    // Исходно другая ось — проверяем, что splitPane() без аргумента выставляет именно 'row'.
+    useUIStore.setState({ centerPaneAxis: 'column' })
+    const container = await renderTabs('pane-1')
+    const btn = container.querySelector('[data-action="split-pane"]') as HTMLButtonElement
+
+    await act(async () => {
+      btn.click()
+    })
+
+    const s = useUIStore.getState()
+    expect(s.centerPanes).toHaveLength(2)
+    expect(s.centerPanes[1].tabIds).toEqual(['b'])
+    expect(s.activePaneId).toBe('pane-2')
+    expect(s.centerPaneAxis).toBe('row')
+  })
+})
+
+describe('CenterTabs — переключатель ориентации секций (toggle-pane-axis)', () => {
+  it('кнопки toggle-pane-axis и close-pane есть только у второй секции', async () => {
+    const left = await renderTabs('pane-1')
+    expect(left.querySelector('[data-action="toggle-pane-axis"]')).toBeNull()
+    expect(left.querySelector('[data-action="close-pane"]')).toBeNull()
+    expect(left.querySelector('[data-action="split-pane"]')).toBeNull()
+    expect(left.querySelector('[data-action="split-pane-column"]')).toBeNull()
+
+    const right = await renderTabs('pane-2')
+    expect(right.querySelector('[data-action="toggle-pane-axis"]')).not.toBeNull()
+    expect(right.querySelector('[data-action="close-pane"]')).not.toBeNull()
+  })
+
+  it('aria-label и иконка переключателя соответствуют оси: row → paneAxisToColumn, column → paneAxisToRow', async () => {
+    useUIStore.setState({ centerPaneAxis: 'row' })
+    const right = await renderTabs('pane-2')
+    const btnRow = right.querySelector('[data-action="toggle-pane-axis"]') as HTMLButtonElement
+    expect(btnRow).not.toBeNull()
+    expect(btnRow.getAttribute('aria-label')).toBe(enDict['center.paneAxisToColumn'])
+    expect(btnRow.innerHTML).toBe(await iconMarkup('layout-row-fill'))
+
+    await act(async () => {
+      useUIStore.setState({ centerPaneAxis: 'column' })
+    })
+    const btnColumn = right.querySelector('[data-action="toggle-pane-axis"]') as HTMLButtonElement
+    expect(btnColumn).not.toBeNull()
+    expect(btnColumn.getAttribute('aria-label')).toBe(enDict['center.paneAxisToRow'])
+    expect(btnColumn.innerHTML).toBe(await iconMarkup('layout-column-fill'))
+  })
+
+  it('клик переключает centerPaneAxis row → column → row (оба направления)', async () => {
+    useUIStore.setState({ centerPaneAxis: 'row' })
+    const right = await renderTabs('pane-2')
+
+    const first = right.querySelector('[data-action="toggle-pane-axis"]') as HTMLButtonElement
+    expect(first.getAttribute('aria-label')).toBe(enDict['center.paneAxisToColumn'])
+    await act(async () => {
+      first.click()
+    })
+    expect(useUIStore.getState().centerPaneAxis).toBe('column')
+    const afterFirst = right.querySelector('[data-action="toggle-pane-axis"]') as HTMLButtonElement
+    expect(afterFirst.getAttribute('aria-label')).toBe(enDict['center.paneAxisToRow'])
+
+    await act(async () => {
+      afterFirst.click()
+    })
+    expect(useUIStore.getState().centerPaneAxis).toBe('row')
+    const afterSecond = right.querySelector('[data-action="toggle-pane-axis"]') as HTMLButtonElement
+    expect(afterSecond.getAttribute('aria-label')).toBe(enDict['center.paneAxisToColumn'])
   })
 })

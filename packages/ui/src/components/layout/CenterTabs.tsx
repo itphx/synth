@@ -301,6 +301,7 @@ export function CenterTabs({ paneId }: CenterTabsProps) {
   const splitPane = useUIStore((s) => s.splitPane)
   const openTabInOtherPane = useUIStore((s) => s.openTabInOtherPane)
   const closePane = useUIStore((s) => s.closePane)
+  const setCenterPaneAxis = useUIStore((s) => s.setCenterPaneAxis)
   const setActiveCenterTab = useUIStore((s) => s.setActiveCenterTab)
   const sharedDnd = useCenterDnd()
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -652,50 +653,116 @@ export function CenterTabs({ paneId }: CenterTabsProps) {
           </DragOverlay>
         </DndContext>
       )}
-      {/* Кнопка одна и только там, где она однозначна: в режиме разделения —
-          «Закрыть колонку» у правой колонки (закрывает разделение), в одной
-          колонке — «Разделить». */}
+      {/* Кнопки только там, где они однозначны: в режиме разделения — у правой
+          секции переключатель ориентации и «Закрыть секцию», в одной секции —
+          две кнопки разделения (вертикально / горизонтально). */}
       {(!twoPanes || paneIndex > 0) && (
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <span className="inline-flex shrink-0">
-              {twoPanes ? (
-                <button
-                  type="button"
-                  data-action="close-pane"
-                  aria-label={t('center.closePane')}
-                  onClick={() => closePane(pane.id)}
-                  className="ml-1 flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-interactive-hover hover:text-foreground"
-                >
-                  <Icon name="close" className="size-4" />
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  data-action="split-pane"
-                  aria-label={t('center.splitPane')}
-                  disabled={!canSplit}
-                  onClick={() => splitPane()}
-                  className={cn(
-                    'ml-1 flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors',
-                    canSplit
-                      ? 'hover:bg-interactive-hover hover:text-foreground'
-                      : 'opacity-40',
+        <div className="ml-1 flex shrink-0 items-center gap-0.5">
+          {twoPanes ? (
+            <>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span className="inline-flex shrink-0">
+                    <button
+                      type="button"
+                      data-action="toggle-pane-axis"
+                      aria-label={t(
+                        centerPaneAxis === 'row'
+                          ? 'center.paneAxisToColumn'
+                          : 'center.paneAxisToRow',
+                      )}
+                      onClick={() =>
+                        setCenterPaneAxis(centerPaneAxis === 'column' ? 'row' : 'column')
+                      }
+                      className="flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-interactive-hover hover:text-foreground"
+                    >
+                      <Icon
+                        name={
+                          centerPaneAxis === 'row' ? 'layout-row-fill' : 'layout-column-fill'
+                        }
+                        className="size-4"
+                      />
+                    </button>
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent>
+                  {t(
+                    centerPaneAxis === 'row'
+                      ? 'center.paneAxisToColumn'
+                      : 'center.paneAxisToRow',
                   )}
-                >
-                  <Icon name="layout-column-fill" className="size-4" />
-                </button>
-              )}
-            </span>
-          </TooltipTrigger>
-          <TooltipContent>
-            {twoPanes
-              ? t('center.closePane')
-              : canSplit
-                ? t('center.splitPane')
-                : t('center.splitPaneHint')}
-          </TooltipContent>
-        </Tooltip>
+                </TooltipContent>
+              </Tooltip>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span className="inline-flex shrink-0">
+                    <button
+                      type="button"
+                      data-action="close-pane"
+                      aria-label={t('center.closePane')}
+                      onClick={() => closePane(pane.id)}
+                      className="flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-interactive-hover hover:text-foreground"
+                    >
+                      <Icon name="close" className="size-4" />
+                    </button>
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent>{t('center.closePane')}</TooltipContent>
+              </Tooltip>
+            </>
+          ) : (
+            <>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span className="inline-flex shrink-0">
+                    <button
+                      type="button"
+                      data-action="split-pane"
+                      aria-label={t('center.splitPane')}
+                      disabled={!canSplit}
+                      onClick={() => splitPane()}
+                      className={cn(
+                        'flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors',
+                        canSplit
+                          ? 'hover:bg-interactive-hover hover:text-foreground'
+                          : 'opacity-40',
+                      )}
+                    >
+                      <Icon name="layout-column-fill" className="size-4" />
+                    </button>
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent>
+                  {canSplit ? t('center.splitPane') : t('center.splitPaneHint')}
+                </TooltipContent>
+              </Tooltip>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span className="inline-flex shrink-0">
+                    <button
+                      type="button"
+                      data-action="split-pane-column"
+                      aria-label={t('center.splitPaneHorizontal')}
+                      disabled={!canSplit}
+                      onClick={() => splitPane(undefined, 'column')}
+                      className={cn(
+                        'flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors',
+                        canSplit
+                          ? 'hover:bg-interactive-hover hover:text-foreground'
+                          : 'opacity-40',
+                      )}
+                    >
+                      <Icon name="layout-row-fill" className="size-4" />
+                    </button>
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent>
+                  {canSplit ? t('center.splitPaneHorizontal') : t('center.splitPaneHint')}
+                </TooltipContent>
+              </Tooltip>
+            </>
+          )}
+        </div>
       )}
       {menu && (
         <CursorMenu x={menu.x} y={menu.y} items={menuItems} onClose={closeMenu} testId="center-tab-menu" />
