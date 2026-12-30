@@ -38,6 +38,14 @@ export interface CenterTabsSliceState {
   centerPaneRatio: number
   centerPaneAxis: CenterPaneAxis
   centerPaneColumnRatio: number
+  /**
+   * Временно расширенная секция центра (runtime-режим, не персистится):
+   * показывается одна на всю центральную область. Актуален только при
+   * двух секциях; несуществующая секция/одна секция → `null`.
+   */
+  centerExpandedPaneId: string | null
+  /** Секция, развёрнутая на весь экран приложения (runtime-режим, не персистится). */
+  centerFullscreenPaneId: string | null
   selectedProjectId: string | null
   mobileLeftOpen: boolean
   mobileLeftPinned: boolean
@@ -86,6 +94,14 @@ export interface CenterTabsSliceActions {
   setCenterPaneAxis: (axis: CenterPaneAxis) => void
   /** Доля верхней секции по вертикали (clamp 0.2…0.8). */
   setCenterPaneColumnRatio: (ratio: number) => void
+  /** Временно расширенная секция (`null` — вернуть разделение). */
+  setCenterExpandedPane: (paneId: string | null) => void
+  /** Тумблер «расширить секцию на всю область» (только при двух секциях). */
+  togglePaneExpanded: (paneId: string) => void
+  /** Секция на весь экран приложения (`null` — выйти); вход делает её активной. */
+  setCenterFullscreenPane: (paneId: string | null) => void
+  /** Тумблер полноэкранного режима секции (вход делает секцию активной). */
+  togglePaneFullscreen: (paneId: string) => void
   /**
    * Свернуть вкладки паков с `provides.ui.singleTab` в одну `addon-<pack>`:
    * сохраняется первая по порядку секций, дубли удаляются, активная
@@ -265,7 +281,48 @@ function reorderInPane(
   return applyPanes(centerTabs, panes, norm.activePaneId, norm.activeCenterTabId)
 }
 
-export function createCenterTabsActions(set: SetState, _get: GetState): CenterTabsSliceActions {
+/**
+ * Нормализовать временные режимы показа секций относительно набора секций:
+ * расширенная живёт только при двух секциях, обе ссылки — только на
+ * существующие секции.
+ */
+function normalizePaneModes(
+  panes: CenterPane[],
+  expandedId: string | null,
+  fullscreenId: string | null,
+): Pick<CenterTabsSliceState, 'centerExpandedPaneId' | 'centerFullscreenPaneId'> {
+  const ids = new Set(panes.map((p) => p.id))
+  return {
+    centerExpandedPaneId:
+      panes.length >= 2 && expandedId !== null && ids.has(expandedId) ? expandedId : null,
+    centerFullscreenPaneId:
+      fullscreenId !== null && ids.has(fullscreenId) ? fullscreenId : null,
+  }
+}
+
+export function createCenterTabsActions(
+  rawSet: SetState,
+  _get: GetState,
+): CenterTabsSliceActions {
+  // Любая мутация вкладок/секций проходит через нормализацию временных
+  // режимов показа: закрытая/несуществующая секция сбрасывает режим, одна
+  // секция — сбрасывает «расширение».
+  const set: SetState = (partial) =>
+    rawSet((state) => {
+      const next = typeof partial === 'function' ? partial(state) : partial
+      // Действие не изменило состояние (вернуло тот же снимок) — без уведомления.
+      if (next === state) return state
+      const panes = next.centerPanes ?? state.centerPanes
+      const expandedId =
+        next.centerExpandedPaneId !== undefined
+          ? next.centerExpandedPaneId
+          : state.centerExpandedPaneId
+      const fullscreenId =
+        next.centerFullscreenPaneId !== undefined
+          ? next.centerFullscreenPaneId
+          : state.centerFullscreenPaneId
+      return { ...next, ...normalizePaneModes(panes, expandedId, fullscreenId) }
+    })
   return {
     openTab: (tab) =>
       set((state) => {
@@ -606,6 +663,50 @@ export function createCenterTabsActions(set: SetState, _get: GetState): CenterTa
 
     setCenterPaneColumnRatio: (ratio) =>
       set({ centerPaneColumnRatio: clampCenterPaneRatio(ratio) }),
+
+    setCenterExpandedPane: (paneId) =>
+      set((state) => {
+        if (paneId === null) return { centerExpandedPaneId: null }
+        const norm = snapshot(state)
+        if (norm.centerPanes.length < 2 || !norm.centerPanes.some((p) => p.id === paneId)) {
+          return { centerExpandedPaneId: null }
+        }
+        return { centerExpandedPaneId: paneId }
+      }),
+
+    togglePaneExpanded: (paneId) =>
+      set((state) => {
+        const norm = snapshot(state)
+        if (norm.centerPanes.length < 2 || !norm.centerPanes.some((p) => p.id === paneId)) {
+          return { centerExpandedPaneId: null }
+        }
+        return {
+          centerExpandedPaneId: state.centerExpandedPaneId === paneId ? null : paneId,
+        }
+      }),
+
+    setCenterFullscreenPane: (paneId) =>
+      set((state) => {
+        if (paneId === null) return { centerFullscreenPaneId: null }
+        const norm = snapshot(state)
+        if (!norm.centerPanes.some((p) => p.id === paneId)) return state
+        // Вход в полноэкранный режим делает секцию активной.
+        return {
+          ...normalizeCenterPanes(norm.centerPanes, state.centerTabs, null, paneId),
+          centerFullscreenPaneId: paneId,
+        }
+      }),
+
+    togglePaneFullscreen: (paneId) =>
+      set((state) => {
+        if (state.centerFullscreenPaneId === paneId) return { centerFullscreenPaneId: null }
+        const norm = snapshot(state)
+        if (!norm.centerPanes.some((p) => p.id === paneId)) return state
+        return {
+          ...normalizeCenterPanes(norm.centerPanes, state.centerTabs, null, paneId),
+          centerFullscreenPaneId: paneId,
+        }
+      }),
 
     collapseAddonTabs: (packNames) =>
       set((state) => {

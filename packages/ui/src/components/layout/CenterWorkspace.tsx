@@ -64,6 +64,8 @@ export function CenterWorkspace() {
   const centerPaneRatio = useUIStore((s) => s.centerPaneRatio)
   const centerPaneAxis = useUIStore((s) => s.centerPaneAxis)
   const centerPaneColumnRatio = useUIStore((s) => s.centerPaneColumnRatio)
+  const centerExpandedPaneId = useUIStore((s) => s.centerExpandedPaneId)
+  const centerFullscreenPaneId = useUIStore((s) => s.centerFullscreenPaneId)
   const setActivePane = useUIStore((s) => s.setActivePane)
   const setCenterPaneAxis = useUIStore((s) => s.setCenterPaneAxis)
 
@@ -75,6 +77,24 @@ export function CenterWorkspace() {
   const activePane = panes.find((p) => p.id === norm.activePaneId) ?? panes[0]!
   const twoPanes = panes.length > 1
   const isPhone = deviceType === 'phone'
+
+  // Временные режимы показа секций (стор): полноэкранный — одна секция на всё
+  // окно приложения; expanded — одна секция на всю центральную область при двух
+  // секциях. Секции остаются смонтированными (невидимые — CSS `hidden`).
+  const fullscreenPane = centerFullscreenPaneId
+    ? panes.find((p) => p.id === centerFullscreenPaneId)
+    : undefined
+  const expandedPane =
+    !fullscreenPane && twoPanes && centerExpandedPaneId
+      ? panes.find((p) => p.id === centerExpandedPaneId)
+      : undefined
+  const singlePaneMode: 'fullscreen' | 'expanded' | null = fullscreenPane
+    ? 'fullscreen'
+    : expandedPane
+      ? 'expanded'
+      : null
+  const singlePaneId = (fullscreenPane ?? expandedPane)?.id ?? null
+  const fullscreenActive = Boolean(fullscreenPane)
 
   const containerRef = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState(0)
@@ -112,6 +132,17 @@ export function CenterWorkspace() {
     return () => window.removeEventListener('resize', onResize)
   }, [])
 
+  // Escape — выход из полноэкранного режима (только пока он активен).
+  useEffect(() => {
+    if (!fullscreenActive) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      useUIStore.getState().setCenterFullscreenPane(null)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [fullscreenActive])
+
   const vertical = centerPaneAxis === 'column'
   // По оси не помещается: для `row` — ширина, для `column` — высота.
   const narrow =
@@ -119,8 +150,8 @@ export function CenterWorkspace() {
     (vertical
       ? height > 0 && height < CENTER_TWO_PANE_MIN_HEIGHT
       : width > 0 && width < CENTER_TWO_PANE_MIN_WIDTH)
-  const sideBySide = twoPanes && !isPhone && !narrow
-  const showPager = isPhone && twoPanes
+  const sideBySide = twoPanes && !isPhone && !narrow && !singlePaneMode
+  const showPager = isPhone && twoPanes && !singlePaneMode
 
   const effectiveRatio = useMemo(() => {
     const ratio = vertical ? centerPaneColumnRatio : centerPaneRatio
@@ -322,7 +353,33 @@ export function CenterWorkspace() {
           onDragStart={handleDragStart}
           onDragEnd={handleDragEnd}
         >
-          {sideBySide ? (
+          {singlePaneMode ? (
+            <div
+              data-center-single-pane
+              data-pane-mode={singlePaneMode}
+              className="flex min-h-0 min-w-0 flex-1 overflow-hidden"
+            >
+              {panes.map((pane) => {
+                const visible = pane.id === singlePaneId
+                return (
+                  <div
+                    key={pane.id}
+                    data-pane-column={pane.id}
+                    className={cn(
+                      'min-h-0 min-w-0 flex-1 flex-col overflow-hidden',
+                      visible ? 'flex' : 'hidden',
+                    )}
+                  >
+                    <CenterPanel
+                      paneId={pane.id}
+                      showActiveHighlight={false}
+                      fullscreen={singlePaneMode === 'fullscreen' && visible}
+                    />
+                  </div>
+                )
+              })}
+            </div>
+          ) : sideBySide ? (
             <div
               data-center-two-panes
               data-pane-axis={centerPaneAxis}
@@ -333,6 +390,7 @@ export function CenterWorkspace() {
               )}
             >
               <div
+                key={panes[0]!.id}
                 data-pane-column={panes[0]!.id}
                 className="flex min-h-0 min-w-0 flex-col overflow-hidden"
                 style={{
@@ -344,6 +402,7 @@ export function CenterWorkspace() {
                 <CenterPanel paneId={panes[0]!.id} showActiveHighlight />
               </div>
               <div
+                key="split-handle"
                 className={cn(
                   'relative flex shrink-0 items-stretch justify-center bg-border/40',
                   vertical ? 'h-2 w-full' : 'w-2',
@@ -358,9 +417,11 @@ export function CenterWorkspace() {
                   onDoubleClick={togglePaneAxis}
                   title={t('center.splitHandleToggleHint')}
                   className={vertical ? 'inset-y-0 h-full' : 'inset-x-0 w-full'}
+                  grip
                 />
               </div>
               <div
+                key={panes[1]!.id}
                 data-pane-column={panes[1]!.id}
                 className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
               >
@@ -368,23 +429,30 @@ export function CenterWorkspace() {
               </div>
             </div>
           ) : (
-            <>
+            // Пейджер: одна (активная) секция; обёртка секции — тот же ключ и
+            // уровень вложенности, что в single-режиме (вход/выход fullscreen не
+            // размонтирует содержимое вкладки).
+            <div
+              data-pane-pager
+              className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+              onPointerDown={handlePointerDown}
+              onPointerMove={handlePointerMove}
+              onPointerUp={handlePointerUp}
+              onPointerCancel={handlePointerCancel}
+            >
               {pagerPills}
               <div
-                data-pane-pager
+                key={activePane.id}
+                data-pane-column={activePane.id}
                 className={cn(
-                  'relative flex min-h-0 min-w-0 flex-1 overflow-hidden',
+                  'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden',
                   !dragging && 'transition-transform duration-200',
                 )}
                 style={dragX ? { transform: `translateX(${dragX}px)` } : undefined}
-                onPointerDown={handlePointerDown}
-                onPointerMove={handlePointerMove}
-                onPointerUp={handlePointerUp}
-                onPointerCancel={handlePointerCancel}
               >
                 <CenterPanel paneId={activePane.id} showActiveHighlight={false} />
               </div>
-            </>
+            </div>
           )}
           <DragOverlay>
             {activeDragTab && <DraggingTabOverlay tab={activeDragTab} />}

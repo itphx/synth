@@ -382,6 +382,38 @@ describe('CenterWorkspace — мобильный пейджер (PROP-165)', () 
   })
 })
 
+describe('CenterWorkspace — грип центрального сплиттера', () => {
+  it('у сплиттера 3 точки (aria-hidden, pointer-events-none), ось row → flex-col', async () => {
+    observedWidth = 1000
+    observedHeight = 800
+    setTwoPanes()
+    const container = await renderWorkspace()
+
+    const sep = container.querySelector('[role="separator"]') as HTMLElement
+    expect(sep).not.toBeNull()
+    const grip = sep.querySelector('[aria-hidden="true"]') as HTMLElement
+    expect(grip).not.toBeNull()
+    expect(grip.className).toContain('pointer-events-none')
+    expect(grip.className).toContain('flex-col')
+    expect(grip.children).toHaveLength(3)
+  })
+
+  it('ось column → контейнер точек flex-row', async () => {
+    observedWidth = 1000
+    observedHeight = 800
+    setTwoPanes()
+    useUIStore.setState({ centerPaneAxis: 'column' })
+    const container = await renderWorkspace()
+
+    const sep = container.querySelector('[role="separator"]') as HTMLElement
+    expect(sep).not.toBeNull()
+    const grip = sep.querySelector('[aria-hidden="true"]') as HTMLElement
+    expect(grip).not.toBeNull()
+    expect(grip.className).toContain('flex-row')
+    expect(grip.children).toHaveLength(3)
+  })
+})
+
 describe('CenterWorkspace — drop-зоны кромок (разбор цели)', () => {
   it('верхняя кромка — новая секция первой (before), нижняя — второй (after)', () => {
     expect(parsePaneDropEdge('pane-drop-edge-top:pane-1')).toEqual({

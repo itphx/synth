@@ -325,6 +325,10 @@ interface UIStore extends CenterTabsSliceActions {
   centerPaneAxis: CenterPaneAxis
   /** Доля верхней секции по вертикали (clamp 0.2…0.8). */
   centerPaneColumnRatio: number
+  /** Временно расширенная секция (runtime, не персистится; при одной секции — null). */
+  centerExpandedPaneId: string | null
+  /** Секция, развёрнутая на весь экран приложения (runtime, не персистится). */
+  centerFullscreenPaneId: string | null
   // Действия вкладок/секций центра наследуются от CenterTabsSliceActions.
 
   transportMode: TransportMode
@@ -627,6 +631,8 @@ export const useUIStore = create<UIStore>()(
       centerPaneRatio: DEFAULT_CENTER_PANE_RATIO,
       centerPaneAxis: 'row',
       centerPaneColumnRatio: DEFAULT_CENTER_PANE_RATIO,
+      centerExpandedPaneId: null,
+      centerFullscreenPaneId: null,
 
       ...createCenterTabsActions(set, get),
 
@@ -868,6 +874,9 @@ export const useUIStore = create<UIStore>()(
           centerPaneRatio: clampCenterPaneRatio(p?.centerPaneRatio ?? current.centerPaneRatio),
           centerPaneAxis: normalizeCenterPaneAxis(p?.centerPaneAxis),
           centerPaneColumnRatio: clampCenterPaneRatio(p?.centerPaneColumnRatio ?? current.centerPaneColumnRatio),
+          // Временные режимы показа секций не персистятся — после перезагрузки сброшены.
+          centerExpandedPaneId: null,
+          centerFullscreenPaneId: null,
           collapsedProjects: new Set(p?.collapsedProjects as string[] ?? []),
           onlyActiveProject: (p?.onlyActiveProject as boolean) ?? current.onlyActiveProject,
           settingsShowAdvanced:

@@ -38,12 +38,16 @@ vi.mock('react-toastify', () => ({
 // поэтому в этом тесте они подменены заглушками: проверяется только проброс
 // позиции тостов, а не рендер приложения целиком.
 vi.mock('./components/layout/Sidebar', () => ({
-  Sidebar: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
+  Sidebar: ({ children }: { children?: React.ReactNode }) => (
+    <div data-testid="app-sidebar">{children}</div>
+  ),
 }))
-vi.mock('./components/layout/Header', () => ({ Header: () => null }))
+vi.mock('./components/layout/Header', () => ({ Header: () => <div data-testid="app-header" /> }))
 vi.mock('./components/layout/CenterWorkspace', () => ({ CenterWorkspace: () => null }))
 vi.mock('./components/layout/MobileDrawer', () => ({
-  MobileDrawer: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
+  MobileDrawer: ({ children }: { children?: React.ReactNode }) => (
+    <div data-testid="app-mobile-drawer">{children}</div>
+  ),
 }))
 vi.mock('./components/layout/BackendConnection', () => ({ BackendConnection: () => null }))
 vi.mock('./components/layout/ConnectionStatus', () => ({ ConnectionStatus: () => null }))
@@ -55,7 +59,9 @@ vi.mock('./components/storage/StorageBanners', () => ({ StorageBanners: () => nu
 vi.mock('./components/panels/LeftPanel', () => ({ LeftPanel: () => null }))
 vi.mock('./components/panels/RightPanel', () => ({ RightPanel: () => null }))
 // ADR-166 §3: рейки — тяжёлая зона с i18n-контекстом; в этом тесте — заглушка.
-vi.mock('./components/layout/PanelRail', () => ({ PanelRail: () => null }))
+vi.mock('./components/layout/PanelRail', () => ({
+  PanelRail: () => <div data-testid="app-panel-rail" />,
+}))
 vi.mock('./components/panels/ProjectsTabToolbar', () => ({ ProjectsTabToolbar: () => null }))
 vi.mock('./components/panels/FilesTabToolbar', () => ({ FilesTabToolbar: () => null }))
 vi.mock('./components/panels/GitTabToolbar', () => ({ GitTabToolbar: () => null }))
@@ -78,6 +84,7 @@ vi.mock('@/hooks/useViewportHeight', () => ({ useViewportHeight: () => {} }))
 vi.mock('@/hooks/useStaleTurnGuard', () => ({ useStaleTurnGuard: () => {} }))
 
 import App from './App'
+import { useUIStore } from './stores/useUIStore'
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -170,5 +177,100 @@ describe('App: позиция ToastContainer', () => {
     })
 
     expect(toastProps.latest?.position).toBe('top-center')
+  })
+})
+
+describe('App: полноэкранный режим секции центра скрывает хром', () => {
+  const setFullscreen = (paneId: string | null): void => {
+    useUIStore.setState({
+      centerTabs: [],
+      centerPanes: [{ id: 'pane-1', tabIds: [], activeTabId: null }],
+      activePaneId: 'pane-1',
+      activeCenterTabId: null,
+      centerExpandedPaneId: null,
+      centerFullscreenPaneId: paneId,
+    })
+  }
+
+  /**
+   * Скрыта ли зона: обёртка зоны (прямой родитель) получает класс `hidden`.
+   * Примечание: `cn('contents', 'hidden')` схлопывает display-утилиты
+   * (tailwind-merge) в один `hidden` — вне fullscreen обёртка `contents`.
+   */
+  const wrapperOf = (el: Element | null): HTMLElement => {
+    expect(el, 'элемент зоны').not.toBeNull()
+    const wrapper = el!.parentElement
+    expect(wrapper, 'обёртка зоны').not.toBeNull()
+    return wrapper as HTMLElement
+  }
+
+  const isHidden = (el: Element | null): boolean => wrapperOf(el).classList.contains('hidden')
+
+  beforeEach(() => setFullscreen(null))
+
+  it('десктоп: в fullscreen Header/Sidebar/PanelRail скрыты, центральная колонка видима', async () => {
+    await mountApp()
+
+    expect(isHidden(document.querySelector('[data-testid="app-header"]'))).toBe(false)
+    const sidebars = [...document.querySelectorAll('[data-testid="app-sidebar"]')]
+    const rails = [...document.querySelectorAll('[data-testid="app-panel-rail"]')]
+    expect(sidebars).toHaveLength(2)
+    expect(rails).toHaveLength(2)
+    for (const el of [...sidebars, ...rails]) expect(isHidden(el)).toBe(false)
+
+    await act(async () => {
+      setFullscreen('pane-1')
+    })
+
+    expect(isHidden(document.querySelector('[data-testid="app-header"]'))).toBe(true)
+    for (const el of [
+      ...document.querySelectorAll('[data-testid="app-sidebar"]'),
+      ...document.querySelectorAll('[data-testid="app-panel-rail"]'),
+    ]) {
+      expect(isHidden(el)).toBe(true)
+    }
+    // Центральная колонка (родитель обёртки Header) остаётся видимой.
+    const centerColumn = wrapperOf(document.querySelector('[data-testid="app-header"]'))
+      .parentElement as HTMLElement
+    expect(centerColumn.classList.contains('hidden')).toBe(false)
+
+    await act(async () => {
+      setFullscreen(null)
+    })
+    expect(isHidden(document.querySelector('[data-testid="app-header"]'))).toBe(false)
+    for (const el of document.querySelectorAll('[data-testid="app-sidebar"]')) {
+      expect(isHidden(el)).toBe(false)
+    }
+  })
+
+  it('мобильный: в fullscreen MobileDrawer и Header скрыты', async () => {
+    state.phone = true
+    await mountApp()
+
+    const drawers = [...document.querySelectorAll('[data-testid="app-mobile-drawer"]')]
+    expect(drawers).toHaveLength(2)
+    for (const el of drawers) expect(isHidden(el)).toBe(false)
+
+    await act(async () => {
+      setFullscreen('pane-1')
+    })
+
+    for (const el of document.querySelectorAll('[data-testid="app-mobile-drawer"]')) {
+      expect(isHidden(el)).toBe(true)
+    }
+    expect(isHidden(document.querySelector('[data-testid="app-header"]'))).toBe(true)
+  })
+
+  it('несуществующая секция в centerFullscreenPaneId хром не скрывает', async () => {
+    await mountApp()
+
+    await act(async () => {
+      setFullscreen('ghost')
+    })
+
+    expect(isHidden(document.querySelector('[data-testid="app-header"]'))).toBe(false)
+    for (const el of document.querySelectorAll('[data-testid="app-sidebar"]')) {
+      expect(isHidden(el)).toBe(false)
+    }
   })
 })

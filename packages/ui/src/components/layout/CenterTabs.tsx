@@ -17,60 +17,23 @@ import {
 } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import { cn } from '@/lib/utils'
-import { Icon, isIconName } from '../icon/Icon'
+import { Icon } from '../icon/Icon'
 import { Tooltip, TooltipTrigger, TooltipContent } from '../ui/tooltip'
 import { useI18n } from '@/lib/i18n'
 import { confirm } from '@/lib/confirm'
 import { useUIStore, type CenterTab } from '@/stores/useUIStore'
 import { isPinnedTab, isPreviewTab, normalizeCenterPanes } from '@/stores/centerTabs'
 import { useProjectsStore } from '@/stores/projectsStore'
-import { useSessionsStore } from '@/stores/sessionsStore'
 import { usePacksStore } from '@/stores/packsStore'
 import { useAddonUiCatalog } from '@/hooks/useAddonUiCatalog'
-import { resolveIconName, resolveSessionIconColor } from '@/lib/entityIcon'
 import { CENTER_TWO_PANE_MIN_WIDTH } from '@/lib/centerLayout'
 import { paneMoveItem } from '@/lib/centerPaneMenu'
 import { buildCenterTabMenu } from '@/lib/centerTabMenu'
 import { usePointContextMenu } from '@/hooks/usePointContextMenu'
-import { CENTER_TAB_TYPES } from './centerTabTypes'
 import type { ContextMenuEntry } from '../ui/contextMenu'
 import { useCenterDnd } from './centerDnd'
-
-/**
- * Иконка/цвет таба. Для чата берём сессию из стора (иконка/цвет сессии,
- * ADR-075); иначе — статическая иконка типа таба из реестра (fallback).
- */
-function useTabIcon(tab: CenterTab): { icon: string; color?: string } {
-  const session = useSessionsStore((s) =>
-    tab.type === 'chat' && tab.data?.sessionId
-      ? s.sessions.find((ses) => ses.id === tab.data.sessionId)
-      : undefined,
-  )
-  // PROP-165 §3 / ADR-166 §3: иконка панели аддона — из каталога UI-панелей
-  // (`GET /addons/ui-catalog`, доступен любому аутентифицированному), если имя
-  // есть в реестре иконок Synth; иначе — иконка типа (`rocket`).
-  const addonIcon = usePacksStore((s) =>
-    tab.type === 'addon-panel' && tab.data?.addonPack
-      ? s.uiCatalog
-          ?.find((p) => p.name === tab.data.addonPack)
-          ?.panels.find((p) => p.id === tab.data.addonPanelId)?.icon
-      : undefined,
-  )
-  const resolved = resolveIconName(session?.icon)
-  const fallback =
-    session?.session_origin === 'subagent' ? 'cpu' : CENTER_TAB_TYPES[tab.type].icon
-  const icon =
-    tab.type === 'addon-panel'
-      ? isIconName(addonIcon)
-        ? addonIcon
-        : fallback
-      : (resolved ?? fallback)
-  return {
-    icon,
-    // Сессионный таб по умолчанию — акцент открытой сессии; остальные табы без цвета.
-    color: tab.type === 'chat' ? resolveSessionIconColor(session?.color) : undefined,
-  }
-}
+import { PaneHeaderActions } from './PaneHeaderActions'
+import { useTabIcon } from './useTabIcon'
 
 const TAB_CONTENT_FLOOR = 160
 const TAB_MAX_WIDTH = '12.5rem'
@@ -350,10 +313,8 @@ export function CenterTabs({ paneId }: CenterTabsProps) {
   const closeTab = useUIStore((s) => s.closeTab)
   const setTabPinned = useUIStore((s) => s.setTabPinned)
   const reorderPaneTabs = useUIStore((s) => s.reorderPaneTabs)
-  const splitPane = useUIStore((s) => s.splitPane)
   const openTabInOtherPane = useUIStore((s) => s.openTabInOtherPane)
   const closePane = useUIStore((s) => s.closePane)
-  const setCenterPaneAxis = useUIStore((s) => s.setCenterPaneAxis)
   const setActiveCenterTab = useUIStore((s) => s.setActiveCenterTab)
   const sharedDnd = useCenterDnd()
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -555,8 +516,8 @@ export function CenterTabs({ paneId }: CenterTabsProps) {
     tabs.length >= 2 &&
     norm.centerPanes.length < 2 &&
     (stripWidth === 0 || stripWidth >= CENTER_TWO_PANE_MIN_WIDTH)
-  // PROP-165: в режиме разделения (две колонки) кнопка меняет назначение —
-  // закрывает колонку целиком (вкладки переезжают в оставшуюся колонку).
+  // PROP-165: в режиме разделения (две колонки) у второй секции —
+  // переключатель оси и закрытие секции (состав кнопок — `PaneHeaderActions`).
   const twoPanes = norm.centerPanes.length > 1
   // Направление переноса вкладки в соседнюю секцию: из первой — во вторую
   // (справа/ниже), из второй — в первую (слева/выше); при одной секции
@@ -626,117 +587,13 @@ export function CenterTabs({ paneId }: CenterTabsProps) {
           </DragOverlay>
         </DndContext>
       )}
-      {/* Кнопки только там, где они однозначны: в режиме разделения — у правой
-          секции переключатель ориентации и «Закрыть секцию», в одной секции —
-          две кнопки разделения (вертикально / горизонтально). */}
-      {(!twoPanes || paneIndex > 0) && (
-        <div className="ml-1 flex shrink-0 items-center gap-0.5">
-          {twoPanes ? (
-            <>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <span className="inline-flex shrink-0">
-                    <button
-                      type="button"
-                      data-action="toggle-pane-axis"
-                      aria-label={t(
-                        centerPaneAxis === 'row'
-                          ? 'center.paneAxisToColumn'
-                          : 'center.paneAxisToRow',
-                      )}
-                      onClick={() =>
-                        setCenterPaneAxis(centerPaneAxis === 'column' ? 'row' : 'column')
-                      }
-                      className="flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-interactive-hover hover:text-foreground"
-                    >
-                      <Icon
-                        name={
-                          centerPaneAxis === 'row' ? 'layout-row-fill' : 'layout-column-fill'
-                        }
-                        className="size-4"
-                      />
-                    </button>
-                  </span>
-                </TooltipTrigger>
-                <TooltipContent>
-                  {t(
-                    centerPaneAxis === 'row'
-                      ? 'center.paneAxisToColumn'
-                      : 'center.paneAxisToRow',
-                  )}
-                </TooltipContent>
-              </Tooltip>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <span className="inline-flex shrink-0">
-                    <button
-                      type="button"
-                      data-action="close-pane"
-                      aria-label={t('center.closePane')}
-                      onClick={() => closePane(pane.id)}
-                      className="flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-interactive-hover hover:text-foreground"
-                    >
-                      <Icon name="close" className="size-4" />
-                    </button>
-                  </span>
-                </TooltipTrigger>
-                <TooltipContent>{t('center.closePane')}</TooltipContent>
-              </Tooltip>
-            </>
-          ) : (
-            <>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <span className="inline-flex shrink-0">
-                    <button
-                      type="button"
-                      data-action="split-pane"
-                      aria-label={t('center.splitPane')}
-                      disabled={!canSplit}
-                      onClick={() => splitPane()}
-                      className={cn(
-                        'flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors',
-                        canSplit
-                          ? 'hover:bg-interactive-hover hover:text-foreground'
-                          : 'opacity-40',
-                      )}
-                    >
-                      <Icon name="layout-column-fill" className="size-4" />
-                    </button>
-                  </span>
-                </TooltipTrigger>
-                <TooltipContent>
-                  {canSplit ? t('center.splitPane') : t('center.splitPaneHint')}
-                </TooltipContent>
-              </Tooltip>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <span className="inline-flex shrink-0">
-                    <button
-                      type="button"
-                      data-action="split-pane-column"
-                      aria-label={t('center.splitPaneHorizontal')}
-                      disabled={!canSplit}
-                      onClick={() => splitPane(undefined, 'column')}
-                      className={cn(
-                        'flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors',
-                        canSplit
-                          ? 'hover:bg-interactive-hover hover:text-foreground'
-                          : 'opacity-40',
-                      )}
-                    >
-                      <Icon name="layout-row-fill" className="size-4" />
-                    </button>
-                  </span>
-                </TooltipTrigger>
-                <TooltipContent>
-                  {canSplit ? t('center.splitPaneHorizontal') : t('center.splitPaneHint')}
-                </TooltipContent>
-              </Tooltip>
-            </>
-          )}
-        </div>
-      )}
+      {/* Кнопки правого края шапки (состав по режимам — `PaneHeaderActions`). */}
+      <PaneHeaderActions
+        paneId={pane.id}
+        paneIndex={paneIndex}
+        twoPanes={twoPanes}
+        canSplit={canSplit}
+      />
     </div>
   )
 }

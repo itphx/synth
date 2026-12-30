@@ -8,6 +8,7 @@ import { cn } from '@/lib/utils'
 import { PANE_DROP_EDGE_BOTTOM_PREFIX, PANE_DROP_EDGE_TOP_PREFIX } from '@/lib/centerLayout'
 import { SynthLogo } from '../ui/SynthLogo'
 import { CenterTabs } from './CenterTabs'
+import { PaneFullscreenBar } from './PaneFullscreenBar'
 import { CENTER_TAB_TYPES } from './centerTabTypes'
 import { useCenterDnd } from './centerDnd'
 import { ChatSearchLayer } from '../chat/search/ChatSearchLayer'
@@ -42,9 +43,14 @@ interface CenterPanelProps {
    * подсветки нет (решение владельца 2026-12-29, pane-strict).
    */
   showActiveHighlight?: boolean
+  /**
+   * Секция развёрнута на весь экран приложения: вместо шапки вкладок —
+   * полоса с иконкой/названием активной вкладки и кнопкой сворачивания.
+   */
+  fullscreen?: boolean
 }
 
-export function CenterPanel({ paneId, showActiveHighlight }: CenterPanelProps) {
+export function CenterPanel({ paneId, showActiveHighlight, fullscreen }: CenterPanelProps) {
   const centerTabs = useUIStore((s) => s.centerTabs)
   const centerPanes = useUIStore((s) => s.centerPanes)
   const activePaneId = useUIStore((s) => s.activePaneId)
@@ -127,7 +133,11 @@ export function CenterPanel({ paneId, showActiveHighlight }: CenterPanelProps) {
       onFocusCapture={activatePane}
       className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
     >
-      <CenterTabs paneId={pane?.id} />
+      {fullscreen ? (
+        <PaneFullscreenBar paneId={pane?.id} />
+      ) : (
+        <CenterTabs paneId={pane?.id} />
+      )}
       <div
         ref={setDropRef}
         className={cn(

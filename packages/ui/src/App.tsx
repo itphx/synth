@@ -211,6 +211,14 @@ function App() {
   const confirmOptions = useConfirmStore(s => s.options)
   const closeConfirm = useConfirmStore(s => s.closeConfirm)
 
+  // Полноэкранный режим секции центра (своё UI-состояние, не Fullscreen API):
+  // скрывает хром (Header/панели/рейки/дроверы) CSS-классом `hidden`, не размонтируя.
+  const centerFullscreen = useUIStore(
+    (s) =>
+      s.centerFullscreenPaneId !== null &&
+      s.centerPanes.some((p) => p.id === s.centerFullscreenPaneId),
+  )
+
   const centerNodeRef = useRef<HTMLDivElement | null>(null)
   const roRef = useRef<ResizeObserver | null>(null)
 
@@ -287,7 +295,9 @@ function App() {
 
   const centerColumn = (
     <div ref={centerRef} className="flex flex-col flex-1 min-w-0 min-h-0 relative">
-      <Header onSettingsClick={() => { setSettingsPage('profile'); setSettingsDialogOpen(true) }} />
+      <div className={cn('contents', centerFullscreen && 'hidden')}>
+        <Header onSettingsClick={() => { setSettingsPage('profile'); setSettingsDialogOpen(true) }} />
+      </div>
       {/* Индикаторы недоступности: все — плавающие жёлтые карточки по центру
           поверх размытого UI (`FloatingStatusBanner`), взаимно исключающие
           (приоритет: `ConnectionStatus` > `StorageBanners` > гибридный offline). */}
@@ -309,85 +319,102 @@ function App() {
   const desktopLayout = (
     <div className="flex desktop-shell">
       {/* ADR-166 §3: рейки панелей по внешним краям, видны всегда (в т.ч. при
-          свёрнутой панели) и заменяют верхние переключатели вкладок на десктопе. */}
-      <PanelRail side="left" />
-      <Sidebar
-        side="left"
-        width={leftPanel.width}
-        isOpen={leftPanel.isOpen}
-        onWidthChange={setLeftPanelWidth}
-        headerActions={leftHeaderActions}
-      >
-        {panelContent}
-      </Sidebar>
+          свёрнутой панели) и заменяют верхние переключатели вкладок на десктопе.
+          В полноэкранном режиме секции центра хром скрывается (`hidden`), но
+          остаётся смонтированным (`contents`-обёртки не меняют flex-цепочку). */}
+      <div className={cn('contents', centerFullscreen && 'hidden')}>
+        <PanelRail side="left" />
+        <Sidebar
+          side="left"
+          width={leftPanel.width}
+          isOpen={leftPanel.isOpen}
+          onWidthChange={setLeftPanelWidth}
+          headerActions={leftHeaderActions}
+        >
+          {panelContent}
+        </Sidebar>
+      </div>
 
       {centerColumn}
 
-      <Sidebar
-        side="right"
-        width={rightPanel.width}
-        isOpen={rightPanel.isOpen}
-        onWidthChange={setRightPanelWidth}
-      >
-        <RightPanel />
-      </Sidebar>
-      <PanelRail side="right" />
+      <div className={cn('contents', centerFullscreen && 'hidden')}>
+        <Sidebar
+          side="right"
+          width={rightPanel.width}
+          isOpen={rightPanel.isOpen}
+          onWidthChange={setRightPanelWidth}
+        >
+          <RightPanel />
+        </Sidebar>
+        <PanelRail side="right" />
+      </div>
     </div>
   )
 
   const mobileLayout = (
     <div className="app-shell relative flex w-full flex-col overflow-hidden bg-background pt-safe">
       <div className="flex min-h-0 w-full flex-1">
-        {leftDocked && (
-          <DockedPanel
+        <div className={cn('contents', centerFullscreen && 'hidden')}>
+          {leftDocked && (
+            <DockedPanel
+              side="left"
+              fullWidth={fullWidthDock}
+              onClose={() => setMobileLeftOpen(false)}
+              onTogglePin={() => setMobileLeftPinned(false)}
+              headerActions={leftHeaderActions}
+            >
+              <LeftPanel />
+            </DockedPanel>
+          )}
+        </div>
+        {/* Центральная колонка не размонтируется: при доке на всю ширину она
+            только скрыта, чтобы чат сохранил состояние. */}
+        <div
+          className={cn(
+            'flex min-h-0 min-w-0 flex-1 flex-col',
+            fullWidthDock && !centerFullscreen && 'hidden',
+          )}
+        >
+          {centerColumn}
+        </div>
+        <div className={cn('contents', centerFullscreen && 'hidden')}>
+          {rightDocked && (
+            <DockedPanel
+              side="right"
+              fullWidth={fullWidthDock}
+              onClose={() => setMobileRightOpen(false)}
+              onTogglePin={() => setMobileRightPinned(false)}
+            >
+              <RightPanel />
+            </DockedPanel>
+          )}
+        </div>
+      </div>
+      <div className={cn('contents', centerFullscreen && 'hidden')}>
+        {!leftDocked && (
+          <MobileDrawer
             side="left"
-            fullWidth={fullWidthDock}
+            open={mobileLeftOpen}
             onClose={() => setMobileLeftOpen(false)}
-            onTogglePin={() => setMobileLeftPinned(false)}
+            pinned={false}
+            onTogglePin={() => setMobileLeftPinned(true)}
             headerActions={leftHeaderActions}
           >
             <LeftPanel />
-          </DockedPanel>
+          </MobileDrawer>
         )}
-        {/* Центральная колонка не размонтируется: при доке на всю ширину она
-            только скрыта, чтобы чат сохранил состояние. */}
-        <div className={cn('flex min-h-0 min-w-0 flex-1 flex-col', fullWidthDock && 'hidden')}>
-          {centerColumn}
-        </div>
-        {rightDocked && (
-          <DockedPanel
+        {!rightDocked && (
+          <MobileDrawer
             side="right"
-            fullWidth={fullWidthDock}
+            open={mobileRightOpen}
             onClose={() => setMobileRightOpen(false)}
-            onTogglePin={() => setMobileRightPinned(false)}
+            pinned={false}
+            onTogglePin={() => setMobileRightPinned(true)}
           >
             <RightPanel />
-          </DockedPanel>
+          </MobileDrawer>
         )}
       </div>
-      {!leftDocked && (
-        <MobileDrawer
-          side="left"
-          open={mobileLeftOpen}
-          onClose={() => setMobileLeftOpen(false)}
-          pinned={false}
-          onTogglePin={() => setMobileLeftPinned(true)}
-          headerActions={leftHeaderActions}
-        >
-          <LeftPanel />
-        </MobileDrawer>
-      )}
-      {!rightDocked && (
-        <MobileDrawer
-          side="right"
-          open={mobileRightOpen}
-          onClose={() => setMobileRightOpen(false)}
-          pinned={false}
-          onTogglePin={() => setMobileRightPinned(true)}
-        >
-          <RightPanel />
-        </MobileDrawer>
-      )}
     </div>
   )
 

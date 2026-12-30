@@ -18,6 +18,11 @@ interface ResizeHandleProps {
    * подсветка при наведении покрывала всю его ширину (PROP-165).
    */
   className?: string
+  /**
+   * «Грип» — три точки по центру разделителя (читается как интерактивный).
+   * Декор (`aria-hidden`, `pointer-events-none`), drag не мешает.
+   */
+  grip?: boolean
 }
 
 export const ResizeHandle = ({
@@ -29,6 +34,7 @@ export const ResizeHandle = ({
   title,
   onDoubleClick,
   className,
+  grip = false,
 }: ResizeHandleProps) => {
   const isResizingRef = useRef(false)
   const activePointerIdRef = useRef<number | null>(null)
@@ -91,6 +97,20 @@ export const ResizeHandle = ({
       title={title}
       role="separator"
       aria-orientation={direction === 'y' ? 'horizontal' : 'vertical'}
-    />
+    >
+      {grip && (
+        <span
+          aria-hidden="true"
+          className={cn(
+            'pointer-events-none absolute left-1/2 top-1/2 flex -translate-x-1/2 -translate-y-1/2 items-center gap-0.5',
+            direction === 'y' ? 'flex-row' : 'flex-col',
+          )}
+        >
+          <span className="size-1 rounded-full bg-muted-foreground/60" />
+          <span className="size-1 rounded-full bg-muted-foreground/60" />
+          <span className="size-1 rounded-full bg-muted-foreground/60" />
+        </span>
+      )}
+    </div>
   )
 }
