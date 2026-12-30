@@ -543,6 +543,36 @@ describe('usePointContextMenu — ленивые items', () => {
   })
 })
 
+describe('usePointContextMenu — пустой список пунктов', () => {
+  it('items: [] — меню не открывается и contextmenu не перехватывается', async () => {
+    const container = await mountHarness({ items: [] })
+    const trigger = triggerEl(container)
+
+    const contextEvent = await contextMenu(trigger, 120, 140)
+    expect(contextEvent.defaultPrevented).toBe(false)
+    expect(queryMenu()).toBeNull()
+    expect(container.querySelector('[data-testid="is-open"]')!.textContent).toBe('closed')
+
+    await pointer(trigger, 'pointerdown', { clientX: 100, clientY: 100, pointerType: 'touch' })
+    await advance(1000)
+    expect(queryMenu()).toBeNull()
+
+    const keyEvent = await keydown(trigger, { key: 'ContextMenu' })
+    expect(keyEvent.defaultPrevented).toBe(false)
+    expect(queryMenu()).toBeNull()
+  })
+
+  it('ленивый билдер вернул [] — пустая рамка не рисуется, isOpen сбрасывается', async () => {
+    const container = await mountHarness({ lazyItems: () => [] })
+    const trigger = triggerEl(container)
+
+    await contextMenu(trigger, 120, 140)
+
+    expect(queryMenu()).toBeNull()
+    expect(container.querySelector('[data-testid="is-open"]')!.textContent).toBe('closed')
+  })
+})
+
 describe('usePointContextMenu — enabled: false', () => {
   it('ПКМ не отменяется, меню не открывается; long-press и клавиатура тоже молчат', async () => {
     const container = await mountHarness({ enabled: false })

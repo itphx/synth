@@ -6,7 +6,7 @@ import { create } from 'zustand'
 
 import { I18nProvider, useI18n, useI18nStore } from '@/lib/i18n'
 import { dict as enDict } from '@/lib/i18n/messages/en'
-import type { TreeNodeBase } from '@/components/tree'
+import type { TreeNodeBase, ContextMenuEntry } from '@/components/tree'
 import { GroupNode } from './GroupNode'
 import { MAX_VISIBLE_SESSIONS, SESSIONS_SHOW_MORE_CHUNK } from './constants'
 
@@ -46,6 +46,7 @@ interface HostProps {
   onLoadScopePage?: () => Promise<void> | void
   droppable?: boolean
   badge?: React.ReactNode
+  projectContextItems?: ContextMenuEntry[]
   renderSessionNode?: (session: Session, depth: number, hasChildren: boolean, isExpanded: boolean, onToggle: () => void) => TreeNodeBase
 }
 
@@ -70,6 +71,7 @@ function Host({
   onLoadScopePage,
   droppable,
   badge,
+  projectContextItems,
   renderSessionNode,
 }: HostProps) {
   const { t } = useI18n()
@@ -99,6 +101,7 @@ function Host({
       onLoadScopePage={onLoadScopePage}
       droppable={droppable}
       badge={badge}
+      projectContextItems={projectContextItems}
       t={t}
     />
   )
@@ -601,6 +604,53 @@ describe('GroupNode — прокидка бейджа и запрет перен
       const wrapper = container.firstElementChild as HTMLElement
       expect(wrapper.className).not.toContain('bg-primary/8')
     })
+  })
+})
+
+describe('GroupNode — контекстное меню группы (ПКМ)', () => {
+  /** Группа-строка в DOM (`[data-tree-node]` у `TreeNode` группы). */
+  function groupRow(container: HTMLElement): HTMLElement {
+    const row = container.querySelector<HTMLElement>('[data-tree-node]')
+    expect(row).not.toBeNull()
+    return row!
+  }
+
+  async function contextMenuOn(el: HTMLElement): Promise<MouseEvent> {
+    const event = new MouseEvent('contextmenu', {
+      bubbles: true,
+      cancelable: true,
+      clientX: 15,
+      clientY: 25,
+    })
+    await act(async () => {
+      el.dispatchEvent(event)
+    })
+    return event
+  }
+
+  it('без projectContextItems (группа «Без проекта»): пустого меню нет', async () => {
+    const container = await mount({ id: '__none__', label: 'No project', sessions: [], projectId: null })
+    const row = groupRow(container)
+
+    await contextMenuOn(row)
+
+    expect(document.querySelector('[data-cursor-menu]')).toBeNull()
+    expect(document.querySelector('[data-testid="tree-node-menu"]')).toBeNull()
+  })
+
+  it('с projectContextItems: ПКМ открывает меню группы (регрессия)', async () => {
+    const container = await mount({
+      sessions: [],
+      projectContextItems: [{ label: 'Rename', onClick: () => {} }],
+    })
+    const row = groupRow(container)
+
+    const event = await contextMenuOn(row)
+
+    expect(event.defaultPrevented).toBe(true)
+    const menu = document.querySelector<HTMLElement>('[data-testid="tree-node-menu"]')
+    expect(menu).not.toBeNull()
+    expect(menu!.textContent).toContain('Rename')
   })
 })
 

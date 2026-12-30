@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 
 import { I18nProvider, useI18nStore } from '@/lib/i18n'
 import { dict as enDict } from '@/lib/i18n/messages/en'
+import { initNativeContextMenuGuard } from '@/lib/nativeContextMenu'
 import { TreeNode } from './TreeNode'
 import type { TreeNodeBase } from './types'
 import type { ContextMenuEntry } from './types'
@@ -15,6 +16,30 @@ import type { ContextMenuEntry } from './types'
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const roots: Array<{ root: Root; container: HTMLElement }> = []
+
+/** Touch-событие указателя (в jsdom есть PointerEvent — используем его). */
+function touchPointer(type: string, init: { clientX?: number; clientY?: number } = {}): Event {
+  const base = {
+    bubbles: true,
+    cancelable: true,
+    clientX: init.clientX ?? 0,
+    clientY: init.clientY ?? 0,
+    button: 0,
+  }
+  if (typeof PointerEvent !== 'undefined') {
+    return new PointerEvent(type, { ...base, pointerId: 1, pointerType: 'touch' })
+  }
+  const event = new MouseEvent(type, base)
+  Object.defineProperty(event, 'pointerId', { value: 1 })
+  Object.defineProperty(event, 'pointerType', { value: 'touch' })
+  return event
+}
+
+async function dispatch(target: EventTarget, event: Event): Promise<void> {
+  await act(async () => {
+    target.dispatchEvent(event)
+  })
+}
 
 async function click(el: Element): Promise<void> {
   await act(async () => {
@@ -55,29 +80,6 @@ describe('TreeNode — контекстное меню (ПКМ / долгий т
 
   function queryTreeMenu(): HTMLElement | null {
     return document.querySelector<HTMLElement>('[data-testid="tree-node-menu"]')
-  }
-
-  function touchPointer(type: string, init: { clientX?: number; clientY?: number } = {}): Event {
-    const base = {
-      bubbles: true,
-      cancelable: true,
-      clientX: init.clientX ?? 0,
-      clientY: init.clientY ?? 0,
-      button: 0,
-    }
-    if (typeof PointerEvent !== 'undefined') {
-      return new PointerEvent(type, { ...base, pointerId: 1, pointerType: 'touch' })
-    }
-    const event = new MouseEvent(type, base)
-    Object.defineProperty(event, 'pointerId', { value: 1 })
-    Object.defineProperty(event, 'pointerType', { value: 'touch' })
-    return event
-  }
-
-  async function dispatch(target: EventTarget, event: Event): Promise<void> {
-    await act(async () => {
-      target.dispatchEvent(event)
-    })
   }
 
   function stubRect(el: HTMLElement): void {
@@ -352,6 +354,140 @@ describe('TreeNode — «⋮» видна на touch (CSS)', () => {
     expect(inputBody).not.toBe('')
     expect(inputBody).toContain('user-select: text')
     expect(inputBody).toContain('-webkit-user-select: text')
+  })
+})
+
+/**
+ * Строка без пунктов контекстного меню: заголовки секций «Избранное»/«Архив»
+ * (`renderSection` в `ProjectsTab` не передаёт `contextItems`) и группа
+ * «Без проекта» (`GroupNode` без `projectContextItems`). Меню там не должно
+ * открываться никаким способом — в частности, не должна появляться пустая
+ * рамка `CursorMenu` (`hasContextMenu`/`showContextMenu` — строго булевы,
+ * в хук не утекает `enabled: undefined`).
+ */
+describe('TreeNode — строка без контекстного меню (секции, «Без проекта»)', () => {
+  let disposeGuard: (() => void) | null = null
+
+  afterEach(() => {
+    disposeGuard?.()
+    disposeGuard = null
+  })
+
+  async function renderSectionRow(props: Partial<TreeNodeBase> = {}): Promise<HTMLElement> {
+    useI18nStore.setState({ locale: 'en', dictionary: enDict, loadingLocale: null })
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    roots.push({ root, container })
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <TreeNode
+            {...({
+              id: 'group:favorites',
+              label: 'Favorites',
+              hasChildren: true,
+              isExpanded: true,
+              count: 2,
+              contextItems: undefined,
+              ...props,
+            } as TreeNodeBase)}
+          />
+        </I18nProvider>,
+      )
+    })
+    return container
+  }
+
+  function menuInDocument(): HTMLElement | null {
+    return (
+      document.querySelector<HTMLElement>('[data-cursor-menu]') ??
+      document.querySelector<HTMLElement>('[data-testid="tree-node-menu"]')
+    )
+  }
+
+  /** Все три способа открытия меню: ни один не должен дать рамку меню. */
+  async function expectNoMenuAnyWay(row: HTMLElement): Promise<void> {
+    const event = new MouseEvent('contextmenu', {
+      bubbles: true,
+      cancelable: true,
+      clientX: 10,
+      clientY: 20,
+    })
+    await dispatch(row, event)
+    expect(menuInDocument()).toBeNull()
+
+    vi.useFakeTimers()
+    try {
+      await dispatch(row, touchPointer('pointerdown', { clientX: 40, clientY: 40 }))
+      await act(async () => {
+        vi.advanceTimersByTime(700)
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(menuInDocument()).toBeNull()
+
+    const keyEvent = new KeyboardEvent('keydown', {
+      key: 'F10',
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    await dispatch(row, keyEvent)
+    expect(menuInDocument()).toBeNull()
+  }
+
+  it('без contextItems (заголовок «Избранное»/«Архив»): меню не открывается, нативное погашено guard\'ом', async () => {
+    const container = await renderSectionRow()
+    const row = container.querySelector<HTMLElement>('[data-tree-node]')!
+    expect(row).not.toBeNull()
+    // Fallback-кнопки «⋮» тоже нет — меню у строки нет вовсе.
+    expect(row.querySelector('button')).toBeNull()
+
+    disposeGuard = initNativeContextMenuGuard()
+
+    // ПКМ: нативное меню погашено глобальным guard'ом, наш CursorMenu не открыт.
+    const event = new MouseEvent('contextmenu', {
+      bubbles: true,
+      cancelable: true,
+      clientX: 10,
+      clientY: 20,
+    })
+    await dispatch(row, event)
+    expect(event.defaultPrevented).toBe(true)
+    expect(menuInDocument()).toBeNull()
+
+    await expectNoMenuAnyWay(row)
+  })
+
+  it('с пустым contextItems: [] — то же самое (пустая рамка не рисуется)', async () => {
+    const container = await renderSectionRow({ contextItems: [] })
+    const row = container.querySelector<HTMLElement>('[data-tree-node]')!
+    expect(row).not.toBeNull()
+    expect(row.querySelector('button')).toBeNull()
+
+    disposeGuard = initNativeContextMenuGuard()
+    await expectNoMenuAnyWay(row)
+  })
+
+  it('с пунктами меню (есть contextItems) — ПКМ открывает меню (регрессия)', async () => {
+    const container = await renderSectionRow({
+      contextItems: [{ label: 'Переименовать', onClick: () => {} }],
+    })
+    const row = container.querySelector<HTMLElement>('[data-tree-node]')!
+    const event = new MouseEvent('contextmenu', {
+      bubbles: true,
+      cancelable: true,
+      clientX: 30,
+      clientY: 40,
+    })
+    await dispatch(row, event)
+
+    expect(event.defaultPrevented).toBe(true)
+    const menu = document.querySelector<HTMLElement>('[data-testid="tree-node-menu"]')
+    expect(menu).not.toBeNull()
+    expect(menu!.textContent).toContain('Переименовать')
   })
 })
 

@@ -84,10 +84,17 @@ export function usePointContextMenu(options: UsePointContextMenuOptions): UsePoi
   const longPressMs = options.longPressMs ?? DEFAULT_LONG_PRESS_MS
   const moveThreshold = options.moveThreshold ?? DEFAULT_MOVE_THRESHOLD
 
+  // Статический пустой список пунктов — открывать нечего: меню не рисуем и
+  // событие не перехватываем (пустая рамка `CursorMenu` не появляется, а
+  // `contextmenu` остаётся глобальному guard'у). Ленивый билдер в закрытом
+  // состоянии не вызывается — его пустой результат закрывает меню при открытии.
+  const staticItemsEmpty = typeof items !== 'function' && items.length === 0
+  const active = enabled && !staticItemsEmpty
+
   const [point, setPoint] = useState<Point | null>(null)
   const pointRef = useRef<Point | null>(null)
-  const enabledRef = useRef(enabled)
-  enabledRef.current = enabled
+  const enabledRef = useRef(active)
+  enabledRef.current = active
   const optionsRef = useRef({ longPressMs, moveThreshold })
   optionsRef.current = { longPressMs, moveThreshold }
 
@@ -136,14 +143,13 @@ export function usePointContextMenu(options: UsePointContextMenuOptions): UsePoi
     echoUntilRef.current = 0
   }, [])
 
-  // `enabled: false` — сбрасываем незавершённое нажатие и закрываем меню.
+  // `enabled: false` (или пустой список пунктов) — сбрасываем незавершённое
+  // нажатие и закрываем меню.
   useEffect(() => {
-    if (enabled) return
+    if (active) return
     cancelLongPress()
-    suppressClickRef.current = false
-    pointRef.current = null
-    setPoint(null)
-  }, [enabled, cancelLongPress])
+    close()
+  }, [active, cancelLongPress, close])
 
   // Чистим таймеры при размонтировании.
   useEffect(
@@ -292,12 +298,18 @@ export function usePointContextMenu(options: UsePointContextMenuOptions): UsePoi
   // Ленивые пункты: билдер вызывается только для открытого меню (и пересчитывается
   // при перерисовке, пока оно открыто), в закрытом состоянии — ни одного вызова.
   const resolvedItems = useMemo<ContextMenuEntry[]>(() => {
-    if (!enabled || !point) return []
+    if (!active || !point) return []
     return typeof items === 'function' ? items() : items
-  }, [enabled, point, items])
+  }, [active, point, items])
+
+  // Ленивый билдер вернул пустой список (или список опустел, пока меню открыто) —
+  // закрываем меню: рамка без пунктов не должна оставаться на экране.
+  useEffect(() => {
+    if (point && resolvedItems.length === 0) close()
+  }, [point, resolvedItems.length, close])
 
   const menu =
-    enabled && point ? (
+    active && point && resolvedItems.length > 0 ? (
       <CursorMenu
         x={point.x}
         y={point.y}
@@ -308,5 +320,11 @@ export function usePointContextMenu(options: UsePointContextMenuOptions): UsePoi
       />
     ) : null
 
-  return { menu, isOpen: point !== null, openAt, close, triggerProps }
+  return {
+    menu,
+    isOpen: point !== null && resolvedItems.length > 0,
+    openAt,
+    close,
+    triggerProps,
+  }
 }

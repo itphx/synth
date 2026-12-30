@@ -306,7 +306,10 @@ export function TreeNode({
 
   const actionButtons = actions?.filter((a) => !a.alwaysVisible) ?? []
   const alwaysVisibleButtons = actions?.filter((a) => a.alwaysVisible) ?? []
-  const hasContextMenu = contextItems && contextItems.length > 0
+  // Строго булево: `contextItems` необязателен (заголовки секций «Избранное»/«Архив»,
+  // группа «Без проекта»), и `undefined` не должен утекать в `enabled` хука —
+  // иначе там сработает дефолт `enabled = true` и ПКМ откроет пустую рамку меню.
+  const hasContextMenu = (contextItems?.length ?? 0) > 0
   const hasSubtitle = !!subtitle
   const [menuOpen, setMenuOpen] = useState(false)
   // Правая группа строки: действия, триггер «⋮» и статусная точка. Раньше точка
@@ -536,7 +539,7 @@ export function TreeNode({
                     <Icon name="more-2" className="h-3.5 w-3.5" />
                   </button>
                 }
-                items={contextItems}
+                items={contextItems ?? []}
                 align="end"
               />
             </div>

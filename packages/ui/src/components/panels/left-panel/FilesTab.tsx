@@ -594,6 +594,13 @@ export function FilesTab() {
     const projectChangeCount = projectStatusIndex
       ? (dirStatus(projectStatusIndex, '')?.count ?? 0)
       : 0
+    // Контекстное меню строки проекта — тот же набор, что у её кнопок-действий
+    // (создание/загрузка в корень workspace); меню есть во всех трёх секциях.
+    const projectContextItems: ContextMenuEntry[] = [
+      { label: t('files.newFile'), icon: 'file-add', onClick: () => setPopover({ type: 'newFile', projectId: project.id, parentPath: '' }) },
+      { label: t('file.newFolder'), icon: 'folder-add', onClick: () => setPopover({ type: 'newFolder', projectId: project.id, parentPath: '' }) },
+      { label: t('file.upload'), icon: 'upload', onClick: () => handleUpload(project.id) },
+    ]
 
     return (
       <div key={project.id}>
@@ -627,6 +634,7 @@ export function FilesTab() {
             { id: 'new-file-root', icon: 'file-add', title: t('files.newFile'), onClick: () => setPopover({ type: 'newFile', projectId: project.id, parentPath: '' }) },
             { id: 'new-folder-root', icon: 'folder-add', title: t('file.newFolder'), onClick: () => setPopover({ type: 'newFolder', projectId: project.id, parentPath: '' }) },
           ]}
+          contextItems={projectContextItems}
         />
         {isExpanded && (
           <TreeChildren
