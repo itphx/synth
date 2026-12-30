@@ -371,6 +371,59 @@ describe('createAddonUiRoutes — прокси UI-панелей аддонов 
     expect(res.headers.get('content-encoding')).toBeNull();
   });
 
+  it('HTML-документ панели: Cache-Control: no-cache ставится, даже если upstream его не прислал', async () => {
+    await packs.save(installation());
+    const app = createApp({
+      fetchImpl: stubFetch(
+        () =>
+          new Response('<!doctype html>', {
+            status: 200,
+            headers: { 'content-type': 'text/html; charset=utf-8' },
+          }),
+      ),
+    });
+    const res = await app.request('/api/v2/addons/synth-media/ui/');
+    expect(res.status).toBe(200);
+    expect(res.headers.get('cache-control')).toBe('no-cache');
+    expect(res.headers.get('content-type')).toBe('text/html; charset=utf-8');
+  });
+
+  it('HTML-документ панели: Cache-Control upstream перекрывается на no-cache', async () => {
+    await packs.save(installation());
+    const app = createApp({
+      fetchImpl: stubFetch(
+        () =>
+          new Response('<!doctype html>', {
+            status: 200,
+            headers: { 'content-type': 'TEXT/HTML', 'cache-control': 'public, max-age=3600' },
+          }),
+      ),
+    });
+    const res = await app.request('/api/v2/addons/synth-media/ui/index.html');
+    expect(res.status).toBe(200);
+    expect(res.headers.get('cache-control')).toBe('no-cache');
+  });
+
+  it('не-HTML ответ (JSON/ассет): Cache-Control не добавляется и upstream-значение сохраняется', async () => {
+    await packs.save(installation());
+    const app = createApp({
+      fetchImpl: stubFetch((url) =>
+        url.includes('/data.json')
+          ? new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
+          : new Response('body{}', {
+              status: 200,
+              headers: { 'content-type': 'text/css', 'cache-control': 'public, max-age=31536000, immutable' },
+            }),
+      ),
+    });
+    const json = await app.request('/api/v2/addons/synth-media/ui/data.json');
+    expect(json.status).toBe(200);
+    expect(json.headers.get('cache-control')).toBeNull();
+    const asset = await app.request('/api/v2/addons/synth-media/ui/app.css');
+    expect(asset.status).toBe(200);
+    expect(asset.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
+  });
+
   it('CSP из нескольких политик (склеенные заголовки через запятую): frame-ancestors вырезан в каждой', async () => {
     await packs.save(installation());
     const headers = new Headers();

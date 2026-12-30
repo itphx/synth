@@ -35,6 +35,13 @@
   панельная cookie не 401 сама по себе, а проваливается в штатный `guard` (cookie-сессия Synth);
   невалидный Bearer панельного токена — по-прежнему fail-closed 401. CORS не меняется
   (`Access-Control-Allow-Credentials` не ставится).
+- **Прокси UI-панелей аддонов: HTML-документ панели отдаётся с `Cache-Control: no-cache`.**
+  Статика аддонов (например, synth-media nginx) отдаёт `ETag`/`Last-Modified`, но без
+  `Cache-Control` — браузер кэшировал `index.html` эвристически и после обновления аддона
+  показывал старую (сломанную) панель до hard reload. Теперь для `content-type: text/html…`
+  прокси `/api/v2/addons/:name/ui/*` выставляет `Cache-Control: no-cache` (перекрывая
+  отсутствие/значение upstream; ревалидация по `ETag`/`Last-Modified`), не-HTML ответы
+  (JSON/ассеты) не меняются.
 
 ## [0.14.12] — 2026-12-30
 

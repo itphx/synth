@@ -674,6 +674,17 @@ export function createAddonUiRoutes(
       if (lower === 'location') continue;
       responseHeaders.append(key, value);
     }
+    // HTML-документ панели: `Cache-Control: no-cache` (перекрывая отсутствие или
+    // значение upstream). У статики аддона бывают `ETag`/`Last-Modified`, но нет
+    // `Cache-Control` — браузер кэширует `index.html` эвристически и после
+    // обновления аддона показывает старую (сломанную) панель до hard reload.
+    // `no-cache` заставляет ревалидировать по `ETag`/`Last-Modified` и получать
+    // новую версию сразу; не-HTML ответы не трогаем.
+    const contentType = (upstream.headers.get('content-type') ?? '')
+      .split(';')[0]
+      ?.trim()
+      .toLowerCase();
+    if (contentType === 'text/html') responseHeaders.set('cache-control', 'no-cache');
     const csp = upstream.headers.get('content-security-policy');
     if (csp) {
       const filtered = stripFrameAncestors(csp);

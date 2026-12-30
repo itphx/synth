@@ -5221,7 +5221,10 @@ PROP-100/ADR-158; для тестовой инъекции транспорта 
 'ADDON_UI_UNAVAILABLE', message}}`. Тело ответа — стрим, статус сохраняется. Заголовки ответа:
 удаляются hop-by-hop (`connection`, `keep-alive`, `transfer-encoding`, `upgrade`, `proxy-*`),
 `content-length`, `content-encoding` (транспорт декодирует), `set-cookie`; удаляется
-`x-frame-options`; из `content-security-policy` вырезается директива `frame-ancestors`
+`x-frame-options`; для HTML-документа панели (`content-type: text/html…`) выставляется
+`Cache-Control: no-cache` (перекрывая отсутствие/значение upstream — обновление аддона
+достаётся браузеру без hard reload, ревалидация по `ETag`/`Last-Modified`; не-HTML ответы не
+меняются); из `content-security-policy` вырезается директива `frame-ancestors`
 **во всех политиках** (несколько одноимённых заголовков Fetch склеивает через `, ` —
 обрабатывается каждая политика; остальные директивы сохраняются, пустые политики и пустой
 заголовок удаляются); `location` обрабатывается как описано выше.

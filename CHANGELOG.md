@@ -33,6 +33,12 @@ corresponding tag range.
   panel cookie is not a 401 by itself and falls through to the regular `guard` (Synth cookie session);
   an invalid panel Bearer token stays fail-closed 401. CORS is unchanged
   (`Access-Control-Allow-Credentials` is not set).
+- **Addon UI panel proxy: the panel HTML document is served with `Cache-Control: no-cache`.**
+  Addon static assets (for example synth-media nginx) send `ETag`/`Last-Modified` but no
+  `Cache-Control`, so the browser cached `index.html` heuristically and after an addon update kept
+  showing the stale (broken) panel until a hard reload. For `content-type: text/html…` the proxy
+  `/api/v2/addons/:name/ui/*` now sets `Cache-Control: no-cache` (overriding a missing or upstream
+  value; revalidation by `ETag`/`Last-Modified`); non-HTML responses (JSON/assets) are unchanged.
 
 ## [0.14.12] — 2026-12-30
 
