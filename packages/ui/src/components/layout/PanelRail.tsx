@@ -9,7 +9,7 @@
 // Кнопки «Терминал» на рейке нет (решение владельца 2026-12-28): терминалы —
 // вкладка «Процессы», секция «Терминалы» вверху.
 
-import { useMemo, useState, type ReactNode } from 'react'
+import { useMemo, type ReactNode } from 'react'
 
 import { Icon, isIconName } from '@/components/icon/Icon'
 import { useI18n } from '@/lib/i18n'
@@ -24,7 +24,8 @@ import {
 } from '@/stores/userSettingsStore'
 import { useUIStore } from '@/stores/useUIStore'
 import { useWorkModalStore } from '@/stores/workModalStore'
-import { CursorMenu, type ContextMenuEntry } from '@/components/ui/contextMenu'
+import { usePointContextMenu } from '@/hooks/usePointContextMenu'
+import type { ContextMenuEntry } from '@/components/ui/contextMenu'
 import { RIGHT_TABS, LEFT_TABS, SESSION_SCOPED_TABS, type PanelTabItem } from './panelTabsConfig'
 
 /** Разметка кнопки рейки/ряда: ~36 px, подсветка активной. */
@@ -105,120 +106,130 @@ interface AddonButtonsProps {
   side: 'left' | 'right'
 }
 
-function AddonPanelButtons({ items, layout, side }: AddonButtonsProps) {
+/** Пункты контекстного меню кнопки панели аддона (рейка/мобильный ряд). */
+function buildAddonMenuItems(
+  t: (key: string) => string,
+  packName: string,
+  panel: PackUiPanel,
+  singleTab: boolean,
+): ContextMenuEntry[] {
+  return [
+    // У singleTab вкладка одна: дублировать её во второй секции нельзя.
+    ...(singleTab
+      ? []
+      : [
+          {
+            label: t('panelRail.openInOtherPane'),
+            icon: 'layout-column-fill' as const,
+            onClick: () => {
+              const ui = useUIStore.getState()
+              ui.openInOtherPane(
+                addonPanelTab(packName, panel, ui.selectedProjectId ?? undefined),
+              )
+            },
+          },
+          {
+            label: t('center.openBelow'),
+            icon: 'layout-column-fill' as const,
+            onClick: () => {
+              const ui = useUIStore.getState()
+              ui.openInOtherPane(
+                addonPanelTab(packName, panel, ui.selectedProjectId ?? undefined),
+                { axis: 'column' },
+              )
+            },
+          },
+          'separator' as const,
+        ]),
+    {
+      label: t('panelRail.moveLeft'),
+      icon: 'contract-left-line',
+      onClick: () => {
+        void useUserSettingsStore.getState().setAddonRailPin(packName, panel.id, 'left')
+      },
+    },
+    {
+      label: t('panelRail.moveRight'),
+      icon: 'contract-right-line',
+      onClick: () => {
+        void useUserSettingsStore.getState().setAddonRailPin(packName, panel.id, 'right')
+      },
+    },
+    {
+      label: t('panelRail.unpin'),
+      icon: 'pushpin',
+      onClick: () => {
+        void useUserSettingsStore.getState().setAddonRailPin(packName, panel.id, 'none')
+      },
+    },
+  ]
+}
+
+/** Кнопка одной панели аддона: ПКМ / долгий тап / Shift+F10 открывают меню. */
+function AddonPanelButton({
+  pack,
+  panel,
+  singleTab,
+  side,
+  active,
+}: {
+  pack: AddonUiCatalogEntry
+  panel: PackUiPanel
+  singleTab: boolean
+  side: 'left' | 'right'
+  active: boolean
+}) {
   const { t } = useI18n()
+  const { menu, triggerProps } = usePointContextMenu({
+    items: () => buildAddonMenuItems(t, pack.name, panel, singleTab),
+    testId: 'panel-rail-addon-menu',
+    ariaLabel: t('common.moreActions'),
+  })
+
+  return (
+    <>
+      <button
+        type="button"
+        data-testid={`panel-rail-addon-${pack.name}-${panel.id}`}
+        data-addon-rail-pack={pack.name}
+        data-addon-rail-panel={panel.id}
+        data-addon-rail-side={side}
+        title={panel.title}
+        aria-label={panel.title}
+        aria-pressed={active || undefined}
+        {...triggerProps}
+        onClick={() =>
+          openAddonPanel(pack.name, panel, singleTab ? { singleTab: true } : undefined)
+        }
+        className={cn(RAIL_BUTTON_BASE, active ? RAIL_BUTTON_ACTIVE : RAIL_BUTTON_INACTIVE)}
+      >
+        <Icon
+          name={isIconName(panel.icon) ? panel.icon : 'rocket'}
+          className="size-5 shrink-0"
+        />
+      </button>
+      {menu}
+    </>
+  )
+}
+
+function AddonPanelButtons({ items, layout, side }: AddonButtonsProps) {
   const activeCenterTabId = useUIStore((s) => s.activeCenterTabId)
-  const [menu, setMenu] = useState<{
-    x: number
-    y: number
-    packName: string
-    panel: PackUiPanel
-    singleTab: boolean
-  } | null>(null)
 
   if (items.length === 0) return null
 
-  const menuItems: ContextMenuEntry[] = menu
-    ? [
-        // У singleTab вкладка одна: дублировать её во второй секции нельзя.
-        ...(menu.singleTab
-          ? []
-          : [
-              {
-                label: t('panelRail.openInOtherPane'),
-                icon: 'layout-column-fill',
-                onClick: () => {
-                  const ui = useUIStore.getState()
-                  ui.openInOtherPane(
-                    addonPanelTab(menu.packName, menu.panel, ui.selectedProjectId ?? undefined),
-                  )
-                },
-              },
-              {
-                label: t('center.openBelow'),
-                icon: 'layout-column-fill',
-                onClick: () => {
-                  const ui = useUIStore.getState()
-                  ui.openInOtherPane(
-                    addonPanelTab(menu.packName, menu.panel, ui.selectedProjectId ?? undefined),
-                    { axis: 'column' },
-                  )
-                },
-              },
-              'separator' as const,
-            ]),
-        {
-          label: t('panelRail.moveLeft'),
-          icon: 'contract-left-line',
-          onClick: () => {
-            void useUserSettingsStore
-              .getState()
-              .setAddonRailPin(menu.packName, menu.panel.id, 'left')
-          },
-        },
-        {
-          label: t('panelRail.moveRight'),
-          icon: 'contract-right-line',
-          onClick: () => {
-            void useUserSettingsStore
-              .getState()
-              .setAddonRailPin(menu.packName, menu.panel.id, 'right')
-          },
-        },
-        {
-          label: t('panelRail.unpin'),
-          icon: 'pushpin',
-          onClick: () => {
-            void useUserSettingsStore
-              .getState()
-              .setAddonRailPin(menu.packName, menu.panel.id, 'none')
-          },
-        },
-      ]
-    : []
-
   return (
     <RailGroup layout={layout}>
-      {items.map(({ pack, panel, singleTab }) => {
-        const tabId = addonTabId(pack.name, panel.id, singleTab)
-        const active = activeCenterTabId === tabId
-        return (
-          <button
-            key={tabId}
-            type="button"
-            data-testid={`panel-rail-addon-${pack.name}-${panel.id}`}
-            data-addon-rail-pack={pack.name}
-            data-addon-rail-panel={panel.id}
-            data-addon-rail-side={side}
-            title={panel.title}
-            aria-label={panel.title}
-            aria-pressed={active || undefined}
-            onClick={() =>
-              openAddonPanel(pack.name, panel, singleTab ? { singleTab: true } : undefined)
-            }
-            onContextMenu={(e) => {
-              e.preventDefault()
-              e.stopPropagation()
-              setMenu({ x: e.clientX, y: e.clientY, packName: pack.name, panel, singleTab })
-            }}
-            className={cn(RAIL_BUTTON_BASE, active ? RAIL_BUTTON_ACTIVE : RAIL_BUTTON_INACTIVE)}
-          >
-            <Icon
-              name={isIconName(panel.icon) ? panel.icon : 'rocket'}
-              className="size-5 shrink-0"
-            />
-          </button>
-        )
-      })}
-      {menu && (
-        <CursorMenu
-          x={menu.x}
-          y={menu.y}
-          items={menuItems}
-          onClose={() => setMenu(null)}
-          testId="panel-rail-addon-menu"
+      {items.map(({ pack, panel, singleTab }) => (
+        <AddonPanelButton
+          key={addonTabId(pack.name, panel.id, singleTab)}
+          pack={pack}
+          panel={panel}
+          singleTab={singleTab}
+          side={side}
+          active={activeCenterTabId === addonTabId(pack.name, panel.id, singleTab)}
         />
-      )}
+      ))}
     </RailGroup>
   )
 }

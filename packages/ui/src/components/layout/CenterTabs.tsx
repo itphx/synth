@@ -26,13 +26,14 @@ import { isPinnedTab, isPreviewTab, normalizeCenterPanes } from '@/stores/center
 import { useProjectsStore } from '@/stores/projectsStore'
 import { useSessionsStore } from '@/stores/sessionsStore'
 import { usePacksStore } from '@/stores/packsStore'
-import { useUserSettingsStore } from '@/stores/userSettingsStore'
 import { useAddonUiCatalog } from '@/hooks/useAddonUiCatalog'
 import { resolveIconName, resolveSessionIconColor } from '@/lib/entityIcon'
 import { CENTER_TWO_PANE_MIN_WIDTH } from '@/lib/centerLayout'
 import { paneMoveItem } from '@/lib/centerPaneMenu'
+import { buildCenterTabMenu } from '@/lib/centerTabMenu'
+import { usePointContextMenu } from '@/hooks/usePointContextMenu'
 import { CENTER_TAB_TYPES } from './centerTabTypes'
-import { CursorMenu, type ContextMenuEntry } from '../ui/contextMenu'
+import type { ContextMenuEntry } from '../ui/contextMenu'
 import { useCenterDnd } from './centerDnd'
 
 /**
@@ -134,12 +135,13 @@ function SortableTab({
   tab,
   isActive,
   onClose,
-  onContextMenu,
+  getMenuItems,
 }: {
   tab: CenterTab
   isActive: boolean
   onClose: (id: string) => void
-  onContextMenu: (event: React.MouseEvent, id: string) => void
+  /** Пункты контекстного меню вкладки (лениво — считаются при открытом меню). */
+  getMenuItems: () => ContextMenuEntry[]
 }) {
   const setActiveCenterTab = useUIStore((s) => s.setActiveCenterTab)
   const { icon, color } = useTabIcon(tab)
@@ -157,10 +159,19 @@ function SortableTab({
 
   const measureRef = useRef<HTMLDivElement>(null)
   const [effectiveMinWidth, setEffectiveMinWidth] = useState<number | undefined>(80)
-  // Тултип вкладки: при открытии контекстного меню (ПКМ) прячем его, чтобы
-  // он не висел поверх меню; подавление снимается, когда курсор уходит с вкладки.
+  // Контекстное меню вкладки: ПКМ, долгий тап и Shift+F10/ContextMenu
+  // открывают `CursorMenu` в точке (`usePointContextMenu`).
+  const { menu, isOpen: menuOpen, triggerProps } = usePointContextMenu({
+    items: getMenuItems,
+    testId: 'center-tab-menu',
+    ariaLabel: t('common.moreActions'),
+  })
+  // Тултип вкладки: при открытии контекстного меню прячем его, чтобы он не
+  // висел поверх меню.
   const [tipOpen, setTipOpen] = useState(false)
-  const [tipSuppressed, setTipSuppressed] = useState(false)
+  useEffect(() => {
+    if (menuOpen) setTipOpen(false)
+  }, [menuOpen])
 
   const combinedRef = useCallback((el: HTMLDivElement | null) => {
     setNodeRef(el)
@@ -204,9 +215,9 @@ function SortableTab({
 
   return (
     <Tooltip
-      open={tipOpen && !tipSuppressed}
+      open={tipOpen && !menuOpen}
       onOpenChange={(next) => {
-        if (!tipSuppressed) setTipOpen(next)
+        if (!menuOpen) setTipOpen(next)
       }}
     >
       <TooltipTrigger asChild>
@@ -229,7 +240,27 @@ function SortableTab({
               : 'text-muted-foreground hover:text-foreground hover:bg-interactive-hover',
             isDragging && 'opacity-50',
           )}
-          onKeyDown={handleTabKeyDown}
+          onKeyDown={(e) => {
+            triggerProps.onKeyDown(e)
+            if (e.defaultPrevented) return
+            handleTabKeyDown(e)
+          }}
+          onPointerDown={(e) => {
+            // Долгий тап не стартует по вложенной кнопке (крестик закрытия) — у неё
+            // своя семантика; ПКМ и клавиатура вкладки работают как обычно.
+            if (!(e.target as Element | null)?.closest('button')) triggerProps.onPointerDown(e)
+            // Слушатель dnd-kit (`PointerSensor`, distance 5) — drag не ломается:
+            // наш хук `preventDefault` не вызывает.
+            const dndPointerDown = (
+              listeners as { onPointerDown?: (event: React.PointerEvent<HTMLDivElement>) => void } | undefined
+            )?.onPointerDown
+            dndPointerDown?.(e)
+          }}
+          onPointerMove={triggerProps.onPointerMove}
+          onPointerUp={triggerProps.onPointerUp}
+          onPointerCancel={triggerProps.onPointerCancel}
+          onClickCapture={triggerProps.onClickCapture}
+          onContextMenu={triggerProps.onContextMenu}
           onClick={() => setActiveCenterTab(tab.id)}
           onDoubleClick={(e) => {
             // Двойной клик по вкладке делает временную (preview) постоянной;
@@ -237,12 +268,6 @@ function SortableTab({
             if ((e.target as HTMLElement | null)?.closest('button')) return
             useUIStore.getState().makeTabPermanent(tab.id)
           }}
-          onContextMenu={(e) => {
-            setTipOpen(false)
-            setTipSuppressed(true)
-            onContextMenu(e, tab.id)
-          }}
-          onPointerLeave={() => setTipSuppressed(false)}
           onMouseDown={(e) => {
             if (e.button === 1) {
               // Закреплённая вкладка средним кликом не закрывается.
@@ -281,6 +306,7 @@ function SortableTab({
               <Icon name="close" className="size-3" />
             </button>
           )}
+          {menu}
         </div>
       </TooltipTrigger>
       <TooltipContent>
@@ -334,7 +360,6 @@ export function CenterTabs({ paneId }: CenterTabsProps) {
   const rootRef = useRef<HTMLDivElement>(null)
   const [localDragTab, setLocalDragTab] = useState<CenterTab | null>(null)
   const [stripWidth, setStripWidth] = useState(0)
-  const [menu, setMenu] = useState<{ x: number; y: number; tabId: string } | null>(null)
 
   const norm = useMemo(
     () => normalizeCenterPanes(centerPanes, centerTabs, activeCenterTabId, activePaneId),
@@ -488,13 +513,6 @@ export function CenterTabs({ paneId }: CenterTabsProps) {
     return () => ro.disconnect()
   }, [])
 
-  const handleTabContextMenu = useCallback((event: React.MouseEvent, tabId: string) => {
-    event.preventDefault()
-    setMenu({ x: event.clientX, y: event.clientY, tabId })
-  }, [])
-
-  const closeMenu = useCallback(() => setMenu(null), [])
-
   /** Фокус на вкладку по id (программный фокус работает и с `tabIndex={-1}`). */
   const focusTabById = useCallback((tabId: string) => {
     const strip = scrollRef.current
@@ -546,124 +564,21 @@ export function CenterTabs({ paneId }: CenterTabsProps) {
   const moveSide = paneIndex === 0 ? 'right' : 'left'
   const moveItem = paneMoveItem(centerPaneAxis, moveSide)
 
-  // ADR-166 §3: для вкладки панели аддона — закрепление на рейке
-  // («Закрепить слева/справа», «Открепить»). У пака с `singleTab` целевая
-  // панель пина — entry (`panels[0]`): закрепление с рейки и из меню вкладки
-  // согласовано (на рейке — одна кнопка entry-панели).
-  const menuTab = menu ? tabs.find((tab) => tab.id === menu.tabId) : undefined
-  const menuAddonPack =
-    menuTab?.type === 'addon-panel' ? menuTab.data.addonPack : undefined
-  const menuAddonCatalog =
-    menuAddonPack ? uiCatalog?.find((p) => p.name === menuAddonPack) : undefined
-  const menuAddonPanelId =
-    menuAddonCatalog?.singleTab === true
-      ? menuAddonCatalog.panels?.[0]?.id
-      : menuTab?.data.addonPanelId
-  const addonPinTarget = menuAddonPack && menuAddonPanelId
-    ? { pack: menuAddonPack, panel: menuAddonPanelId }
-    : null
-  const addonPinItems: ContextMenuEntry[] = addonPinTarget
-    ? [
-        'separator',
-        {
-          label: t('panelRail.pin.left'),
-          icon: 'contract-left-line',
-          onClick: () => {
-            void useUserSettingsStore
-              .getState()
-              .setAddonRailPin(addonPinTarget.pack, addonPinTarget.panel, 'left')
-          },
-        },
-        {
-          label: t('panelRail.pin.right'),
-          icon: 'contract-right-line',
-          onClick: () => {
-            void useUserSettingsStore
-              .getState()
-              .setAddonRailPin(addonPinTarget.pack, addonPinTarget.panel, 'right')
-          },
-        },
-        {
-          label: t('panelRail.pin.none'),
-          icon: 'pushpin',
-          onClick: () => {
-            void useUserSettingsStore
-              .getState()
-              .setAddonRailPin(addonPinTarget.pack, addonPinTarget.panel, 'none')
-          },
-        },
-      ]
-    : []
-
-  const menuTabIndex = menu ? tabs.findIndex((tab) => tab.id === menu.tabId) : -1
-  const menuTabPinned = menuTab ? isPinnedTab(menuTab) : false
-  // «Закрыть другие»: все незакреплённые вкладки секции, кроме выбранной.
-  const closeOthersIds = menu
-    ? tabs.filter((tab) => tab.id !== menu.tabId && !isPinnedTab(tab)).map((tab) => tab.id)
-    : []
-  // «Закрыть вкладки справа»: правее выбранной, закреплённые не трогаем.
-  const tabsToRightIds = menuTabIndex >= 0
-    ? tabs.slice(menuTabIndex + 1).filter((tab) => !isPinnedTab(tab)).map((tab) => tab.id)
-    : []
-  // «Закрыть все вкладки»: только незакреплённые вкладки этой секции.
-  const closableIds = tabs.filter((tab) => !isPinnedTab(tab)).map((tab) => tab.id)
-
-  const menuItems: ContextMenuEntry[] = menu
-    ? [
-        {
-          label: menuTabPinned ? t('center.unpinTab') : t('center.pinTab'),
-          icon: 'pushpin',
-          onClick: () => setTabPinned(menu.tabId, !menuTabPinned),
-        },
-        {
-          label: t(moveItem.labelKey),
-          icon: moveItem.icon,
-          onClick: () => openTabInOtherPane(menu.tabId),
-        },
-        ...addonPinItems,
-        'separator',
-        ...(menuTabPinned
-          ? []
-          : [
-              {
-                label: t('center.closeTab'),
-                icon: 'close' as const,
-                onClick: () => handleClose(menu.tabId),
-              },
-            ]),
-        {
-          label: t('center.closeOtherTabs'),
-          icon: 'close',
-          disabled: closeOthersIds.length === 0,
-          onClick: () => handleCloseMany(closeOthersIds, t('center.closeOtherTabs'), menu.tabId),
-        },
-        {
-          label: t('center.closeTabsRight'),
-          icon: 'close',
-          disabled: tabsToRightIds.length === 0,
-          onClick: () => handleCloseMany(tabsToRightIds, t('center.closeTabsRight')),
-        },
-        'separator',
-        {
-          label: t('center.closeAllTabs'),
-          icon: 'close',
-          destructive: true,
-          disabled: closableIds.length === 0,
-          onClick: () => handleCloseMany(closableIds, t('center.closeAllTabs')),
-        },
-        ...(paneIndex > 0
-          ? [
-              'separator' as const,
-              {
-                label: t('center.closePane'),
-                icon: 'close' as const,
-                destructive: true,
-                onClick: () => closePane(pane.id),
-              },
-            ]
-          : []),
-      ]
-    : []
+  /** Пункты меню вкладки (собираются лениво — только при открытом меню). */
+  const buildMenuFor = (tab: CenterTab): ContextMenuEntry[] =>
+    buildCenterTabMenu({
+      t,
+      tab,
+      tabs,
+      paneIndex,
+      moveItem,
+      uiCatalog,
+      setTabPinned,
+      openTabInOtherPane,
+      closeTab: handleClose,
+      closeTabMany: handleCloseMany,
+      closePane: () => closePane(pane.id),
+    })
 
   const strip = (
     <SortableContext items={tabs.map((tab) => tab.id)} strategy={horizontalListSortingStrategy}>
@@ -680,7 +595,7 @@ export function CenterTabs({ paneId }: CenterTabsProps) {
             tab={tab}
             isActive={tab.id === activeTabId}
             onClose={handleClose}
-            onContextMenu={handleTabContextMenu}
+            getMenuItems={() => buildMenuFor(tab)}
           />
         ))}
       </div>
@@ -821,9 +736,6 @@ export function CenterTabs({ paneId }: CenterTabsProps) {
             </>
           )}
         </div>
-      )}
-      {menu && (
-        <CursorMenu x={menu.x} y={menu.y} items={menuItems} onClose={closeMenu} testId="center-tab-menu" />
       )}
     </div>
   )

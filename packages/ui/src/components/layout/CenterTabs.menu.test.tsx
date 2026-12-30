@@ -115,7 +115,8 @@ async function openMenu(container: HTMLElement, tabId: string): Promise<HTMLElem
   await act(async () => {
     el!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 10, clientY: 20 }))
   })
-  const menu = container.querySelector('[data-testid="center-tab-menu"]') as HTMLElement | null
+  // `CursorMenu` — портал в `document.body`; ищем в документе.
+  const menu = document.querySelector('[data-testid="center-tab-menu"]') as HTMLElement | null
   expect(menu).not.toBeNull()
   return menu!
 }
@@ -137,6 +138,23 @@ async function click(el: Element): Promise<void> {
     ;(el as HTMLElement).click()
   })
   await act(async () => {})
+}
+
+function touchPointer(type: string, init: { clientX?: number; clientY?: number } = {}): Event {
+  const base = {
+    bubbles: true,
+    cancelable: true,
+    clientX: init.clientX ?? 0,
+    clientY: init.clientY ?? 0,
+    button: 0,
+  }
+  if (typeof PointerEvent !== 'undefined') {
+    return new PointerEvent(type, { ...base, pointerId: 1, pointerType: 'touch' })
+  }
+  const event = new MouseEvent(type, base)
+  Object.defineProperty(event, 'pointerId', { value: 1 })
+  Object.defineProperty(event, 'pointerType', { value: 'touch' })
+  return event
 }
 
 async function iconMarkup(name: IconName): Promise<string> {
@@ -378,6 +396,159 @@ describe('CenterTabs — «Закрыть все вкладки»', () => {
     await click(menuItem(menu, enDict['center.closeAllTabs']))
     await act(async () => {})
 
+    expect(useUIStore.getState().centerTabs.map((t) => t.id)).toEqual(['a'])
+  })
+})
+
+describe('CenterTabs — меню вкладки: долгий тап и клавиатура', () => {
+  it('долгий тап по вкладке открывает меню center-tab-menu и подавляет click вкладки', async () => {
+    setTabs([tab('a'), tab('b')], 'a')
+    const container = await renderTabs()
+    const tabEl = container.querySelector('[data-tab-id="b"]') as HTMLElement
+    expect(tabEl).not.toBeNull()
+
+    vi.useFakeTimers()
+    try {
+      await act(async () => {
+        tabEl.dispatchEvent(touchPointer('pointerdown', { clientX: 70, clientY: 22 }))
+      })
+      await act(async () => {
+        vi.advanceTimersByTime(500)
+      })
+      const menu = document.querySelector('[data-testid="center-tab-menu"]') as HTMLElement | null
+      expect(menu).not.toBeNull()
+      expect(menu!.style.left).toBe('70px')
+      expect(menu!.style.top).toBe('22px')
+      expect(menuLabels(menu!)).toContain(enDict['center.pinTab'])
+
+      // Синтетический click после долгого тапа не активирует вкладку.
+      const evt = new MouseEvent('click', { bubbles: true, cancelable: true })
+      await act(async () => {
+        tabEl.dispatchEvent(evt)
+      })
+      expect(evt.defaultPrevented).toBe(true)
+      expect(useUIStore.getState().activeCenterTabId).toBe('a')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('Shift+F10 на вкладке открывает меню у вкладки', async () => {
+    setTabs([tab('a'), tab('b')], 'a')
+    const container = await renderTabs()
+    const tabEl = container.querySelector('[data-tab-id="b"]') as HTMLElement
+    tabEl.getBoundingClientRect = () =>
+      ({
+        left: 40,
+        top: 20,
+        right: 140,
+        bottom: 60,
+        width: 100,
+        height: 40,
+        x: 40,
+        y: 20,
+        toJSON: () => ({}),
+      }) as DOMRect
+
+    const event = new KeyboardEvent('keydown', {
+      key: 'F10',
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    await act(async () => {
+      tabEl.dispatchEvent(event)
+    })
+
+    expect(event.defaultPrevented).toBe(true)
+    const menu = document.querySelector('[data-testid="center-tab-menu"]') as HTMLElement | null
+    expect(menu).not.toBeNull()
+    expect(menu!.style.left).toBe('48px')
+    expect(menu!.style.top).toBe('64px')
+    expect(menuLabels(menu!)).toContain(enDict['center.pinTab'])
+  })
+
+  it('долгий тап → клик по «Закрепить» закрепляет вкладку, активная не меняется', async () => {
+    setTabs([tab('a'), tab('b')], 'a')
+    const container = await renderTabs()
+    const tabEl = container.querySelector('[data-tab-id="b"]') as HTMLElement
+
+    vi.useFakeTimers()
+    try {
+      await act(async () => {
+        tabEl.dispatchEvent(touchPointer('pointerdown', { clientX: 70, clientY: 22 }))
+      })
+      await act(async () => {
+        vi.advanceTimersByTime(500)
+      })
+      const menu = document.querySelector('[data-testid="center-tab-menu"]') as HTMLElement | null
+      expect(menu).not.toBeNull()
+      expect(menu!.getAttribute('aria-label')).toBe(enDict['common.moreActions'])
+
+      // Android может не прислать синтетический click на отпускание пальца: сразу
+      // тапаем по пункту меню (подавление click ещё взведено).
+      await click(menuItem(menu!, enDict['center.pinTab']))
+
+      const state = useUIStore.getState()
+      expect(state.centerTabs.find((t) => t.id === 'b')?.pinned).toBe(true)
+      expect(state.activeCenterTabId).toBe('a')
+      expect(document.querySelector('[data-testid="center-tab-menu"]')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('клик по разделителю меню вкладки не активирует вкладку', async () => {
+    setTabs([tab('a'), tab('b')], 'a')
+    const container = await renderTabs()
+    const tabEl = container.querySelector('[data-tab-id="b"]') as HTMLElement
+
+    vi.useFakeTimers()
+    try {
+      await act(async () => {
+        tabEl.dispatchEvent(touchPointer('pointerdown', { clientX: 70, clientY: 22 }))
+      })
+      await act(async () => {
+        vi.advanceTimersByTime(500)
+      })
+      const menu = document.querySelector('[data-testid="center-tab-menu"]') as HTMLElement
+      expect(menu).not.toBeNull()
+      const separator = [...menu.children].find(
+        (child) => child.getAttribute('role') !== 'menuitem',
+      ) as HTMLElement
+      expect(separator).toBeTruthy()
+
+      await act(async () => {
+        separator.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+      })
+
+      expect(useUIStore.getState().activeCenterTabId).toBe('a')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('долгий тап по кнопке «×» меню вкладки не открывает; короткий тап закрывает вкладку', async () => {
+    setTabs([tab('a'), tab('b')], 'a')
+    const container = await renderTabs()
+    const closeBtn = container.querySelector('[data-tab-id="b"] button') as HTMLButtonElement
+    expect(closeBtn).not.toBeNull()
+
+    vi.useFakeTimers()
+    try {
+      await act(async () => {
+        closeBtn.dispatchEvent(touchPointer('pointerdown', { clientX: 70, clientY: 22 }))
+      })
+      await act(async () => {
+        vi.advanceTimersByTime(500)
+      })
+      expect(document.querySelector('[data-testid="center-tab-menu"]')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+
+    // Короткий тап по «×» по-прежнему закрывает вкладку.
+    await click(closeBtn)
     expect(useUIStore.getState().centerTabs.map((t) => t.id)).toEqual(['a'])
   })
 })

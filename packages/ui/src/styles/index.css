@@ -717,14 +717,19 @@ html.pointer-coarse .group-hover\:opacity-100 {
   opacity: 1 !important;
 }
 
-/* 2.1 Действия, скрытые display-ом (hidden group-hover:inline-flex/block)
-   в строках дерева (TreeNode) → всегда видимы на touch */
+/* 2.1 Действия, скрытые display-ом (hidden group-hover:inline-flex) в строках
+   дерева (TreeNode) → всегда видимы на touch */
 html.pointer-coarse [data-tree-node] .group-hover\:inline-flex {
   display: inline-flex !important;
 }
 
-html.pointer-coarse [data-tree-node] .group-hover\:block {
-  display: block !important;
+/* 2.1 Кнопка «⋮» в строке дерева: в покое сжата до нуля (`w-0 overflow-hidden`)
+   и раскрывается по hover/focus. На touch hover нет — показываем её всегда
+   по устойчивому атрибуту обёртки (`data-tree-more`). */
+html.pointer-coarse [data-tree-node] [data-tree-more] {
+  width: calc(1rem * var(--padding-scale, 1));
+  margin-inline: 0;
+  overflow: visible;
 }
 
 /* 2.1 Fallback для мобильных зон: действия в строках дерева видимы
@@ -734,9 +739,11 @@ html.device-tablet [data-tree-node] .group-hover\:inline-flex {
   display: inline-flex !important;
 }
 
-html.device-phone [data-tree-node] .group-hover\:block,
-html.device-tablet [data-tree-node] .group-hover\:block {
-  display: block !important;
+html.device-phone [data-tree-node] [data-tree-more],
+html.device-tablet [data-tree-node] [data-tree-more] {
+  width: calc(1rem * var(--padding-scale, 1));
+  margin-inline: 0;
+  overflow: visible;
 }
 
 /* 2.2 Touch-таргеты: действия внутри hover-контейнеров (сообщения, стикеры,
@@ -1743,4 +1750,28 @@ html.pointer-coarse .markdown-content .md-code-download {
 .cm-editor .cm-scroller {
   overflow: auto;
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+}
+
+/* =============================================================
+   Контекстные меню правым кликом / долгим тапом (строки дерева,
+   вкладки). На iOS долгий тап иначе запускает выделение и системный
+   callout вместо нашего меню; `pointerdown` не отменяем (ломает
+   прокрутку и dnd-kit drag), поэтому выделение гасим здесь.
+   Поля ввода, редактор (`.cm-editor`), терминал (`.xterm`) и чат не
+   трогаем — там выделение и нативное меню должны жить.
+   ============================================================= */
+[data-tree-node],
+[role='tab'] {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* Поле переименования внутри строки дерева: `user-select: none` родителя не
+   должен мешать выделять/править текст (iOS Safari). */
+[data-tree-node] input,
+[data-tree-node] textarea {
+  -webkit-touch-callout: default;
+  -webkit-user-select: text;
+  user-select: text;
 }

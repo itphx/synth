@@ -34,6 +34,7 @@ export const dict = {
   'common.test': 'Test',
   'common.testing': 'Testing...',
   'common.add': 'Add',
+  'common.moreActions': 'Actions',
   'common.icon': 'Icon',
   'common.search': 'Search...',
   'settings.confirm.resetTitle': 'Reset settings?',

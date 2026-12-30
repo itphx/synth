@@ -25,6 +25,7 @@ export const dict = {
   'common.test': 'Тест',
   'common.testing': 'Тестирование...',
   'common.add': 'Добавить',
+  'common.moreActions': 'Действия',
   'common.icon': 'Иконка',
   'common.search': 'Поиск...',
   'settings.confirm.resetTitle': 'Сбросить настройки?',

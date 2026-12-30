@@ -1,8 +1,10 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import * as PopoverPrimitive from '@radix-ui/react-popover'
 import { Icon } from '@/components/icon/Icon'
 import type { IconName } from '@/components/icon/icons'
 import { cn } from '@/lib/utils'
+import { useBackClose } from '@/hooks/useBackClose'
 import { Divider } from '@/components/ui/Divider'
 
 export interface ContextMenuItem {
@@ -91,52 +93,183 @@ export interface CursorMenuProps {
   onClose: () => void
   /** Необязательный data-testid для поиска в тестах. */
   testId?: string
+  /** Доступное имя меню (`aria-label` контейнера) — для скринридеров. */
+  ariaLabel?: string
+}
+
+/** Отступ меню от края вьюпорта при клампинге. */
+const VIEWPORT_MARGIN = 8
+
+/** Активные (не `disabled`) пункты меню в порядке разметки. */
+function enabledMenuItems(menu: HTMLElement | null): HTMLButtonElement[] {
+  if (!menu) return []
+  return [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].filter(
+    (button) => !button.disabled,
+  )
 }
 
 /**
  * Контекстное меню, позиционируемое по курсору (правый клик в любом месте —
  * вкладки, строки списка и т.п.). Переиспользуемый компонент: место открытия
  * задаёт координаты, содержимое — список пунктов (`ContextMenuItem`/`'separator'`).
- * Закрывается по Escape и по нажатию вне меню; у края вьюпорта сдвигается
- * внутрь, чтобы не обрезаться.
+ *
+ * Рендерится порталом в `document.body` (в мобильном дровере меню иначе
+ * обрезается/перекрывается стеком контейнера). Закрывается по Escape, по
+ * нажатию вне меню, по прокрутке, resize/blur окна и системной кнопкой «назад»
+ * (`useBackClose`); у края вьюпорта сдвигается внутрь. Фокус при открытии —
+ * на первый активный пункт, при закрытии возвращается на прежний элемент.
  */
-export const CursorMenu: React.FC<CursorMenuProps> = ({ x, y, items, onClose, testId }) => {
+export const CursorMenu: React.FC<CursorMenuProps> = ({
+  x,
+  y,
+  items,
+  onClose,
+  testId,
+  ariaLabel,
+}) => {
   const ref = useRef<HTMLDivElement | null>(null)
   const [pos, setPos] = useState({ left: x, top: y })
-
-  useLayoutEffect(() => {
-    const el = ref.current
-    if (!el) return
-    const rect = el.getBoundingClientRect()
-    const left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8))
-    const top = Math.max(8, Math.min(y, window.innerHeight - rect.height - 8))
-    setPos({ left, top })
-  }, [x, y, items.length])
+  const onCloseRef = useRef(onClose)
+  const previousFocusRef = useRef<HTMLElement | null>(null)
+  const skipFocusRestoreRef = useRef(false)
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
-    }
-    const onDown = (e: MouseEvent) => {
-      const target = e.target as HTMLElement | null
-      if (target?.closest('[data-cursor-menu]')) return
-      onClose()
-    }
-    window.addEventListener('keydown', onKey)
-    window.addEventListener('mousedown', onDown)
-    return () => {
-      window.removeEventListener('keydown', onKey)
-      window.removeEventListener('mousedown', onDown)
-    }
+    onCloseRef.current = onClose
   }, [onClose])
 
-  return (
+  const closeStable = useCallback(() => onCloseRef.current(), [])
+  // Аппаратная кнопка «назад» (Android/PWA) закрывает меню, а не уводит по истории.
+  useBackClose(true, closeStable)
+
+  // Клампинг к вьюпорту; пересчёт при смене координат/состава и размера меню.
+  useLayoutEffect(() => {
+    const update = () => {
+      const el = ref.current
+      if (!el) return
+      const rect = el.getBoundingClientRect()
+      const maxLeft = Math.max(VIEWPORT_MARGIN, window.innerWidth - rect.width - VIEWPORT_MARGIN)
+      const maxTop = Math.max(VIEWPORT_MARGIN, window.innerHeight - rect.height - VIEWPORT_MARGIN)
+      setPos({
+        left: Math.max(VIEWPORT_MARGIN, Math.min(x, maxLeft)),
+        top: Math.max(VIEWPORT_MARGIN, Math.min(y, maxTop)),
+      })
+    }
+    update()
+    if (typeof ResizeObserver === 'undefined') return
+    const el = ref.current
+    if (!el) return
+    const observer = new ResizeObserver(update)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [x, y, items.length])
+
+  // Фокус при открытии — на первый активный пункт (или на контейнер), при
+  // закрытии — обратно на элемент, который был в фокусе до открытия.
+  useEffect(() => {
+    const prev = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    previousFocusRef.current = prev
+    const first = enabledMenuItems(ref.current)[0]
+    if (first) first.focus()
+    else ref.current?.focus()
+    return () => {
+      if (skipFocusRestoreRef.current) return
+      const prevEl = previousFocusRef.current
+      if (prevEl && prevEl !== document.body && document.contains(prevEl)) {
+        prevEl.focus()
+      }
+    }
+  }, [])
+
+  // Закрытие: Escape, указатель вне меню, прокрутка, resize и blur окна.
+  useEffect(() => {
+    const close = () => onCloseRef.current()
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) close()
+    }
+    const onOutsideDown = (e: Event) => {
+      const target = e.target as Element | null
+      if (target && typeof target.closest === 'function' && target.closest('[data-cursor-menu]')) {
+        return
+      }
+      close()
+    }
+    const onScroll = (e: Event) => {
+      const target = e.target as Element | null
+      if (target && typeof target.closest === 'function' && target.closest('[data-cursor-menu]')) {
+        return
+      }
+      close()
+    }
+    window.addEventListener('keydown', onKey)
+    document.addEventListener('pointerdown', onOutsideDown)
+    document.addEventListener('mousedown', onOutsideDown)
+    window.addEventListener('scroll', onScroll, true)
+    window.addEventListener('resize', close)
+    window.addEventListener('blur', close)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      document.removeEventListener('pointerdown', onOutsideDown)
+      document.removeEventListener('mousedown', onOutsideDown)
+      window.removeEventListener('scroll', onScroll, true)
+      window.removeEventListener('resize', close)
+      window.removeEventListener('blur', close)
+    }
+  }, [])
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      e.stopPropagation()
+      onCloseRef.current()
+      return
+    }
+    if (e.key === 'Tab') {
+      // Меню не запирает фокус: Tab закрывает его и передаёт фокус дальше,
+      // поэтому возврат фокуса на инициатора здесь не делаем.
+      skipFocusRestoreRef.current = true
+      onCloseRef.current()
+      return
+    }
+    const enabled = enabledMenuItems(ref.current)
+    if (enabled.length === 0) return
+    const current = document.activeElement as HTMLElement | null
+    const index = current ? enabled.indexOf(current as HTMLButtonElement) : -1
+    if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      enabled[index < 0 ? 0 : (index + 1) % enabled.length]!.focus()
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      enabled[index < 0 ? enabled.length - 1 : (index - 1 + enabled.length) % enabled.length]!.focus()
+    } else if (e.key === 'Home') {
+      e.preventDefault()
+      enabled[0]!.focus()
+    } else if (e.key === 'End') {
+      e.preventDefault()
+      enabled[enabled.length - 1]!.focus()
+    }
+  }
+
+  if (typeof document === 'undefined') return null
+
+  return createPortal(
     <div
       ref={ref}
       role="menu"
+      aria-label={ariaLabel}
       data-cursor-menu
       data-testid={testId}
-      className="fixed z-50 min-w-[11.25rem] rounded-xl bg-popover text-popover-foreground p-1 ring-1 ring-foreground/10 shadow-lg"
+      tabIndex={-1}
+      onKeyDown={handleKeyDown}
+      onContextMenu={(e) => {
+        e.preventDefault()
+        e.stopPropagation()
+      }}
+      // Меню — портал в `body`, но в React-дереве остаётся потомком триггера
+      // (строка дерева, вкладка): клик по разделителю или padding меню иначе
+      // всплывал бы в `onClick` строки/вкладки (активация под открытым меню).
+      // `pointerdown`/`mousedown` не трогаем — на них «закрытие по клику вне».
+      onClick={(e) => e.stopPropagation()}
+      className="fixed z-50 min-w-[11.25rem] rounded-xl bg-popover text-popover-foreground p-1 ring-1 ring-foreground/10 shadow-lg outline-none"
       style={{ left: pos.left, top: pos.top }}
     >
       {items.map((item, index) => {
@@ -148,6 +281,7 @@ export const CursorMenu: React.FC<CursorMenuProps> = ({ x, y, items, onClose, te
             key={item.label + index}
             type="button"
             role="menuitem"
+            aria-disabled={item.disabled ? 'true' : undefined}
             disabled={item.disabled}
             onClick={(e) => {
               e.stopPropagation()
@@ -168,6 +302,7 @@ export const CursorMenu: React.FC<CursorMenuProps> = ({ x, y, items, onClose, te
           </button>
         )
       })}
-    </div>
+    </div>,
+    document.body,
   )
 }

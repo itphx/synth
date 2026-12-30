@@ -40,7 +40,7 @@ vi.mock('@/lib/api/synthApi', () => ({
 
 import { I18nProvider, useI18nStore } from '@/lib/i18n'
 import { dict as enDict } from '@/lib/i18n/messages/en'
-import { PanelRail } from './PanelRail'
+import { PanelRail, PanelRailAddonButtons } from './PanelRail'
 import { LEFT_TABS, RIGHT_TABS } from './panelTabsConfig'
 import { usePacksStore } from '@/stores/packsStore'
 import { useUserSettingsStore } from '@/stores/userSettingsStore'
@@ -89,8 +89,11 @@ async function renderRail(side: 'left' | 'right'): Promise<HTMLElement> {
   return container
 }
 
+// Контекстное меню (`CursorMenu`) рендерится порталом в `document.body`, поэтому
+// ищем и в контейнере, и в документе.
 const byTestId = (container: HTMLElement, testId: string): HTMLElement | null =>
-  container.querySelector(`[data-testid="${testId}"]`)
+  (container.querySelector(`[data-testid="${testId}"]`) ??
+    document.querySelector(`[data-testid="${testId}"]`)) as HTMLElement | null
 
 const railTab = (container: HTMLElement, id: string): HTMLButtonElement =>
   container.querySelector(`[data-panel-rail-tab="${id}"]`) as HTMLButtonElement
@@ -100,6 +103,41 @@ async function click(element: HTMLElement | null): Promise<void> {
   await act(async () => {
     element!.click()
   })
+}
+
+function touchPointer(type: string, init: { clientX?: number; clientY?: number } = {}): Event {
+  const base = {
+    bubbles: true,
+    cancelable: true,
+    clientX: init.clientX ?? 0,
+    clientY: init.clientY ?? 0,
+    button: 0,
+  }
+  if (typeof PointerEvent !== 'undefined') {
+    return new PointerEvent(type, { ...base, pointerId: 1, pointerType: 'touch' })
+  }
+  const event = new MouseEvent(type, base)
+  Object.defineProperty(event, 'pointerId', { value: 1 })
+  Object.defineProperty(event, 'pointerType', { value: 'touch' })
+  return event
+}
+
+/** Мобильный горизонтальный ряд кнопок аддонов (без рейки). */
+async function renderAddonRow(side: 'left' | 'right' = 'left'): Promise<HTMLElement> {
+  useI18nStore.setState({ locale: 'en', dictionary: enDict, loadingLocale: null })
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  roots.push({ root, container })
+  await act(async () => {
+    root.render(
+      <I18nProvider>
+        <PanelRailAddonButtons side={side} layout="row" />
+      </I18nProvider>,
+    )
+  })
+  await act(async () => {})
+  return container
 }
 
 beforeEach(() => {
@@ -529,5 +567,84 @@ describe('PanelRail — быстрая кнопка «Канбан» (ADR-166 §
     // Повторное нажатие — новый запрос (nonce растёт: окно сбросит вкладку на board).
     await click(kanbanButton(container))
     expect(useWorkModalStore.getState().request?.nonce).toBe(2)
+  })
+})
+
+describe('PanelRail — меню кнопки аддона: долгий тап и клавиатура', () => {
+  it('долгий тап по кнопке аддона на рейке открывает panel-rail-addon-menu', async () => {
+    const container = await renderRail('left')
+    const button = byTestId(container, 'panel-rail-addon-synth-media-drafts')!
+
+    vi.useFakeTimers()
+    try {
+      await act(async () => {
+        button.dispatchEvent(touchPointer('pointerdown', { clientX: 25, clientY: 35 }))
+      })
+      await act(async () => {
+        vi.advanceTimersByTime(500)
+      })
+      const menu = byTestId(container, 'panel-rail-addon-menu') as HTMLElement | null
+      expect(menu).not.toBeNull()
+      expect(menu!.style.left).toBe('25px')
+      expect(menu!.style.top).toBe('35px')
+      expect(menu!.getAttribute('aria-label')).toBe(enDict['common.moreActions'])
+      const labels = [...menu!.querySelectorAll('[role="menuitem"]')].map((b) => b.textContent)
+      expect(labels).toContain(enDict['panelRail.moveLeft'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('Shift+F10 на кнопке аддона открывает меню у кнопки', async () => {
+    const container = await renderRail('left')
+    const button = byTestId(container, 'panel-rail-addon-synth-media-drafts')!
+    button.getBoundingClientRect = () =>
+      ({
+        left: 10,
+        top: 15,
+        right: 46,
+        bottom: 51,
+        width: 36,
+        height: 36,
+        x: 10,
+        y: 15,
+        toJSON: () => ({}),
+      }) as DOMRect
+
+    const event = new KeyboardEvent('keydown', {
+      key: 'ContextMenu',
+      bubbles: true,
+      cancelable: true,
+    })
+    await act(async () => {
+      button.dispatchEvent(event)
+    })
+
+    expect(event.defaultPrevented).toBe(true)
+    const menu = byTestId(container, 'panel-rail-addon-menu') as HTMLElement | null
+    expect(menu).not.toBeNull()
+    expect(menu!.style.left).toBe('18px')
+    expect(menu!.style.top).toBe('55px')
+  })
+
+  it('мобильный ряд (layout="row"): долгий тап по кнопке аддона тоже открывает меню', async () => {
+    const container = await renderAddonRow('left')
+    const button = byTestId(container, 'panel-rail-addon-synth-media-drafts')!
+
+    vi.useFakeTimers()
+    try {
+      await act(async () => {
+        button.dispatchEvent(touchPointer('pointerdown', { clientX: 40, clientY: 30 }))
+      })
+      await act(async () => {
+        vi.advanceTimersByTime(500)
+      })
+      const menu = byTestId(container, 'panel-rail-addon-menu') as HTMLElement | null
+      expect(menu).not.toBeNull()
+      const labels = [...menu!.querySelectorAll('[role="menuitem"]')].map((b) => b.textContent)
+      expect(labels).toContain(enDict['panelRail.moveLeft'])
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

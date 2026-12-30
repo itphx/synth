@@ -75,6 +75,12 @@ async function renderTabs(paneId?: string): Promise<HTMLElement> {
   return container
 }
 
+/** `CursorMenu` рендерится порталом в `document.body`; берём последнее открытое меню. */
+function queryMenu(): HTMLElement {
+  const menus = document.querySelectorAll('[data-testid="center-tab-menu"]')
+  return menus[menus.length - 1] as HTMLElement
+}
+
 const tab = (id: string, title = id): CenterTab => ({
   id,
   type: 'chat',
@@ -215,7 +221,7 @@ describe('CenterTabs по paneId (PROP-165)', () => {
       tabEl.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 10, clientY: 20 }))
     })
 
-    const menu = container.querySelector('[data-testid="center-tab-menu"]') as HTMLElement
+    const menu = queryMenu()
     expect(menu).not.toBeNull()
     const labels = [...menu.querySelectorAll('[role="menuitem"]')].map((b) => b.textContent)
     expect(labels).toEqual([
@@ -246,7 +252,7 @@ describe('CenterTabs по paneId (PROP-165)', () => {
     await act(async () => {
       tabEl.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 10, clientY: 20 }))
     })
-    const menu = container.querySelector('[data-testid="center-tab-menu"]') as HTMLElement
+    const menu = queryMenu()
     const labels = [...menu.querySelectorAll('[role="menuitem"]')].map((b) => b.textContent)
     // Первый пункт — закрепление, второй — направленный перенос (с иконкой).
     expect(labels[1]).toBe(enDict['center.moveToPaneLeft'])
@@ -262,7 +268,7 @@ describe('CenterTabs по paneId (PROP-165)', () => {
     await act(async () => {
       tabA.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 10, clientY: 20 }))
     })
-    const menuLeft = left.querySelector('[data-testid="center-tab-menu"]') as HTMLElement
+    const menuLeft = queryMenu()
     const leftLabels = [...menuLeft.querySelectorAll('[role="menuitem"]')].map((b) => b.textContent)
     expect(leftLabels[1]).toBe(enDict['center.moveToPaneDown'])
     expect(menuLeft.querySelectorAll('[role="menuitem"]')[1]?.querySelector('svg')).not.toBeNull()
@@ -272,7 +278,7 @@ describe('CenterTabs по paneId (PROP-165)', () => {
     await act(async () => {
       tabC.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 10, clientY: 20 }))
     })
-    const menuRight = right.querySelector('[data-testid="center-tab-menu"]') as HTMLElement
+    const menuRight = queryMenu()
     const rightLabels = [...menuRight.querySelectorAll('[role="menuitem"]')].map((b) => b.textContent)
     expect(rightLabels[1]).toBe(enDict['center.moveToPaneUp'])
   })
@@ -285,7 +291,7 @@ describe('CenterTabs по paneId (PROP-165)', () => {
       tabEl.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 10, clientY: 20 }))
     })
 
-    const menu = container.querySelector('[data-testid="center-tab-menu"]') as HTMLElement
+    const menu = queryMenu()
     const labels = [...menu.querySelectorAll('[role="menuitem"]')].map((b) => b.textContent)
     expect(labels).toContain('Close section')
 
@@ -325,7 +331,7 @@ describe('CenterTabs по paneId (PROP-165)', () => {
     await act(async () => {
       tabEl.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 10, clientY: 20 }))
     })
-    const menu = container.querySelector('[data-testid="center-tab-menu"]') as HTMLElement
+    const menu = queryMenu()
     const labels = [...menu.querySelectorAll('[role="menuitem"]')].map((b) => b.textContent)
     expect(labels).toEqual([
       enDict['center.pinTab'],
@@ -385,7 +391,7 @@ describe('CenterTabs по paneId (PROP-165)', () => {
     await act(async () => {
       tabEl.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 10, clientY: 20 }))
     })
-    const menu = container.querySelector('[data-testid="center-tab-menu"]') as HTMLElement
+    const menu = queryMenu()
     const pinRight = [...menu.querySelectorAll('[role="menuitem"]')].find(
       (b) => b.textContent === enDict['panelRail.pin.right'],
     ) as HTMLButtonElement
@@ -410,7 +416,7 @@ describe('CenterTabs по paneId (PROP-165)', () => {
     await act(async () => {
       tabEl.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 10, clientY: 20 }))
     })
-    const menu = container.querySelector('[data-testid="center-tab-menu"]') as HTMLElement
+    const menu = queryMenu()
     const closeRight = [...menu.querySelectorAll('[role="menuitem"]')].find(
       (b) => b.textContent === enDict['center.closeTabsRight'],
     ) as HTMLButtonElement
@@ -432,7 +438,7 @@ describe('CenterTabs по paneId (PROP-165)', () => {
     await act(async () => {
       tabEl.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 10, clientY: 20 }))
     })
-    const menu = container.querySelector('[data-testid="center-tab-menu"]') as HTMLElement
+    const menu = queryMenu()
     const closeAll = [...menu.querySelectorAll('[role="menuitem"]')].find(
       (b) => b.textContent === enDict['center.closeAllTabs'],
     ) as HTMLButtonElement
@@ -453,7 +459,7 @@ describe('CenterTabs по paneId (PROP-165)', () => {
     await act(async () => {
       tabEl.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 10, clientY: 20 }))
     })
-    const menu = container.querySelector('[data-testid="center-tab-menu"]') as HTMLElement
+    const menu = queryMenu()
     const closeRight = [...menu.querySelectorAll('[role="menuitem"]')].find(
       (b) => b.textContent === enDict['center.closeTabsRight'],
     ) as HTMLButtonElement
@@ -480,7 +486,7 @@ describe('CenterTabs по paneId (PROP-165)', () => {
     await act(async () => {
       tabEl.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 10, clientY: 20 }))
     })
-    const menu = container.querySelector('[data-testid="center-tab-menu"]') as HTMLElement
+    const menu = queryMenu()
     const closeRight = [...menu.querySelectorAll('[role="menuitem"]')].find(
       (b) => b.textContent === enDict['center.closeTabsRight'],
     ) as HTMLButtonElement

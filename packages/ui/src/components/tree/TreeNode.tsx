@@ -2,6 +2,7 @@ import { useRef, useEffect, useCallback, useState } from 'react'
 import type { GitFileStatusKind } from '@itphx/synth-shared/types'
 import { Icon } from '@/components/icon/Icon'
 import { ContextMenu } from '@/components/ui/contextMenu'
+import { usePointContextMenu } from '@/hooks/usePointContextMenu'
 import { useI18n } from '@/lib/i18n'
 import { hasVcsDot } from '@/lib/gitStatus'
 import { cn } from '@/lib/utils'
@@ -316,6 +317,14 @@ export function TreeNode({
   // друга, а строка по-прежнему остаётся `items-start` при наличии подписи.
   const showActionCluster = !selectionMode && !isRenaming && (actionButtons.length > 0 || alwaysVisibleButtons.length > 0)
   const showContextMenu = !selectionMode && !isRenaming && hasContextMenu
+  // ПКМ / долгий тап / Shift+F10 открывают меню строки в точке (портал `CursorMenu`).
+  // Кнопка «⋮» остаётся fallback'ом (Radix-попап с якорем).
+  const { menu: pointMenu, triggerProps } = usePointContextMenu({
+    items: contextItems ?? [],
+    enabled: showContextMenu,
+    testId: 'tree-node-menu',
+    ariaLabel: t('common.moreActions'),
+  })
   const showStatusDot = !!status && !isRenaming
   const showRightCluster = showActionCluster || showContextMenu || showStatusDot
 
@@ -340,13 +349,28 @@ export function TreeNode({
       onDragOver={onDragOver}
       onDrop={onDrop}
       onClick={handleRowClick}
+      onContextMenu={triggerProps.onContextMenu}
+      // Долгий тап не стартует по вложенной кнопке (действия/«⋮») — у неё своя
+      // семантика; ПКМ и клавиатура строки при этом работают как обычно.
+      onPointerDown={(e) => {
+        if ((e.target as Element | null)?.closest('button')) return
+        triggerProps.onPointerDown(e)
+      }}
+      onPointerMove={triggerProps.onPointerMove}
+      onPointerUp={triggerProps.onPointerUp}
+      onPointerCancel={triggerProps.onPointerCancel}
+      onClickCapture={triggerProps.onClickCapture}
       onDoubleClick={(e) => {
         if (isRenaming || selectionMode) return
         // Двойной клик по вложенной кнопке (действие/меню) строку не трогает.
         if ((e.target as HTMLElement | null)?.closest('button')) return
         onDoubleClick?.()
       }}
-      onKeyDown={handleRowKeyDown}
+      onKeyDown={(e) => {
+        triggerProps.onKeyDown(e)
+        if (e.defaultPrevented) return
+        handleRowKeyDown(e)
+      }}
       data-tree-node={id}
     >
       {selectionMode && (
@@ -481,13 +505,32 @@ export function TreeNode({
           )}
 
           {showContextMenu && (
-            <div className={cn('shrink-0', menuOpen ? 'block' : 'hidden group-hover:block')}>
+            // Кнопка «⋮» остаётся фокусируемой (не `display:none` в покое): в покое
+            // сжата до нуля, но раскрывается по hover строки и по фокусу с клавиатуры
+            // (`focus-within`), сохраняя прежний вид hover на десктопе. `-mr-1` в покое
+            // компенсирует один из двух `gap-1` кластера вокруг сжатого flex-элемента
+            // (иначе между соседями было бы 8px вместо 4px), возвращаясь к `mr-0` при
+            // раскрытии. `data-tree-more` — стабильный якорь
+            // для touch-правил в `styles/index.css` (на coarse-pointer/device-phone/tablet
+            // кнопка видна, т.к. hover там нет).
+            <div
+              data-tree-more=""
+              className={cn(
+                'shrink-0',
+                menuOpen
+                  ? 'w-4'
+                  : 'w-0 -mr-1 overflow-hidden group-hover:mr-0 group-hover:w-4 focus-within:mr-0 focus-within:w-4',
+              )}
+            >
               <ContextMenu
                 open={menuOpen}
                 onOpenChange={setMenuOpen}
                 trigger={
                   <button
+                    type="button"
                     onClick={(e) => e.stopPropagation()}
+                    title={t('common.moreActions')}
+                    aria-label={t('common.moreActions')}
                     className="flex h-4 w-4 items-center justify-center rounded text-muted-foreground hover:text-foreground"
                   >
                     <Icon name="more-2" className="h-3.5 w-3.5" />
@@ -509,6 +552,7 @@ export function TreeNode({
           )}
         </div>
       )}
+      {pointMenu}
     </div>
   )
 }
