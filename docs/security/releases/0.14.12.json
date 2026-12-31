@@ -1,0 +1,151 @@
+{
+  "schema": "synth.security.audit/v1",
+  "version": "0.14.12",
+  "commit": "189fee7b27e0abd6a4beeb6d1bb4f1170586d08d",
+  "date": "2026-12-31",
+  "auditor": {
+    "name": "security-auditor (внутренний аудит, роль AUDITOR, read-only; три независимых ревью диффа) + машинные проверки лида",
+    "role": "AUDITOR",
+    "mode": "read-only"
+  },
+  "status": "approved_with_exceptions",
+  "summary": "Предрелизный аудит 0.14.12 (база v0.14.11, 59 коммитов + правки по находкам аудита). Класс-обзор в три прохода: (1) авторизация/IDOR и containment путей; (2) SSRF/egress, UI-панели аддонов и инъекции; (3) supply-chain, установщики, CI и доки-vs-факт. Найдено и закрыто в этом же релизе: F1 (MEDIUM) — прокси UI-панелей аддона не применял проекцию service-key `allowedProjects`; F2 (MEDIUM) — `secretValues` при установке/одобрении пакета писали в instance-vault под scope `automation:install` без ADMIN-гейта; F3 (MEDIUM) — открытый редирект через непереписанный `Location` прокси; F4 (MEDIUM, решение владельца) — same-origin iframe панели без `sandbox` (переведён в sandbox без `allow-same-origin` + capability-токен панели + CORS для `Origin: null`); LOW: порядок 403→409 в git-гарде, комментарий `uninstallGuard`, целостность установщиков (re-exec без сети/`bash -c`, sha256 nvm, файл вместо pipe, `--sha256`), PowerShell-задача без `-ExecutionPolicy Bypass`, `SHA256SUMS`+verify синка, secret-scan в ci-docs, `.dockerignore` зеркалит секретные правила `.gitignore`, `authMatrix.minFiles=2`, baseline ратчета high 1→0. Зависимости: pnpm audit full critical 0/high 0 (dev-only moderate 3, low 1), --prod 0/0/0/0. Остаточные риски — в exceptions[]. Пост-аудит дельта (панельная cookie `synth_addon_ui` для GET/HEAD прокси UI-панелей, Cache-Control HTML): отдельное ревью security-auditor — PASS_WITH_EXCEPTIONS, находки MEDIUM-1 (blind CSRF: cookie SameSite=None аутентифицировала GET/HEAD без проверки Origin), LOW-2 (no-cache перекрывал upstream no-store/private) и LOW-3 (тесты) закрыты в 83d3645eb (Partitioned/CHIPS + Origin-фильтр cookie в proxyGuard и isAddonUiDeferredAuthRequest; upstream no-store/private сохраняются, +application/xhtml+xml). Зависимости перед тегом: новые advisories ws/js-yaml (5 high в прямых runtime-зависимостях) закрыты патч-бампом ws 8.23.4 / js-yaml 4.3.3.",
+  "checks": {
+    "secret-scan": {
+      "status": "pass",
+      "command": "node scripts/secret-scan.mjs --mode worktree,commits,blobs --report tmp/security/secret-scan.json",
+      "result": "ЧИСТО — находок нет (findings_count 0, exit 0); просканировано: worktree=4793 commits=1796887 blobs=32373, подавлено allowlist 211 (33 блока, 2 path-only — тестовые фикстуры). В ходе аудита найдены и убраны литералы тестовых capability-токенов (5 находок generic-credential-literal/authorization-bearer в новых тестах addon-ui-panel.test.ts, AddonPanelTab.test.tsx, addonBridge.test.ts — токены собираются в рантайме, allowlist не расширялся); повторный полный прогон после правок — ЧИСТО.",
+      "date": "2026-12-30"
+    },
+    "auth-matrix": {
+      "status": "pass",
+      "command": "pnpm --filter @itphx/synth-backend exec vitest run src/routes/sessions-access.test.ts src/routes/session-idor-matrix.test.ts; pnpm --filter @itphx/synth-backend exec vitest run src/app/route-access-census.test.ts; pnpm --filter @itphx/synth-core exec vitest run src/server/service-projection-census.test.ts src/server/session-access-guard.test.ts; pnpm --filter @itphx/synth-core exec vitest run src/server/routes/addon-ui.test.ts src/server/routes/addon-ui-panel.test.ts src/server/routes/addon-ui-cors.test.ts src/server/routes/addon-ui-tokens.test.ts src/server/routes/packs.test.ts src/server/routes/packs-mcp-secrets.test.ts src/server/routes/git.test.ts",
+      "result": "Негативная матрица авторизации сессий: файлы на месте (маркер IDOR в обоих), прогон — 2 файла, 176 проверок passed (минимум политики 8, minFiles 2). route-access-census: 15 passed (новый маршрут POST /api/v2/addons/:name/ui-session объявлен). service-projection-census: 16 passed (addon-ui.ts — проекция applied, изменения переписи); session-access-guard: 4 passed. Правки авторизации: прокси addon-ui получил checkServiceProjectProjection (fail-closed для service-key с allowedProjects; негативная клетка в addon-ui-panel.test.ts), панельный токен принимается только на путях прокси своего пака (токен чужого пака/истёкший → 401), отложенная аутентификация глобального fail-closed гейта — только на путях прокси (addon-ui-cors.test.ts: OPTIONS/токен вне прокси не открывают гейт), git-гард отдаёт 403 раньше 409. Core: addon-ui* + packs + git — 7 файлов, 134 проверки passed; service-projection-census + session-access-guard — 20 passed; backend mount-routes (интеграционная клетка cookie на смонтированном createBackendApp: Cookie synth_addon_ui на /api/v2/sessions → 401, прокси с чужим Origin → 401, preflight Origin: null → 204) — 23 passed.",
+      "date": "2026-12-30"
+    },
+    "ci-baseline": {
+      "status": "pass",
+      "command": "CI GitVerse: ci.yaml на коммите релиза; локальный эквивалент — pnpm typecheck; pnpm lint; node scripts/size-budget.mjs; node scripts/adr-check.mjs; node scripts/docs-link-check.mjs; node scripts/release-notes-check.mjs --version 0.14.12; node --test scripts/*.test.mjs",
+      "result": "CI GitVerse: ci.yaml run 2932399 (refs/heads/master, index 403) на коммите 189fee7b27e0abd6a4beeb6d1bb4f1170586d08d — 14/14 jobs success (Линтинг + Typecheck, Тесты @itphx/synth-shared|core|executor|storage-postgres|backend|sdk|ui|plugin-memory, Контрактный suite на живой PostgreSQL (ADR-097), Secret-scan (дерево + история), Аудит зависимостей (report-only), Helm-чарт (lint + template), Образы (сборка + smoke)); ci-docs.yaml run 2932398 — success. Локально на 2026-12-31 (189fee7b2): typecheck core/backend exit 0, eslint --max-warnings 0 — чисто, size-budget — превышений 0, adr-check — 146 документов, 0 ошибок, docs-link — 0 ошибок (1470 ссылок), release-notes 0.14.12 — OK (28 229 / 20 936 байт, раздел «Требуется действие»), scripts tests 89/89; тесты: shared 1464 passed, core addon-ui*+packs+git — 134 passed, core ws-events 9 passed, service-projection-census + session-access-guard — 20 passed, backend IDOR 176 + route-access-census 15 + mount-routes 23 passed, ui 68 + 1759 passed.",
+      "date": "2026-12-30"
+    },
+    "dependencies": {
+      "status": "pass",
+      "command": "pnpm audit --json; pnpm audit --prod --json; node scripts/security-gate.mjs --version 0.14.12 --only dependencies --skip-tests",
+      "result": "Профиль ратчета post-upgrade, baseline синхронизирован с фактом (2026-12-30: high 1→0, осознанное изменение policy.json). pnpm audit --json: critical 0, high 0, moderate 3 (minimatch ×2, semver — dev), low 1 (esbuild — dev); pnpm audit --prod --json: 0/0/0/0; прямых уязвимых runtime-модулей 0; новых critical/high нет. Гейт: critical 0/0, high 0/0 — OK, предупреждений нет. 2026-12-31 (перед тегом): новые advisories npm — 5 high в ПРЯМЫХ runtime-зависимостях (ws: GHSA-rx28-c24h-x234, GHSA-w7p6-25gg-jppr, GHSA-8862-65x6-997w, GHSA-25qv-j4h4-x525; js-yaml: GHSA-2xrw-5p2q-h55j); закрыто патч-бампом ws 8.23.1→8.23.4, js-yaml 4.3.2→4.3.3 (package.json + overrides pnpm-workspace.yaml, lockfile); повторный pnpm audit --json: critical 0, high 0, moderate 3 (dev), low 1 (dev); --prod 0/0/0/0; гейт dependencies — OK (critical 0/0, high 0/0), прямых уязвимых модулей 0.",
+      "date": "2026-12-30",
+      "counts": {
+        "critical": 0,
+        "high": 0
+      }
+    },
+    "security-review": {
+      "status": "pass_with_exceptions",
+      "command": "docs/security/AUDIT-CHECKLIST.md §3; git log --oneline v0.14.11..HEAD; git diff --stat v0.14.11..HEAD; security-auditor (роль AUDITOR, read-only) ×3 — авторизация/пути, egress/UI-аддоны, supply-chain/CI/доки + машинные проверки лида",
+      "result": "(1) Новые внешние входы: прокси UI-панелей аддонов /api/v2/addons/:name/ui/* (requireAuth или панельный токен; egress-политика egress.tools, скоуп addons, stopOnRedirect, пиннинг адреса), POST /api/v2/addons/:name/ui-session (cookie-auth + проекция service-key), GET /api/v2/addons/ui-catalog, secretValues/bind-secret паков (ADMIN), миграция 067-pack-ui-base-url. (2) Авторизация/IDOR: закрыты F1 (проекция service-key на прокси addon-ui — checkServiceProjectProjection до форварда; перепись service-projection-census), F2 (secretValues — только ADMIN в POST /packs и /packs/:name/approve, 403 прочим включая automation:install; пустой secretValues не ошибка), git-гард 403 раньше 409; панельный токен привязан к паку и пользователю (TTL 3600 с, in-memory, вытеснение >5000), на роуте выдачи не принимается, клиентский Authorization не форвардится upstream; добавлен архив-guard (409) write-роутов (events, git, mcp-registry, memory, pipeline, processes, project-log/plan/transfer, projects, schedules, secrets, skill-scope, snippets, terminals, timers, user-settings) — один шов archive-guard.ts; матрица 176 + переписи (route-access 15, service-projection 16) passed. (3) Containment путей: isUnsafeRemainder декодирует до неподвижной точки (8 итераций, 4096 байт); прокси проверяет origin+basePath; строгий Location (неотобразимый → 502 ADDON_UI_UNAVAILABLE, вместо отдачи чужого редиректа — F3); .dockerignore зеркалит секретные правила .gitignore (config.yaml, data/, *.pem, *.key). (4) SSRF/egress: egress-guard изменён аддитивно (stopOnRedirect), политика не ослаблена; прокси аддона — через fetchWithEgressGuard с пиннингом; CORS только Origin: null без Allow-Credentials, preflight до guard. (5) Секреты и ключи: значения secretValues write-only, в DTO/проблемах/аудите/логах не появляются; bind-secret — только ADMIN, instance-скоуп; панельный токен — capability только к прокси своего пака; значения uiToken наружу не отдаются; secret-scan чисто. (6) Supply-chain/артефакты: закрыты F4 (iframe панели в sandbox без allow-same-origin + панельный токен + CORS/мост origin 'null'/targetOrigin '*', clipboard-read убран), установщики: re-exec в приватный temp-файл без сети и bash -c, nvm install в файл с закреплённым sha256, NodeSource в файл с проверкой формы (остаточный риск без pin — exceptions), --sha256/SYNTH_INSTALL_SHA256, PowerShell-задача без -ExecutionPolicy Bypass и сборки -Command из пути, TLS12+TLS13, ci-sync-installers публикует SHA256SUMS и проверяет скачиванием (::warning), ci-docs.yaml — secret-scan worktree, SECURITY.md/ru синхронизированы, baseline high 0, minFiles 2. (7) Доки vs факт: обновлены ADR-165 (прокси/мост/границы доверия/sandbox), ADR-164 (secretValues ADMIN, uninstallGuard), docs/API_V2.md (§5.33, §5.49), docs/ui/features.md, packages/ui/AGENTS.md, docs/UPGRADE.md (0.14.12), CHANGELOG(.ru).md, заметки 0.14.12 (RU+EN). Баг UI «мерцание Проверки доступности аддона…» закрыт: кэш проверки (addonAvailabilityCache, TTL 5 мин) + keep-alive вкладок addon-panel (CenterPanel, centerTabTypes.keepAlive). Остаточные риски — в exceptions[]. (8) Пост-аудит дельта f4bd88232..83d3645eb (панельная cookie `synth_addon_ui` для GET/HEAD прокси UI-панелей аддонов, `Cache-Control` HTML-документа): отдельное ревью security-auditor — PASS_WITH_EXCEPTIONS; находки закрыты в 83d3645eb: MEDIUM-1 (blind CSRF — cookie с SameSite=None аутентифицировала GET/HEAD без проверки инициатора: добавлены `Partitioned` (CHIPS) и отказ cookie-аутентификации при явном `Origin` ≠ `null` — в `proxyGuard` и `isAddonUiDeferredAuthRequest`), LOW-2 (`Cache-Control: no-cache` перекрывал upstream `no-store`/`private` — теперь сохраняются, +`application/xhtml+xml`), LOW-3 (тесты: cookie + чужой Origin → 401 и upstream не вызван, Origin: null / без Origin → 200, Bearer не тронут, `Partitioned` в Set-Cookie, no-store/private сохраняются, клетки на реально смонтированном `createBackendApp`). Остаточный риск (blind CSRF при state-changing GET в аддоне) принят и описан в ADR-165 §8 — см. exceptions[]. Тесты дельты: core addon-ui* + census 80 passed, backend mount-routes + route-access-census 38 passed.",
+      "date": "2026-12-30"
+    }
+  },
+  "exceptions": [
+    {
+      "id": "dev-only-advisories",
+      "scope": "pnpm audit full: moderate 3 (minimatch ×2, semver — dev), low 1 (esbuild — dev); --prod 0/0/0/0.",
+      "justification": "dev-инструментарий (eslint/typescript-eslint, vitest, tsup/vite) в поставляемые артефакты не входит; прямых runtime-уязвимостей 0; critical/high 0.",
+      "followUp": "Обновить dev-зависимости при появлении совместимых патчей (minimatch >=11.0.8, semver >=7.8.6, esbuild >=0.28.1).",
+      "owner": "владелец задачи апгрейда зависимостей",
+      "dueRelease": "0.14.13"
+    },
+    {
+      "id": "installer-nodesource-no-pin",
+      "scope": "scripts/install/install.sh: установщик NodeSource (deb/rpm setup_22.x) скачивается в файл и исполняется через sudo bash без закреплённого sha256 (файл меняется upstream); проверяется только форма (непустой, shebang, признаки nodesource).",
+      "justification": "Канал доставки — https (curl -fsSL), скрипт больше не подаётся pipe'ом в sudo bash; upstream-скрипт не подписан и меняется — пин хеша сломал бы установку Node; nvm-установщик (v0.40.3) пин sha256 имеет.",
+      "followUp": "Заменить NodeSource на проверяемый источник (подписанный репозиторий/зеркало с SHA256SUMS) либо пиновать конкретную ревизию setup-скрипта.",
+      "owner": "владелец установщиков (devops)",
+      "dueRelease": "0.14.13"
+    },
+    {
+      "id": "addon-panel-token-in-memory",
+      "scope": "Панельные токены UI-аддонов (synth_uipt_…) хранятся в памяти процесса роут-фабрики: в мультирепликовом managed-развёртывании токен действителен только на выдавшей реплике (без sticky-session запросы с ним на другую реплику → 401).",
+      "justification": "Та же модель, что у managed-сессий (память процесса); TTL 1 ч, токен привязан к паку и пользователю, UI продлевает его; в standalone и single-replica managed работает штатно.",
+      "followUp": "Вынести хранилище панельных токенов в общий стор (как сессии managed) либо включить sticky-session для путей /api/v2/addons/*/ui/*.",
+      "owner": "владелец подсистемы аддонов (core)",
+      "dueRelease": "0.14.13"
+    },
+    {
+      "id": "addons-ui-sandbox-redeploy",
+      "scope": "UI-панели аддонов переведены в sandbox (opaque origin) + панельный токен: аддоны synth-slides (обновлён в рабочем каталоге, требует перевыпуска/переустановки) и synth-media (репозиторий вне synth, правки не в этом релизе) должны получить поддержку synth:context.token и Authorization на fetch.",
+      "justification": "Решение владельца по F4 (настоящий sandbox вместо принятого риска same-origin iframe); протокол моста аддитивен (protocol 1, поле token?), но embedded-режим старых аддонов без обновления потеряет доступ к API прокси.",
+      "followUp": "Доработать synth-media по контракту synth-addon-template docs/contract.md §4.2 (token, origin 'null', targetOrigin '*', synthFetch), перевыпустить и переустановить synth-slides и synth-media; проверить в живом UI.",
+      "owner": "владелец аддонов + владелец релиза",
+      "dueRelease": "0.14.13"
+    },
+    {
+      "id": "ask-card-vault-placeholder-test-missing",
+      "scope": "Перенос 0.14.11: парный тест «в ask-карточке нет значения vault, есть плейсхолдер» из followUp 0.13.11 не добавлен.",
+      "justification": "Утечка значения в UI-превью не воспроизводится по коду (preview/approval получают сырые аргументы с плейсхолдерами); в 0.14.12 класс не менялся.",
+      "followUp": "Добавить тест «в ask-карточке нет значения vault, есть плейсхолдер» и маскирование vault-ссылок в preview.ts.",
+      "owner": "владелец подсистемы permissions (core)",
+      "dueRelease": "0.14.13"
+    },
+    {
+      "id": "audit-classes-containment-egress-detailed-probe",
+      "scope": "Перенос 0.14.11: probe-тест containment для materializeSecretFile отсутствует.",
+      "justification": "materializeSecretFile пишет по пути из дескриптора потребителя (не из пользовательского ввода), в 0.14.12 не менялся.",
+      "followUp": "Добавить probe-тест containment для materializeSecretFile (симлинк/выход за каталог).",
+      "owner": "владелец релиза + владелец подсистемы хранения",
+      "dueRelease": "0.14.13"
+    },
+    {
+      "id": "plugin-image-no-integrity-pin",
+      "scope": "Перенос 0.14.11: docker/Dockerfile.backend тянет @itphx/synth-plugin-memory из npm-реестра Gitea без integrity/sha-пина, ARG PLUGIN_REGISTRY допускает http://.",
+      "justification": "Плагин публикуется из этого же репозитория (ADR-161), реестр внутренний; в рантайме установщик Synth требует https и проверяет SRI.",
+      "followUp": "Зафиксировать integrity (sha512) плагина для сборки образа и запретить http:// в PLUGIN_REGISTRY на сборке.",
+      "owner": "владелец релизной инфраструктуры + владелец подсистемы плагинов",
+      "dueRelease": "0.14.13"
+    },
+    {
+      "id": "plugin-registry-egress-no-private-blocklist",
+      "scope": "Перенос 0.14.11: плагинный установщик (sources.ts) не имеет блок-листа приватных диапазонов/IPv4-mapped IPv6.",
+      "justification": "plugins.registry/trustedRegistries задаются админом/конфигом, HTTP-запрос поле registry не принимает; запросы идут через egressFetch (TLS-шов ADR-099); в 0.14.12 контур не менялся.",
+      "followUp": "Распространить блок-лист приватных диапазонов на плагинный установщик (общая egress-политика).",
+      "owner": "владелец подсистемы плагинов",
+      "dueRelease": "0.14.13"
+    },
+    {
+      "id": "git-containment-toctou",
+      "scope": "Перенос 0.14.11: проверка пути и последующая git-операция разделены (TOCTOU).",
+      "justification": "Класс известен, в 0.14.12 менялся только порядок guard'ов (403 раньше 409); shell/fs-периметр — guardrail, не граница (ADR-136).",
+      "followUp": "Закрыть TOCTOU через открытие по дескриптору/повторную проверку realpath после операции.",
+      "owner": "владелец подсистемы git-тулов (core)",
+      "dueRelease": "0.14.13"
+    },
+    {
+      "id": "session-debug-api-request-body-no-secret-test",
+      "scope": "Перенос 0.14.11: отсутствие значений секретов в debugData synth_session_debug опирается на инвариант обфускации Gateway, парного теста нет.",
+      "justification": "Значения секретов в LLM-запрос не попадают по конструкции (обфускация Gateway ADR-036/ADR-151); в 0.14.12 не менялся.",
+      "followUp": "Добавить тест «в debugData нет значений секретов (только плейсхолдеры)».",
+      "owner": "владелец подсистемы диагностики (core)",
+      "dueRelease": "0.14.13"
+    },
+    {
+      "id": "audit-records-missing-for-0142-01410",
+      "scope": "Перенос 0.14.11: у тегов v0.14.2–v0.14.3 и v0.14.7–v0.14.10 нет записей аудита в docs/security/releases/ (задним числом не оформляются).",
+      "justification": "Записи для версий до внедрения дисциплины не создаются; 0.14.12 — первая запись после 0.14.11, покрывает дельту v0.14.11..0.14.12.",
+      "followUp": "Держать дисциплину: тег только после зелёного security-gate и пары заметок; проверить историю публикаций 0.14.2–0.14.10 на обход гейта.",
+      "owner": "релиз-менеджер",
+      "dueRelease": "0.14.13"
+    },
+    {
+      "id": "addon-ui-cookie-csrf-state-changing-get",
+      "scope": "Панельная cookie `synth_addon_ui` (аутентификация GET/HEAD прокси UI-панелей аддонов): остаточный blind CSRF, если UI аддона имеет state-changing GET — одобренный аддон (его же панельная страница) может инициировать GET к своему прокси с валидной cookie.",
+      "justification": "Субъект — сам одобренный аддон (уже имеет панельный токен и X-Synth-User): риск не расширяет его возможностей. Сторонний сайт cookie не получает (Partitioned/CHIPS), явный чужой Origin cookie не аутентифицирует (фоллбэк в штатный guard → 401), мутации cookie не принимают.",
+      "followUp": "Зафиксировать в контракте аддонов: мутации панельного API — только POST/PUT/PATCH/DELETE (запрет state-changing GET); при необходимости — ужесточить прокси.",
+      "owner": "владелец подсистемы аддонов (core)",
+      "dueRelease": "0.14.13"
+    }
+  ],
+  "artifacts": {
+    "evidence": "tmp/security/evidence.json",
+    "ci_run": "ci.yaml run 2932399 (refs/heads/master, index 403), commit 189fee7b27e0abd6a4beeb6d1bb4f1170586d08d, success (14/14 jobs); ci-docs.yaml run 2932398 — success"
+  }
+}
