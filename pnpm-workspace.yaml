@@ -31,7 +31,14 @@ overrides:
   fast-uri: ^3.1.7
   ip-address: ^10.5.1
   qs: ^6.16.0
-  js-yaml: ^4.3.2
+  # GHSA-2xrw-5p2q-h55j (high, новые advisories 2026-12-31): uncontrolled resource
+  # consumption в js-yaml 4.x; прямой runtime-зависимости shared/backend (^4.3.2) и
+  # транзитивно eslint. Патч — 4.3.3 (мажор 4.x не меняется).
+  js-yaml: ^4.3.3
+  # GHSA-rx28-c24h-x234 / GHSA-w7p6-25gg-jppr / GHSA-8862-65x6-997w / GHSA-25qv-j4h4-x525
+  # (high, новые advisories 2026-12-31): DoS через WebSocket-фреймы/backing buffers;
+  # прямой runtime-зависимость core/backend/synth (^8.23.1). Патч — 8.23.4 (мажор 8.x).
+  ws: ^8.23.4
   brace-expansion@1: ^1.1.18
   brace-expansion@2: ^2.1.4
   brace-expansion@5: ^5.0.9

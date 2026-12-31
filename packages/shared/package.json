@@ -55,7 +55,7 @@
     "lint": "eslint src/ --max-warnings 0"
   },
   "dependencies": {
-    "js-yaml": "^4.3.2",
+    "js-yaml": "^4.3.3",
     "zod": "^4.6.7"
   },
   "devDependencies": {

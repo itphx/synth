@@ -47,6 +47,12 @@ corresponding tag range.
   `no-store`/`private` — such values are kept as is (never weakened); non-HTML responses
   (JSON/assets) are unchanged.
 
+- **Dependency security: `ws` 8.23.4 and `js-yaml` 4.3.3.** New npm advisories (5 high:
+  WebSocket frame/buffer DoS in `ws`, resource consumption in `js-yaml`) affected the direct
+  runtime dependencies; the ranges in `package.json` and `overrides` in `pnpm-workspace.yaml`
+  were updated (lockfile); `pnpm audit`: critical 0 / high 0 (moderate 3, low 1 — dev-only),
+  `--prod` 0/0/0/0.
+
 ## [0.14.12] — 2026-12-30
 
 A two-section workspace with panel rails, addon UI panels through the Synth proxy, MCP server secrets of extension packs, archived sessions/projects read-only, project defaults, step 0 of the keyboard model, one-liner installers; the 0.14.12 audit findings (F1–F4) are closed. PostgreSQL migration — `067-pack-ui-base-url` (`pack_installations.ui_base_url`). Full notes — [docs/releases/0.14.12.en.md](./docs/releases/0.14.12.en.md).

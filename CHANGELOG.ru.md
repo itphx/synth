@@ -48,6 +48,12 @@
   — такие значения сохраняются как есть (не ослабляются); не-HTML ответы
   (JSON/ассеты) не меняются.
 
+- **Безопасность зависимостей: `ws` 8.23.4 и `js-yaml` 4.3.3.** Новые advisories npm
+  (5 high: DoS через WebSocket-фреймы/буферы `ws`, resource consumption в `js-yaml`) затронули
+  прямые runtime-зависимости; обновлены диапазоны в `package.json` и `overrides` в
+  `pnpm-workspace.yaml` (lockfile); `pnpm audit`: critical 0 / high 0 (moderate 3, low 1 —
+  dev-only), `--prod` 0/0/0/0.
+
 ## [0.14.12] — 2026-12-30
 
 Рабочая область из двух секций и рейки панелей, UI-панели аддонов через прокси Synth, секреты
