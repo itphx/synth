@@ -5068,7 +5068,7 @@ sandboxed-iframe). В **managed** реестр паков `GET /api/v2/packs` з
 | Метод | Путь | Сборка | Guard | Назначение |
 |---|---|---|---|---|
 | GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS | `/api/v2/addons/:name/ui`, `/api/v2/addons/:name/ui/*` | оба | `requireAuth` **или** панельный токен (`Authorization: Bearer synth_uipt_…`; для `GET`/`HEAD` — также cookie `synth_addon_ui`) | Прокси к UI аддона `uiBaseUrl` (+ `basePath` из `provides.ui`) |
-| POST | `/api/v2/addons/:name/ui-session` | оба | `requireAuth` (только cookie-сессия; панельный токен не принимается) | Capability-токен панели для sandboxed-iframe: `{token: 'synth_uipt_…', expiresAt}` (TTL 3600 с, привязка к паку и пользователю, in-memory) и `Set-Cookie: synth_addon_ui=…; Path=/api/v2/addons/<name>/ui; Max-Age=<ttl>; HttpOnly; SameSite=None; Secure`. Пакет не active / нет `ui` / `uiBaseUrl` не задан → **404** `ADDON_UI_NOT_FOUND`; нет пользователя в контексте → **401** `UNAUTHORIZED`; service-key с непустым `allowedProjects` → **403** `PROJECT_FORBIDDEN` |
+| POST | `/api/v2/addons/:name/ui-session` | оба | `requireAuth` (только cookie-сессия; панельный токен не принимается) | Capability-токен панели для sandboxed-iframe: `{token: 'synth_uipt_…', expiresAt}` (TTL 3600 с, привязка к паку и пользователю, in-memory) и `Set-Cookie: synth_addon_ui=…; Path=/api/v2/addons/<name>/ui; Max-Age=<ttl>; HttpOnly; SameSite=None; Secure; Partitioned`. Пакет не active / нет `ui` / `uiBaseUrl` не задан → **404** `ADDON_UI_NOT_FOUND`; нет пользователя в контексте → **401** `UNAUTHORIZED`; service-key с непустым `allowedProjects` → **403** `PROJECT_FORBIDDEN` |
 | GET | `/api/v2/addons/ui-catalog` | оба | `requireAuth` | ADR-166 §5: каталог UI-панелей **активных** аддонов для рейки панелей (любой аутентифицированный, **не** ADMIN): `{packs: [{name, version, configured, singleTab, panels: [{id, title, icon?, path, scope}]}]}`, сортировка по `name` |
 
 **Каталог UI-панелей (`GET /api/v2/addons/ui-catalog`, ADR-166 §5).** В managed реестр паков
@@ -5110,12 +5110,18 @@ fail-closed `403 PROJECT_FORBIDDEN` (`checkServiceProjectProjection(c)` без `
 **Панельная cookie (`synth_addon_ui`, только `GET`/`HEAD`).** Тот же панельный токен
 `ui-session` дополнительно ставит cookie `synth_addon_ui` (атрибуты: `Path=/api/v2/addons/<name>/ui`
 — строго прокси этого пака, `Max-Age` = TTL панельного токена, `HttpOnly`, `SameSite=None`,
-`Secure`); тело ответа `{token, expiresAt}` не меняется. Cookie нужна подзапросам
+`Secure`, `Partitioned`); тело ответа `{token, expiresAt}` не меняется. `Partitioned` (CHIPS)
+привязывает cookie к top-level site Synth: сторонний сайт своей партиции не имеет, поэтому в
+его кросс-сайтовом запросе (`SameSite=None`) cookie не уходит — кросс-сайтовый CSRF через
+панельную cookie закрыт. Cookie нужна подзапросам
 `<script>`/`<link rel=stylesheet>`/`<img>` и навигациям-ссылкам внутри sandboxed-iframe: они
 несут её без `Authorization`. Правила прокси: `Authorization: Bearer synth_uipt_…` —
 как раньше (невалидный панельный токен → **401** fail-closed, без отката на cookie/сессию);
-иначе **только для `GET`/`HEAD`** валидная cookie (проверка `tokenStore.resolve` с привязкой к
-паку из пути) восстанавливает пользователя из записи (`X-Synth-User`/`X-Synth-Roles`); нет
+иначе **только для `GET`/`HEAD` и только без `Origin` или с `Origin: null`** валидная cookie
+(проверка `tokenStore.resolve` с привязкой к паку из пути) восстанавливает пользователя из
+записи (`X-Synth-User`/`X-Synth-Roles`); при явном чужом `Origin` (например
+`https://evil.example`) cookie **не аутентифицирует** — запрос уходит в штатный `guard`
+(→ **401** без сессии); нет
 cookie / она битая / истекла / чужой пак — не **401**, а штатный `guard` (cookie-сессия Synth:
 валидная сессия пропускает, иначе **401**) — чтобы протухшая панельная cookie не ломала
 сессионную навигацию. Для методов кроме `GET`/`HEAD` панельная cookie не принимается вовсе
@@ -5127,7 +5133,9 @@ cookie / она битая / истекла / чужой пак — не **401**
 `X-Synth-User`/`X-Synth-Roles` форвард-заголовков восстанавливается из записи; невалидный /
 чужой пак / истёкший токен → **401** `{error:{code:'UNAUTHORIZED', message}}`, fail-closed, без
 отката на cookie/сессию) или для `GET`/`HEAD` — **панельную cookie** `synth_addon_ui` (тот же
-токен; невалидная/протухшая cookie просто проваливается в штатный `guard`). Прокси, как и каталог, — instance-операция: service-key с непустым
+токен; только без `Origin` или с `Origin: null`; при явном чужом `Origin` cookie не
+аутентифицирует → штатный `guard` → **401**; невалидная/протухшая cookie просто проваливается
+в штатный `guard`). Прокси, как и каталог, — instance-операция: service-key с непустым
 `allowedProjects` → **403** `PROJECT_FORBIDDEN` (`checkServiceProjectProjection(c)`). CORS
 действует **только на путях прокси и только для `Origin: null`** (`addon-ui-cors.ts`):
 preflight `OPTIONS` обрабатывается **до** guard'а → **204** (`Access-Control-Allow-Origin:
@@ -5143,7 +5151,7 @@ CORS-заголовков нет. Глобальный CORS приложения
 (`createAddonUiAwareCors`), а общий fail-closed гейт приложения откладывает аутентификацию
 только на этих путях (`isAddonUiDeferredAuthRequest`: `OPTIONS` с `Origin: null` либо
 `Origin: null` / панельный токен в `Authorization` / панельная cookie `synth_addon_ui` на
-`GET`/`HEAD`) — остальные маршруты не ослаблены.
+`GET`/`HEAD` без `Origin` или с `Origin: null`) — остальные маршруты не ослаблены.
 
 **Проверки (fail-closed).** Пакет установлен и `status === 'active'`, у манифеста валидный
 `provides.ui` (`packUiProvidesSchema`) с `panels.length > 0`, `uiBaseUrl` задан и валиден
@@ -5221,10 +5229,11 @@ PROP-100/ADR-158; для тестовой инъекции транспорта 
 'ADDON_UI_UNAVAILABLE', message}}`. Тело ответа — стрим, статус сохраняется. Заголовки ответа:
 удаляются hop-by-hop (`connection`, `keep-alive`, `transfer-encoding`, `upgrade`, `proxy-*`),
 `content-length`, `content-encoding` (транспорт декодирует), `set-cookie`; удаляется
-`x-frame-options`; для HTML-документа панели (`content-type: text/html…`) выставляется
-`Cache-Control: no-cache` (перекрывая отсутствие/значение upstream — обновление аддона
-достаётся браузеру без hard reload, ревалидация по `ETag`/`Last-Modified`; не-HTML ответы не
-меняются); из `content-security-policy` вырезается директива `frame-ancestors`
+`x-frame-options`; для HTML-документа панели (`content-type: text/html…` или
+`application/xhtml+xml`) выставляется `Cache-Control: no-cache` (обновление аддона
+достаётся браузеру без hard reload, ревалидация по `ETag`/`Last-Modified`; запись ставится
+только если upstream не прислал `no-store`/`private` — такие значения сохраняются как есть;
+не-HTML ответы не меняются); из `content-security-policy` вырезается директива `frame-ancestors`
 **во всех политиках** (несколько одноимённых заголовков Fetch склеивает через `, ` —
 обрабатывается каждая политика; остальные директивы сохраняются, пустые политики и пустой
 заголовок удаляются); `location` обрабатывается как описано выше.

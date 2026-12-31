@@ -74,6 +74,24 @@ describe('isAddonUiDeferredAuthRequest — глобальный гейт не о
     ).toBe(false);
   });
 
+  it('панельная cookie + явный чужой Origin — гейт НЕ откладывается (CSRF): только без Origin или Origin: null', () => {
+    const cookie = 'user_session=ok; synth_addon_ui=synth_uipt_abc123';
+    expect(
+      isAddonUiDeferredAuthRequest('GET', PROXY, undefined, 'https://evil.example', cookie),
+    ).toBe(false);
+    expect(
+      isAddonUiDeferredAuthRequest('HEAD', PROXY, undefined, 'https://evil.example', cookie),
+    ).toBe(false);
+    // Без Origin / пустой / null — откладывается (навигации и подзапросы iframe).
+    expect(isAddonUiDeferredAuthRequest('GET', PROXY, undefined, undefined, cookie)).toBe(true);
+    expect(isAddonUiDeferredAuthRequest('GET', PROXY, undefined, '', cookie)).toBe(true);
+    expect(isAddonUiDeferredAuthRequest('GET', PROXY, undefined, 'null', cookie)).toBe(true);
+    // Bearer панельного токена от Origin не зависит (не cookie — CSRF не применим).
+    expect(
+      isAddonUiDeferredAuthRequest('GET', PROXY, 'Bearer synth_uipt_abc123', 'https://evil.example'),
+    ).toBe(true);
+  });
+
   it('панельная cookie вне прокси-пути глобальный гейт не открывает', () => {
     const cookie = 'synth_addon_ui=synth_uipt_abc123';
     expect(isAddonUiDeferredAuthRequest('GET', '/api/v2/sessions', undefined, undefined, cookie)).toBe(

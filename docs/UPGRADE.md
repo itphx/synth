@@ -529,8 +529,9 @@
   (`POST /api/v2/addons/:name/ui-session` → `synth_uipt_…`, TTL 3600 с, мост
   `synth:context.token`, `Authorization: Bearer`, CORS только для `Origin: null`). Для
   подзапросов и навигаций прокси `GET`/`HEAD` принимает также панельную cookie
-  `synth_addon_ui` (её ставит `ui-session`; `HttpOnly; Secure; SameSite=None`, `Path` — прокси
-  пака, TTL = TTL токена); мутации — только Bearer/сессия. Аддон, написанный под прежний
+  `synth_addon_ui` (её ставит `ui-session`; `HttpOnly; Secure; SameSite=None; Partitioned`, `Path` — прокси
+  пака, TTL = TTL токена); прокси принимает её только для `GET`/`HEAD` и только без `Origin` или с
+  `Origin: null` (явный чужой `Origin` → штатный `guard` → 401); мутации — только Bearer/сессия. Аддон, написанный под прежний
   same-origin-контракт, до обновления не сможет обращаться к API через прокси. Обновите пакеты
   (`POST /api/v2/packs` / UI «Аддоны»), при необходимости — перевыпустите пакеты.
 - `[!]` **Перезапуск инстанса после обновления.** Миграция схемы в релизе одна —

@@ -97,14 +97,23 @@ describe('createAddonUiTokenStore — панельные токены UI-пан�
     expect(hasAddonUiPanelToken('')).toBe(false);
   });
 
-  it('панельная cookie: имя, Path пака, Set-Cookie с HttpOnly/SameSite=None/Secure и Max-Age', () => {
+  it('панельная cookie: имя, Path пака, Set-Cookie с HttpOnly/SameSite=None/Secure/Partitioned и Max-Age', () => {
     expect(ADDON_UI_COOKIE_NAME).toBe('synth_addon_ui');
     expect(buildAddonUiCookiePath('synth-media')).toBe('/api/v2/addons/synth-media/ui');
     expect(buildAddonUiCookiePath('a/b c')).toBe('/api/v2/addons/a%2Fb%20c/ui');
-    expect(serializeAddonUiCookie('synth-media', `${ADDON_UI_TOKEN_PREFIX}abc`, 3600)).toBe(
+    const cookie = serializeAddonUiCookie('synth-media', `${ADDON_UI_TOKEN_PREFIX}abc`, 3600);
+    expect(cookie).toBe(
       `synth_addon_ui=${ADDON_UI_TOKEN_PREFIX}abc; Path=/api/v2/addons/synth-media/ui; ` +
-        'Max-Age=3600; HttpOnly; SameSite=None; Secure',
+        'Max-Age=3600; HttpOnly; SameSite=None; Secure; Partitioned',
     );
+    // CHIPS (Partitioned) — рядом с SameSite=None; Secure: иначе кука уходила бы
+    // в кросс-сайтовых запросах с чужих страниц (blind CSRF).
+    expect(cookie).toContain('; Partitioned');
+    expect(cookie).toContain('HttpOnly');
+    expect(cookie).toContain('SameSite=None');
+    expect(cookie).toContain('Secure');
+    expect(cookie).toContain('Max-Age=3600');
+    expect(cookie).toContain('Path=/api/v2/addons/synth-media/ui');
   });
 
   it('parseAddonUiCookie: только значение synth_addon_ui с префиксом, первое совпадение', () => {

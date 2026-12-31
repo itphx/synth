@@ -2,6 +2,15 @@
 
 > 🌐 **English** · [Russian](../API_V2.md)
 
+> ⚠️ RU-версия обновлена 2026-12-31 (аудит 0.14.12 — панельная cookie UI-аддонов): **перевод
+> отстаёт** — в RU §5.49 панельная cookie `synth_addon_ui` получила атрибут `Partitioned`
+> (CHIPS: кука привязана к top-level site Synth → в кросс-сайтовом запросе с чужой страницы
+> не уходит), а cookie-аутентификация прокси принимается только **без `Origin` или с
+> `Origin: null`** (явный чужой `Origin` — cookie не аутентифицирует, запрос уходит в штатный
+> `guard` → 401; `Authorization: Bearer synth_uipt_…` не меняется); для HTML-документа
+> (`text/html`, `application/xhtml+xml`) `Cache-Control: no-cache` ставится только если
+> upstream не прислал `no-store`/`private` (такие значения сохраняются как есть).
+
 > ⚠️ RU-версия обновлена 2026-12-30 (аудит 0.14.12 — UI-панели аддонов): **перевод отстаёт** — в
 > RU §5.49 добавлен роут `POST /api/v2/addons/:name/ui-session` (capability-токен панели
 > `synth_uipt_…`, TTL 3600 с, привязка к паку и пользователю), аутентификация прокси —

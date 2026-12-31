@@ -32,13 +32,20 @@ corresponding tag range.
   401. Mutations accept only `Authorization: Bearer synth_uipt_…` or the session cookie; a stale/broken
   panel cookie is not a 401 by itself and falls through to the regular `guard` (Synth cookie session);
   an invalid panel Bearer token stays fail-closed 401. CORS is unchanged
-  (`Access-Control-Allow-Credentials` is not set).
+  (`Access-Control-Allow-Credentials` is not set). **Cross-site CSRF hardening:** the panel cookie
+  is now `Partitioned` (CHIPS — bound to the Synth top-level site, a foreign page will not get
+  it), and cookie authentication of the proxy is accepted only without `Origin` or with
+  `Origin: null` — an explicit foreign `Origin` makes the cookie non-authenticating and the request
+  falls through to the regular `guard` (401); mutations still reject the cookie and
+  `Authorization: Bearer` is unchanged.
 - **Addon UI panel proxy: the panel HTML document is served with `Cache-Control: no-cache`.**
   Addon static assets (for example synth-media nginx) send `ETag`/`Last-Modified` but no
   `Cache-Control`, so the browser cached `index.html` heuristically and after an addon update kept
-  showing the stale (broken) panel until a hard reload. For `content-type: text/html…` the proxy
-  `/api/v2/addons/:name/ui/*` now sets `Cache-Control: no-cache` (overriding a missing or upstream
-  value; revalidation by `ETag`/`Last-Modified`); non-HTML responses (JSON/assets) are unchanged.
+  showing the stale (broken) panel until a hard reload. For `content-type: text/html…`
+  (and `application/xhtml+xml`) the proxy `/api/v2/addons/:name/ui/*` now sets
+  `Cache-Control: no-cache` (revalidation by `ETag`/`Last-Modified`) unless upstream sent
+  `no-store`/`private` — such values are kept as is (never weakened); non-HTML responses
+  (JSON/assets) are unchanged.
 
 ## [0.14.12] — 2026-12-30
 

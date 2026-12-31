@@ -180,7 +180,7 @@ describe('панельный токен и CORS прокси UI-панели а�
     expect(Object.keys(body).sort()).toEqual(['expiresAt', 'token']);
     expect(res.headers.get('set-cookie')).toBe(
       `synth_addon_ui=${body.token}; Path=/api/v2/addons/synth-media/ui; ` +
-        'Max-Age=3600; HttpOnly; SameSite=None; Secure',
+        'Max-Age=3600; HttpOnly; SameSite=None; Secure; Partitioned',
     );
   });
 
@@ -199,7 +199,7 @@ describe('панельный токен и CORS прокси UI-панели а�
     expect(body.expiresAt).toBe('2026-01-01T00:02:00.000Z');
     expect(res.headers.get('set-cookie')).toBe(
       `synth_addon_ui=${body.token}; Path=/api/v2/addons/synth-media/ui; ` +
-        'Max-Age=120; HttpOnly; SameSite=None; Secure',
+        'Max-Age=120; HttpOnly; SameSite=None; Secure; Partitioned',
     );
   });
 
@@ -478,6 +478,44 @@ describe('панельный токен и CORS прокси UI-панели а�
     });
     expect(res.status).toBe(401);
     expect(calls).toHaveLength(0);
+  });
+
+  it('панельная cookie + явный чужой Origin → 401, upstream не вызван; Origin: null/без Origin → 200', async () => {
+    const app = createPanelApp(
+      { id: 'u1', username: 'developer', roles: ['USER'] },
+      {},
+      { cookieOnlyAuth: true },
+    );
+    const { token } = await issueToken(app);
+    calls = [];
+
+    // Чужой Origin: cookie не аутентифицирует (кросс-сайтовый CSRF) → штатный guard → 401.
+    for (const method of ['GET', 'HEAD']) {
+      const res = await app.request('/api/v2/addons/synth-media/ui/page', {
+        method,
+        headers: { cookie: `synth_addon_ui=${token}`, origin: 'https://evil.example' },
+      });
+      expect(res.status, method).toBe(401);
+    }
+    expect(calls).toHaveLength(0);
+
+    // Разрешены только «без Origin» и `Origin: null` (sandboxed-iframe).
+    const nullOrigin = await app.request('/api/v2/addons/synth-media/ui/page', {
+      headers: { cookie: `synth_addon_ui=${token}`, origin: 'null' },
+    });
+    expect(nullOrigin.status).toBe(200);
+    expect(nullOrigin.headers.get('access-control-allow-origin')).toBe('null');
+    const noOrigin = await app.request('/api/v2/addons/synth-media/ui/page', {
+      headers: { cookie: `synth_addon_ui=${token}` },
+    });
+    expect(noOrigin.status).toBe(200);
+    expect(calls).toHaveLength(2);
+    // Панельный Bearer от Origin не зависит.
+    const evilBearer = await app.request('/api/v2/addons/synth-media/ui/page', {
+      headers: { authorization: `Bearer ${token}`, origin: 'https://evil.example' },
+    });
+    expect(evilBearer.status).toBe(200);
+    expect(calls).toHaveLength(3);
   });
 
   it('Origin: null + панельная cookie → 200 с CORS-заголовками без Allow-Credentials', async () => {

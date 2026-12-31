@@ -500,11 +500,12 @@ export function createAddonUiRoutes(
    * панельный токен — fail-closed 401, без отката на cookie.
    *
    * Cookie `synth_addon_ui` (тот же панельный токен) принимается только для
-   * `GET`/`HEAD`: подзапросы (`script`/`css`/`img`) и навигации-ссылки
-   * sandboxed-iframe несут её вместо Bearer. Протухшая/битая/чужая cookie не
-   * 401 — запрос проваливается в штатный `guard` (cookie-сессия Synth), чтобы
-   * не ломать валидную сессионную навигацию. Мутации — только Bearer или
-   * сессия.
+   * `GET`/`HEAD` **и только без `Origin` либо с `Origin: null`** (подзапросы и
+   * навигации sandboxed-iframe `Origin` не шлют, fetch из opaque-origin шлёт
+   * `Origin: null`; явный чужой `Origin` — кросс-сайтовый запрос, cookie не
+   * аутентифицирует). Протухшая/битая/чужая cookie не 401 — запрос
+   * проваливается в штатный `guard` (cookie-сессия Synth), чтобы не ломать
+   * валидную сессионную навигацию. Мутации — только Bearer или сессия.
    */
   const proxyGuard: Middleware = createMiddleware(async (c, next) => {
     const authorization = c.req.header('authorization');
@@ -515,7 +516,10 @@ export function createAddonUiRoutes(
       return;
     }
     const method = c.req.method.toUpperCase();
-    if (method === 'GET' || method === 'HEAD') {
+    // CSRF: cookie — только без `Origin` (навигации/подзапросы) или `Origin: null`.
+    const origin = c.req.header('origin');
+    const cookieOriginOk = origin === undefined || origin === '' || origin === 'null';
+    if ((method === 'GET' || method === 'HEAD') && cookieOriginOk) {
       const cookieToken = parseAddonUiCookie(c.req.header('cookie'));
       if (cookieToken && applyPanelToken(c, cookieToken)) {
         await next();
@@ -674,17 +678,20 @@ export function createAddonUiRoutes(
       if (lower === 'location') continue;
       responseHeaders.append(key, value);
     }
-    // HTML-документ панели: `Cache-Control: no-cache` (перекрывая отсутствие или
-    // значение upstream). У статики аддона бывают `ETag`/`Last-Modified`, но нет
-    // `Cache-Control` — браузер кэширует `index.html` эвристически и после
-    // обновления аддона показывает старую (сломанную) панель до hard reload.
-    // `no-cache` заставляет ревалидировать по `ETag`/`Last-Modified` и получать
-    // новую версию сразу; не-HTML ответы не трогаем.
+    // HTML-документ панели: `Cache-Control: no-cache`, если upstream не запретил
+    // кэш сильнее (`no-store`/`private` сохраняем как есть — не ослабляем).
+    // Статика аддона отдаёт `ETag`/`Last-Modified` без `Cache-Control` — браузер
+    // кэширует `index.html` эвристически и после обновления аддона показывает
+    // старую (сломанную) панель до hard reload; `no-cache` заставляет
+    // ревалидировать по валидаторам; не-HTML ответы не трогаем.
     const contentType = (upstream.headers.get('content-type') ?? '')
       .split(';')[0]
       ?.trim()
       .toLowerCase();
-    if (contentType === 'text/html') responseHeaders.set('cache-control', 'no-cache');
+    const isHtmlDoc = contentType === 'text/html' || contentType === 'application/xhtml+xml';
+    const upstreamCacheControl = (upstream.headers.get('cache-control') ?? '').toLowerCase();
+    const upstreamNoCache = /(?:^|[\s,;])(no-store|private)(?:$|[\s,;=])/.test(upstreamCacheControl);
+    if (isHtmlDoc && !upstreamNoCache) responseHeaders.set('cache-control', 'no-cache');
     const csp = upstream.headers.get('content-security-policy');
     if (csp) {
       const filtered = stripFrameAncestors(csp);

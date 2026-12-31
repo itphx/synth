@@ -55,8 +55,8 @@ export function isAddonUiNullOrigin(c: Context): boolean {
  * не общий fail-closed гейт приложения: прокси UI-панели + панельный токен
  * (`Authorization: Bearer synth_uipt_…`) либо `Origin: null` (CORS-preflight
  * и 401 с CORS-заголовками), либо панельная cookie `synth_addon_ui` на
- * `GET`/`HEAD` (подзапросы и навигации sandboxed-iframe). Всё остальное —
- * обычный гейт.
+ * `GET`/`HEAD` без `Origin` или с `Origin: null` (подзапросы и навигации
+ * sandboxed-iframe). Всё остальное — обычный гейт.
  */
 export function isAddonUiDeferredAuthRequest(
   method: string,
@@ -73,7 +73,11 @@ export function isAddonUiDeferredAuthRequest(
   const upper = method.toUpperCase();
   if (upper === 'OPTIONS') return origin === 'null';
   if (origin === 'null' || hasAddonUiPanelToken(authorization)) return true;
-  return (upper === 'GET' || upper === 'HEAD') && hasAddonUiCookie(cookie);
+  // Панельная cookie аутентифицирует только без `Origin` или с `Origin: null`:
+  // явный чужой `Origin` — кросс-сайтовый запрос (CSRF), гейт не откладывается
+  // → обычный `requireAuth` → 401.
+  const cookieOriginOk = origin === undefined || origin === '' || origin === 'null';
+  return (upper === 'GET' || upper === 'HEAD') && cookieOriginOk && hasAddonUiCookie(cookie);
 }
 
 /** В заголовке `Cookie` есть панельная cookie `synth_addon_ui`? */

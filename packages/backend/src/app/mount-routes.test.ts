@@ -273,6 +273,30 @@ describe('backend: контракт монтирования роутов (mount
     }
   });
 
+  it('панельная cookie не открывает чужой маршрут и отклоняется при явном чужом Origin', async () => {
+    // Литерал capability-токена собирается в рантайме (secret-scan).
+    const cookie = `synth_addon_ui=${['synth', 'uipt', 'probe'].join('_')}`;
+    const elsewhere = await req('/api/v2/sessions', { headers: { cookie } });
+    expect(elsewhere.status).toBe(401);
+    // Прокси-путь с чужим Origin: отложенной аутентификации нет → штатный гейт → 401.
+    const evil = await req('/api/v2/addons/synth-media/ui/index.html', {
+      headers: { cookie, origin: 'https://evil.example' },
+    });
+    expect(evil.status).toBe(401);
+    // Контроль границы отложенной аутентификации: preflight с `Origin: null` гейт
+    // откладывает фабрике аддонов (204), с чужим Origin — штатный гейт (401).
+    const preflightNull = await req('/api/v2/addons/synth-media/ui/index.html', {
+      method: 'OPTIONS',
+      headers: { origin: 'null' },
+    });
+    expect(preflightNull.status).toBe(204);
+    const preflightEvil = await req('/api/v2/addons/synth-media/ui/index.html', {
+      method: 'OPTIONS',
+      headers: { origin: 'https://evil.example' },
+    });
+    expect(preflightEvil.status).toBe(401);
+  });
+
   it('мутации без креды не выполняются (401/403)', async () => {
     const mutations: Array<{ method: string; path: string; body: unknown }> = [
       { method: 'POST', path: '/api/v2/sessions', body: { name: 'x' } },

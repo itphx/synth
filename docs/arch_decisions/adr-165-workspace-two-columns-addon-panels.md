@@ -160,11 +160,28 @@ Synth) или открыт как самостоятельный сайт/чер
    `synth_uipt_…`, TTL 3600 с, in-memory; привязан к паку из пути и пользователю; выдаётся
    по cookie-сессии; прокси принимает его как `Authorization: Bearer` с CORS только для
    `Origin: null` и без `Access-Control-Allow-Credentials`, а для `GET`/`HEAD`-подзапросов
-   и навигаций — той же панельной cookie `synth_addon_ui`, `HttpOnly; Secure; SameSite=None`,
-   с `Path` строго на прокси пака и TTL токена). Токен ходит мостом
+   и навигаций — той же панельной cookie `synth_addon_ui`, `HttpOnly; Secure; SameSite=None;
+   Partitioned`, с `Path` строго на прокси пака и TTL токена). Токен ходит мостом
    (`synth:context.token`) и продлевается до истечения (`sendContext()`); при этом
    `targetOrigin: '*'` (opaque origin не задаётся), а граница на приёме сообщений —
    обязательный `event.source === iframe.contentWindow` плюс сам `sandbox`.
+   **CSRF-модель панельной cookie.** `SameSite=None` нужен, чтобы cookie уходила в
+   подзапросах sandboxed-iframe (opaque origin — «кросс-сайт» для браузера), поэтому
+   одного `SameSite` мало. Защита двухслойная: (1) `Partitioned` (CHIPS) — кука привязана
+   к top-level site Synth, сторонний сайт своей партиции не имеет и в его запросе cookie не
+   получит (закрывает blind CSRF через обычную страницу); (2) cookie-аутентификация прокси
+   принимается только **без `Origin` или с `Origin: null`** (подзапросы и навигации iframe
+   `Origin` не шлют, fetch из opaque-origin шлёт `Origin: null`), а при явном чужом `Origin`
+   cookie не аутентифицирует — запрос уходит в штатный `guard` (401); тот же фильтр стоит в
+   отложенном гейте приложения (`isAddonUiDeferredAuthRequest`). Мутации cookie не принимают
+   вовсе (только `Authorization: Bearer synth_uipt_…` или cookie-сессия). Остаточный риск —
+   **blind CSRF при state-changing `GET` в аддоне**: собственная страница Synth-аддона
+   (Origin этой же панели — то есть сам одобренный аддон) может инициировать `GET` к своему
+   прокси с валидной cookie; но это тот же субъект, что уже имеет панельный токен и
+   `X-Synth-User` (доверие «пакет одобрен ADMIN»), а сторонний сайт такую cookie не получит
+   (CHIPS). Риск принят: он не расширяет возможности одобренного кода, а `GET`-мутации
+   панельного API аддон волен запретить сам; ужесточение (только `POST` для мутаций)
+   оставлено на контракт аддонов.
    Остаточный риск — доверие «пакет установлен и одобрен ADMIN»: одобренный код аддона
    видит то, что ему отдал прокси (свой UI, `X-Synth-User`/`X-Synth-Roles`, свой токен
    пака) и может обращаться к API Synth с **панельным токеном** (он даёт тот же уровень
@@ -219,7 +236,8 @@ Synth) или открыт как самостоятельный сайт/чер
   `synth:context` — `host`, `embedded`, `base`, `hostVersion?`, `token?`), `types/egress.ts` (scope `addons`).
 - `core`: `server/routes/addon-ui.ts` (прокси, `mountAddonUiRoutes`; `GET /addons/ui-catalog` —
   `singleTab` в `AddonUiCatalogPack`; `POST /:name/ui-session`; `proxyGuard` — cookie **или**
-  панельный токен; проекция service-key на прокси и `ui-session`; строгий
+  панельный токен (cookie — только без `Origin` или с `Origin: null`); HTML-документ прокси —
+  `Cache-Control: no-cache`, если upstream не дал `no-store`/`private`; проекция service-key на прокси и `ui-session`; строгий
   `rewriteAddonLocation` → 502; нормализация остатка пути до неподвижной точки),
   `server/routes/addon-ui-tokens.ts` (in-memory `Map` панельных токенов `synth_uipt_…`,
   TTL 3600 с, привязка к паку/пользователю, предел 5000 записей),
@@ -306,3 +324,9 @@ Synth) или открыт как самостоятельный сайт/чер
   `docs/contract.md` §4.2, + EN): панель запрашивает прокси с панельным токеном
   (`Authorization: Bearer synth_uipt_…`, `credentials: 'omit'`), получает его из
   `synth:context.token`; `synth-slides`/`synth-media` переведены на этот контракт.
+- 2026-12-31 — аудит 0.14.12, находки MEDIUM-1/LOW-2 (закрыты в рабочем дереве релиза):
+  панельная cookie `synth_addon_ui` получила `Partitioned` (CHIPS) и принимается только без
+  `Origin` или с `Origin: null` (явный чужой `Origin` → cookie не аутентифицирует → штатный
+  `guard` → 401; тот же фильтр в `isAddonUiDeferredAuthRequest`); HTML-документ прокси получает
+  `Cache-Control: no-cache` только если upstream не прислал `no-store`/`private`
+  (`text/html` и `application/xhtml+xml`).

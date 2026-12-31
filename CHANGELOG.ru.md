@@ -34,13 +34,18 @@
   401. Мутации — только `Authorization: Bearer synth_uipt_…` или cookie-сессия; протухшая/битая
   панельная cookie не 401 сама по себе, а проваливается в штатный `guard` (cookie-сессия Synth);
   невалидный Bearer панельного токена — по-прежнему fail-closed 401. CORS не меняется
-  (`Access-Control-Allow-Credentials` не ставится).
+  (`Access-Control-Allow-Credentials` не ставится). **Защита от кросс-сайтового CSRF:** панельная
+  cookie получила `Partitioned` (CHIPS — кука привязана к top-level site Synth, чужая страница её
+  не получит), а cookie-аутентификация прокси принимается только без `Origin` или с
+  `Origin: null` — при явном чужом `Origin` cookie не аутентифицирует и запрос уходит в штатный
+  `guard` (401); мутации cookie по-прежнему не принимают, `Authorization: Bearer` не меняется.
 - **Прокси UI-панелей аддонов: HTML-документ панели отдаётся с `Cache-Control: no-cache`.**
   Статика аддонов (например, synth-media nginx) отдаёт `ETag`/`Last-Modified`, но без
   `Cache-Control` — браузер кэшировал `index.html` эвристически и после обновления аддона
   показывал старую (сломанную) панель до hard reload. Теперь для `content-type: text/html…`
-  прокси `/api/v2/addons/:name/ui/*` выставляет `Cache-Control: no-cache` (перекрывая
-  отсутствие/значение upstream; ревалидация по `ETag`/`Last-Modified`), не-HTML ответы
+  (и `application/xhtml+xml`) прокси `/api/v2/addons/:name/ui/*` выставляет `Cache-Control:
+  no-cache` (ревалидация по `ETag`/`Last-Modified`), если upstream не прислал `no-store`/`private`
+  — такие значения сохраняются как есть (не ослабляются); не-HTML ответы
   (JSON/ассеты) не меняются.
 
 ## [0.14.12] — 2026-12-30

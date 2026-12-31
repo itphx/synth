@@ -263,7 +263,7 @@
     "packages/core/src/security/proxy-dispatcher.test.ts": 912,
     "packages/core/src/security/rotate.test.ts": 915,
     "packages/core/src/server/app.remote.test.ts": 1331,
-    "packages/core/src/server/routes/addon-ui.test.ts": 852,
+    "packages/core/src/server/routes/addon-ui.test.ts": 886,
     "packages/core/src/server/routes/agents.test.ts": 1202,
     "packages/core/src/server/routes/attachments.routes.test.ts": 1082,
     "packages/core/src/server/routes/auth.test.ts": 1114,

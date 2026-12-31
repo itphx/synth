@@ -134,8 +134,13 @@ export function buildAddonUiCookiePath(packName: string): string {
 }
 
 /**
- * `Set-Cookie` панельного токена: `HttpOnly; SameSite=None; Secure`, `Path` —
- * строго прокси этого пака, `Max-Age` = TTL токена (тот же, что у записи store).
+ * `Set-Cookie` панельного токена: `HttpOnly; SameSite=None; Secure;
+ * Partitioned`, `Path` — строго прокси этого пака, `Max-Age` = TTL токена (тот
+ * же, что у записи store).
+ *
+ * `Partitioned` (CHIPS): кука привязана к top-level site Synth; сторонний сайт
+ * своей партиции не имеет — его кросс-сайтовый запрос (`SameSite=None`) эту
+ * cookie не получит. Закрывает кросс-сайтовый CSRF через панельную cookie.
  */
 export function serializeAddonUiCookie(
   packName: string,
@@ -144,7 +149,7 @@ export function serializeAddonUiCookie(
 ): string {
   const path = buildAddonUiCookiePath(packName);
   const maxAge = Math.max(0, Math.floor(ttlSeconds));
-  return `${ADDON_UI_COOKIE_NAME}=${token}; Path=${path}; Max-Age=${maxAge}; HttpOnly; SameSite=None; Secure`;
+  return `${ADDON_UI_COOKIE_NAME}=${token}; Path=${path}; Max-Age=${maxAge}; HttpOnly; SameSite=None; Secure; Partitioned`;
 }
 
 /**

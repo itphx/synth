@@ -404,6 +404,40 @@ describe('createAddonUiRoutes — прокси UI-панелей аддонов 
     expect(res.headers.get('cache-control')).toBe('no-cache');
   });
 
+  it('HTML-документ панели: upstream `no-store`/`private` сохраняется как есть (не ослабляется)', async () => {
+    await packs.save(installation());
+    for (const upstreamCc of ['private, no-store', 'no-store', 'private', 'max-age=0, private']) {
+      const app = createApp({
+        fetchImpl: stubFetch(
+          () =>
+            new Response('<!doctype html>', {
+              status: 200,
+              headers: { 'content-type': 'text/html', 'cache-control': upstreamCc },
+            }),
+        ),
+      });
+      const res = await app.request('/api/v2/addons/synth-media/ui/index.html');
+      expect(res.status, upstreamCc).toBe(200);
+      expect(res.headers.get('cache-control'), upstreamCc).toBe(upstreamCc);
+    }
+  });
+
+  it('HTML-тип `application/xhtml+xml` тоже получает no-cache; upstream max-age перекрывается', async () => {
+    await packs.save(installation());
+    const xhtml = createApp({
+      fetchImpl: stubFetch(
+        () =>
+          new Response('<html/>', {
+            status: 200,
+            headers: { 'content-type': 'application/xhtml+xml; charset=utf-8', 'cache-control': 'max-age=60' },
+          }),
+      ),
+    });
+    const res = await xhtml.request('/api/v2/addons/synth-media/ui/index.xhtml');
+    expect(res.status).toBe(200);
+    expect(res.headers.get('cache-control')).toBe('no-cache');
+  });
+
   it('не-HTML ответ (JSON/ассет): Cache-Control не добавляется и upstream-значение сохраняется', async () => {
     await packs.save(installation());
     const app = createApp({
