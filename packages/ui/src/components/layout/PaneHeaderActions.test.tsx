@@ -44,6 +44,29 @@ import { useUserSettingsStore } from '@/stores/userSettingsStore'
 
 const roots: Array<{ root: Root; container: HTMLElement }> = []
 
+type MediaListener = () => void
+const media = { phone: false, tablet: false }
+const listeners = new Set<MediaListener>()
+
+/** Мок `matchMedia` для device-зон (`useDevice`): телефон / планшет / десктоп. */
+function installMatchMedia(): void {
+  const matchMedia = (query: string) => ({
+    media: query,
+    matches: query.includes('max-width: 768px')
+      ? media.phone
+      : query.includes('(min-width: 769px)')
+        ? media.tablet
+        : false,
+    onchange: null,
+    addEventListener: (_type: 'change', listener: MediaListener) => listeners.add(listener),
+    removeEventListener: (_type: 'change', listener: MediaListener) => listeners.delete(listener),
+    addListener: (listener: MediaListener) => listeners.add(listener),
+    removeListener: (listener: MediaListener) => listeners.delete(listener),
+    dispatchEvent: () => false,
+  })
+  Object.defineProperty(window, 'matchMedia', { configurable: true, value: matchMedia })
+}
+
 async function iconMarkup(name: IconName): Promise<string> {
   const container = document.createElement('div')
   document.body.appendChild(container)
@@ -126,6 +149,9 @@ function button(container: HTMLElement, action: string): HTMLButtonElement {
 }
 
 beforeEach(() => {
+  media.phone = false
+  media.tablet = false
+  listeners.clear()
   usePacksStore.setState({
     packs: null,
     status: 'idle',
@@ -150,6 +176,8 @@ afterEach(async () => {
     container.remove()
   }
   document.body.innerHTML = ''
+  delete (window as unknown as { matchMedia?: unknown }).matchMedia
+  listeners.clear()
   vi.clearAllMocks()
 })
 
@@ -313,5 +341,62 @@ describe('PaneHeaderActions — иконки и клики pane-expand / pane-fu
     expect(useUIStore.getState().centerExpandedPaneId).toBe('pane-2')
     expect(button(first, 'pane-expand').getAttribute('aria-pressed')).toBe('false')
     expect(button(second, 'pane-expand').getAttribute('aria-pressed')).toBe('true')
+  })
+})
+
+describe('PaneHeaderActions — мобильный режим (телефон и планшет, ось column)', () => {
+  it('телефон, одна секция: только split-pane-column и pane-fullscreen', async () => {
+    media.phone = true
+    installMatchMedia()
+    const container = await renderTabs('pane-1')
+
+    expect(actions(container)).toEqual(['split-pane-column', 'pane-fullscreen'])
+    expect(button(container, 'split-pane')).toBeNull()
+    expect(button(container, 'split-pane-column').disabled).toBe(false)
+  })
+
+  it('телефон, две секции, вторая: pane-expand, pane-fullscreen, close-pane; без toggle-pane-axis', async () => {
+    twoPanes()
+    media.phone = true
+    installMatchMedia()
+    const container = await renderTabs('pane-2')
+
+    expect(actions(container)).toEqual(['pane-expand', 'pane-fullscreen', 'close-pane'])
+    expect(button(container, 'toggle-pane-axis')).toBeNull()
+    // Ось на мобильном — column: иконка expand — вверх/вниз.
+    expect(button(container, 'pane-expand').innerHTML).toBe(
+      await iconMarkup('expand-up-down-line'),
+    )
+  })
+
+  it('телефон, две секции, первая: pane-expand, pane-fullscreen (без переключателя оси)', async () => {
+    twoPanes()
+    media.phone = true
+    installMatchMedia()
+    const container = await renderTabs('pane-1')
+
+    expect(actions(container)).toEqual(['pane-expand', 'pane-fullscreen'])
+    expect(button(container, 'toggle-pane-axis')).toBeNull()
+    expect(button(container, 'pane-expand').innerHTML).toBe(
+      await iconMarkup('expand-up-down-line'),
+    )
+  })
+
+  it('планшет: то же самое — ось column, без toggle-pane-axis и без split-pane', async () => {
+    media.tablet = true
+    installMatchMedia()
+    const one = await renderTabs('pane-1')
+    expect(actions(one)).toEqual(['split-pane-column', 'pane-fullscreen'])
+    expect(button(one, 'split-pane')).toBeNull()
+
+    await act(async () => {
+      twoPanes()
+    })
+    const second = await renderTabs('pane-2')
+    expect(actions(second)).toEqual(['pane-expand', 'pane-fullscreen', 'close-pane'])
+    expect(button(second, 'toggle-pane-axis')).toBeNull()
+    expect(button(second, 'pane-expand').innerHTML).toBe(
+      await iconMarkup('expand-up-down-line'),
+    )
   })
 })

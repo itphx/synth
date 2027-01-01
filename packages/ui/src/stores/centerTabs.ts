@@ -6,6 +6,7 @@
 // (на него завязаны Header, правая панель, левая панель, транспорт и т.д.).
 
 import type { FileViewMode } from '@/lib/fileTabs'
+import type { DeviceType } from '@/lib/device'
 
 export type CenterTabType =
   | 'chat'
@@ -132,6 +133,23 @@ export function clampCenterPaneRatio(ratio: unknown): number {
 /** Ось раскладки: только `row`/`column`, остальное — дефолт `row`. */
 export function normalizeCenterPaneAxis(axis: unknown): CenterPaneAxis {
   return axis === 'column' ? 'column' : DEFAULT_CENTER_PANE_AXIS
+}
+
+/**
+ * Мобильный режим раскладки секций: телефон и планшет (`deviceType !== 'desktop'`,
+ * < 1200 px). На мобильном секции — только стопкой (решение владельца 2026-12-31).
+ */
+export function isMobileLayout(deviceType: DeviceType): boolean {
+  return deviceType !== 'desktop'
+}
+
+/**
+ * Эффективная ось раскладки двух секций: на десктопе — сохранённая в сторе,
+ * на мобильном — всегда `column` (стопка). Сохранённое значение не перезаписываем —
+ * на мобильном оно просто не применяется.
+ */
+export function effectivePaneAxis(axis: CenterPaneAxis, deviceType: DeviceType): CenterPaneAxis {
+  return isMobileLayout(deviceType) ? 'column' : normalizeCenterPaneAxis(axis)
 }
 
 export function createDefaultCenterPane(): CenterPane {

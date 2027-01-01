@@ -2302,7 +2302,6 @@ export const dict = {
   'center.paneCollapse': 'Restore split',
   'center.paneFullscreen': 'Fullscreen',
   'center.exitFullscreen': 'Exit fullscreen',
-  'center.paneSwitcher': 'Section',
   'center.tab.viewing': 'Viewing: {title}',
   'center.tab.editing': 'Editing: {title}',
   'center.tabTooltip.chat': 'Chat "{title}" — {project}',

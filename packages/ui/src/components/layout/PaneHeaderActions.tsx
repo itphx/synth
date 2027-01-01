@@ -3,9 +3,13 @@
 //
 // Вынесено отдельным компонентом, чтобы не раздувать `CenterTabs` (бюджет
 // размера, ADR-095) и держать состав кнопок по режимам в одном месте.
+// Мобильный режим (телефон и планшет): раскладка только стопкой (ось `column`),
+// переключателя оси нет, из разделения — только «Разделить по горизонтали».
 
+import { useDevice } from '@/hooks/useDevice'
 import { useI18n } from '@/lib/i18n'
 import { cn } from '@/lib/utils'
+import { effectivePaneAxis, isMobileLayout } from '@/stores/centerTabs'
 import { useUIStore } from '@/stores/useUIStore'
 import { Icon, type IconName } from '../icon/Icon'
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip'
@@ -66,17 +70,21 @@ interface PaneHeaderActionsProps {
   paneIndex: number
   /** В раскладке две секции (включая режим «временно расширена»). */
   twoPanes: boolean
-  /** Можно ли разделить секцию (одна секция, ≥2 вкладок, хватает места). */
-  canSplit: boolean
+  /** Можно ли разделить по вертикали (ось `row`): ≥2 вкладок и хватает ширины. */
+  canSplitRow: boolean
+  /** Можно ли разделить по горизонтали (ось `column`): ≥2 вкладок и хватает высоты. */
+  canSplitColumn: boolean
 }
 
 export function PaneHeaderActions({
   paneId,
   paneIndex,
   twoPanes,
-  canSplit,
+  canSplitRow,
+  canSplitColumn,
 }: PaneHeaderActionsProps) {
   const { t } = useI18n()
+  const { deviceType } = useDevice()
   const centerPaneAxis = useUIStore((s) => s.centerPaneAxis)
   const expandedPaneId = useUIStore((s) => s.centerExpandedPaneId)
   const closePane = useUIStore((s) => s.closePane)
@@ -85,8 +93,10 @@ export function PaneHeaderActions({
   const togglePaneExpanded = useUIStore((s) => s.togglePaneExpanded)
   const togglePaneFullscreen = useUIStore((s) => s.togglePaneFullscreen)
 
+  const mobile = isMobileLayout(deviceType)
+  const axis = effectivePaneAxis(centerPaneAxis, deviceType)
   const expanded = twoPanes && expandedPaneId === paneId
-  const axisHorizontal = centerPaneAxis === 'row'
+  const axisHorizontal = axis === 'row'
   const expandIcon: IconName = expanded
     ? axisHorizontal
       ? 'contract-left-right-line'
@@ -99,39 +109,27 @@ export function PaneHeaderActions({
     <div className="ml-1 flex shrink-0 items-center gap-0.5">
       {twoPanes ? (
         <>
-          {paneIndex > 0 && (
-            <>
-              <HeaderButton
-                action="toggle-pane-axis"
-                icon={axisHorizontal ? 'layout-row-fill' : 'layout-column-fill'}
-                label={t(
-                  axisHorizontal ? 'center.paneAxisToColumn' : 'center.paneAxisToRow',
-                )}
-                onClick={() =>
-                  setCenterPaneAxis(centerPaneAxis === 'column' ? 'row' : 'column')
-                }
-                className={BUTTON_IDLE}
-              />
-              <HeaderButton
-                action="pane-expand"
-                icon={expandIcon}
-                label={t(expanded ? 'center.paneCollapse' : 'center.paneExpand')}
-                pressed={expanded}
-                onClick={() => togglePaneExpanded(paneId)}
-                className={expanded ? BUTTON_ACTIVE : BUTTON_IDLE}
-              />
-            </>
-          )}
-          {paneIndex === 0 && (
+          {paneIndex > 0 && !mobile && (
             <HeaderButton
-              action="pane-expand"
-              icon={expandIcon}
-              label={t(expanded ? 'center.paneCollapse' : 'center.paneExpand')}
-              pressed={expanded}
-              onClick={() => togglePaneExpanded(paneId)}
-              className={expanded ? BUTTON_ACTIVE : BUTTON_IDLE}
+              action="toggle-pane-axis"
+              icon={axisHorizontal ? 'layout-row-fill' : 'layout-column-fill'}
+              label={t(
+                axisHorizontal ? 'center.paneAxisToColumn' : 'center.paneAxisToRow',
+              )}
+              onClick={() =>
+                setCenterPaneAxis(centerPaneAxis === 'column' ? 'row' : 'column')
+              }
+              className={BUTTON_IDLE}
             />
           )}
+          <HeaderButton
+            action="pane-expand"
+            icon={expandIcon}
+            label={t(expanded ? 'center.paneCollapse' : 'center.paneExpand')}
+            pressed={expanded}
+            onClick={() => togglePaneExpanded(paneId)}
+            className={expanded ? BUTTON_ACTIVE : BUTTON_IDLE}
+          />
           <HeaderButton
             action="pane-fullscreen"
             icon="fullscreen"
@@ -151,23 +149,25 @@ export function PaneHeaderActions({
         </>
       ) : (
         <>
-          <HeaderButton
-            action="split-pane"
-            icon="layout-column-fill"
-            label={t('center.splitPane')}
-            tooltip={canSplit ? t('center.splitPane') : t('center.splitPaneHint')}
-            disabled={!canSplit}
-            onClick={() => splitPane()}
-            className={canSplit ? BUTTON_IDLE : BUTTON_DISABLED}
-          />
+          {!mobile && (
+            <HeaderButton
+              action="split-pane"
+              icon="layout-column-fill"
+              label={t('center.splitPane')}
+              tooltip={canSplitRow ? t('center.splitPane') : t('center.splitPaneHint')}
+              disabled={!canSplitRow}
+              onClick={() => splitPane()}
+              className={canSplitRow ? BUTTON_IDLE : BUTTON_DISABLED}
+            />
+          )}
           <HeaderButton
             action="split-pane-column"
             icon="layout-row-fill"
             label={t('center.splitPaneHorizontal')}
-            tooltip={canSplit ? t('center.splitPaneHorizontal') : t('center.splitPaneHint')}
-            disabled={!canSplit}
+            tooltip={canSplitColumn ? t('center.splitPaneHorizontal') : t('center.splitPaneHint')}
+            disabled={!canSplitColumn}
             onClick={() => splitPane(undefined, 'column')}
-            className={canSplit ? BUTTON_IDLE : BUTTON_DISABLED}
+            className={canSplitColumn ? BUTTON_IDLE : BUTTON_DISABLED}
           />
           <HeaderButton
             action="pane-fullscreen"

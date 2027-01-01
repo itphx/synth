@@ -15,7 +15,7 @@ import { resolveIconName, resolveIconColor } from '@/lib/entityIcon'
 import { fileIconName } from '@/lib/fileIcon'
 import { buildStatusIndex, dirStatus, fileStatus } from '@/lib/gitStatus'
 import { openFileDiffTab, openFileTab, fileViewerTab } from '@/lib/fileTabs'
-import { otherPaneSide } from '@/stores/centerTabs'
+import { effectivePaneAxis, otherPaneSide } from '@/stores/centerTabs'
 import { centerPaneOpenItems } from '@/lib/centerPaneMenu'
 import type { GitStatusEntry } from '@/lib/gitStatus'
 import { TreeNode, TreeChildren, TreeContainer } from '@/components/tree'
@@ -40,7 +40,7 @@ export function FilesTab() {
   const { t } = useI18n()
   const { notify } = useNotification()
   const projects = useProjectsStore(s => s.projects)
-  const { isTouch } = useDevice()
+  const { isTouch, deviceType } = useDevice()
   const treesByProject = useFilesStore(s => s.treesByProject)
   const loadFileTree = useFilesStore(s => s.loadFileTree)
   const loadSubDirectory = useFilesStore(s => s.loadSubDirectory)
@@ -514,7 +514,8 @@ export function FilesTab() {
     // PROP-165: перенос вкладки файла в соседнюю секцию/вниз — только для файла.
     if (!isDir) {
       const tab = fileViewerTab({ projectId, filePath: entry.path })
-      entryContextItems.unshift(...centerPaneOpenItems(t, centerPaneAxis, moveSide, () => useUIStore.getState().openInOtherPane(tab), () => useUIStore.getState().openInOtherPane(tab, { axis: 'column' })))
+      const paneAxis = effectivePaneAxis(centerPaneAxis, deviceType)
+      entryContextItems.unshift(...centerPaneOpenItems(t, paneAxis, moveSide, () => useUIStore.getState().openInOtherPane(tab, { axis: paneAxis }), () => useUIStore.getState().openInOtherPane(tab, { axis: 'column' })))
     }
 
     // Отслеживаемый изменённый файл: быстрый переход к его diff. У untracked/

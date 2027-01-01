@@ -40,13 +40,17 @@ import { useUIStore, type CenterTab } from '@/stores/useUIStore'
 const roots: Array<{ root: Root; container: HTMLElement }> = []
 
 type Listener = () => void
-const media = { phone: false }
+const media = { phone: false, tablet: false }
 const listeners = new Set<Listener>()
 
 function installMatchMedia(): void {
   const matchMedia = (query: string) => ({
     media: query,
-    matches: query.includes('max-width: 768px') ? media.phone : false,
+    matches: query.includes('max-width: 768px')
+      ? media.phone
+      : query.includes('(min-width: 769px)')
+        ? media.tablet
+        : false,
     onchange: null,
     addEventListener: (_type: 'change', listener: Listener) => listeners.add(listener),
     removeEventListener: (_type: 'change', listener: Listener) => listeners.delete(listener),
@@ -122,18 +126,9 @@ function setOnePane(): void {
   })
 }
 
-function pointer(type: string, x: number, y: number): PointerEvent {
-  return new PointerEvent(type, {
-    bubbles: true,
-    pointerId: 1,
-    pointerType: 'touch',
-    clientX: x,
-    clientY: y,
-  })
-}
-
 beforeEach(() => {
   media.phone = false
+  media.tablet = false
   listeners.clear()
   observedWidth = 0
   observedHeight = 0
@@ -266,119 +261,101 @@ describe('CenterWorkspace — раскладка колонок (PROP-165)', () 
   })
 })
 
-describe('CenterWorkspace — мобильный пейджер (PROP-165)', () => {
-  it('на телефоне при двух колонках — пилюли и только активная колонка', async () => {
+describe('CenterWorkspace — мобильный режим: только стопка (ADR-166 §3)', () => {
+  it('телефон, две секции: ось column (стопка), обе секции, разделитель горизонтальный', async () => {
     media.phone = true
-    setTwoPanes()
+    observedWidth = 400
+    observedHeight = 800
+    setTwoPanes() // в сторе сохранена десктопная ось row
     const container = await renderWorkspace()
 
-    const switcher = container.querySelector('[data-pane-switcher]') as HTMLElement
-    expect(switcher).not.toBeNull()
-    const pills = [...switcher.querySelectorAll('[data-pane-pill]')] as HTMLButtonElement[]
-    expect(pills).toHaveLength(2)
-    expect(pills[0].textContent).toContain('Chat A')
-    expect(pills[1].textContent).toContain('Chat B')
-    expect(pills[0].getAttribute('aria-pressed')).toBe('true')
-    expect(pills[1].getAttribute('aria-pressed')).toBe('false')
-
+    const two = container.querySelector('[data-center-two-panes]') as HTMLElement
+    expect(two).not.toBeNull()
+    expect(two.getAttribute('data-pane-axis')).toBe('column')
+    expect(two.getAttribute('data-pane-layout')).toBe('column')
+    expect(two.className).toContain('flex-col')
     expect(container.querySelector('[data-testid="panel-pane-1"]')).not.toBeNull()
-    expect(container.querySelector('[data-testid="panel-pane-2"]')).toBeNull()
+    expect(container.querySelector('[data-testid="panel-pane-2"]')).not.toBeNull()
+
+    const sep = container.querySelector('[role="separator"]') as HTMLElement
+    expect(sep).not.toBeNull()
+    expect(sep.getAttribute('aria-orientation')).toBe('horizontal')
+    expect(sep.className).toContain('cursor-row-resize')
+    // Подсказка переключения оси на мобильном не показывается.
+    expect(sep.getAttribute('title')).toBeNull()
+
+    // Старого мобильного пейджера (пилюли/свайп) нет.
+    expect(container.querySelector('[data-pane-switcher]')).toBeNull()
+    expect(container.querySelector('[data-pane-pill]')).toBeNull()
+    // Сохранённая десктопная ось не перезаписана.
+    expect(useUIStore.getState().centerPaneAxis).toBe('row')
   })
 
-  it('нажатие на пилюлю переключает колонку', async () => {
-    media.phone = true
+  it('планшет, две секции: та же стопка (ось column), вертикального разделителя нет', async () => {
+    media.tablet = true
+    observedWidth = 1000
+    observedHeight = 800
     setTwoPanes()
     const container = await renderWorkspace()
 
-    const pill2 = container.querySelector('[data-pane-pill="pane-2"]') as HTMLButtonElement
-    await act(async () => {
-      pill2.click()
-    })
+    const two = container.querySelector('[data-center-two-panes]') as HTMLElement
+    expect(two).not.toBeNull()
+    expect(two.getAttribute('data-pane-axis')).toBe('column')
+    expect(two.className).toContain('flex-col')
+    expect(container.querySelector('[data-testid="panel-pane-1"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="panel-pane-2"]')).not.toBeNull()
 
-    expect(useUIStore.getState().activePaneId).toBe('pane-2')
-    expect(useUIStore.getState().activeCenterTabId).toBe('b')
+    const sep = container.querySelector('[role="separator"]') as HTMLElement
+    expect(sep.getAttribute('aria-orientation')).toBe('horizontal')
+    expect(sep.className).not.toContain('cursor-col-resize')
+    expect(container.querySelector('[data-pane-switcher]')).toBeNull()
+    expect(useUIStore.getState().centerPaneAxis).toBe('row')
+  })
+
+  it('телефон: двойной клик по разделителю ось в сторе не меняет', async () => {
+    media.phone = true
+    observedWidth = 400
+    observedHeight = 800
+    setTwoPanes()
+    const container = await renderWorkspace()
+    const sep = container.querySelector('[role="separator"]') as HTMLElement
+
+    await act(async () => {
+      sep.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    })
+    await act(async () => {})
+
+    expect(useUIStore.getState().centerPaneAxis).toBe('row')
+    expect(
+      container.querySelector('[data-center-two-panes]')?.getAttribute('data-pane-axis'),
+    ).toBe('column')
+  })
+
+  it('телефон, низкий контейнер (300 px): только активная секция, без переключателя', async () => {
+    media.phone = true
+    observedWidth = 400
+    observedHeight = 300
+    setTwoPanes()
+    useUIStore.setState({ activePaneId: 'pane-2', activeCenterTabId: 'b' })
+    const container = await renderWorkspace()
+
+    expect(container.querySelector('[data-pane-narrow]')).not.toBeNull()
     expect(container.querySelector('[data-testid="panel-pane-2"]')).not.toBeNull()
     expect(container.querySelector('[data-testid="panel-pane-1"]')).toBeNull()
+    expect(container.querySelector('[role="separator"]')).toBeNull()
+    expect(container.querySelector('[data-pane-switcher]')).toBeNull()
+    expect(container.querySelector('[data-pane-pill]')).toBeNull()
+    // Вторая секция не потеряна в состоянии.
+    expect(useUIStore.getState().centerPanes).toHaveLength(2)
   })
 
-  it('свайп влево переключает на следующую колонку, свайп вправо — обратно', async () => {
-    media.phone = true
-    setTwoPanes()
-    const container = await renderWorkspace()
-    const pager = container.querySelector('[data-pane-pager]') as HTMLElement
-
-    await act(async () => {
-      pager.dispatchEvent(pointer('pointerdown', 200, 100))
-      pager.dispatchEvent(pointer('pointermove', 120, 100))
-      pager.dispatchEvent(pointer('pointerup', 120, 100))
-    })
-    expect(useUIStore.getState().activePaneId).toBe('pane-2')
-
-    await act(async () => {
-      pager.dispatchEvent(pointer('pointerdown', 100, 100))
-      pager.dispatchEvent(pointer('pointermove', 180, 100))
-      pager.dispatchEvent(pointer('pointerup', 180, 100))
-    })
-    expect(useUIStore.getState().activePaneId).toBe('pane-1')
-  })
-
-  it('короткий свайп (< 60 px) колонку не переключает', async () => {
-    media.phone = true
-    setTwoPanes()
-    const container = await renderWorkspace()
-    const pager = container.querySelector('[data-pane-pager]') as HTMLElement
-
-    await act(async () => {
-      pager.dispatchEvent(pointer('pointerdown', 200, 100))
-      pager.dispatchEvent(pointer('pointermove', 170, 100))
-      pager.dispatchEvent(pointer('pointerup', 170, 100))
-    })
-    expect(useUIStore.getState().activePaneId).toBe('pane-1')
-  })
-
-  it('свайп, начатый на горизонтально прокручиваемом элементе, не переключает колонку', async () => {
-    media.phone = true
-    setTwoPanes()
-    const container = await renderWorkspace()
-    const pager = container.querySelector('[data-pane-pager]') as HTMLElement
-
-    const scroller = document.createElement('div')
-    scroller.style.overflowX = 'auto'
-    Object.defineProperty(scroller, 'scrollWidth', { value: 400, configurable: true })
-    Object.defineProperty(scroller, 'clientWidth', { value: 100, configurable: true })
-    pager.appendChild(scroller)
-
-    await act(async () => {
-      scroller.dispatchEvent(pointer('pointerdown', 200, 100))
-      scroller.dispatchEvent(pointer('pointermove', 100, 100))
-      scroller.dispatchEvent(pointer('pointerup', 100, 100))
-    })
-    expect(useUIStore.getState().activePaneId).toBe('pane-1')
-  })
-
-  it('при одной колонке на телефоне переключателя и свайпа нет', async () => {
+  it('телефон, одна секция: без разделителя и переключателя', async () => {
     media.phone = true
     setOnePane()
     const container = await renderWorkspace()
+    expect(container.querySelector('[role="separator"]')).toBeNull()
     expect(container.querySelector('[data-pane-switcher]')).toBeNull()
     expect(container.querySelector('[data-testid="panel-pane-1"]')).not.toBeNull()
-  })
-
-  it('на телефоне при column — пилюли и свайп остаются горизонтальными', async () => {
-    media.phone = true
-    setTwoPanes()
-    useUIStore.setState({ centerPaneAxis: 'column' })
-    const container = await renderWorkspace()
-
-    expect(container.querySelector('[data-pane-switcher]')).not.toBeNull()
-    expect(container.querySelector('[role="separator"]')).toBeNull()
-    const pager = container.querySelector('[data-pane-pager]') as HTMLElement
-    await act(async () => {
-      pager.dispatchEvent(pointer('pointerdown', 200, 100))
-      pager.dispatchEvent(pointer('pointermove', 120, 100))
-      pager.dispatchEvent(pointer('pointerup', 120, 100))
-    })
-    expect(useUIStore.getState().activePaneId).toBe('pane-2')
   })
 })
 

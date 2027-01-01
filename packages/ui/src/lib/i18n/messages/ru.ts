@@ -2275,7 +2275,6 @@ export const dict = {
   'center.paneCollapse': 'Вернуть разделение',
   'center.paneFullscreen': 'Развернуть на весь экран',
   'center.exitFullscreen': 'Свернуть',
-  'center.paneSwitcher': 'Секция',
   'center.tab.viewing': 'Просмотр: {title}',
   'center.tab.editing': 'Редактор: {title}',
   'center.tabTooltip.chat': 'Чат «{title}» — {project}',

@@ -22,11 +22,17 @@ import { Tooltip, TooltipTrigger, TooltipContent } from '../ui/tooltip'
 import { useI18n } from '@/lib/i18n'
 import { confirm } from '@/lib/confirm'
 import { useUIStore, type CenterTab } from '@/stores/useUIStore'
-import { isPinnedTab, isPreviewTab, normalizeCenterPanes } from '@/stores/centerTabs'
+import {
+  effectivePaneAxis,
+  isPinnedTab,
+  isPreviewTab,
+  normalizeCenterPanes,
+} from '@/stores/centerTabs'
 import { useProjectsStore } from '@/stores/projectsStore'
 import { usePacksStore } from '@/stores/packsStore'
 import { useAddonUiCatalog } from '@/hooks/useAddonUiCatalog'
-import { CENTER_TWO_PANE_MIN_WIDTH } from '@/lib/centerLayout'
+import { useDevice } from '@/hooks/useDevice'
+import { CENTER_TWO_PANE_MIN_HEIGHT, CENTER_TWO_PANE_MIN_WIDTH } from '@/lib/centerLayout'
 import { paneMoveItem } from '@/lib/centerPaneMenu'
 import { buildCenterTabMenu } from '@/lib/centerTabMenu'
 import { usePointContextMenu } from '@/hooks/usePointContextMenu'
@@ -302,6 +308,7 @@ interface CenterTabsProps {
 
 export function CenterTabs({ paneId }: CenterTabsProps) {
   const { t } = useI18n()
+  const { deviceType } = useDevice()
   // ADR-166 §3: каталог UI-панелей нужен для иконки вкладки `addon-panel`.
   useAddonUiCatalog()
   const uiCatalog = usePacksStore((s) => s.uiCatalog)
@@ -321,6 +328,7 @@ export function CenterTabs({ paneId }: CenterTabsProps) {
   const rootRef = useRef<HTMLDivElement>(null)
   const [localDragTab, setLocalDragTab] = useState<CenterTab | null>(null)
   const [stripWidth, setStripWidth] = useState(0)
+  const [containerHeight, setContainerHeight] = useState(0)
 
   const norm = useMemo(
     () => normalizeCenterPanes(centerPanes, centerTabs, activeCenterTabId, activePaneId),
@@ -461,7 +469,9 @@ export function CenterTabs({ paneId }: CenterTabsProps) {
     }
   }, [activeTabId])
 
-  // Ширина стрипа: «Разделить» недоступна, если две колонки не помещаются.
+  // Ширина стрипа — гейт вертикального разделения (две секции рядом), высота
+  // центральной области (`[data-center-workspace]`) — гейт горизонтального
+  // (секции стопкой). Нет хоста — высота 0 («неизвестно, разрешаем»).
   useEffect(() => {
     const el = rootRef.current
     if (!el || typeof ResizeObserver === 'undefined') return
@@ -471,7 +481,18 @@ export function CenterTabs({ paneId }: CenterTabsProps) {
       }
     })
     ro.observe(el)
-    return () => ro.disconnect()
+    const host = el.closest('[data-center-workspace]') as HTMLElement | null
+    if (!host) return () => ro.disconnect()
+    const hostRo = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        setContainerHeight(entry.contentRect.height)
+      }
+    })
+    hostRo.observe(host)
+    return () => {
+      ro.disconnect()
+      hostRo.disconnect()
+    }
   }, [])
 
   /** Фокус на вкладку по id (программный фокус работает и с `tabIndex={-1}`). */
@@ -512,18 +533,21 @@ export function CenterTabs({ paneId }: CenterTabsProps) {
     return null
   }
 
-  const canSplit =
-    tabs.length >= 2 &&
-    norm.centerPanes.length < 2 &&
-    (stripWidth === 0 || stripWidth >= CENTER_TWO_PANE_MIN_WIDTH)
+  // Гейты разделения: вертикальное (ось `row`) — по ширине стрипа,
+  // горизонтальное (ось `column`) — по высоте центральной области.
+  const canSplitBase = tabs.length >= 2 && norm.centerPanes.length < 2
+  const canSplitRow =
+    canSplitBase && (stripWidth === 0 || stripWidth >= CENTER_TWO_PANE_MIN_WIDTH)
+  const canSplitColumn =
+    canSplitBase && (containerHeight === 0 || containerHeight >= CENTER_TWO_PANE_MIN_HEIGHT)
   // PROP-165: в режиме разделения (две колонки) у второй секции —
   // переключатель оси и закрытие секции (состав кнопок — `PaneHeaderActions`).
   const twoPanes = norm.centerPanes.length > 1
   // Направление переноса вкладки в соседнюю секцию: из первой — во вторую
   // (справа/ниже), из второй — в первую (слева/выше); при одной секции
-  // вторая создаётся после текущей.
+  // вторая создаётся после текущей. Подписи — по эффективной оси.
   const moveSide = paneIndex === 0 ? 'right' : 'left'
-  const moveItem = paneMoveItem(centerPaneAxis, moveSide)
+  const moveItem = paneMoveItem(effectivePaneAxis(centerPaneAxis, deviceType), moveSide)
 
   /** Пункты меню вкладки (собираются лениво — только при открытом меню). */
   const buildMenuFor = (tab: CenterTab): ContextMenuEntry[] =>
@@ -592,7 +616,8 @@ export function CenterTabs({ paneId }: CenterTabsProps) {
         paneId={pane.id}
         paneIndex={paneIndex}
         twoPanes={twoPanes}
-        canSplit={canSplit}
+        canSplitRow={canSplitRow}
+        canSplitColumn={canSplitColumn}
       />
     </div>
   )

@@ -133,6 +133,8 @@ afterEach(async () => {
     container.remove()
   }
   document.body.innerHTML = ''
+  delete (window as unknown as { matchMedia?: unknown }).matchMedia
+  vi.unstubAllGlobals()
   vi.clearAllMocks()
 })
 
@@ -651,5 +653,105 @@ describe('CenterTabs — переключатель ориентации сек�
     expect(useUIStore.getState().centerPaneAxis).toBe('row')
     const afterSecond = right.querySelector('[data-action="toggle-pane-axis"]') as HTMLButtonElement
     expect(afterSecond.getAttribute('aria-label')).toBe(enDict['center.paneAxisToColumn'])
+  })
+})
+
+describe('CenterTabs — телефон: гейт горизонтального разделения по высоте области', () => {
+  type RoCb = (entries: Array<{ contentRect: { width: number; height: number } }>) => void
+
+  /** Высота центральной области (`[data-center-workspace]`), которую вернёт мок. */
+  let hostHeight = 0
+
+  class StubResizeObserver {
+    private cb: RoCb
+    constructor(cb: RoCb) {
+      this.cb = cb
+    }
+    observe(el: Element): void {
+      const isHost = el.hasAttribute('data-center-workspace')
+      this.cb([
+        {
+          contentRect: isHost
+            ? { width: 1000, height: hostHeight }
+            : { width: 360, height: 36 },
+        },
+      ])
+    }
+    unobserve(): void {}
+    disconnect(): void {}
+  }
+
+  function installPhone(): void {
+    const matchMedia = (query: string) => ({
+      media: query,
+      matches: query.includes('max-width: 768px'),
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    })
+    Object.defineProperty(window, 'matchMedia', { configurable: true, value: matchMedia })
+  }
+
+  /** Рендер `CenterTabs` внутри хоста центральной области (высота — из `hostHeight`). */
+  async function renderTabsInWorkspace(paneId?: string): Promise<HTMLElement> {
+    useI18nStore.setState({ locale: 'en', dictionary: enDict, loadingLocale: null })
+    const container = document.createElement('div')
+    container.setAttribute('data-center-workspace', '')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    roots.push({ root, container })
+    await act(async () => {
+      root.render(
+        <I18nProvider>
+          <TooltipProvider>
+            <CenterTabs paneId={paneId} />
+          </TooltipProvider>
+        </I18nProvider>,
+      )
+    })
+    await act(async () => {})
+    return container
+  }
+
+  beforeEach(() => {
+    hostHeight = 0
+    installPhone()
+    vi.stubGlobal('ResizeObserver', StubResizeObserver)
+    setPanes(
+      [{ id: 'pane-1', tabIds: ['a', 'b'], activeTabId: 'a' }],
+      'pane-1',
+      [tab('a', 'A'), tab('b', 'B')],
+    )
+  })
+
+  it('высота области ≥ 368: split-pane-column активна, split-pane нет', async () => {
+    hostHeight = 400
+    const container = await renderTabsInWorkspace('pane-1')
+
+    expect(container.querySelector('[data-action="split-pane"]')).toBeNull()
+    const btn = container.querySelector('[data-action="split-pane-column"]') as HTMLButtonElement
+    expect(btn).not.toBeNull()
+    expect(btn.disabled).toBe(false)
+    expect(btn.getAttribute('aria-label')).toBe(enDict['center.splitPaneHorizontal'])
+
+    await act(async () => {
+      btn.click()
+    })
+    const s = useUIStore.getState()
+    expect(s.centerPanes).toHaveLength(2)
+    expect(s.centerPaneAxis).toBe('column')
+  })
+
+  it('высота области < 368: split-pane-column disabled', async () => {
+    hostHeight = 300
+    const container = await renderTabsInWorkspace('pane-1')
+
+    expect(container.querySelector('[data-action="split-pane"]')).toBeNull()
+    const btn = container.querySelector('[data-action="split-pane-column"]') as HTMLButtonElement
+    expect(btn).not.toBeNull()
+    expect(btn.disabled).toBe(true)
   })
 })

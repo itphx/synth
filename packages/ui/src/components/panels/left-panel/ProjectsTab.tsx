@@ -42,7 +42,7 @@ import { GroupNode } from './GroupNode'
 import { compareTreeItems } from '@/lib/sessionTreeSort'
 import { isArchived } from '@/lib/archive'
 import { sessionChatTab } from '@/lib/chatTabs'
-import { otherPaneSide } from '@/stores/centerTabs'
+import { effectivePaneAxis, otherPaneSide } from '@/stores/centerTabs'
 import { centerPaneOpenItems } from '@/lib/centerPaneMenu'
 import { useUserSettingsStore } from '@/stores/userSettingsStore'
 // A3: мутации в дереве запрещены при недоступном хранилище.
@@ -255,7 +255,7 @@ export function ProjectsTab() {
     },
     [moveSession, projects, sessions, loadProjects, notify, t],
   )
-  const { isTouch } = useDevice()
+  const { isTouch, deviceType } = useDevice()
   const collapsedProjects = useUIStore((s) => s.collapsedProjects)
   const toggleProjectCollapse = useUIStore((s) => s.toggleProjectCollapse)
   const selectedProjectId = useUIStore((s) => s.selectedProjectId)
@@ -264,7 +264,7 @@ export function ProjectsTab() {
   const centerTabs = useUIStore((s) => s.centerTabs)
   const activeCenterTabId = useUIStore((s) => s.activeCenterTabId)
   const moveSide = useUIStore((s) => otherPaneSide(s.centerPanes, s.activePaneId))
-  const centerPaneAxis = useUIStore((s) => s.centerPaneAxis)
+  const centerPaneAxis = useUIStore((s) => effectivePaneAxis(s.centerPaneAxis, deviceType))
   const forwardMode = useUIStore((s) => s.forwardMode)
   const selectionMode = useSessionsTreeStore(s => s.selectionMode)
   const selectedIds = useSessionsTreeStore(s => s.selectedIds)
@@ -802,7 +802,7 @@ export function ProjectsTab() {
         ? [storageBlockedItem]
         : archived ? archiveItems : [
         { label: t('leftPanel.rename'), icon: 'pencil-ai', onClick: () => { setRenamingId(session.id); setRenameValue(session.name || session.id) } },
-        ...centerPaneOpenItems(t, centerPaneAxis, moveSide, () => useUIStore.getState().openInOtherPane(sessionChatTab(session)), () => useUIStore.getState().openInOtherPane(sessionChatTab(session), { axis: 'column' })),
+        ...centerPaneOpenItems(t, centerPaneAxis, moveSide, () => useUIStore.getState().openInOtherPane(sessionChatTab(session), { axis: centerPaneAxis }), () => useUIStore.getState().openInOtherPane(sessionChatTab(session), { axis: 'column' })),
         // Перегенерация авто-названия: сервер генерирует заголовок по диалогу
         // и возвращает DTO сессии — заголовок обновляем из ответа.
         { label: t('leftPanel.regenerateTitle'), icon: 'refresh', onClick: async () => {

@@ -3,7 +3,7 @@
 > **Статус:** ✅ Реализовано
 > **Дата:** 2026-12-28
 > **Источник:** выделено из [ADR-165](./adr-165-workspace-two-columns-addon-panels.md) при разделении (решение владельца, 2026-12-28); решения по рейкам — обсуждение владельца 2026-12-28.
-> **Обновлено:** 2026-12-29 — рабочая область сведена к одной оси раскладки `centerPaneAxis: 'row' | 'column'` (секции рядом или стопкой, доли по осям, двойной клик по разделителю меняет ориентацию), вход в вертикальную раскладку («Открыть внизу» и drop-зоны кромок содержимого), фокус секции (`pane-strict`) с подсветкой активной и подписью привязанной сессии в шапке правой панели; терминология UI «колонка» → «секция»; рейка для пака с `provides.ui.singleTab` — одна кнопка. Ранее (2026-12-28) — кнопка «Терминал» с рейки убрана совсем (терминалы — вкладка «Процессы»); иконка «Канбан» — `kanban`; порядок секций вкладки «Процессы»: Терминалы → Блокирующие саб-агенты → Фоновые саб-агенты → Блокирующие процессы → Фоновые процессы.
+> **Обновлено:** 2026-12-31 — мобильный режим (телефон и планшет, < 1200 px): раскладка секций только стопкой (ось `column`), сохранённая десктопная ось не применяется; в шапке секции — только «Разделить по горизонтали» (гейт по высоте `CENTER_TWO_PANE_MIN_HEIGHT`), переключателя оси и двойного клика по разделителю нет; старый мобильный «пейджер» (пилюли/свайп) удалён (решение владельца). Ранее (2026-12-29) — рабочая область сведена к одной оси раскладки `centerPaneAxis: 'row' | 'column'` (секции рядом или стопкой, доли по осям, двойной клик по разделителю меняет ориентацию), вход в вертикальную раскладку («Открыть внизу» и drop-зоны кромок содержимого), фокус секции (`pane-strict`) с подсветкой активной и подписью привязанной сессии в шапке правой панели; терминология UI «колонка» → «секция»; рейка для пака с `provides.ui.singleTab` — одна кнопка. Ранее (2026-12-28) — кнопка «Терминал» с рейки убрана совсем (терминалы — вкладка «Процессы»); иконка «Канбан» — `kanban`; порядок секций вкладки «Процессы»: Терминалы → Блокирующие саб-агенты → Фоновые саб-агенты → Блокирующие процессы → Фоновые процессы.
 > **Связано:** [ADR-019](./adr-019-react-spa.md), [ADR-044](./adr-044-mobile-adaptive-ui-pwa.md), [ADR-095](./adr-095-god-object-decomposition.md), [ADR-132](./adr-132-ui-terminal.md), [ADR-154](./adr-154-archive-favorites-completed.md), [ADR-162](./adr-162-project-event-channel.md), [ADR-165](./adr-165-workspace-two-columns-addon-panels.md).
 > Спецификации: [docs/ui/features.md](../ui/features.md), [docs/API_V2.md](../API_V2.md) §5.47/§5.49, `packages/ui/AGENTS.md`.
 
@@ -19,7 +19,7 @@
 OpenChamber) показывают activity bar — вертикальную рейку иконок по краям окна, видимую
 всегда. Docking-движок со сплитами и плавающими окнами избыточен для v1.
 Терминология: то, что раньше называлось «колонка», в UI и документации — **секция**
-(`center.paneSwitcher` = «Секция»): секции могут стоять и рядом, и стопкой.
+(`center.splitPane`, `center.closePane`): секции могут стоять и рядом, и стопкой.
 
 ## Решение
 
@@ -69,12 +69,31 @@ persisted-состояние без `centerPanes` мигрирует в одну
   сброс вкладки на кромку → `openInOtherPane(tab, { axis: 'column', placement })`. При двух
   секциях кромки не рендерятся (работают `pane-drop:<paneId>`).
 
-### 3. Мобильный пейджер (реализовано, этап 1; без изменений)
+### 3. Мобильный режим: только стопка (2026-12-31; пейджер удалён)
 
-На телефоне — одна секция; сверху «пилюли» переключения секций, свайп влево/вправо по
-содержимому (порог ~60 px, pointer events, не срабатывает на горизонтально прокручиваемом
-элементе); вторая секция разрешена и на планшете. «Пилюли» и свайп остаются горизонтальными
-и при `column`.
+Мобильный режим — телефон **и** планшет (`deviceType !== 'desktop'`, < 1200 px;
+`isMobileLayout`/`effectivePaneAxis` в `stores/centerTabs.ts`). Раскладка секций там —
+**только горизонтальным разделением**: ось `column`, секции стопкой, разделитель
+горизонтальный (`direction="y"`, `aria-orientation="horizontal"`, `cursor-row-resize`) —
+рисуется та же раскладка `[data-center-two-panes]`, что и на десктопе (обе секции в DOM).
+Сохранённое в сторе значение `centerPaneAxis` (для десктопа) на мобильном **не применяется
+и не перезаписывается** — эффективная ось = `'column'`.
+
+Кнопки шапки секции (`PaneHeaderActions`) на мобильном: при одной секции — только «Разделить
+по горизонтали» (`split-pane-column`) и «Развернуть на весь экран» (`pane-fullscreen`),
+кнопки «Разделить по вертикали» (`split-pane`) нет; при двух секциях — `pane-expand`,
+`pane-fullscreen` (у второй ещё `close-pane`), переключателя `toggle-pane-axis` нет; иконка
+`pane-expand` считается по эффективной оси (`expand-up-down-line`/`contract-up-down-line`).
+Двойной клик по разделителю на мобильном ось **не переключает** (подсказки
+`center.splitHandleToggleHint` нет). Гейт кнопки горизонтального разделения — **высота**
+центральной области (`CENTER_TWO_PANE_MIN_HEIGHT` = 2×180 + 8 = 368 px; `CenterTabs` измеряет
+`[data-center-workspace]`), вертикальное разделение (только десктоп) — по-прежнему шириной
+стрипа (`CENTER_TWO_PANE_MIN_WIDTH`). Узкий/низкий контейнер — по-прежнему одна активная
+секция (`data-pane-narrow`, состояние второй сохраняется).
+
+Прежний мобильный «пейджер» (пилюли `data-pane-switcher`/`data-pane-pill`, свайп
+`CENTER_SWIPE_THRESHOLD`, контейнер `data-pane-pager`, i18n `center.paneSwitcher`) **удалён
+полностью** (решение владельца, 2026-12-31).
 
 ### 4. Фокус секции, подсветка и привязка правой панели (pane-strict, реализовано 2026-12-29)
 
@@ -85,8 +104,8 @@ persisted-состояние без `centerPanes` мигрирует в одну
   `window.blur` с проверкой `document.activeElement`), только если секция не активна
   (`setActivePane`) — лишних `setState` на каждый клик нет. На секции — `data-pane-active`;
   при двух видимых секциях по верхнему краю содержимого активной — тонкая акцентная линия
-  (`showActiveHighlight`; абсолютная, layout не сдвигает; на телефоне и при одной секции
-  подсветки нет).
+  (`showActiveHighlight`; абсолютная, layout не сдвигает; при одной секции и в режимах одной
+  секции — фулскрин, расширение, узкий контейнер — подсветки нет).
 - **Подпись привязанной сессии в шапке правой панели** (`RightPanelSessionCaption` в
   `Sidebar`/`PanelShell`): показывается только при двух секциях и строго (`pane-strict`) —
   `sessionId` берётся только из `data.sessionId` активной вкладки активной секции → имя
@@ -175,25 +194,29 @@ fail-closed (instance-операция, инвариант 21).
 - Смена активной секции переводит привязанную правую панель на её сессию — это видно по
   подписи в шапке (`RightPanelSessionCaption`), при одной секции подписи нет.
 - Терминология UI: «колонка» → «секция» (`center.splitPane`, `center.moveToPane*`,
-  `center.closePane`, `center.paneSwitcher`, `panelRail.openInOtherPane`, `addons.packs.ui.open`).
+  `center.closePane`, `panelRail.openInOtherPane`, `addons.packs.ui.open`).
 - Пак с `provides.ui.singleTab` занимает одну кнопку на рейке и одну вкладку `addon-<pack>`
   (ADR-165 §2).
 
 ## Статус в коде
 
 - Модель и экшены: `stores/centerTabs.ts` (`normalizeCenterPanes`, `normalizeCenterPaneAxis`,
+  `isMobileLayout`, `effectivePaneAxis`,
   `CenterPaneAxis`, `DEFAULT_CENTER_PANE_AXIS`, `DEFAULT_CENTER_PANE_COLUMN_RATIO`,
   `clampCenterPaneRatio`), `stores/centerTabsActions.ts` (`splitPane(tabId?, axis?)`,
   `openTabInOtherPane`, `openInOtherPane(tab, { axis, placement })`, `moveTabToPane`,
   `closePane` (сброс оси), `setCenterPaneAxis`, `setCenterPaneColumnRatio`, `collapseAddonTabs`),
   `stores/useUIStore.ts` (persist `centerPaneAxis`/`centerPaneColumnRatio`).
 - Каркас и раскладка: `components/layout/CenterWorkspace.tsx` (`flex-col` при `column`,
-  порог по высоте, `data-pane-axis`, двойной клик → `togglePaneAxis`, drop-зоны кромок),
+  порог по высоте, `data-pane-axis` — эффективная ось, `data-pane-narrow` — узкий контейнер,
+  двойной клик → `togglePaneAxis` только на десктопе, drop-зоны кромок),
   `components/layout/ResizeHandle.tsx` (`direction: 'x' | 'y'`, `onDoubleClick`, `title`,
   `aria-orientation`), `lib/centerLayout.ts` (`CENTER_PANE_MIN_HEIGHT`,
   `CENTER_TWO_PANE_MIN_HEIGHT`, `PANE_DROP_EDGE_TOP_PREFIX`/`PANE_DROP_EDGE_BOTTOM_PREFIX`,
   `parsePaneDropEdge`), `lib/centerPaneMenu.ts` (`paneMoveItem`, `centerPaneOpenItems`),
-  `components/layout/CenterTabs.tsx` (подписи пунктов по оси, пин по entry-панели для `singleTab`),
+  `components/layout/CenterTabs.tsx` (подписи пунктов по эффективной оси, пин по entry-панели для `singleTab`,
+  гейты разделения: ширина стрипа → `canSplitRow`, высота `[data-center-workspace]` → `canSplitColumn`),
+  `components/layout/PaneHeaderActions.tsx` (состав кнопок по режимам десктоп/мобильный),
   `components/layout/centerTabTypes.tsx`, `components/ui/contextMenu.tsx` (`CursorMenu`),
   `components/terminal/TerminalAttachMenu.tsx`.
 - Вход в вертикальную раскладку: `components/panels/left-panel/ProjectsTab.tsx`,

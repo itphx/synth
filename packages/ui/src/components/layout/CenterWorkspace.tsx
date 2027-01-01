@@ -1,12 +1,13 @@
 // Рабочая область центра: 1–2 секции вкладок (PROP-165, этап 1).
 //
-// Десктоп/планшет: одна секция на всю ширину или две с перетаскиваемым
-// разделителем (`ResizeHandle`): ось `row` — рядом, `column` — стопкой.
-// Двойной клик по разделителю меняет ориентацию. Если места меньше порога
-// (ширина 2×320 + разделитель или высота 2×180 + разделитель) — показывается
-// только активная секция (состояние второй сохраняется).
-// Телефон: одна (активная) секция + компактный переключатель-«пилюли» сверху
-// и свайп влево/вправо по содержимому.
+// Десктоп: одна секция на всю ширину или две с перетаскиваемым разделителем
+// (`ResizeHandle`): ось `row` — рядом, `column` — стопкой. Двойной клик по
+// разделителю меняет ориентацию. Если места меньше порога (ширина 2×320 +
+// разделитель или высота 2×180 + разделитель) — показывается только активная
+// секция (состояние второй сохраняется).
+// Мобильный режим (телефон и планшет, < 1200 px): раскладка только стопкой —
+// эффективная ось `column` (сохранённая десктопная не применяется), секции
+// рендерятся обе, как на десктопе; переключателя оси нет (ADR-166 §3).
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -21,7 +22,7 @@ import {
 } from '@dnd-kit/core'
 
 import { useUIStore, type CenterTab } from '@/stores/useUIStore'
-import { normalizeCenterPanes } from '@/stores/centerTabs'
+import { effectivePaneAxis, isMobileLayout, normalizeCenterPanes } from '@/stores/centerTabs'
 import { useDevice } from '@/hooks/useDevice'
 import { verifyTerminalTabs } from '@/lib/terminalTabs'
 import { useI18n } from '@/lib/i18n'
@@ -29,30 +30,14 @@ import { cn } from '@/lib/utils'
 import {
   CENTER_PANE_MIN_HEIGHT,
   CENTER_PANE_MIN_WIDTH,
-  CENTER_SWIPE_THRESHOLD,
   CENTER_TWO_PANE_MIN_HEIGHT,
   CENTER_TWO_PANE_MIN_WIDTH,
   parsePaneDropEdge,
 } from '@/lib/centerLayout'
-import { Icon } from '../icon/Icon'
 import { CenterPanel } from './CenterPanel'
 import { DraggingTabOverlay } from './CenterTabs'
 import { ResizeHandle } from './ResizeHandle'
 import { CenterDndContext, type CenterDndHandlers } from './centerDnd'
-import { CENTER_TAB_TYPES } from './centerTabTypes'
-
-/** Идёт ли жест по элементу с горизонтальной прокруткой (свайп не перехватываем). */
-function isInHorizontalScroller(target: EventTarget | null, boundary: HTMLElement | null): boolean {
-  let el = target as HTMLElement | null
-  while (el && el !== boundary) {
-    if (el.scrollWidth > el.clientWidth) {
-      const overflowX = window.getComputedStyle(el).overflowX
-      if (overflowX === 'auto' || overflowX === 'scroll') return true
-    }
-    el = el.parentElement
-  }
-  return false
-}
 
 export function CenterWorkspace() {
   const { t } = useI18n()
@@ -66,7 +51,6 @@ export function CenterWorkspace() {
   const centerPaneColumnRatio = useUIStore((s) => s.centerPaneColumnRatio)
   const centerExpandedPaneId = useUIStore((s) => s.centerExpandedPaneId)
   const centerFullscreenPaneId = useUIStore((s) => s.centerFullscreenPaneId)
-  const setActivePane = useUIStore((s) => s.setActivePane)
   const setCenterPaneAxis = useUIStore((s) => s.setCenterPaneAxis)
 
   const norm = useMemo(
@@ -76,7 +60,9 @@ export function CenterWorkspace() {
   const panes = norm.centerPanes
   const activePane = panes.find((p) => p.id === norm.activePaneId) ?? panes[0]!
   const twoPanes = panes.length > 1
-  const isPhone = deviceType === 'phone'
+  const isMobile = isMobileLayout(deviceType)
+  const axis = effectivePaneAxis(centerPaneAxis, deviceType)
+  const vertical = axis === 'column'
 
   // Временные режимы показа секций (стор): полноэкранный — одна секция на всё
   // окно приложения; expanded — одна секция на всю центральную область при двух
@@ -143,15 +129,13 @@ export function CenterWorkspace() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [fullscreenActive])
 
-  const vertical = centerPaneAxis === 'column'
   // По оси не помещается: для `row` — ширина, для `column` — высота.
   const narrow =
     twoPanes &&
     (vertical
       ? height > 0 && height < CENTER_TWO_PANE_MIN_HEIGHT
       : width > 0 && width < CENTER_TWO_PANE_MIN_WIDTH)
-  const sideBySide = twoPanes && !isPhone && !narrow && !singlePaneMode
-  const showPager = isPhone && twoPanes && !singlePaneMode
+  const sideBySide = twoPanes && !narrow && !singlePaneMode
 
   const effectiveRatio = useMemo(() => {
     const ratio = vertical ? centerPaneColumnRatio : centerPaneRatio
@@ -166,77 +150,18 @@ export function CenterWorkspace() {
     const rect = containerRef.current?.getBoundingClientRect()
     if (!rect) return
     const state = useUIStore.getState()
-    if (state.centerPaneAxis === 'column') {
+    if (vertical) {
       if (rect.height <= 0) return
       state.setCenterPaneColumnRatio(state.centerPaneColumnRatio + delta / rect.height)
     } else {
       if (rect.width <= 0) return
       state.setCenterPaneRatio(state.centerPaneRatio + delta / rect.width)
     }
-  }, [])
+  }, [vertical])
 
   const togglePaneAxis = useCallback(() => {
     setCenterPaneAxis(centerPaneAxis === 'column' ? 'row' : 'column')
   }, [centerPaneAxis, setCenterPaneAxis])
-
-  // --- Свайп между колонками на телефоне ---
-  const swipeRef = useRef<{
-    pointerId: number
-    startX: number
-    startY: number
-    ignore: boolean
-  } | null>(null)
-  const [dragX, setDragX] = useState(0)
-  const [dragging, setDragging] = useState(false)
-
-  const handlePointerDown = useCallback(
-    (e: React.PointerEvent) => {
-      if (!showPager) return
-      if (e.pointerType === 'mouse' && e.button !== 0) return
-      swipeRef.current = {
-        pointerId: e.pointerId,
-        startX: e.clientX,
-        startY: e.clientY,
-        ignore: isInHorizontalScroller(e.target, e.currentTarget as HTMLElement),
-      }
-      setDragging(true)
-    },
-    [showPager],
-  )
-
-  const handlePointerMove = useCallback((e: React.PointerEvent) => {
-    const s = swipeRef.current
-    if (!s || s.pointerId !== e.pointerId || s.ignore) return
-    const dx = e.clientX - s.startX
-    const dy = e.clientY - s.startY
-    if (Math.abs(dx) > Math.abs(dy)) {
-      setDragX(dx)
-    }
-  }, [])
-
-  const handlePointerUp = useCallback(
-    (e: React.PointerEvent) => {
-      const s = swipeRef.current
-      if (!s || s.pointerId !== e.pointerId) return
-      swipeRef.current = null
-      setDragging(false)
-      setDragX(0)
-      if (s.ignore) return
-      const dx = e.clientX - s.startX
-      const dy = e.clientY - s.startY
-      if (Math.abs(dx) < CENTER_SWIPE_THRESHOLD || Math.abs(dx) < Math.abs(dy)) return
-      const idx = panes.findIndex((p) => p.id === activePane.id)
-      const next = panes[dx < 0 ? idx + 1 : idx - 1]
-      if (next) setActivePane(next.id)
-    },
-    [panes, activePane.id, setActivePane],
-  )
-
-  const handlePointerCancel = useCallback(() => {
-    swipeRef.current = null
-    setDragging(false)
-    setDragX(0)
-  }, [])
 
   // --- Общий DndContext: сортировка внутри колонки и перенос между колонками ---
   const sensors = useSensors(
@@ -307,39 +232,6 @@ export function CenterWorkspace() {
     [sensors, handleDragStart, handleDragEnd, activeDragTab],
   )
 
-  const pagerPills = showPager ? (
-    <div
-      data-pane-switcher
-      className="flex shrink-0 items-center gap-1 border-b border-border bg-background px-2 py-1"
-    >
-      {panes.map((pane) => {
-        const tab = pane.activeTabId
-          ? centerTabs.find((tab) => tab.id === pane.activeTabId)
-          : undefined
-        const icon = tab ? CENTER_TAB_TYPES[tab.type].icon : 'layout-masonry'
-        const active = pane.id === activePane.id
-        return (
-          <button
-            key={pane.id}
-            type="button"
-            data-pane-pill={pane.id}
-            aria-pressed={active}
-            onClick={() => setActivePane(pane.id)}
-            className={cn(
-              'flex min-w-0 flex-1 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs transition-colors',
-              active
-                ? 'bg-primary/15 text-foreground'
-                : 'text-muted-foreground hover:bg-interactive-hover',
-            )}
-          >
-            <Icon name={icon} className="size-3.5 shrink-0" />
-            <span className="truncate">{tab?.title ?? t('center.paneSwitcher')}</span>
-          </button>
-        )
-      })}
-    </div>
-  ) : null
-
   return (
     <main
       ref={containerRef}
@@ -382,8 +274,8 @@ export function CenterWorkspace() {
           ) : sideBySide ? (
             <div
               data-center-two-panes
-              data-pane-axis={centerPaneAxis}
-              data-pane-layout={centerPaneAxis}
+              data-pane-axis={axis}
+              data-pane-layout={axis}
               className={cn(
                 'flex min-h-0 min-w-0 flex-1 overflow-hidden',
                 vertical ? 'flex-col' : 'flex-row',
@@ -414,8 +306,8 @@ export function CenterWorkspace() {
                   position="right"
                   direction={vertical ? 'y' : 'x'}
                   onResize={handleResize}
-                  onDoubleClick={togglePaneAxis}
-                  title={t('center.splitHandleToggleHint')}
+                  onDoubleClick={isMobile ? undefined : togglePaneAxis}
+                  title={isMobile ? undefined : t('center.splitHandleToggleHint')}
                   className={vertical ? 'inset-y-0 h-full' : 'inset-x-0 w-full'}
                   grip
                 />
@@ -429,26 +321,17 @@ export function CenterWorkspace() {
               </div>
             </div>
           ) : (
-            // Пейджер: одна (активная) секция; обёртка секции — тот же ключ и
-            // уровень вложенности, что в single-режиме (вход/выход fullscreen не
-            // размонтирует содержимое вкладки).
+            // Узкий/низкий контейнер: одна (активная) секция; обёртка секции —
+            // тот же ключ и уровень вложенности, что в single-режиме (вход/выход
+            // fullscreen не размонтирует содержимое вкладки).
             <div
-              data-pane-pager
+              data-pane-narrow
               className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
-              onPointerDown={handlePointerDown}
-              onPointerMove={handlePointerMove}
-              onPointerUp={handlePointerUp}
-              onPointerCancel={handlePointerCancel}
             >
-              {pagerPills}
               <div
                 key={activePane.id}
                 data-pane-column={activePane.id}
-                className={cn(
-                  'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden',
-                  !dragging && 'transition-transform duration-200',
-                )}
-                style={dragX ? { transform: `translateX(${dragX}px)` } : undefined}
+                className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
               >
                 <CenterPanel paneId={activePane.id} showActiveHighlight={false} />
               </div>
