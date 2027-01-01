@@ -802,7 +802,7 @@ export type {
   ExecSecret,
   ExecFailureReason,
   ExecutionErrorInit,
-  ExecutionCapabilitySummary,
+  ExecutionCapabilitySummary, ExecutionPoolReadiness,
   ExecutionBaseCapability,
   // D1: встроенные browser-тулы (порт `browserCall` + форма результата).
   BrowserCallRequest,

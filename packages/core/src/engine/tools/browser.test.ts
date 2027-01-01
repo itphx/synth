@@ -165,7 +165,7 @@ describe('browser-тулы — цель порта', () => {
     });
     expect(targets[0]?.profile).toBeUndefined();
     expect(port.calls).toEqual([
-      { tool: 'browser_navigate', arguments: { url: 'https://example.com' } },
+      { tool: 'browser_navigate', arguments: { url: 'https://example.com' }, idempotent: true },
     ]);
   });
 
@@ -203,7 +203,9 @@ describe('browser-тулы — цель порта', () => {
     const result = await browserSnapshotTool.execute({}, ctx);
 
     expect(result.isError).toBeFalsy();
-    expect(port.calls).toEqual([{ tool: 'browser_snapshot', arguments: {} }]);
+    expect(port.calls).toEqual([
+      { tool: 'browser_snapshot', arguments: {}, idempotent: true },
+    ]);
   });
 });
 
@@ -219,8 +221,8 @@ describe('browser-тулы — имена инструментов и аргум
     expect(String(snapshot.content)).toContain('browser_snapshot');
     expect(String(close.content)).toContain('browser_close');
     expect(port.calls).toEqual([
-      { tool: 'browser_snapshot', arguments: {} },
-      { tool: 'browser_close', arguments: {} },
+      { tool: 'browser_snapshot', arguments: {}, idempotent: true },
+      { tool: 'browser_close', arguments: {}, idempotent: true },
     ]);
   });
 
@@ -232,7 +234,11 @@ describe('browser-тулы — имена инструментов и аргум
 
     expect(result.isError).toBeFalsy();
     expect(port.calls).toEqual([
-      { tool: 'browser_click', arguments: { element: 'Sign in button', ref: 'e12' } },
+      {
+        tool: 'browser_click',
+        arguments: { element: 'Sign in button', ref: 'e12' },
+        idempotent: false,
+      },
     ]);
   });
 
@@ -247,10 +253,15 @@ describe('browser-тулы — имена инструментов и аргум
     );
 
     expect(port.calls).toEqual([
-      { tool: 'browser_type', arguments: { element: 'Email', ref: 'e5', text: 'a@b.c' } },
+      {
+        tool: 'browser_type',
+        arguments: { element: 'Email', ref: 'e5', text: 'a@b.c' },
+        idempotent: false,
+      },
       {
         tool: 'browser_type',
         arguments: { element: 'Email', ref: 'e5', text: 'a@b.c', submit: true },
+        idempotent: false,
       },
     ]);
   });
@@ -261,7 +272,9 @@ describe('browser-тулы — имена инструментов и аргум
 
     await browserPressTool.execute({ key: 'Enter' }, ctx);
 
-    expect(port.calls).toEqual([{ tool: 'browser_press_key', arguments: { key: 'Enter' } }]);
+    expect(port.calls).toEqual([
+      { tool: 'browser_press_key', arguments: { key: 'Enter' }, idempotent: false },
+    ]);
   });
 
   it('wait уходит в `browser_wait_for` (время в секундах)', async () => {
@@ -273,9 +286,9 @@ describe('browser-тулы — имена инструментов и аргум
     await browserWaitTool.execute({ time: 1, text: 'Done' }, ctx);
 
     expect(port.calls).toEqual([
-      { tool: 'browser_wait_for', arguments: { time: 2 } },
-      { tool: 'browser_wait_for', arguments: { text: 'Done' } },
-      { tool: 'browser_wait_for', arguments: { time: 1, text: 'Done' } },
+      { tool: 'browser_wait_for', arguments: { time: 2 }, idempotent: true },
+      { tool: 'browser_wait_for', arguments: { text: 'Done' }, idempotent: true },
+      { tool: 'browser_wait_for', arguments: { time: 1, text: 'Done' }, idempotent: true },
     ]);
   });
 
@@ -288,9 +301,13 @@ describe('browser-тулы — имена инструментов и аргум
     await browserScreenshotTool.execute({ filename: 'page.jpg' }, ctx);
 
     expect(port.calls).toEqual([
-      { tool: 'browser_take_screenshot', arguments: { type: 'png' } },
-      { tool: 'browser_take_screenshot', arguments: { type: 'png', fullPage: true } },
-      { tool: 'browser_take_screenshot', arguments: { type: 'jpeg' } },
+      { tool: 'browser_take_screenshot', arguments: { type: 'png' }, idempotent: true },
+      {
+        tool: 'browser_take_screenshot',
+        arguments: { type: 'png', fullPage: true },
+        idempotent: true,
+      },
+      { tool: 'browser_take_screenshot', arguments: { type: 'jpeg' }, idempotent: true },
     ]);
   });
 
@@ -321,10 +338,16 @@ describe('browser-тулы — имена инструментов и аргум
       {
         tool: 'browser_navigate',
         arguments: { url: 'https://example.com' },
+        idempotent: true,
         timeoutMs: 45_000,
       },
-      { tool: 'browser_wait_for', arguments: { time: 2 }, timeoutMs: 30_000 },
-      { tool: 'browser_take_screenshot', arguments: { type: 'png' }, timeoutMs: 15_000 },
+      { tool: 'browser_wait_for', arguments: { time: 2 }, idempotent: true, timeoutMs: 30_000 },
+      {
+        tool: 'browser_take_screenshot',
+        arguments: { type: 'png' },
+        idempotent: true,
+        timeoutMs: 15_000,
+      },
     ]);
   });
 
@@ -350,6 +373,37 @@ describe('browser-тулы — имена инструментов и аргум
     expect(result.metadata).toMatchObject({ i18n: { key: 'tool.args_error' } });
     expect(port.calls).toHaveLength(0);
     expect(targets).toHaveLength(0);
+  });
+});
+
+/**
+ * PROP-135: идемпотентность — семантика **тула**, а не ленивого порта.
+ * Read-тулы можно повторить при транспортном сбое (`idempotent: true`), write —
+ * нет (`idempotent: false`): повтор клика/ввода задублировал бы действие.
+ */
+describe('browser-тулы — идемпотентность вызова', () => {
+  it('read-тулы явно помечают вызов идемпотентным (true)', async () => {
+    const port = new FakeBrowserPort(() => ok('ok'));
+    const ctx = makeCtx({ executionRouter: fakeRouter(port).router });
+
+    await browserNavigateTool.execute({ url: 'https://example.com' }, ctx);
+    await browserSnapshotTool.execute({}, ctx);
+    await browserWaitTool.execute({ time: 1 }, ctx);
+    await browserScreenshotTool.execute({}, ctx);
+    await browserCloseTool.execute({}, ctx);
+
+    expect(port.calls.map((call) => call.idempotent)).toEqual([true, true, true, true, true]);
+  });
+
+  it('write-тулы явно запрещают повтор (false)', async () => {
+    const port = new FakeBrowserPort(() => ok('ok'));
+    const ctx = makeCtx({ executionRouter: fakeRouter(port).router });
+
+    await browserClickTool.execute({ element: 'Btn', ref: 'e1' }, ctx);
+    await browserTypeTool.execute({ element: 'Field', ref: 'e2', text: 'hi' }, ctx);
+    await browserPressTool.execute({ key: 'Enter' }, ctx);
+
+    expect(port.calls.map((call) => call.idempotent)).toEqual([false, false, false]);
   });
 });
 

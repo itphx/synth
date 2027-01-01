@@ -38,20 +38,48 @@
  *   сообщает об активности сам, когда команд в пуле нет (иначе пул сняли бы
  *   по idle вместе с PTY).
  *
+ * ## Единый паттерн операции на пуле (любой класс: exec/browser/sandbox)
+ *
+ * Все операции порта идут **одним путём** (`runPooledOperation`):
+ *
+ * 1. `resolve()` — `ensureWithRetry` у провайдера и сборка реального порта
+ *    (fail-fast при ошибке provisioner'а);
+ * 2. `waitReady()` — готовность пула **своего класса** (`poolReadiness` порта:
+ *    exec/sandbox — отвечающий `/capabilities`, browser — браузерный MCP-сервер
+ *    `up` в `/mcp/servers`), иначе прежняя эвристика `capabilitySummary`/`probe`;
+ *    **один раз на операцию** (бюджет 10 с), результат кэшируется до сброса пула;
+ * 3. `withWarmup` — повтор **connect-класса** (запрос не выполнен):
+ *    `EUNREACHABLE`, `ECONNREFUSED`, `ENOTFOUND`, `EAI_AGAIN`, `EHOSTUNREACH`,
+ *    `ENETUNREACH`, `EADDRNOTAVAIL`, `UND_ERR_CONNECT_TIMEOUT`, «не ответил»/`503`;
+ *    после каждой неудачи — `resetPool()` (кэш адреса и готовности), после
+ *    исчерпания попыток — `healPool()` (`provider.release` + сброс) и повтор
+ *    всего цикла с новым адресом. Внутри ретраев готовность не перепроверяется.
+ *
+ * Неоднозначный класс (обрыв/таймаут после отправки: `ECONNRESET`,
+ * `ECONNABORTED`, `EPIPE`, `ETIMEDOUT`, `ETRANSPORT`, `socket hang up`,
+ * `fetch failed`) — повторяется **только** для идемпотентных операций
+ * (`allowNetwork`: read-only FS, `browserCall` с `idempotent: true`): иначе
+ * операция могла уже выполниться. Ответ инструмента (`isError`) — не
+ * транспортный сбой: возвращается как есть.
+ *
+ * Время в тексте ошибки — реальное время от начала операции (ожидание
+ * готовности + паузы), а не сумма пауз.
+ *
+ * Низкоуровневые проверки (`probe`/`capabilitySummary`/готовность) в
+ * `waitReady()` не заходят — рекурсии нет.
+ *
  * ## Самолечение мёртвого пула
  *
- * Если прогрев исчерпал все попытки по **connect-классу** ошибок
- * (`isWarmupRetryable`: нет ответа на `/capabilities`, `ECONNREFUSED`,
- * `fetch failed`), пул признаётся мёртвым: ресурс мог исчезнуть на стороне
- * provisioner'а (под вытеснен, нода выведена, адрес устарел). Делается **одна**
- * попытка лечения — `provider.release(key)` (если провайдер это умеет),
- * сброс кэшей (`resetPool`) и повтор всего цикла прогрева с новым адресом;
- * вторая неудача отдаётся прежней понятной ошибкой с пометкой о пересоздании.
+ * Если прогрев исчерпал все попытки по **connect-классу** ошибок, пул признаётся
+ * мёртвым: ресурс мог исчезнуть у provisioner'а (под вытеснен, нода выведена,
+ * адрес устарел). Делается **одна** попытка лечения — `provider.release(key)`
+ * (если провайдер это умеет), сброс кэшей (`resetPool`) и повтор всего цикла
+ * прогрева с новым адресом; вторая неудача отдаётся понятной ошибкой с
+ * пометкой о пересоздании.
  *
  * Лечение включается **только** для connect-класса: это ровно те ошибки, при
  * которых операция гарантированно не выполнилась, — поэтому команда/мутация не
- * выполняется дважды (тот же набор ошибок уже повторяется в `withWarmup`).
- * Поведение `allowNetwork`-веток для изменяющих операций не меняется.
+ * выполняется дважды.
  */
 
 import { ExecutionError, ExecutionFsUnavailableError, EXECUTION_BACKGROUND_UNSUPPORTED_CODE, EXECUTION_PTY_UNSUPPORTED_CODE, isExecutionFsUnavailableError } from './ports/index.js';
@@ -120,6 +148,36 @@ export interface PooledExecutionPortOptions {
  */
 const WARMUP_DELAYS_MS = [1000, 2000, 4000, 5000, 5000, 5000, 5000] as const;
 
+/**
+ * Коды connect-класса: до исполнителя не достучались — запрос не выполнен,
+ * повтор безопасен для любой операции (тот же словарь —
+ * `packages/executor/src/transport-failure.ts`).
+ */
+const WARMUP_CONNECT_CODES = new Set([
+  'EUNREACHABLE',
+  'ECONNREFUSED',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'EADDRNOTAVAIL',
+  'UND_ERR_CONNECT_TIMEOUT',
+]);
+
+/** Коды неоднозначного класса: обрыв/таймаут после отправки — повтор только по `allowNetwork`. */
+const WARMUP_AMBIGUOUS_CODES = new Set([
+  'ECONNRESET',
+  'ECONNABORTED',
+  'EPIPE',
+  'ETIMEDOUT',
+  'UND_ERR_SOCKET',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT',
+  // Обрыв/неизвестная причина/некорректный ответ без явного кода
+  // (`packages/executor/src/transport-failure.ts`, `EXEC_TRANSPORT_ERROR_CODE`).
+  'ETRANSPORT',
+]);
+
 /** Ошибка означает «пул ещё не отвечает», а не отказ самой операции. */
 function isWarmupRetryable(err: unknown, allowNetwork = false): boolean {
   // Исполнитель ещё не отдал `/capabilities` — клиент считает, что FS-адреса
@@ -127,16 +185,17 @@ function isWarmupRetryable(err: unknown, allowNetwork = false): boolean {
   if (isExecutionFsUnavailableError(err)) return true;
   const e = err as { code?: unknown; message?: unknown } | null;
   const code = typeof e?.code === 'string' ? e.code : '';
-  if (code === 'EUNREACHABLE' || code === 'ECONNREFUSED' || code === 'ECONNRESET' || code === 'EHOSTUNREACH') {
+  if (WARMUP_CONNECT_CODES.has(code)) return true;
+  const message = typeof e?.message === 'string' ? e.message : String(err);
+  // Текстовые признаки connect-класса: инвентарь не собрался / соединение
+  // отклонено / исполнитель ответил 503 (пул ещё не поднят).
+  if (/ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|EADDRNOTAVAIL|capabilities|не ответил|503 Service Unavailable|503/i.test(message)) {
     return true;
   }
-  const message = typeof e?.message === 'string' ? e.message : String(err);
-  // Только «процесс ещё не слушает»: инвентарь не собрался / соединение
-  // отклонено / исполнитель ответил 503. Для read-only операций сюда же
-  // относятся сетевые сбои (`fetch failed`, reset) — действие можно повторить;
-  // для команд/записи такие ошибки не повторяем (могли уже выполниться).
-  if (/ECONNREFUSED|capabilities|не ответил|503 Service Unavailable|503/i.test(message)) return true;
-  return allowNetwork && /fetch failed|ECONNRESET|socket hang up|network error/i.test(message);
+  // Неоднозначный класс: запрос мог уйти и выполниться — повторяем только
+  // идемпотентную/read-only операцию (`allowNetwork`).
+  if (WARMUP_AMBIGUOUS_CODES.has(code)) return allowNetwork;
+  return allowNetwork && /fetch failed|ECONNRESET|ECONNABORTED|EPIPE|ETIMEDOUT|socket hang up|network error/i.test(message);
 }
 
 /** Срок кулдауна между повторами загрузки лимитов после сбоя, мс. */
@@ -179,9 +238,10 @@ async function withWarmup<T>(
   allowNetwork = false,
   refresh?: () => void,
   heal?: () => Promise<void>,
+  /** Момент начала операции (для реального времени в тексте ошибки). */
+  startedAt: number = Date.now(),
 ): Promise<T> {
   let attempt = 0;
-  let elapsed = 0;
   let healed = false;
   for (;;) {
     try {
@@ -197,6 +257,8 @@ async function withWarmup<T>(
           await heal();
           continue;
         }
+        // Реальное время от начала операции: ожидание готовности + паузы.
+        const elapsed = Math.max(0, Date.now() - startedAt);
         const detail = err instanceof Error ? err.message : String(err);
         // Пометка о пересоздании — только если лечение действительно было.
         const recreated = healed ? ' Пул пересоздан принудительно.' : '';
@@ -223,7 +285,6 @@ async function withWarmup<T>(
       refresh?.();
       const delay = WARMUP_DELAYS_MS[attempt]!;
       attempt += 1;
-      elapsed += delay;
       await sleep(delay);
     }
   }
@@ -358,51 +419,69 @@ export function createPooledExecutionPort(opts: PooledExecutionPortOptions): Exe
         };
 
   /**
+   * Низкоуровневая проверка (`probe`/`capabilitySummary`/готовность): с прогревом
+   * connect-ошибок, но **без** `waitReady()` — иначе рекурсия (ready → probe →
+   * ready). Сброс — только `resetPort` (кэш адреса): `readyPromise` может быть
+   * в полёте и обнулять его нельзя. `heal` — лечение пула для явных
+   * `probe`/`capabilitySummary`; в ветке готовности — без него (готовность — не
+   * операция: пул мог просто ещё не подняться).
+   */
+  const probePort = <T>(
+    fn: (port: ExecutionPort) => Promise<T>,
+    options: { heal?: boolean } = {},
+  ): Promise<T> =>
+    withWarmup(
+      key,
+      async () => fn(await resolve()),
+      true,
+      resetPort,
+      options.heal === true ? healPool : undefined,
+    );
+
+  /**
    * Дождаться готовности исполнителя после выдачи пула.
    *
    * Provisioner возвращает адрес, когда под Ready, но процессу нужно ещё
-   * мгновение, чтобы начать отвечать. Первый `execute`/`browserCall` иначе
-   * падает `fetch failed`. Проверка read-only (`capabilities`/`probe`) идёт
-   * через `withWarmup` с сетевыми повторами; неудача не блокирует вызов —
-   * ошибку покажет сама операция.
+   * мгновение, чтобы начать отвечать (у браузерного пула — пока поднимется
+   * MCP-сервер). Готовность — **своего класса** через `poolReadiness()`
+   * (единый шов); порт без него — прежняя эвристика (`capabilitySummary`/
+   * `probe` по `sh`). Неудача не блокирует вызов — ошибку покажет сама
+   * операция.
    *
-   * Проверки внутри `withWarmup` резолвят порт **на каждой попытке**: после
-   * сброса кэша адрес пула мог смениться, а старый клиент держит свой
-   * инвентарь (TTL 120 с) и продолжал бы отвечать как недоступный.
+   * Ждётся **один раз на операцию** (бюджет 10 с); результат кэшируется до
+   * сброса пула (`resetPool` обнуляет `readyPromise`). Внутри ретраев
+   * `withWarmup` готовность не перепроверяется: после сброса пул всё равно
+   * прогревается connect-ретраями (у браузера — 503-ретраи MCP-сервера).
    */
   const waitReady = (): Promise<void> => {
     if (!readyPromise) {
       readyPromise = (async () => {
-        // `probe` при недоступном адресе возвращает `true`, а
-        // `capabilitySummary` — `total: 0`: ждём именно непустой инвентарь.
         // До 10 с быстрого ожидания; если пул ещё не отвечает — операция
         // повторит попытки через withWarmup (~27 с).
         const deadline = Date.now() + 10_000;
         for (;;) {
           const port = await resolve().catch(() => null);
           if (port) {
-            if (port.capabilitySummary) {
-              const summary = await withWarmup(
-                key,
-                async () => {
-                  const p = await resolve();
-                  return p.capabilitySummary ? p.capabilitySummary('sh') : null;
-                },
-                true,
-                resetPort,
+            if (port.poolReadiness) {
+              // Единый шов готовности пула (PROP-135): порт сам знает, что
+              // считать готовностью своего класса (exec — `/capabilities`,
+              // browser — браузерный MCP-сервер в статусе `up`).
+              const readiness = await probePort((p) =>
+                p.poolReadiness ? p.poolReadiness() : Promise.resolve({ ready: true }),
+              ).catch(() => null);
+              if (readiness?.ready) return;
+            } else if (port.capabilitySummary) {
+              // `probe` при недоступном адресе возвращает `true`, а
+              // `capabilitySummary` — `total: 0`: ждём именно непустой инвентарь.
+              const summary = await probePort((p) =>
+                p.capabilitySummary ? p.capabilitySummary('sh') : Promise.resolve(null),
               ).catch(() => null);
               // `total` включает и недоступные адреса — готовность = хотя бы
               // один reachable (unreachable < total).
               if (summary && summary.total > 0 && summary.unreachable < summary.total) return;
             } else if (port.probe) {
-              const ok = await withWarmup(
-                key,
-                async () => {
-                  const p = await resolve();
-                  return p.probe ? p.probe('sh') : true;
-                },
-                true,
-                resetPort,
+              const ok = await probePort((p) =>
+                p.probe ? p.probe('sh') : Promise.resolve(true),
               ).catch(() => false);
               if (ok) return;
             } else {
@@ -410,16 +489,58 @@ export function createPooledExecutionPort(opts: PooledExecutionPortOptions): Exe
             }
           }
           if (Date.now() >= deadline) return;
-          // Адрес мог устареть (под пересоздан) — берём новый через ensure.
-          resetPort();
-          await new Promise((r) => setTimeout(r, 500));
+          // Адрес в окне готовности не пере-запрашиваем: connect-класс внутри
+          // `probePort` сам сбрасывает кэш адреса (и берёт новый `ensure`), а
+          // после дедлайна адрес обновляют ретраи `withWarmup` (resetPool).
+          await sleep(500);
         }
       })();
     }
     return readyPromise;
   };
 
-  const fs = createPooledFs(resolve, key, resetPool, healPool);
+  /**
+   * Единый путь «операция на пуле» (PROP-135) для всех классов пулов.
+   *
+   * `resolve()` (fail-fast у провайдера) → `waitReady()` (**один раз** на
+   * операцию, бюджет 10 с) → `withWarmup` (повтор connect-ошибок, сброс кэша
+   * адреса `resetPool` после каждой неудачи, лечение `healPool` и повтор
+   * цикла). Внутри ретраев готовность не перепроверяется: новый пул
+   * прогревается самими ретраями connect-класса.
+   *
+   * `activity` — когда сообщать провайдеру об активности (`touch`):
+   * `'always'` — и при успехе, и при ошибке (команда/браузерный вызов),
+   * `'success'` — только при успехе (долгоживущий ресурс: PTY/фон), не задано —
+   * не сообщать (FS, низкоуровневые пробы).
+   */
+  const runPooledOperation = async <T>(
+    op: (port: ExecutionPort) => Promise<T>,
+    options: { allowNetwork?: boolean; activity?: 'always' | 'success' } = {},
+  ): Promise<T> => {
+    // Время начала операции: в текст ошибки идёт реальное время (готовность + паузы).
+    const startedAt = Date.now();
+    // Первый резолв — fail-fast при ошибке provisioner'а (пул не выдан).
+    await resolve();
+    // Готовность ждём один раз на операцию (после сброса пула — заново).
+    await waitReady();
+    try {
+      const result = await withWarmup(
+        key,
+        async () => op(await resolve()),
+        options.allowNetwork === true,
+        resetPool,
+        healPool,
+        startedAt,
+      );
+      if (options.activity !== undefined) markActive();
+      return result;
+    } catch (err) {
+      if (options.activity === 'always') markActive();
+      throw err;
+    }
+  };
+
+  const fs = createPooledFs(runPooledOperation, resolve, key);
 
   /**
    * Сообщить провайдеру об активности пула (PROP-135).
@@ -449,36 +570,18 @@ export function createPooledExecutionPort(opts: PooledExecutionPortOptions): Exe
     },
 
     async execute(req: ExecRequest): Promise<ExecResult> {
-      // Первый резолв — fail-fast при ошибке provisioner'а (пул не выдан).
-      // Дальше порт резолвится **на каждой попытке**: после `resetPool` адрес
-      // мог смениться, а старый клиент держит свой инвентарь (TTL 120 с).
-      await resolve();
-      await waitReady();
-      try {
-        return await withWarmup(
-          key,
-          async () => (await resolve()).execute(req),
-          false,
-          resetPool,
-          healPool,
-        );
-      } finally {
+      return runPooledOperation((port) => port.execute(req), {
+        allowNetwork: false,
         // Активность была в любом исходе: успех и ошибка команды одинаково
         // означают, что пул использовался.
-        markActive();
-      }
+        activity: 'always',
+      });
     },
 
     async spawnBackground(req: ExecRequest): Promise<ExecBackgroundProcess> {
-      // Fail-fast при ошибке provisioner'а; в повторах — резолв заново
-      // (адрес мог смениться после reset).
-      await resolve();
-      await waitReady();
-      const process = await withWarmup(
-        key,
-        async () => {
-          const p = await resolve();
-          if (!p.spawnBackground) {
+      return runPooledOperation(
+        async (port) => {
+          if (!port.spawnBackground) {
             // Тот же машинный код, что у удалённого порта старой версии
             // (протокол < 3): «фон не поддерживается» — не «есть метод, но падает».
             throw new ExecutionError({
@@ -487,23 +590,17 @@ export function createPooledExecutionPort(opts: PooledExecutionPortOptions): Exe
               reason: 'spawn_failed',
             });
           }
-          return p.spawnBackground(req);
+          return port.spawnBackground(req);
         },
-        false,
-        resetPool,
-        healPool,
+        // Долгий фоновый процесс — активность пула (успех запуска).
+        { allowNetwork: false, activity: 'success' },
       );
-      // Долгий фоновый процесс — тоже активность пула (пул живёт, пока
-      // процесс работает).
-      markActive();
-      return process;
     },
 
     async browserCall(req: BrowserCallRequest): Promise<BrowserCallResult> {
       // Внешний резолв — только чтобы отличить «порта без browser-вызова»
-      // (тихий отказ без обращения к пулу) от рабочего вызова.
+      // (отказ без обращения к пулу) от рабочего вызова.
       const port = await resolve();
-      await waitReady();
       if (!port.browserCall) {
         // Внутренний порт без browser-вызова (не удалённый клиент либо
         // старая реализация): понятный отказ, а не «тихий» пустой результат.
@@ -512,45 +609,24 @@ export function createPooledExecutionPort(opts: PooledExecutionPortOptions): Exe
           isError: true,
         };
       }
-      try {
-        // Интерактивные действия не повторяем (двойной клик); навигацию,
-        // снимок, ожидание и скриншот — можно.
-        const readOnly = !['browser_click','browser_type','browser_press_key'].includes(req.tool);
-        return await withWarmup(
-          key,
-          async () => {
-            const p = await resolve();
-            if (!p.browserCall) {
-              return {
-                content: 'browser execution is unavailable in the current execution environment',
-                isError: true,
-              };
-            }
-            return p.browserCall(req);
-          },
-          readOnly,
-          resetPool,
-          healPool,
-        );
-      } finally {
-        // Обращение к пулу — активность (как у execute): provisioner не должен
-        // снять пул по idle между вызовами браузера.
-        markActive();
-      }
+      // Идемпотентность задаёт тул (`idempotent`); эвристика по имени — только
+      // fallback для запросов без поля (интерактивные действия не повторяем).
+      const idempotent =
+        req.idempotent ?? !['browser_click', 'browser_type', 'browser_press_key'].includes(req.tool);
+      // Обращение к пулу — активность (как у execute): provisioner не должен
+      // снять пул по idle между вызовами браузера.
+      return runPooledOperation(
+        async (p) => (p.browserCall ? p.browserCall(req) : { content: 'browser execution is unavailable in the current execution environment', isError: true }),
+        { allowNetwork: idempotent, activity: 'always' },
+      );
     },
 
     async probe(bin: string, args?: string[]): Promise<boolean> {
-      // Fail-fast при ошибке provisioner'а; в повторах — резолв заново.
+      // Низкоуровневая проба: без `waitReady()` (иначе рекурсия), но с лечением.
       await resolve();
-      return withWarmup(
-        key,
-        async () => {
-          const p = await resolve();
-          return p.probe ? p.probe(bin, args) : true;
-        },
-        true,
-        resetPool,
-        healPool,
+      return probePort(
+        (port) => Promise.resolve(port.probe ? port.probe(bin, args) : true),
+        { heal: true },
       );
     },
 
@@ -568,25 +644,18 @@ export function createPooledExecutionPort(opts: PooledExecutionPortOptions): Exe
      * адрес мог смениться.
      */
     async openPty(req: PtyOpenRequest): Promise<PtyHandle> {
-      // Fail-fast при ошибке provisioner'а; в повторах — резолв заново.
-      await resolve();
-      await waitReady();
-      const handle = await withWarmup(
-        key,
-        async () => {
-          const p = await resolve();
-          if (!p.openPty) {
+      const handle = await runPooledOperation(
+        async (port) => {
+          if (!port.openPty) {
             throw new ExecutionError({
               message: 'executor does not support PTY sessions (features.pty)',
               code: EXECUTION_PTY_UNSUPPORTED_CODE,
               reason: 'dependency_missing',
             });
           }
-          return p.openPty(req);
+          return port.openPty(req);
         },
-        false,
-        resetPool,
-        healPool,
+        { allowNetwork: false, activity: 'success' },
       );
       // Терминал читает `touchIntervalMs` сразу после возврата `openPty` -
       // best-effort дожидаемся лимитов с ограниченным бюджетом (ошибка/таймаут
@@ -594,24 +663,19 @@ export function createPooledExecutionPort(opts: PooledExecutionPortOptions): Exe
       if (touchInterval === undefined) {
         await waitWithTimeout(loadLimits(), LIMITS_WAIT_MS);
       }
-      markActive();
       return handle;
     },
     async capabilitySummary(bin: string): Promise<ExecutionCapabilitySummary> {
-      // Fail-fast при ошибке provisioner'а; в повторах — резолв заново.
+      // Низкоуровневая сводка: без `waitReady()` (иначе рекурсия), но с лечением.
       await resolve();
-      return withWarmup(
-        key,
-        async () => {
-          const p = await resolve();
-          if (!p.capabilitySummary) {
+      return probePort(
+        async (port) => {
+          if (!port.capabilitySummary) {
             throw new Error('capabilitySummary не поддерживается портом');
           }
-          return p.capabilitySummary(bin);
+          return port.capabilitySummary(bin);
         },
-        true,
-        resetPool,
-        healPool,
+        { heal: true },
       );
     },
 
@@ -642,13 +706,15 @@ export function createPooledExecutionPort(opts: PooledExecutionPortOptions): Exe
  * plane нет (PROP-135 Ф1).
  */
 function createPooledFs(
+  runOperation: <T>(
+    op: (port: ExecutionPort) => Promise<T>,
+    options?: { allowNetwork?: boolean },
+  ) => Promise<T>,
   resolve: () => Promise<ExecutionPort>,
   key: ExecutionPoolKey,
-  resetPool: () => void,
-  heal?: () => Promise<void>,
 ): ExecutionFs {
-  const fsOf = async (): Promise<ExecutionFs> => {
-    const port = await resolve();
+  /** FS-часть конкретного порта (нет `fs` — fail-closed, тихого возврата нет). */
+  const fsOf = (port: ExecutionPort): ExecutionFs => {
     if (!port.fs) {
       warning(
         'EXECUTION',
@@ -660,10 +726,10 @@ function createPooledFs(
     return port.fs;
   };
 
-  /** Вызов FS-операции с прогревом пула (connect-ошибки повторяются). */
+  /** Вызов FS-операции тем же путём `runPooledOperation` (ready → прогрев). */
   const call = async <T>(fn: (fs: ExecutionFs) => Promise<T>, allowNetwork = false): Promise<T> => {
     try {
-      return await withWarmup(key, async () => fn(await fsOf()), allowNetwork, resetPool, heal);
+      return await runOperation(async (port) => fn(fsOf(port)), { allowNetwork });
     } catch (err) {
       if (isExecutionFsUnavailableError(err)) {
         const port = await resolve().catch(() => null);

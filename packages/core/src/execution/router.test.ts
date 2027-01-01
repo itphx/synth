@@ -98,6 +98,11 @@ function executorFetchStub(input: Parameters<typeof fetch>[0]): Promise<Response
       ),
     );
   }
+  // Старый исполнитель без `/mcp/servers`: браузерная готовность пула
+  // откатывается на `/capabilities` (fallback), в сеть не выходим.
+  if (url.endsWith('/mcp/servers')) {
+    return Promise.resolve(new Response('{}', { status: 404 }));
+  }
   return Promise.reject(new Error(`тест не должен ходить в сеть: ${url}`));
 }
 
@@ -837,6 +842,54 @@ describe('PROP-135 слайз 5b-1: браузерный пул — project scop
       .execute({ command: { kind: 'shell', command: 'echo hi' } })
       .catch(() => undefined);
 
+    expect(pools.keys.map((key) => poolKeyString(key))).toEqual([
+      'project:prj_a:browser:browser',
+    ]);
+  });
+
+  it('pooling=instance + class=browser → проектный браузерный ключ, а не instance-пул', async () => {
+    const pools = keyCollector();
+    const instance = fakePort('instance');
+    const router = await createExecutionRouter({
+      config: makeConfig({
+        provider: 'http',
+        pooling: 'instance',
+        provisioner: { url: 'http://provisioner:8080' },
+      }),
+      poolProvider: pools.provider,
+      instancePort: instance,
+    });
+
+    // exec — по-прежнему instance-пул (общий на процесс).
+    expect(router.portFor({ projectId: 'prj_a' })).toBe(instance);
+
+    const browser = router.portFor({ projectId: 'prj_a', class: 'browser' });
+    expect(browser).not.toBe(instance);
+    await browser
+      .execute({ command: { kind: 'shell', command: 'echo hi' } })
+      .catch(() => undefined);
+
+    // Браузер — всегда проектный пул (в instance-образе нет playwright-mcp).
+    expect(pools.keys.map((key) => poolKeyString(key))).toEqual([
+      'project:prj_a:browser:browser',
+    ]);
+  });
+
+  it('pooling=instance + class=browser: poolRefFor — тот же проектный ключ', async () => {
+    const pools = keyCollector();
+    const instance = fakePort('instance');
+    const router = await createExecutionRouter({
+      config: makeConfig({
+        provider: 'http',
+        pooling: 'instance',
+        provisioner: { url: 'http://provisioner:8080' },
+      }),
+      poolProvider: pools.provider,
+      instancePort: instance,
+    });
+
+    const ref = await router.poolRefFor?.({ projectId: 'prj_a', class: 'browser' });
+    expect(ref).toEqual({ urls: ['http://pool/browser'], token: '' });
     expect(pools.keys.map((key) => poolKeyString(key))).toEqual([
       'project:prj_a:browser:browser',
     ]);

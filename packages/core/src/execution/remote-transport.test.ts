@@ -94,4 +94,41 @@ describe('remote execution: длинный egress-транспорт (ADR-099)',
     expect(await port.probe!('sh')).toBe(true);
     assertCapabilitiesCall();
   });
+
+  it('createRemoteExecutionPortForPool: poolClass=browser доходит до клиента (/mcp/servers)', async () => {
+    mockLongFetch.mockImplementation(async (input: unknown) => {
+      if (String(input).endsWith('/mcp/servers')) {
+        return new Response(
+          JSON.stringify([{ name: 'playwright', status: 'up', toolCount: 2 }]),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ protocol: 10, toolchain: { sh: '/bin/sh' } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+    const port = await createRemoteExecutionPortForPool({
+      url: 'http://127.0.0.1:59999',
+      token: TOKEN,
+      poolClass: 'browser',
+    });
+    expect(typeof port.poolReadiness).toBe('function');
+    await expect(port.poolReadiness!()).resolves.toEqual({ ready: true });
+    expect(
+      mockLongFetch.mock.calls.some(([input]) => String(input).endsWith('/mcp/servers')),
+    ).toBe(true);
+  });
+
+  it('createRemoteExecutionPortForPool: poolClass=exec — readiness по /capabilities', async () => {
+    const port = await createRemoteExecutionPortForPool({
+      url: 'http://127.0.0.1:59999',
+      token: TOKEN,
+      poolClass: 'exec',
+    });
+    await expect(port.poolReadiness!()).resolves.toEqual({ ready: true });
+    expect(
+      mockLongFetch.mock.calls.some(([input]) => String(input).endsWith('/capabilities')),
+    ).toBe(true);
+  });
 });

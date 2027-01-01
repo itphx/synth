@@ -214,10 +214,10 @@ describe('исполнитель: MCP-эндпоинты — вызов инст
     expect(error.message).toMatch(/Таймаут вызова/);
   });
 
-  it('недоступный сервер — 500 с понятной причиной', async () => {
+  it('недоступный сервер — 503 с понятной причиной (сервер ещё не поднят)', async () => {
     const app = makeApp([spec({ args: [FIXTURE, '--mode=crash'] })]);
     const res = await call(app, { server: 'test-mcp', tool: 'echo' });
-    expect(res.status).toBe(500);
+    expect(res.status).toBe(503);
     const error = await readError(res);
     expect(error.reason).toBe('internal_error');
     expect(error.message).toMatch(/недоступен/);

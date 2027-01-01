@@ -447,7 +447,7 @@ Discovery и вызовы MCP-инструментов исполнителя и
 |---|---|
 | Тулы D1 | `browser_navigate {url, timeout?}`, `browser_snapshot {}`, `browser_close {}` |
 | Тулы D2 | `browser_click {element, ref}`, `browser_type {element, ref, text, submit?}`, `browser_press {key}`, `browser_wait {time?, text?, timeout?}`, `browser_screenshot {filename?, fullPage?, timeout?}` — capability `web` |
-| Порт | `ExecutionPort.browserCall({tool, arguments, timeoutMs?})` → `POST /mcp/call` `{server, tool, arguments}` |
+| Порт | `ExecutionPort.browserCall({tool, arguments, timeoutMs?, idempotent?})` → `POST /mcp/call` `{server, tool, arguments}`; `idempotent` — явный признак повтора (семантика тула: navigate/snapshot/wait/screenshot/close — `true`, click/type/press — `false`; не задан — ленивый порт решает по имени инструмента) |
 | Сервер в поде | `execution.remote.browserMcpServer` (дефолт `playwright-mcp` — совпадает с дефолтом образа; env `SYNTH_EXECUTION_BROWSER_MCP_SERVER`) |
 | Профиль пула | `execution.remote.browserProfile` (дефолт `browser`; env `SYNTH_EXECUTION_BROWSER_PROFILE`) |
 | Область пула | проект сессии (`project:<projectId>:browser:<profile>`), без проекта — `sessionId` |
@@ -485,9 +485,18 @@ Discovery и вызовы MCP-инструментов исполнителя и
 пул — проектный; при per-project пулах тулы «пропадали» бы для проекта, у которого браузерный
 сервер поднят только в его пуле. Статическая схема тула не зависит от discovery.
 
-Ошибки (нет адреса, 404, ошибка инструмента, таймаут) возвращаются модели как `isError`-результат
-тула — шаг хода не падает. `InlineExecutionPort` `browserCall` **не реализует**: в `inline`-режиме
-тул отвечает понятным отказом.
+Ошибки инструмента (нет адреса, 404, 500, ошибка инструмента) возвращаются модели
+как `isError`-результат тула — шаг хода не падает. Отказ **транспорта** — `ExecutionError`,
+который тул перехватывает в `isError`-результат; различает классы ленивый порт:
+connect-класс (нет соединения ни с одним адресом, `502/503/504` от исполнителя) — код
+`EUNREACHABLE`: повтор прогрева и лечение пула пересозданием;
+неоднозначный класс (обрыв `ECONNRESET`/неизвестная причина — `ETRANSPORT`, таймаут вызова —
+`ETIMEDOUT`, не-JSON ответ исполнителя) — повтор **только** для идемпотентных вызовов
+(`browser_navigate`/`snapshot`/`wait`/`screenshot`/`close`), для `browser_click`/`type`/`press`
+ошибка уходит наружу без повтора. Готовность пула — `ExecutionPort.poolReadiness?()`: browser —
+браузерный MCP-сервер `up` в `GET /mcp/servers` с fallback на `/capabilities`; exec —
+ответивший `/capabilities`. `InlineExecutionPort` `browserCall` **не реализует**: в
+`inline`-режиме тул отвечает понятным отказом.
 
 **Скриншот — вложением сообщения (D2).** `browserCall` отдаёт нетекстовые блоки ответа
 (`attachments: {dataBase64, mime}[]`, исполнитель — протокол 5). Тул `browser_screenshot` пишет
@@ -534,17 +543,54 @@ core подключает пакет `@itphx/synth-executor` **динамиче�
 а не значение (инвариант 13): значение читается из файла и не попадает ни в логи, ни в
 текст ошибок.
 
-### Прогрев пула: задержка и понятная ошибка (ADR-135)
+### Прогрев пула: единый паттерн и понятная ошибка (ADR-135)
 
-После выдачи пула процесс исполнителя может ещё несколько секунд не слушать порт.
-Ленивый порт (`execution/pooled-port.ts`) повторяет **connect-ошибки**
-(`EUNREACHABLE`, «не ответили на /capabilities», `ECONNREFUSED`, `503`, а для read-only — и `fetch failed`) с паузой
-1, 2, 4 и затем четыре раза по 5 с (всего ~27 с); ошибки самой операции не повторяются (команда могла уже
-выполниться). До прогрева порт получает адрес пула: `ensure` повторяется на сетевых/таймаутах и
-`5xx` (до 3 повторов, ≈ 12 с; `4xx`, конфигурационные ошибки и «долгие»/таймаут-попытки — не более
-одного повтора — см. «Ленивый порт» выше). После исчерпания —
-`ExecutionError` с профилем, ключом пула и причиной: «исполнитель профиля … не ответил за N с…
-повторите запрос; если повторяется — проверьте provisioner и образ».
+После выдачи пула процесс исполнителя может ещё несколько секунд не слушать порт: под
+создан, процесс стартует, у браузерного пула — поднимается браузерный MCP-сервер. Ленивый
+порт (`execution/pooled-port.ts`) гоняет **любую операцию** (exec/browser/sandbox/fs/pty)
+одним путём (`runPooledOperation`): `resolve()` (`ensure` у провайдера, fail-fast) →
+`waitReady()` (готовность пула **своего класса**, **один раз на операцию**) → `withWarmup`
+(повтор connect-класса, сброс кэша адреса и лечение).
+
+| Класс сбоя | Примеры | Действие |
+|---|---|---|
+| connect-класс (запрос **не** выполнен) | `EUNREACHABLE`, `ECONNREFUSED`, `ENOTFOUND`, `EAI_AGAIN`, `EHOSTUNREACH`, `ENETUNREACH`, `EADDRNOTAVAIL`, `UND_ERR_CONNECT_TIMEOUT`, «не ответил»/`503`, `502`/`504` от прокси | повтор `withWarmup` (1, 2, 4 и затем четыре раза по 5 с — всего ~27 с), перед каждой попыткой `resetPool()` (кэш адреса и готовности), затем **одно** лечение `healPool()` (`provider.release` → новый `ensure`) и повтор цикла |
+| неоднозначный обрыв/таймаут (запрос мог выполниться) | `ECONNRESET`, `ECONNABORTED`, `EPIPE`, `ETIMEDOUT` (таймаут вызова), `ETRANSPORT` (нет кода неоднозначного класса в цепочке / не-JSON ответ), `socket hang up`, `fetch failed` | повтор **только** для идемпотентных операций: read-only FS (`allowNetwork`) и `browserCall` с `idempotent: true`; мутирующая команда/интерактивный клик — ошибка без повтора (клиент бросает `ExecutionError`: код неоднозначного класса берётся из **цепочки `cause`/`errors`** — у undici `TypeError: fetch failed` без кода, а `ECONNRESET`/`UND_ERR_SOCKET` в `err.cause`; фолбэк `ETRANSPORT`; текст — по цепочке) |
+| ответ инструмента | `isError`, HTTP `404`/`500` у `/mcp/call`, «нет адресов» | результат `{isError:true}`, повтора нет |
+
+**Готовность пула по классам** (`ExecutionPort.poolReadiness?()`, PROP-135): `exec`/`sandbox` —
+хотя бы один адрес отвечает на `GET /capabilities`; `browser` — браузерный MCP-сервер
+(`execution.remote.browserMcpServer`) в статусе `up` в `GET /mcp/servers` хотя бы на одном адресе
+(если исполнитель отвечает, но сервера в списке нет — fallback на `/capabilities`: это
+конфигурационная ошибка). Порт без `poolReadiness` — прежняя эвристика `capabilitySummary`/`probe`
+по `sh`. `waitReady` ждёт **один раз на операцию** (бюджет 10 с), результат кэшируется до сброса
+пула (`resetPool`); внутри ретраев `withWarmup` готовность не перепроверяется — новый пул
+прогревается самими connect-ретраями; после дедлайна операция всё равно идёт в `withWarmup`
+(ошибку покажет она сама). Время в тексте ошибки — реальное время от начала операции (ожидание
+готовности + паузы): постоянно неготовый браузерный пул без `release` даёт ~37 с (10 + 27) и
+`1 + 7` вызовов `ensure`. Низкоуровневые `probe`/`capabilitySummary`/готовность в `waitReady` не
+заходят (рекурсии нет); явные `probe`/`capabilitySummary` лечатся `healPool`, ветка готовности —
+нет. После `resetPool()` (кэш адреса + готовность) следующая операция снова проходит `ensure` и
+ждёт готовность **нового** пула.
+
+**Идемпотентность browser-тулов** — семантика тула, а не порта (`idempotent` в
+`BrowserCallRequest`): `browser_navigate`, `browser_snapshot`, `browser_wait`, `browser_screenshot`,
+`browser_close` → `true`; `browser_click`, `browser_type`, `browser_press` → `false`. Эвристика по
+имени инструмента в ленивом порте — только fallback для запросов без поля. Клиент на
+неоднозначном обрыве/таймауте/не-JSON ответе **бросает** `ExecutionError` (код
+неоднозначного класса из цепочки `cause`/`errors` — например `ECONNRESET`/`UND_ERR_SOCKET`,
+таймаут — `ETIMEDOUT`, нет кода в цепочке — `ETRANSPORT`), на connect-отказе — `EUNREACHABLE`; 404/500/`isError` и «нет
+адресов» — по-прежнему результат `{isError:true}`.
+
+**Класс пула и область.** `browser` — **всегда** проектный пул (`project:<id>:browser:<профиль>`),
+даже при `execution.remote.pooling: instance`: пул инстанса — exec-образ, браузерного
+MCP-сервера в нём нет (вызов дал бы `404 unknown_server`). `exec`/`sandbox` — область по
+`pooling`. Класс пула (`poolClass`) передаётся до клиента исполнителя (`createRemoteExecutionPortForPool`).
+
+`ensure` повторяется на сетевых/таймаутах и `5xx` (до 3 повторов, ≈ 12 с; `4xx`, конфигурационные
+ошибки и «долгие»/таймаут-попытки — не более одного повтора — см. «Ленивый порт» выше). После
+исчерпания — `ExecutionError` с профилем, ключом пула и причиной: «исполнитель профиля … не
+ответил за N с… повторите запрос; если повторяется — проверьте provisioner и образ».
 
 ### Ф4b-2b: provisioner пулов — сервис, контракт, развёртывание
 
@@ -750,8 +796,8 @@ Authorization: Bearer <токен provisioner'а>
    Kubernetes API не должен пересоздавать тёплые пулы).
 3. **Клиент тоже лечится.** Ленивый порт control plane
    (`packages/core/src/execution/pooled-port.ts`) после исчерпания прогрева
-   (~27 с) по connect-классу ошибок (нет ответа на `/capabilities`,
-   `ECONNREFUSED`, `fetch failed`) делает **одну** попытку лечения:
+   (~27 с) по connect-классу ошибок (`EUNREACHABLE`, нет ответа на `/capabilities`,
+   `ECONNREFUSED`, `503` — словарь `transport-failure.ts`) делает **одну** попытку лечения:
    `provider.release(key)` (снять ресурс у provisioner'а), сброс кэша адреса и
    повтор всего цикла прогрева. Вторая неудача отдаёт прежнюю понятную ошибку с
    пометкой «Пул пересоздан принудительно». Лечение включается только для
@@ -1066,7 +1112,7 @@ interface ExecutionPort {
 | `POST` | `/fs/remove` | тело: `{ path, cwd? }` → `204` — удаление файла или **пустого** каталога; рекурсивного удаления нет: непустой каталог → `400 invalid_request`, отсутствующий путь → `404 not_found`, нет прав → `403 permission` |
 | `GET` | `/mcp/servers` | `[{ name, status, toolCount, error? }]` — состояние MCP-серверов исполнителя (`idle`/`up`/`down`); значения `env` не отдаются |
 | `GET` | `/mcp/tools` | `[{ server, name, description, inputSchema }]` — инструменты всех **поднятых** MCP-серверов |
-| `POST` | `/mcp/call` | тело: `{ server, tool, arguments? }` → `200 { content, isError, attachments? }`; `attachments[]` — аддитивное поле протокола **5** (ADR-115): нетекстовые блоки результата (`image`/`audio`/`resource.blob`) в base64 без `data:`-префикса, `{mime, base64, name?}`, до 25 МиБ на файл и 20 МиБ на вызов, при `isError` не собираются; неизвестный сервер/инструмент → `404`, ошибка MCP → `500` с текстом ошибки (без секретов) |
+| `POST` | `/mcp/call` | тело: `{ server, tool, arguments? }` → `200 { content, isError, attachments? }`; `attachments[]` — аддитивное поле протокола **5** (ADR-115): нетекстовые блоки результата (`image`/`audio`/`resource.blob`) в base64 без `data:`-префикса, `{mime, base64, name?}`, до 25 МиБ на файл и 20 МиБ на вызов, при `isError` не собираются; неизвестный сервер/инструмент → `404`, недоступный MCP-сервер (`server_unavailable`) → `503`, ошибка вызова → `500` с текстом ошибки (без секретов) |
 | `POST` | `/pty/open` | тело: `{ id?, cwd, shell?, args?, cols, rows, env? }` → `201 { id, pid?, cols, rows }` (протокол **8**, план терминалов Ф2a): открыть псевдотерминал **на исполнителе**; `id` — ключ идемпотентности (повтор с тем же `id` → `200` с тем же `id`, терминал второй раз не заводится); `cwd` вне workspace → `400 cwd_outside_workspace`; превышен лимит живых сессий → `429 pty_limit`; контур выключен → `501 pty_unsupported` |
 | `POST` | `/pty/:id/input` | тело: `{ data }` → `200 { id, bytes }` — запись во вход терминала; ввод больше потолка `SYNTH_EXECUTOR_PTY_INPUT_MAX_BYTES` (16 КиБ) → `413 payload_too_large`; сессии нет → `404 pty_not_found` |
 | `POST` | `/pty/:id/resize` | тело: `{ cols, rows }` → `200 { cols, rows }` — изменение размера терминала; размер вне диапазона → `400 invalid_request`; сессии нет → `404 pty_not_found` |

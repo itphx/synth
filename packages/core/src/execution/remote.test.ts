@@ -241,6 +241,17 @@ describe('PROP-135: обёртка удалённого порта делеги�
     expect(wrapper.fs).toBeUndefined();
   });
 
+  it('poolReadiness делегируется внутреннему порту (есть/нет метода)', async () => {
+    const withReadiness: ExecutionPort = {
+      ...fakePort(),
+      poolReadiness: async () => ({ ready: false, detail: 'ждём' }),
+    };
+    const wrapper = new RemoteExecutionPortWithExecutorMcp(withReadiness, [], 'token');
+    await expect(wrapper.poolReadiness!()).resolves.toEqual({ ready: false, detail: 'ждём' });
+    const plain = new RemoteExecutionPortWithExecutorMcp(fakePort(), [], 'token');
+    expect(plain.poolReadiness).toBeUndefined();
+  });
+
   it('list_directory через обёртку не отдаёт «FS недоступна» (регресс 0.13.9)', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'synth-remote-fs-'));
     try {

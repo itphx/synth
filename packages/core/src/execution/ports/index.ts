@@ -17,6 +17,7 @@ export type {
   ExecutionErrorInit,
   ExecFailureReason,
   ExecutionCapabilitySummary,
+  ExecutionPoolReadiness,
   ExecutionBaseCapability,
   ExecutionMetricsOutcome,
   ExecutionMetricsSink,

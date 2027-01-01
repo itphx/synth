@@ -104,6 +104,12 @@ import {
   type ExecutionProfileInfo,
 } from './pool-provider.js';
 import { createPooledExecutionPort } from './pooled-port.js';
+import {
+  poolIdHint,
+  poolScopeLabel,
+  resolvePoolClass,
+  resolvePoolTarget,
+} from './pool-target.js';
 import { readExecutorToken } from './remote.js';
 import type { ExecutionMetricsSink, ExecutionPort } from './ports/index.js';
 
@@ -400,8 +406,18 @@ export async function createExecutionRouter(
     // пулы. `static`/`inline` пулов с жизненным циклом не имеют.
     if (config && config.mode !== 'inline' && config.remote.provider === 'http') {
       const provider = opts.poolProvider ?? createExecutionPoolProvider(config.remote);
+      // `pooling: instance` — один пул инстанса для exec/sandbox, но класс
+      // `browser` **всегда** проектный (`project:<id>:browser:<профиль>`): пул
+      // инстанса — exec-образ, браузерного MCP-сервера в нём нет. Его ленивый
+      // порт создаёт http-роутер (тот же код, что для project/session).
+      const browserRouter = createHttpProviderRouter(config, {
+        ...opts,
+        instancePort: port,
+        poolProvider: provider,
+      });
       return {
-        portFor: () => port,
+        portFor: (target?: ExecutionPortTarget): ExecutionPort =>
+          resolvePoolClass(target) === 'browser' ? browserRouter.portFor(target) : port,
         mode: () => topology.mode,
         pooling: () => topology.pooling,
         poolProvider: () => provider,
@@ -533,7 +549,7 @@ function createHttpProviderRouter(
     ?? createPooledExecutionPort({
       key: { scope: 'instance', class: 'exec', profile: defaultName },
       provider,
-      createPort: defaultPooledPortFactory(config, opts.metricsSink),
+      createPort: defaultPooledPortFactory(config, opts.metricsSink, 'exec'),
     });
 
   return {
@@ -580,7 +596,7 @@ function createHttpProviderRouter(
         provider,
         createPort: defaultPooledPortFactory(
           profileConfig(config, resolveProfileParams(remote, profile)),
-          opts.metricsSink,
+          opts.metricsSink, resolved.class,
         ),
       });
       pooled.set(keyString, port);
@@ -666,66 +682,6 @@ function resolveProfileName(
     name !== '' &&
     (remote.profiles[name] !== undefined || name === remote.defaultProfile);
   return known ? name : remote.defaultProfile;
-}
-
-/**
- * Класс пула цели: неизвестное/пустое значение — `exec` (поведение прежнее).
- */
-function resolvePoolClass(
-  target: { class?: 'exec' | 'browser' | 'sandbox' } | undefined,
-): ExecutionPoolClass {
-  return target?.class === 'sandbox' || target?.class === 'browser' ? target.class : 'exec';
-}
-
-/**
- * Область пула и её идентификатор для цели (PROP-135 слайз 5b-1).
- *
- * - `browser` — **всегда проектный** пул (решение владельца): изоляция cookies
- *   между проектами, но не между сессиями одного проекта. Идентификатор —
- *   `projectId`, при его отсутствии `sessionId` (сессия без проекта);
- * - `exec`/`sandbox` — область как в `execution.remote.pooling`;
- * - `instance` — пул инстанса (один на процесс; класс цели область не меняет).
- *
- * `null` — идентификатора области нет: пул не адресуем (решает `fallback`).
- */
-function resolvePoolTarget(
-  remote: ResolvedExecutionRemoteConfig,
-  target: ExecutionPortTarget | undefined,
-): { scope: 'instance' | 'project' | 'session'; id?: string; class: ExecutionPoolClass } | null {
-  if (remote.pooling === 'instance') {
-    // Instance-пул: один на инстанс (тот же, что у instance-порта роутера).
-    return { scope: 'instance', class: 'exec' };
-  }
-  const poolClass = resolvePoolClass(target);
-  if (poolClass === 'browser') {
-    const id = (target?.projectId ?? '').trim() || (target?.sessionId ?? '').trim();
-    if (id === '') return null;
-    return { scope: 'project', id, class: poolClass };
-  }
-  const scope = remote.pooling;
-  const raw = scope === 'project' ? target?.projectId : target?.sessionId;
-  const id = (raw ?? '').trim();
-  if (id === '') return null;
-  return { scope, id, class: poolClass };
-}
-
-/** Область пула для текста ошибки. */
-function poolScopeLabel(
-  remote: ResolvedExecutionRemoteConfig,
-  target: ExecutionPortTarget | undefined,
-): string {
-  if (remote.pooling === 'instance') return 'instance';
-  if (resolvePoolClass(target) === 'browser') return 'project';
-  return remote.pooling;
-}
-
-/** Подсказка «какой идентификатор нужен» для текста ошибки. */
-function poolIdHint(
-  remote: ResolvedExecutionRemoteConfig,
-  target: ExecutionPortTarget | undefined,
-): string {
-  if (resolvePoolClass(target) === 'browser') return 'projectId (или sessionId для браузера)';
-  return remote.pooling === 'project' ? 'projectId' : 'sessionId';
 }
 
 /**

@@ -97,12 +97,16 @@ interface BrowserCallOutcome {
  *
  * @param timeoutMs таймаут одного вызова, мс (параметр `timeout` тула);
  *                  не задан — таймаут инстанса (`execution.remote.browserTimeoutMs`)
+ * @param idempotent операция идемпотентна (повтор безопасен) — семантика в
+ *                   туле, а не в ленивом порте: порт повторяет транспортные
+ *                   сбои только для идемпотентных вызовов
  */
 async function invokeBrowserTool(
   ctx: ToolContext,
   toolName: string,
   tool: string,
   args: Record<string, unknown>,
+  idempotent: boolean,
   timeoutMs?: number,
 ): Promise<BrowserCallOutcome> {
   let port: ExecutionPort;
@@ -130,6 +134,7 @@ async function invokeBrowserTool(
       result: await port.browserCall({
         tool,
         arguments: args,
+        idempotent,
         ...(timeoutMs !== undefined ? { timeoutMs } : {}),
       }),
       port,
@@ -152,9 +157,10 @@ async function callBrowserTool(
   toolName: string,
   tool: string,
   args: Record<string, unknown>,
+  idempotent: boolean,
   timeoutMs?: number,
 ): Promise<ToolResult> {
-  const outcome = await invokeBrowserTool(ctx, toolName, tool, args, timeoutMs);
+  const outcome = await invokeBrowserTool(ctx, toolName, tool, args, idempotent, timeoutMs);
   if (outcome.failure) return outcome.failure;
   const result = outcome.result as BrowserCallResult;
   return {
@@ -238,7 +244,15 @@ async function callBrowserScreenshot(
   attachmentName?: string,
   timeoutMs?: number,
 ): Promise<ToolResult> {
-  const outcome = await invokeBrowserTool(ctx, toolName, 'browser_take_screenshot', args, timeoutMs);
+  // Скриншот — read-only наблюдение: повтор безопасен.
+  const outcome = await invokeBrowserTool(
+    ctx,
+    toolName,
+    'browser_take_screenshot',
+    args,
+    true,
+    timeoutMs,
+  );
   if (outcome.failure) return outcome.failure;
   const result = outcome.result as BrowserCallResult;
   let payloads = result.isError ? [] : (result.attachments ?? []);
@@ -450,6 +464,8 @@ export const browserNavigateTool: ToolDefinition = {
       this.name,
       'browser_navigate',
       { url: parsed.data.url },
+      // Переход на URL идемпотентен (повтор открывает ту же страницу).
+      true,
       timeoutMsOf(parsed.data.timeout),
     );
   },
@@ -468,7 +484,7 @@ export const browserSnapshotTool: ToolDefinition = {
   recovery: 'replay',
   async execute(_args, ctx): Promise<ToolResult> {
     if (isAborted(ctx)) return abortedResult(this.name);
-    return callBrowserTool(ctx, this.name, 'browser_snapshot', {});
+    return callBrowserTool(ctx, this.name, 'browser_snapshot', {}, true);
   },
 };
 
@@ -488,10 +504,17 @@ export const browserClickTool: ToolDefinition = {
     if (!parsed.success) {
       return argErrorResult(this.name, parsed.error.issues);
     }
-    return callBrowserTool(ctx, this.name, 'browser_click', {
-      element: parsed.data.element,
-      ref: parsed.data.ref,
-    });
+    return callBrowserTool(
+      ctx,
+      this.name,
+      'browser_click',
+      {
+        element: parsed.data.element,
+        ref: parsed.data.ref,
+      },
+      // Клик меняет состояние страницы: повтор задублировал бы действие.
+      false,
+    );
   },
 };
 
@@ -511,12 +534,19 @@ export const browserTypeTool: ToolDefinition = {
     if (!parsed.success) {
       return argErrorResult(this.name, parsed.error.issues);
     }
-    return callBrowserTool(ctx, this.name, 'browser_type', {
-      element: parsed.data.element,
-      ref: parsed.data.ref,
-      text: parsed.data.text,
-      ...(parsed.data.submit !== undefined ? { submit: parsed.data.submit } : {}),
-    });
+    return callBrowserTool(
+      ctx,
+      this.name,
+      'browser_type',
+      {
+        element: parsed.data.element,
+        ref: parsed.data.ref,
+        text: parsed.data.text,
+        ...(parsed.data.submit !== undefined ? { submit: parsed.data.submit } : {}),
+      },
+      // Ввод текста меняет состояние страницы (и может отправить форму).
+      false,
+    );
   },
 };
 
@@ -535,7 +565,14 @@ export const browserPressTool: ToolDefinition = {
     if (!parsed.success) {
       return argErrorResult(this.name, parsed.error.issues);
     }
-    return callBrowserTool(ctx, this.name, 'browser_press_key', { key: parsed.data.key });
+    return callBrowserTool(
+      ctx,
+      this.name,
+      'browser_press_key',
+      { key: parsed.data.key },
+      // Нажатие клавиши меняет состояние страницы (может отправить форму).
+      false,
+    );
   },
 };
 
@@ -563,6 +600,8 @@ export const browserWaitTool: ToolDefinition = {
         ...(parsed.data.time !== undefined ? { time: parsed.data.time } : {}),
         ...(parsed.data.text !== undefined ? { text: parsed.data.text } : {}),
       },
+      // Ожидание — read-only наблюдение.
+      true,
       timeoutMsOf(parsed.data.timeout),
     );
   },
@@ -613,7 +652,7 @@ export const browserCloseTool: ToolDefinition = {
   recovery: 'tombstone',
   async execute(_args, ctx): Promise<ToolResult> {
     if (isAborted(ctx)) return abortedResult(this.name);
-    return callBrowserTool(ctx, this.name, 'browser_close', {});
+    return callBrowserTool(ctx, this.name, 'browser_close', {}, true);
   },
 };
 

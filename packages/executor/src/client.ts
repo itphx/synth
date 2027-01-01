@@ -96,6 +96,7 @@ import type {
   ExecutionFs,
   ExecutionMetricsOutcome,
   ExecutionMetricsSink,
+  ExecutionPoolReadiness,
   ExecutionPort,
   FsBytesResult,
   FsDirEntry,
@@ -132,6 +133,24 @@ import {
   type SpawnExecResponse,
 } from './protocol.js';
 import { PtyConnectionError, RemotePtyClient } from './pty-client.js';
+import { browserPoolReadiness } from './pool-readiness.js';
+import {
+  browserCallAt,
+  BrowserTransportFailure,
+  REMOTE_TIMEOUT_GRACE_MS,
+} from './browser-call.js';
+import {
+  buildExecutionError,
+  ConnectionFailure,
+  describeCause,
+  loadCore,
+  poolUnavailableError,
+  resolveFetch,
+  transportAmbiguousError,
+  type ExecutorFetch,
+} from './transport-failure.js';
+
+export { REMOTE_TIMEOUT_GRACE_MS } from './browser-call.js';
 
 /**
  * FS-операция на проводе (роут `/fs/<op>`).
@@ -158,8 +177,8 @@ type FsOp =
   | 'download'
   | 'hash';
 
-/** Тип функции-транспорта (совместим с `egressFetch` и обычным `fetch`). */
-export type ExecutorFetch = (input: string, init?: RequestInit) => Promise<Response>;
+/** Тип функции-транспорта (`ExecutorFetch`) — общий с классификацией сбоев. */
+export type { ExecutorFetch } from './transport-failure.js';
 
 /** Лимиты исполнителя (`limits` в `/capabilities`) — аддитивное поле. */
 export type { ExecutorLimits } from './protocol.js';
@@ -203,13 +222,15 @@ export interface RemoteExecutionPortOptions {
    * `MAX_EXECUTION_BROWSER_TIMEOUT_MS` (10 мин).
    */
   browserTimeoutMs?: number;
+  /**
+   * Класс пула (exec/browser/sandbox) — что считать готовностью пула в
+   * `poolReadiness()`. Не задан — `exec` (проверка по `/capabilities`).
+   */
+  poolClass?: 'exec' | 'browser' | 'sandbox';
 }
 
 /** Таймаут HTTP-запроса по умолчанию, мс (как `execution.remote.timeoutMs`). */
 export const DEFAULT_REMOTE_TIMEOUT_MS = 30_000;
-
-/** Запас к таймауту команды: HTTP-запрос живёт дольше самой команды. */
-export const REMOTE_TIMEOUT_GRACE_MS = 5_000;
 
 /**
  * TTL инвентаря пула, мс (ADR-077).
@@ -253,7 +274,7 @@ export const REMOTE_BACKGROUND_POLL_TIMEOUT_MS = 10_000;
 export const REMOTE_BACKGROUND_STOP_TIMEOUT_MS = 5_000;
 
 /** Имя MCP-сервера браузера по умолчанию (`execution.remote.browserMcpServer`). */
-export const DEFAULT_BROWSER_MCP_SERVER = 'playwright';
+export const DEFAULT_BROWSER_MCP_SERVER = 'playwright-mcp';
 
 /**
  * Таймаут вызова browser-инструмента по умолчанию, мс.
@@ -362,52 +383,6 @@ const EXECUTOR_PROTOCOL_PTY = 8;
  * работает как раньше — версия не блокирует открытие сессии, только пробу.
  */
 const EXECUTOR_PROTOCOL_PTY_FOREGROUND = 9;
-
-/** Ошибка соединения — повод переключиться на следующий адрес. */
-class ConnectionFailure extends Error {
-  constructor(readonly cause: unknown) {
-    super('executor connection failed');
-    this.name = 'ConnectionFailure';
-  }
-}
-
-/** Ленивая загрузка рантайм-части core (точечный runtime-импорт). */
-let coreModule: typeof import('@itphx/synth-core') | undefined;
-
-async function loadCore(): Promise<typeof import('@itphx/synth-core')> {
-  coreModule ??= await import('@itphx/synth-core');
-  return coreModule;
-}
-
-/** Транспорт по умолчанию — `egressFetch` из core (ADR-099). */
-async function resolveFetch(override?: ExecutorFetch): Promise<ExecutorFetch> {
-  if (override) return override;
-  const core = await loadCore();
-  return core.egressFetch as unknown as ExecutorFetch;
-}
-
-/** Собрать `ExecutionError` из core (класс нужен рантаймом). */
-async function buildExecutionError(init: {
-  reason:
-    | 'timeout'
-    | 'aborted'
-    | 'spawn_failed'
-    | 'nonzero_exit'
-    | 'max_output'
-    | 'dependency_missing'
-    | 'policy_denied';
-  message: string;
-  code?: string | number | null;
-  stdout?: string;
-  stderr?: string;
-  killed?: boolean;
-  signal?: string | null;
-  truncated?: boolean;
-  durationMs?: number;
-}): Promise<import('@itphx/synth-core').ExecutionError> {
-  const core = await loadCore();
-  return new core.ExecutionError(init);
-}
 
 /** Протокольная причина → код ошибки порта (`reason` закрыт типом core). */
 const PROTOCOL_REASON_CODE: Record<string, string> = {
@@ -636,6 +611,8 @@ export class RemoteExecutionPort implements ExecutionPort {
   private readonly _browserMcpServer: string;
   /** Таймаут одного browser-вызова, мс (`execution.remote.browserTimeoutMs`). */
   private readonly _browserTimeoutMs: number;
+  /** Класс пула (exec/browser/sandbox) — что считать готовностью пула. */
+  private readonly _poolClass: 'exec' | 'browser' | 'sandbox';
   private _cursor = 0;
   private _active = 0;
   private readonly _waiting: Array<() => void> = [];
@@ -674,6 +651,7 @@ export class RemoteExecutionPort implements ExecutionPort {
       Math.max(1, opts.browserTimeoutMs ?? BROWSER_MCP_CALL_TIMEOUT_MS),
       MAX_EXECUTION_BROWSER_TIMEOUT_MS,
     );
+    this._poolClass = opts.poolClass ?? 'exec';
   }
 
   /** Адреса исполнителей (нормализованные). */
@@ -727,6 +705,49 @@ export class RemoteExecutionPort implements ExecutionPort {
       missing,
       total: entries.length,
       unreachable: entries.length - reachable.length,
+    };
+  }
+
+  /**
+   * Готовность пула принимать рабочие вызовы своего класса (PROP-135).
+   *
+   * - `browser` — браузерный MCP-сервер в поде (`GET /mcp/servers`) в статусе
+   *   `up` хотя бы на одном адресе; если сервера в списке нет (конфигурация),
+   *   — fallback на проверку доступности (`/capabilities`);
+   * - `exec`/`sandbox` (и не задан) — хотя бы один адрес отвечает на
+   *   `GET /capabilities` (свежее чтение, без TTL-кэша инвентаря).
+   *
+   * Ошибки наружу не бросаются: `{ready:false, detail}` без токена.
+   */
+  async poolReadiness(): Promise<ExecutionPoolReadiness> {
+    try {
+      if (this._urls.length === 0) {
+        return { ready: false, detail: 'не задано ни одного адреса исполнителя' };
+      }
+      if (this._poolClass === 'browser') {
+        return await browserPoolReadiness({
+          urls: this._urls,
+          token: this._token,
+          serverName: this._browserMcpServer,
+          ...(this._fetchImpl ? { fetchImpl: this._fetchImpl } : {}),
+          fallback: () => this._capabilitiesReadiness(),
+        });
+      }
+      return await this._capabilitiesReadiness();
+    } catch (err) {
+      return { ready: false, detail: describeCause(err) };
+    }
+  }
+
+  /** Готовность по `/capabilities`: хотя бы один адрес ответил (свежее чтение). */
+  private async _capabilitiesReadiness(): Promise<ExecutionPoolReadiness> {
+    const inventory = await this._refreshInventory();
+    const entries = [...inventory.values()];
+    const unreachable = entries.filter((entry) => !entry.reachable).length;
+    if (entries.length > 0 && unreachable < entries.length) return { ready: true };
+    return {
+      ready: false,
+      detail: `ни один из ${this._urls.length} адресов исполнителя не ответил на /capabilities`,
     };
   }
 
@@ -788,11 +809,15 @@ export class RemoteExecutionPort implements ExecutionPort {
    * Идёт в адрес пула, где поднят браузерный MCP-сервер (`POST /mcp/call` с
    * `{server: browserMcpServer, tool, arguments}`). Адреса перебираются
    * round-robin; ошибка **соединения** — повод взять следующий адрес, ответ
-   * исполнителя (404/500/текст ошибки) — нет: браузерный вызов мог уже
-   * изменить состояние страницы, повтор его задублировал бы.
+   * исполнителя (404/500/текст ошибки) — нет: вызов мог уже изменить страницу.
    *
-   * Любая ошибка возвращается полем `isError` — метод **не бросает**:
-   * браузерный вызов не роняет шаг хода.
+   * ## Контракт ошибок (PROP-135)
+   *
+   * Инструмент (404/500/isError) — результат `isError`; транспорт — **бросается**
+   * `ExecutionError`: connect-класс (нет адреса, 502/503/504) — `EUNREACHABLE`
+   * (повтор/лечение пула); неоднозначный (обрыв — `ETRANSPORT`/код причины,
+   * таймаут — `ETIMEDOUT`, не-JSON) — повтор только для `idempotent`. Нет
+   * адресов — конфигурационная ошибка: `isError` без `EUNREACHABLE`.
    */
   async browserCall(req: BrowserCallRequest): Promise<BrowserCallResult> {
     if (this._urls.length === 0) {
@@ -805,16 +830,32 @@ export class RemoteExecutionPort implements ExecutionPort {
     const start = this._cursor;
     this._cursor = (this._cursor + 1) % this._urls.length;
 
+    const fetchImpl = await resolveFetch(this._fetchImpl);
     let lastCause: unknown;
     for (let i = 0; i < this._urls.length; i += 1) {
       const url = this._urls[(start + i) % this._urls.length] as string;
       try {
-        return await this._browserCallAt(url, req);
+        return await browserCallAt({
+          url,
+          token: this._token,
+          serverName: this._browserMcpServer,
+          defaultTimeoutMs: this._browserTimeoutMs,
+          fetchImpl,
+          req,
+        });
       } catch (err) {
         if (err instanceof ConnectionFailure) {
-          // Адрес не отвечает — вызов не выполнялся, пробуем следующий.
           lastCause = err.cause;
           continue;
+        }
+        if (err instanceof BrowserTransportFailure) {
+          // Неоднозначный сбой: ошибка с кодом причины, повтор — у порта (идемпотентность).
+          throw await transportAmbiguousError(err.code, err.message, err.cause);
+        }
+        // Пул недоступен (5xx прокси/пода) — транспортный сбой, пробрасываем
+        // как есть: ленивый порт повторит вызов прогревом.
+        if (err instanceof Error && (err as { code?: unknown }).code === 'EUNREACHABLE') {
+          throw err;
         }
         return {
           content: `browser tool "${req.tool}" failed: ${describeCause(err)}`,
@@ -822,106 +863,11 @@ export class RemoteExecutionPort implements ExecutionPort {
         };
       }
     }
-    return {
-      content: `browser execution is unavailable: ${describeCause(lastCause)}`,
-      isError: true,
-    };
-  }
-
-  /**
-   * Лимит таймаута одного browser-вызова, мс.
-   *
-   * Явный `req.timeoutMs` (параметр `timeout` у тулов) — с запасом
-   * `REMOTE_TIMEOUT_GRACE_MS` (иначе клиент обрывал бы вызов раньше, чем
-   * исполнитель ответит) и с потолком `MAX_EXECUTION_BROWSER_TIMEOUT_MS`.
-   *
-   * Не задан — таймаут инстанса (`execution.remote.browserTimeoutMs`, дефолт
-   * `BROWSER_MCP_CALL_TIMEOUT_MS`): это **общий** лимит вызова, а не лимит
-   * конкретной команды, поэтому запас к нему не добавляется.
-   */
-  private _browserCallTimeoutMs(req: BrowserCallRequest): number {
-    const requested = req.timeoutMs;
-    if (requested === undefined) return this._browserTimeoutMs;
-    return (
-      Math.min(Math.max(1, requested), MAX_EXECUTION_BROWSER_TIMEOUT_MS) +
-      REMOTE_TIMEOUT_GRACE_MS
+    // Все адреса не ответили: connect-класс — пул ещё не поднялся.
+    throw await poolUnavailableError(
+      `browser execution is unavailable: ${describeCause(lastCause)}`,
+      lastCause,
     );
-  }
-
-  /** Один вызов `/mcp/call` на конкретном адресе (без failover). */
-  private async _browserCallAt(
-    url: string,
-    req: BrowserCallRequest,
-  ): Promise<BrowserCallResult> {
-    const fetchImpl = await resolveFetch(this._fetchImpl);
-    const controller = new AbortController();
-    const timeoutMs = this._browserCallTimeoutMs(req);
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    timer.unref?.();
-
-    let response: Response;
-    let text: string;
-    try {
-      response = await fetchImpl(`${url}/mcp/call`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          authorization: `Bearer ${this._token}`,
-        },
-        body: JSON.stringify({
-          server: this._browserMcpServer,
-          tool: req.tool,
-          arguments: req.arguments,
-        }),
-        signal: controller.signal,
-      });
-      text = await response.text();
-    } catch (err) {
-      if (controller.signal.aborted) {
-        return {
-          content: `browser tool "${req.tool}" timed out after ${timeoutMs} ms`,
-          isError: true,
-        };
-      }
-      // Ошибка соединения — единственный повод для failover (см. browserCall).
-      throw new ConnectionFailure(err);
-    } finally {
-      clearTimeout(timer);
-    }
-
-    if (!response.ok) {
-      // 404 (нет сервера/инструмента), 500 (ошибка MCP) — результат вызова,
-      // а не сбой транспорта: повтор не поможет.
-      return {
-        content:
-          `browser tool "${req.tool}" failed: executor responded ${response.status}` +
-          browserServerMessage(text),
-        isError: true,
-      };
-    }
-
-    let parsed: BrowserCallResponse | null;
-    try {
-      parsed = (text.length > 0 ? JSON.parse(text) : null) as BrowserCallResponse | null;
-    } catch {
-      return {
-        content: `browser tool "${req.tool}" failed: executor returned a non-JSON response`,
-        isError: true,
-      };
-    }
-
-    const isError = parsed?.isError === true;
-    const raw = typeof parsed?.content === 'string' ? parsed.content : '';
-    // При `isError` вложения не считаются доставленными (как у MCP-результата).
-    const attachments = isError ? undefined : parseBrowserAttachments(parsed?.attachments);
-    const content =
-      raw ||
-      (isError
-        ? 'Browser tool returned an error'
-        : attachments
-          ? `Browser tool returned ${attachments.length} attachment(s) without text`
-          : 'Browser tool completed (empty result)');
-    return { content, isError, ...(attachments ? { attachments } : {}) };
   }
 
   /**
@@ -1983,59 +1929,6 @@ export class RemoteExecutionPort implements ExecutionPort {
     }
     this._active -= 1;
   }
-}
-
-/** Текст причины недоступности (без токена и внутренних деталей). */
-function describeCause(cause: unknown): string {
-  if (cause instanceof Error) {
-    const code = (cause as NodeJS.ErrnoException).code;
-    return code ? `${code} (${cause.message})` : cause.message;
-  }
-  if (typeof cause === 'string') return cause;
-  return 'причина неизвестна';
-}
-
-/** Ответ исполнителя на `POST /mcp/call` (поля аддитивные). */
-interface BrowserCallResponse {
-  content?: unknown;
-  isError?: unknown;
-  attachments?: unknown;
-}
-
-/**
- * Разбор `attachments` ответа browser-вызова.
- *
- * Валидация структурная: `mime`/`base64` — непустые строки. Байты заново не
- * декодируются (кап объёма уже применил исполнитель), некорректные записи
- * пропускаются — результат вызова важнее.
- */
-function parseBrowserAttachments(
-  raw: unknown,
-): { dataBase64: string; mime: string }[] | undefined {
-  if (!Array.isArray(raw)) return undefined;
-  const attachments: { dataBase64: string; mime: string }[] = [];
-  for (const item of raw as Array<Record<string, unknown>>) {
-    if (!item || typeof item !== 'object') continue;
-    const mime = typeof item.mime === 'string' && item.mime.length > 0 ? item.mime : undefined;
-    const base64 =
-      typeof item.base64 === 'string' && item.base64.length > 0 ? item.base64 : undefined;
-    if (!mime || !base64) continue;
-    attachments.push({ mime, dataBase64: base64 });
-  }
-  return attachments.length > 0 ? attachments : undefined;
-}
-
-/** Текст ошибки исполнителя (`{error:{message}}`) — без разбора всего тела. */
-function browserServerMessage(text: string): string {
-  if (!text) return '';
-  try {
-    const parsed = JSON.parse(text) as { error?: { message?: unknown } };
-    const message = parsed?.error?.message;
-    if (typeof message === 'string' && message.length > 0) return `: ${message}`;
-  } catch {
-    // не JSON — детали не добавляем
-  }
-  return '';
 }
 
 /**

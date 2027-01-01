@@ -2143,7 +2143,7 @@ describe('клиент удалённого порта: browserCall (D1)', () =>
     const headers = calls[0]!.init?.headers as Record<string, string>;
     expect(headers.authorization).toBe(`Bearer ${TOKEN}`);
     expect(JSON.parse(String(calls[0]!.init?.body))).toEqual({
-      server: 'playwright',
+      server: 'playwright-mcp',
       tool: 'browser_navigate',
       arguments: { url: 'https://example.com' },
     });
@@ -2230,7 +2230,7 @@ describe('клиент удалённого порта: browserCall (D1)', () =>
     expect(result).toEqual({ content: 'Navigation failed', isError: true });
   });
 
-  it('ошибка соединения по всем адресам → isError (без исключения)', async () => {
+  it('ошибка соединения по всем адресам → rejects EUNREACHABLE (connect-класс)', async () => {
     const port = createRemoteExecutionPort({
       urls: ['http://exec-a:5100', 'http://exec-b:5100'],
       token: TOKEN,
@@ -2239,11 +2239,81 @@ describe('клиент удалённого порта: browserCall (D1)', () =>
       },
     });
 
+    const err = await port
+      .browserCall!({ tool: 'browser_snapshot', arguments: {} })
+      .catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(ExecutionError);
+    expect((err as ExecutionError).code).toBe('EUNREACHABLE');
+    expect((err as ExecutionError).message).toContain('browser execution is unavailable');
+    expect((err as ExecutionError).message).toContain('ECONNREFUSED');
+  });
+
+  it('соединение одного адреса не ответило → failover на следующий (вызов ушёл)', async () => {
+    const calls: string[] = [];
+    const port = createRemoteExecutionPort({
+      urls: ['http://exec-a:5100', 'http://exec-b:5100'],
+      token: TOKEN,
+      fetchImpl: async (input) => {
+        calls.push(input);
+        if (input.includes('exec-a')) throw new Error('ECONNREFUSED');
+        return jsonResponse({ content: 'ok', isError: false });
+      },
+    });
+
     const result = await port.browserCall!({ tool: 'browser_snapshot', arguments: {} });
 
+    expect(result).toEqual({ content: 'ok', isError: false });
+    expect(calls.some((url) => url.includes('exec-a'))).toBe(true);
+    expect(calls.some((url) => url.includes('exec-b'))).toBe(true);
+  });
+
+  it('HTTP 503 (пул/сервер ещё не поднят) → rejects EUNREACHABLE', async () => {
+    const port = createRemoteExecutionPort({
+      urls: ['http://exec-a:5100'],
+      token: TOKEN,
+      fetchImpl: recordingFetch([], () =>
+        jsonResponse({ error: { message: 'MCP-сервер недоступен' } }, 503),
+      ),
+    });
+
+    const err = await port
+      .browserCall!({ tool: 'browser_navigate', arguments: { url: 'x' } })
+      .catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(ExecutionError);
+    expect((err as ExecutionError).code).toBe('EUNREACHABLE');
+    expect((err as ExecutionError).message).toContain('503');
+  });
+
+  it('HTTP 502/504 → rejects EUNREACHABLE', async () => {
+    for (const status of [502, 504]) {
+      const port = createRemoteExecutionPort({
+        urls: ['http://exec-a:5100'],
+        token: TOKEN,
+        fetchImpl: recordingFetch([], () => jsonResponse({}, status)),
+      });
+      const err = await port
+        .browserCall!({ tool: 'browser_snapshot', arguments: {} })
+        .catch((e: unknown) => e);
+      expect((err as ExecutionError).code).toBe('EUNREACHABLE');
+    }
+  });
+
+  it('HTTP 500 (ошибка MCP-вызова) → isError:true (повтор не помогает)', async () => {
+    const port = createRemoteExecutionPort({
+      urls: ['http://exec-a:5100'],
+      token: TOKEN,
+      fetchImpl: recordingFetch([], () =>
+        jsonResponse({ error: { message: 'MCP error' } }, 500),
+      ),
+    });
+
+    const result = await port.browserCall!({ tool: 'browser_navigate', arguments: {} });
+
     expect(result.isError).toBe(true);
-    expect(result.content).toContain('unavailable');
-    expect(result.content).toContain('ECONNREFUSED');
+    expect(result.content).toContain('500');
+    expect(result.content).toContain('MCP error');
   });
 
   it('нет адресов → isError (браузер недоступен)', async () => {
@@ -2253,6 +2323,99 @@ describe('клиент удалённого порта: browserCall (D1)', () =>
 
     expect(result.isError).toBe(true);
     expect(result.content).toContain('unavailable');
+  });
+
+  it('обрыв (ECONNRESET) → rejects ошибкой с кодом причины (неоднозначный класс)', async () => {
+    const port = createRemoteExecutionPort({
+      urls: ['http://exec-a:5100'],
+      token: TOKEN,
+      fetchImpl: async () => {
+        throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+      },
+    });
+
+    const err = await port
+      .browserCall!({ tool: 'browser_navigate', arguments: {} })
+      .catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(ExecutionError);
+    expect((err as ExecutionError).code).toBe('ECONNRESET');
+    expect((err as ExecutionError).message).toContain('browser tool "browser_navigate" failed');
+    expect((err as ExecutionError).message).toContain('ECONNRESET');
+  });
+
+  it('обёртка undici `fetch failed`: код и текст берутся из цепочки cause', async () => {
+    const port = createRemoteExecutionPort({
+      urls: ['http://exec-a:5100'],
+      token: TOKEN,
+      fetchImpl: async () => {
+        throw new TypeError('fetch failed', {
+          cause: Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }),
+        });
+      },
+    });
+
+    const err = await port
+      .browserCall!({ tool: 'browser_navigate', arguments: {} })
+      .catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(ExecutionError);
+    expect((err as ExecutionError).code).toBe('ECONNRESET');
+    expect((err as ExecutionError).message).toContain(
+      'browser tool "browser_navigate" failed: ECONNRESET (socket hang up)',
+    );
+  });
+
+  it('нет кода в цепочке cause → ETRANSPORT, текст — самая глубокая причина', async () => {
+    const port = createRemoteExecutionPort({
+      urls: ['http://exec-a:5100'],
+      token: TOKEN,
+      fetchImpl: async () => {
+        throw new TypeError('unexpected failure', { cause: new Error('inner reason') });
+      },
+    });
+
+    const err = await port
+      .browserCall!({ tool: 'browser_snapshot', arguments: {} })
+      .catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(ExecutionError);
+    expect((err as ExecutionError).code).toBe('ETRANSPORT');
+    expect((err as ExecutionError).message).toContain('inner reason');
+  });
+
+  it('неизвестная ошибка без кода → rejects ETRANSPORT', async () => {
+    const port = createRemoteExecutionPort({
+      urls: ['http://exec-a:5100'],
+      token: TOKEN,
+      fetchImpl: async () => {
+        throw new Error('boom');
+      },
+    });
+
+    const err = await port
+      .browserCall!({ tool: 'browser_snapshot', arguments: {} })
+      .catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(ExecutionError);
+    expect((err as ExecutionError).code).toBe('ETRANSPORT');
+    expect((err as ExecutionError).message).toContain('boom');
+  });
+
+  it('ответ 200 с не-JSON → rejects ETRANSPORT (не результат)', async () => {
+    const port = createRemoteExecutionPort({
+      urls: ['http://exec-a:5100'],
+      token: TOKEN,
+      fetchImpl: async () => new Response('<html>oops</html>', { status: 200 }),
+    });
+
+    const err = await port
+      .browserCall!({ tool: 'browser_snapshot', arguments: {} })
+      .catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(ExecutionError);
+    expect((err as ExecutionError).code).toBe('ETRANSPORT');
+    expect((err as ExecutionError).message).toContain('non-JSON');
   });
 });
 
@@ -2390,7 +2553,7 @@ describe('клиент удалённого порта: таймаут browser-�
     expect(delay).toBe(605_000);
   });
 
-  it('текст ошибки по таймауту содержит фактическое число мс', async () => {
+  it('таймаут → rejects ETIMEDOUT с фактическим числом мс в тексте', async () => {
     const port = createRemoteExecutionPort({
       urls: ['http://exec-a:5100'],
       token: TOKEN,
@@ -2398,12 +2561,195 @@ describe('клиент удалённого порта: таймаут browser-�
       fetchImpl: hangingFetch(),
     });
 
-    const result = await port.browserCall!({
-      tool: 'browser_navigate',
-      arguments: { url: 'https://example.com' },
+    const err = await port
+      .browserCall!({
+        tool: 'browser_navigate',
+        arguments: { url: 'https://example.com' },
+      })
+      .catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(ExecutionError);
+    expect((err as ExecutionError).code).toBe('ETIMEDOUT');
+    expect((err as ExecutionError).reason).toBe('timeout');
+    expect((err as ExecutionError).message).toContain('timed out after 60 ms');
+  });
+});
+
+/**
+ * PROP-135: единый шов готовности пула — `poolReadiness()`.
+ *
+ * browser — браузерный MCP-сервер (`GET /mcp/servers`) в статусе `up` хотя бы
+ * на одном адресе (нет сервера в списке → fallback на `/capabilities`);
+ * exec — хотя бы один ответивший `/capabilities`.
+ */
+describe('клиент удалённого порта: poolReadiness (PROP-135)', () => {
+  function jsonResponse(body: unknown, status = 200): Response {
+    return new Response(JSON.stringify(body), {
+      status,
+      headers: { 'content-type': 'application/json' },
+    });
+  }
+
+  /** Транспорт по маршрутам (последний сегмент URL). */
+  function routeFetch(
+    routes: Record<string, () => Response | Promise<Response>>,
+  ): ExecutorFetch {
+    return async (input) => {
+      for (const [suffix, respond] of Object.entries(routes)) {
+        if (input.endsWith(suffix)) return respond();
+      }
+      return new Response('{}', { status: 404 });
+    };
+  }
+
+  it('browser: сервер up → { ready: true }', async () => {
+    const port = createRemoteExecutionPort({
+      urls: ['http://exec-a:5100'],
+      token: TOKEN,
+      poolClass: 'browser',
+      fetchImpl: routeFetch({
+        '/mcp/servers': () =>
+          jsonResponse([{ name: 'playwright-mcp', status: 'up', toolCount: 3 }]),
+      }),
     });
 
-    expect(result.isError).toBe(true);
-    expect(result.content).toContain('timed out after 60 ms');
+    await expect(port.poolReadiness!()).resolves.toEqual({ ready: true });
+  });
+
+  it('browser: сервер idle → { ready: false, detail } без запроса /capabilities', async () => {
+    let capabilitiesCalls = 0;
+    const port = createRemoteExecutionPort({
+      urls: ['http://exec-a:5100'],
+      token: TOKEN,
+      poolClass: 'browser',
+      fetchImpl: routeFetch({
+        '/mcp/servers': () =>
+          jsonResponse([{ name: 'playwright-mcp', status: 'idle', toolCount: 0 }]),
+        '/capabilities': () => {
+          capabilitiesCalls += 1;
+          return jsonResponse({ protocol: 10, toolchain: { sh: '/bin/sh' } });
+        },
+      }),
+    });
+
+    const readiness = await port.poolReadiness!();
+
+    expect(readiness.ready).toBe(false);
+    expect(readiness.detail).toContain('playwright-mcp');
+    expect(readiness.detail).toContain('idle');
+    expect(capabilitiesCalls).toBe(0);
+  });
+
+  it('browser: сервер down — detail с причиной', async () => {
+    const port = createRemoteExecutionPort({
+      urls: ['http://exec-a:5100'],
+      token: TOKEN,
+      poolClass: 'browser',
+      fetchImpl: routeFetch({
+        '/mcp/servers': () =>
+          jsonResponse([
+            { name: 'playwright-mcp', status: 'down', toolCount: 0, error: 'краш' },
+          ]),
+      }),
+    });
+
+    const readiness = await port.poolReadiness!();
+
+    expect(readiness.ready).toBe(false);
+    expect(readiness.detail).toContain('down');
+    expect(readiness.detail).toContain('краш');
+  });
+
+  it('browser: сервера нет в списке → fallback по /capabilities', async () => {
+    const port = createRemoteExecutionPort({
+      urls: ['http://exec-a:5100'],
+      token: TOKEN,
+      poolClass: 'browser',
+      fetchImpl: routeFetch({
+        '/mcp/servers': () => jsonResponse([{ name: 'other', status: 'up', toolCount: 1 }]),
+        '/capabilities': () => jsonResponse({ protocol: 10, toolchain: { sh: '/bin/sh' } }),
+      }),
+    });
+
+    await expect(port.poolReadiness!()).resolves.toEqual({ ready: true });
+  });
+
+  it('browser: 404 на /mcp/servers (старый исполнитель) → fallback по /capabilities', async () => {
+    const port = createRemoteExecutionPort({
+      urls: ['http://exec-a:5100'],
+      token: TOKEN,
+      poolClass: 'browser',
+      fetchImpl: routeFetch({
+        '/capabilities': () => jsonResponse({ protocol: 8, toolchain: { sh: '/bin/sh' } }),
+      }),
+    });
+
+    await expect(port.poolReadiness!()).resolves.toEqual({ ready: true });
+  });
+
+  it('browser: никто не ответил → { ready: false, detail }', async () => {
+    const port = createRemoteExecutionPort({
+      urls: ['http://exec-a:5100'],
+      token: TOKEN,
+      poolClass: 'browser',
+      fetchImpl: async () => {
+        throw new Error('ECONNREFUSED');
+      },
+    });
+
+    const readiness = await port.poolReadiness!();
+
+    expect(readiness.ready).toBe(false);
+    expect(readiness.detail).toBeTruthy();
+    expect(readiness.detail).not.toContain(TOKEN);
+  });
+
+  it('browser: готов хотя бы один адрес из двух', async () => {
+    const port = createRemoteExecutionPort({
+      urls: ['http://exec-a:5100', 'http://exec-b:5100'],
+      token: TOKEN,
+      poolClass: 'browser',
+      fetchImpl: async (input) => {
+        if (input.includes('exec-a')) throw new Error('ECONNREFUSED');
+        return jsonResponse([{ name: 'playwright-mcp', status: 'up', toolCount: 1 }]);
+      },
+    });
+
+    await expect(port.poolReadiness!()).resolves.toEqual({ ready: true });
+  });
+
+  it('exec: отвечающий /capabilities → { ready: true }', async () => {
+    const port = createRemoteExecutionPort({
+      urls: ['http://exec-a:5100'],
+      token: TOKEN,
+      fetchImpl: routeFetch({
+        '/capabilities': () => jsonResponse({ protocol: 10, toolchain: { sh: '/bin/sh' } }),
+      }),
+    });
+
+    await expect(port.poolReadiness!()).resolves.toEqual({ ready: true });
+  });
+
+  it('exec: никто не ответил → { ready: false, detail }', async () => {
+    const port = createRemoteExecutionPort({
+      urls: ['http://exec-a:5100'],
+      token: TOKEN,
+      poolClass: 'exec',
+      fetchImpl: async () => {
+        throw new Error('ECONNREFUSED');
+      },
+    });
+
+    const readiness = await port.poolReadiness!();
+
+    expect(readiness.ready).toBe(false);
+    expect(readiness.detail).toBeTruthy();
+  });
+
+  it('exec: нет адресов → { ready: false, detail }', async () => {
+    const port = createRemoteExecutionPort({ urls: [], token: TOKEN });
+    const readiness = await port.poolReadiness!();
+    expect(readiness.ready).toBe(false);
+    expect(readiness.detail).toBeTruthy();
   });
 });

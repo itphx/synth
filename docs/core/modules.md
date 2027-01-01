@@ -72,6 +72,17 @@
   core и подключается **динамическим `import()`** (fail-closed: нет пакета/токена/адресов →
   старт прерывается, а не «молча уходит в inline» — тихий возврат означал бы, что оператор
   запросил удалённое исполнение, а получил локальное).
+  **Пулы исполнения (PROP-135)** — `pool-provider.ts` (адрес/токен пула: `static`/`http`,
+  `poolKeyString`), `pooled-port.ts` (`createPooledExecutionPort` — ленивый порт: **единый**
+  `runPooledOperation` для exec/browser/sandbox/fs/pty: `resolve()` → `waitReady()` (готовность
+  класса через `ExecutionPort.poolReadiness?()`, один раз на операцию) → `withWarmup` (connect-класс ошибок → сброс
+  кэша `resetPool` → лечение `healPool`)), `pool-ensure-retry.ts` (ретрай `ensure` на временных
+  ошибках provisioner'а), `pool-target.ts` (`resolvePoolClass`/`resolvePoolTarget`/
+  `poolScopeLabel`/`poolIdHint` — область и класс пула цели: `browser` **всегда** проектный),
+  `profile-binding.ts` (binding профиля исполнения); модули пакета исполнителя
+  `transport-failure.ts` (единая классификация транспортных сбоев), `pool-readiness.ts`
+  (готовность browser-пула по `/mcp/servers` + fallback), `browser-call.ts` (вызов
+  `POST /mcp/call`) — `packages/executor/AGENTS.md`.
   **PTY (план терминалов, Ф1)** — `ports/execution-port.ts`: `PtyHandle`/`PtyOpenRequest`,
   `ExecutionPort.openPty?(req)` + признак `pty?: boolean`, код `EXECUTION_PTY_UNSUPPORTED_CODE`
   (`'EPTY'`, причина `dependency_missing` → `unavailable(dependency)`);

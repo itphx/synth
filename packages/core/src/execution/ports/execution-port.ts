@@ -160,6 +160,11 @@ export interface BrowserCallRequest {
    * порта). Значение берёт **тул** (параметр `timeout` у `browser_*`).
    */
   timeoutMs?: number;
+  /**
+   * Операция идемпотентна (повтор безопасен: navigate/snapshot/wait/screenshot/close).
+   * Не задано — ленивый порт определяет по имени инструмента (прежнее поведение).
+   */
+  idempotent?: boolean;
 }
 
 /**
@@ -325,6 +330,13 @@ export interface PtyOpenRequest {
   env?: Record<string, string>;
 }
 
+/** Готовность пула принимать рабочие вызовы своего класса (PROP-135). */
+export interface ExecutionPoolReadiness {
+  ready: boolean;
+  /** Диагностика, если не готов (без секретов). */
+  detail?: string;
+}
+
 /**
  * Порт исполнения команд. Реализации: `InlineExecutionPort` (в процессе) и
  * `RemoteExecutionPort` (HTTP к исполнителю, шаг 7 плана ADR-077).
@@ -339,8 +351,10 @@ export interface ExecutionPort {
    * (`POST /mcp/call`) в адрес пула, где поднят браузерный MCP-сервер, так что
    * браузер живёт у исполнителя (там Chromium), а не в процессе control plane.
    *
-   * Ошибки инструмента и транспорта возвращаются полем `isError`, а не
-   * исключением: браузерный вызов не роняет шаг хода.
+   * Ошибки инструмента (404/500/таймаут/isError) возвращаются полем `isError`,
+   * а не исключением: браузерный вызов не роняет шаг хода. Отказ транспорта
+   * (нет соединения / 502–504 — пул ещё не поднят) — `ExecutionError` с кодом
+   * `EUNREACHABLE`: это connect-класс, который повторяет прогрев пула.
    *
    * Необязательный метод: `InlineExecutionPort` его не реализует (браузера в
    * процессе control plane нет) — тул в этом случае даёт понятный отказ.
@@ -415,6 +429,13 @@ export interface ExecutionPort {
    * общего вида («программа не установлена»).
    */
   capabilitySummary?(bin: string): Promise<ExecutionCapabilitySummary>;
+
+  /**
+   * Готов ли пул принимать рабочие вызовы **своего класса** (exec/browser/…).
+   * Не задан — вызывающий (ленивый порт) использует прежнюю эвристику
+   * (capabilitySummary/probe по `sh`).
+   */
+  poolReadiness?(): Promise<ExecutionPoolReadiness>;
 
   /**
    * ADR-077 (шаг B2): параметры пула исполнителей для MCP-хоста.

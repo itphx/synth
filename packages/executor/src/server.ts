@@ -387,7 +387,7 @@ export function createExecutorApp(opts: ExecutorAppOptions): Hono<ExecutorEnv> {
   // где в split-топологии лежит рабочий каталог проекта.
   const fsService = new ExecutorFsService({ workspaceRoot: opts.workspaceRoot });
 
-  // Хост MCP-серверов: серверы поднимаются лениво (первое обращение).
+  // Хост MCP-серверов: ленивый старт; в `main.ts` идёт ещё и фоновый прогрев.
   const mcpHost = opts.mcpHost ?? new ExecutorMcpHost(opts.mcpServers ?? []);
 
   // PTY-контур (протокол 8): реестр терминалов исполнителя. Готовый сервис
@@ -1042,12 +1042,10 @@ export function createExecutorApp(opts: ExecutorAppOptions): Hono<ExecutorEnv> {
       return c.json(body, 200);
     } catch (err) {
       if (err instanceof ExecutorMcpError) {
-        // Неизвестный сервер/инструмент — 404; недоступный сервер и сбой вызова — 500.
-        const reason = err.kind === 'unknown_server' || err.kind === 'unknown_tool'
-          ? 'not_found'
-          : 'internal_error';
-        const { status, body } = errorResponse(reason, err.message);
-        return c.json(body, status);
+        // 404 — неизвестный сервер/инструмент; 503 — сервер ещё не поднят; 500 — сбой вызова.
+        const notFound = err.kind === 'unknown_server' || err.kind === 'unknown_tool';
+        const { status, body } = errorResponse(notFound ? 'not_found' : 'internal_error', err.message);
+        return c.json(body, err.kind === 'server_unavailable' ? 503 : status);
       }
       const { status, body } = errorResponse(
         'internal_error',
@@ -1347,8 +1345,8 @@ export interface ExecutorHandle {
  * Поднять сервер исполнителя.
  *
  * Состав toolchain'а определяется **на старте** (проба бинарников) и
- * кэшируется в приложении. MCP-серверы, наоборот, поднимаются **лениво**
- * (первое обращение к `/mcp/tools` или `/mcp/call`).
+ * кэшируется. MCP-серверы поднимаются **лениво** (первое `/mcp/tools` или
+ * `/mcp/call`); в `main.ts` идёт ещё и фоновый прогрев (`listTools()`).
  *
  * При остановке сначала закрываются MCP-серверы (дочерние процессы
  * завершаются — зомби-процессов не остаётся), затем останавливаются

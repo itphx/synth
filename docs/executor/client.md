@@ -4,7 +4,10 @@
 интерфейса, что `InlineExecutionPort`; домен не различает физических
 исполнителей.
 
-- `opts`: `{ urls, token, timeoutMs?, concurrency?, failMode?, fetchImpl?, browserMcpServer?, browserTimeoutMs?, metricsSink? }`.
+- `opts`: `{ urls, token, timeoutMs?, concurrency?, failMode?, fetchImpl?, browserMcpServer?, browserTimeoutMs?, poolClass?, metricsSink? }`.
+  `poolClass` (`exec`|`browser`|`sandbox`, дефолт `exec`) задаёт, что считать готовностью пула в `poolReadiness()`.
+  `browserMcpServer` — имя браузерного MCP-сервера в поде, дефолт `playwright-mcp`
+  (`DEFAULT_BROWSER_MCP_SERVER`, совпадает с дефолтом shared-конфига и образом).
 - Таймаут одного browser-вызова: `browserTimeoutMs` (инстанс) либо `BrowserCallRequest.timeoutMs`
   (параметр `timeout` у тула) + `REMOTE_TIMEOUT_GRACE_MS`; потолок — `MAX_EXECUTION_BROWSER_TIMEOUT_MS`
   (600 000 мс), дефолт — `BROWSER_MCP_CALL_TIMEOUT_MS` (120 000 мс). Таймер только на клиенте:
@@ -25,6 +28,27 @@
 - Таймаут HTTP-запроса — `opts.timeoutMs` (по умолчанию 30 c); если команда
   просит больший таймаут, клиентский таймаут расширяется на запас
   (`REMOTE_TIMEOUT_GRACE_MS`), иначе клиент обрывал бы команду раньше сервера.
+
+### Контракт ошибок и готовности (PROP-135)
+
+Классификация транспортных сбоев — один модуль (`transport-failure.ts`):
+
+| Класс | Признаки | Что делает клиент |
+|---|---|---|
+| connect-класс (запрос **не** выполнен) | `isConnectCause`: `ECONNREFUSED`, `ENOTFOUND`, `EAI_AGAIN`, `EHOSTUNREACH`, `ENETUNREACH`, `EADDRNOTAVAIL`, `UND_ERR_CONNECT_TIMEOUT` | `browserCall`/`execute` по всем адресам → `ExecutionError` (`EUNREACHABLE`/`spawn_failed` — `poolUnavailableError`): ленивый порт повторяет и лечит пул |
+| HTTP 502/503/504 (`isPoolUnavailableStatus`) | пул/прокси ещё не готов (в т.ч. `503` для `server_unavailable` из `POST /mcp/call`) | `browserCall` → `EUNREACHABLE` (повтор прогревом) |
+| неоднозначный обрыв/таймаут | `ECONNRESET`/`ECONNABORTED`/`EPIPE`/`ETIMEDOUT`/`socket hang up`; таймаут вызова (`AbortController`) → `ETIMEDOUT`, не-JSON ответ → `ETRANSPORT`; **код берётся из цепочки `cause`/`errors`** (у undici верхняя ошибка — `TypeError: fetch failed` без кода, а `ECONNRESET`/`UND_ERR_SOCKET` — в `err.cause`), нет кода неоднозначного класса в цепочке — фолбэк `ETRANSPORT`; текст — по цепочке (самая глубокая причина) | `browserCall` → **бросает** `ExecutionError` с кодом из цепочки (таймаут — `ETIMEDOUT`, `reason: 'timeout'`): повтор решает ленивый порт (только для `idempotent: true`) |
+| ответ инструмента | HTTP `404`/`500` у `/mcp/call`, `isError` инструмента, нет адресов | результат `{isError:true}`: повтора нет (для «нет адресов» — конфигурационная ошибка, `EUNREACHABLE` не бросается) |
+
+`poolReadiness(): Promise<{ready, detail?}>` — готовность пула **своего класса** (`poolClass`):
+`browser` — браузерный MCP-сервер (`browserMcpServer`) в статусе `up` хотя бы на одном адресе
+`GET /mcp/servers` (нет сервера в списке / `404` старого исполнителя → fallback на `/capabilities`;
+никто не ответил → `{ready:false, detail}`); `exec`/`sandbox` — хотя бы один адрес отвечает на
+`GET /capabilities` (свежее чтение, без TTL инвентаря). Ошибки наружу не бросаются, токена в
+`detail` нет.
+
+Вызов `browserCall` идёт через `browser-call.ts` (вынесено по бюджету размера); `idempotent` в
+`BrowserCallRequest` определяет, разрешён ли повтор неоднозначного сбоя (семантика тула).
 
 ### Инвентарь пула и маршрутизация по возможностям (ADR-077 шаг A)
 

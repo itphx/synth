@@ -18,7 +18,7 @@
 | `GET` | `/capabilities` | версия протокола, состав toolchain'а (базовый словарь core + допсведения) и эффективные лимиты | bearer-токен |
 | `GET` | `/mcp/servers` | состояние MCP-серверов исполнителя (`idle`/`up`/`down` + причина) | bearer-токен |
 | `GET` | `/mcp/tools` | инструменты поднятых MCP-серверов (ленивый старт) | bearer-токен |
-| `POST` | `/mcp/call` | вызов инструмента MCP-сервера (`{server, tool, arguments}` → `{content, isError, attachments?}`; `attachments` — протокол 5) | bearer-токен |
+| `POST` | `/mcp/call` | вызов инструмента MCP-сервера (`{server, tool, arguments}` → `{content, isError, attachments?}`; `attachments` — протокол 5; `404` — неизвестный сервер/инструмент, `503` — сервер ещё не поднят/недоступен, `500` — ошибка вызова) | bearer-токен |
 | `GET` | `/health` | liveness исполнителя | без токена |
 | `GET` | `/metrics` | метрики исполнителя (`synth_executor_*`) | bearer-токен |
 
@@ -39,7 +39,9 @@
   (публикация байтов); `413` — тело больше потолка; `429` — превышен лимит
   одновременных команд, живых фоновых процессов или живых PTY-сессий; `500` —
   прочие ошибки исполнения (включая ненулевой код выхода); `501` — PTY-контур
-  недоступен (`pty_unsupported`).
+  недоступен (`pty_unsupported`); `503` — MCP-сервер исполнителя недоступен
+  (`POST /mcp/call`, `server_unavailable`: сервер ещё не поднят или упал —
+  control plane повторяет такой ответ прогревом пула как `EUNREACHABLE`).
 - `reason` на проводе: либо причина порта (`timeout` | `aborted` |
   `spawn_failed` | `nonzero_exit` | `max_output`), либо протокольная
   (`invalid_request` | `cwd_outside_workspace` | `unauthorized` | `not_found` |

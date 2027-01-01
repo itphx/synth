@@ -30,6 +30,7 @@ import {
   scrubExecutorToken,
 } from './config.js';
 import { createCommandPolicyGuard } from './command-policy.js';
+import { ExecutorMcpHost } from './mcp.js';
 import type { ExecutorMetrics } from './metrics.js';
 import { sweepStaleSshDirs, startSshSweep } from './secrets.js';
 import { startExecutorServer } from './server.js';
@@ -73,6 +74,11 @@ export async function main(): Promise<void> {
   // нечитаемый файл — ошибка старта (fail-closed).
   const policyGuard = createCommandPolicyGuard(config, metrics ? { metrics } : {});
 
+  // MCP-серверы создаются здесь, чтобы прогреть их в фоне сразу после старта
+  // (старт не блокируется, ошибка прогрева не валит старт): к первому вызову
+  // браузерный сервер уже поднимается, `GET /mcp/servers` быстро показывает `up`.
+  const mcpHost = config.mcpServers.length > 0 ? new ExecutorMcpHost(config.mcpServers) : undefined;
+
   const handle = await startExecutorServer({
     token: config.token,
     workspaceRoot: config.workspaceRoot,
@@ -91,11 +97,14 @@ export async function main(): Promise<void> {
     ...(policyGuard ? { policyGuard } : {}),
     ...(metrics ? { metrics } : {}),
     mcpServers: config.mcpServers,
+    ...(mcpHost ? { mcpHost } : {}),
     host: config.host,
     port: config.port,
     // ADR-094: `/metrics` исполнителя (по умолчанию выключен → 404).
     metricsEnabled: config.metricsEnabled,
   });
+  // Прогрев MCP-серверов в фоне: не ждём (connect может длиться десятки секунд).
+  void mcpHost?.listTools().catch(() => undefined);
 
   console.log(
     `[executor] исполнитель слушает ${handle.host}:${handle.port} ` +

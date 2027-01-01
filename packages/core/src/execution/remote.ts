@@ -62,6 +62,8 @@ interface ExecutorClientModule {
     browserMcpServer?: string;
     /** Таймаут одного вызова браузерного MCP-инструмента, мс. */
     browserTimeoutMs?: number;
+    /** Класс пула (exec/browser/sandbox) — что считать готовностью пула. */
+    poolClass?: 'exec' | 'browser' | 'sandbox';
     /**
      * Транспорт клиента: длинный egress-fetch (undici-таймауты отключены) —
      * иначе дефолтные 300 с рвут `/exec` (>5 мин) и PTY-поток.
@@ -195,6 +197,8 @@ export class RemoteExecutionPortWithExecutorMcp implements ExecutionPort {
    * как `ExecutionError` с кодом `EPTY` и причиной `dependency_missing`.
    */
   readonly openPty?: ExecutionPort['openPty'];
+  /** Готовность пула — есть только если внутренний порт её умеет. */
+  readonly poolReadiness?: ExecutionPort['poolReadiness'];
   private readonly _inner: ExecutionPort;
 
   constructor(inner: ExecutionPort, urls: string[], token: string) {
@@ -212,6 +216,10 @@ export class RemoteExecutionPortWithExecutorMcp implements ExecutionPort {
     const openPty = inner.openPty;
     if (openPty) {
       this.openPty = (req) => openPty.call(inner, req);
+    }
+    const poolReadiness = inner.poolReadiness;
+    if (poolReadiness) {
+      this.poolReadiness = () => poolReadiness.call(inner);
     }
   }
 
@@ -308,6 +316,8 @@ export async function createRemoteExecutionPortForPool(opts: {
   browserMcpServer?: string;
   /** Таймаут одного вызова браузерного MCP-инструмента, мс. */
   browserTimeoutMs?: number;
+  /** Класс пула (exec/browser/sandbox) — что считать готовностью пула. */
+  poolClass?: 'exec' | 'browser' | 'sandbox';
 }): Promise<ExecutionPort> {
   const url = opts.url.trim();
   if (url === '') {
@@ -331,6 +341,7 @@ export async function createRemoteExecutionPortForPool(opts: {
     ...(opts.browserTimeoutMs !== undefined
       ? { browserTimeoutMs: opts.browserTimeoutMs }
       : {}),
+    ...(opts.poolClass !== undefined ? { poolClass: opts.poolClass } : {}),
     ...(opts.metricsSink ? { metricsSink: opts.metricsSink } : {}),
   });
 }
@@ -352,6 +363,7 @@ async function createRemoteExecutionPort(opts: {
   metricsSink?: ExecutionMetricsSink;
   browserMcpServer?: string;
   browserTimeoutMs?: number;
+  poolClass?: 'exec' | 'browser' | 'sandbox';
 }): Promise<ExecutionPort> {
   const { urls, token } = opts;
 
@@ -385,6 +397,8 @@ async function createRemoteExecutionPort(opts: {
       ...(opts.browserTimeoutMs !== undefined
         ? { browserTimeoutMs: opts.browserTimeoutMs }
         : {}),
+      // Класс пула: клиент по нему определяет готовность (`poolReadiness`).
+      ...(opts.poolClass !== undefined ? { poolClass: opts.poolClass } : {}),
       // Единый egress-транспорт (ADR-099), но без undici-таймаутов: долгие
       // `/exec` (до 600 с), фоновые/PTY-запросы ограничивает AbortSignal клиента.
       fetchImpl: egressFetchLong,

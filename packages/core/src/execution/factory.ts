@@ -79,7 +79,7 @@ export async function createInstanceExecutionPort(
       profile: config.remote.defaultProfile,
     },
     provider,
-    createPort: defaultPooledPortFactory(config, opts?.metricsSink),
+    createPort: defaultPooledPortFactory(config, opts?.metricsSink, 'exec'),
   });
 }
 
@@ -94,10 +94,12 @@ export async function createInstanceExecutionPort(
  *
  * @param profileConfig эффективная секция `execution` профиля
  * @param metricsSink приёмник метрик исполнения
+ * @param poolClass класс пула (exec/browser/sandbox) — для `poolReadiness`
  */
 export function defaultPooledPortFactory(
   profileConfig: ResolvedExecutionConfig | undefined,
   metricsSink?: ExecutionMetricsSink,
+  poolClass?: 'exec' | 'browser' | 'sandbox',
 ): (ref: ExecutionPoolRef) => Promise<ExecutionPort> {
   return async (ref: ExecutionPoolRef): Promise<ExecutionPort> => {
     if (ref.token) {
@@ -114,6 +116,7 @@ export function defaultPooledPortFactory(
         ...(remote?.browserTimeoutMs !== undefined
           ? { browserTimeoutMs: remote.browserTimeoutMs }
           : {}),
+        ...(poolClass !== undefined ? { poolClass } : {}),
         ...(metricsSink ? { metricsSink } : {}),
       });
     }

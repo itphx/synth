@@ -20,6 +20,7 @@ import { ExecutionPoolProviderError, StaticExecutionPoolProvider } from './pool-
 import type { ExecutionPoolKey, ExecutionPoolRef } from './pool-provider.js';
 import {
   ExecutionFsUnavailableError,
+  type ExecutionFs,
   type ExecutionPort,
   type PtyHandle,
 } from './ports/index.js';
@@ -1134,6 +1135,550 @@ describe('PROP-135: readiness — reachable, а не просто total', () => 
       await vi.advanceTimersByTimeAsync(3000);
       await expect(call).resolves.toMatchObject({ content: 'ok' });
       expect(probes).toBeGreaterThanOrEqual(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('poolReadiness порта — единый шов: ждёт ready, а не capabilitySummary', async () => {
+    vi.useFakeTimers();
+    try {
+      let checks = 0;
+      const inner = fakePort({
+        poolReadiness: async () => {
+          checks += 1;
+          return checks >= 3 ? { ready: true } : { ready: false, detail: 'браузер не поднят' };
+        },
+        browserCall: async () => ({ content: 'ok', isError: false }),
+      });
+      const port = createPooledExecutionPort({
+        key: KEY,
+        provider: { ensure: async () => ({ url: 'http://pool:8080' }) },
+        createPort: async () => inner,
+      });
+
+      const call = port.browserCall!({ tool: 'browser_navigate', arguments: {} });
+      await vi.advanceTimersByTimeAsync(3000);
+      await expect(call).resolves.toMatchObject({ content: 'ok' });
+      expect(checks).toBeGreaterThanOrEqual(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+/* ---------------------------------------------------------------------------
+ * PROP-135: единый паттерн операции на пуле (`runPooledOperation`) — общий для
+ * всех классов (exec/browser/sandbox/fs/ptp): resolve → waitReady (через
+ * `poolReadiness`) → withWarmup (connect-ошибки → resetPool → healPool).
+ * ------------------------------------------------------------------------ */
+describe('PROP-135: единый паттерн — самолечение браузерного пула', () => {
+  const browserKey: ExecutionPoolKey = {
+    scope: 'project',
+    id: 'prj_1',
+    class: 'browser',
+    profile: 'browser',
+  };
+
+  it('browserCall: connect-ошибка → release, новый адрес, повтор и успех', async () => {
+    vi.useFakeTimers();
+    try {
+      let released = false;
+      const ensure = vi.fn(async (_key: ExecutionPoolKey): Promise<ExecutionPoolRef> => ({
+        url: released ? 'http://alive-browser:5100' : 'http://dead-browser:5100',
+      }));
+      const release = vi.fn(async (_key: ExecutionPoolKey): Promise<void> => {
+        released = true;
+      });
+      const created: string[] = [];
+      const createPort = vi.fn(async (ref: ExecutionPoolRef): Promise<ExecutionPort> => {
+        created.push(ref.url);
+        if (ref.url === 'http://dead-browser:5100') {
+          return fakePort({
+            browserCall: async () => {
+              throw Object.assign(new Error('browser execution is unavailable: ECONNREFUSED'), {
+                code: 'EUNREACHABLE',
+              });
+            },
+          });
+        }
+        return fakePort({
+          browserCall: async () => ({ content: 'ok', isError: false }),
+        });
+      });
+      const port = createPooledExecutionPort({
+        key: browserKey,
+        provider: { ensure, release },
+        createPort,
+      });
+
+      const call = port.browserCall!({
+        tool: 'browser_navigate',
+        arguments: { url: 'https://example.com' },
+        idempotent: true,
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      await expect(call).resolves.toMatchObject({ content: 'ok', isError: false });
+
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(ensure.mock.calls.length).toBeGreaterThanOrEqual(2);
+      expect(created.at(-1)).toBe('http://alive-browser:5100');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('PROP-135: единый паттерн — идемпотентность повтора', () => {
+  const okBrowser = { content: 'ok', isError: false };
+  const connectError = (): Error =>
+    Object.assign(new Error('browser execution is unavailable: ECONNREFUSED'), {
+      code: 'EUNREACHABLE',
+    });
+
+  it('connect-ошибка повторяется и для idempotent: false', async () => {
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      const inner = fakePort({
+        browserCall: async () => {
+          calls += 1;
+          if (calls < 3) throw connectError();
+          return okBrowser;
+        },
+      });
+      const port = createPooledExecutionPort({
+        key: KEY,
+        provider: { ensure: async () => ({ url: 'http://pool:8080' }) },
+        createPort: async () => inner,
+      });
+
+      const call = port.browserCall!({ tool: 'browser_click', arguments: {}, idempotent: false });
+      await vi.advanceTimersByTimeAsync(5000);
+      await expect(call).resolves.toMatchObject({ content: 'ok' });
+      expect(calls).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('неоднозначная ошибка (ECONNRESET/socket hang up) при idempotent: false не повторяется', async () => {
+    let calls = 0;
+    const inner = fakePort({
+      browserCall: async () => {
+        calls += 1;
+        throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+      },
+    });
+    const port = createPooledExecutionPort({
+      key: KEY,
+      provider: { ensure: async () => ({ url: 'http://pool:8080' }) },
+      createPort: async () => inner,
+    });
+
+    await expect(
+      port.browserCall!({ tool: 'browser_click', arguments: {}, idempotent: false }),
+    ).rejects.toThrow(/socket hang up/);
+    expect(calls).toBe(1);
+  });
+
+  it('неоднозначная ошибка при idempotent: true повторяется', async () => {
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      const inner = fakePort({
+        browserCall: async () => {
+          calls += 1;
+          if (calls < 3) throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+          return okBrowser;
+        },
+      });
+      const port = createPooledExecutionPort({
+        key: KEY,
+        provider: { ensure: async () => ({ url: 'http://pool:8080' }) },
+        createPort: async () => inner,
+      });
+
+      const call = port.browserCall!({
+        tool: 'browser_navigate',
+        arguments: {},
+        idempotent: true,
+      });
+      await vi.advanceTimersByTimeAsync(5000);
+      await expect(call).resolves.toMatchObject({ content: 'ok' });
+      expect(calls).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('таймаут (ETIMEDOUT) при idempotent: false не повторяется', async () => {
+    let calls = 0;
+    const inner = fakePort({
+      browserCall: async () => {
+        calls += 1;
+        throw Object.assign(new Error('browser tool "browser_click" timed out after 1000 ms'), {
+          code: 'ETIMEDOUT',
+        });
+      },
+    });
+    const port = createPooledExecutionPort({
+      key: KEY,
+      provider: { ensure: async () => ({ url: 'http://pool:8080' }) },
+      createPort: async () => inner,
+    });
+
+    await expect(
+      port.browserCall!({ tool: 'browser_click', arguments: {}, idempotent: false }),
+    ).rejects.toThrow(/timed out after 1000 ms/);
+    expect(calls).toBe(1);
+  });
+
+  it('таймаут (ETIMEDOUT) при idempotent: true повторяется', async () => {
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      const inner = fakePort({
+        browserCall: async () => {
+          calls += 1;
+          if (calls < 2) {
+            throw Object.assign(new Error('browser tool "browser_navigate" timed out after 1000 ms'), {
+              code: 'ETIMEDOUT',
+            });
+          }
+          return okBrowser;
+        },
+      });
+      const port = createPooledExecutionPort({
+        key: KEY,
+        provider: { ensure: async () => ({ url: 'http://pool:8080' }) },
+        createPort: async () => inner,
+      });
+
+      const call = port.browserCall!({
+        tool: 'browser_navigate',
+        arguments: {},
+        idempotent: true,
+      });
+      await vi.advanceTimersByTimeAsync(5000);
+      await expect(call).resolves.toMatchObject({ content: 'ok' });
+      expect(calls).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('ETRANSPORT при idempotent: false не повторяется, при true — повторяется', async () => {
+    const makePort = (idempotent: boolean) => {
+      let calls = 0;
+      const inner = fakePort({
+        browserCall: async () => {
+          calls += 1;
+          if (calls < 2) {
+            throw Object.assign(new Error('browser tool "browser_type" failed: boom'), {
+              code: 'ETRANSPORT',
+            });
+          }
+          return okBrowser;
+        },
+      });
+      return {
+        calls: () => calls,
+        port: createPooledExecutionPort({
+          key: KEY,
+          provider: { ensure: async () => ({ url: 'http://pool:8080' }) },
+          createPort: async () => inner,
+        }),
+        idempotent,
+      };
+    };
+
+    const write = makePort(false);
+    await expect(
+      write.port.browserCall!({ tool: 'browser_type', arguments: {}, idempotent: false }),
+    ).rejects.toThrow(/boom/);
+    expect(write.calls()).toBe(1);
+
+    vi.useFakeTimers();
+    try {
+      const read = makePort(true);
+      const call = read.port.browserCall!({
+        tool: 'browser_snapshot',
+        arguments: {},
+        idempotent: true,
+      });
+      await vi.advanceTimersByTimeAsync(5000);
+      await expect(call).resolves.toMatchObject({ content: 'ok' });
+      expect(read.calls()).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('PROP-135: единый паттерн — готовность нового пула после сброса', () => {
+  it('следующая операция после сброса пула ждёт готовность нового пула', async () => {
+    vi.useFakeTimers();
+    try {
+      let switched = false;
+      const ensure = vi.fn(async (_key: ExecutionPoolKey): Promise<ExecutionPoolRef> => ({
+        url: switched ? 'http://second:5100' : 'http://first:5100',
+      }));
+      let secondChecks = 0;
+      const executedAt: string[] = [];
+      const createPort = vi.fn(async (ref: ExecutionPoolRef): Promise<ExecutionPort> => {
+        if (ref.url === 'http://first:5100') {
+          return fakePort({
+            poolReadiness: async () => ({ ready: true }),
+            browserCall: async () => {
+              // Пул мёртв: после resetPool ensure выдаст новый адрес.
+              switched = true;
+              throw Object.assign(new Error('browser execution is unavailable'), {
+                code: 'EUNREACHABLE',
+              });
+            },
+          });
+        }
+        return fakePort({
+          poolReadiness: async () => {
+            secondChecks += 1;
+            return secondChecks >= 2
+              ? { ready: true }
+              : { ready: false, detail: 'ещё поднимается' };
+          },
+          browserCall: async () => {
+            executedAt.push(ref.url);
+            return { content: 'ok', isError: false };
+          },
+        });
+      });
+      const port = createPooledExecutionPort({
+        key: KEY,
+        provider: { ensure },
+        createPort,
+      });
+
+      // Первая операция: готовность — один раз на операцию, ретрай после
+      // connect-ошибки идёт без перепроверки готовности (новый адрес).
+      const call1 = port.browserCall!({
+        tool: 'browser_navigate',
+        arguments: {},
+        idempotent: true,
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      await expect(call1).resolves.toMatchObject({ content: 'ok' });
+      expect(secondChecks).toBe(0);
+      expect(executedAt).toEqual(['http://second:5100']);
+
+      // Следующая операция после сброса пула (resetPool обнулил готовность)
+      // снова ждёт готовность — уже нового пула.
+      const call2 = port.browserCall!({
+        tool: 'browser_snapshot',
+        arguments: {},
+        idempotent: true,
+      });
+      await vi.advanceTimersByTimeAsync(3_000);
+      await expect(call2).resolves.toMatchObject({ content: 'ok' });
+      expect(secondChecks).toBeGreaterThanOrEqual(2);
+      expect(executedAt).toEqual(['http://second:5100', 'http://second:5100']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('готовность ждётся один раз на операцию: 10 с + прогрев 27 с = 37 с и 1 + 7 ensure', async () => {
+    vi.useFakeTimers();
+    try {
+      const ensure = vi.fn(async (_key: ExecutionPoolKey): Promise<ExecutionPoolRef> => ({
+        url: 'http://never-ready:5100',
+      }));
+      const inner = fakePort({
+        poolReadiness: async () => ({ ready: false, detail: 'браузер не поднят' }),
+        browserCall: async () => {
+          throw Object.assign(new Error('browser execution is unavailable'), {
+            code: 'EUNREACHABLE',
+          });
+        },
+      });
+      const port = createPooledExecutionPort({
+        key: KEY,
+        provider: { ensure },
+        createPort: async () => inner,
+      });
+
+      const call = port
+        .browserCall!({ tool: 'browser_navigate', arguments: {}, idempotent: true })
+        .catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(120_000);
+      const err = (await call) as Error & { durationMs?: number };
+
+      expect(err.message).toContain('не ответил за 37 с');
+      expect(err.durationMs).toBe(37_000);
+      // 1 первичный resolve + по одному ensure на каждый из 7 ретраев.
+      expect(ensure).toHaveBeenCalledTimes(8);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('порт без poolReadiness — fallback на probe', async () => {
+    vi.useFakeTimers();
+    try {
+      let probes = 0;
+      const inner = fakePort({
+        probe: async () => {
+          probes += 1;
+          return probes >= 3;
+        },
+        browserCall: async () => ({ content: 'ok', isError: false }),
+      });
+      const port = createPooledExecutionPort({
+        key: KEY,
+        provider: { ensure: async () => ({ url: 'http://pool:8080' }) },
+        createPort: async () => inner,
+      });
+
+      const call = port.browserCall!({ tool: 'browser_navigate', arguments: {} });
+      await vi.advanceTimersByTimeAsync(3000);
+      await expect(call).resolves.toMatchObject({ content: 'ok' });
+      expect(probes).toBeGreaterThanOrEqual(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('PROP-135: единый паттерн — FS-операции лечатся так же', () => {
+  it('FS stat: connect-ошибка → release, новый адрес и успешная операция', async () => {
+    vi.useFakeTimers();
+    try {
+      const makeInnerFs = (
+        stat: ExecutionFs['stat'],
+      ): ExecutionFs => ({
+        realpath: async (path) => path,
+        stat,
+        readdir: async () => [],
+        readText: async () => ({ lines: [], totalLines: 0, truncated: false, bytes: 0 }),
+        sniff: async () => ({ binary: false }),
+        readBytes: async () => ({ dataBase64: '', size: 0 }),
+        writeFile: async () => {},
+        mkdir: async () => {},
+        remove: async () => {},
+        readRawText: async () => ({ text: '', size: 0 }),
+        rename: async () => {},
+        download: async () => Buffer.from(''),
+        upload: async () => {},
+        hash: async () => 'a'.repeat(64),
+      });
+
+      let released = false;
+      const ensure = vi.fn(async (_key: ExecutionPoolKey): Promise<ExecutionPoolRef> => ({
+        url: released ? 'http://alive-fs:5100' : 'http://dead-fs:5100',
+      }));
+      const release = vi.fn(async (_key: ExecutionPoolKey): Promise<void> => {
+        released = true;
+      });
+      const createPort = vi.fn(async (ref: ExecutionPoolRef): Promise<ExecutionPort> => {
+        if (ref.url === 'http://dead-fs:5100') {
+          return fakePort({
+            fs: makeInnerFs(async () => {
+              throw Object.assign(new Error('ECONNREFUSED'), { code: 'EUNREACHABLE' });
+            }),
+          });
+        }
+        return fakePort({
+          fs: makeInnerFs(async () => ({ kind: 'file', size: 1, mtimeMs: 0 })),
+        });
+      });
+      const port = createPooledExecutionPort({
+        key: KEY,
+        provider: { ensure, release },
+        createPort,
+      });
+
+      const call = port.fs!.stat('/a');
+      await vi.advanceTimersByTimeAsync(60_000);
+      await expect(call).resolves.toMatchObject({ kind: 'file' });
+
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(ensure.mock.calls.length).toBeGreaterThanOrEqual(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('PROP-135: низкоуровневые probe/capabilitySummary лечатся (M1)', () => {
+  const connectError = (): Error =>
+    Object.assign(new Error('исполнитель недоступен: ECONNREFUSED'), { code: 'EUNREACHABLE' });
+
+  it('probe: connect-ошибка → release, новый адрес и успешная проба', async () => {
+    vi.useFakeTimers();
+    try {
+      let released = false;
+      const ensure = vi.fn(async (_key: ExecutionPoolKey): Promise<ExecutionPoolRef> => ({
+        url: released ? 'http://alive:5100' : 'http://dead:5100',
+      }));
+      const release = vi.fn(async (_key: ExecutionPoolKey): Promise<void> => {
+        released = true;
+      });
+      const createPort = vi.fn(async (ref: ExecutionPoolRef): Promise<ExecutionPort> => {
+        if (ref.url === 'http://dead:5100') {
+          return fakePort({
+            probe: async () => {
+              throw connectError();
+            },
+          });
+        }
+        return fakePort({ probe: async () => true });
+      });
+      const port = createPooledExecutionPort({
+        key: KEY,
+        provider: { ensure, release },
+        createPort,
+      });
+
+      const call = port.probe!('sh');
+      await vi.advanceTimersByTimeAsync(60_000);
+      await expect(call).resolves.toBe(true);
+      expect(release).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('capabilitySummary: connect-ошибка → release, новый адрес и сводка', async () => {
+    vi.useFakeTimers();
+    try {
+      let released = false;
+      const ensure = vi.fn(async (_key: ExecutionPoolKey): Promise<ExecutionPoolRef> => ({
+        url: released ? 'http://alive:5100' : 'http://dead:5100',
+      }));
+      const release = vi.fn(async (_key: ExecutionPoolKey): Promise<void> => {
+        released = true;
+      });
+      const createPort = vi.fn(async (ref: ExecutionPoolRef): Promise<ExecutionPort> => {
+        if (ref.url === 'http://dead:5100') {
+          return fakePort({
+            capabilitySummary: async () => {
+              throw connectError();
+            },
+          });
+        }
+        return fakePort({
+          capabilitySummary: async () => ({ available: true, missing: 0, total: 1, unreachable: 0 }),
+        });
+      });
+      const port = createPooledExecutionPort({
+        key: KEY,
+        provider: { ensure, release },
+        createPort,
+      });
+
+      const call = port.capabilitySummary!('sh');
+      await vi.advanceTimersByTimeAsync(60_000);
+      await expect(call).resolves.toEqual({ available: true, missing: 0, total: 1, unreachable: 0 });
+      expect(release).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
     }
