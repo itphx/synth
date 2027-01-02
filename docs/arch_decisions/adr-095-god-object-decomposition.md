@@ -155,7 +155,7 @@
 <!-- code-metrics: packages/core/src/engine/orchestrator/command-handlers.ts = 657 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/resume-open-calls.ts = 256 -->
 <!-- code-metrics: packages/core/src/engine/orchestrator/subagent-resume.ts = 630 -->
-<!-- code-metrics: packages/core/src/server/routes/sessions.ts = 2157 -->
+<!-- code-metrics: packages/core/src/server/routes/sessions.ts = 2150 -->
 <!-- code-metrics: packages/ui/src/stores/transportStore.ts = 387 -->
 <!-- code-metrics: packages/ui/src/stores/transport/connection.ts = 486 -->
 <!-- code-metrics: packages/ui/src/stores/transport/event-seq.ts = 34 -->
@@ -167,7 +167,7 @@
 <!-- code-metrics: packages/ui/src/stores/transport/dispatcher/turn.ts = 378 -->
 <!-- code-metrics: packages/ui/src/stores/transport/dispatcher/stream.ts = 373 -->
 <!-- code-metrics: packages/ui/src/stores/transport/dispatcher/approvals.ts = 181 -->
-<!-- code-metrics: packages/ui/src/stores/transport/dispatcher/session.ts = 476 -->
+<!-- code-metrics: packages/ui/src/stores/transport/dispatcher/session.ts = 482 -->
 <!-- code-metrics: packages/ui/src/stores/transport/dispatcher/tools.ts = 377 -->
 <!-- code-metrics: packages/ui/src/stores/transport/history.ts = 728 -->
 <!-- code-metrics: packages/ui/src/stores/transport/live-turn.ts = 752 -->

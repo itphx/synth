@@ -13,6 +13,7 @@ import {
 } from '@/lib/markdown/mermaid'
 import { rewriteRelativeAssets } from '@/lib/markdown/relativeAssets'
 import { createSlugger } from '@/lib/markdown/slug'
+import { useFileLinksPass } from '@/hooks/useFileLinks'
 import { resolveColor } from '@/lib/utils'
 import { useUIStore } from '@/stores/useUIStore'
 import type { AgentInfo } from '@/lib/api/synthApi'
@@ -662,11 +663,26 @@ export function MarkdownContent({
     }
   }, [html, mediaPlaceholders])
 
+  // Кликабельные пути к файлам: пост-проход по готовому DOM (существование
+  // проверяет кэш `fileExistence` через `fs/stat`); без провайдера — no-op.
+  const fileLinks = useFileLinksPass(containerRef, { contentKey: html })
+
   // Делегирование клика: кнопки копирования и скачивания живут в HTML из marked,
   // не в React-дереве.
   const handleClick = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
     const target = event.target
     if (!(target instanceof Element)) return
+
+    // Клик по пути к файлу (`data-file-path`): открываем preview-вкладку
+    // справа от активной. Ветка ДО якорной ссылки (`href="#"` у пути тоже есть).
+    const fileLink = target.closest<HTMLAnchorElement>('a[data-file-path]')
+    if (fileLink && fileLinks) {
+      event.preventDefault()
+      event.stopPropagation()
+      const path = fileLink.getAttribute('data-file-path')
+      if (path) fileLinks.openPath(path)
+      return
+    }
 
     // Якорная ссылка из оглавления: скроллим **внутри контейнера** и не пишем
     // hash в URL (в SPA без роутера он бесполезен и остаётся мусором).
@@ -752,7 +768,7 @@ export function MarkdownContent({
       setButtonLabel(downloadButton, 'markdown.code.download')
     }, 1500)
     timersRef.current.add(timer)
-  }, [])
+  }, [fileLinks])
 
   if (!html) {
     return null

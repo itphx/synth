@@ -52,6 +52,7 @@ const PANEL_FILES = [
   'src/components/panels/TerminalsSection.tsx',
   'src/components/panels/BlockingRunCard.tsx',
   'src/components/panels/ReferencesTab.tsx',
+  'src/components/panels/ReferencesFilesSection.tsx',
   'src/components/panels/ContextTab.tsx',
   'src/components/panels/StatsTab.tsx',
   'src/components/panels/stats/StatsBits.tsx',

@@ -20,6 +20,7 @@ import {
   // Переопределение лимитов проектных инструкций (`/projects/:id/instructions`).
   createProjectInstructionsRoutes,
   createProviderRoutes, createModelRoutes, createModelGroupRoutes, createAgentRoutes, createFsRoutes,
+  createFsSearchRoutes,
   createGitRoutes, createSshKeyRoutes, createAgentSshKeyRoutes,
   createQueueRoutes, createMessageRoutes, createSettingsRoutes,
   createDictionaryRoutes, createMcpRoutes, createMcpRegistryRoutes, createEventRoutes, createSchedulerRoutes,
@@ -906,6 +907,20 @@ export function mountStandaloneRoutes(
       onFsChanged: async (projectId, change) => {
         publishProjectFsChanged(eventBus, projectId, change);
       },
+    },
+  ));
+
+  // FS-поиск и пакетная проверка путей (отдельная фабрика: `fs.ts` на потолке
+  // размера) — тот же project-aware контракт и workspace-резолвер, что выше.
+  app.route('/api/v2/fs', createFsSearchRoutes(
+    auth, config.workspacesRoot ?? join(dataDir, 'workspaces'),
+    {
+      getProjectWorkspace: (projectId) => resolveProjectWorkspace(projectId, {
+        workspacesRoot: config.workspacesRoot ?? join(dataDir, 'workspaces'),
+        getProject: (id) => projectStore.load(id),
+        outsideRootPolicy: () => effectiveWorkspaceOutsideRootPolicy,
+        strict: false,
+      }),
     },
   ));
 

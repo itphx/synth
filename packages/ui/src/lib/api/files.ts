@@ -1,6 +1,6 @@
 // files: домен API v2 (ADR-095) — объект `filesApi` и его DTO.
 
-import type { DirectoryListResult, FileReadResult } from '@itphx/synth-shared/types'
+import type { DirectoryListResult, FileReadResult, FsSearchResponse } from '@itphx/synth-shared/types'
 import { BASE_URL, fetchJSON } from './base'
 
 /**
@@ -41,6 +41,18 @@ export const filesApi = {
       params.set('maxDepth', String(depth))
     }
     return fetchJSON<DirectoryListResult>(`${BASE_URL}/fs?${params.toString()}`)
+  },
+
+  /**
+   * Поиск файлов по workspace (`GET /api/v2/fs/search`, ADR-126 §2): `q` —
+   * регистронезависимая подстрока относительного пути (`''` — первые `limit`
+   * файлов по пути), `limit` сервер клэмпит в 1..200 (по умолчанию 50).
+   * Скрытые имена, `.git`/`node_modules`/`.worktrees` сервер пропускает.
+   */
+  async searchFiles(projectId: string, q: string, limit?: number): Promise<FsSearchResponse> {
+    const params = new URLSearchParams({ project_id: projectId, q })
+    if (limit) params.set('limit', String(limit))
+    return fetchJSON<FsSearchResponse>(`${BASE_URL}/fs/search?${params.toString()}`)
   },
 
   async readFile(projectId: string, path: string): Promise<FileReadResult> {

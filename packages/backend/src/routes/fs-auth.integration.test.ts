@@ -125,4 +125,58 @@ describe('ADR-089 (P0): авторизация /api/v2/fs (IDOR, backend)', () =
     expect(list.status).toBe(403);
     expect(((await list.json()) as { error: { code: string } }).error.code).toBe('FORBIDDEN');
   });
+
+  // ФС-поиск и пакетная проверка путей (`fs-search`): тот же project-aware
+  // контур — без креды 401, чужому USER 403 FORBIDDEN, владельцу 200.
+  it('search/stat: без креды → 401, чужой → 403 FORBIDDEN, владелец → 200', async () => {
+    for (const path of [
+      '/api/v2/fs/search?project_id=x',
+      '/api/v2/fs/stat?project_id=x&path=a.txt',
+    ]) {
+      const anon = await req(path);
+      expect(anon.status, `без креды ${path}`).toBe(401);
+    }
+
+    const foreignSearch = await req(`/api/v2/fs/search?project_id=${adminProject}`, {}, USER_KEY);
+    expect(foreignSearch.status).toBe(403);
+    expect(((await foreignSearch.json()) as { error: { code: string } }).error.code)
+      .toBe('FORBIDDEN');
+
+    const foreignStat = await req(
+      `/api/v2/fs/stat?project_id=${adminProject}&path=note.txt`,
+      {},
+      USER_KEY,
+    );
+    expect(foreignStat.status).toBe(403);
+    expect(((await foreignStat.json()) as { error: { code: string } }).error.code)
+      .toBe('FORBIDDEN');
+
+    // Владелец проекта (`ADMIN`): поиск находит записанный выше `note.txt`.
+    const ownSearch = await req(
+      `/api/v2/fs/search?project_id=${adminProject}&q=note`,
+      {},
+      ADMIN_KEY,
+    );
+    expect(ownSearch.status).toBe(200);
+    const searchBody = (await ownSearch.json()) as {
+      entries: Array<{ path: string; kind: string }>;
+      truncated: boolean;
+    };
+    expect(searchBody.entries.map((e) => e.path)).toContain('note.txt');
+    expect(searchBody.truncated).toBe(false);
+
+    const ownStat = await req(
+      `/api/v2/fs/stat?project_id=${adminProject}&path=note.txt&path=missing.txt`,
+      {},
+      ADMIN_KEY,
+    );
+    expect(ownStat.status).toBe(200);
+    const statBody = (await ownStat.json()) as {
+      entries: Array<{ path: string; exists: boolean; isFile: boolean; kind: string | null }>;
+    };
+    expect(statBody.entries).toEqual([
+      { path: 'note.txt', exists: true, isFile: true, kind: 'text' },
+      { path: 'missing.txt', exists: false, isFile: false, kind: null },
+    ]);
+  });
 });

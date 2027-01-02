@@ -192,16 +192,14 @@ const MATRIX: Row[] = [
   // содержимого сессии, поэтому право — чтение: VIEWER проекта снимает плашку у
   // всех клиентов (200), чужой — 403. Архивная сессия разрешена (PROP-154:
   // архив read-only касается содержимого, а метка добавлена в
-  // `allowArchivedWrite`). Исхода у фикстурной сессии нет → 200
-  // `{dismissed_turn_key: null}`.
+  // `allowArchivedWrite`). Исхода у фикстурной сессии нет → 200 `{dismissed_turn_key: null}`.
   row('sessions', 'POST', '/:id/dismiss-error', { status: 200, viewer: 200 }),
   // ADR-111 §detach: перевод идущих блокирующих прогонов в фон — мутация
   // сессии (право изменения содержимого проекта, VIEWER → 403).
   row('sessions', 'POST', '/:id/background'),
   row('sessions', 'POST', '/:id/resume-subagent', { status: 202 }),
-  // ADR-149: ручной повтор восстановления — мутация сессии (право
-  // изменения содержимого проекта, VIEWER → 403). Сессия без чего
-  // восстанавливать → 200 `nothing_to_resume`.
+  // ADR-149: ручной повтор восстановления — мутация сессии (право изменения
+  // содержимого проекта, VIEWER → 403). Нечего восстанавливать → 200.
   row('sessions', 'POST', '/:id/recovery/retry'),
   row('sessions', 'POST', '/:id/summarize', { status: 400 }),
   // P3-core: ручная компактизация контекста («Сжать контекст») — мутация
@@ -212,6 +210,8 @@ const MATRIX: Row[] = [
   row('sessions', 'GET', '/:id/tree'),
   row('sessions', 'POST', '/:id/fork', { status: 201 }),
   row('sessions', 'GET', '/:id/references'),
+  // «Файлы сессии» — агрегат из истории; правило чтения сессии.
+  row('sessions', 'GET', '/:id/files'),
   // F-P1c: `source_session_id` в теле — источник должен быть доступен на чтение,
   // поэтому участники проекта (viewer/editor/projectOwner) получают 403: их
   // доступ — по проекту, а источник в фикстуре без проекта (личная сессия

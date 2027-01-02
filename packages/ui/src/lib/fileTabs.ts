@@ -51,7 +51,12 @@ export function parseFileViewMode(value: unknown): FileViewMode | null {
     : null
 }
 
-type OpenTab = (tab: CenterTab) => void
+/** Опции открытия вкладки: `insertAfterActive` — вставить новую сразу справа от активной. */
+export interface OpenTabOptions {
+  insertAfterActive?: boolean
+}
+
+export type OpenTab = (tab: CenterTab, options?: OpenTabOptions) => void
 
 export interface FileTabTarget {
   projectId: string
@@ -95,5 +100,15 @@ export function openFileEditorTab(openTab: OpenTab, target: Omit<FileTabTarget, 
     type: 'file-editor',
     title: fileNameOf(filePath),
     data: { projectId, filePath },
+  })
+}
+
+/** Открыть файл временной (preview) вкладкой сразу справа от активной вкладки. */
+export function openFilePreviewTab(
+  open: OpenTab,
+  target: { projectId: string; filePath: string },
+): void {
+  open(fileViewerTab({ projectId: target.projectId, filePath: target.filePath, preview: true }), {
+    insertAfterActive: true,
   })
 }

@@ -10,7 +10,7 @@ import type {
   TodoItem,
 } from '@itphx/synth-shared'
 import type { PermissionRuleMeta, PromptAcceptedResponse, SessionMode, SteerMode } from '@itphx/synth-shared/types'
-import type { TodoPriority, TodoStatus } from '@itphx/synth-shared/types'
+import type { SessionFilesResponse, TodoPriority, TodoStatus } from '@itphx/synth-shared/types'
 import type { EntityOrigin } from './common'
 import type { UserSettingsResponse } from './user-settings'
 import { BASE_URL, fetchJSON } from './base'
@@ -809,6 +809,18 @@ export const sessionsApi = {
 
   async getSessionReferences(sessionId: string): Promise<{ references: Array<{ sessionId: string; label: string; messageRange: [number, number]; autoSummary?: string; createdAt: string }> }> {
     return fetchJSON(`${BASE_URL}/sessions/${encodeURIComponent(sessionId)}/references`)
+  },
+
+  /**
+   * «Файлы сессии» (`GET /sessions/:id/files`, DTO `SessionFilesResponse`):
+   * агрегат по истории — упоминания путей в репликах и операции инструментов
+   * (`read_file`/`write_file`/`edit_file`/`delete_file`/`patch`). Собирает сервер
+   * (история durable), клиент только показывает и сливает live-хвост мутаций.
+   */
+  async getSessionFiles(sessionId: string): Promise<SessionFilesResponse> {
+    return fetchJSON<SessionFilesResponse>(
+      `${BASE_URL}/sessions/${encodeURIComponent(sessionId)}/files`,
+    )
   },
 
   async addSessionReference(sessionId: string, sourceSessionId: string, options?: { 

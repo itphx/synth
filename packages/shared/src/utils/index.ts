@@ -178,6 +178,16 @@ export { globMatch } from './glob.js';
 
 export { slugifyWorkspaceName, uniqueWorkspaceName, MAX_WORKSPACE_SLUG_LENGTH } from './workspace.js';
 
+// --- Пути-ссылки в тексте (кликабельные пути в UI, «файлы сессии» в ядре) ---
+
+export {
+  extractPathRefs,
+  isFileLikePathToken,
+  normalizePathRef,
+  MAX_PATH_REF_LENGTH,
+  type PathRefMatch,
+} from './path-refs.js';
+
 // --- Блоки рассуждений модели (общий хелпер UI и ядра) ---
 
 export { appendReasoningBlock, type ReasoningBlock } from './reasoning.js';

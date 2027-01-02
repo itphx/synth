@@ -5,7 +5,7 @@
 // Вынесено из `app.ts` (ADR-095, шаг 4b) — «вынос по швам», без изменения поведения.
 import { isAbsolute, join, normalize, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import type { Hono } from 'hono';
+import type { Context, Hono } from 'hono';
 import { DEFAULT_LLM_GATEWAY_RATE_LIMIT, ProjectRole, SYNTH_VERSION, resolveSecretKey, resolveStorageBackend, resolvePostgresConfig, resolvePostgresPassword } from '@itphx/synth-shared';
 import type { User } from '@itphx/synth-shared';
 import { resolvePromptInjection } from '@itphx/synth-shared/config';
@@ -13,7 +13,7 @@ import {
   DEFAULT_AGENT_ID, RateLimiter,
   resolveAgentRoleAlias,
   getPublicOpenApiDocument,
-  createFsRoutes, createGitRoutes, createSshKeyRoutes, createAgentSshKeyRoutes,
+  createFsRoutes, createFsSearchRoutes, createGitRoutes, createSshKeyRoutes, createAgentSshKeyRoutes,
   createEventRoutes, createSchedulerRoutes, createServiceKeyRoutes, createWebhookRoutes,
   // PROP-141 (этап 5, B-2): HTTP-контур таймеров и будильников.
   createTimerRoutes,
@@ -705,6 +705,25 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
     },
   ));
 
+  /** RBAC ФС-роутов по HTTP-методу: чтение — canRead, мутации — canEditContent. */
+  const fsAuthorizeProject = async (c: Context, projectId: string): Promise<boolean> => {
+    const user = await auth.getCurrentUser(c);
+    if (!user) return false;
+    const project = await projectStore.load(projectId);
+    if (!project) return false;
+    return c.req.method === 'GET'
+      ? projectAccess.canReadProject(c, project, user.id)
+      : projectAccess.canEditProjectContent(c, project, user.id);
+  };
+  /** Workspace проекта для ФС-роутов (managed: strict, выход за корень — отказ). */
+  const fsProjectWorkspace = (projectId: string): Promise<string | null> =>
+    resolveProjectWorkspace(projectId, {
+      workspacesRoot: config.workspacesRoot,
+      getProject: (id) => projectStore.load(id),
+      outsideRootPolicy: () => 'deny',
+      strict: true,
+    });
+
   // FS routes (ADR-075): core-фабрика, managed поверх workspace проекта.
   // ADR-089 (P0): доступ к проекту обязателен — иначе любой USER читал/писал бы
   // файлы чужого проекта по id (IDOR). Чтение — canRead, мутации — canEditContent.
@@ -727,25 +746,20 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
     maxReadBytes: config.maxReadBytes,
     // Лимит предпросмотра файла (GET /raw): config/env (resolveMaxPreviewBytes).
     maxPreviewBytes: config.maxPreviewBytes,
-    authorizeProject: async (c, projectId) => {
-      const user = await auth.getCurrentUser(c);
-      if (!user) return false;
-      const project = await projectStore.load(projectId);
-      if (!project) return false;
-      return c.req.method === 'GET'
-        ? projectAccess.canReadProject(c, project, user.id)
-        : projectAccess.canEditProjectContent(c, project, user.id);
-    },
-    getProjectWorkspace: (projectId) => resolveProjectWorkspace(projectId, {
-      workspacesRoot: config.workspacesRoot,
-      getProject: (id) => projectStore.load(id),
-      outsideRootPolicy: () => 'deny',
-      strict: true,
-    }),
+    authorizeProject: fsAuthorizeProject,
+    getProjectWorkspace: fsProjectWorkspace,
     // ADR-162: HTTP-мутация workspace — одна публикация `fs.changed` в канал проекта.
     onFsChanged: async (projectId, change) => {
       publishProjectFsChanged(eventBus, projectId, change);
     },
+  }));
+
+  // FS-поиск и пакетная проверка путей (отдельная фабрика: `fs.ts` на потолке
+  // размера) — те же границы: проекция → authorizeProject → workspace проекта.
+  app.route('/api/v2/fs', createFsSearchRoutes(auth, config.workspacesRoot, {
+    requireProjectId: true,
+    authorizeProject: fsAuthorizeProject,
+    getProjectWorkspace: fsProjectWorkspace,
   }));
 
   // Providers routes

@@ -64,6 +64,23 @@ describe('filesApi — листинг и чтение', () => {
     expect(params.has('maxDepth')).toBe(false)
   })
 
+  it('searchFiles: GET /fs/search с project_id, q и опциональным limit', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ entries: [], truncated: false }))
+
+    await synthApi.searchFiles('p1', 'ind')
+    const url = fetchMock.mock.calls[0]![0] as string
+    expect(url.startsWith('/api/v2/fs/search?')).toBe(true)
+    const params = new URLSearchParams(url.split('?')[1])
+    expect(params.get('project_id')).toBe('p1')
+    expect(params.get('q')).toBe('ind')
+    expect(params.has('limit')).toBe(false)
+
+    await synthApi.searchFiles('p1', '', 50)
+    const withLimit = new URLSearchParams((fetchMock.mock.calls[1]![0] as string).split('?')[1])
+    expect(withLimit.get('q')).toBe('')
+    expect(withLimit.get('limit')).toBe('50')
+  })
+
   it('readFile: GET /fs/read с project_id и path', async () => {
     fetchMock.mockResolvedValue(jsonResponse({ content: 'x' }))
 

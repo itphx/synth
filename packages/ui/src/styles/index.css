@@ -1395,6 +1395,14 @@ html.pointer-coarse .markdown-content .md-code-download {
   font-weight: 500;
 }
 
+/* Кликабельный путь к файлу (`MarkdownContent` / результат файлового тула):
+   пунктирное подчёркивание и курсор-указатель, без смены цвета текста. */
+a.md-file-link {
+  cursor: pointer;
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+}
+
 /* Плейсхолдер вложения в тексте реплики (`[image: photo.png]`, ADR-115).
    Из текста он не убирается (факт вложения не должен «испаряться»), но
    подсвечивается только когда вложение реально прикреплено и его байты

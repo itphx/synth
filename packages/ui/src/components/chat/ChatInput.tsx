@@ -14,7 +14,8 @@ import { notifyMessage } from '@/hooks/useNotification'
 import { prepareAttachmentFiles, type PreparedAttachment } from '@/lib/attachments/prepare'
 import { useAttachmentsStore } from '@/stores/attachmentsStore'
 import { useComposerDraftsStore } from '@/stores/composerDraftsStore'
-import { MentionPopup, type MentionFileEntry, type MentionSelection, type MentionUserEntry } from './MentionPopup'
+import { MentionPopup, type MentionSelection } from './MentionPopup'
+import { useChatMentionSearch } from '@/hooks/useChatMentionSearch'
 import { CommandAutocomplete } from './CommandAutocomplete'
 import { SkillAutocomplete } from './SkillAutocomplete'
 import { SnippetAutocomplete } from './SnippetAutocomplete'
@@ -115,11 +116,6 @@ export interface TagPart {
 const TAG_REGEX = /@(\w+)/g
 const MAX_TAGS = 3
 const CHAT_INPUT_RADIUS = 'var(--radius-xl)'
-/**
- * ADR-126 §2: предел файлов в `@`-пикере — список файлов workspace проекта
- * показывается целиком только до этого числа (дальше — по фильтру запроса).
- */
-const MENTION_FILES_LIMIT = 50
 /**
  * ADR-126 §3: триггер `$`-пикера — `$` в начале слова (начало текста или
  * после пробела) и тело токена до курсора. Ядро резолвит `$`-токен по тем же
@@ -464,21 +460,12 @@ export function ChatInput({
   } | null>(null)
   /**
    * ADR-126 §2: `@`-пикер — агенты, участники сессии (`@user`) и файлы
-   * workspace проекта (`@file`). Пользователи приходят из `participants`
-   * снимка сессии, файлы — из листинга workspace; список файлов кэшируется
-   * по `projectId` на время сессии.
+   * workspace проекта (`@file`). Серверный поиск файлов идёт по тексту после
+   * `@` при каждом открытии пикера (см. `useChatMentionSearch`).
    */
-  const [mentionUsers, setMentionUsers] = useState<MentionUserEntry[]>([])
-  const [mentionFiles, setMentionFiles] = useState<MentionFileEntry[]>([])
+  const mention = useChatMentionSearch(sessionId, mentionState?.query ?? null)
   /** Число совпавших элементов `@`-пикера — нужно, чтобы пустой список не блокировал Enter. */
   const [mentionMatches, setMentionMatches] = useState(0)
-  /** Сессия, для которой данные `@`-пикера уже загружены (защита от повторных запросов). */
-  const mentionLoadedRef = useRef<string | null>(null)
-  /** Проект текущей сессии — workspace для списка файлов `@`-пикера и project-сниппетов. */
-  const mentionProjectRef = useRef<string | null>(null)
-  const [mentionProjectId, setMentionProjectId] = useState<string | null>(null)
-  /** Кэш списка файлов по `projectId` (workspace проекта не меняется на время сессии). */
-  const mentionFilesCacheRef = useRef<Map<string, MentionFileEntry[]>>(new Map())
   // ADR-126 §7: `/`-автокомплит команд (триггер — ввод начинается с `/`).
   const [commandState, setCommandState] = useState<{
     query: string
@@ -625,70 +612,6 @@ export function ChatInput({
     }
   }, [retryText, sessionId, setValue])
 
-  /**
-   * ADR-126 §2: данные `@`-пикера — участники сессии (`@user`) и файлы
-   * workspace проекта (`@file`).
-   *
-   * Снимок сессии (`GET /api/v2/sessions/:id`) несёт `participants` и
-   * `project_id`; список файлов — листинг workspace (`GET /api/v2/fs`).
-   * Ошибка загрузки не ломает композер: список пуст, `@agent` продолжает
-   * работать. Файлы кэшируются по `projectId` — workspace проекта в рамках
-   * сессии не меняется.
-   */
-  const loadMentionData = useCallback(async () => {
-    if (!sessionId) return
-    if (mentionLoadedRef.current !== sessionId) {
-      mentionLoadedRef.current = sessionId
-      mentionProjectRef.current = null
-      setMentionProjectId(null)
-      setMentionUsers([])
-      setMentionFiles([])
-      try {
-        const session = await synthApi.getSession(sessionId)
-        setMentionUsers(
-          (session.participants ?? [])
-            .map((participant) => ({ id: participant.user_id, label: participant.user_id }))
-            .filter((user) => user.id.length > 0),
-        )
-        mentionProjectRef.current = session.project_id
-        setMentionProjectId(session.project_id)
-      } catch {
-        // Снимок сессии недоступен — пользователей нет; повтор при новом открытии.
-        mentionLoadedRef.current = null
-        setMentionUsers([])
-        return
-      }
-    }
-    const projectId = mentionProjectRef.current
-    if (!projectId) {
-      setMentionFiles([])
-      return
-    }
-    const cached = mentionFilesCacheRef.current.get(projectId)
-    if (cached) {
-      setMentionFiles(cached)
-      return
-    }
-    try {
-      const listing = await synthApi.listDirectory(projectId, '', false, 2)
-      const files = (listing.entries ?? [])
-        .filter((entry) => !entry.isDirectory)
-        .slice(0, MENTION_FILES_LIMIT)
-        .map((entry) => ({ path: entry.path, label: entry.path }))
-      mentionFilesCacheRef.current.set(projectId, files)
-      setMentionFiles(files)
-    } catch {
-      // Ошибка листинга — список файлов пуст, пикер продолжает работать;
-      // повтор — при следующем открытии (кэш не заполняется).
-      setMentionFiles([])
-    }
-  }, [sessionId])
-
-  // Данные `@`-пикера грузятся один раз на сессию (при монтировании композера).
-  useEffect(() => {
-    void loadMentionData()
-  }, [loadMentionData])
-
   const handleInput = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     // PROP-154: архивная сессия — только чтение; поле неактивно, но guard
     // держим и здесь (событие может прийти из иного пути).
@@ -704,8 +627,6 @@ export function ChatInput({
     const mentionMatch = textBeforeCursor.match(/@(\S*)$/)
 
     if (mentionMatch && mentionMatch.index !== undefined) {
-      // Данные могли не загрузиться при монтировании — добираем при открытии.
-      void loadMentionData()
       setMentionState({
         query: mentionMatch[1],
         start: mentionMatch.index,
@@ -1807,8 +1728,8 @@ export function ChatInput({
             <MentionPopup
               query={mentionState.query}
               agents={agents}
-              users={mentionUsers}
-              files={mentionFiles}
+              users={mention.users}
+              files={mention.files}
               position={mentionState.position}
               onSelect={handleSelectMention}
               onClose={() => setMentionState(null)}
@@ -1843,7 +1764,7 @@ export function ChatInput({
               onSelect={handleSelectSnippet}
               onClose={() => setSnippetState(null)}
               onMatchesChange={handleSnippetMatches}
-              projectId={mentionProjectId}
+              projectId={mention.projectId}
             />
           )}
 
@@ -1862,7 +1783,7 @@ export function ChatInput({
             <SecretAutocomplete
               query={secretState.query}
               position={secretState.position}
-              projectId={mentionProjectId}
+              projectId={mention.projectId}
               onSelect={handleSelectSecret}
               onClose={() => setSecretState(null)}
               onMatchesChange={handleSecretMatches}

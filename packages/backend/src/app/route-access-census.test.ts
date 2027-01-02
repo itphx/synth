@@ -183,8 +183,7 @@ const DECLARED_PARAM_ROUTES: readonly ParamRoute[] = [
   r('GET', '/api/v2/sessions/:id/prompt', G_SESSION, [404]),
   r('GET', '/api/v2/sessions/:id/memory', G_SESSION, [404]),
   r('GET', '/api/v2/sessions/:id/questions', G_SESSION, [404]),
-  // Восстановление полосы подтверждения после перезагрузки страницы (ADR-029):
-  // список ожидающих ответа подтверждений — чтение сессии (тот же prefix-guard).
+  // Восстановление полосы подтверждений (ADR-029) — чтение сессии (prefix-guard).
   r('GET', '/api/v2/sessions/:id/permissions', G_SESSION, [404]),
   r('GET', '/api/v2/sessions/:id/stats', G_SESSION, [404]),
   r('GET', '/api/v2/sessions/:id/messages', G_SESSION, [404]),
@@ -195,6 +194,7 @@ const DECLARED_PARAM_ROUTES: readonly ParamRoute[] = [
   r('GET', '/api/v2/sessions/:id/children', G_SESSION, [404]),
   r('GET', '/api/v2/sessions/:id/tree', G_SESSION, [404]),
   r('GET', '/api/v2/sessions/:id/references', G_SESSION, [404]),
+  r('GET', '/api/v2/sessions/:id/files', G_SESSION, [404]),
   r('GET', '/api/v2/sessions/:id/optimization', G_SESSION, [404]),
   r('GET', '/api/v2/sessions/:id/notes', G_SESSION, [404]),
   r('GET', '/api/v2/sessions/:id/todos', G_SESSION, [404]),

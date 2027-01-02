@@ -191,8 +191,6 @@ export interface SessionPromptRouteMessages {
   unknownMentionUsers?: (c: Context, userIds: string[]) => string;
   /** ADR-126 §2: поле `mentions` в теле промпта невалидно по форме. */
   invalidMentions?: (c: Context) => string;
-  /** ADR-126 §2: `@file` не разрешён/не прочитан (400 `VALIDATION_ERROR`). */
-  invalidFileMentions?: (c: Context, paths: string[], reasons: string[]) => string;
   /** ADR-126 §6 / ADR-153 §2: ссылка на секрет (`&имя`) не разрешилась (400). */
   secretReferenceDenied?: (
     c: Context,
@@ -858,33 +856,16 @@ export function createSessionPromptRoutes(deps: SessionPromptRoutesDeps): Hono {
     // упоминания пользователя в сообщении нет.
     const userDirectedText = mentionSplit.userText;
 
-    // ADR-126 §2: `@file` — только в агентской части. Файл читается внутри
-    // workspace сессии; бинарь/вне периметра/слишком большой — 400, без
-    // частичной доставки. Блок добавляется **после** сниппетов, чтобы тело
-    // файла не было повторно разобрано как `#`-сниппет.
-    const originalAgentText = content;
+    // ADR-126 §2: `@file` — только в агентской части. Содержимое файла в
+    // промпт не вклеивается: валидное упоминание заменяется путём относительно
+    // workspace сессии (агент сам решает, читать ли файл через тул),
+    // невалидное не ломает приём — текст без изменений, только диагностика.
     let fileMentions: string[] | undefined;
-    let fileBlocks = '';
     if (content && !content.trimStart().startsWith('/')) {
       const fileWorkspace = await resolveSessionWorkspace(session);
       const fileResult = await resolveFileMentions(content, fileWorkspace);
-      if (fileResult.invalid.length > 0) {
-        const paths = fileResult.invalid.map((item) => item.path);
-        const reasons = fileResult.invalid.map((item) => item.reason);
-        return c.json(
-          {
-            error: {
-              code: 'VALIDATION_ERROR',
-              message: messages.invalidFileMentions?.(c, paths, reasons)
-                ?? `Не удалось прочитать файлы: ${paths.join(', ')}`,
-              details: { files: fileResult.invalid },
-            },
-          },
-          400,
-        );
-      }
+      content = fileResult.text;
       fileMentions = fileResult.files.length > 0 ? fileResult.files : undefined;
-      fileBlocks = fileResult.text.slice(originalAgentText.length);
     }
 
     // ADR-126 §6 / ADR-153 §2: ссылки на секреты (`&имя`, `&имя:ключ`) — тоже
@@ -1004,10 +985,6 @@ export function createSessionPromptRoutes(deps: SessionPromptRoutesDeps): Hono {
         warning('ROUTES', `SNIPPET ${diagnostic.code}: ${diagnostic.snippet ?? '-'}`);
       }
     }
-    if (fileBlocks) {
-      content = `${content}${fileBlocks}`;
-    }
-
     // Предохранитель контекстного окна (решение владельца): приём сообщения
     // **не создаёт** его и не начинает ход, если оценка промпта с учётом нового
     // текста больше лимита окна модели — `window − резерв под вывод` — и окно
@@ -1276,7 +1253,7 @@ export function createSessionPromptRoutes(deps: SessionPromptRoutesDeps): Hono {
         stream_id: streamId,
         // ADR-126 §4: какие сниппеты раскрылись (аддитивно, для диагностики).
         ...(snippetExpansions ? { snippetExpansions } : {}),
-        // ADR-126 §2: какие `@file` прочитаны (аддитивно).
+        // ADR-126 §2: какие `@file` упомянуты валидно (аддитивно).
         ...(fileMentions ? { fileMentions } : {}),
         // ADR-126 §6 / ADR-153 §2: на какие записи vault ссылается сообщение
         // (аддитивно; адрес, без значения и без токена).

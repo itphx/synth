@@ -68,6 +68,7 @@ import { createSessionTodoRoutes } from './session-todos.js';
 import { createSessionQuestionsRoutes } from './sessions-questions.js';
 import { createSessionNotesRoutes } from './sessions-notes.js';
 import { createSessionReferencesRoutes } from './sessions-references.js';
+import { createSessionFilesRoutes } from './sessions-files.js';
 import { createSessionLifecycleRoutes } from './sessions-lifecycle.js';
 import { createSessionOptimizationRoutes } from './sessions-optimization.js';
 import { createSessionPermissionsRoutes } from './sessions-permissions.js';
@@ -490,8 +491,6 @@ export interface SessionRouteMessages {
   unknownMentionUsers?: (c: Context, userIds: string[]) => string;
   /** ADR-126 §2: поле `mentions` в теле промпта невалидно по форме. */
   invalidMentions?: (c: Context) => string;
-  /** ADR-126 §2: `@file` не разрешён/не прочитан (400 `VALIDATION_ERROR`). */
-  invalidFileMentions?: (c: Context, paths: string[], reasons: string[]) => string;
   /**
    * ADR-126 §6 / ADR-153 §2: ссылка на секрет (`&имя`) не разрешилась
    * (400 с машинным кодом `SECRET_REFERENCE_*`). `code` — машинный код,
@@ -751,8 +750,6 @@ const DEFAULT_MESSAGES: SessionRouteMessages = {
   unknownMentionUsers: (_c: Context, userIds: string[]) =>
     `Упомянутые пользователи недоступны: ${userIds.join(', ')}`,
   invalidMentions: () => 'Поле mentions должно быть массивом упоминаний корректной формы',
-  invalidFileMentions: (_c: Context, paths: string[], reasons: string[]) =>
-    `Не удалось прочитать файлы: ${paths.map((path, index) => `${path} (${reasons[index] ?? 'error'})`).join(', ')}`,
   secretReferenceDenied: (_c: Context, code: SecretReferenceErrorCode, name: string) => {
     // Тексты — по машинному коду; значения секрета нет (ADR-153 §4).
     switch (code) {
@@ -1788,7 +1785,6 @@ export function createSessionRoutes(
         ...(messages.agentModelNotInCatalog ? { agentModelNotInCatalog: messages.agentModelNotInCatalog } : {}),
         ...(messages.unknownMentionUsers ? { unknownMentionUsers: messages.unknownMentionUsers } : {}),
         ...(messages.invalidMentions ? { invalidMentions: messages.invalidMentions } : {}),
-        ...(messages.invalidFileMentions ? { invalidFileMentions: messages.invalidFileMentions } : {}),
         ...(messages.secretReferenceDenied ? { secretReferenceDenied: messages.secretReferenceDenied } : {}),
         ...(messages.terminalContextInvalid ? { terminalContextInvalid: messages.terminalContextInvalid } : {}),
         ...(messages.terminalContextWithInterrupt ? { terminalContextWithInterrupt: messages.terminalContextWithInterrupt } : {}),
@@ -2102,34 +2098,31 @@ export function createSessionRoutes(
     }),
   );
 
-  // ===========================================================================
-  // ADR-095 шаг S3: ссылки на сессии (`references*`) и слияние истории
-  // (`POST /:id/messages/merge`) — под-фабрика
-  // `routes/sessions-references.ts`.
-  //
-  // Монтируется **внутрь** приложения сессий на прежнем месте (порядок
-  // регистрации роутов не менялся), то есть под тем же prefix-guard'ом доступа
-  // (инвариант 16: проверок доступа к целевой сессии в обработчиках нет).
-  // Проверка доступа к **источнику** копирования (`source_session_id` в теле,
-  // инвариант 32) осталась на прежнем месте — шов `ensureSourceSessionAccess`
-  // собран здесь (правило одно с `GET /:id`) и передан под-фабрике явно.
-  // ===========================================================================
-  app.route(
-    '/',
-    createSessionReferencesRoutes({
-      requireAuth: auth.requireAuth,
-      chainMiddleware,
-      mergeMiddleware,
-      forwardRemoteSession,
-      sessionManager,
-      eventBus,
-      messages,
-      ensureSourceSessionAccess,
-      resolveUserId,
-      registerAttachmentRefs,
-      ...(deps.attachments?.blobRefs ? { blobRefs: deps.attachments.blobRefs } : {}),
-    }),
-  );
+  // ADR-095 шаг S3: под-фабрики ссылок (`sessions-references.ts`) и «файлов
+  // сессии» (`sessions-files.ts`) — внутри приложения сессий, под тем же
+  // prefix-guard'ом (инвариант 16: проверок доступа к целевой сессии нет).
+  // Доступ к **источнику** копирования (`source_session_id` в теле, инвариант 32)
+  // проверяет шов `ensureSourceSessionAccess` (правило одно с `GET /:id`).
+  app.route('/', createSessionReferencesRoutes({
+    requireAuth: auth.requireAuth,
+    chainMiddleware,
+    mergeMiddleware,
+    forwardRemoteSession,
+    sessionManager,
+    eventBus,
+    messages,
+    ensureSourceSessionAccess,
+    resolveUserId,
+    registerAttachmentRefs,
+    ...(deps.attachments?.blobRefs ? { blobRefs: deps.attachments.blobRefs } : {}),
+  }));
+  app.route('/', createSessionFilesRoutes({
+    requireAuth: auth.requireAuth,
+    forwardRemoteSession,
+    sessionManager,
+    messages,
+    resolveWorkspace: resolveSessionWorkspace,
+  }));
 
   // ===========================================================================
   // Этап 1 roadmap 0.13 (блок 3) / ADR-095 шаг S1: вопросы пользователю

@@ -320,9 +320,15 @@ export interface InsertTabInPaneResult {
   closedTab?: CenterTab
 }
 
+export interface InsertTabInPaneOptions {
+  /** Вставить новую вкладку сразу после этой (если она есть в секции). */
+  afterTabId?: string
+}
+
 /**
  * Добавить новую вкладку в секцию и активировать её: прежняя активная preview
- * закрывается; новая preview встаёт на её позицию (replace), иначе — в конец.
+ * закрывается; новая preview встаёт на её позицию (replace), иначе — сразу
+ * после `opts.afterTabId` (если он есть в секции) или в конец.
  * `tabs` уже содержит новую вкладку.
  */
 export function insertNewTabInPane(
@@ -331,16 +337,20 @@ export function insertNewTabInPane(
   paneId: string,
   tab: CenterTab,
   incomingPreview: boolean,
+  opts?: InsertTabInPaneOptions,
 ): InsertTabInPaneResult {
   const pane = panes.find((p) => p.id === paneId)
   if (!pane) return { centerTabs: tabs, panes }
   const prevPreviewId = activePreviewTabId(panes, paneId, tabs, tab.id)
   if (!prevPreviewId) {
+    const anchorIdx = opts?.afterTabId ? pane.tabIds.indexOf(opts.afterTabId) : -1
+    const tabIds =
+      anchorIdx >= 0
+        ? [...pane.tabIds.slice(0, anchorIdx + 1), tab.id, ...pane.tabIds.slice(anchorIdx + 1)]
+        : [...pane.tabIds, tab.id]
     return {
       centerTabs: tabs,
-      panes: panes.map((p) =>
-        p.id === paneId ? { ...p, tabIds: [...p.tabIds, tab.id], activeTabId: tab.id } : p,
-      ),
+      panes: panes.map((p) => (p.id === paneId ? { ...p, tabIds, activeTabId: tab.id } : p)),
     }
   }
   const prevIndex = pane.tabIds.indexOf(prevPreviewId)

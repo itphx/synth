@@ -36,6 +36,7 @@ vi.mock('@/stores/gitStore', () => ({
 import { createDispatcher } from './transportStore'
 import { PROJECT_REFRESH_DEBOUNCE_MS, __resetProjectSignalsForTests } from './transport/dispatcher/project-signals'
 import { useFilesStore } from './filesStore'
+import { useSessionFilesStore } from './sessionFilesStore'
 import { useUIStore } from './useUIStore'
 import { useSessionsStore } from './sessionsStore'
 import type { WSEvent } from '@/lib/api/transport'
@@ -155,6 +156,34 @@ describe('transportStore dispatcher: fs.changed / project.updated', () => {
       tool: 'write_file',
     }))
     expect(remapTabsSpy).not.toHaveBeenCalled()
+  })
+
+  it('fs.changed с session_id/scope:file/paths попадает в live-хвост файлов сессии', () => {
+    useSessionFilesStore.getState().clearLive('s1')
+    dispatch(makeEvent('fs.changed', 's1', {
+      session_id: 's1',
+      project_id: 'p1',
+      scope: 'file',
+      paths: ['src/a.ts'],
+      op: 'write',
+      tool: 'write_file',
+    }))
+    const live = useSessionFilesStore.getState().liveBySession['s1']
+    expect(live?.['src/a.ts']?.ops).toEqual(['changed'])
+    expect(live?.['src/a.ts']?.count).toBe(1)
+  })
+
+  it('fs.changed с scope:all не попадает в live-хвост файлов сессии', () => {
+    useSessionFilesStore.getState().clearLive('s1')
+    dispatch(makeEvent('fs.changed', 's1', {
+      session_id: 's1',
+      project_id: 'p1',
+      scope: 'all',
+      paths: ['src/a.ts'],
+      op: 'write',
+      tool: 'execute_shell',
+    }))
+    expect(useSessionFilesStore.getState().liveBySession['s1']).toBeUndefined()
   })
 
   it('fs.changed без project_id — fallback на проект сессии', () => {

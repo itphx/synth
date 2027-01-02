@@ -1,4 +1,6 @@
 // --- File System ---
+import type { FileKind } from './file-kind.js';
+
 export enum FsErrorCode {
   PATH_TRAVERSAL = 'PATH_TRAVERSAL',
   NOT_FOUND = 'NOT_FOUND',
@@ -36,6 +38,34 @@ export interface DirectoryListResult {
    * `maxDepth = 0` (по умолчанию) лимит не применяется → `false`.
    */
   truncated?: boolean;
+}
+
+/** Запись результата поиска файлов в workspace (поиск по имени/пути). */
+export interface FsSearchEntry {
+  /** Путь относительно корня workspace (с `/`). */
+  path: string;
+  /** Семейство файла по расширению (см. `fileKind`). */
+  kind: FileKind;
+}
+
+/** Ответ поиска файлов: найденные записи + флаг обрезки по лимиту. */
+export interface FsSearchResponse {
+  entries: FsSearchEntry[];
+  truncated: boolean;
+}
+
+/** Состояние одного пути (пакетная проверка существования — `stat`). */
+export interface FsStatEntry {
+  path: string;
+  exists: boolean;
+  isFile: boolean;
+  /** Семейство файла по расширению; `null` — пути нет (или это каталог). */
+  kind: FileKind | null;
+}
+
+/** Ответ пакетной проверки путей. */
+export interface FsStatResponse {
+  entries: FsStatEntry[];
 }
 
 export interface FileReadResult {

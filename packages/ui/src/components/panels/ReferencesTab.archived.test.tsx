@@ -13,6 +13,7 @@ import React from 'react'
 
 const mocks = vi.hoisted(() => ({
   getSessionReferences: vi.fn(),
+  getSessionFiles: vi.fn(),
   getSession: vi.fn(),
   getSessionMessages: vi.fn(),
   removeSessionReference: vi.fn(),
@@ -86,6 +87,7 @@ beforeEach(() => {
   mocks.getSession.mockResolvedValue({ id: 'ref-1', name: 'Источник' })
   mocks.getSessionMessages.mockResolvedValue({ messages: [], session_id: 's1' })
   mocks.removeSessionReference.mockResolvedValue({ ok: true })
+  mocks.getSessionFiles.mockResolvedValue({ files: [] })
   useUIStore.setState({
     forwardMode: { active: false, sourceSessionId: null, sourceIndices: [], mode: 'forward' },
   })

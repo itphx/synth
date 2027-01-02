@@ -14,6 +14,7 @@ import { ArchiveReadOnlyBanner } from '@/components/ui/ArchiveReadOnlyBanner'
 import { PanelTab } from './PanelTab'
 import { PanelSection, PanelSectionEmpty } from './PanelSection'
 import { PanelListFooter } from './PanelListFooter'
+import { ReferencesFilesSection } from './ReferencesFilesSection'
 
 interface Reference {
   sessionId: string
@@ -51,6 +52,8 @@ export function ReferencesTab({ sessionId }: ReferencesTabProps) {
   const session = useSessionsStore((s) => s.sessions.find((sess) => sess.id === sessionId))
   const archived = isArchived(session)
   const isReadOnly = session?.session_origin === 'subagent' || archived
+  // Проект сессии — адрес workspace для открытия файла из раздела «Файлы».
+  const projectId = session?.project_id ?? null
 
   const load = async () => {
     setLoading(true)
@@ -138,11 +141,17 @@ export function ReferencesTab({ sessionId }: ReferencesTabProps) {
   // PROP-154: архивная сессия — общая плашка правой панели.
   const banner = archived ? <ArchiveReadOnlyBanner kind="session" /> : null
 
+  // Раздел «Файлы»: упомянутые и затронутые файлы сессии + live-хвост мутаций.
+  const filesSection = (
+    <ReferencesFilesSection sessionId={sessionId} projectId={projectId} archived={archived} />
+  )
+
   if (loading) {
     return (
       <PanelTab loading>
         {banner}
         {mergeButton}
+        {filesSection}
       </PanelTab>
     )
   }
@@ -157,6 +166,7 @@ export function ReferencesTab({ sessionId }: ReferencesTabProps) {
           title={t('reference.empty')}
           testId="reference-empty"
         />
+        {filesSection}
       </PanelTab>
     )
   }
@@ -218,6 +228,7 @@ export function ReferencesTab({ sessionId }: ReferencesTabProps) {
         </ul>
         <PanelListFooter pagination={pagination} testId="references" />
       </PanelSection>
+      {filesSection}
     </PanelTab>
   )
 }

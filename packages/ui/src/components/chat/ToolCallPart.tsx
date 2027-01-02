@@ -6,7 +6,8 @@ import { useI18n, useResolveI18n } from '@/lib/i18n'
 import { moveSessionToBackground } from '@/lib/backgroundDetach'
 import { splitBySecretPlaceholders, SecretPlaceholder, SecretRefChipToken } from './SecretPlaceholder'
 import { DiffView } from './DiffView'
-import { AnsiText } from '@/components/ansi/AnsiText'
+import { ToolResultText } from './ToolResultText'
+import { isFileLinkTool } from '@/lib/chat/fileTools'
 
 interface ToolCallData {
   name: string
@@ -493,11 +494,11 @@ export function ToolCallPart({ toolCall, nested, secrets, sessionId, children, p
                 <DiffView diff={diff} />
               )}
               {!isSubagent && viewMode === 'result' && hasResult && !(isQuestionTool && questionRows) && !diff && (
-                <pre className={`text-xs whitespace-pre-wrap overflow-x-auto font-mono ${
-                  isError ? 'text-status-error' : 'text-muted-foreground'
-                }`} data-testid="tool-call-result-text">
-                  <AnsiText text={truncate(localizedResult, 4000)} colors testId="tool-call-result-ansi" />
-                </pre>
+                <ToolResultText
+                  text={truncate(localizedResult, 4000)}
+                  isError={isError}
+                  fileLinks={isFileLinkTool(toolCall.name)}
+                />
               )}
               {!hasResult && viewMode === 'result' && (
                 <div className="text-xs text-muted-foreground/50 italic">

@@ -151,6 +151,13 @@ describe('ADR-052: проекция service-key на ФС, git и термина
         init: {},
       },
       { name: 'GET raw', path: `/api/v2/fs/raw?project_id=${foreign}&path=note.txt`, init: {} },
+      // ФС-поиск и пакетная проверка путей (`fs-search`): тот же контур — чужой проект закрыт.
+      { name: 'GET search', path: `/api/v2/fs/search?project_id=${foreign}&q=note`, init: {} },
+      {
+        name: 'GET stat',
+        path: `/api/v2/fs/stat?project_id=${foreign}&path=note.txt`,
+        init: {},
+      },
       {
         name: 'POST write',
         path: '/api/v2/fs/write',
@@ -292,6 +299,16 @@ describe('ADR-052: проекция service-key на ФС, git и термина
     expect(((await read.json()) as { content: string }).content).toBe('allowed-content');
     expect((await writeFile(key, allowedProject, 'by-key.txt', 'key-write')).status).toBe(200);
     expect((await upload(key, allowedProject, 'by-key-upload.txt', 'key-upload')).status).toBe(201);
+
+    // ФС-поиск/stat (`fs-search`): свой проект доступен тем же ключом.
+    const fsSearch = await req(`/api/v2/fs/search?project_id=${allowedProject}&q=note`, {}, key);
+    expect(fsSearch.status, 'fs search p1').toBe(200);
+    const fsStat = await req(
+      `/api/v2/fs/stat?project_id=${allowedProject}&path=note.txt`,
+      {},
+      key,
+    );
+    expect(fsStat.status, 'fs stat p1').toBe(200);
 
     const status = await req(`/api/v2/git/status?project_id=${allowedProject}`, {}, key);
     expect(status.status, 'git status p1').toBe(200);

@@ -58,6 +58,8 @@ export * from './fs.js';
 // Классификация файла по расширению (kind/MIME, allow-list inline-предпросмотра)
 // — browser-safe контракт для UI и ядра.
 export * from './file-kind.js';
+// «Файлы сессии»: агрегат по путям (упоминания/чтения/мутации) — DTO для UI и ядра.
+export * from './session-files.js';
 // ADR-126 §2/§2: контракты «поверхности ввода» — упоминания (`@`), скиллы (`$`)
 // и сниппеты (`#`): span'ы, виды токенов и результат разбора (browser-safe —
 // читают и ядро, и UI; сам разбор — в core, `engine/input-surface/parser.ts`).

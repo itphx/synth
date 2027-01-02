@@ -366,3 +366,119 @@ describe('useUIStore — preview-вкладки (жизненный цикл)', 
     expect(tabs[0]?.preview).toBe(true)
   })
 })
+
+describe('useUIStore — openTab с insertAfterActive (preview справа от активной)', () => {
+  beforeEach(() => reset())
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    document.documentElement.classList.remove('pointer-coarse')
+  })
+
+  it('активная вкладка в середине секции: preview встаёт сразу после неё', () => {
+    useUIStore.setState({
+      centerTabs: [tab('a'), tab('chat'), tab('b')],
+      activeCenterTabId: 'chat',
+      centerPanes: [{ id: CENTER_PANE_1, tabIds: ['a', 'chat', 'b'], activeTabId: 'chat' }],
+      activePaneId: CENTER_PANE_1,
+    })
+
+    const file = fileViewer('docs/README.md', { preview: true })
+    useUIStore.getState().openTab(file, { insertAfterActive: true })
+
+    const s = useUIStore.getState()
+    expect(s.centerPanes[0].tabIds).toEqual(['a', 'chat', file.id, 'b'])
+    expect(s.centerPanes[0].activeTabId).toBe(file.id)
+    expect(s.activeCenterTabId).toBe(file.id)
+    expect(s.centerTabs.find((t) => t.id === file.id)?.preview).toBe(true)
+  })
+
+  it('повторное открытие другой preview-вкладки заменяет прежнюю на её позиции', () => {
+    useUIStore.setState({
+      centerTabs: [tab('a'), tab('chat'), tab('b')],
+      activeCenterTabId: 'chat',
+      centerPanes: [{ id: CENTER_PANE_1, tabIds: ['a', 'chat', 'b'], activeTabId: 'chat' }],
+      activePaneId: CENTER_PANE_1,
+    })
+    const first = fileViewer('docs/a.md', { preview: true })
+    const second = fileViewer('docs/b.md', { preview: true })
+    useUIStore.getState().openTab(first, { insertAfterActive: true })
+    expect(useUIStore.getState().centerPanes[0].tabIds).toEqual(['a', 'chat', first.id, 'b'])
+
+    useUIStore.getState().openTab(second, { insertAfterActive: true })
+
+    const s = useUIStore.getState()
+    expect(s.centerPanes[0].tabIds).toEqual(['a', 'chat', second.id, 'b'])
+    expect(s.centerPanes[0].activeTabId).toBe(second.id)
+    expect(s.centerTabs.map((t) => t.id)).not.toContain(first.id)
+  })
+
+  it('переход на постоянную вкладку закрывает preview (поведение сохранено)', () => {
+    useUIStore.setState({
+      centerTabs: [tab('a'), tab('chat'), tab('b')],
+      activeCenterTabId: 'chat',
+      centerPanes: [{ id: CENTER_PANE_1, tabIds: ['a', 'chat', 'b'], activeTabId: 'chat' }],
+      activePaneId: CENTER_PANE_1,
+    })
+    const file = fileViewer('docs/a.md', { preview: true })
+    useUIStore.getState().openTab(file, { insertAfterActive: true })
+    expect(useUIStore.getState().centerPanes[0].tabIds).toEqual(['a', 'chat', file.id, 'b'])
+
+    useUIStore.getState().setActiveCenterTab('b')
+
+    const s = useUIStore.getState()
+    expect(s.centerPanes[0]).toEqual({
+      id: CENTER_PANE_1,
+      tabIds: ['a', 'chat', 'b'],
+      activeTabId: 'b',
+    })
+    expect(s.centerTabs.map((t) => t.id)).toEqual(['a', 'chat', 'b'])
+    expect(s.activeCenterTabId).toBe('b')
+  })
+
+  it('openTab без опций по-прежнему дописывает вкладку в конец секции', () => {
+    useUIStore.setState({
+      centerTabs: [tab('a'), tab('chat'), tab('b')],
+      activeCenterTabId: 'chat',
+      centerPanes: [{ id: CENTER_PANE_1, tabIds: ['a', 'chat', 'b'], activeTabId: 'chat' }],
+      activePaneId: CENTER_PANE_1,
+    })
+
+    useUIStore.getState().openTab(tab('c'))
+
+    const s = useUIStore.getState()
+    expect(s.centerPanes[0].tabIds).toEqual(['a', 'chat', 'b', 'c'])
+    expect(s.centerPanes[0].activeTabId).toBe('c')
+  })
+
+  it('активной вкладки нет — вставка в конец, как раньше', () => {
+    reset()
+    const file = fileViewer('docs/a.md', { preview: true })
+    useUIStore.getState().openTab(file, { insertAfterActive: true })
+
+    const s = useUIStore.getState()
+    expect(s.centerPanes[0].tabIds).toEqual([file.id])
+    expect(s.centerPanes[0].activeTabId).toBe(file.id)
+    expect(s.activeCenterTabId).toBe(file.id)
+  })
+
+  it('якорь берётся из активной секции при двух секциях', () => {
+    useUIStore.setState({
+      centerTabs: [tab('x'), tab('y'), tab('z')],
+      activeCenterTabId: 'x',
+      centerPanes: [
+        { id: CENTER_PANE_1, tabIds: ['x', 'y'], activeTabId: 'x' },
+        { id: CENTER_PANE_2, tabIds: ['z'], activeTabId: 'z' },
+      ],
+      activePaneId: CENTER_PANE_1,
+    })
+
+    const file = fileViewer('docs/a.md', { preview: true })
+    useUIStore.getState().openTab(file, { insertAfterActive: true })
+
+    const s = useUIStore.getState()
+    expect(s.centerPanes[0].tabIds).toEqual(['x', file.id, 'y'])
+    expect(s.centerPanes[1].tabIds).toEqual(['z'])
+    expect(s.activePaneId).toBe(CENTER_PANE_1)
+    expect(s.activeCenterTabId).toBe(file.id)
+  })
+})

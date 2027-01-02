@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   listSecrets: vi.fn(),
   getSession: vi.fn(),
   listDirectory: vi.fn(),
+  searchFiles: vi.fn(),
   onSend: vi.fn(),
   onStop: vi.fn(),
   onCreateNote: vi.fn(),
@@ -25,6 +26,7 @@ vi.mock('@/lib/api/synthApi', () => ({
     listSecrets: mocks.listSecrets,
     getSession: mocks.getSession,
     listDirectory: mocks.listDirectory,
+    searchFiles: mocks.searchFiles,
   },
 }))
 vi.mock('@/hooks/useDevice', () => ({ useDevice: () => ({ isTouch: false, deviceType: 'desktop' }) }))
@@ -176,13 +178,13 @@ beforeEach(() => {
     project_id: 'p1',
     participants: [{ user_id: 'alice', role: 'owner' }],
   })
-  mocks.listDirectory.mockResolvedValue({
-    path: '',
+  // Файлы `@`-пикера — серверный поиск по workspace (`GET /api/v2/fs/search`).
+  mocks.searchFiles.mockResolvedValue({
     entries: [
-      { name: 'readme.md', path: 'readme.md', isDirectory: false },
-      { name: 'src', path: 'src', isDirectory: true },
-      { name: 'index.ts', path: 'src/index.ts', isDirectory: false },
+      { path: 'readme.md', kind: 'text' },
+      { path: 'src/index.ts', kind: 'code' },
     ],
+    truncated: false,
   })
   useChatStore.setState({ retryInputBySession: {} })
   useComposerDraftsStore.setState({ textBySession: {} })
@@ -875,54 +877,44 @@ describe('ChatInput — `&`-пикер секретов (ADR-126 §6)', () => {
 })
 
 describe('ChatInput — `@`-пикер: агенты, пользователи, файлы (ADR-126 §2)', () => {
+  /** Ввод текста в композер + прогон эффектов и микрозадач поиска файлов. */
+  async function typeText(el: HTMLTextAreaElement, text: string): Promise<void> {
+    await act(async () => { setTextareaValue(el, text) })
+    await act(async () => {})
+  }
+  const q = (c: HTMLElement, sel: string) => c.querySelector(sel)
+  const row = (kind: string, id: string) => `[data-mention-kind="${kind}"][data-mention-id="${id}"]`
+
   it('`@` показывает секции «Агенты», «Пользователи», «Файлы»', async () => {
     const container = await renderInput({ agents: [makeAgent('leader')] })
     const textarea = container.querySelector('textarea') as HTMLTextAreaElement
 
-    await act(async () => {
-      setTextareaValue(textarea, '@')
-    })
-    await act(async () => {})
+    await typeText(textarea, '@')
 
-    expect(container.querySelector('[data-testid="mention-popup"]')).not.toBeNull()
-    expect(container.querySelector('[data-testid="mention-section-agents"]')).not.toBeNull()
-    expect(container.querySelector('[data-testid="mention-section-users"]')).not.toBeNull()
-    expect(container.querySelector('[data-testid="mention-section-files"]')).not.toBeNull()
-    expect(
-      container.querySelector('[data-mention-kind="agent"][data-mention-id="leader"]'),
-    ).not.toBeNull()
-    expect(
-      container.querySelector('[data-mention-kind="user"][data-mention-id="alice"]'),
-    ).not.toBeNull()
-    // Каталоги в список файлов не попадают.
-    expect(
-      container.querySelector('[data-mention-kind="file"][data-mention-id="src"]'),
-    ).toBeNull()
-    expect(
-      container.querySelector('[data-mention-kind="file"][data-mention-id="src/index.ts"]'),
-    ).not.toBeNull()
+    expect(q(container, '[data-testid="mention-popup"]')).not.toBeNull()
+    expect(q(container, '[data-testid="mention-section-agents"]')).not.toBeNull()
+    expect(q(container, '[data-testid="mention-section-users"]')).not.toBeNull()
+    expect(q(container, '[data-testid="mention-section-files"]')).not.toBeNull()
+    expect(q(container, row('agent', 'leader'))).not.toBeNull()
+    expect(q(container, row('user', 'alice'))).not.toBeNull()
+    // Файлы приходят из серверного поиска по workspace, а не из листинга каталога.
+    expect(q(container, row('file', 'src/index.ts'))).not.toBeNull()
+    expect(mocks.searchFiles).toHaveBeenCalledWith('p1', '', 50)
+    expect(mocks.listDirectory).not.toHaveBeenCalled()
   })
 
   it('выбор агента подставляет `@<id> ` без отправки', async () => {
     const container = await renderInput({ agents: [makeAgent('leader')] })
     const textarea = container.querySelector('textarea') as HTMLTextAreaElement
 
-    await act(async () => {
-      setTextareaValue(textarea, '@')
-    })
-    await act(async () => {})
-
-    const item = container.querySelector(
-      '[data-mention-kind="agent"][data-mention-id="leader"]',
-    ) as HTMLButtonElement
+    await typeText(textarea, '@')
+    const item = q(container, row('agent', 'leader')) as HTMLButtonElement
     expect(item).not.toBeNull()
 
-    await act(async () => {
-      item.click()
-    })
+    await act(async () => { item.click() })
 
     expect(textarea.value).toBe('@leader ')
-    expect(container.querySelector('[data-testid="mention-popup"]')).toBeNull()
+    expect(q(container, '[data-testid="mention-popup"]')).toBeNull()
     expect(mocks.onSend).not.toHaveBeenCalled()
   })
 
@@ -930,19 +922,11 @@ describe('ChatInput — `@`-пикер: агенты, пользователи, 
     const container = await renderInput({ agents: [makeAgent('leader')] })
     const textarea = container.querySelector('textarea') as HTMLTextAreaElement
 
-    await act(async () => {
-      setTextareaValue(textarea, '@')
-    })
-    await act(async () => {})
-
-    const item = container.querySelector(
-      '[data-mention-kind="user"][data-mention-id="alice"]',
-    ) as HTMLButtonElement
+    await typeText(textarea, '@')
+    const item = q(container, row('user', 'alice')) as HTMLButtonElement
     expect(item).not.toBeNull()
 
-    await act(async () => {
-      item.click()
-    })
+    await act(async () => { item.click() })
 
     expect(textarea.value).toBe('@alice ')
     expect(mocks.onSend).not.toHaveBeenCalled()
@@ -952,49 +936,66 @@ describe('ChatInput — `@`-пикер: агенты, пользователи, 
     const container = await renderInput({ agents: [makeAgent('leader')] })
     const textarea = container.querySelector('textarea') as HTMLTextAreaElement
 
-    await act(async () => {
-      setTextareaValue(textarea, '@')
-    })
-    await act(async () => {})
-
-    const item = container.querySelector(
-      '[data-mention-kind="file"][data-mention-id="src/index.ts"]',
-    ) as HTMLButtonElement
+    await typeText(textarea, '@')
+    const item = q(container, row('file', 'src/index.ts')) as HTMLButtonElement
     expect(item).not.toBeNull()
 
-    await act(async () => {
-      item.click()
-    })
+    await act(async () => { item.click() })
 
     expect(textarea.value).toBe('@src/index.ts ')
     expect(mocks.onSend).not.toHaveBeenCalled()
   })
 
-  it('фильтр по запросу оставляет только совпадения', async () => {
+  it('запрос поиска уходит с текстом после `@`, фильтр оставляет только совпадения', async () => {
     const container = await renderInput({ agents: [makeAgent('leader')] })
     const textarea = container.querySelector('textarea') as HTMLTextAreaElement
 
-    await act(async () => {
-      setTextareaValue(textarea, '@ind')
-    })
-    await act(async () => {})
+    await typeText(textarea, '@ind')
 
-    expect(
-      container.querySelector('[data-mention-kind="file"][data-mention-id="src/index.ts"]'),
-    ).not.toBeNull()
-    expect(container.querySelector('[data-mention-kind="agent"]')).toBeNull()
-    expect(container.querySelector('[data-mention-kind="user"]')).toBeNull()
-    expect(container.querySelector('[data-testid="mention-section-agents"]')).toBeNull()
+    expect(mocks.searchFiles).toHaveBeenCalledWith('p1', 'ind', 50)
+    expect(q(container, row('file', 'src/index.ts'))).not.toBeNull()
+    expect(q(container, '[data-mention-kind="agent"]')).toBeNull()
+    expect(q(container, '[data-mention-kind="user"]')).toBeNull()
+    expect(q(container, '[data-testid="mention-section-agents"]')).toBeNull()
+  })
+
+  it('список файлов меняется между открытиями — старый кэш не залипает', async () => {
+    const container = await renderInput({ agents: [makeAgent('leader')] })
+    const textarea = container.querySelector('textarea') as HTMLTextAreaElement
+
+    await typeText(textarea, '@')
+    expect(q(container, row('file', 'src/index.ts'))).not.toBeNull()
+
+    // Пикер закрыт, на сервере появился новый файл — второе открытие видит его.
+    await typeText(textarea, '')
+    mocks.searchFiles.mockResolvedValue({
+      entries: [{ path: 'docs/new.md', kind: 'markdown' }],
+      truncated: false,
+    })
+    await typeText(textarea, '@')
+
+    expect(q(container, row('file', 'docs/new.md'))).not.toBeNull()
+    expect(q(container, row('file', 'src/index.ts'))).toBeNull()
+    expect(mocks.searchFiles).toHaveBeenCalledTimes(2)
+  })
+
+  it('пустой результат поиска: файлов нет, агенты и пользователи на месте', async () => {
+    mocks.searchFiles.mockResolvedValue({ entries: [], truncated: false })
+    const container = await renderInput({ agents: [makeAgent('leader')] })
+    const textarea = container.querySelector('textarea') as HTMLTextAreaElement
+
+    await typeText(textarea, '@')
+
+    expect(q(container, '[data-mention-kind="file"]')).toBeNull()
+    expect(q(container, '[data-testid="mention-section-files"]')).toBeNull()
+    expect(q(container, row('agent', 'leader'))).not.toBeNull()
   })
 
   it('Enter выбирает подсвеченный элемент общего списка', async () => {
     const container = await renderInput({ agents: [makeAgent('leader')] })
     const textarea = container.querySelector('textarea') as HTMLTextAreaElement
 
-    await act(async () => {
-      setTextareaValue(textarea, '@')
-    })
-    await act(async () => {})
+    await typeText(textarea, '@')
 
     // Подсвечен первый элемент — агент; ArrowDown смещает на пользователя.
     await act(async () => {
@@ -1008,23 +1009,16 @@ describe('ChatInput — `@`-пикер: агенты, пользователи, 
     expect(mocks.onSend).not.toHaveBeenCalled()
   })
 
-  it('ошибка листинга файлов не ломает пикер — агенты и пользователи на месте', async () => {
-    mocks.listDirectory.mockRejectedValue(new Error('fs unavailable'))
+  it('ошибка поиска файлов не ломает пикер — агенты и пользователи на месте', async () => {
+    mocks.searchFiles.mockRejectedValue(new Error('fs unavailable'))
     const container = await renderInput({ agents: [makeAgent('leader')] })
     const textarea = container.querySelector('textarea') as HTMLTextAreaElement
 
-    await act(async () => {
-      setTextareaValue(textarea, '@')
-    })
-    await act(async () => {})
+    await typeText(textarea, '@')
 
-    expect(
-      container.querySelector('[data-mention-kind="agent"][data-mention-id="leader"]'),
-    ).not.toBeNull()
-    expect(
-      container.querySelector('[data-mention-kind="user"][data-mention-id="alice"]'),
-    ).not.toBeNull()
-    expect(container.querySelector('[data-mention-kind="file"]')).toBeNull()
+    expect(q(container, row('agent', 'leader'))).not.toBeNull()
+    expect(q(container, row('user', 'alice'))).not.toBeNull()
+    expect(q(container, '[data-mention-kind="file"]')).toBeNull()
   })
 })
 

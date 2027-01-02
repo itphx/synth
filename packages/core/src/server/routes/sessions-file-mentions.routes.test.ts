@@ -1,12 +1,15 @@
 /**
- * ADR-126 §2: `@file` — чтение файла внутри workspace сессии.
+ * ADR-126 §2: `@file` — упоминание файла внутри workspace сессии.
+ *
+ * Семантика (решение владельца): валидное упоминание заменяется относительным
+ * путём (без `@`), содержимое файла в промпт не вклеивается; невалидное
+ * упоминание не ломает приём промпта.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Hono } from 'hono';
 import type { Context, Next } from 'hono';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import { createSessionRoutes } from './sessions.js';
 import { SessionManager, EventBus, FileStore } from '../../index.js';
 import type { QueueProcessorManager, ChatOrchestrator } from '../../index.js';
@@ -42,7 +45,10 @@ function orchestrator() {
 describe('POST /prompt — @file (ADR-126 §2)', () => {
   let tmpDir: string;
 
-  beforeEach(async () => { tmpDir = await mkdtemp(join(tmpdir(), 'synth-file-mention-')); });
+  beforeEach(async () => {
+    await mkdir(resolve(process.cwd(), 'tmp'), { recursive: true });
+    tmpDir = await mkdtemp(join(resolve(process.cwd(), 'tmp'), 'file-mention-'));
+  });
   afterEach(async () => { await rm(tmpDir, { recursive: true, force: true }); });
 
   async function setup(content: string) {
@@ -74,19 +80,48 @@ describe('POST /prompt — @file (ADR-126 §2)', () => {
     return { res, fresh };
   }
 
-  it('читает текстовый файл и добавляет блок <file>', async () => {
+  it('валидный @note.txt → путь без @, без <file> и без тела файла', async () => {
     await writeFile(join(tmpDir, 'note.txt'), 'ТЕЛО ФАЙЛА', 'utf-8');
     const { res, fresh } = await setup('посмотри @note.txt');
     expect(res.status).toBe(202);
-    expect(fresh.pendingMessages[0]?.content).toContain('посмотри @note.txt');
-    expect(fresh.pendingMessages[0]?.content).toContain('<file path="note.txt">');
-    expect(fresh.pendingMessages[0]?.content).toContain('ТЕЛО ФАЙЛА');
-    expect(fresh.pendingMessages[0]?.metadata?.fileMentions).toEqual(['note.txt']);
+    const saved = fresh.pendingMessages[0];
+    expect(saved?.content).toContain('note.txt');
+    expect(saved?.content).not.toContain('@note.txt');
+    expect(saved?.content).not.toContain('<file');
+    expect(saved?.content).not.toContain('ТЕЛО ФАЙЛА');
+    expect(saved?.metadata?.fileMentions).toEqual(['note.txt']);
   });
 
-  it('файл вне workspace / отсутствует → 400', async () => {
-    const { res, fresh } = await setup('посмотри @../secret.txt');
-    expect(res.status).toBe(400);
-    expect(fresh.pendingMessages).toHaveLength(0);
+  it('@missing.txt → 2xx, текст без изменений, metadata.fileMentions отсутствует', async () => {
+    const { res, fresh } = await setup('посмотри @missing.txt');
+    expect(res.status).toBe(202);
+    const saved = fresh.pendingMessages[0];
+    expect(saved?.content).toBe('посмотри @missing.txt');
+    expect(saved?.metadata?.fileMentions).toBeUndefined();
+  });
+
+  it('выход за workspace (@../outside.txt) → 2xx, текст без изменений', async () => {
+    const { res, fresh } = await setup('посмотри @../outside.txt');
+    expect(res.status).toBe(202);
+    const saved = fresh.pendingMessages[0];
+    expect(saved?.content).toBe('посмотри @../outside.txt');
+    expect(saved?.metadata?.fileMentions).toBeUndefined();
+  });
+
+  it('@Makefile (файл без расширения) → заменяется на Makefile', async () => {
+    await writeFile(join(tmpDir, 'Makefile'), 'all:\n\techo ok\n', 'utf-8');
+    const { res, fresh } = await setup('проверь @Makefile');
+    expect(res.status).toBe(202);
+    const saved = fresh.pendingMessages[0];
+    expect(saved?.content).toBe('проверь Makefile');
+    expect(saved?.metadata?.fileMentions).toEqual(['Makefile']);
+  });
+
+  it('@someagent (файла нет) → не трогается', async () => {
+    const { res, fresh } = await setup('спроси @someagent');
+    expect(res.status).toBe(202);
+    const saved = fresh.pendingMessages[0];
+    expect(saved?.content).toBe('спроси @someagent');
+    expect(saved?.metadata?.fileMentions).toBeUndefined();
   });
 });

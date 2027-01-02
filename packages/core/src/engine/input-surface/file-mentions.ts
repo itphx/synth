@@ -1,93 +1,131 @@
 /**
  * ADR-126 §2: `@file` — файл из рабочего каталога проекта/сессии.
  *
- * Лексер (`input-surface/parser.ts`) помечает `@path` (есть `/` или `.`) как
- * `kind: 'file'`. Резолвер читает **текстовый** файл внутри workspace и
- * добавляет его содержимое отдельным блоком; бинарь/слишком большой файл —
- * `invalid` (роут отвечает 400, без частичной доставки).
+ * Семантика (решение владельца): `@file` больше **НЕ вклеивает содержимое
+ * файла** в промпт. Валидное `@`-упоминание файла даёт в тексте сообщения
+ * просто **путь относительно рабочего каталога** (без `@`, POSIX-разделители);
+ * агент сам решает, читать ли файл через тул. Невалидное упоминание не ломает
+ * приём промпта: текст остаётся как есть, причина попадает в `invalid`
+ * (диагностика; 400 роут больше не отвечает).
  *
- * Сниппеты (`#`) и команды (`/`) сюда не входят: вызывающий передаёт только
- * агентскую часть и раскрывает сниппеты отдельно.
+ * Кандидаты — **все** `@`-упоминания парсера (`parseInput(text).mentions`), в
+ * том числе `kind: 'agent'`: вид — лишь эвристика по форме (`@Makefile` без `/`
+ * и `.` парсер считает агентом), а файл может называться как угодно.
+ *
+ * Валидно: `workspace` задан, `id` лексически внутри workspace
+ * (`resolveInDir`) и это существующий обычный файл (`stat`). Содержимое файла
+ * **не читается** — лимитов размера/бинаря нет. Замена — справа налево (span'ы
+ * не съезжают); хвостовая пунктуация (`.`, `,`, `)` и т.п.), не входящая в
+ * нормализованный `id`, сохраняется в тексте.
+ *
+ * Сниппеты (`#`), секреты (`&`) и команды (`/`) сюда не входят: вызывающий
+ * передаёт только агентскую часть и раскрывает их отдельно.
  */
 
-import { readFile, stat } from 'node:fs/promises';
+import { stat } from 'node:fs/promises';
+import { relative, resolve, sep } from 'node:path';
 import { parseInput } from './parser.js';
-import { looksBinary, resolveInDir } from '../commands/template.js';
-
-/** Дефолтный лимит чтения файла — 5 МиБ (совпадает с `DEFAULT_MAX_READ_BYTES` fs-роутов). */
-export const DEFAULT_FILE_MENTION_MAX_BYTES = 5 * 1024 * 1024;
+import { resolveInDir } from '../commands/template.js';
 
 export interface InvalidFileMention {
   /** Исходный `@path` (без префикса). */
   path: string;
-  /** Машинная причина: `no_workspace` | `outside` | `not_found` | `not_file` | `too_large` | `binary` | `read_error`. */
+  /** Машинная причина: `no_workspace` | `outside` | `not_found` | `not_file` | `read_error`. */
   reason: string;
 }
 
 export interface FileMentionsResult {
-  /** Исходный текст + блоки `<file path="…">…</file>` (в порядке появления). */
+  /** Текст с заменёнными валидными `@`-упоминаниями на относительные POSIX-пути. */
   text: string;
-  /** Успешно прочитанные пути (относительные, как в `@path`). */
+  /** Валидные пути (относительные POSIX, без `./`), дедуплицированы, в порядке появления. */
   files: string[];
-  /** Непрочитанные/недопустимые упоминания — вызывающий решает (обычно 400). */
+  /** Невалидные упоминания — только диагностика, текст не меняется. */
   invalid: InvalidFileMention[];
 }
 
+/** Замена токена `@…` на путь (только `@` + `id`, без хвостовой пунктуации). */
+interface MentionReplacement {
+  start: number;
+  end: number;
+  value: string;
+}
+
 /**
- * Читает `@file`-упоминания и добавляет их содержимое к тексту.
+ * Разрешает `@file`-упоминания: валидные заменяет на относительный путь,
+ * невалидные — только в `invalid`.
  *
- * Файлы разрешаются только внутри `workspace` (containment через
- * `resolveInDir`); только текстовые; один и тот же путь читается один раз.
+ * Файлы разрешаются только внутри `workspace` (лексический контейнмент через
+ * `resolveInDir`); проверяется существование и обычный файл (`stat`), но не
+ * читается содержимое.
  */
 export async function resolveFileMentions(
   text: string,
   workspace: string | undefined,
-  maxBytes = DEFAULT_FILE_MENTION_MAX_BYTES,
 ): Promise<FileMentionsResult> {
-  const mentions = parseInput(text).mentions.filter((mention) => mention.kind === 'file');
+  const mentions = parseInput(text).mentions;
   if (mentions.length === 0) return { text, files: [], invalid: [] };
 
   const files: string[] = [];
   const invalid: InvalidFileMention[] = [];
-  const seen = new Set<string>();
-  const blocks: string[] = [];
+  const seenInvalid = new Set<string>();
+  const replacements: MentionReplacement[] = [];
+  const base = workspace ? resolve(workspace) : null;
 
   for (const mention of mentions) {
     const rel = mention.id;
-    if (!rel || seen.has(rel)) continue;
-    seen.add(rel);
+    if (!rel) continue;
 
-    if (!workspace) {
-      invalid.push({ path: rel, reason: 'no_workspace' });
+    if (!workspace || !base) {
+      pushInvalid(invalid, seenInvalid, rel, 'no_workspace');
       continue;
     }
-    const target = resolveInDir(workspace, rel);
+    const target = resolveInDir(base, rel);
     if (!target) {
-      invalid.push({ path: rel, reason: 'outside' });
+      pushInvalid(invalid, seenInvalid, rel, 'outside');
       continue;
     }
+    let info;
     try {
-      const info = await stat(target);
-      if (!info.isFile()) {
-        invalid.push({ path: rel, reason: 'not_file' });
-        continue;
-      }
-      if (info.size > maxBytes) {
-        invalid.push({ path: rel, reason: 'too_large' });
-        continue;
-      }
-      const buffer = await readFile(target);
-      if (looksBinary(buffer)) {
-        invalid.push({ path: rel, reason: 'binary' });
-        continue;
-      }
-      files.push(rel);
-      blocks.push(`<file path="${rel.replaceAll('"', '&quot;')}">\n${buffer.toString('utf-8')}\n</file>`);
-    } catch {
-      invalid.push({ path: rel, reason: 'read_error' });
+      info = await stat(target);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      const reason = code === 'ENOENT' || code === 'ENOTDIR' ? 'not_found' : 'read_error';
+      pushInvalid(invalid, seenInvalid, rel, reason);
+      continue;
     }
+    if (!info.isFile()) {
+      pushInvalid(invalid, seenInvalid, rel, 'not_file');
+      continue;
+    }
+    const normalized = relative(base, target).split(sep).join('/');
+    if (!files.includes(normalized)) files.push(normalized);
+    // Меняем только `@id` (хвостовая пунктуация в span парсера — после `id`,
+    // её сохраняем как есть).
+    const end = Math.min(mention.span.start + 1 + rel.length, mention.span.end);
+    replacements.push({ start: mention.span.start, end, value: normalized });
   }
 
-  if (blocks.length === 0) return { text, files, invalid };
-  return { text: `${text}\n\n${blocks.join('\n\n')}`, files, invalid };
+  if (replacements.length === 0) return { text, files, invalid };
+
+  // Справа налево — индексы span'ов не съезжают.
+  let result = text;
+  for (const replacement of replacements.sort((a, b) => b.start - a.start)) {
+    result =
+      result.slice(0, replacement.start) +
+      replacement.value +
+      result.slice(replacement.end);
+  }
+  return { text: result, files, invalid };
+}
+
+/** Добавляет невалидное упоминание (дедуп по исходному `path`). */
+function pushInvalid(
+  invalid: InvalidFileMention[],
+  seen: Set<string>,
+  path: string,
+  reason: string,
+): void {
+  if (seen.has(path)) return;
+  seen.add(path);
+  invalid.push({ path, reason });
 }

@@ -7,6 +7,7 @@ import { i18nText } from '@/lib/i18n/text'
 import { usePipelinesStore } from '../../pipelinesStore'
 import { useProjectsStore } from '../../projectsStore'
 import { mergeSession, useSessionsStore } from '../../sessionsStore'
+import { useSessionFilesStore } from '../../sessionFilesStore'
 import { useUserSettingsStore } from '../../userSettingsStore'
 import { useUIStore } from '../../useUIStore'
 import { useWorktreesStore } from '../../worktreesStore'
@@ -318,6 +319,11 @@ export function handleSessionEvents(scope: SessionEventScope): boolean {
       // берём из payload (ADR-162: он есть у всех проектных fs.changed), с
       // fallback на проектный канал и проект сессии (старый формат).
       case 'fs.changed': {
+        // «Файлы сессии» (раздел «Файлы» вкладки «Ссылки»): live-хвост операций
+        // по путям. Событие сессионное — привязка по `payload.session_id`, а не
+        // по проекту (у сессии без проекта мутации видны так же), поэтому до
+        // проектной инвалидации, которая без `project_id` молчит.
+        useSessionFilesStore.getState().applyFsChanged(payload)
         const explicitProjectId = payload.project_id as string | null | undefined
         const projectId = explicitProjectId
           || projectIdOfEventChannel(sid)

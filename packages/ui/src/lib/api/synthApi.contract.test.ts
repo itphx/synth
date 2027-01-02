@@ -54,7 +54,9 @@ const EXPECTED_API_METHODS = [
   'getProviders',
   'getProxy',
   'getPublishProgress', 'getRecoverySettings', 'getRequestLimits', 'getRestartStatus', 'getScheduleJobs', 'getSchedules', 'getSecret', 'getSecretRefs', 'getSecretsStatus', 'getSecurityAudit', 'getSecurityAuditSettings', 'getSecuritySettings', 'getSecuritySettingsInfo',
-  'getServiceKey', 'getServiceKeyScopes', 'getServiceKeys', 'getSession', 'getSessionInstructions',
+  'getServiceKey', 'getServiceKeyScopes', 'getServiceKeys', 'getSession',
+  // Файлы сессии (параллельная ветка `sessionFiles`).
+  'getSessionFiles', 'getSessionInstructions',
   'getSessionMcpEffective', 'getSessionMemory', 'getSessionMessage', 'getSessionMessages', 'getSessionPrompt',
   'getSessionReferences', 'getSessionSecrets', 'getSessionSkills', 'getSessionSkillsEffective', 'getSessionStats',
   'getSessionTodos', 'getSessions', 'getSessionsPage', 'getSkill', 'getSkillBundle', 'getSkillBundles',
@@ -87,6 +89,8 @@ const EXPECTED_API_METHODS = [
   'saveEgressPolicy', 'saveExecutionSettings', 'saveGatewayPatterns', 'saveLlmGatewaySettings', 'saveMcpNetworkPolicy', 'saveMcpPolicy',
   'saveMcpToolSettings', 'saveModel', 'saveModelGroup', 'savePermissionSettings', 'saveProtectedPaths', 'saveProxy', 'saveSecurityAuditSettings', 'saveSecuritySettings',
   'saveToolsDisabled', 'saveToolsMode', 'saveToolsPolicy', 'scanGitRepos', 'scheduleRestore',
+  // Поиск файлов по workspace (`GET /fs/search`, ADR-126 §2) — `@`-пикер композера.
+  'searchFiles',
   // Серверный полнотекстовый поиск (`GET /search`, `GET /sessions/:id/messages/search`).
   'searchGlobal', 'searchSessionMessages',
   'sendTerminalInput', 'setAgentsLimits', 'setAuthSession', 'setDefaultAgent',
@@ -108,7 +112,7 @@ const EXPECTED_API_METHODS = [
 ] as const
 
 describe('synthApi contract (ADR-095)', () => {
-  it('набор методов совпадает с зафиксированным (526)', () => {
+  it('набор методов совпадает с зафиксированным (528)', () => {
     expect(Object.keys(synthApi).sort()).toEqual([...EXPECTED_API_METHODS])
   })
 

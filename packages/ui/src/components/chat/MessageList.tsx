@@ -1,6 +1,7 @@
 import { Fragment, useRef, useCallback, useState, useEffect, useLayoutEffect, useMemo, useImperativeHandle, type ComponentProps, type Ref } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { ChatMessage, type PendingStreamStatus } from './ChatMessage'
+import { ChatFileLinksProvider } from './fileLinksContext'
 import { ScrollToBottomButton } from './ScrollToBottomButton'
 import { TerminalFloatingButton } from './TerminalFloatingButton'
 import { ScrollableOverlay } from '../ui/ScrollableOverlay'
@@ -1156,7 +1157,8 @@ export function MessageList({
   }
 
   return (
-    <div ref={containerRef} className="relative flex-1 overflow-hidden">
+    <ChatFileLinksProvider sessionId={sessionId} projectId={projectId}>
+      <div ref={containerRef} className="relative flex-1 overflow-hidden">
       {expandedGroup ? (
         // Развёрнутый ответ: лента на это время **не рендерится** — панель её
         // заменяет (одна копия сообщений в DOM), прокрутка своя внутри панели.
@@ -1258,6 +1260,7 @@ export function MessageList({
       {!expandedGroup && (
         <TerminalFloatingButton sessionId={sessionId} projectId={projectId} left={btnLeft ?? undefined} />
       )}
-    </div>
+      </div>
+    </ChatFileLinksProvider>
   )
 }

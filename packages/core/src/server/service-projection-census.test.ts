@@ -145,6 +145,14 @@ const DECLARED: Record<string, DeclaredRoute> = {
       + 'и до ФС (находка аудита раунда 4 §7: ключ с ролью ADMIN и `allowedProjects` '
       + 'читал файлы любого проекта).',
   },
+  'fs-search.ts': {
+    projection: 'applied',
+    reason:
+      'ADR-052 / ADR-075: ФС-поиск и пакетная проверка путей (`GET /search`, `GET /stat`, '
+      + '`?project_id=`) — отдельная фабрика (`fs.ts` на потолке размера); проекция '
+      + '`allowedProjects` первой строкой каждого обработчика, до `authorizeProject` и '
+      + 'до обхода/stat ФС.',
+  },
   'git.ts': {
     projection: 'applied',
     reason:

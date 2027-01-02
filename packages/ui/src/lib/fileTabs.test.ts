@@ -6,6 +6,7 @@ import {
   fileViewerTabId,
   openFileDiffTab,
   openFileEditorTab,
+  openFilePreviewTab,
   openFileTab,
   parseFileViewMode,
 } from './fileTabs'
@@ -104,5 +105,20 @@ describe('lib/fileTabs — preview (одиночный/двойной клик)'
     const openTab = vi.fn()
     openFileEditorTab(openTab, { projectId: 'p1', filePath: 'src/a.ts', preview: true })
     expect(openTab.mock.calls[0]![0]).not.toHaveProperty('preview')
+  })
+
+  it('openFilePreviewTab: preview-вкладка с insertAfterActive', () => {
+    const openTab = vi.fn()
+    openFilePreviewTab(openTab, { projectId: 'p1', filePath: 'docs/README.md' })
+    expect(openTab).toHaveBeenCalledWith(
+      {
+        id: 'file-p1/docs/README.md',
+        type: 'file-viewer',
+        title: 'README.md',
+        data: { projectId: 'p1', filePath: 'docs/README.md' },
+        preview: true,
+      },
+      { insertAfterActive: true },
+    )
   })
 })
