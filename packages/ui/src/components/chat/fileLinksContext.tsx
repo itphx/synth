@@ -12,11 +12,14 @@
  */
 import { createContext, useCallback, useContext, useMemo, type ReactNode } from 'react'
 import { openFilePreviewTab, type OpenTab } from '@/lib/fileTabs'
+import { useScopeSessionId } from '@/lib/sessionWorktree'
 import { useSessionsStore } from '@/stores/sessionsStore'
 import { useUIStore } from '@/stores/useUIStore'
 
 export interface ChatFileLinks {
   projectId: string
+  /** Эффективная сессия: только при привязанном worktree (иначе путь проектный). */
+  sessionId?: string
   /** Открыть путь в preview-вкладке справа от активной. */
   openPath: (path: string) => void
 }
@@ -43,17 +46,31 @@ export function ChatFileLinksProvider({
   const storedProjectId = useSessionsStore((s) =>
     sessionId ? (s.sessions.find((item) => item.id === sessionId)?.project_id ?? null) : null,
   )
+  // Session-scoped только при привязанном worktree: обычная сессия открывает
+  // проектные вкладки (без дубля и скрытого diff).
+  const effectiveSessionId = useScopeSessionId(sessionId)
   const resolvedProjectId = projectId ?? storedProjectId ?? null
   const openPath = useCallback(
     (path: string) => {
       if (!resolvedProjectId || !path) return
-      openFilePreviewTab(openCenterTab, { projectId: resolvedProjectId, filePath: path })
+      openFilePreviewTab(openCenterTab, {
+        projectId: resolvedProjectId,
+        filePath: path,
+        ...(effectiveSessionId ? { sessionId: effectiveSessionId } : {}),
+      })
     },
-    [resolvedProjectId],
+    [resolvedProjectId, effectiveSessionId],
   )
   const value = useMemo<ChatFileLinks | null>(
-    () => (resolvedProjectId ? { projectId: resolvedProjectId, openPath } : null),
-    [resolvedProjectId, openPath],
+    () =>
+      resolvedProjectId
+        ? {
+            projectId: resolvedProjectId,
+            ...(effectiveSessionId ? { sessionId: effectiveSessionId } : {}),
+            openPath,
+          }
+        : null,
+    [resolvedProjectId, effectiveSessionId, openPath],
   )
   return <ChatFileLinksContext.Provider value={value}>{children}</ChatFileLinksContext.Provider>
 }

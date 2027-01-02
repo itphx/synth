@@ -101,7 +101,7 @@ const tab: CenterTab = {
 describe('FileEditorTab — состояние «файл удалён»', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    useFilesStore.setState({ fileRevisions: {}, deletedFiles: {}, draftContents: {} })
+    useFilesStore.setState({ revisionByProject: {}, fileRevisions: {}, deletedFiles: {}, draftContents: {} })
     useUIStore.setState({ centerTabs: [], activeCenterTabId: null })
     mocks.readFile.mockResolvedValue({ content: 'hello', encoding: 'text', size: 5 })
     mocks.writeFile.mockResolvedValue({ content: 'hello', encoding: 'text', size: 5 })
@@ -393,5 +393,92 @@ describe('FileEditorTab — состояние «файл удалён»', () =>
     })
 
     expect(useUIStore.getState().centerTabs).toHaveLength(0)
+  })
+})
+
+describe('FileEditorTab — session-scoped вкладка (worktree)', () => {
+  const sessionTab: CenterTab = {
+    id: 'edit-s:s1/a.txt',
+    type: 'file-editor',
+    title: 'a.txt',
+    data: { projectId: 'p1', filePath: 'a.txt', sessionId: 's1' },
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    useFilesStore.setState({ revisionByProject: {}, fileRevisions: {}, deletedFiles: {}, draftContents: {} })
+    useUIStore.setState({ centerTabs: [sessionTab], activeCenterTabId: sessionTab.id })
+    mocks.readFile.mockResolvedValue({ content: 'hello', encoding: 'text', size: 5 })
+    mocks.writeFile.mockResolvedValue({ content: 'edited', encoding: 'text', size: 6 })
+  })
+
+  afterEach(async () => {
+    while (roots.length > 0) {
+      const { root, container } = roots.pop()!
+      await act(async () => {
+        root.unmount()
+      })
+      container.remove()
+    }
+  })
+
+  it('читает и сохраняет с sessionId; черновик живёт под ключом сессии', async () => {
+    const container = await render(<FileEditorTab tab={sessionTab} />)
+
+    expect(mocks.readFile).toHaveBeenCalledWith('p1', 'a.txt', 's1')
+
+    const textarea = container.querySelector('textarea')!
+    await act(async () => {
+      const setValue = Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype, 'value',
+      )!.set!
+      setValue.call(textarea, 'edited')
+      textarea.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+
+    // Ключ черновика — сессия, проектный ключ того же пути не тронут.
+    expect(useFilesStore.getState().draftContents['s1::a.txt']).toBe('edited')
+    expect(useFilesStore.getState().draftContents['p1::a.txt']).toBeUndefined()
+
+    const save = container.querySelector<HTMLButtonElement>('[data-testid="file-save"]')!
+    expect(save.disabled).toBe(false)
+    await act(async () => {
+      save.click()
+    })
+    await act(async () => {})
+
+    expect(mocks.writeFile).toHaveBeenCalledWith('p1', 'a.txt', 'edited', 's1')
+    expect(useFilesStore.getState().draftContents['s1::a.txt']).toBeUndefined()
+  })
+
+  it('не реагирует на проектную ревизию (revisionByProject/fileRevisions) — не перечитывает файл', async () => {
+    const container = await render(<FileEditorTab tab={sessionTab} />)
+    expect(container.textContent).toContain('hello')
+    expect(mocks.readFile).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      useFilesStore.setState({ revisionByProject: { p1: 1 } })
+    })
+    await act(async () => {
+      useFilesStore.setState((s) => ({
+        fileRevisions: { ...s.fileRevisions, 'p1::a.txt': 1 },
+      }))
+    })
+
+    // Проектный fs.changed — не сигнал для session-вкладки (другой каталог).
+    expect(mocks.readFile).toHaveBeenCalledTimes(1)
+    expect(container.textContent).toContain('hello')
+  })
+
+  it('404 сессии помечает удалённым только ключ сессии', async () => {
+    mocks.readFile.mockRejectedValue(
+      Object.assign(new Error('Файл не найден'), { status: 404, code: 'NOT_FOUND' }),
+    )
+
+    const container = await render(<FileEditorTab tab={sessionTab} />)
+
+    expect(container.textContent).toContain('file.deletedOnDisk')
+    expect(useFilesStore.getState().deletedFiles['s1::a.txt']).toBe(true)
+    expect(useFilesStore.getState().deletedFiles['p1::a.txt']).toBeUndefined()
   })
 })

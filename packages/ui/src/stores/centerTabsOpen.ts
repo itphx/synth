@@ -47,7 +47,8 @@ export function clearTabDraft(tab: CenterTab | undefined): void {
     tab.data.projectId &&
     tab.data.filePath
   ) {
-    useFilesStore.getState().clearDraft(tab.data.projectId, tab.data.filePath)
+    // Ключ черновика session-вкладки — `sessionId` (тот же scope, что у редактора).
+    useFilesStore.getState().clearDraft(tab.data.sessionId ?? tab.data.projectId, tab.data.filePath)
   }
 }
 

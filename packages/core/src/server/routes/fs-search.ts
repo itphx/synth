@@ -36,7 +36,11 @@ import type {
 import { FsErrorCode, fileKind } from '@itphx/synth-shared';
 import { isInsideReal } from '../../engine/tools/path-utils.js';
 import { checkServiceProjectProjection } from '../service-scope.js';
+import { readFsSessionId, SessionFsHttpError } from '../fs-session-scope.js';
+import type { SessionFsScope } from '../fs-session-scope.js';
 import type { FsRoutesAuth } from './fs.js';
+import { FsSearchIndex, sortFsPaths } from './fs-search-index.js';
+import type { FsScanResult, FsSearchCacheOptions } from './fs-search-index.js';
 
 /** Лимит выдачи `GET /search` по умолчанию (число записей). */
 export const DEFAULT_FS_SEARCH_LIMIT = 50;
@@ -51,7 +55,7 @@ export const MAX_FS_STAT_PATHS = 200;
 const IGNORED_DIRS: ReadonlySet<string> = new Set(['node_modules']);
 
 /** HTTP-статусы кодов FsError (подмножество `fs.ts` — паритет с backend). */
-type FsHttpStatus = 400 | 403 | 404 | 500;
+type FsHttpStatus = 400 | 403 | 404 | 409 | 500;
 const FS_STATUS: Record<string, FsHttpStatus> = {
   NOT_FOUND: 404,
   WORKSPACE_NOT_FOUND: 400,
@@ -81,6 +85,15 @@ export interface FsSearchRoutesOptions {
   authorizeProject?: (c: Context, projectId: string) => Promise<boolean>;
   /** Кап сканирования `GET /search` (для тестов); по умолчанию `MAX_FS_SEARCH_SCAN`. */
   maxScanFiles?: number;
+  /** Session-scoped база (ADR-114): при переданном `session_id` — рабочий каталог сессии. */
+  sessionScope?: SessionFsScope;
+  /**
+   * Кэш обхода (`fs-search-index.ts`): `false` — выключить (каждый запрос сканирует
+   * каталог; для тестов). Не задан — дефолты (TTL 30 с, 8 записей, 8 МиБ).
+   */
+  fsSearchCache?: FsSearchCacheOptions | false;
+  /** Подписка на `fs.changed` для инвалидации кэша по проекту (проводка `mount-routes`). */
+  subscribeFsChanged?: (handler: (change: { projectId: string | null }) => void) => () => void;
 }
 
 /** FsError-форма (`{ error: { error, code } }`) — единый формат ошибок FS. */
@@ -95,6 +108,9 @@ function fsError(code: string, error: string): FsError {
 
 /** Ответ на брошенную ошибку: FsError → по `FS_STATUS`, прочее → 500. */
 function fsErrorResponse(c: Context, err: unknown): Response {
+  if (err instanceof SessionFsHttpError) {
+    return c.json(err.body, err.status as FsHttpStatus);
+  }
   const e = err as Partial<FsError> | undefined;
   if (e && typeof e.code === 'string') {
     const status = FS_STATUS[e.code] ?? 500;
@@ -125,25 +141,25 @@ function resolveContained(base: string, requested: string): string | null {
   return full;
 }
 
-/** Результат обхода workspace: относительные POSIX-пути файлов + признак обрезки. */
-interface ScanResult {
-  files: string[];
-  truncated: boolean;
-}
-
 /**
  * Рекурсивный обход workspace: только файлы, без скрытых (`.…`), без
  * `node_modules`, без обхода симлинков (`withFileTypes` — dirent симлинка не
  * `isDirectory` и не `isFile`). При достижении капа обход прекращается и
- * выставляется `truncated: true` (результат неполный).
+ * выставляется `truncated: true` (результат неполный). Ошибка чтения каталога
+ * не валит обход, но помечается `failed` — такой результат не кэшируется.
+ * Файлы возвращаются отсортированными asc (быстрый путь `q=''`).
  */
-async function collectFiles(base: string, cap: number): Promise<ScanResult> {
+async function collectFiles(base: string, cap: number): Promise<FsScanResult> {
   const files: string[] = [];
+  let failed = false;
   const stack: string[] = [''];
   while (stack.length > 0) {
     const relDir = stack.pop() ?? '';
     const dirEntries = await readdir(relDir ? join(base, relDir) : base, { withFileTypes: true })
-      .catch(() => null);
+      .catch(() => {
+        failed = true;
+        return null;
+      });
     if (!dirEntries) continue;
     for (const entry of dirEntries) {
       const name = entry.name;
@@ -154,11 +170,11 @@ async function collectFiles(base: string, cap: number): Promise<ScanResult> {
         continue;
       }
       if (!entry.isFile()) continue; // симлинки и прочие — не обходим
-      if (files.length >= cap) return { files, truncated: true };
+      if (files.length >= cap) return { files: sortFsPaths(files), truncated: true, failed };
       files.push(relPath);
     }
   }
-  return { files, truncated: false };
+  return { files: sortFsPaths(files), truncated: false, failed };
 }
 
 /** Группа ранжирования совпадения (0 — basename с префикса, 1 — содержит, 2 — путь). */
@@ -216,14 +232,26 @@ export function createFsSearchRoutes(
     opts.maxScanFiles && opts.maxScanFiles > 0
       ? Math.floor(opts.maxScanFiles)
       : MAX_FS_SEARCH_SCAN;
+  const sessionScope = opts.sessionScope;
+  // Кэш обхода — экземпляр на фабрику (не модульный синглтон).
+  const searchIndex = opts.fsSearchCache === false ? null : new FsSearchIndex(opts.fsSearchCache ?? {});
+  if (searchIndex && opts.subscribeFsChanged) {
+    opts.subscribeFsChanged((change) => {
+      searchIndex.invalidateProject(change.projectId);
+    });
+  }
 
   /**
    * ADR-052: проектная проекция service-key — `undefined` значит «проект
    * разрешён» (или это не service-key), иначе готовый `403 PROJECT_FORBIDDEN`.
    * Вызывается **первой** строкой обработчика: до `authorizeProject` и до ФС.
+   * Отложить проверку на `sessionScope` можно только когда он реально
+   * сконфигурирован — иначе `session_id` игнорируется (fail-closed).
    */
   const projectionDenied = (c: Context, projectId?: string): Response | undefined =>
-    checkServiceProjectProjection(c, projectId);
+    projectId === undefined && sessionScope !== undefined && readFsSessionId(c) !== undefined
+      ? undefined
+      : checkServiceProjectProjection(c, projectId);
 
   /** ADR-089 (P0): нет доступа к проекту → 403 `FORBIDDEN` (fail-closed). */
   const ensureProjectAccess = async (c: Context, projectId: string): Promise<void> => {
@@ -236,23 +264,32 @@ export function createFsSearchRoutes(
    * База для путей: workspace проекта (project-aware) либо плоский root.
    * Managed (`requireProjectId`) без `project_id` → 400; standalone без проекта → root.
    */
-  const resolveBase = async (c: Context, projectId: string | undefined): Promise<string> => {
+  const resolveBase = async (
+    c: Context,
+    projectId: string | undefined,
+    sessionId?: string,
+  ): Promise<{ base: string; projectId: string | undefined }> => {
+    if (sessionId && sessionScope) {
+      const scoped = await sessionScope(c, sessionId, projectId);
+      return { base: scoped.base, projectId: scoped.projectId ?? projectId };
+    }
     if (getProjectWorkspace && projectId) {
       await ensureProjectAccess(c, projectId);
       const dir = await getProjectWorkspace(projectId);
-      if (dir) return dir;
+      if (dir) return { base: dir, projectId };
       if (requireProjectId) {
         throw fsError(FsErrorCode.WORKSPACE_NOT_SET, 'Workspace не задан для проекта');
       }
-      return root;
+      return { base: root, projectId };
     }
     if (requireProjectId) throw fsError(FsErrorCode.PERMISSION_DENIED, 'project_id обязателен');
-    return root;
+    return { base: root, projectId };
   };
 
   // GET /search — поиск файлов workspace по подстроке относительного пути
   app.get('/search', auth.requireAuth, async (c) => {
     const projectId = c.req.query('project_id');
+    const sessionId = readFsSessionId(c);
     // ADR-052: проекция `allowedProjects` — до RBAC и до ФС.
     const denied = projectionDenied(c, projectId);
     if (denied) return denied;
@@ -260,17 +297,26 @@ export function createFsSearchRoutes(
     const limit = parseSearchLimit(c.req.query('limit'));
 
     try {
-      const base = await resolveBase(c, projectId);
-      const scan = await collectFiles(base, maxScanFiles);
+      const { base, projectId: effectiveProjectId } = await resolveBase(c, projectId, sessionId);
+      const scan = searchIndex
+        ? await searchIndex.getOrScan(base, effectiveProjectId ?? null, () => collectFiles(base, maxScanFiles))
+        : await collectFiles(base, maxScanFiles);
       const needle = q.toLowerCase();
-      const matched = scan.files.filter((p) => needle === '' || p.toLowerCase().includes(needle));
-      const ranked = matched
-        .map((path) => ({ path, rank: matchRank(path, needle) }))
-        .sort((a, b) => a.rank - b.rank || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-      const entries: FsSearchEntry[] = ranked
-        .slice(0, limit)
-        .map(({ path }) => ({ path, kind: fileKind(path) }));
-      const body: FsSearchResponse = { entries, truncated: scan.truncated || ranked.length > limit };
+      const entries: FsSearchEntry[] = [];
+      let truncated = scan.truncated;
+      if (needle === '') {
+        // Быстрый путь: список уже отсортирован asc — без filter/rank/sort.
+        truncated = truncated || scan.files.length > limit;
+        for (const path of scan.files.slice(0, limit)) entries.push({ path, kind: fileKind(path) });
+      } else {
+        const matched = scan.files.filter((p) => p.toLowerCase().includes(needle));
+        const ranked = matched
+          .map((path) => ({ path, rank: matchRank(path, needle) }))
+          .sort((a, b) => a.rank - b.rank || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+        truncated = truncated || ranked.length > limit;
+        for (const { path } of ranked.slice(0, limit)) entries.push({ path, kind: fileKind(path) });
+      }
+      const body: FsSearchResponse = { entries, truncated };
       return c.json(body);
     } catch (err) {
       return fsErrorResponse(c, err);
@@ -280,6 +326,7 @@ export function createFsSearchRoutes(
   // GET /stat — пакетная проверка существования путей (`path` повторяется)
   app.get('/stat', auth.requireAuth, async (c) => {
     const projectId = c.req.query('project_id');
+    const sessionId = readFsSessionId(c);
     // ADR-052: проекция `allowedProjects` — до RBAC и до ФС.
     const denied = projectionDenied(c, projectId);
     if (denied) return denied;
@@ -292,7 +339,7 @@ export function createFsSearchRoutes(
     }
 
     try {
-      const base = await resolveBase(c, projectId);
+      const { base } = await resolveBase(c, projectId, sessionId);
       const entries = await Promise.all(paths.map((p) => statEntry(base, p)));
       const body: FsStatResponse = { entries };
       return c.json(body);

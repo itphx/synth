@@ -43,6 +43,8 @@ import {
   type ChatMentionSearch,
 } from './useChatMentionSearch'
 import { useFilesStore } from '@/stores/filesStore'
+import { useSessionsStore } from '@/stores/sessionsStore'
+import type { SessionData } from '@/lib/api/sessions'
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -82,6 +84,40 @@ function read(container: HTMLElement): ChatMentionSearch {
 
 const FILES_P1 = [{ path: 'src/index.ts', kind: 'code' }]
 
+function sessionFixture(id: string, projectId = 'p1', worktree = true): SessionData {
+  return {
+    id,
+    name: null,
+    user_id: null,
+    owner_id: null,
+    project_id: projectId,
+    pending_messages: [],
+    status: { blocked: null },
+    settings: {},
+    sticky_notes: [],
+    summarization_pending: false,
+    can_summarize: false,
+    input_tokens: 0,
+    output_tokens: 0,
+    total_tokens: 0,
+    cache_read_tokens: 0,
+    cache_write_tokens: 0,
+    reasoning_tokens: 0,
+    processor_running: null,
+    created_at: '',
+    updated_at: '',
+    worktree: worktree
+      ? {
+          worktree_id: `w-${id}`,
+          project_id: projectId,
+          repo_path: null,
+          directory: `/ws/.worktrees/${projectId}/${id}`,
+          branch: 'feature/x',
+        }
+      : null,
+  }
+}
+
 beforeEach(() => {
   vi.useFakeTimers()
   vi.clearAllMocks()
@@ -92,6 +128,9 @@ beforeEach(() => {
   })
   mocks.searchFiles.mockResolvedValue({ entries: FILES_P1, truncated: false })
   useFilesStore.setState({ revisionByProject: {} })
+  useSessionsStore.setState({
+    sessions: [sessionFixture('s1', 'p1', true), sessionFixture('s2', 'p2', true)],
+  })
 })
 
 afterEach(async () => {
@@ -123,7 +162,8 @@ describe('useChatMentionSearch — данные `@`-пикера', () => {
     await rerender('s1', '')
 
     expect(mocks.searchFiles).toHaveBeenCalledTimes(1)
-    expect(mocks.searchFiles).toHaveBeenCalledWith('p1', '', MENTION_FILES_LIMIT)
+    // Поиск идёт по рабочему каталогу сессии: `session_id` — четвёртый аргумент.
+    expect(mocks.searchFiles).toHaveBeenCalledWith('p1', '', MENTION_FILES_LIMIT, 's1')
     expect(read(container)).toMatchObject({
       files: [{ path: 'src/index.ts', label: 'src/index.ts' }],
       loading: false,
@@ -145,7 +185,7 @@ describe('useChatMentionSearch — данные `@`-пикера', () => {
       vi.advanceTimersByTime(MENTION_SEARCH_DEBOUNCE_MS)
     })
     expect(mocks.searchFiles).toHaveBeenCalledTimes(2)
-    expect(mocks.searchFiles).toHaveBeenLastCalledWith('p1', 'src', MENTION_FILES_LIMIT)
+    expect(mocks.searchFiles).toHaveBeenLastCalledWith('p1', 'src', MENTION_FILES_LIMIT, 's1')
   })
 
   it('во время запроса держатся предыдущие результаты (без мигания)', async () => {
@@ -269,7 +309,19 @@ describe('useChatMentionSearch — данные `@`-пикера', () => {
       projectId: 'p2',
       files: [],
     })
-    expect(mocks.searchFiles).toHaveBeenLastCalledWith('p2', '', MENTION_FILES_LIMIT)
+    expect(mocks.searchFiles).toHaveBeenLastCalledWith('p2', '', MENTION_FILES_LIMIT, 's2')
+  })
+
+  it('сессия без worktree: поиск без session_id (по project.workspace)', async () => {
+    useSessionsStore.setState({
+      sessions: [sessionFixture('s1', 'p1', false)],
+    })
+    const { container } = await render('s1', '')
+
+    expect(mocks.searchFiles).toHaveBeenCalledTimes(1)
+    expect(mocks.searchFiles).toHaveBeenCalledWith('p1', '', MENTION_FILES_LIMIT)
+    expect(mocks.searchFiles.mock.calls[0]![3]).toBeUndefined()
+    expect(read(container).files).toHaveLength(1)
   })
 
   it('fs.changed (ревизия проекта) перезапрашивает файлы только при открытом пикере', async () => {

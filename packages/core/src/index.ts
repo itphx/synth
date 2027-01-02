@@ -2222,6 +2222,9 @@ export type { LocalOwnerResolver, CreateLocalOwnerResolverOptions } from './serv
 // ADR-075: единая project-aware фабрика FS-роутов (standalone + managed через opts).
 export { createFsRoutes, DEFAULT_MAX_UPLOAD_BYTES } from './server/routes/fs.js';
 export type { FsRoutesOptions, FsRoutesAuth } from './server/routes/fs.js';
+export { createSessionFsScope, SessionFsHttpError, readFsSessionId } from './server/fs-session-scope.js';
+export type { SessionFsScope, SessionFsScopeOptions, SessionFsTarget } from './server/fs-session-scope.js';
+export type { FsSearchCacheOptions } from './server/routes/fs-search-index.js';
 // FS-поиск и пакетная проверка путей — отдельная фабрика (`fs.ts` на потолке размера).
 export { createFsSearchRoutes, type FsSearchRoutesOptions } from './server/routes/fs-search.js';
 export { resolveProjectWorkspace, isTextFile } from './server/fs-workspace.js';

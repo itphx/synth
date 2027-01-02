@@ -191,6 +191,9 @@ export function FilesTab() {
   const openFilePathSet = useMemo(() => {
     const set = new Set<string>()
     for (const tab of (centerTabs ?? [])) {
+      // Session-вкладка (worktree-сессия) — другой рабочий каталог: проектный
+      // путь в дереве по ней не подсвечиваем.
+      if (tab.data?.sessionId) continue
       if (tab.data?.projectId && tab.data?.filePath) {
         set.add(`${tab.data.projectId}::${tab.data.filePath}`)
       }
@@ -200,6 +203,7 @@ export function FilesTab() {
 
   const activeFilePathKey = useMemo(() => {
     const tab = (centerTabs ?? []).find((t) => t.id === activeCenterTabId)
+    if (tab?.data?.sessionId) return null
     if (tab?.data?.projectId && tab?.data?.filePath) {
       return `${tab.data.projectId}::${tab.data.filePath}`
     }
@@ -209,7 +213,7 @@ export function FilesTab() {
   const activeTabData = useMemo(() => {
     if (!activeCenterTabId) return null
     const tab = (centerTabs ?? []).find((t) => t.id === activeCenterTabId)
-    if (tab?.type === 'file-viewer' && tab.data?.projectId && tab.data?.filePath) {
+    if (tab?.type === 'file-viewer' && !tab.data?.sessionId && tab.data?.projectId && tab.data?.filePath) {
       return { projectId: tab.data.projectId, filePath: tab.data.filePath }
     }
     return null

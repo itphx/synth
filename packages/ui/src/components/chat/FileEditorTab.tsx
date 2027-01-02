@@ -59,6 +59,14 @@ export function FileEditorTab({ tab }: FileEditorTabProps) {
 
   const projectId = tab.data.projectId
   const filePath = tab.data.filePath
+  /** Сессия: путь читается/пишется от её рабочего каталога (`session_id` в API). */
+  const sessionId = tab.data.sessionId
+  /**
+   * Ключ состояния в filesStore (`${scopeId}::${path}`): для session-вкладки —
+   * `sessionId`, чтобы черновики/пометки удаления не смешивались с проектной
+   * вкладкой того же пути.
+   */
+  const scopeId = sessionId ?? projectId ?? ''
   /** Корень редактора: по нему определяется владелец фокуса для `mod+s`. */
   const rootRef = useRef<HTMLDivElement>(null)
 
@@ -68,7 +76,7 @@ export function FileEditorTab({ tab }: FileEditorTabProps) {
     setError(null)
     setTooLarge(null)
     try {
-      const result = await synthApi.readFile(projectId, filePath)
+      const result = await synthApi.readFile(projectId, filePath, sessionId)
       if (result.encoding === 'binary') {
         setIsBinary(true)
         setBinarySize(result.size)
@@ -76,17 +84,17 @@ export function FileEditorTab({ tab }: FileEditorTabProps) {
         setIsBinary(false)
         // Восстанавливаем несохранённый черновик (если есть): файл остаётся
         // «грязным», а актуальное серверное содержимое становится оригиналом.
-        const draft = useFilesStore.getState().draftContents[`${projectId}::${filePath}`]
+        const draft = useFilesStore.getState().draftContents[`${scopeId}::${filePath}`]
         if (draft !== undefined && draft !== result.content) {
           setContent(draft)
           setOriginalContent(result.content)
         } else {
           setContent(result.content)
           setOriginalContent(result.content)
-          useFilesStore.getState().clearDraft(projectId, filePath)
+          useFilesStore.getState().clearDraft(scopeId, filePath)
         }
         // Файл успешно перечитан — пометка «удалён агентом» больше не актуальна.
-        useFilesStore.getState().clearDeletedFile(projectId, filePath)
+        useFilesStore.getState().clearDeletedFile(scopeId, filePath)
       }
       setChangedOnDisk(false)
     } catch (e) {
@@ -96,7 +104,7 @@ export function FileEditorTab({ tab }: FileEditorTabProps) {
       // `file.deletedOnDisk` с кнопкой «Перечитать». Иначе не затираем уже
       // выставленное состояние удаления ошибкой.
       const e2 = e as { status?: number; code?: string; details?: Record<string, unknown> }
-      const key = `${projectId}::${filePath}`
+      const key = `${scopeId}::${filePath}`
       if (isTooLargeError(e)) {
         // Файл больше лимита чтения (или бинарный) — понятное сообщение вместо
         // пустого редактора: причина, размер и лимит.
@@ -107,14 +115,14 @@ export function FileEditorTab({ tab }: FileEditorTabProps) {
         })
         setError(null)
       } else if (e2.status === 404 || e2.code === 'NOT_FOUND') {
-        useFilesStore.getState().markDeletedFile(projectId, filePath)
+        useFilesStore.getState().markDeletedFile(scopeId, filePath)
       } else if (!useFilesStore.getState().deletedFiles[key]) {
         setError((e as Error).message)
       }
     } finally {
       setLoading(false)
     }
-  }, [projectId, filePath])
+  }, [projectId, filePath, sessionId, scopeId])
 
   useEffect(() => {
     if (!projectId || !filePath) {
@@ -129,9 +137,16 @@ export function FileEditorTab({ tab }: FileEditorTabProps) {
   // молча перечитываем с диска; если у пользователя есть правки — не затираем их,
   // показываем баннер с кнопкой «Перечитать»; если файл удалён агентом — состояние
   // «Файл удалён» с кнопкой «Перечитать».
-  const revision = useFilesStore((s) => (projectId ? s.revisionByProject[projectId] : undefined))
-  const fileKey = projectId && filePath ? `${projectId}::${filePath}` : ''
-  const fileRevision = useFilesStore((s) => (fileKey ? s.fileRevisions[fileKey] : undefined))
+  //
+  // Session-вкладка (worktree) на проектные ревизии не подписывается: `fs.changed`
+  // проекта не описывает её рабочий каталог, а session-keyed ревизий пока нет.
+  const revision = useFilesStore((s) =>
+    !sessionId && projectId ? s.revisionByProject[projectId] : undefined,
+  )
+  const fileKey = scopeId && filePath ? `${scopeId}::${filePath}` : ''
+  const fileRevision = useFilesStore((s) =>
+    !sessionId && fileKey ? s.fileRevisions[fileKey] : undefined,
+  )
   const isDeleted = useFilesStore((s) => (fileKey ? Boolean(s.deletedFiles[fileKey]) : false))
   const revisionRef = useRef(revision)
   const fileRevisionRef = useRef(fileRevision)
@@ -170,10 +185,10 @@ export function FileEditorTab({ tab }: FileEditorTabProps) {
 
     setSaveState('saving')
     syncEditingState('saving')
-    const ok = await writeFile(projectId, filePath, content)
+    const ok = await writeFile(projectId, filePath, content, sessionId)
     if (ok) {
       setOriginalContent(content)
-      useFilesStore.getState().clearDraft(projectId, filePath)
+      useFilesStore.getState().clearDraft(scopeId, filePath)
       setChangedOnDisk(false)
       setSaveState('saved')
       syncEditingState('saved')
@@ -185,7 +200,7 @@ export function FileEditorTab({ tab }: FileEditorTabProps) {
       setSaveState('error')
       syncEditingState('error')
     }
-  }, [projectId, filePath, content, isDirty, writeFile, syncEditingState])
+  }, [projectId, filePath, sessionId, scopeId, content, isDirty, writeFile, syncEditingState])
 
   // `mod+s`: сохраняет только один редактор — владелец фокуса либо (без
   // фокуса в редакторах) активная вкладка/панель. Из чужих полей ввода не
@@ -249,7 +264,7 @@ export function FileEditorTab({ tab }: FileEditorTabProps) {
           </span>
           {projectId && filePath && (
             <a
-              href={synthApi.downloadFile(projectId, filePath)}
+              href={synthApi.downloadFile(projectId, filePath, sessionId)}
               download={filePath.split('/').pop()}
               className="rounded border border-border px-3 py-1 text-xs text-foreground hover:bg-muted"
             >
@@ -269,7 +284,7 @@ export function FileEditorTab({ tab }: FileEditorTabProps) {
           <span className="text-sm">{t('file.binaryFile', { size: String(binarySize) })}</span>
           {projectId && filePath && (
             <a
-              href={synthApi.downloadFile(projectId, filePath)}
+              href={synthApi.downloadFile(projectId, filePath, sessionId)}
               download={filePath.split('/').pop()}
               className="rounded border border-border px-3 py-1 text-xs text-foreground hover:bg-muted"
             >
@@ -355,7 +370,7 @@ export function FileEditorTab({ tab }: FileEditorTabProps) {
         </button>
         {projectId && filePath && (
           <a
-            href={synthApi.downloadFile(projectId, filePath)}
+            href={synthApi.downloadFile(projectId, filePath, sessionId)}
             download={filePath.split('/').pop()}
             data-testid="file-download"
             title={t('file.download')}
@@ -401,8 +416,8 @@ export function FileEditorTab({ tab }: FileEditorTabProps) {
             filePath={filePath ?? ''}
             onChange={(value) => {
               setContent(value)
-              if (projectId && filePath) {
-                useFilesStore.getState().setDraft(projectId, filePath, value, originalContent)
+              if (scopeId && filePath) {
+                useFilesStore.getState().setDraft(scopeId, filePath, value, originalContent)
               }
             }}
             testId="file-editor-code"
@@ -421,8 +436,8 @@ export function FileEditorTab({ tab }: FileEditorTabProps) {
               onChange={(e) => {
                 const v = e.target.value
                 setContent(v)
-                if (projectId && filePath) {
-                  useFilesStore.getState().setDraft(projectId, filePath, v, originalContent)
+                if (scopeId && filePath) {
+                  useFilesStore.getState().setDraft(scopeId, filePath, v, originalContent)
                 }
               }}
               spellCheck={false}

@@ -114,4 +114,33 @@ describe('publishProjectFsChanged (ADR-162)', () => {
       source: 'http',
     });
   });
+
+  it('сессия без проекта: fs.changed в канал сессии с session_id и project_id:null', () => {
+    const eventBus = new EventBus();
+    const received = collect(eventBus, ['s-noproj', projectEventChannel('p1')]);
+    publishProjectFsChanged(eventBus, null, {
+      scope: 'file',
+      paths: ['a.txt'],
+      op: 'write',
+      sessionId: 's-noproj',
+    });
+    expect(received).toHaveLength(1);
+    expect(received[0]!.channel).toBe('s-noproj');
+    expect(received[0]!.event.type).toBe('fs.changed');
+    expect(received[0]!.event.data).toEqual({
+      project_id: null,
+      session_id: 's-noproj',
+      scope: 'file',
+      paths: ['a.txt'],
+      op: 'write',
+      source: 'http',
+    });
+  });
+
+  it('без проекта и без sessionId — адресовать некому (no-op)', () => {
+    const eventBus = new EventBus();
+    const received = collect(eventBus, ['s1', projectEventChannel('p1')]);
+    publishProjectFsChanged(eventBus, null, { scope: 'all' });
+    expect(received).toHaveLength(0);
+  });
 });

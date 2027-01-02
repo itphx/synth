@@ -273,3 +273,74 @@ describe('filesApi — проверка предпросмотра (HEAD /fs/raw
     expect(probe.message).toBe('Файл превышает лимит предпросмотра')
   })
 })
+
+describe('filesApi — session_id (рабочий каталог сессии / worktree)', () => {
+  it('readFile/listDirectory/searchFiles/probeRawFile/downloadFile/rawFileUrl — session_id в query', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ content: 'x', entries: [], truncated: false }))
+
+    await synthApi.readFile('p1', 'a.txt', 's1')
+    const readParams = new URLSearchParams((fetchMock.mock.calls[0]![0] as string).split('?')[1])
+    expect(readParams.get('project_id')).toBe('p1')
+    expect(readParams.get('path')).toBe('a.txt')
+    expect(readParams.get('session_id')).toBe('s1')
+
+    await synthApi.listDirectory('p1', '', false, 0, 's1')
+    const listParams = new URLSearchParams((fetchMock.mock.calls[1]![0] as string).split('?')[1])
+    expect(listParams.get('session_id')).toBe('s1')
+
+    await synthApi.searchFiles('p1', 'ind', 50, 's1')
+    const searchParams = new URLSearchParams((fetchMock.mock.calls[2]![0] as string).split('?')[1])
+    expect(searchParams.get('session_id')).toBe('s1')
+    expect(searchParams.get('q')).toBe('ind')
+
+    expect(synthApi.downloadFile('p1', 'a.txt', 's1')).toContain('session_id=s1')
+    expect(synthApi.rawFileUrl('p1', 'a.png', 's1')).toContain('session_id=s1')
+    // Без sessionId параметра нет (прежнее поведение).
+    expect(synthApi.rawFileUrl('p1', 'a.png')).not.toContain('session_id')
+  })
+
+  it('probeRawFile: HEAD с session_id', async () => {
+    fetchMock.mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-length': '7' }),
+      json: async () => ({}),
+    } as unknown as Response)
+
+    await synthApi.probeRawFile('p1', 'a/b.png', 's1')
+
+    const url = fetchMock.mock.calls[0]![0] as string
+    const params = new URLSearchParams(url.split('?')[1])
+    expect(params.get('path')).toBe('a/b.png')
+    expect(params.get('session_id')).toBe('s1')
+  })
+
+  it('POST/DELETE-роуты: session_id тоже в query', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ content: 'x' }))
+
+    await synthApi.writeFile('p1', 'a.txt', 'hello', 's1')
+    expect(fetchMock.mock.calls[0]![0]).toBe('/api/v2/fs/write?session_id=s1')
+    expect(fetchMock.mock.calls[0]![1]).toEqual(
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ projectId: 'p1', path: 'a.txt', content: 'hello' }),
+      }),
+    )
+
+    await synthApi.createDirectory('p1', 'a', 's1')
+    expect(fetchMock.mock.calls[1]![0]).toBe('/api/v2/fs/mkdir?session_id=s1')
+
+    await synthApi.moveEntry('p1', 'a.txt', 'b.txt', undefined, 's1')
+    expect(fetchMock.mock.calls[2]![0]).toBe('/api/v2/fs/move?session_id=s1')
+
+    await synthApi.deleteEntry('p1', 'a', 's1')
+    const deleteUrl = fetchMock.mock.calls[3]![0] as string
+    expect(deleteUrl.startsWith('/api/v2/fs?')).toBe(true)
+    expect(new URLSearchParams(deleteUrl.split('?')[1]).get('session_id')).toBe('s1')
+
+    const file = new File(['data'], 'f.txt', { type: 'text/plain' })
+    fetchMock.mockResolvedValue(jsonResponse({ path: 'a/f.txt', name: 'f.txt' }))
+    await synthApi.uploadFile('p1', 'a', file, 's1')
+    expect(fetchMock.mock.calls[4]![0]).toBe('/api/v2/fs/upload?session_id=s1')
+  })
+})

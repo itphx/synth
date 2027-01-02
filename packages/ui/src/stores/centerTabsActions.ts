@@ -3,7 +3,8 @@
 // Вынесены из `useUIStore` отдельным модулем: стор остаётся в бюджете размера,
 // а вся логика колонок/вкладок — чистые функции над снимком состояния.
 
-import type { OpenTabOptions } from '@/lib/fileTabs'
+import { fileEditorTabId, fileViewerTabId, type OpenTabOptions } from '@/lib/fileTabs'
+
 import {
   activePreviewTabId,
   applyPinnedFlag,
@@ -707,15 +708,19 @@ export function createCenterTabsActions(
         const newIds = new Set<string>()
         for (const tab of state.centerTabs) {
           if (tab.type !== 'file-viewer' && tab.type !== 'file-editor') continue
-          const { projectId, filePath } = tab.data
+          const { projectId, filePath, sessionId } = tab.data
           if (projectId !== sourceProjectId || !filePath) continue
+          // Session-scoped вкладка (worktree) живёт в своём каталоге: проектное
+          // move пути её не касается и не должно ремапить её путь/id.
+          if (sessionId || tab.id.includes('-s:')) continue
           const isSelf = filePath === sourcePath
           const isDescendant = filePath.startsWith(`${sourcePath}/`)
           if (!isSelf && !isDescendant) continue
           const rest = filePath.slice(sourcePath.length) // '' или '/...'
           const newFilePath = `${targetPath}${rest}`
-          const prefix = tab.type === 'file-editor' ? 'edit' : 'file'
-          const newId = `${prefix}-${targetProjectId}/${newFilePath}`
+          const newId = tab.type === 'file-editor'
+            ? fileEditorTabId(targetProjectId, newFilePath)
+            : fileViewerTabId(targetProjectId, newFilePath)
           if (newId === tab.id && projectId === targetProjectId && filePath === newFilePath) continue
           remapped.set(tab.id, {
             ...tab,

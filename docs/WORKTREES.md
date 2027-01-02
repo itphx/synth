@@ -211,12 +211,47 @@ ADR-024), а привязанную сессию получает через х�
 
 При переносе сессии в другой проект (`project_attach`/`project_create`, ADR-014) привязка
 **снимается**: worktree принадлежит проекту, и чужая привязка дала бы сессии каталог вне её
-проекта. Снятие видно в событии `session.moved` (`worktree_detached: true`) и в ответе тула
-(`worktree_detached` в metadata); при смене проекта через `PATCH /api/v2/sessions/:id` — в
-событии `worktree.updated` с `action: 'detached'`. Перенос идёт только через `SessionMoveService`
-(ADR-142): живые ресурсы, включая worktree, терминалы и фоновые прогоны, дают
-`409 SESSION_HAS_ATTACHED_STATE`, согласие `move_consent` даёт человек; контракт —
-[API_V2.md](./API_V2.md) §5.8.
+проекта. Worktree **не блокирует перенос**: `SessionMoveService` (ADR-142,
+`packages/core/src/sessions/move-service.ts`) снимает привязку **всегда** — и у корневой сессии,
+и у всего поддерева; `409 SESSION_HAS_ATTACHED_STATE` дают только живые ресурсы (активный ход —
+согласие не помогает; фоновые прогоны, саб-агенты, терминалы; включённые автоматизации), и
+разрешает их человек согласием `move_consent` (`stop_running`/`cancel_automations`). Снятие видно
+в событии `session.moved` (`effects[]` с `{ kind: 'worktree', action: 'detached' }` и признаком
+`worktree_detached: true`) и в ответе тула (`worktree_detached` в metadata); при смене проекта
+через `PATCH /api/v2/sessions/:id` — в событии `worktree.updated` с `action: 'detached'`.
+Контракт переноса — [API_V2.md](./API_V2.md) §5.8.
+
+### 3.5. Как задаётся рабочий каталог сессии (в UI)
+
+| Где в UI | Что делает |
+|---|---|
+| правая панель → вкладка **«Проект»** → секция **«Worktree»** (`worktrees.title`, `data-testid="project-worktrees"`) | создать worktree (ветка/имя каталога, оба необязательны) или **«Привязать»/«Отвязать»** текущую сессию к записи (`PATCH /api/v2/sessions/:id { worktreeId }`) |
+| правая панель → вкладка **«Сессия»** → секция **«Рабочий каталог»** (`data-testid="session-worktrees"`) | карточки «Каталог проекта» и каждый worktree проекта; **тумблер** в шапке карточки — активна ровно одна (включение worktree → `PATCH … { worktreeId }`, «Каталог проекта» → `{ worktreeId: null }`) |
+| шапка чата | бейдж **`worktree: <имя> · <ветка>`** (`data-testid="header-worktree-indicator"`) — клик открывает правую панель на вкладке «Проект» |
+
+Правило резолва — §3.1 (`session.worktree.directory` → `project.workspace` →
+`defaultWorkingDir`), отсутствие каталога привязки — fail-closed (§3.2): ход не стартует
+(`worktree.directory_missing`), а ФС-роут с `session_id` отвечает `409 WORKTREE_DIRECTORY_MISSING`;
+тихого фоллбека в `project.workspace` нет. Детали UI — §9.
+
+### 3.6. Кто учитывает worktree, а кто — нет
+
+| Подсистема | База отсчёта | Примечание |
+|---|---|---|
+| file/shell/git-тулы сессии | каталог сессии (`resolveWorkingDir`) | §4 |
+| терминалы (`POST /api/v2/terminals`, `GET /api/v2/terminals/:id/…`) | `session.worktree.directory` → `project.workspace` | `cwd` из тела игнорируется — каталог вычисляет сервер |
+| инструкции `AGENTS.md` (`GET /api/v2/context/instructions?session_id=`) | каталог сессии | панель показывает ту же цепочку инструкций, что читает агент |
+| `@file`-упоминания (`POST /api/v2/sessions/:id/prompt`) | рабочий каталог сессии | валидное упоминание — существующий файл в каталоге сессии (ADR-126 §2) |
+| «Файлы сессии» (`GET /api/v2/sessions/:id/files`) и скрипты сессии (`/api/v2/sessions/:id/scripts*`) | рабочий каталог сессии | `resolveSessionWorkspace` |
+| ФС-роуты `/api/v2/fs/*` **с `session_id`** (ADR-114) | каталог сессии: `worktree.directory` → `project.workspace` → `defaultWorkingDir` | параметр опционален; без него — `project.workspace`, как прежде. Контейнмент — внутри базового каталога (`403 PATH_TRAVERSAL`); каталог worktree — внутри `workspacesRoot` (иначе `403`). `POST /fs/move` с `targetProjectId` — приёмник в workspace целевого проекта. Контракт — [API_V2.md](./API_V2.md) §5.12 |
+| файловые вкладки UI: просмотрщик/редактор, кликабельные пути чата (`/fs/stat`), `@`-пикер (`/fs/search`), раздел «Файлы» вкладки «Ссылки» | рабочий каталог сессии | вызовы идут с `session_id`; id session-вкладок — `file-s:<sessionId>/<path>` / `edit-s:<sessionId>/<path>` (проектные — `file-<project>/<path>` / `edit-<project>/<path>`); в session-вкладке режим «Изменения» (git-diff) скрыт |
+| git HTTP-роуты (`/api/v2/git/*`) | `project.workspace` | `session_id` не принимают — worktree знают только git-тулы сессии и файловые вкладки |
+| дерево «Файлы» левой панели и Git-вкладка | `project.workspace` | проектный уровень (`filesStore.loadFileTree`, `GET /api/v2/fs?project_id=`) |
+| пайплайны (шаги прогонов, артефакты) | `project.workspace` | прогон принадлежит проекту, а не сессии |
+
+> **Событие `fs.changed` сессии.** Session-scoped HTTP-мутация (`/api/v2/fs/*` с `session_id`)
+> публикует `fs.changed` в канал проекта с опциональным полем `session_id` в payload (адресация —
+> канал проекта, §6); без `session_id` payload прежний.
 
 ---
 
@@ -484,11 +519,11 @@ worktree** (по образцу opencode). Исполнение — через `
 > ✅ **Реализовано** (этап 1.4, коммит `f216b01b`). Ниже — фактическое поведение UI; контракт
 > API — §5 и [docs/API_V2.md](./API_V2.md) §5.40.
 
-Инвентарь, привязка и индикатор живут в **правой панели** (не в модалке настроек): раздел
-«Worktrees» — в вкладке «Проект» (`components/panels/ProjectTab.tsx`,
-`data-testid="project-worktrees"`), селектор рабочего каталога — в вкладке «Сессия»
-(`components/panels/SessionSettingsTab.tsx`, `data-testid="session-worktree-select"`), индикатор —
-в шапке (`components/layout/Header.tsx`).
+Инвентарь, привязка и индикатор живут в **правой панели** (не в модалке настроек): секция
+«Worktree» (`worktrees.title`) — во вкладке «Проект» (`components/panels/ProjectTab.tsx`,
+`data-testid="project-worktrees"`), секция «Рабочий каталог» — во вкладке «Сессия»
+(`components/panels/SessionSettingsTab.tsx`, `components/panels/session/WorktreeSelector.tsx`,
+`data-testid="session-worktrees"`), индикатор — в шапке (`components/layout/Header.tsx`).
 
 ### 9.1. Инвентарь (вкладка «Проект»)
 
@@ -516,14 +551,18 @@ worktree** (по образцу opencode). Исполнение — через `
 
 Отказ на любом шаге ничего не удаляет.
 
-### 9.3. Селектор «Рабочий каталог» (вкладка «Сессия»)
+### 9.3. «Рабочий каталог» (вкладка «Сессия»)
 
-Список: «Каталог проекта» (привязки нет — рабочий каталог = `project.workspace`, ADR-075) и
-worktree'ы проекта (`<имя> · <ветка>`). Смена значения → `PATCH /api/v2/sessions/:id
-{ worktreeId }`; ответ — обновлённая сессия, стор обновляет снимок привязки
-(`session.worktree`, snake_case), поэтому шапка показывает актуальный worktree без
-дополнительного запроса. Сессия без проекта — текст «в проекте нет worktree'ов» (привязка
-недоступна). Инвентарь перечитывается при монтировании селектора.
+Карточки (`components/panels/session/WorktreeSelector.tsx`, `data-testid="session-worktrees"`):
+«Каталог проекта» (`session-worktree-project`; привязки нет — рабочий каталог =
+`project.workspace`, ADR-075) и каждая запись worktree проекта (`session-worktree-<id>`: имя,
+ветка бейджем, бейджи «изменения»/«нет каталога», путь и привязанная сессия в подробностях).
+Привязка — **тумблер в шапке карточки**, активна ровно одна: включение worktree →
+`PATCH /api/v2/sessions/:id { worktreeId }`, тумблера «Каталог проекта» → `{ worktreeId: null }`.
+Ответ — обновлённая сессия, стор обновляет снимок привязки (`session.worktree`, snake_case),
+поэтому шапка показывает актуальный worktree без дополнительного запроса. Сессия без проекта —
+пустое состояние «В проекте нет worktree» (привязка недоступна); у архивной сессии тумблеры
+недоступны (read-only). Инвентарь перечитывается при монтировании секции.
 
 ### 9.4. Индикатор в шапке
 
@@ -635,3 +674,14 @@ coarse-указателе.
   `worktree.updated`/`fs.changed`) и **вызов sweep'а при старте** (§7.4 — общий хук
   `startWorktreeSweeper`, фоново и без падения старта, в core и backend). HTTP-часть вынесена в
   [docs/API_V2.md](./API_V2.md) §5.40; §5 больше не отмечает отставание спеки API.
+- 2027-01-02 — follow-up «worktree-файлы + индекс поиска»: ФС-роуты `/api/v2/fs/*` получили
+  опциональный `session_id` (база — рабочий каталог сессии: `worktree.directory` →
+  `project.workspace` → `defaultWorkingDir`, fail-closed `409 WORKTREE_DIRECTORY_MISSING`,
+  containment от базового каталога), `fs.changed` session-scoped HTTP-мутаций — `session_id` в
+  payload, поиск `GET /fs/search` — in-memory индекс (TTL 30 с, до 8 баз, ≈8 МиБ, инвалидация по
+  `fs.changed`), UI передаёт `session_id` в файловых вызовах (id session-вкладок
+  `file-s:`/`edit-s:`, в session-вкладке нет режима «Изменения»). Документ: §3.4 исправлен по
+  коду (`SessionMoveService` снимает worktree всегда, `409 SESSION_HAS_ATTACHED_STATE` — только
+  за живые ресурсы), добавлены §3.5 (как пользователь задаёт рабочий каталог) и §3.6 (кто
+  учитывает worktree, а кто нет), §9 и §9.3 приведены к фактическому UI (секция «Worktree»,
+  карточки с тумблером вместо селекта).

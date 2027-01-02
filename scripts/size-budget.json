@@ -4,7 +4,7 @@
   "errorThreshold": 3000,
   "code": {
     "packages/backend/src/app/deps.ts": 1937,
-    "packages/backend/src/app/mount-routes.ts": 2596,
+    "packages/backend/src/app/mount-routes.ts": 2642,
     "packages/backend/src/app/orchestrator-services.ts": 957,
     "packages/backend/src/routes/sessions.ts": 1235,
     "packages/core/src/cli/memory-commands.ts": 944,
@@ -70,7 +70,7 @@
     "packages/core/src/execution/router.ts": 910,
     "packages/core/src/git/git-service.ts": 874,
     "packages/core/src/git/ssh-env.ts": 813,
-    "packages/core/src/index.ts": 4261,
+    "packages/core/src/index.ts": 4264,
     "packages/core/src/main.ts": 1964,
     "packages/core/src/maintenance/doctor.ts": 1819,
     "packages/core/src/maintenance/storage-migrate.ts": 1234,
@@ -84,13 +84,13 @@
     "packages/core/src/remote/transfer.ts": 958,
     "packages/core/src/server/app.ts": 992,
     "packages/core/src/server/app/deps.ts": 1903,
-    "packages/core/src/server/app/mount-routes.ts": 2273,
+    "packages/core/src/server/app/mount-routes.ts": 2297,
     "packages/core/src/server/app/orchestrator-services.ts": 951,
     "packages/core/src/server/app/ws-events.ts": 961,
     "packages/core/src/server/openapi/public-openapi.ts": 1331,
     "packages/core/src/server/routes/agents.ts": 917,
     "packages/core/src/server/routes/attachments.ts": 1059,
-    "packages/core/src/server/routes/fs.ts": 1433,
+    "packages/core/src/server/routes/fs.ts": 1367,
     "packages/core/src/server/routes/mcp-registry.ts": 1506,
     "packages/core/src/server/routes/memory.ts": 2647,
     "packages/core/src/server/routes/models.ts": 1690,
@@ -155,6 +155,7 @@
     "packages/ui/src/components/panels/ProcessesTab.tsx": 1083,
     "packages/ui/src/components/panels/ProjectTab.tsx": 830,
     "packages/ui/src/components/panels/automation/AutomationTab.tsx": 1045,
+    "packages/ui/src/components/panels/left-panel/FilesTab.tsx": 803,
     "packages/ui/src/components/panels/left-panel/GitTab.tsx": 1177,
     "packages/ui/src/components/panels/left-panel/ProjectsTab.tsx": 1422,
     "packages/ui/src/components/settings/BackgroundSettings.tsx": 993,
@@ -181,6 +182,7 @@
     "packages/ui/src/lib/i18n/messages/ru.ts": 8582,
     "packages/ui/src/lib/settings-catalog.ts": 3391,
     "packages/ui/src/lib/theme/cssGenerator.ts": 801,
+    "packages/ui/src/stores/centerTabsActions.ts": 801,
     "packages/ui/src/stores/chatStore.ts": 1830,
     "packages/ui/src/stores/processesStore.ts": 939,
     "packages/ui/src/stores/transport/history.ts": 728,
@@ -338,7 +340,7 @@
     },
     "packages/core/src/index.ts": {
       "reason": "Barrel публичного API пакета: список реэкспортов без логики. Делить на несколько barrel'ов — менять публичную точку входа @itphx/synth-core (ломающее изменение для потребителей).",
-      "ceiling": 4261
+      "ceiling": 4264
     },
     "packages/core/src/storage/runtime-settings.ts": {
       "reason": "Слой runtime-настроек: доменные секции + Zod-схемы + live-резолверы в одном модуле намеренно (единый источник приоритета env > runtime > config). Делится по секциям, но это отдельная волна по слою хранения.",

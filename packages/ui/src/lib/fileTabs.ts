@@ -21,14 +21,20 @@ export type FileViewMode = 'preview' | 'source' | 'diff'
 /** Все режимы (для валидации данных, пришедших из сохранённого состояния). */
 export const FILE_VIEW_MODES: readonly FileViewMode[] = ['preview', 'source', 'diff']
 
-/** Id вкладки просмотра файла проекта (`file-<project>/<path>`). */
-export function fileViewerTabId(projectId: string, filePath: string): string {
-  return `file-${projectId}/${filePath}`
+/**
+ * Id вкладки просмотра файла.
+ *
+ * Проектная вкладка — `file-<project>/<path>`; session-scoped (путь от
+ * рабочего каталога сессии/worktree) — `file-s:<sessionId>/<path>`, чтобы
+ * проектная и worktree-версия одного пути не схлопывались в одну вкладку.
+ */
+export function fileViewerTabId(projectId: string, filePath: string, sessionId?: string): string {
+  return sessionId ? `file-s:${sessionId}/${filePath}` : `file-${projectId}/${filePath}`
 }
 
-/** Id вкладки редактора файла проекта (`edit-<project>/<path>`). */
-export function fileEditorTabId(projectId: string, filePath: string): string {
-  return `edit-${projectId}/${filePath}`
+/** Id вкладки редактора файла (`edit-<project>/<path>` / `edit-s:<sessionId>/<path>`). */
+export function fileEditorTabId(projectId: string, filePath: string, sessionId?: string): string {
+  return sessionId ? `edit-s:${sessionId}/${filePath}` : `edit-${projectId}/${filePath}`
 }
 
 /** Имя файла из пути — заголовок вкладки. */
@@ -60,8 +66,13 @@ export type OpenTab = (tab: CenterTab, options?: OpenTabOptions) => void
 
 export interface FileTabTarget {
   projectId: string
-  /** Путь файла относительно корня workspace. */
+  /** Путь файла относительно корня рабочего каталога (для сессии — его worktree). */
   filePath: string
+  /**
+   * Сессия: путь резолвится от её рабочего каталога (`session_id` в API), а id
+   * вкладки отличается от проектной вкладки того же пути.
+   */
+  sessionId?: string
   viewMode?: FileViewMode
   /** Открыть временной (preview) вкладкой — одиночный клик в дереве. */
   preview?: boolean
@@ -69,12 +80,17 @@ export interface FileTabTarget {
 
 /** Вкладка просмотра файла (без открытия) — тот же id/`data`, что у `openFileTab`. */
 export function fileViewerTab(target: FileTabTarget): CenterTab {
-  const { projectId, filePath, viewMode, preview } = target
+  const { projectId, filePath, sessionId, viewMode, preview } = target
   return {
-    id: fileViewerTabId(projectId, filePath),
+    id: fileViewerTabId(projectId, filePath, sessionId),
     type: 'file-viewer',
     title: fileNameOf(filePath),
-    data: viewMode ? { projectId, filePath, viewMode } : { projectId, filePath },
+    data: {
+      projectId,
+      filePath,
+      ...(sessionId ? { sessionId } : {}),
+      ...(viewMode ? { viewMode } : {}),
+    },
     ...(preview === true ? { preview: true } : {}),
   }
 }
@@ -94,21 +110,27 @@ export function openFileDiffTab(openTab: OpenTab, target: Omit<FileTabTarget, 'v
 
 /** Открыть (или активировать) вкладку редактора файла (всегда постоянная). */
 export function openFileEditorTab(openTab: OpenTab, target: Omit<FileTabTarget, 'viewMode'>): void {
-  const { projectId, filePath } = target
+  const { projectId, filePath, sessionId } = target
   openTab({
-    id: fileEditorTabId(projectId, filePath),
+    id: fileEditorTabId(projectId, filePath, sessionId),
     type: 'file-editor',
     title: fileNameOf(filePath),
-    data: { projectId, filePath },
+    data: { projectId, filePath, ...(sessionId ? { sessionId } : {}) },
   })
 }
 
 /** Открыть файл временной (preview) вкладкой сразу справа от активной вкладки. */
 export function openFilePreviewTab(
   open: OpenTab,
-  target: { projectId: string; filePath: string },
+  target: { projectId: string; filePath: string; sessionId?: string },
 ): void {
-  open(fileViewerTab({ projectId: target.projectId, filePath: target.filePath, preview: true }), {
-    insertAfterActive: true,
-  })
+  open(
+    fileViewerTab({
+      projectId: target.projectId,
+      filePath: target.filePath,
+      sessionId: target.sessionId,
+      preview: true,
+    }),
+    { insertAfterActive: true },
+  )
 }

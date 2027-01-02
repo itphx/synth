@@ -17,7 +17,11 @@ export const FS_STAT_CHUNK_SIZE = 200
  * Возвращает записи `FsStatEntry` (пути в порядке ответа сервера); пустой
  * вход — пустой результат без запроса. Чанки режутся по `FS_STAT_CHUNK_SIZE`.
  */
-export async function statFiles(projectId: string, paths: string[]): Promise<FsStatEntry[]> {
+export async function statFiles(
+  projectId: string,
+  paths: string[],
+  sessionId?: string,
+): Promise<FsStatEntry[]> {
   if (!projectId) return []
   const unique = [...new Set(paths.filter((path) => typeof path === 'string' && path.length > 0))]
   if (unique.length === 0) return []
@@ -26,6 +30,8 @@ export async function statFiles(projectId: string, paths: string[]): Promise<FsS
   for (let start = 0; start < unique.length; start += FS_STAT_CHUNK_SIZE) {
     const chunk = unique.slice(start, start + FS_STAT_CHUNK_SIZE)
     const params = new URLSearchParams({ project_id: projectId })
+    // `session_id` — пути проверяются в рабочем каталоге сессии (worktree).
+    if (sessionId) params.set('session_id', sessionId)
     for (const path of chunk) params.append('path', path)
     const response = await fetchJSON<FsStatResponse>(`${BASE_URL}/fs/stat?${params.toString()}`)
     if (Array.isArray(response?.entries)) entries.push(...response.entries)

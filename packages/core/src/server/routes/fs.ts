@@ -1,6 +1,6 @@
 import { createReadStream } from 'node:fs';
 import { cp, mkdir, readdir, readFile, rename, rm, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
@@ -19,11 +19,24 @@ import {
   fileMime,
   INLINE_PREVIEW_KINDS,
 } from '@itphx/synth-shared';
-import { checkPath, loadProtectedPaths } from '../../engine/security/protected-paths.js';
+import { loadProtectedPaths } from '../../engine/security/protected-paths.js';
 import type { ProtectedPathsPolicy } from '../../engine/security/protected-paths.js';
 import { isInsideReal } from '../../engine/tools/path-utils.js';
+import {
+  assertRealContained,
+  etagMatches,
+  fileEtag,
+  fsError,
+  isInsideRoot,
+  isPathDenied,
+  parseByteRange,
+  resolveAgainstRoot,
+  resolveRequestedPath,
+} from './fs-path.js';
 import { isTextFile } from '../fs-workspace.js';
 import { checkServiceProjectProjection } from '../service-scope.js';
+import { readFsSessionId, SessionFsHttpError } from '../fs-session-scope.js';
+import type { SessionFsScope } from '../fs-session-scope.js';
 import { isRemoteRef, toLocalId, remoteErrorToHttp } from '../../remote/aggregate.js';
 import type { RemoteBackendClient } from '../../remote/client.js';
 
@@ -108,10 +121,16 @@ export interface FsRoutesOptions {
    * ADR-118 §4 / ADR-095: HTTP-мутация workspace состоялась — уведомить сессии
    * проекта событием `fs.changed` (дерево Files, редакторы, Git-вкладка). Payload
    * тот же, что у мутирующих инструментов (`op`/`paths`/`from`/`to`), источник —
-   * HTTP. Вызывается только для project-aware операций (есть `project_id`);
-   * `scope: 'file'` — изменение конкретного пути/путей.
+   * HTTP. Проектная мутация (`project_id`) → канал проекта; сессия без проекта
+   * (`projectId: null` + `sessionId`) → канал сессии. `scope: 'file'` — путь/пути.
    */
-  onFsChanged?: (projectId: string, change: FsChangedChange) => void | Promise<void>;
+  onFsChanged?: (projectId: string | null, change: FsChangedChange) => void | Promise<void>;
+  /**
+   * Session-scoped база (ADR-114): при переданном `session_id` базой становится
+   * рабочий каталог сессии (`worktree.directory` → `project.workspace` →
+   * fallback-каталог standalone). Не задана — `session_id` не поддерживается.
+   */
+  sessionScope?: SessionFsScope;
 }
 
 /** Изменение workspace для `FsRoutesOptions.onFsChanged` (форма — как у тулов). */
@@ -121,6 +140,8 @@ export interface FsChangedChange {
   op?: 'write' | 'delete' | 'mkdir' | 'move';
   from?: string;
   to?: string;
+  /** Сессия, в рабочем каталоге которой произошла мутация (`session_id` в `fs.changed`). */
+  sessionId?: string;
 }
 
 type FsHttpStatus = 400 | 403 | 404 | 409 | 413 | 422 | 500;
@@ -176,11 +197,6 @@ function validationError(message: string): { error: FsError } {
   return makeFsError(FsErrorCode.PERMISSION_DENIED, message);
 }
 
-/** Брошенный FsError — для хелперов резолва (ловится `fsErrorResponse`). */
-function fsError(code: string, error: string): FsError {
-  return { error, code: code as FsErrorCode };
-}
-
 /** Код FsError → HTTP-статус (паритет с backend). Неизвестный код → 500. */
 const FS_STATUS: Record<string, FsHttpStatus> = {
   NOT_FOUND: 404,
@@ -204,6 +220,9 @@ const FS_STATUS: Record<string, FsHttpStatus> = {
 
 /** Ответ на брошенную ошибку: FsError → по `FS_STATUS`, прочее → 500. */
 function fsErrorResponse(c: Context, err: unknown): Response {
+  if (err instanceof SessionFsHttpError) {
+    return c.json(err.body, err.status as FsHttpStatus);
+  }
   const e = err as Partial<FsError> | undefined;
   if (e && typeof e.code === 'string') {
     const status = (FS_STATUS[e.code] ?? 500) as FsHttpStatus;
@@ -230,137 +249,6 @@ function mapRemoteError(c: Context, err: unknown): Response | undefined {
 /** 502, если гибрид не настроен, иначе undefined — обрабатываем удалённую сессию. */
 function remoteUnavailable(c: Context): Response | undefined {
   return c.json({ error: { code: 'REMOTE_UNAVAILABLE', message: 'Гибридный режим не настроен' } }, 502);
-}
-
-/** Резолвит путь относительно root и проверяет, что результат внутри root. */
-function resolveSafe(root: string, p: string): string | null {
-  const full = resolve(root, p || '');
-  const prefix = root.endsWith(sep) ? root : root + sep;
-  if (full !== root && !full.startsWith(prefix)) return null;
-  return full;
-}
-
-/** true, если `abs` лежит внутри `root` (сам root включительно). */
-function isInsideRoot(root: string, abs: string): boolean {
-  return abs === root || abs.startsWith(root.endsWith(sep) ? root : root + sep);
-}
-
-/** Резолв запрошенного пути: абсолютный — как есть, относительный — от `root`. */
-function resolveAgainstRoot(root: string, p: string): string {
-  const trimmed = (p || '').trim();
-  if (!trimmed) return root;
-  return isAbsolute(trimmed) ? normalize(trimmed) : resolve(root, trimmed);
-}
-
-/** true, если путь запрещён политикой защищённых путей (`checkPath` → deny). */
-function isPathDenied(abs: string, cwd: string, policy: ProtectedPathsPolicy): boolean {
-  return checkPath(abs, cwd, policy).action === 'deny';
-}
-
-/**
- * Разобранный диапазон байтов (`Range: bytes=…`).
- *
- * - `none` — заголовка нет/он неразборчив → сервер отдаёт файл целиком (200);
- * - `range` — диапазон в границах файла → `206 Partial Content`;
- * - `unsatisfiable` — диапазон за пределами файла → `416`.
- */
-type ByteRange =
-  | { kind: 'none' }
-  | { kind: 'range'; start: number; end: number }
-  | { kind: 'unsatisfiable' };
-
-/**
- * Разобрать заголовок `Range: bytes=…`.
- *
- * Поддерживаются `bytes=start-end`, `bytes=start-` (до конца файла) и
- * `bytes=-suffix` (последние N байт). Неразборчивый заголовок (в т.ч.
- * несколько диапазонов через запятую) игнорируется — файл отдаётся целиком.
- */
-function parseByteRange(header: string | undefined, size: number): ByteRange {
-  if (!header) return { kind: 'none' };
-  const match = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
-  if (!match) return { kind: 'none' };
-  const startRaw = match[1] ?? '';
-  const endRaw = match[2] ?? '';
-  if (startRaw === '' && endRaw === '') return { kind: 'none' };
-  if (size === 0) return { kind: 'unsatisfiable' };
-
-  if (startRaw === '') {
-    // `bytes=-suffix` — последние N байт файла.
-    const suffix = Number(endRaw);
-    if (!Number.isFinite(suffix) || suffix <= 0) return { kind: 'none' };
-    return { kind: 'range', start: Math.max(0, size - suffix), end: size - 1 };
-  }
-
-  const start = Number(startRaw);
-  if (!Number.isFinite(start)) return { kind: 'none' };
-  if (start >= size) return { kind: 'unsatisfiable' };
-  if (endRaw === '') return { kind: 'range', start, end: size - 1 };
-
-  const end = Number(endRaw);
-  if (!Number.isFinite(end)) return { kind: 'none' };
-  if (end < start) return { kind: 'none' };
-  return { kind: 'range', start, end: Math.min(end, size - 1) };
-}
-
-/** ETag файла — по размеру и времени модификации (содержимое не хешируем). */
-function fileEtag(size: number, mtimeMs: number): string {
-  return `"${size}-${Math.floor(mtimeMs)}"`;
-}
-
-/**
- * Совпадение `If-None-Match` с вычисленным ETag (без учёта префикса `W/`).
- * `*` — совпадает с любым текущим представлением.
- */
-function etagMatches(header: string | undefined, etag: string): boolean {
-  if (!header) return false;
-  const tags = header.split(',').map((t) => t.trim()).filter((t) => t !== '');
-  if (tags.includes('*')) return true;
-  const strip = (t: string): string => (t.startsWith('W/') ? t.slice(2) : t);
-  const target = strip(etag);
-  return tags.some((t) => strip(t) === target);
-}
-
-/**
- * ADR-075 (managed): безопасный путь внутри workspace проекта (backend-семантика):
- * ведущие `/` срезаются, traversal за пределы workspace → `PATH_TRAVERSAL`.
- */
-function resolveSafeInWorkspace(workspace: string, requestedPath: string): string {
-  const normalizedRequest = normalize(requestedPath).replace(/^[/\\]+/, '');
-  const fullPath = resolve(workspace, normalizedRequest);
-
-  const rel = relative(workspace, fullPath);
-  if (rel.startsWith('..') || rel.startsWith(`${sep}..`)) {
-    throw fsError(FsErrorCode.PATH_TRAVERSAL, 'Попытка выхода за пределы workspace');
-  }
-  return fullPath;
-}
-
-/** Плоский (standalone/legacy) резолв: текущий core-контракт — только внутри root. */
-function resolveSafeInRoot(root: string, requestedPath: string): string {
-  const full = resolveSafe(root, requestedPath);
-  if (!full) throw fsError('FORBIDDEN', 'Доступ запрещён');
-  return full;
-}
-
-/**
- * Containment с учётом симлинков: после лексической проверки путь не должен
- * вести за пределы базы через симлинк (иначе `link -> /etc` внутри workspace
- * обходил бы каталог). Неразрешимый путь — fail-closed (как выход за пределы).
- */
-function assertRealContained(base: string, fullPath: string, projectAware: boolean): void {
-  if (isInsideReal(base, fullPath)) return;
-  if (projectAware) throw fsError(FsErrorCode.PATH_TRAVERSAL, 'Попытка выхода за пределы workspace');
-  throw fsError('FORBIDDEN', 'Доступ запрещён');
-}
-
-/** Резолв пути от базы: project-aware (workspace проекта) либо плоский root. */
-function resolveRequestedPath(base: string, requestedPath: string, projectAware: boolean): string {
-  const full = projectAware
-    ? resolveSafeInWorkspace(base, requestedPath)
-    : resolveSafeInRoot(base, requestedPath);
-  assertRealContained(base, full, projectAware);
-  return full;
 }
 
 /**
@@ -508,6 +396,7 @@ export function createFsRoutes(
   const getProjectWorkspace = opts.getProjectWorkspace;
   const requireProjectId = opts.requireProjectId === true;
   const authorizeProject = opts.authorizeProject;
+  const sessionScope = opts.sessionScope;
   const maxUploadBytes =
     opts.maxUploadBytes && opts.maxUploadBytes > 0
       ? Math.floor(opts.maxUploadBytes)
@@ -525,13 +414,19 @@ export function createFsRoutes(
       ? Math.floor(opts.maxListEntries)
       : MAX_FS_LIST_ENTRIES;
   const onFsChanged = opts.onFsChanged;
-  /** Уведомить сессии проекта об изменении workspace (только project-aware). */
+  /**
+   * Уведомить об изменении workspace: проект (канал проекта `project:<id>`) либо,
+   * для standalone-сессии без проекта, канал сессии (`projectId: null` + `sessionId`).
+   * Без проекта и без сессии адресовать некому — молчим.
+   */
   const notifyFsChanged = async (
     projectId: string | undefined,
     change: FsChangedChange,
+    sessionId?: string,
   ): Promise<void> => {
-    if (!projectId || !onFsChanged) return;
-    await onFsChanged(projectId, change);
+    if (!onFsChanged) return;
+    if (!projectId && !sessionId) return;
+    await onFsChanged(projectId ?? null, sessionId ? { ...change, sessionId } : change);
   };
 
   /** 413 `PAYLOAD_TOO_LARGE` — единый ответ на превышение лимита загрузки. */
@@ -563,9 +458,24 @@ export function createFsRoutes(
    * разрешён» (или это не service-key), иначе готовый `403 PROJECT_FORBIDDEN`.
    * Вызывается **первой** строкой обработчика: до `ensureProjectAccess` (RBAC),
    * до `getProjectWorkspace` и до гибридной пересылки.
+   *
+   * Отложить проверку на `sessionScope` (он проверит проект сессии до RBAC и ФС)
+   * можно только когда sessionScope **реально сконфигурирован** и `session_id`
+   * присутствует (query или тело POST) — иначе `session_id` игнорируется, и
+   * пропуск проекции был бы fail-open.
    */
-  const projectionDenied = (c: Context, projectId?: string): Response | undefined =>
-    checkServiceProjectProjection(c, projectId);
+  const projectionDenied = (
+    c: Context,
+    projectId?: string,
+    body?: Record<string, unknown> | FormData | null,
+    deferToSessionScope = true,
+  ): Response | undefined =>
+    deferToSessionScope &&
+    projectId === undefined &&
+    sessionScope !== undefined &&
+    readFsSessionId(c, body) !== undefined
+      ? undefined
+      : checkServiceProjectProjection(c, projectId);
 
   /** ADR-089 (P0): нет доступа к проекту → 403 `FORBIDDEN` (fail-closed). */
   const ensureProjectAccess = async (c: Context, projectId: string): Promise<void> => {
@@ -582,16 +492,31 @@ export function createFsRoutes(
   const resolveBase = async (
     c: Context,
     projectId: string | undefined,
-  ): Promise<{ base: string; projectAware: boolean }> => {
+    sessionId?: string,
+  ): Promise<{
+    base: string;
+    projectAware: boolean;
+    projectId: string | undefined;
+    sessionId: string | undefined;
+  }> => {
+    if (sessionId && sessionScope) {
+      const scoped = await sessionScope(c, sessionId, projectId);
+      return {
+        base: scoped.base,
+        projectAware: scoped.projectAware,
+        projectId: scoped.projectId ?? projectId,
+        sessionId,
+      };
+    }
     if (getProjectWorkspace && projectId) {
       await ensureProjectAccess(c, projectId);
       const dir = await getProjectWorkspace(projectId);
-      if (dir) return { base: dir, projectAware: true };
+      if (dir) return { base: dir, projectAware: true, projectId, sessionId: undefined };
       if (requireProjectId) throw fsError(FsErrorCode.WORKSPACE_NOT_SET, 'Workspace не задан для проекта');
-      return { base: root, projectAware: false };
+      return { base: root, projectAware: false, projectId, sessionId: undefined };
     }
     if (requireProjectId) throw fsError(FsErrorCode.PERMISSION_DENIED, 'project_id обязателен');
-    return { base: root, projectAware: false };
+    return { base: root, projectAware: false, projectId, sessionId: undefined };
   };
 
   /** Корень для новых `/workspace-root*`; без настроенного root — 500. */
@@ -625,7 +550,7 @@ export function createFsRoutes(
     }
 
     try {
-      const { base, projectAware } = await resolveBase(c, projectId);
+      const { base, projectAware } = await resolveBase(c, projectId, readFsSessionId(c));
       const path = c.req.query('path') || '';
       const includeHidden = c.req.query('includeHidden') === 'true';
       const maxDepth = parseMaxDepth(c.req.query('maxDepth'));
@@ -679,7 +604,7 @@ export function createFsRoutes(
     }
 
     try {
-      const { base, projectAware } = await resolveBase(c, projectId);
+      const { base, projectAware } = await resolveBase(c, projectId, readFsSessionId(c));
       const path = c.req.query('path') || '';
       if (projectAware && !path) {
         return c.json(validationError('Ожидается поле path'), 400);
@@ -732,7 +657,7 @@ export function createFsRoutes(
     const projectIdRaw = body?.projectId || body?.project_id;
     const projectId = typeof projectIdRaw === 'string' ? projectIdRaw : undefined;
     // ADR-052: проекция `allowedProjects` — до RBAC и до ФС/порта.
-    const denied = projectionDenied(c, projectId);
+    const denied = projectionDenied(c, projectId, body);
     if (denied) return denied;
     if (projectId && isRemoteRef(projectId)) {
       if (!remoteClient) return remoteUnavailable(c);
@@ -757,13 +682,14 @@ export function createFsRoutes(
         return c.json(validationError('Ожидаются поля path и content'), 400);
       }
 
-      const { base, projectAware } = await resolveBase(c, projectId);
+      const { base, projectAware, projectId: effectiveProjectId, sessionId } =
+        await resolveBase(c, projectId, readFsSessionId(c, body));
       const fullPath = resolveRequestedPath(base, path, projectAware);
 
       await mkdir(join(fullPath, '..'), { recursive: true }).catch(() => {});
       await writeFile(fullPath, content, 'utf-8');
       const s = await stat(fullPath);
-      await notifyFsChanged(projectId, { scope: 'file', paths: [path], op: 'write' });
+      await notifyFsChanged(effectiveProjectId, { scope: 'file', paths: [path], op: 'write' }, sessionId);
       return c.json({ path, content, size: s.size, encoding: 'utf-8' }, 200);
     } catch (err) {
       return fsErrorResponse(c, err);
@@ -787,7 +713,7 @@ export function createFsRoutes(
     const projectId = typeof projectIdField === 'string' ? projectIdField : undefined;
     // ADR-052: проекция `allowedProjects` — до RBAC и до ФС/порта (тело уже
     // прочитано: размер проверен выше, `project_id` берётся из multipart).
-    const denied = projectionDenied(c, projectId);
+    const denied = projectionDenied(c, projectId, formData);
     if (denied) return denied;
 
     // Ранняя проверка размера файла (`File.size`) — до `arrayBuffer()`.
@@ -827,7 +753,8 @@ export function createFsRoutes(
         return c.json(validationError('Файл не передан'), 400);
       }
 
-      const { base, projectAware } = await resolveBase(c, projectId);
+      const { base, projectAware, projectId: effectiveProjectId, sessionId } =
+        await resolveBase(c, projectId, readFsSessionId(c, formData));
       const targetDir = resolveRequestedPath(base, dirPath, projectAware);
 
       const rawName = (uploaded as { name?: string }).name;
@@ -852,7 +779,7 @@ export function createFsRoutes(
 
       await writeFile(targetPath, new Uint8Array(data));
       const uploadedPath = relative(base, targetPath);
-      await notifyFsChanged(projectId, { scope: 'file', paths: [uploadedPath], op: 'write' });
+      await notifyFsChanged(effectiveProjectId, { scope: 'file', paths: [uploadedPath], op: 'write' }, sessionId);
       return c.json({ path: uploadedPath, name: fileName }, 201);
     } catch (err) {
       return fsErrorResponse(c, err);
@@ -881,7 +808,7 @@ export function createFsRoutes(
     }
 
     try {
-      const { base, projectAware } = await resolveBase(c, projectId);
+      const { base, projectAware } = await resolveBase(c, projectId, readFsSessionId(c));
       const path = c.req.query('path') || '';
       if (projectAware && !path) {
         return c.json(validationError('Ожидается поле path'), 400);
@@ -946,7 +873,7 @@ export function createFsRoutes(
     }
 
     try {
-      const { base, projectAware } = await resolveBase(c, projectId);
+      const { base, projectAware } = await resolveBase(c, projectId, readFsSessionId(c));
       const path = c.req.query('path') || '';
       if (projectAware && !path) {
         return c.json(validationError('Ожидается поле path'), 400);
@@ -1065,7 +992,8 @@ export function createFsRoutes(
     }
 
     try {
-      const { base, projectAware } = await resolveBase(c, projectId);
+      const { base, projectAware, projectId: effectiveProjectId, sessionId } =
+        await resolveBase(c, projectId, readFsSessionId(c));
       const path = c.req.query('path') || '';
       if (projectAware && !path) {
         return c.json(validationError('Ожидается поле path'), 400);
@@ -1087,7 +1015,7 @@ export function createFsRoutes(
         await unlink(fullPath);
       }
 
-      await notifyFsChanged(projectId, { scope: 'file', paths: [path], op: 'delete' });
+      await notifyFsChanged(effectiveProjectId, { scope: 'file', paths: [path], op: 'delete' }, sessionId);
       return c.json({ deleted: true, path }, 200);
     } catch (err) {
       return fsErrorResponse(c, err);
@@ -1101,7 +1029,7 @@ export function createFsRoutes(
     const projectIdRaw = body?.projectId || body?.project_id;
     const projectId = typeof projectIdRaw === 'string' ? projectIdRaw : undefined;
     // ADR-052: проекция `allowedProjects` — до RBAC и до ФС/порта.
-    const denied = projectionDenied(c, projectId);
+    const denied = projectionDenied(c, projectId, body);
     if (denied) return denied;
     if (projectId && isRemoteRef(projectId)) {
       if (!remoteClient) return remoteUnavailable(c);
@@ -1121,7 +1049,8 @@ export function createFsRoutes(
         return c.json(validationError('Ожидается поле path'), 400);
       }
 
-      const { base, projectAware } = await resolveBase(c, projectId);
+      const { base, projectAware, projectId: effectiveProjectId, sessionId } =
+        await resolveBase(c, projectId, readFsSessionId(c, body));
       const fullPath = resolveRequestedPath(base, path, projectAware);
 
       const existing = await stat(fullPath).catch(() => null);
@@ -1136,7 +1065,7 @@ export function createFsRoutes(
       }
 
       await mkdir(fullPath, { recursive: true });
-      await notifyFsChanged(projectId, { scope: 'file', paths: [path], op: 'mkdir' });
+      await notifyFsChanged(effectiveProjectId, { scope: 'file', paths: [path], op: 'mkdir' }, sessionId);
       return c.json({ created: true, path }, 201);
     } catch (err) {
       return fsErrorResponse(c, err);
@@ -1155,9 +1084,9 @@ export function createFsRoutes(
 
     // ADR-052: проекция `allowedProjects` — на **обе** адреса переноса (источник
     // и цель): иначе ключ, ограниченный `p1`, копировал бы файлы в `p2`.
-    const sourceDenied = projectionDenied(c, projectId);
+    const sourceDenied = projectionDenied(c, projectId, body);
     if (sourceDenied) return sourceDenied;
-    const targetDenied = projectionDenied(c, targetProjectId);
+    const targetDenied = projectionDenied(c, targetProjectId, body);
     if (targetDenied) return targetDenied;
 
     const projectRemote = !!projectId && isRemoteRef(projectId);
@@ -1192,7 +1121,7 @@ export function createFsRoutes(
       }
 
       // База источника; при `targetProjectId` — база назначения (иначе та же).
-      const source = await resolveBase(c, projectId);
+      const source = await resolveBase(c, projectId, readFsSessionId(c, body));
       const target = targetProjectId ? await resolveBase(c, targetProjectId) : source;
       const fullSource = resolveRequestedPath(source.base, sourcePath, source.projectAware);
       const fullTarget = resolveRequestedPath(target.base, targetPath, target.projectAware);
@@ -1244,8 +1173,12 @@ export function createFsRoutes(
       }
       // ADR-118 §4: перенос/переименование — уведомляем источник и (при
       // межпроектном переносе) целевой проект.
-      await notifyFsChanged(projectId, { scope: 'file', op: 'move', from: sourcePath, to: targetPath });
-      if (targetProjectId && targetProjectId !== projectId) {
+      await notifyFsChanged(
+        source.projectId,
+        { scope: 'file', op: 'move', from: sourcePath, to: targetPath },
+        source.sessionId,
+      );
+      if (targetProjectId && targetProjectId !== (source.projectId ?? projectId)) {
         await notifyFsChanged(targetProjectId, { scope: 'file', op: 'move', from: sourcePath, to: targetPath });
       }
       return c.json({ moved: true, sourcePath, targetPath }, 200);
@@ -1261,8 +1194,9 @@ export function createFsRoutes(
 
     // ADR-052: корень workspace — общий для всех проектов, проектного адреса у
     // запроса нет: для ключа с непустым `allowedProjects` это fail-closed
-    // (иначе ограниченный ключ видел бы каталоги чужих проектов).
-    const denied = projectionDenied(c);
+    // (иначе ограниченный ключ видел бы каталоги чужих проектов). sessionScope
+    // здесь не применяется — `session_id` в query не даёт отложить проверку.
+    const denied = projectionDenied(c, undefined, undefined, false);
     if (denied) return denied;
 
     const wsRoot = workspacesRootOrError(c);
@@ -1304,7 +1238,7 @@ export function createFsRoutes(
 
     // ADR-052: корень workspace проекта не адресует — fail-closed для ключа с
     // непустым `allowedProjects` (см. `GET /workspace-root`).
-    const denied = projectionDenied(c);
+    const denied = projectionDenied(c, undefined, undefined, false);
     if (denied) return denied;
 
     const wsRoot = workspacesRootOrError(c);
@@ -1367,7 +1301,7 @@ export function createFsRoutes(
 
     // ADR-052: корень workspace проекта не адресует — fail-closed для ключа с
     // непустым `allowedProjects` (см. `GET /workspace-root`).
-    const denied = projectionDenied(c);
+    const denied = projectionDenied(c, undefined, undefined, false);
     if (denied) return denied;
 
     const wsRoot = workspacesRootOrError(c);

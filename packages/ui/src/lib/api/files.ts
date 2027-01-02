@@ -25,15 +25,26 @@ export interface RawFileProbe {
   message?: string
 }
 
+/**
+ * Параметр `session_id` (опционален): если задан, сервер резолвит пути от
+ * рабочего каталога сессии (`session.worktree.directory`, иначе workspace
+ * проекта). Применяется и к POST/DELETE-роутам — тоже в query.
+ */
+function sessionQuery(sessionId?: string): string {
+  return sessionId ? `?${new URLSearchParams({ session_id: sessionId }).toString()}` : ''
+}
+
 export const filesApi = {
-  // Файловая система (API v2 — /fs?project_id=&path=)
+  // Файловая система (API v2 — /fs?project_id=&path=&session_id=)
   async listDirectory(
     projectId: string,
     path?: string,
     includeHidden?: boolean,
     maxDepth?: number,
+    sessionId?: string,
   ): Promise<DirectoryListResult> {
     const params = new URLSearchParams({ project_id: projectId })
+    if (sessionId) params.set('session_id', sessionId)
     if (path) params.set('path', path)
     if (includeHidden) params.set('includeHidden', 'true')
     if (maxDepth) {
@@ -49,30 +60,47 @@ export const filesApi = {
    * файлов по пути), `limit` сервер клэмпит в 1..200 (по умолчанию 50).
    * Скрытые имена, `.git`/`node_modules`/`.worktrees` сервер пропускает.
    */
-  async searchFiles(projectId: string, q: string, limit?: number): Promise<FsSearchResponse> {
+  async searchFiles(
+    projectId: string,
+    q: string,
+    limit?: number,
+    sessionId?: string,
+  ): Promise<FsSearchResponse> {
     const params = new URLSearchParams({ project_id: projectId, q })
+    if (sessionId) params.set('session_id', sessionId)
     if (limit) params.set('limit', String(limit))
     return fetchJSON<FsSearchResponse>(`${BASE_URL}/fs/search?${params.toString()}`)
   },
 
-  async readFile(projectId: string, path: string): Promise<FileReadResult> {
+  async readFile(projectId: string, path: string, sessionId?: string): Promise<FileReadResult> {
     const params = new URLSearchParams({ project_id: projectId, path })
+    if (sessionId) params.set('session_id', sessionId)
     return fetchJSON<FileReadResult>(`${BASE_URL}/fs/read?${params.toString()}`)
   },
 
-  async writeFile(projectId: string, path: string, content: string): Promise<FileReadResult> {
-    return fetchJSON<FileReadResult>(`${BASE_URL}/fs/write`, {
+  async writeFile(
+    projectId: string,
+    path: string,
+    content: string,
+    sessionId?: string,
+  ): Promise<FileReadResult> {
+    return fetchJSON<FileReadResult>(`${BASE_URL}/fs/write${sessionQuery(sessionId)}`, {
       method: 'POST',
       body: JSON.stringify({ projectId, path, content }),
     })
   },
 
-  async uploadFile(projectId: string, dirPath: string, file: File): Promise<{ path: string; name: string }> {
+  async uploadFile(
+    projectId: string,
+    dirPath: string,
+    file: File,
+    sessionId?: string,
+  ): Promise<{ path: string; name: string }> {
     const formData = new FormData()
     formData.append('project_id', projectId)
     formData.append('path', dirPath)
     formData.append('file', file)
-    const response = await fetch(`${BASE_URL}/fs/upload`, {
+    const response = await fetch(`${BASE_URL}/fs/upload${sessionQuery(sessionId)}`, {
       method: 'POST',
       body: formData,
       credentials: 'include',
@@ -84,8 +112,9 @@ export const filesApi = {
     return response.json()
   },
 
-  downloadFile(projectId: string, path: string): string {
+  downloadFile(projectId: string, path: string, sessionId?: string): string {
     const params = new URLSearchParams({ project_id: projectId, path })
+    if (sessionId) params.set('session_id', sessionId)
     return `${BASE_URL}/fs/download?${params.toString()}`
   },
 
@@ -95,14 +124,16 @@ export const filesApi = {
    * HTML/код/текст сервер отдаёт как `attachment` — в `<img>`/`<iframe>` их не
    * ставим (XSS), для них — чтение через `readFile`.
    */
-  rawFileUrl(projectId: string, path: string): string {
+  rawFileUrl(projectId: string, path: string, sessionId?: string): string {
     const params = new URLSearchParams({ project_id: projectId, path })
+    if (sessionId) params.set('session_id', sessionId)
     return `${BASE_URL}/fs/raw?${params.toString()}`
   },
 
   /** Проверка предпросмотра без загрузки байтов (`HEAD /fs/raw`). */
-  async probeRawFile(projectId: string, path: string): Promise<RawFileProbe> {
+  async probeRawFile(projectId: string, path: string, sessionId?: string): Promise<RawFileProbe> {
     const params = new URLSearchParams({ project_id: projectId, path })
+    if (sessionId) params.set('session_id', sessionId)
     let response: Response
     try {
       response = await fetch(`${BASE_URL}/fs/raw?${params.toString()}`, {
@@ -157,15 +188,24 @@ export const filesApi = {
     }
   },
 
-  async createDirectory(projectId: string, path: string): Promise<{ created: boolean; path: string }> {
-    return fetchJSON(`${BASE_URL}/fs/mkdir`, {
+  async createDirectory(
+    projectId: string,
+    path: string,
+    sessionId?: string,
+  ): Promise<{ created: boolean; path: string }> {
+    return fetchJSON(`${BASE_URL}/fs/mkdir${sessionQuery(sessionId)}`, {
       method: 'POST',
       body: JSON.stringify({ projectId, path }),
     })
   },
 
-  async deleteEntry(projectId: string, path: string): Promise<{ deleted: boolean; path: string }> {
+  async deleteEntry(
+    projectId: string,
+    path: string,
+    sessionId?: string,
+  ): Promise<{ deleted: boolean; path: string }> {
     const params = new URLSearchParams({ project_id: projectId, path })
+    if (sessionId) params.set('session_id', sessionId)
     return fetchJSON(`${BASE_URL}/fs?${params.toString()}`, {
       method: 'DELETE',
     })
@@ -176,10 +216,11 @@ export const filesApi = {
     sourcePath: string,
     targetPath: string,
     targetProjectId?: string,
+    sessionId?: string,
   ): Promise<{ moved: boolean; sourcePath: string; targetPath: string }> {
     const body: Record<string, unknown> = { projectId, sourcePath, targetPath }
     if (targetProjectId) body.targetProjectId = targetProjectId
-    return fetchJSON(`${BASE_URL}/fs/move`, {
+    return fetchJSON(`${BASE_URL}/fs/move${sessionQuery(sessionId)}`, {
       method: 'POST',
       body: JSON.stringify(body),
     })

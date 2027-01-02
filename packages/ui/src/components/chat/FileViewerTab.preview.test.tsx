@@ -20,12 +20,14 @@ vi.mock('@/lib/i18n', () => ({
 const mocks = vi.hoisted(() => ({
   openTab: vi.fn(),
   readFile: vi.fn(),
+  // `sessionId` — третий аргумент: для session-вкладки он идёт в query.
   downloadFile: vi.fn(
-    (projectId: string, path: string) =>
-      `/api/v2/fs/download?project_id=${projectId}&path=${path}`,
+    (projectId: string, path: string, sessionId?: string) =>
+      `/api/v2/fs/download?project_id=${projectId}&path=${path}${sessionId ? `&session_id=${sessionId}` : ''}`,
   ),
   rawFileUrl: vi.fn(
-    (projectId: string, path: string) => `/api/v2/fs/raw?project_id=${projectId}&path=${path}`,
+    (projectId: string, path: string, sessionId?: string) =>
+      `/api/v2/fs/raw?project_id=${projectId}&path=${path}${sessionId ? `&session_id=${sessionId}` : ''}`,
   ),
   probeRawFile: vi.fn(),
 }))
@@ -123,12 +125,21 @@ async function render(node: React.ReactNode): Promise<HTMLElement> {
   return container
 }
 
-function fileTab(filePath: string, viewMode?: 'preview' | 'source' | 'diff'): CenterTab {
+function fileTab(
+  filePath: string,
+  viewMode?: 'preview' | 'source' | 'diff',
+  sessionId?: string,
+): CenterTab {
   return {
-    id: `tab-${filePath}`,
+    id: sessionId ? `file-s:${sessionId}/${filePath}` : `tab-${filePath}`,
     type: 'file-viewer',
     title: filePath.split('/').pop() ?? filePath,
-    data: { projectId: 'p1', filePath, ...(viewMode ? { viewMode } : {}) },
+    data: {
+      projectId: 'p1',
+      filePath,
+      ...(sessionId ? { sessionId } : {}),
+      ...(viewMode ? { viewMode } : {}),
+    },
   }
 }
 
@@ -610,5 +621,109 @@ describe('FileViewerTab — предпросмотр файла по семей�
     expect(container.textContent).toContain('file.tooLarge')
     expect(container.querySelector('[data-testid="html-preview"]')).toBeNull()
     expect(container.querySelector('a[download]')).not.toBeNull()
+  })
+})
+
+describe('FileViewerTab — session-scoped вкладка (worktree)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.readFile.mockResolvedValue({
+      path: 'README.md',
+      content: '# Заголовок\n\n![pic](pictures/cat.png)',
+      size: 42,
+      encoding: 'utf-8',
+    })
+    mocks.probeRawFile.mockResolvedValue({ ok: true, status: 200, size: 10 })
+    uiStoreMock.fileViewerWidth = 'column'
+  })
+
+  afterEach(async () => {
+    while (roots.length > 0) {
+      const { root, container } = roots.pop()!
+      await act(async () => {
+        root.unmount()
+      })
+      container.remove()
+    }
+  })
+
+  it('чтение, скачивание и ресурсы markdown идут с session_id', async () => {
+    const container = await render(<FileViewerTab tab={fileTab('docs/README.md', undefined, 's1')} />)
+    await act(async () => {})
+
+    expect(mocks.readFile).toHaveBeenCalledWith('p1', 'docs/README.md', 's1')
+    expect(mocks.downloadFile).toHaveBeenCalledWith('p1', 'docs/README.md', 's1')
+    const download = container.querySelector<HTMLAnchorElement>('[data-testid="file-download"]')
+    expect(download!.getAttribute('href')).toContain('session_id=s1')
+
+    // Относительная картинка markdown — тоже от рабочего каталога сессии.
+    const img = container.querySelector<HTMLImageElement>('.markdown-content img')
+    expect(img).not.toBeNull()
+    expect(img!.getAttribute('src')).toContain('/fs/raw')
+    expect(img!.getAttribute('src')).toContain('session_id=s1')
+  })
+
+  it('медиа: probeRawFile и rawFileUrl с session_id', async () => {
+    const container = await render(<FileViewerTab tab={fileTab('pictures/cat.png', undefined, 's1')} />)
+    await act(async () => {})
+
+    expect(mocks.probeRawFile).toHaveBeenCalledWith('p1', 'pictures/cat.png', 's1')
+    const img = container.querySelector('img') as HTMLImageElement | null
+    expect(img).not.toBeNull()
+    expect(img!.getAttribute('src')).toContain('session_id=s1')
+  })
+
+  it('ссылка на файл в markdown и «Редактировать» открывают session-вкладки', async () => {
+    mocks.readFile.mockResolvedValue({
+      path: 'docs/README.md',
+      content: '[файл](a.md)',
+      size: 10,
+      encoding: 'utf-8',
+    })
+
+    const container = await render(<FileViewerTab tab={fileTab('docs/README.md', undefined, 's1')} />)
+    await act(async () => {})
+
+    const link = container.querySelector<HTMLAnchorElement>('a[data-file-path]')
+    expect(link).not.toBeNull()
+    await act(async () => {
+      link!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    })
+    expect(mocks.openTab).toHaveBeenCalledWith({
+      id: 'file-s:s1/docs/a.md',
+      type: 'file-viewer',
+      title: 'a.md',
+      data: { projectId: 'p1', filePath: 'docs/a.md', sessionId: 's1' },
+    })
+
+    mocks.openTab.mockClear()
+    const edit = container.querySelector<HTMLElement>('[data-testid="file-edit"]')
+    expect(edit).not.toBeNull()
+    await act(async () => {
+      edit!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    expect(mocks.openTab).toHaveBeenCalledWith({
+      id: 'edit-s:s1/docs/README.md',
+      type: 'file-editor',
+      title: 'README.md',
+      data: { projectId: 'p1', filePath: 'docs/README.md', sessionId: 's1' },
+    })
+  })
+
+  it('переключатель «Изменения» (git-diff) для session-вкладки скрыт', async () => {
+    const container = await render(<FileViewerTab tab={fileTab('README.md', undefined, 's1')} />)
+    await act(async () => {})
+
+    expect(container.querySelector('[data-testid="file-view-mode-diff"]')).toBeNull()
+    expect(container.querySelector('[data-testid="file-view-mode-source"]')).not.toBeNull()
+  })
+
+  it('без sessionId: session_id в URL нет (прежнее поведение)', async () => {
+    const container = await render(<FileViewerTab tab={fileTab('pictures/cat.png')} />)
+    await act(async () => {})
+
+    const img = container.querySelector('img') as HTMLImageElement
+    expect(img.getAttribute('src')).toContain('/fs/raw')
+    expect(img.getAttribute('src')).not.toContain('session_id')
   })
 })

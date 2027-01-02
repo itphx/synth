@@ -40,6 +40,8 @@ import { dict as ruDict } from '@/lib/i18n/messages/ru'
 import { statFiles } from '@/lib/api/fsProbe'
 import { invalidateFileExistenceCache } from '@/lib/chat/fileExistence'
 import { useFilesStore } from '@/stores/filesStore'
+import { useSessionsStore } from '@/stores/sessionsStore'
+import type { SessionData } from '@/lib/api/sessions'
 import { useUIStore, type CenterTab } from '@/stores/useUIStore'
 import { CENTER_PANE_1 } from '@/stores/centerTabs'
 import { MarkdownContent } from './MarkdownContent'
@@ -52,6 +54,40 @@ const statMock = vi.mocked(statFiles)
 const EXISTING = new Set(['src/app.ts', 'docs/a.md'])
 
 const roots: Array<{ root: Root; container: HTMLElement }> = []
+
+function sessionFixture(id: string, projectId = 'p1', worktree = false): SessionData {
+  return {
+    id,
+    name: null,
+    user_id: null,
+    owner_id: null,
+    project_id: projectId,
+    pending_messages: [],
+    status: { blocked: null },
+    settings: {},
+    sticky_notes: [],
+    summarization_pending: false,
+    can_summarize: false,
+    input_tokens: 0,
+    output_tokens: 0,
+    total_tokens: 0,
+    cache_read_tokens: 0,
+    cache_write_tokens: 0,
+    reasoning_tokens: 0,
+    processor_running: null,
+    created_at: '',
+    updated_at: '',
+    worktree: worktree
+      ? {
+          worktree_id: `w-${id}`,
+          project_id: projectId,
+          repo_path: null,
+          directory: `/ws/.worktrees/${projectId}/${id}`,
+          branch: 'feature/x',
+        }
+      : null,
+  }
+}
 
 const chatTab = (id: string): CenterTab => ({
   id,
@@ -87,7 +123,7 @@ async function flush(): Promise<void> {
 
 async function renderMarkdown(
   content: string,
-  opts: { withProvider?: boolean; projectId?: string } = {},
+  opts: { withProvider?: boolean; projectId?: string; sessionId?: string } = {},
 ): Promise<HTMLElement> {
   const container = document.createElement('div')
   document.body.appendChild(container)
@@ -96,7 +132,7 @@ async function renderMarkdown(
   const withProvider = opts.withProvider !== false
   const tree = withProvider ? (
     <I18nProvider>
-      <ChatFileLinksProvider projectId={opts.projectId ?? 'p1'}>
+      <ChatFileLinksProvider projectId={opts.projectId ?? 'p1'} sessionId={opts.sessionId}>
         <MarkdownContent content={content} />
       </ChatFileLinksProvider>
     </I18nProvider>
@@ -131,6 +167,7 @@ beforeEach(() => {
   )
   invalidateFileExistenceCache()
   useFilesStore.setState({ revisionByProject: {}, fileRevisions: {} })
+  useSessionsStore.setState({ sessions: [] })
   resetUiStore()
 })
 
@@ -220,5 +257,54 @@ describe('MarkdownContent: кликабельные пути к файлам', (
     expect(container.querySelector('a[data-file-path]')).toBeNull()
     expect(container.textContent?.trim()).toBe('Открой src/app.ts')
     expect(statMock).not.toHaveBeenCalled()
+  })
+
+  it('worktree-сессия: statFiles с session_id, клик открывает вкладку с data.sessionId', async () => {
+    useSessionsStore.setState({ sessions: [sessionFixture('s1', 'p1', true)] })
+    const container = await renderMarkdown('Открой src/app.ts', { sessionId: 's1' })
+
+    // Проверка существования идёт по рабочему каталогу сессии (`session_id`).
+    expect(statMock).toHaveBeenCalled()
+    expect(statMock.mock.calls[0]![2]).toBe('s1')
+
+    const link = container.querySelector<HTMLAnchorElement>('a[data-file-path="src/app.ts"]')
+    expect(link).not.toBeNull()
+    await click(link!)
+
+    const s = useUIStore.getState()
+    const tabId = 'file-s:s1/src/app.ts'
+    expect(s.centerPanes[0]!.tabIds).toEqual(['chat-s1', tabId, 'b'])
+    expect(s.activeCenterTabId).toBe(tabId)
+    const tab = s.centerTabs.find((t) => t.id === tabId)
+    expect(tab).toBeDefined()
+    expect(tab!.preview).toBe(true)
+    expect(tab!.data).toMatchObject({
+      projectId: 'p1',
+      filePath: 'src/app.ts',
+      sessionId: 's1',
+    })
+    // Проектная вкладка того же пути не создаётся (нет коллизии).
+    expect(s.centerTabs.find((t) => t.id === 'file-p1/src/app.ts')).toBeUndefined()
+  })
+
+  it('сессия без worktree: statFiles без session_id, клик открывает проектную вкладку', async () => {
+    useSessionsStore.setState({ sessions: [sessionFixture('s1', 'p1', false)] })
+    const container = await renderMarkdown('Открой src/app.ts', { sessionId: 's1' })
+
+    // Обычная сессия: рабочий каталог — project.workspace, session_id не уходит.
+    expect(statMock).toHaveBeenCalled()
+    expect(statMock.mock.calls[0]![2]).toBeUndefined()
+
+    const link = container.querySelector<HTMLAnchorElement>('a[data-file-path="src/app.ts"]')
+    expect(link).not.toBeNull()
+    await click(link!)
+
+    const s = useUIStore.getState()
+    expect(s.centerPanes[0]!.tabIds).toEqual(['chat-s1', 'file-p1/src/app.ts', 'b'])
+    expect(s.activeCenterTabId).toBe('file-p1/src/app.ts')
+    const tab = s.centerTabs.find((t) => t.id === 'file-p1/src/app.ts')
+    expect(tab).toBeDefined()
+    expect(tab!.data).toMatchObject({ projectId: 'p1', filePath: 'src/app.ts' })
+    expect(tab!.data.sessionId).toBeUndefined()
   })
 })

@@ -15,6 +15,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { synthApi } from '@/lib/api/synthApi'
+import { useScopeSessionId } from '@/lib/sessionWorktree'
 import type { MentionFileEntry, MentionUserEntry } from '@/components/chat/MentionPopup'
 import { useFilesStore } from '@/stores/filesStore'
 
@@ -132,11 +133,18 @@ export function useChatMentionSearch(sessionId: string, query: string | null): C
   const current = snapshot && snapshot.sessionId === sessionId ? snapshot : null
   const projectId = current?.projectId ?? null
   const users = current?.users ?? []
+  // `session_id` — поиск по рабочему каталогу сессии, но только если сессия
+  // привязана к worktree; у обычной сессии каталог = `project.workspace`.
+  const scopedSessionId = useScopeSessionId(sessionId)
 
-  const search = useCallback((pid: string, text: string): void => {
+  const search = useCallback((pid: string, sid: string | undefined, text: string): void => {
     const seq = ++seqRef.current
     setLoading(true)
-    callSafe(() => synthApi.searchFiles(pid, text, MENTION_FILES_LIMIT)).then(
+    callSafe(() =>
+      sid
+        ? synthApi.searchFiles(pid, text, MENTION_FILES_LIMIT, sid)
+        : synthApi.searchFiles(pid, text, MENTION_FILES_LIMIT),
+    ).then(
       (result) => {
         if (seq !== seqRef.current) return
         setFiles((result.entries ?? []).map((entry) => ({ path: entry.path, label: entry.path })))
@@ -165,12 +173,15 @@ export function useChatMentionSearch(sessionId: string, query: string | null): C
     }
     if (!openRef.current) {
       openRef.current = true
-      search(projectId, query)
+      search(projectId, scopedSessionId, query)
       return
     }
-    const timer = setTimeout(() => search(projectId, query), MENTION_SEARCH_DEBOUNCE_MS)
+    const timer = setTimeout(
+      () => search(projectId, scopedSessionId, query),
+      MENTION_SEARCH_DEBOUNCE_MS,
+    )
     return () => clearTimeout(timer)
-  }, [sessionId, query, projectId, search])
+  }, [sessionId, scopedSessionId, query, projectId, search])
 
   // `fs.changed`: ревизия дерева проекта обновлена — при открытом пикере
   // перезапрашиваем файлы, чтобы список не устарел, пока человек выбирает.
@@ -184,8 +195,10 @@ export function useChatMentionSearch(sessionId: string, query: string | null): C
     if (!projectId || query === null) return
     // Тот же проект и новая ревизия дерева (`fs.changed`) — перезапрашиваем файлы.
     // Смена проекта уже сама вызывает поиск (открытие пикера/смена `projectId`).
-    if (prev && prev.pid === projectId && prev.rev !== revision) search(projectId, query)
-  }, [projectId, revision, query, search])
+    if (prev && prev.pid === projectId && prev.rev !== revision) {
+      search(projectId, scopedSessionId, query)
+    }
+  }, [projectId, sessionId, scopedSessionId, revision, query, search])
 
   return { users, files, projectId, loading }
 }

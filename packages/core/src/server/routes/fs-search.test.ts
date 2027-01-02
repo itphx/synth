@@ -10,6 +10,7 @@ import type { Context, Next } from 'hono';
 import type { FsSearchResponse, FsStatResponse } from '@itphx/synth-shared';
 import { createFsSearchRoutes } from './fs-search.js';
 import type { FsSearchRoutesOptions } from './fs-search.js';
+import { FsSearchIndex } from './fs-search-index.js';
 import { resolveProjectWorkspace } from '../fs-workspace.js';
 import type { AuthKit } from '../../auth/local.js';
 
@@ -349,5 +350,218 @@ describe('FS: поиск файлов и stat (fs-search)', () => {
     const res = await app.request('/api/v2/fs/search?project_id=p1');
     expect(res.status).toBe(200);
     expect(((await res.json()) as FsSearchResponse).entries.map((e) => e.path)).toEqual(VISIBLE);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 4. Кэш обхода (TTL, инвалидация, изоляция экземпляров, выключение)
+// ---------------------------------------------------------------------------
+
+describe('FS: кэш индекса поиска (fs-search-index)', () => {
+  let tmpDir: string;
+  let workspacesRoot: string;
+  let ws: string;
+
+  async function makeFile(base: string, rel: string): Promise<void> {
+    const full = join(base, rel);
+    await mkdir(dirname(full), { recursive: true });
+    await writeFile(full, 'x');
+  }
+
+  function makeCachedApp(opts: FsSearchRoutesOptions = {}): Hono {
+    const app = new Hono();
+    app.route(
+      '/api/v2/fs',
+      createFsSearchRoutes(createMockAuth(), workspacesRoot, {
+        requireProjectId: true,
+        authorizeProject: async () => true,
+        getProjectWorkspace: (projectId) => resolveProjectWorkspace(projectId, {
+          workspacesRoot,
+          getProject: async (id) => (id === 'p1' ? { workspace: 'ws' } : null),
+          outsideRootPolicy: () => 'deny',
+          strict: true,
+        }),
+        ...opts,
+      }),
+    );
+    return app;
+  }
+
+  beforeEach(async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), 'synth-fs-search-cache-'));
+    workspacesRoot = join(tmpDir, 'workspaces');
+    ws = join(workspacesRoot, 'ws');
+    await mkdir(ws, { recursive: true });
+    await makeFile(ws, 'a.txt');
+  });
+
+  afterEach(async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+  });
+
+  const paths = async (app: Hono, query = ''): Promise<string[]> => {
+    const res = await app.request(`/api/v2/fs/search?project_id=p1&q=${query}`);
+    expect(res.status).toBe(200);
+    return ((await res.json()) as FsSearchResponse).entries.map((e) => e.path);
+  };
+
+  it('кэш-hit: новый файл виден только после истечения TTL', async () => {
+    let clock = 1_000_000;
+    const app = makeCachedApp({ fsSearchCache: { now: () => clock, ttlMs: 1000 } });
+    expect(await paths(app)).toEqual(['a.txt']);
+
+    await makeFile(ws, 'b.txt');
+    // До TTL — старый результат из кэша (обход не повторялся).
+    expect(await paths(app)).toEqual(['a.txt']);
+
+    clock += 1000; // ровно TTL — запись истекла
+    expect(await paths(app)).toEqual(['a.txt', 'b.txt']);
+  });
+
+  it('инвалидация через subscribeFsChanged: проект и null-база', async () => {
+    const clock = 1_000_000;
+    let notify: ((change: { projectId: string | null }) => void) | undefined;
+    const app = makeCachedApp({
+      fsSearchCache: { now: () => clock, ttlMs: 60_000 },
+      subscribeFsChanged: (handler) => {
+        notify = handler;
+        return () => {};
+      },
+    });
+    expect(await paths(app)).toEqual(['a.txt']);
+
+    await makeFile(ws, 'b.txt');
+    expect(await paths(app)).toEqual(['a.txt']); // кэш ещё жив
+
+    notify?.({ projectId: 'p1' });
+    expect(await paths(app)).toEqual(['a.txt', 'b.txt']); // инвалидация проекта
+
+    // Чужой проект запись p1 не сбрасывает: кладём b2 и шлём p2.
+    await makeFile(ws, 'c.txt');
+    notify?.({ projectId: 'p2' });
+    expect(await paths(app)).toEqual(['a.txt', 'b.txt']);
+  });
+
+  it('нет утечки кэша между экземплярами фабрики', async () => {
+    const appA = makeCachedApp({ fsSearchCache: { now: () => 1_000_000, ttlMs: 60_000 } });
+    expect(await paths(appA)).toEqual(['a.txt']);
+
+    await makeFile(ws, 'b.txt');
+    const appB = makeCachedApp({ fsSearchCache: { now: () => 1_000_000, ttlMs: 60_000 } });
+    expect(await paths(appB)).toEqual(['a.txt', 'b.txt']); // свой кэш — свежий обход
+    expect(await paths(appA)).toEqual(['a.txt']); // кэш A не тронут
+  });
+
+  it('fsSearchCache: false — кэш выключен, файл виден сразу', async () => {
+    const app = makeCachedApp({ fsSearchCache: false });
+    expect(await paths(app)).toEqual(['a.txt']);
+    await makeFile(ws, 'b.txt');
+    expect(await paths(app)).toEqual(['a.txt', 'b.txt']);
+  });
+
+  it('q="" быстрый путь: порядок asc и лимит/truncated из кэша', async () => {
+    await makeFile(ws, 'm.txt');
+    await makeFile(ws, 'z.txt');
+    const app = makeCachedApp({ fsSearchCache: { now: () => 1_000_000, ttlMs: 60_000 } });
+    const res = await app.request('/api/v2/fs/search?project_id=p1&q=&limit=2');
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as FsSearchResponse;
+    expect(body.entries.map((e) => e.path)).toEqual(['a.txt', 'm.txt']);
+    expect(body.truncated).toBe(true);
+  });
+});
+
+describe('FS: FsSearchIndex (unit)', () => {
+  it('truncated-скан не кэшируется (повторный обход)', async () => {
+    const index = new FsSearchIndex({ now: () => 1000, ttlMs: 60_000 });
+    let scans = 0;
+    const scan = async () => {
+      scans += 1;
+      return { files: ['a.txt'], truncated: true };
+    };
+    const first = await index.getOrScan('/base', 'p1', scan);
+    const second = await index.getOrScan('/base', 'p1', scan);
+    expect(first).toEqual({ files: ['a.txt'], truncated: true });
+    expect(second).toEqual({ files: ['a.txt'], truncated: true });
+    expect(scans).toBe(2);
+    expect(index.size).toBe(0);
+  });
+
+  it('failed-скан (ошибка readdir) не кэшируется', async () => {
+    const index = new FsSearchIndex({ now: () => 1000, ttlMs: 60_000 });
+    let scans = 0;
+    const scan = async () => {
+      scans += 1;
+      return { files: ['a.txt'], truncated: false, failed: true };
+    };
+    await index.getOrScan('/base', 'p1', scan);
+    await index.getOrScan('/base', 'p1', scan);
+    expect(scans).toBe(2);
+    expect(index.size).toBe(0);
+  });
+
+  it('single-flight: параллельные запросы по одной базе — один обход', async () => {
+    const index = new FsSearchIndex({ now: () => 1000, ttlMs: 60_000 });
+    let scans = 0;
+    const scan = async () => {
+      scans += 1;
+      await new Promise((r) => setTimeout(r, 20));
+      return { files: ['b.txt', 'a.txt'], truncated: false };
+    };
+    const [r1, r2] = await Promise.all([
+      index.getOrScan('/base', 'p1', scan),
+      index.getOrScan('/base', 'p1', scan),
+    ]);
+    expect(scans).toBe(1);
+    expect(r1).toEqual({ files: ['a.txt', 'b.txt'], truncated: false });
+    expect(r2).toEqual(r1);
+  });
+
+  it('invalidateProject сбрасывает записи проекта (вкл. разные базы/worktree)', async () => {
+    const index = new FsSearchIndex({ now: () => 1000, ttlMs: 60_000 });
+    const scan = async () => ({ files: ['a.txt'], truncated: false });
+    await index.getOrScan('/ws-a', 'p1', scan);
+    await index.getOrScan('/worktree-a', 'p1', scan);
+    await index.getOrScan('/ws-b', 'p2', scan);
+    await index.getOrScan('/flat', null, scan);
+    expect(index.size).toBe(4);
+
+    index.invalidateProject('p1');
+    expect(index.size).toBe(2);
+    index.invalidateProject(null);
+    expect(index.size).toBe(1);
+  });
+
+  it('инвалидация во время скана не кэширует устаревший результат (эпоха базы)', async () => {
+    const index = new FsSearchIndex({ now: () => 1000, ttlMs: 60_000 });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let scans = 0;
+    const scan = async () => {
+      scans += 1;
+      const n = scans;
+      if (n === 1) await gate;
+      return { files: [`v${n}.txt`], truncated: false };
+    };
+
+    // Скан стартовал и ждёт gate; fs.changed (инвалидация) приходит в процессе.
+    const firstPromise = index.getOrScan('/base', 'p1', scan);
+    expect(scans).toBe(1);
+    index.invalidateProject('p1');
+    release();
+
+    // Результат вернулся вызывающему, но в кэш не попал.
+    expect(await firstPromise).toEqual({ files: ['v1.txt'], truncated: false });
+    expect(index.size).toBe(0);
+
+    // Следующий запрос пересканирует и уже кэширует свежий результат.
+    expect(await index.getOrScan('/base', 'p1', scan)).toEqual({
+      files: ['v2.txt'],
+      truncated: false,
+    });
+    expect(scans).toBe(2);
+    expect(index.size).toBe(1);
   });
 });

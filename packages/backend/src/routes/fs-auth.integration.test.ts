@@ -179,4 +179,42 @@ describe('ADR-089 (P0): авторизация /api/v2/fs (IDOR, backend)', () =
       { path: 'missing.txt', exists: false, isFile: false, kind: null },
     ]);
   });
+
+  it('VIEWER: HEAD/GET чтения → 200, мутация POST → 403 (HEAD — это чтение)', async () => {
+    const viewerProject = await createProject('viewer-project', ADMIN_KEY);
+    expect((await write(ADMIN_KEY, viewerProject, 'note.txt', 'viewer-readable')).status).toBe(200);
+    // developer — участник проекта с ролью viewer (чтение без мутаций).
+    const patched = await req(
+      `/api/v2/projects/${viewerProject}`,
+      json({ members: { developer: 'viewer' } }, 'PUT'),
+      ADMIN_KEY,
+    );
+    expect(patched.status).toBe(200);
+
+    const getRaw = await req(
+      `/api/v2/fs/raw?project_id=${viewerProject}&path=note.txt`,
+      {},
+      USER_KEY,
+    );
+    expect(getRaw.status).toBe(200);
+
+    const headRaw = await req(
+      `/api/v2/fs/raw?project_id=${viewerProject}&path=note.txt`,
+      { method: 'HEAD' },
+      USER_KEY,
+    );
+    expect(headRaw.status).toBe(200);
+    expect(headRaw.headers.get('content-length')).toBe(String('viewer-readable'.length));
+
+    const read = await req(
+      `/api/v2/fs/read?project_id=${viewerProject}&path=note.txt`,
+      {},
+      USER_KEY,
+    );
+    expect(read.status).toBe(200);
+
+    const denied = await write(USER_KEY, viewerProject, 'nope.txt', 'x');
+    expect(denied.status).toBe(403);
+    expect(((await denied.json()) as { error: { code: string } }).error.code).toBe('FORBIDDEN');
+  });
 });

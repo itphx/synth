@@ -13,7 +13,8 @@ import {
   DEFAULT_AGENT_ID, RateLimiter,
   resolveAgentRoleAlias,
   getPublicOpenApiDocument,
-  createFsRoutes, createFsSearchRoutes, createGitRoutes, createSshKeyRoutes, createAgentSshKeyRoutes,
+  createFsRoutes, createFsSearchRoutes, createSessionFsScope, createSessionAccessPredicate,
+  createGitRoutes, createSshKeyRoutes, createAgentSshKeyRoutes,
   createEventRoutes, createSchedulerRoutes, createServiceKeyRoutes, createWebhookRoutes,
   // PROP-141 (этап 5, B-2): HTTP-контур таймеров и будильников.
   createTimerRoutes,
@@ -705,13 +706,16 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
     },
   ));
 
-  /** RBAC ФС-роутов по HTTP-методу: чтение — canRead, мутации — canEditContent. */
+  /** RBAC ФС-роутов по HTTP-методу: чтение (GET/HEAD) — canRead, мутации — canEditContent. */
   const fsAuthorizeProject = async (c: Context, projectId: string): Promise<boolean> => {
     const user = await auth.getCurrentUser(c);
     if (!user) return false;
     const project = await projectStore.load(projectId);
     if (!project) return false;
-    return c.req.method === 'GET'
+    // HEAD — probe без тела (fsProbe/raw): тот же доступ, что у GET (как
+    // `accessKindOf` в session-scope, иначе VIEWER получал 403 на HEAD при 200 на GET).
+    const method = c.req.method.toUpperCase();
+    return method === 'GET' || method === 'HEAD'
       ? projectAccess.canReadProject(c, project, user.id)
       : projectAccess.canEditProjectContent(c, project, user.id);
   };
@@ -722,6 +726,45 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
       getProject: (id) => projectStore.load(id),
       outsideRootPolicy: () => 'deny',
       strict: true,
+    });
+  // ADR-114: session-scoped база ФС-роутов (`session_id` → worktree сессии →
+  // workspace проекта). Доступ — те же правила, что у prefix-guard сессий,
+  // проекция service-key — до RBAC и до ФС.
+  const fsSessionScope = createSessionFsScope({
+    getSessionMeta: (id) => sessionManager.getSessionMeta(id),
+    resolveUserId: async (c) => (await auth.getCurrentUser(c))?.id ?? '',
+    isAllowed: createSessionAccessPredicate({
+      canAccess: (session, c, userId) =>
+        (session.ownerId ?? session.userId) === userId
+        || (typeof auth.isAdmin === 'function' && auth.isAdmin(c as never)),
+      resolveCanAccessExtra: async (session, c, userId, access) => {
+        if (!session.projectId) return false;
+        const project = await projectStore.load(session.projectId);
+        if (!project) return false;
+        return access === 'read'
+          ? projectAccess.canReadProject(c, project, userId)
+          : projectAccess.canEditProjectContent(c, project, userId);
+      },
+    }),
+    resolveElevated: (c) =>
+      (typeof auth.isAdmin === 'function' && auth.isAdmin(c as never))
+      || (typeof auth.hasRole === 'function' && auth.hasRole(c as never, 'LEAD')),
+    authorizeProject: fsAuthorizeProject,
+    getProjectWorkspace: fsProjectWorkspace,
+    workspacesRoot: config.workspacesRoot,
+    fallbackRoot: defaultWorkingDir,
+    requireProjectId: true,
+  });
+  // Инвалидация кэша поиска по `fs.changed` (событие идёт в канал проекта).
+  const subscribeFsSearchInvalidation = (
+    handler: (change: { projectId: string | null }) => void,
+  ): (() => void) =>
+    eventBus.subscribeAll((event) => {
+      if (event.type !== 'fs.changed') return;
+      // Событие без `project_id` (сессия без проекта / старый формат) —
+      // инвалидируем записи с `projectId=null` (плоский root/fallback).
+      const pid = event.data?.project_id;
+      handler({ projectId: typeof pid === 'string' && pid ? pid : null });
     });
 
   // FS routes (ADR-075): core-фабрика, managed поверх workspace проекта.
@@ -748,6 +791,7 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
     maxPreviewBytes: config.maxPreviewBytes,
     authorizeProject: fsAuthorizeProject,
     getProjectWorkspace: fsProjectWorkspace,
+    sessionScope: fsSessionScope,
     // ADR-162: HTTP-мутация workspace — одна публикация `fs.changed` в канал проекта.
     onFsChanged: async (projectId, change) => {
       publishProjectFsChanged(eventBus, projectId, change);
@@ -760,6 +804,8 @@ export function mountBackendRoutes(app: Hono, auth: AuthKit, ctx: BackendRoutesC
     requireProjectId: true,
     authorizeProject: fsAuthorizeProject,
     getProjectWorkspace: fsProjectWorkspace,
+    sessionScope: fsSessionScope,
+    subscribeFsChanged: subscribeFsSearchInvalidation,
   }));
 
   // Providers routes

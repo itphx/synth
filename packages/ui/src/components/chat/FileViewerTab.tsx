@@ -176,6 +176,8 @@ export function FileViewerTab({ tab }: FileViewerTabProps) {
 
   const projectId = tab.data.projectId
   const filePath = tab.data.filePath
+  // Session-scoped вкладка: путь читается от рабочего каталога сессии (`session_id`).
+  const sessionId = tab.data.sessionId
   const fileName = filePath ? fileNameOf(filePath) : ''
   const kind = filePath ? fileKind(filePath) : 'binary'
   // Медиа отдаётся inline через `/fs/raw`; текст/код/markdown/неизвестное — чтением.
@@ -206,12 +208,17 @@ export function FileViewerTab({ tab }: FileViewerTabProps) {
   const canShowText = !isMedia && !isBinary
   const showPreviewMode = canShowText && (isMarkdown || isHtml)
   const showSourceMode = canShowText
-  const showDiffMode = Boolean(projectId && filePath) && (statusRepos === undefined || gitTarget !== null)
+  // Diff-режим — только для проектных вкладок: git-роуты сессий не знают
+  // (worktree-вкладка остаётся без переключателя «Изменения»).
+  const showDiffMode =
+    Boolean(projectId && filePath) && !sessionId &&
+    (statusRepos === undefined || gitTarget !== null)
 
   const requestedMode = parseFileViewMode(tab.data.viewMode)
   const fallbackMode = defaultFileViewMode(kind)
   const viewMode: FileViewMode = (() => {
     if (!requestedMode) return fallbackMode
+    if (requestedMode === 'diff' && sessionId) return fallbackMode
     if (requestedMode === 'preview' && !showPreviewMode) {
       return showSourceMode ? 'source' : fallbackMode
     }
@@ -286,9 +293,9 @@ export function FileViewerTab({ tab }: FileViewerTabProps) {
     (target: string): string | null => {
       if (!projectId) return null
       const resolved = resolveRelativePath(assetDir, target)
-      return resolved ? synthApi.rawFileUrl(projectId, resolved) : null
+      return resolved ? synthApi.rawFileUrl(projectId, resolved, sessionId) : null
     },
-    [assetDir, projectId],
+    [assetDir, projectId, sessionId],
   )
   // Ссылка на файл проекта (`data-file-path` из markdown) открывает вкладку —
   // как клик по файлу в дереве. Параметры `href="#"` — чтобы остаться в SPA.
@@ -305,15 +312,15 @@ export function FileViewerTab({ tab }: FileViewerTabProps) {
       // документа; выход выше корня workspace даёт `null` — тихий no-op.
       const path = resolveRelativePath(assetDir, assetPath)
       if (!path) return
-      openFileTab(openTab, { projectId, filePath: path })
+      openFileTab(openTab, { projectId, filePath: path, sessionId })
     },
-    [assetDir, openTab, projectId],
+    [assetDir, openTab, projectId, sessionId],
   )
 
   const handleEdit = useCallback(() => {
     if (!projectId || !filePath) return
-    openFileEditorTab(openTab, { projectId, filePath })
-  }, [openTab, projectId, filePath])
+    openFileEditorTab(openTab, { projectId, filePath, sessionId })
+  }, [openTab, projectId, filePath, sessionId])
 
   useEffect(() => {
     setContent(null)
@@ -336,7 +343,7 @@ export function FileViewerTab({ tab }: FileViewerTabProps) {
       // Предпросмотр может быть отвергнут до загрузки байтов: 413 по
       // `storage.maxPreviewBytes`, 404/403. Показываем причину и «Скачать».
       synthApi
-        .probeRawFile(projectId, filePath)
+        .probeRawFile(projectId, filePath, sessionId)
         .then((probe) => {
           if (cancelled) return
           if (!probe.ok && probe.status !== 0) {
@@ -359,7 +366,7 @@ export function FileViewerTab({ tab }: FileViewerTabProps) {
     }
 
     synthApi
-      .readFile(projectId, filePath)
+      .readFile(projectId, filePath, sessionId)
       .then((result) => {
         if (cancelled) return
         if (result.encoding === 'binary') {
@@ -391,7 +398,7 @@ export function FileViewerTab({ tab }: FileViewerTabProps) {
     return () => {
       cancelled = true
     }
-  }, [projectId, filePath, isMedia, t])
+  }, [projectId, filePath, sessionId, isMedia, t])
 
   /** Панель: слева — режимы и действия (все с иконками), справа — подсказки. */
   const toolbar = (
@@ -472,7 +479,7 @@ export function FileViewerTab({ tab }: FileViewerTabProps) {
         )}
         {projectId && filePath && (
           <a
-            href={synthApi.downloadFile(projectId, filePath)}
+            href={synthApi.downloadFile(projectId, filePath, sessionId)}
             download={fileName}
             data-testid="file-download"
             title={t('file.download')}
@@ -527,7 +534,7 @@ export function FileViewerTab({ tab }: FileViewerTabProps) {
         )}
         {isMedia && projectId && filePath && (
           <a
-            href={synthApi.rawFileUrl(projectId, filePath)}
+            href={synthApi.rawFileUrl(projectId, filePath, sessionId)}
             target="_blank"
             rel="noopener noreferrer"
             className="text-xs text-muted-foreground hover:text-foreground"
@@ -689,7 +696,7 @@ export function FileViewerTab({ tab }: FileViewerTabProps) {
 
   // Медиа: inline-предпросмотр через `/fs/raw` (Range/ETag — на сервере).
   if (isMedia && projectId && filePath) {
-    const url = synthApi.rawFileUrl(projectId, filePath)
+    const url = synthApi.rawFileUrl(projectId, filePath, sessionId)
     const handleMediaError = () => setPreviewFailed(true)
     return (
       <div className={rootClass} data-testid="file-viewer-root">

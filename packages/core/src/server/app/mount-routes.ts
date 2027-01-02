@@ -20,7 +20,7 @@ import {
   // Переопределение лимитов проектных инструкций (`/projects/:id/instructions`).
   createProjectInstructionsRoutes,
   createProviderRoutes, createModelRoutes, createModelGroupRoutes, createAgentRoutes, createFsRoutes,
-  createFsSearchRoutes,
+  createFsSearchRoutes, createSessionFsScope, createSessionAccessPredicate,
   createGitRoutes, createSshKeyRoutes, createAgentSshKeyRoutes,
   createQueueRoutes, createMessageRoutes, createSettingsRoutes,
   createDictionaryRoutes, createMcpRoutes, createMcpRegistryRoutes, createEventRoutes, createSchedulerRoutes,
@@ -883,9 +883,40 @@ export function mountStandaloneRoutes(
 
   // FS (ADR-075: гарантированный корень workspace + мягкая политика путей вне root)
   // project-aware: с `project_id` база — workspace проекта (fallback на root/default).
+  // ADR-114: с `session_id` база — рабочий каталог сессии (worktree → workspace проекта).
+  const fsWorkspacesRoot = config.workspacesRoot ?? join(dataDir, 'workspaces');
+  const fsProjectWorkspace = (projectId: string): Promise<string | null> =>
+    resolveProjectWorkspace(projectId, {
+      workspacesRoot: fsWorkspacesRoot,
+      getProject: (id) => projectStore.load(id),
+      outsideRootPolicy: () => effectiveWorkspaceOutsideRootPolicy,
+      strict: false,
+    });
+  const fsSessionScope = createSessionFsScope({
+    getSessionMeta: (id) => sessionManager.getSessionMeta(id),
+    resolveUserId: async (c) => (await auth.getCurrentUser(c))?.id ?? LOCAL_USER_ID,
+    isAllowed: createSessionAccessPredicate({
+      localUserId: LOCAL_USER_ID,
+      ...(deps.localOwnerResolver ? { localOwnerResolver: deps.localOwnerResolver } : {}),
+    }),
+    getProjectWorkspace: fsProjectWorkspace,
+    workspacesRoot: fsWorkspacesRoot,
+    fallbackRoot: defaultWorkingDir,
+  });
+  // Инвалидация кэша поиска по `fs.changed` (событие идёт в канал проекта).
+  const subscribeFsSearchInvalidation = (
+    handler: (change: { projectId: string | null }) => void,
+  ): (() => void) =>
+    eventBus.subscribeAll((event) => {
+      if (event.type !== 'fs.changed') return;
+      // Событие без `project_id` (сессия без проекта / старый формат) —
+      // инвалидируем записи с `projectId=null` (плоский root/fallback).
+      const pid = event.data?.project_id;
+      handler({ projectId: typeof pid === 'string' && pid ? pid : null });
+    });
   app.route('/api/v2/fs', createFsRoutes(
     auth,
-    config.workspacesRoot ?? join(dataDir, 'workspaces'),
+    fsWorkspacesRoot,
     () => getClient(),
     {
       getOutsideRootPolicy: () => effectiveWorkspaceOutsideRootPolicy,
@@ -896,12 +927,8 @@ export function mountStandaloneRoutes(
       maxReadBytes: config.maxReadBytes,
       // Лимит предпросмотра файла (GET /raw): config/env (resolveMaxPreviewBytes).
       maxPreviewBytes: config.maxPreviewBytes,
-      getProjectWorkspace: (projectId) => resolveProjectWorkspace(projectId, {
-        workspacesRoot: config.workspacesRoot ?? join(dataDir, 'workspaces'),
-        getProject: (id) => projectStore.load(id),
-        outsideRootPolicy: () => effectiveWorkspaceOutsideRootPolicy,
-        strict: false,
-      }),
+      getProjectWorkspace: fsProjectWorkspace,
+      sessionScope: fsSessionScope,
       // ADR-162: HTTP-мутация workspace — одна публикация `fs.changed` в канал
       // проекта (payload как у мутирующих тулов, source аддитивен).
       onFsChanged: async (projectId, change) => {
@@ -913,14 +940,11 @@ export function mountStandaloneRoutes(
   // FS-поиск и пакетная проверка путей (отдельная фабрика: `fs.ts` на потолке
   // размера) — тот же project-aware контракт и workspace-резолвер, что выше.
   app.route('/api/v2/fs', createFsSearchRoutes(
-    auth, config.workspacesRoot ?? join(dataDir, 'workspaces'),
+    auth, fsWorkspacesRoot,
     {
-      getProjectWorkspace: (projectId) => resolveProjectWorkspace(projectId, {
-        workspacesRoot: config.workspacesRoot ?? join(dataDir, 'workspaces'),
-        getProject: (id) => projectStore.load(id),
-        outsideRootPolicy: () => effectiveWorkspaceOutsideRootPolicy,
-        strict: false,
-      }),
+      getProjectWorkspace: fsProjectWorkspace,
+      sessionScope: fsSessionScope,
+      subscribeFsChanged: subscribeFsSearchInvalidation,
     },
   ));
 

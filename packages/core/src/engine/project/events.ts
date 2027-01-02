@@ -37,6 +37,12 @@ export interface ProjectFsChangedInput {
   op?: 'write' | 'delete' | 'mkdir' | 'move';
   from?: string;
   to?: string;
+  /**
+   * Сессия, в рабочем каталоге которой (worktree, ADR-114) произошла мутация:
+   * добавляется в payload как `session_id` (UI-диспетчер разбирает его для
+   * live-хвоста «Файлы»). Не задан — payload как прежде.
+   */
+  sessionId?: string;
 }
 
 /**
@@ -82,17 +88,25 @@ export function publishProjectChanged(
 }
 
 /**
- * Опубликовать `fs.changed` от HTTP-мутации workspace в канал проекта
- * (ADR-162). Payload — тот же, что у мутирующих тулов, `source: 'http'`.
+ * Опубликовать `fs.changed` от HTTP-мутации workspace (ADR-162). Payload — тот
+ * же, что у мутирующих тулов, `source: 'http'`.
+ *
+ * Адрес зависит от скоупа сущности (ADR-162, ADR-114): проект — канал проекта
+ * `project:<id>` (один адрес на все клиенты проекта); сессия без проекта
+ * (`projectId === null`) — канал сессии, как публикация движка (`publishFsChange`).
+ * Без проекта и без `sessionId` адресовать некому — no-op.
  */
 export function publishProjectFsChanged(
   eventBus: ProjectEventPublisherLike | undefined,
-  projectId: string,
+  projectId: string | null,
   change: ProjectFsChangedInput,
 ): void {
-  if (!eventBus || !projectId) return;
-  eventBus.publish(projectEventChannel(projectId), 'fs.changed', {
+  if (!eventBus) return;
+  const channel = projectId ? projectEventChannel(projectId) : change.sessionId;
+  if (!channel) return;
+  eventBus.publish(channel, 'fs.changed', {
     project_id: projectId,
+    ...(change.sessionId ? { session_id: change.sessionId } : {}),
     scope: change.scope,
     ...(change.paths ? { paths: change.paths } : {}),
     ...(change.op ? { op: change.op } : {}),

@@ -78,7 +78,7 @@ interface FilesStore {
   loadFileTree: (projectId: string, path?: string) => Promise<void>
   loadSubDirectory: (projectId: string, dirPath: string) => Promise<void>
   readFileContent: (projectId: string, path: string) => Promise<string | null>
-  writeFile: (projectId: string, path: string, content: string) => Promise<boolean>
+  writeFile: (projectId: string, path: string, content: string, sessionId?: string) => Promise<boolean>
   uploadFile: (projectId: string, dirPath: string, file: File) => Promise<boolean>
   createDirectory: (projectId: string, path: string) => Promise<boolean>
   createFile: (projectId: string, path: string) => Promise<boolean>
@@ -355,9 +355,11 @@ export const useFilesStore = create<FilesStore>()(
           }
         },
 
-        writeFile: async (projectId, path, content) => {
+        writeFile: async (projectId, path, content, sessionId) => {
           try {
-            await synthApi.writeFile(projectId, path, content)
+            // Сессионная запись идёт в рабочий каталог сессии (`session_id` в query).
+            if (sessionId) await synthApi.writeFile(projectId, path, content, sessionId)
+            else await synthApi.writeFile(projectId, path, content)
             return true
           } catch (e) {
             set({ error: (e as Error).message })

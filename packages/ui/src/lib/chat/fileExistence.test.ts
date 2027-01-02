@@ -134,6 +134,113 @@ describe('fileExistence — ensureFileExistence', () => {
   })
 })
 
+describe('fileExistence — session-scoped кэш (worktree)', () => {
+  it('statFiles получает session_id, кэш сессии раздельный с проектным', async () => {
+    statMock.mockImplementation(async (_projectId, paths, sessionId) =>
+      paths.map((path) => ({
+        path,
+        exists: sessionId !== 's1',
+        isFile: sessionId !== 's1',
+        kind: null,
+      })),
+    )
+
+    const projectExisting = await ensureFileExistence('p1', ['src/app.ts'])
+    expect(projectExisting.has('src/app.ts')).toBe(true)
+    expect(statMock.mock.calls[0]![2]).toBeUndefined()
+
+    // Сессия того же проекта и того же пути: свой запрос и свой ответ.
+    const sessionExisting = await ensureFileExistence('p1', ['src/app.ts'], 's1')
+    expect(statMock).toHaveBeenCalledTimes(2)
+    expect(statMock.mock.calls[1]![2]).toBe('s1')
+    expect(sessionExisting.size).toBe(0)
+
+    // Оба кэша живут раздельно: повторные вызовы в сеть не ходят.
+    expect((await ensureFileExistence('p1', ['src/app.ts'])).has('src/app.ts')).toBe(true)
+    expect((await ensureFileExistence('p1', ['src/app.ts'], 's1')).size).toBe(0)
+    expect(statMock).toHaveBeenCalledTimes(2)
+
+    // Явная инвалидация конкретной сессии сбрасывает только её кэш.
+    invalidateFileExistenceCache('p1', 's1')
+    await ensureFileExistence('p1', ['src/app.ts'], 's1')
+    expect(statMock).toHaveBeenCalledTimes(3)
+    await ensureFileExistence('p1', ['src/app.ts'])
+    expect(statMock).toHaveBeenCalledTimes(3)
+  })
+
+  it('префиксы ключей: sessionId, совпадающий с projectId, не сталкивается с проектным кэшем', async () => {
+    respond(new Set(['src/app.ts']))
+
+    await ensureFileExistence('s1', ['src/app.ts']) // p:s1
+    expect(statMock).toHaveBeenCalledTimes(1)
+    await ensureFileExistence('p1', ['src/app.ts'], 's1') // s:s1
+    expect(statMock).toHaveBeenCalledTimes(2)
+
+    // Обе записи живут раздельно — повторные вызовы в сеть не ходят.
+    await ensureFileExistence('s1', ['src/app.ts'])
+    await ensureFileExistence('p1', ['src/app.ts'], 's1')
+    expect(statMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('инвалидация проекта сбрасывает и проектный кэш, и session-записи этого проекта', async () => {
+    respond(new Set(['a.ts']))
+    await ensureFileExistence('p1', ['a.ts'])
+    await ensureFileExistence('p1', ['a.ts'], 's1')
+    await ensureFileExistence('p1', ['a.ts'], 's2')
+    await ensureFileExistence('p2', ['a.ts'], 's3')
+    expect(statMock).toHaveBeenCalledTimes(4)
+
+    invalidateFileExistenceCache('p1')
+
+    // Сессия чужого проекта не сброшена.
+    await ensureFileExistence('p2', ['a.ts'], 's3')
+    expect(statMock).toHaveBeenCalledTimes(4)
+    // Проектная запись и обе session-записи p1 перепроверены.
+    await ensureFileExistence('p1', ['a.ts'])
+    expect(statMock).toHaveBeenCalledTimes(5)
+    await ensureFileExistence('p1', ['a.ts'], 's1')
+    expect(statMock).toHaveBeenCalledTimes(6)
+    await ensureFileExistence('p1', ['a.ts'], 's2')
+    expect(statMock).toHaveBeenCalledTimes(7)
+  })
+
+  it('инвалидация конкретной сессии без указания проекта чистит только её', async () => {
+    respond(new Set(['a.ts']))
+    await ensureFileExistence('p1', ['a.ts'])
+    await ensureFileExistence('p1', ['a.ts'], 's1')
+    await ensureFileExistence('p1', ['a.ts'], 's2')
+    expect(statMock).toHaveBeenCalledTimes(3)
+
+    invalidateFileExistenceCache(undefined, 's1')
+
+    await ensureFileExistence('p1', ['a.ts'])
+    await ensureFileExistence('p1', ['a.ts'], 's2')
+    expect(statMock).toHaveBeenCalledTimes(3)
+    await ensureFileExistence('p1', ['a.ts'], 's1')
+    expect(statMock).toHaveBeenCalledTimes(4)
+  })
+
+  it('лимит кэша: не больше 32 записей, вытесняется самая давно использованная (LRU)', async () => {
+    respond(new Set(['a.ts']))
+    for (let i = 0; i < 32; i += 1) {
+      await ensureFileExistence(`p${i}`, ['a.ts'])
+    }
+    expect(statMock).toHaveBeenCalledTimes(32)
+
+    // Освежаем p0 — самой старой становится p1.
+    await ensureFileExistence('p0', ['a.ts'])
+    expect(statMock).toHaveBeenCalledTimes(32)
+
+    // 33-я запись вытесняет p1, p0 остаётся в кэше.
+    await ensureFileExistence('p32', ['a.ts'])
+    expect(statMock).toHaveBeenCalledTimes(33)
+    await ensureFileExistence('p0', ['a.ts'])
+    expect(statMock).toHaveBeenCalledTimes(33)
+    await ensureFileExistence('p1', ['a.ts'])
+    expect(statMock).toHaveBeenCalledTimes(34)
+  })
+})
+
 describe('fileExistence — инвалидация', () => {
   it('явная инвалидация проекта сбрасывает его кэш', async () => {
     respond(new Set(['src/app.ts']))

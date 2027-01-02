@@ -18,7 +18,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { projectEventChannel } from '@itphx/synth-shared';
-import type { BusEvent } from '@itphx/synth-shared';
+import type { BusEvent, FsSearchResponse } from '@itphx/synth-shared';
 import { createStandaloneApp } from './app.js';
 import { closeTestServer } from '../test-helpers/close-server.js';
 
@@ -135,5 +135,48 @@ describe('standalone: fs.changed доходит до архивных сесси
 
     expect(channelsWithFsChanged(mine)).toEqual([projectEventChannel(mine)]);
     expect(received.filter((e) => e.channel === projectEventChannel(foreignProject))).toHaveLength(0);
+  });
+
+  it('сессия без проекта: fs.changed идёт в канал сессии (payload.session_id, project_id:null) и инвалидирует индекс поиска', async () => {
+    const created = await req('/api/v2/sessions', {
+      method: 'POST',
+      body: { title: 'без проекта' },
+    });
+    expect(created.status).toBe(201);
+    const sessionId = ((await created.json()) as { id: string }).id;
+    handle.eventBus.subscribe(sessionId, (event) => {
+      received.push({ channel: sessionId, event });
+    });
+
+    // Прогреваем TTL-кэш поиска (база — fallback-каталог сессии, projectId=null).
+    const first = await req(`/api/v2/fs/search?session_id=${sessionId}&q=`);
+    expect(first.status).toBe(200);
+    const firstPaths = ((await first.json()) as FsSearchResponse).entries.map((e) => e.path);
+    expect(firstPaths).not.toContain('noproj.txt');
+
+    const write = await req(`/api/v2/fs/write?session_id=${sessionId}`, {
+      method: 'POST',
+      body: { path: 'noproj.txt', content: 'standalone' },
+    });
+    expect(write.status).toBe(200);
+
+    // UI-контракт совпадает с движком: канал сессии, payload.session_id, project_id:null.
+    const fsEvent = received.find((e) => e.event.type === 'fs.changed');
+    expect(fsEvent).toBeDefined();
+    expect(fsEvent?.channel).toBe(sessionId);
+    expect(fsEvent?.event.data).toEqual({
+      project_id: null,
+      session_id: sessionId,
+      scope: 'file',
+      paths: ['noproj.txt'],
+      op: 'write',
+      source: 'http',
+    });
+
+    // Событие с project_id:null сбрасывает записи индекса с projectId=null.
+    const fresh = await req(`/api/v2/fs/search?session_id=${sessionId}&q=`);
+    expect(
+      ((await fresh.json()) as FsSearchResponse).entries.map((e) => e.path),
+    ).toContain('noproj.txt');
   });
 });

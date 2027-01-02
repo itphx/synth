@@ -48,15 +48,60 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { ReferencesFilesSection } from './ReferencesFilesSection'
 import { useSessionFilesStore } from '@/stores/sessionFilesStore'
 import { useChatStore } from '@/stores/chatStore'
+import { useSessionsStore } from '@/stores/sessionsStore'
+import type { SessionData } from '@/lib/api/sessions'
 import { useUIStore } from '@/stores/useUIStore'
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const roots: Array<{ root: Root; container: HTMLElement }> = []
 
+function sessionFixture(id: string, projectId = 'p1', worktree = true): SessionData {
+  return {
+    id,
+    name: null,
+    user_id: null,
+    owner_id: null,
+    project_id: projectId,
+    pending_messages: [],
+    status: { blocked: null },
+    settings: {},
+    sticky_notes: [],
+    summarization_pending: false,
+    can_summarize: false,
+    input_tokens: 0,
+    output_tokens: 0,
+    total_tokens: 0,
+    cache_read_tokens: 0,
+    cache_write_tokens: 0,
+    reasoning_tokens: 0,
+    processor_running: null,
+    created_at: '',
+    updated_at: '',
+    worktree: worktree
+      ? {
+          worktree_id: `w-${id}`,
+          project_id: projectId,
+          repo_path: null,
+          directory: `/ws/.worktrees/${projectId}/${id}`,
+          branch: 'feature/x',
+        }
+      : null,
+  }
+}
+
 async function renderSection(
-  props: { sessionId?: string; projectId?: string | null; archived?: boolean } = {},
+  props: {
+    sessionId?: string
+    projectId?: string | null
+    archived?: boolean
+    worktree?: boolean
+  } = {},
 ): Promise<HTMLElement> {
+  const sessionId = props.sessionId ?? 's1'
+  useSessionsStore.setState({
+    sessions: [sessionFixture(sessionId, 'p1', props.worktree !== false)],
+  })
   useI18nStore.setState({ locale: 'en', dictionary: enDict, loadingLocale: null })
   const container = document.createElement('div')
   document.body.appendChild(container)
@@ -67,7 +112,7 @@ async function renderSection(
       <I18nProvider>
         <TooltipProvider>
           <ReferencesFilesSection
-            sessionId={props.sessionId ?? 's1'}
+            sessionId={sessionId}
             projectId={props.projectId === undefined ? 'p1' : props.projectId}
             archived={props.archived}
           />
@@ -193,10 +238,12 @@ describe('ReferencesFilesSection — открытие файла', () => {
       open!.click()
     })
 
-    const tab = useUIStore.getState().centerTabs.find((t) => t.id === 'file-p1/src/app.ts')
+    const tab = useUIStore.getState().centerTabs.find((t) => t.id === 'file-s:s1/src/app.ts')
     expect(tab).toBeTruthy()
     expect(tab!.type).toBe('file-viewer')
     expect(tab!.preview).toBe(true)
+    // Вкладка session-scoped: путь читается от рабочего каталога сессии.
+    expect(tab!.data.sessionId).toBe('s1')
   })
 
   it('клик по пути в карточке тоже открывает файл', async () => {
@@ -208,8 +255,9 @@ describe('ReferencesFilesSection — открытие файла', () => {
       title!.click()
     })
 
-    const tab = useUIStore.getState().centerTabs.find((t) => t.id === 'file-p1/src/app.ts')
+    const tab = useUIStore.getState().centerTabs.find((t) => t.id === 'file-s:s1/src/app.ts')
     expect(tab?.preview).toBe(true)
+    expect(tab?.data.sessionId).toBe('s1')
   })
 
   it('архивная сессия: просмотр файла открывается (read-only не блокирует)', async () => {
@@ -221,8 +269,24 @@ describe('ReferencesFilesSection — открытие файла', () => {
     await act(async () => {
       open!.click()
     })
-    const tab = useUIStore.getState().centerTabs.find((t) => t.id === 'file-p1/src/app.ts')
+    const tab = useUIStore.getState().centerTabs.find((t) => t.id === 'file-s:s1/src/app.ts')
     expect(tab?.preview).toBe(true)
+  })
+
+  it('сессия без worktree: открывается проектная вкладка без sessionId', async () => {
+    const container = await renderSection({ worktree: false })
+    const open = byTestId(container, 'reference-file-src/app.ts-open')!
+    await act(async () => {
+      open.click()
+    })
+
+    const tabs = useUIStore.getState().centerTabs
+    const tab = tabs.find((t) => t.id === 'file-p1/src/app.ts')
+    expect(tab).toBeTruthy()
+    expect(tab!.type).toBe('file-viewer')
+    expect(tab!.preview).toBe(true)
+    expect(tab!.data.sessionId).toBeUndefined()
+    expect(tabs.find((t) => t.id.startsWith('file-s:'))).toBeUndefined()
   })
 
   it('без проекта открытие недоступно (действие выключено)', async () => {

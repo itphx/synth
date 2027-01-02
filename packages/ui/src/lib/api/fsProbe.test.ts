@@ -63,3 +63,23 @@ describe('lib/api/fsProbe — statFiles', () => {
     expect(entries).toHaveLength(1)
   })
 })
+
+describe('lib/api/fsProbe — statFiles с session_id', () => {
+  it('session_id уходит query-параметром; без него — прежний URL', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({ entries: [{ path: 'src/a.ts', exists: true, isFile: true, kind: null }] }),
+    )
+
+    await statFiles('p1', ['src/a.ts'], 's1')
+    const withSession = new URLSearchParams(
+      (fetchMock.mock.calls[0]![0] as string).split('?')[1]!,
+    )
+    expect(withSession.get('project_id')).toBe('p1')
+    expect(withSession.get('session_id')).toBe('s1')
+    expect(withSession.getAll('path')).toEqual(['src/a.ts'])
+
+    await statFiles('p1', ['src/a.ts'])
+    const params = new URLSearchParams((fetchMock.mock.calls[1]![0] as string).split('?')[1]!)
+    expect(params.has('session_id')).toBe(false)
+  })
+})

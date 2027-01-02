@@ -122,3 +122,59 @@ describe('lib/fileTabs — preview (одиночный/двойной клик)'
     )
   })
 })
+
+describe('lib/fileTabs — session-scoped вкладки (worktree)', () => {
+  it('id различает проектный и session-scoped варианты одного пути', () => {
+    expect(fileViewerTabId('p1', 'src/a.ts', 's1')).toBe('file-s:s1/src/a.ts')
+    expect(fileEditorTabId('p1', 'src/a.ts', 's1')).toBe('edit-s:s1/src/a.ts')
+    expect(fileViewerTabId('p1', 'src/a.ts', 's1')).not.toBe(fileViewerTabId('p1', 'src/a.ts'))
+    expect(fileEditorTabId('p1', 'src/a.ts', 's1')).not.toBe(fileEditorTabId('p1', 'src/a.ts'))
+  })
+
+  it('openFileTab: sessionId в id и data', () => {
+    const openTab = vi.fn()
+    openFileTab(openTab, { projectId: 'p1', filePath: 'src/a.ts', sessionId: 's1' })
+
+    expect(openTab).toHaveBeenCalledWith({
+      id: 'file-s:s1/src/a.ts',
+      type: 'file-viewer',
+      title: 'a.ts',
+      data: { projectId: 'p1', filePath: 'src/a.ts', sessionId: 's1' },
+    })
+  })
+
+  it('openFilePreviewTab: sessionId кладётся в data и в id', () => {
+    const openTab = vi.fn()
+    openFilePreviewTab(openTab, { projectId: 'p1', filePath: 'docs/README.md', sessionId: 's1' })
+
+    expect(openTab).toHaveBeenCalledWith(
+      {
+        id: 'file-s:s1/docs/README.md',
+        type: 'file-viewer',
+        title: 'README.md',
+        data: { projectId: 'p1', filePath: 'docs/README.md', sessionId: 's1' },
+        preview: true,
+      },
+      { insertAfterActive: true },
+    )
+  })
+
+  it('openFileEditorTab: sessionId в id и data', () => {
+    const openTab = vi.fn()
+    openFileEditorTab(openTab, { projectId: 'p1', filePath: 'src/a.ts', sessionId: 's1' })
+
+    expect(openTab).toHaveBeenCalledWith({
+      id: 'edit-s:s1/src/a.ts',
+      type: 'file-editor',
+      title: 'a.ts',
+      data: { projectId: 'p1', filePath: 'src/a.ts', sessionId: 's1' },
+    })
+  })
+
+  it('без sessionId data его не содержит', () => {
+    expect('sessionId' in fileViewerTab({ projectId: 'p1', filePath: 'a.ts' }).data).toBe(false)
+    const openTab = vi.fn()
+    openFileEditorTab(openTab, { projectId: 'p1', filePath: 'a.ts' })
+    expect('sessionId' in (openTab.mock.calls[0]![0] as { data: object }).data).toBe(false)
+  })
+})

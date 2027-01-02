@@ -777,7 +777,7 @@ describe('FS project-aware routes — fs.changed после HTTP-мутаций 
   let tmpDir: string;
   let workspacesRoot: string;
   const jsonHeaders = { 'Content-Type': 'application/json' };
-  let changes: Array<{ projectId: string; change: Record<string, unknown> }>;
+  let changes: Array<{ projectId: string | null; change: Record<string, unknown> }>;
 
   function makeApp(): Hono {
     const app = new Hono();

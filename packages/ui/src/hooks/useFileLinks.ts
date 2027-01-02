@@ -40,7 +40,8 @@ export function useFileLinksPass(
 ): ChatFileLinks | null {
   const links = useChatFileLinks()
   const projectId = links?.projectId ?? null
-  const revision = useFileExistenceRevision(projectId)
+  const sessionId = links?.sessionId
+  const revision = useFileExistenceRevision(projectId, sessionId)
 
   useEffect(() => {
     const container = containerRef.current
@@ -51,7 +52,7 @@ export function useFileLinksPass(
     unwrapFileLinks(container)
     const candidates = collectFilePathCandidates(container, { includePre })
     if (candidates.length === 0) return
-    void ensureFileExistence(projectId, candidates)
+    void ensureFileExistence(projectId, candidates, sessionId)
       .then((existing) => {
         if (cancelled) return
         linkifyFilePaths(container, { existing, includePre })
@@ -63,7 +64,7 @@ export function useFileLinksPass(
     return () => {
       cancelled = true
     }
-  }, [containerRef, enabled, projectId, contentKey, includePre, revision])
+  }, [containerRef, enabled, projectId, sessionId, contentKey, includePre, revision])
 
   return links
 }

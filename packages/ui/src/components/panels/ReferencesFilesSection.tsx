@@ -18,6 +18,7 @@ import { synthApi } from '@/lib/api/synthApi'
 import { fileIconName } from '@/lib/fileIcon'
 import { formatDateTime } from '@/lib/formatDate'
 import { openFilePreviewTab } from '@/lib/fileTabs'
+import { useScopeSessionId } from '@/lib/sessionWorktree'
 import { useChatStore } from '@/stores/chatStore'
 import { useSessionFilesStore, mergeSessionFiles } from '@/stores/sessionFilesStore'
 import { useUIStore } from '@/stores/useUIStore'
@@ -74,6 +75,8 @@ export function ReferencesFilesSection({
   archived = false,
 }: ReferencesFilesSectionProps) {
   const { t, locale } = useI18n()
+  // Проп приходит всегда; session-scoped вкладка — только при worktree-привязке.
+  const scopedSessionId = useScopeSessionId(sessionId)
   const tabActive = usePanelTabActive()
   const [serverFiles, setServerFiles] = useState<SessionFileEntry[]>([])
   const [loading, setLoading] = useState(true)
@@ -152,9 +155,13 @@ export function ReferencesFilesSection({
   const openFile = useCallback(
     (filePath: string) => {
       if (!projectId) return
-      openFilePreviewTab(useUIStore.getState().openTab, { projectId, filePath })
+      openFilePreviewTab(useUIStore.getState().openTab, {
+        projectId,
+        filePath,
+        ...(scopedSessionId ? { sessionId: scopedSessionId } : {}),
+      })
     },
-    [projectId],
+    [projectId, scopedSessionId],
   )
 
   return (
